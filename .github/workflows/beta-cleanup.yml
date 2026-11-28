@@ -1,13 +1,16 @@
 # .github/workflows/beta-cleanup.yml
 #
 # Weekly cleanup of the daily betas that beta.yml publishes to ghcr.io. Deletes
-# beta images (X.Y.Z-beta.DATE.RUN) older than 14 days from the four packages,
-# with everything that belongs to each: the index, its platform and buildx
-# attestation manifests, and its cosign signature (an index under the tag
-# sha256-<index digest>, plus the bundle manifests it lists).
+# betas (X.Y.Z-beta.DATE.RUN) older than 14 days from every package beta.yml
+# publishes (the seven images, the chart and vigil-release), with everything
+# that belongs to each: the index, its platform and buildx attestation
+# manifests, and the cosign signature of the index and of each manifest it
+# lists (signed --recursive): an index under the tag sha256-<digest>, plus the
+# bundle manifests it lists.
 #
-# Never deletes the image the "beta" tag points to, a version carrying any
-# non-beta tag, or a manifest that a kept image also lists. Never selects by
+# Never deletes the image the "beta" tag points to, the newest beta of a
+# package that has no "beta" tag (the chart, vigil-release), a version carrying
+# any non-beta tag, or a manifest that a kept image also lists. Never selects by
 # "untagged": a multi-arch image is an index plus untagged manifests, so that
 # would break every image, stable ones included.
 #
@@ -38,7 +41,7 @@ concurrency:
 
 jobs:
   cleanup:
-    name: Clean up ${{ matrix.package }}
+    name: Clean up ${{ matrix.package.name }}
     if: github.repository == 'Vigil-SOC/vigil'
     runs-on: ubuntu-latest
     permissions:
@@ -47,10 +50,22 @@ jobs:
     strategy:
       fail-fast: false         # one package missing the Admin grant must not block the rest
       matrix:
-        package: [vigil-backend, vigil-daemon, vigil-agent, vigil-mcp-runner]
+        # name: the registry path under ghcr.io/vigil-soc; api: the same, URL-encoded
+        # for the packages API (the chart's name holds a slash).
+        package:
+          - { name: vigil-backend, api: vigil-backend }
+          - { name: vigil-daemon, api: vigil-daemon }
+          - { name: vigil-agent, api: vigil-agent }
+          - { name: vigil-mcp-runner, api: vigil-mcp-runner }
+          - { name: vigil-medic, api: vigil-medic }
+          - { name: vigil-medic-gateway, api: vigil-medic-gateway }
+          - { name: vigil-medic-dockerproxy, api: vigil-medic-dockerproxy }
+          - { name: vigil-release, api: vigil-release }
+          - { name: charts/vigil, api: charts%2Fvigil }
     env:
       GH_TOKEN: ${{ github.token }}
-      PKG: ${{ matrix.package }}
+      PKG: ${{ matrix.package.name }}
+      PKG_API: ${{ matrix.package.api }}
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
     steps:
       - name: Log in to GHCR
@@ -64,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           repo=ghcr.io/vigil-soc/$PKG
-          api=orgs/Vigil-SOC/packages/container/$PKG/versions
+          api=orgs/Vigil-SOC/packages/container/$PKG_API/versions
           beta_re='^[0-9]+\.[0-9]+\.[0-9]+-beta\.'
           echo "$PKG: dry run = $DRY_RUN"
 
@@ -83,23 +98,33 @@ jobs:
           }
 
           # Old betas: only beta tags (so never the "beta" tag or a stable one), created over 14 days ago.
+          # A package nothing tags "beta" keeps its newest beta, which goes with the current beta images.
           selected=$(jq -r --arg re "$beta_re" '
             (now - 14 * 86400) as $cut
-            | .[] | select((.created_at | fromdateiso8601) < $cut)
-            | select((.metadata.container.tags // []) as $t | ($t | length) > 0 and all($t[]; test($re)))
+            | [.[] | select((.metadata.container.tags // []) as $t | ($t | length) > 0 and all($t[]; test($re)))] as $betas
+            | (if any(.[]; (.metadata.container.tags // []) | index("beta")) then null
+               else ($betas | max_by(.created_at) | .name) end) as $newest
+            | $betas[] | select((.created_at | fromdateiso8601) < $cut and .name != $newest)
             | .name' <<< "$versions")
           [ -n "$selected" ] || { echo "$PKG: no beta older than 14 days; nothing to do"; exit 0; }
 
-          # Everything that goes with each selected beta, children before its index: "<digest> <role>".
+          # The cosign signature of <digest>, bundles first: "<digest> <role> of <digest>" lines.
+          signature() {
+            local tag=sha256-${1#sha256:} sig bundles
+            sig=$(jq -r --arg t "$tag" '.[] | select((.metadata.container.tags // []) | index($t)) | .name' <<< "$versions")
+            bundles=$(children "$repo:$tag" missing-ok) || return 1
+            for d in $bundles; do echo "$d signature bundle of $1"; done
+            [ -z "$sig" ] || echo "$sig signature index of $1"
+          }
+
+          # Everything that goes with each selected beta, signatures and children before its index:
+          # "<digest> <role>". --recursive signed the index and each manifest it lists.
           doomed=$(mktemp)
           for index in $selected; do
-            sig_tag=sha256-${index#sha256:}
-            sig=$(jq -r --arg t "$sig_tag" '.[] | select((.metadata.container.tags // []) | index($t)) | .name' <<< "$versions")
-            bundles=$(children "$repo:$sig_tag" missing-ok)   # assigned first so a failure stops the run
-            manifests=$(children "$repo@$index")
+            manifests=$(children "$repo@$index")   # assigned first so a failure stops the run
+            sigs=$(for d in $index $manifests; do signature "$d" || exit 1; done)
             {
-              for d in $bundles; do echo "$d signature bundle"; done
-              [ -z "$sig" ] || echo "$sig signature index"
+              [ -z "$sigs" ] || echo "$sigs"
               for d in $manifests; do echo "$d platform/attestation manifest"; done
               echo "$index beta index"
             } >> "$doomed"
@@ -118,6 +143,8 @@ jobs:
           n=0
           while read -r d role; do
             grep -qxF "$d" "$keep" && { echo "keep    $d ($role, shared with a kept image)"; continue; }
+            # A signature stays with a manifest that stays.
+            [[ $role == *" of "* ]] && grep -qxF "${role##* of }" "$keep" && { echo "keep    $d ($role, which is kept)"; continue; }
             id=$(jq -r --arg d "$d" '.[] | select(.name == $d) | .id' <<< "$versions")
             [ -n "$id" ] || { echo "::warning::no version for $d ($role); skipping"; continue; }
             n=$((n + 1))

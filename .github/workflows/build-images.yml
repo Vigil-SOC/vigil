@@ -1,18 +1,28 @@
 # .github/workflows/build-images.yml
 #
-# Reusable: builds the four Vigil images for both platforms, pushes them to
-# ghcr.io, and smoke-tests what it pushed. Called by release.yml (channel
-# "stable") and beta.yml (channel "beta"), so the two builds can't drift apart.
+# Reusable: builds the seven Vigil images for both platforms, pushes them to
+# ghcr.io, smoke-tests what it pushed, then publishes the chart and the release
+# list. Called by release.yml (channel "stable") and beta.yml (channel "beta"),
+# so the two builds can't drift apart.
 #
 #   ghcr.io/vigil-soc/vigil-backend   (FastAPI API + bundled SPA)
 #   ghcr.io/vigil-soc/vigil-daemon    (headless SOC daemon)
 #   ghcr.io/vigil-soc/vigil-agent     (TypeScript agent: worker + serve)
 #   ghcr.io/vigil-soc/vigil-mcp-runner (MCP servers, each under its own uid)
+#   ghcr.io/vigil-soc/vigil-medic, vigil-medic-gateway, vigil-medic-dockerproxy
+#                                     (Medic, the ops-health watcher, and its two proxies)
+#   oci://ghcr.io/vigil-soc/charts/vigil:<version>  (the Helm chart, dependencies vendored)
+#   ghcr.io/vigil-soc/vigil-release:<version>       (scratch: list.json + source tarball)
 #
-# Tags (channel "stable"): <version>, <major>.<minor>, sha-<short sha>, latest, stable.
+# list.json (scripts/release-image-list.sh) names every image an install runs,
+# Vigil's and third-party, by index digest and per-platform digest.
+#
+# Image tags (channel "stable"): <version>, <major>.<minor>, sha-<short sha>, latest, stable.
 #      (channel "beta"):   <version>, beta. Never latest, stable, X.Y or sha-.
 #
-# Images are NOT signed here: a keyless signature records the workflow file
+# Chart and release image: <version> only.
+#
+# Nothing is signed here: a keyless signature records the workflow file
 # that signed it, and the verify command in README.md and SECURITY.md checks
 # for release.yml. Callers sign the digests this workflow outputs.
 
@@ -49,6 +59,21 @@ on:
       mcp_runner_digest:
         description: "Multi-arch index digest of vigil-mcp-runner"
         value: ${{ jobs.build-mcp-runner.outputs.digest }}
+      medic_digest:
+        description: "Multi-arch index digest of vigil-medic"
+        value: ${{ jobs.build-medic.outputs.digest }}
+      medic_gateway_digest:
+        description: "Multi-arch index digest of vigil-medic-gateway"
+        value: ${{ jobs.build-medic-gateway.outputs.digest }}
+      medic_dockerproxy_digest:
+        description: "Multi-arch index digest of vigil-medic-dockerproxy"
+        value: ${{ jobs.build-medic-dockerproxy.outputs.digest }}
+      chart_digest:
+        description: "Manifest digest of the chart at oci://ghcr.io/vigil-soc/charts/vigil"
+        value: ${{ jobs.publish.outputs.chart_digest }}
+      release_digest:
+        description: "Manifest digest of vigil-release (list.json + source)"
+        value: ${{ jobs.publish.outputs.release_digest }}
 
 permissions:
   contents: read
@@ -289,6 +314,207 @@ jobs:
             PYTHON_VERSION=${{ steps.pin.outputs.version }}
           platforms: linux/amd64,linux/arm64
 
+  build-medic:
+    name: Build Medic image
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}   # the index digest cosign signs
+    needs: [prepare]
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/vigil-soc/vigil-medic
+          tags: |
+            type=raw,value=${{ inputs.version }}
+            type=raw,value=${{ needs.prepare.outputs.minor }},enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=sha-${{ needs.prepare.outputs.short_sha }},enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=latest,enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=stable,enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=beta,enable=${{ inputs.channel == 'beta' }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
+            org.opencontainers.image.title=vigil-medic
+            org.opencontainers.image.description=Vigil SOC — Medic, the ops-health watcher
+            org.opencontainers.image.vendor=Vigil-SOC
+            org.opencontainers.image.source=https://github.com/Vigil-SOC/vigil
+            org.opencontainers.image.licenses=Apache-2.0
+
+      - name: Read the Python pin
+        id: pin
+        run: echo "version=$(tr -d '[:space:]' < .python-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push Medic
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: infra/docker/Dockerfile.medic
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=ghcr.io/vigil-soc/vigil-medic:buildcache
+          cache-to:   type=registry,ref=ghcr.io/vigil-soc/vigil-medic:buildcache,mode=max
+          build-args: |
+            VIGIL_VERSION=${{ inputs.version }}
+            PYTHON_VERSION=${{ steps.pin.outputs.version }}
+          platforms: linux/amd64,linux/arm64
+
+  build-medic-gateway:
+    name: Build Medic gateway image
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}   # the index digest cosign signs
+    needs: [prepare]
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/vigil-soc/vigil-medic-gateway
+          tags: |
+            type=raw,value=${{ inputs.version }}
+            type=raw,value=${{ needs.prepare.outputs.minor }},enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=sha-${{ needs.prepare.outputs.short_sha }},enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=latest,enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=stable,enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=beta,enable=${{ inputs.channel == 'beta' }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
+            org.opencontainers.image.title=vigil-medic-gateway
+            org.opencontainers.image.description=Vigil SOC — Medic gateway (the only path between Medic and the backend)
+            org.opencontainers.image.vendor=Vigil-SOC
+            org.opencontainers.image.source=https://github.com/Vigil-SOC/vigil
+            org.opencontainers.image.licenses=Apache-2.0
+
+      - name: Read the Python pin
+        id: pin
+        run: echo "version=$(tr -d '[:space:]' < .python-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push Medic gateway
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: infra/docker/Dockerfile.medic-gateway
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=ghcr.io/vigil-soc/vigil-medic-gateway:buildcache
+          cache-to:   type=registry,ref=ghcr.io/vigil-soc/vigil-medic-gateway:buildcache,mode=max
+          build-args: |
+            VIGIL_VERSION=${{ inputs.version }}
+            PYTHON_VERSION=${{ steps.pin.outputs.version }}
+          platforms: linux/amd64,linux/arm64
+
+  build-medic-dockerproxy:
+    name: Build Medic Docker proxy image
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}   # the index digest cosign signs
+    needs: [prepare]
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/vigil-soc/vigil-medic-dockerproxy
+          tags: |
+            type=raw,value=${{ inputs.version }}
+            type=raw,value=${{ needs.prepare.outputs.minor }},enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=sha-${{ needs.prepare.outputs.short_sha }},enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=latest,enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=stable,enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=beta,enable=${{ inputs.channel == 'beta' }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
+            org.opencontainers.image.title=vigil-medic-dockerproxy
+            org.opencontainers.image.description=Vigil SOC — Medic Docker proxy (read-only Docker Engine API allowlist)
+            org.opencontainers.image.vendor=Vigil-SOC
+            org.opencontainers.image.source=https://github.com/Vigil-SOC/vigil
+            org.opencontainers.image.licenses=Apache-2.0
+
+      - name: Read the Python pin
+        id: pin
+        run: echo "version=$(tr -d '[:space:]' < .python-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push Medic Docker proxy
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: infra/docker/Dockerfile.medic-dockerproxy
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=ghcr.io/vigil-soc/vigil-medic-dockerproxy:buildcache
+          cache-to:   type=registry,ref=ghcr.io/vigil-soc/vigil-medic-dockerproxy:buildcache,mode=max
+          build-args: |
+            VIGIL_VERSION=${{ inputs.version }}
+            PYTHON_VERSION=${{ steps.pin.outputs.version }}
+          platforms: linux/amd64,linux/arm64
+
   build-agent:
     name: Build agent image
     runs-on: ubuntu-latest
@@ -354,7 +580,7 @@ jobs:
   smoke-test:
     name: Smoke test images
     runs-on: ubuntu-latest
-    needs: [build-backend, build-daemon, build-agent, build-mcp-runner]
+    needs: [build-backend, build-daemon, build-agent, build-mcp-runner, build-medic, build-medic-gateway, build-medic-dockerproxy]
     permissions:
       packages: read
 
@@ -464,3 +690,112 @@ jobs:
               await import('/app/dist/serve.js');
               console.log('agent ok');
             "
+
+      # No dependencies to start against, so load each CLI module and what it imports.
+      - name: Medic images — CLIs load
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          for pair in medic:medic.app.cli medic-gateway:medic_gateway.cli medic-dockerproxy:medic_dockerproxy.cli; do
+            docker run --rm --read-only "ghcr.io/vigil-soc/vigil-${pair%%:*}:$VERSION" \
+              python -c "import services.${pair#*:}; print('${pair%%:*} ok')"
+          done
+
+  # ---------------------------------------------------------------------------
+  # Chart, list.json and the release image, only once every image passed.
+  # ---------------------------------------------------------------------------
+  publish:
+    name: Publish chart and release list
+    runs-on: ubuntu-latest
+    needs: [prepare, build-backend, build-daemon, build-agent, build-mcp-runner, build-medic, build-medic-gateway, build-medic-dockerproxy, smoke-test]
+    outputs:
+      chart_digest: ${{ steps.chart.outputs.digest }}
+      release_digest: ${{ steps.release.outputs.digest }}
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v5
+        with:
+          version: v3.15.2
+
+      # Version and appVersion both set, so the chart renders the tags just pushed.
+      - name: Package and push the chart
+        id: chart
+        env:
+          VERSION: ${{ inputs.version }}
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          helm repo add bitnami https://charts.bitnami.com/bitnami
+          helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts
+          helm dependency build infra/helm/vigil
+          helm package infra/helm/vigil --version "$VERSION" --app-version "$VERSION" -d dist
+          echo "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+          out=$(helm push "dist/vigil-$VERSION.tgz" oci://ghcr.io/vigil-soc/charts 2>&1) || { echo "$out"; exit 1; }
+          echo "$out"
+          digest=$(sed -n 's/^Digest: //p' <<< "$out")
+          case "$digest" in sha256:?*) ;; *) echo "::error::no digest in helm push output"; exit 1 ;; esac
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Write list.json
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ needs.prepare.outputs.sha }}
+          DIGESTS: |
+            {
+              "vigil-backend": "${{ needs.build-backend.outputs.digest }}",
+              "vigil-daemon": "${{ needs.build-daemon.outputs.digest }}",
+              "vigil-agent": "${{ needs.build-agent.outputs.digest }}",
+              "vigil-mcp-runner": "${{ needs.build-mcp-runner.outputs.digest }}",
+              "vigil-medic": "${{ needs.build-medic.outputs.digest }}",
+              "vigil-medic-gateway": "${{ needs.build-medic-gateway.outputs.digest }}",
+              "vigil-medic-dockerproxy": "${{ needs.build-medic-dockerproxy.outputs.digest }}"
+            }
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          echo "$DIGESTS" > dist/digests.json
+          scripts/release-image-list.sh "$VERSION" "dist/vigil-$VERSION.tgz" dist/digests.json release/list.json
+          git archive --format=tar.gz --prefix="vigil-$VERSION/" -o "release/vigil-$VERSION-source.tar.gz" "$COMMIT"
+          cat release/list.json
+
+      - name: Build and push the release image
+        id: release
+        uses: docker/build-push-action@v7
+        with:
+          context: release
+          file: infra/docker/Dockerfile.release
+          push: true
+          provenance: false     # one plain manifest: its digest is the thing signed
+          sbom: false
+          tags: ghcr.io/vigil-soc/vigil-release:${{ inputs.version }}
+          labels: |
+            org.opencontainers.image.version=${{ inputs.version }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
+            org.opencontainers.image.title=vigil-release
+            org.opencontainers.image.description=Vigil SOC — list of every required image (list.json) and the source tree
+            org.opencontainers.image.vendor=Vigil-SOC
+            org.opencontainers.image.source=https://github.com/Vigil-SOC/vigil
+            org.opencontainers.image.licenses=Apache-2.0
+          build-args: |
+            VERSION=${{ inputs.version }}
