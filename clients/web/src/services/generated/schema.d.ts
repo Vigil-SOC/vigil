@@ -4604,6 +4604,10 @@ export interface paths {
          *     technique's state per detection layer and for the layers together, with
          *     the measures, from the last 30 days' emulation runs: for ``scope`` (all,
          *     emulated, intel) or the ``techniques`` given (repeated or comma-separated).
+         *     Each layer also carries ``judged_real``: its findings in the window, how
+         *     many were judged and how many of those judged real, by person or agent,
+         *     from the determinations the Accurate check reads (noise marks and closed
+         *     Cases); emulation-raised findings counted apart; unknown under 20 judged.
          *     Read-only.
          */
         get: operations["get_api_detection-rules_coverage"];
