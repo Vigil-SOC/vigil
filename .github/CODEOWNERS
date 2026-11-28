@@ -1,0 +1,6 @@
+# Workflows decide what is built and signed as release.yml and beta.yml, the
+# identities each site's offline check trusts. A maintainer approves each
+# change to them. This takes effect once the main ruleset requires review
+# from code owners.
+/.github/workflows/ @epowell101 @craig-dt
+/.github/CODEOWNERS @epowell101 @craig-dt
