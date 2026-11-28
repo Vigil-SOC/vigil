@@ -2,7 +2,8 @@ import { Fragment, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   detectionRulesApi, type CoverageByLayer as ByLayer, type CoverageLayer, type CoverageScope, type LayerJudged,
-  type LayerCell, type LayerMark, type LayerRun, type LayerState, type LayerTechnique,
+  type LayerCell, type LayerComparison, type LayerHistory, type LayerMark, type LayerMoveKind, type LayerRecord,
+  type LayerRun, type LayerRunId, type LayerSetAside, type LayerState, type LayerTechnique,
 } from '../../services/api'
 import { errorText } from '../../shared/errorText'
 import Emulate from './Emulate'
@@ -27,6 +28,20 @@ const NAMES: Record<string, string> = { elastic: 'Elastic', splunk: 'Splunk', wa
 const layerName = (layer: string) => NAMES[layer] ?? layer
 const formatDateTime = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+const MOVES: { kind: LayerMoveKind; label: string }[] = [
+  { kind: 'improved', label: 'Improved' },
+  { kind: 'regressed', label: 'Regressed' },
+  { kind: 'newly_scored', label: 'Newly scored' },
+  { kind: 'no_longer_scored', label: 'No longer scored' },
+]
+const MOVES_SHOWN = 8
+const stateWord = (s: LayerState | null) => (s ? STATE[s].label : 'no cell')
+// The Evaluate goal names the scope by its word, or the pasted ids, never every id of a scope.
+const SCOPE_GOAL: Record<CoverageScope, string> = {
+  all: 'all techniques (scope all)',
+  emulated: 'the techniques emulated in the window (scope emulated)',
+  intel: 'the techniques threat intelligence names (scope intel)',
+}
 
 type Scope = CoverageScope | 'techniques'
 type Pick = { technique: string; layer: string } | { layer: string; technique?: undefined }
@@ -45,6 +60,10 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
   const [intelOff, setIntelOff] = useState(false)
   const [sel, setSel] = useState<Pick | null>(null)
   const [tries, setTries] = useState(0)
+  // The kept record to compare the live read with, and the records to pick from (kept across a failed read).
+  const [compareTo, setCompareTo] = useState('')
+  const [records, setRecords] = useState<LayerRecord[]>([])
+  const [onlyBy, setOnlyBy] = useState<string | null>(null)
 
   // Asked again on each scope or pasted list; an answer to an earlier ask is dropped.
   useEffect(() => {
@@ -52,18 +71,21 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
     setBusy(true)
     setError(null)
     setSel(null)
-    const call = scope === 'techniques' ? detectionRulesApi.coverageByLayer('all', asked) : detectionRulesApi.coverageByLayer(scope)
+    const call = scope === 'techniques'
+      ? detectionRulesApi.coverageByLayer('all', asked, compareTo || undefined)
+      : detectionRulesApi.coverageByLayer(scope, undefined, compareTo || undefined)
     call
       .then((res) => {
         if (!live) return
         const by = res.data.by_layer ?? null
         setData(by)
+        if (by?.history) setRecords(by.history.records)
         if (by?.scope === 'intel') setIntelOff(by.intel?.connected === false)
       })
       .catch((e) => { if (live) { setData(null); setError(errorText(e, 'The map by layer did not load.')) } })
       .finally(() => { if (live) setBusy(false) })
     return () => { live = false }
-  }, [scope, asked, tries])
+  }, [scope, asked, compareTo, tries])
 
   const applyList = () => {
     const ids = parseIds(pasted)
@@ -82,6 +104,8 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
   const pickedRow = sel ? layers.find((l) => l.layer === sel.layer) ?? null : null
   const pickedTech = sel?.technique ? rows.find((t) => t.technique === sel.technique) ?? null : null
   const m = data?.measures
+  const asides = (data?.emulation?.set_aside ?? []).filter((r) => r.set_aside.length || r.unfinished.length)
+  const goal = `Evaluate how well this estate's detections work over ${scope === 'techniques' ? `the pasted techniques ${asked.join(', ')}` : SCOPE_GOAL[scope]}, layer by layer, and what each layer adds.`
 
   return (
     <div className="de-lay" data-testid="coverage-by-layer">
@@ -97,6 +121,19 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
             {scope === 'techniques' ? `Pasted list · ${asked.length}` : 'Answer for these'}
           </button>
         </form>
+        {records.length > 0 && (
+          <label className="de-lay-compare">
+            <span className="x1-muted">Compare with</span>
+            <select className="de-x-in" value={compareTo} onChange={(e) => setCompareTo(e.target.value)}>
+              <option value="">No kept result</option>
+              {records.map((r) => <option key={r.record_id} value={r.record_id}>Day 1 · {formatDateTime(r.recorded_at)}</option>)}
+            </select>
+          </label>
+        )}
+        <Emulate
+          key={goal} className="btn ghost" goal={goal} skill="detection-evaluation" label="Evaluate this scope" queued="Evaluation queued"
+          title="Run the MITRE analyst to evaluate this scope's detections layer by layer; any execute call waits for an approval"
+        />
         <span className="de-note" role="status">{busy ? 'Reading every layer…' : ''}</span>
       </div>
 
@@ -116,8 +153,22 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
               <span><b>{m.validated_by_one_layer}</b> by one layer only</span>
               <span><b>{m.present_never_validated}</b> present, never validated</span>
               <span><b>{m.not_observable}</b> not observable by any layer</span>
-              {m.loglm_lift !== undefined && <span><b>{m.loglm_lift}</b> validated only with LogLM (lift)</span>}
+              {/* lift.loglm is loglm_lift: shown once, here. */}
+              {m.lift && Object.keys(m.lift).length > 0 && (
+                <span className="de-lay-lift">
+                  <span className="x1-muted">Lift, validated only with</span>
+                  {Object.entries(m.lift).map(([layer, n]) => (
+                    <button
+                      key={layer} type="button" className={`de-cov-lens-b${onlyBy === layer ? ' on' : ''}`} aria-pressed={onlyBy === layer} disabled={!n}
+                      title={(m.validated_only_by?.[layer] ?? []).join(', ') || undefined} onClick={() => setOnlyBy(onlyBy === layer ? null : layer)}
+                    >{layerName(layer)} <b>{n}</b></button>
+                  ))}
+                </span>
+              )}
             </div>
+          )}
+          {m && onlyBy && (m.validated_only_by?.[onlyBy]?.length ?? 0) > 0 && (
+            <p className="de-lay-msg">Validated only with {layerName(onlyBy)}: <span className="x1-mono">{m.validated_only_by![onlyBy].join(', ')}</span></p>
           )}
           {layers.some((l) => l.judged_real) && (
             <div className="de-lay-measures" role="group" aria-label="Judged real in the window">
@@ -129,6 +180,8 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
           )}
           {data.emulation?.error && <p className="de-lay-err">{data.emulation.error}</p>}
           {data.emulation?.note && <p className="de-lay-msg">{data.emulation.note}</p>}
+          {asides.length > 0 && <SetAside runs={asides} />}
+          {data.comparison && <Comparison c={data.comparison} />}
           <div className="de-cov-legend">
             {(Object.keys(STATE) as LayerState[]).map((s) => (
               <span key={s}><span className={`de-lay-g ${s}`} aria-hidden="true">{STATE[s].glyph}</span>{STATE[s].label}</span>
@@ -140,7 +193,7 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
           {rows.length === 0
             ? <p className="de-note">No technique in this scope{picked ? ' under the tactics shown' : ''}.</p>
             : <Grid layers={layers} tactics={shownTactics} rows={rows} sel={sel} onSelect={setSel} />}
-          {pickedTech && sel && <CellPanel tech={pickedTech} layer={sel.layer} />}
+          {pickedTech && sel && <CellPanel tech={pickedTech} layer={sel.layer} history={data.history} order={layers.map((l) => l.layer)} />}
           {!sel?.technique && pickedRow && <RowPanel row={pickedRow} />}
           {(data.unlabelled?.length ?? 0) > 0 && (
             <p className="de-note">Sources with findings in the window but no technique label, so no row: {data.unlabelled!.join(', ')}.</p>
@@ -169,7 +222,14 @@ function Grid({ layers, tactics, rows, sel, onSelect }: { layers: CoverageLayer[
           <tr>
             {byTactic.map(({ tactic, techs }) => (
               <Fragment key={tactic}>
-                {techs.map((t, i) => <th key={t.technique} scope="col" className={`de-lay-tech${i === 0 ? ' first' : ''}`} title={t.name}>{t.technique}</th>)}
+                {techs.map((t, i) => {
+                  const u = t.unknown?.steps ?? 0
+                  return (
+                    <th key={t.technique} scope="col" className={`de-lay-tech${i === 0 ? ' first' : ''}`} title={u ? `${t.name}: ${unknownTitle(t)}` : t.name}>
+                      {t.technique}{u > 0 && <span className="de-lay-unk" aria-label={`(${plural(u, 'step')} not scored)`}>?{u}</span>}
+                    </th>
+                  )
+                })}
               </Fragment>
             ))}
           </tr>
@@ -215,18 +275,86 @@ function LayerCellButton({ cell, on, label, onClick }: { cell: LayerCell; on: bo
   )
 }
 
+const unknownTitle = (t: LayerTechnique) =>
+  `${plural(t.unknown!.steps, 'step')} not scored: ${(t.unknown!.reasons ?? []).map((r) => `${r.technique}${r.host ? ` on ${r.host}` : ''}: ${r.reason}`).join('; ')}`
+
+/** A run's link, or "restricted" when it ran on a Case the reader can't read. */
+function RunLink({ run }: { run: LayerRunId }) {
+  return run.run_id
+    ? <Link className="de-link" to={`/workflows?run=${encodeURIComponent(run.run_id)}`}>Open run</Link>
+    : <span className="x1-muted" title="It ran on a Case you can’t read: counted, not linked">restricted</span>
+}
+
+/** Each run's emulator reports that were never scored, with why, and its unfinished handles. */
+function SetAside({ runs }: { runs: LayerSetAside[] }) {
+  return (
+    <div className="de-lay-msg" data-testid="coverage-layer-set-aside">
+      Set aside by emulation runs, never scored:
+      <ul className="de-lay-runs">
+        {runs.map((r, i) => (
+          <li key={r.run_id ?? `r${i}`}>
+            {formatDateTime(r.finished_at)}{r.in_progress && ' (in progress)'} · <RunLink run={r} />
+            {r.set_aside.map((a, j) => (
+              <div key={j} className="x1-muted">
+                <span className="x1-mono">{a.technique_id ?? 'no technique'}</span>{a.hostname ? ` on ${a.hostname}` : ''}: {a.reason}
+              </div>
+            ))}
+            {r.unfinished.length > 0 && <div className="x1-muted">Unfinished: <span className="x1-mono">{r.unfinished.join(', ')}</span></div>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/** The live read against an older kept record: the counts, and each moved cell by kind. */
+function Comparison({ c }: { c: LayerComparison }) {
+  // A record kept before any run can differ in hundreds of cells: the first few per kind, then all on asking.
+  const [open, setOpen] = useState<LayerMoveKind[]>([])
+  return (
+    <div className="de-cov-detail" data-testid="coverage-layer-comparison">
+      <b>Now against Day 1 · {formatDateTime(c.older.recorded_at)}</b>
+      <div className="de-lay-measures">
+        {MOVES.map((k) => <span key={k.kind}><b>{c.counts[k.kind]}</b> {k.label.toLowerCase()}</span>)}
+        <span><b>{c.counts.unchanged}</b> unchanged</span>
+        <span><b>{c.counts.not_compared}</b> scored on neither side</span>
+      </div>
+      {c.moves.length === 0 && <span className="x1-muted">No cell moved.</span>}
+      {MOVES.map((k) => {
+        const moves = c.moves.filter((mv) => mv.kind === k.kind)
+        const all = open.includes(k.kind)
+        return moves.length > 0 && (
+          <div key={k.kind}>
+            <span className="x1-muted">{k.label} · {moves.length}</span>
+            <ul className="de-lay-runs">
+              {(all ? moves : moves.slice(0, MOVES_SHOWN)).map((mv) => (
+                <li key={`${mv.technique}-${mv.layer}`}>
+                  <span className="x1-mono">{mv.technique}</span> {mv.name ?? ''} · {layerName(mv.layer)}: {stateWord(mv.before)} → {stateWord(mv.after)}
+                </li>
+              ))}
+            </ul>
+            {moves.length > MOVES_SHOWN && (
+              <button type="button" className="x1-link" onClick={() => setOpen(all ? open.filter((x) => x !== k.kind) : [...open, k.kind])}>
+                {all ? 'Show fewer' : `Show all ${moves.length}`}
+              </button>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 function RunLine({ run }: { run: LayerRun }) {
   return (
     <li>
       {formatDateTime(run.finished_at)} · {run.hosts.length ? run.hosts.join(', ') : 'no host named'} · {run.steps_caught} of {plural(run.steps_run, 'step')} caught ·{' '}
-      {run.run_id
-        ? <Link className="de-link" to={`/workflows?run=${encodeURIComponent(run.run_id)}`}>Open run</Link>
-        : <span className="x1-muted" title="It ran on a Case you can’t read: counted, not linked">restricted</span>}
+      <RunLink run={run} />
     </li>
   )
 }
 
-function CellPanel({ tech, layer }: { tech: LayerTechnique; layer: string }) {
+function CellPanel({ tech, layer, history, order }: { tech: LayerTechnique; layer: string; history?: LayerHistory; order: string[] }) {
   const cell = tech.layers[layer]
   if (!cell) return null
   const ev = cell.evidence ?? {}
@@ -268,6 +396,48 @@ function CellPanel({ tech, layer }: { tech: LayerTechnique; layer: string }) {
         : cell.state !== 'not_checked' && <span className="x1-muted">No emulation run in the window scored it.</span>}
       {older.length > 0 && <div><span className="x1-muted">Older runs · {older.length}</span><ul className="de-lay-runs">{older.map((r, i) => <RunLine key={r.run_id ?? `r${i}`} run={r} />)}</ul></div>}
       {restricted > 0 && <span className="x1-muted">{plural(restricted, 'run')} on a Case you can’t read: counted, not linked.</span>}
+      {(tech.unknown?.steps ?? 0) > 0 && (
+        <div>
+          <span className="x1-muted">
+            Not scored · {plural(tech.unknown!.steps, 'step')} scored unknown in the newest run that tried it{tech.unknown!.in_progress && ' (in progress)'}, counted toward nothing ·{' '}
+            <RunLink run={{ run_id: tech.unknown!.run_id ?? null, restricted: tech.unknown!.restricted }} />
+          </span>
+          <ul className="de-lay-runs">
+            {(tech.unknown!.reasons ?? []).map((r, i) => <li key={i}><span className="x1-mono">{r.technique}</span>{r.host ? ` on ${r.host}` : ''}: {r.reason}</li>)}
+          </ul>
+        </div>
+      )}
+      {history && <TechHistory tech={tech} history={history} order={order} />}
+    </div>
+  )
+}
+
+/** The technique's state per layer in each kept record, newest first; — where a record had no such cell. */
+function TechHistory({ tech, history, order }: { tech: LayerTechnique; history: LayerHistory; order: string[] }) {
+  const row = history.techniques.find((t) => t.technique === tech.technique)
+  if (!history.records.length) return <span className="x1-muted">History: no kept Day 1 record has a map by layer.</span>
+  // The view's row order, then any layer only a kept record had.
+  const kept = Object.keys(row?.states ?? {})
+  const layers = [...order.filter((l) => kept.includes(l)), ...kept.filter((l) => !order.includes(l))]
+  return (
+    <div data-testid="coverage-layer-history">
+      <span className="x1-muted">History · {plural(history.records.length, 'kept Day 1 record')}, newest first</span>
+      <ul className="de-lay-runs">
+        {history.records.map((rec, i) => (
+          <li key={rec.record_id} className="de-lay-hist">
+            <span className="x1-mono">{formatDateTime(rec.recorded_at)}</span>
+            {layers.length === 0 && <span className="x1-muted">—</span>}
+            {layers.map((l) => {
+              const st = row!.states[l][i]
+              return (
+                <span key={l} title={stateWord(st)}>
+                  {layerName(l)} {st ? <span className={`de-lay-g ${st}`} aria-label={STATE[st].label}>{STATE[st].glyph}</span> : <span className="x1-muted" aria-label="no cell">—</span>}
+                </span>
+              )
+            })}
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }

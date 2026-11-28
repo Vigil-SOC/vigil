@@ -1308,11 +1308,56 @@ export interface LayerJudged {
   emulation?: number
 }
 
+/** A run's id, or null and restricted when it ran on a Case the reader can't read. */
+export interface LayerRunId {
+  run_id: string | null
+  restricted?: boolean
+}
+
+/** The steps scored unknown in the newest run that tried a technique, each with its reason. */
+export interface LayerUnknown extends Partial<LayerRunId> {
+  steps: number
+  reasons?: { technique: string; host: string | null; reason: string }[]
+  in_progress?: boolean
+}
+
 export interface LayerTechnique {
   technique: string
   name: string
   tactic: string
   layers: Record<string, LayerCell>
+  unknown?: LayerUnknown
+}
+
+/** One run's emulator reports never scored (with why) and handles still unfinished. */
+export interface LayerSetAside extends LayerRunId {
+  finished_at: string
+  in_progress?: boolean
+  set_aside: { technique_id?: string; hostname?: string; tool?: string; reason: string }[]
+  unfinished: string[]
+}
+
+export type LayerMoveKind = 'improved' | 'regressed' | 'newly_scored' | 'no_longer_scored'
+
+/** A kept Day 1 record with a by-layer body. */
+export interface LayerRecord {
+  record_id: string
+  recorded_at: string
+}
+
+/** compare_to: each cell of an older kept record against the live read (#5374). */
+export interface LayerComparison {
+  newer: { live: true } | LayerRecord
+  older: LayerRecord
+  counts: Record<LayerMoveKind | 'unchanged' | 'not_compared', number>
+  moves: { technique: string; name: string | null; layer: string; kind: LayerMoveKind; before: LayerState | null; after: LayerState | null }[]
+}
+
+/** history: each technique's state per layer in the newest kept records; states line up with records. */
+export interface LayerHistory {
+  depth: number
+  records: LayerRecord[]
+  techniques: { technique: string; name: string | null; states: Record<string, (LayerState | null)[]> }[]
 }
 
 export type CoverageScope = 'all' | 'emulated' | 'intel'
@@ -1327,7 +1372,7 @@ export interface CoverageByLayer {
   layers?: CoverageLayer[]
   unlabelled?: string[]
   unresolved_findings?: number
-  emulation?: { runs: number; error?: string; note?: string }
+  emulation?: { runs: number; error?: string; note?: string; set_aside?: LayerSetAside[] }
   techniques?: LayerTechnique[]
   tactics?: string[]
   measures?: {
@@ -1336,8 +1381,14 @@ export interface CoverageByLayer {
     validated_by_one_layer: number
     present_never_validated: number
     not_observable: number
+    /** Per layer, the techniques the combined row validates that it would not without that layer. */
+    lift?: Record<string, number>
+    validated_only_by?: Record<string, string[]>
+    /** Equals lift.loglm. */
     loglm_lift?: number
   }
+  comparison?: LayerComparison | null
+  history?: LayerHistory
   source: string
 }
 
@@ -1702,10 +1753,14 @@ export const detectionRulesApi = {
 
   /** ATT&CK coverage by technique and SIEM: the heat map. */
   coverage: () => api.get<DetectionCoverage>('/detection-rules/coverage'),
-  /** The same, with by_layer for a scope or these technique ids; a bad id is a 422. */
-  coverageByLayer: (scope: CoverageScope, techniques?: string[]) =>
+  /** The same, with by_layer for a scope or these technique ids; a bad id is a 422. With the kept
+   * records' history, and compared with an older kept record when compareTo is given (404 / 400 on a bad one). */
+  coverageByLayer: (scope: CoverageScope, techniques?: string[], compareTo?: string) =>
     api.get<DetectionCoverage>('/detection-rules/coverage', {
-      params: { by_layer: true, ...(techniques?.length ? { techniques } : { scope }) },
+      params: {
+        by_layer: true, history: true, ...(techniques?.length ? { techniques } : { scope }),
+        ...(compareTo ? { compare_to: compareTo } : {}),
+      },
       paramsSerializer: { indexes: null },
     }),
 
