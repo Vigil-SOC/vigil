@@ -1102,7 +1102,9 @@ def withhold_runs(body: Any, session: Any = None) -> Any:
     if ids:
         try:
             if session is not None:
-                hidden = {r for r in ids if run_hidden(session, r)}
+                # A savepoint, so a failed check leaves the caller's session usable.
+                with session.begin_nested():
+                    hidden = {r for r in ids if run_hidden(session, r)}
             else:
                 with get_db_manager().session_scope() as own:
                     hidden = {r for r in ids if run_hidden(own, r)}
@@ -1158,14 +1160,14 @@ async def read(
     the newer side, cell by cell. ``history`` adds each technique's state per
     layer in the newest kept records. Scope all reads with every technique
     emulated in the window whenever it is compared or has history, as kept
-    bodies do. An unknown record id raises LookupError; one that is not a Day 1
-    record, or keeps no by-layer body, ValueError. Run ids in a kept body are
+    bodies do. A record id that is unknown, not a Day 1 record, or keeps no
+    by-layer body raises KeptRecordError (``status`` 404 or 400). Run ids in a kept body are
     re-checked for the reader."""
-    from core.reporting.day1 import layers_comparison, layers_history
+    from core.reporting.day1 import KeptRecordError, layers_comparison, layers_history
 
     techniques = technique_ids(techniques or ())
     if record_id and scope != "all":
-        raise ValueError(
+        raise KeptRecordError(
             "record_id reads a kept body: narrow it with techniques, not scope"
         )
     kept = await asyncio.to_thread(_kept, record_id, compare_to)

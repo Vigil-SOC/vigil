@@ -526,21 +526,29 @@ def _layers_body(record: ReportRecord) -> Optional[dict[str, Any]]:
     return None
 
 
+class KeptRecordError(Exception):
+    """A record id the by-layer read cannot use; ``status`` is its HTTP code."""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
 def kept_layers(record_id: str) -> dict[str, Any]:
     """A Day 1 record's kept by-layer body, as stored (run ids unchecked).
 
-    LookupError when there is no such record; ValueError when it is not a Day 1
-    record or keeps no by-layer body.
+    KeptRecordError, 404 when there is no such record and 400 when it is not a
+    Day 1 record or keeps no by-layer body.
     """
     with unit_of_work() as session:
         record = session.get(ReportRecord, record_id)
         if record is None:
-            raise LookupError(f"No report record {record_id}.")
+            raise KeptRecordError(f"No report record {record_id}.", 404)
         if record.trigger not in DAY1_TRIGGERS:
-            raise ValueError(f"Report record {record_id} is not a Day 1 record.")
+            raise KeptRecordError(f"Report record {record_id} is not a Day 1 record.")
         body = _layers_body(record)
         if body is None:
-            raise ValueError(
+            raise KeptRecordError(
                 f"Day 1 record {record_id} keeps no by-layer body (its coverage "
                 "module was off or could not be read)."
             )

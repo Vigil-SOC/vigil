@@ -609,6 +609,7 @@ async def get_coverage(
     adds each technique's state per layer in the 10 newest kept records. A run
     id on a Case the reader can't read is withheld. Read-only."""
     from core.detections.inventory import coverage
+    from core.reporting.day1 import KeptRecordError
 
     try:
         wanted = coverage.technique_ids(techniques or ())
@@ -618,10 +619,8 @@ async def get_coverage(
         return await coverage.read(
             by_layer, scope, wanted, None, compare_to, record_id, history
         )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+    except KeptRecordError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
 
 
 @router.get("/overlay-only")

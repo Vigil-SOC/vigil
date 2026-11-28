@@ -164,6 +164,7 @@ class SecurityDetectionsTools:
     ) -> Dict:
         from core.auth.tool_principal import current_claims
         from core.detections.inventory import coverage
+        from core.reporting.day1 import KeptRecordError
 
         # The run is the tool principal's own; with no claims there is none.
         claims = current_claims()
@@ -177,7 +178,7 @@ class SecurityDetectionsTools:
                 record_id,
                 history,
             )
-        except (LookupError, ValueError) as exc:
+        except (KeptRecordError, ValueError) as exc:
             return {"error": str(exc)}
         return report["by_layer"]
 

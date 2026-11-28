@@ -2018,6 +2018,7 @@ async def get_detection_coverage(
     such cell). A run id in a kept body on a Case you can't read reads null,
     restricted. Nothing about a comparison is stored."""
     from core.detections.inventory import coverage
+    from core.reporting.day1 import KeptRecordError
 
     try:
         return jdump(
@@ -2025,7 +2026,7 @@ async def get_detection_coverage(
                 by_layer, scope, techniques, None, compare_to, record_id, history
             )
         )
-    except (LookupError, ValueError) as exc:
+    except (KeptRecordError, ValueError) as exc:
         return jdump({"error": str(exc)})
 
 
