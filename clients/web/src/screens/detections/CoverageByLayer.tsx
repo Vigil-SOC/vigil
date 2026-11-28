@@ -70,7 +70,6 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
     let live = true
     setBusy(true)
     setError(null)
-    setSel(null)
     const call = scope === 'techniques'
       ? detectionRulesApi.coverageByLayer('all', asked, compareTo || undefined)
       : detectionRulesApi.coverageByLayer(scope, undefined, compareTo || undefined)
@@ -86,6 +85,8 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
       .finally(() => { if (live) setBusy(false) })
     return () => { live = false }
   }, [scope, asked, compareTo, tries])
+  // A new scope closes what was open; a new compare record keeps it.
+  useEffect(() => { setSel(null); setOnlyBy(null) }, [scope, asked])
 
   const applyList = () => {
     const ids = parseIds(pasted)
@@ -296,7 +297,7 @@ function SetAside({ runs }: { runs: LayerSetAside[] }) {
             {formatDateTime(r.finished_at)}{r.in_progress && ' (in progress)'} · <RunLink run={r} />
             {r.set_aside.map((a, j) => (
               <div key={j} className="x1-muted">
-                <span className="x1-mono">{a.technique_id ?? 'no technique'}</span>{a.hostname ? ` on ${a.hostname}` : ''}: {a.reason}
+                <span className="x1-mono">{String(a.technique_id ?? 'no technique')}</span>{a.hostname ? ` on ${a.hostname}` : ''}: {a.reason}
               </div>
             ))}
             {r.unfinished.length > 0 && <div className="x1-muted">Unfinished: <span className="x1-mono">{r.unfinished.join(', ')}</span></div>}
