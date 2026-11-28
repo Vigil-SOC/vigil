@@ -1292,6 +1292,20 @@ export interface CoverageLayer {
   observable?: string
   state?: 'not_checked'
   reason?: string
+  judged_real?: LayerJudged
+}
+
+/** A layer's findings in the window and their determinations, as the Accurate check reads them. */
+export interface LayerJudged {
+  result: 'counted' | 'unknown' | 'not_checked'
+  reason: string
+  findings?: number
+  judged?: number
+  real?: number
+  not_real?: number
+  person?: number
+  agent?: number
+  emulation?: number
 }
 
 export interface LayerTechnique {
@@ -1312,6 +1326,7 @@ export interface CoverageByLayer {
   window_days?: number
   layers?: CoverageLayer[]
   unlabelled?: string[]
+  unresolved_findings?: number
   emulation?: { runs: number; error?: string; note?: string }
   techniques?: LayerTechnique[]
   tactics?: string[]

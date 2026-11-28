@@ -308,7 +308,20 @@ LAYER_SOURCE = (
     "reads not_checked with the reason and counts toward nothing. Measures are "
     "counts: validated per row, loglm_lift (only with a loglm row), validated by "
     "exactly one layer, present and never validated, and not observable by any "
-    "layer. A run on a Case the caller can't read counts, its id withheld. Scope: "
+    "layer. Each layer row also gives judged_real: its findings created in the "
+    "window, how many carry a determination, how many of those were judged real "
+    "and not real, and whether a person or an agent made the winning one, read "
+    "with the Accurate check's own readers (a noise mark, or a closed Case's "
+    "proven or false_positive close; the latest person's determination wins, else "
+    "the latest agent's). An elastic or splunk finding counts on the SIEM row of "
+    "the rule it resolves to (any version or status, so a Wazuh alert stored as "
+    "elastic counts for wazuh); one that resolves to no rule of a SIEM row goes on "
+    "no row and is counted once, as unresolved_findings. Any other finding counts on the "
+    "row of its data_source. A finding a scored emulation step cites is counted "
+    "apart, as emulation. Counts only: under 20 judged it reads unknown; no pass "
+    "or fail, no finding ids. If the determinations cannot be read, only "
+    "judged_real reads not_checked. "
+    "A run on a Case the caller can't read counts, its id withheld. Scope: "
     "all (the map's techniques), emulated (those emulated in the window), intel "
     "(those the connected threat intelligence's newest intrusion sets and reports "
     "name), or an explicit techniques list (any ids, including ones the map has "
@@ -375,6 +388,96 @@ def _layer_siem(source: str, language: Optional[str]) -> Optional[str]:
     if source == catalog.OVERLAY_SOURCE and language in SIEMS:
         return language
     return None
+
+
+JUDGED = ("findings", "judged", "real", "not_real", "person", "agent", "emulation")
+
+
+def _judged(
+    session: Any, since: datetime, cited: Set[str]
+) -> Tuple[Dict[str, Dict[str, int]], int]:
+    """Per layer, the window's findings and their winning determinations (Accurate's
+    readers); and the elastic or splunk findings resolving to no SIEM rule."""
+    from core.detections.inventory import accurate
+
+    window = (Finding.created_at >= since, Finding.data_source != PROBE)
+    rows = session.execute(
+        select(
+            Finding.finding_id,
+            Finding.data_source,
+            Finding.noise_marked_at,
+            Finding.noise_marked_by_kind,
+        ).where(*window)
+    ).all()
+    # As caught.resolve_cited builds it, so an overlay (Wazuh) copy resolves.
+    found = {
+        fid: {
+            "data_source": ds,
+            "timestamp": ts,
+            "entity_context": {"source_evidence": evidence, "detection_rule": named},
+        }
+        for fid, ds, ts, evidence, named in session.execute(
+            select(
+                Finding.finding_id,
+                Finding.data_source,
+                Finding.timestamp,
+                Finding.entity_context["source_evidence"],
+                Finding.entity_context["detection_rule"],
+            ).where(*window, Finding.data_source.in_(accurate.FINDING_SOURCES))
+        )
+    }
+    resolved = {
+        fid: r["rule_id"]
+        for fid, r in catalog.resolve_findings(session, found, full=False).items()
+        if r.get("resolved")
+    }
+    siem_of = {
+        rid: _layer_siem(source, language)
+        for rid, source, language in session.execute(
+            select(
+                DetectionRule.id, DetectionRule.source, DetectionRule.language
+            ).where(DetectionRule.id.in_(set(resolved.values())))
+        )
+    }
+    closes = accurate._closes(session, *window, sources=None)
+    counts: Dict[str, Dict[str, int]] = {}
+    unresolved = 0
+    for fid, ds, marked, kind in rows:
+        siem = ds in accurate.FINDING_SOURCES
+        layer = siem_of.get(resolved.get(fid)) if siem else ds
+        if layer is None:
+            unresolved += 1
+            continue
+        c = counts.setdefault(layer, dict.fromkeys(JUDGED, 0))
+        if fid in cited:  # a test raised it, not the estate
+            c["emulation"] += 1
+            continue
+        c["findings"] += 1
+        won = accurate.determination_of(closes.get(fid, []), marked, kind)
+        if won is None:
+            continue
+        c["judged"] += 1
+        c["real" if won.real else "not_real"] += 1
+        c["person" if won.analyst else "agent"] += 1
+    return counts, unresolved
+
+
+def _judged_real(counts: Dict[str, int]) -> Dict[str, Any]:
+    from core.detections.inventory import accurate
+
+    judged = counts["judged"]
+    split = (
+        f"{counts['real']} of {judged} judged real (person {counts['person']}, "
+        f"agent {counts['agent']}); {counts['findings']} findings in the window"
+    )
+    if judged < accurate.MIN_JUDGED:
+        result, reason = (
+            "unknown",
+            f"unknown: not enough data: {judged} of {accurate.MIN_JUDGED}; {split}",
+        )
+    else:
+        result, reason = "counted", split
+    return {"result": result, "reason": reason, **counts}
 
 
 def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
@@ -483,6 +586,12 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 -- the SIEM rows read not checked
         out["errors"]["siem"] = f"the rules that fired could not be resolved: {exc}"
         out["fired"] = {}
+    try:
+        with get_db_manager().session_scope() as session:
+            out["judged"] = _judged(session, since, set(cited))
+    except Exception as exc:  # noqa: BLE001 -- only judged_real reads not checked
+        out["errors"]["judged"] = f"the determinations could not be read: {exc}"
+        out["judged"] = None
     return out
 
 
@@ -683,15 +792,30 @@ def _by_layer(
     if LOGLM in layers:
         measures["loglm_lift"] = count(COMBINED, "validated") - without_loglm
     rule_of = reads["rule_of"]
+    judged, unresolved = reads["judged"] or ({}, None)
+    if unresolved is not None:  # a SIEM the map has no row for is no row either
+        unresolved += sum(
+            c["findings"] + c["emulation"]
+            for k, c in judged.items()
+            if k in SIEMS and k not in siem_set
+        )
+    zero = dict.fromkeys(JUDGED, 0)
     return {
         "window_days": (utcnow() - since).days,
         "layers": [
-            _layer_row(
-                layer,
-                siem_set,
-                {rule_of.get(c.id, (c.id,)) for c in copies.get(layer, ())},
-                failed.get(layer),
-            )
+            {
+                **_layer_row(
+                    layer,
+                    siem_set,
+                    {rule_of.get(c.id, (c.id,)) for c in copies.get(layer, ())},
+                    failed.get(layer),
+                ),
+                "judged_real": (
+                    _judged_real(judged.get(layer, zero))
+                    if reads["judged"]
+                    else {"result": NOT_CHECKED, "reason": errors["judged"]}
+                ),
+            }
             for layer in layers
         ]
         + [
@@ -702,6 +826,7 @@ def _by_layer(
             }
         ],
         "unlabelled": unlabelled,
+        **({} if unresolved is None else {"unresolved_findings": unresolved}),
         "emulation": {
             "runs": len(runs),
             **({"error": emulation_error} if emulation_error else {}),

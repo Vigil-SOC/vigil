@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  detectionRulesApi, type CoverageByLayer as ByLayer, type CoverageLayer, type CoverageScope,
+  detectionRulesApi, type CoverageByLayer as ByLayer, type CoverageLayer, type CoverageScope, type LayerJudged,
   type LayerCell, type LayerMark, type LayerRun, type LayerState, type LayerTechnique,
 } from '../../services/api'
 import { errorText } from '../../shared/errorText'
@@ -119,6 +119,14 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
               {m.loglm_lift !== undefined && <span><b>{m.loglm_lift}</b> validated only with LogLM (lift)</span>}
             </div>
           )}
+          {layers.some((l) => l.judged_real) && (
+            <div className="de-lay-measures" role="group" aria-label="Judged real in the window">
+              <span className="x1-muted">Judged real</span>
+              {layers.filter((l) => l.judged_real).map((l) => (
+                <span key={l.layer} title={l.judged_real!.reason}>{layerName(l.layer)}: <Judged j={l.judged_real!} /></span>
+              ))}
+            </div>
+          )}
           {data.emulation?.error && <p className="de-lay-err">{data.emulation.error}</p>}
           {data.emulation?.note && <p className="de-lay-msg">{data.emulation.note}</p>}
           <div className="de-cov-legend">
@@ -136,6 +144,9 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
           {!sel?.technique && pickedRow && <RowPanel row={pickedRow} />}
           {(data.unlabelled?.length ?? 0) > 0 && (
             <p className="de-note">Sources with findings in the window but no technique label, so no row: {data.unlabelled!.join(', ')}.</p>
+          )}
+          {(data.unresolved_findings ?? 0) > 0 && (
+            <p className="de-note">{plural(data.unresolved_findings!, 'Elastic or Splunk finding')} in the window resolved to no SIEM rule, so they count on no row’s judged figure.</p>
           )}
           <p className="de-note">States are the server’s, from the newest compose emulation run in the last {data.window_days ?? 30} days that scored the technique; older runs are evidence. Measures count the whole scope, whichever tactics are shown; counts only, no percentage.</p>
         </>
@@ -269,6 +280,29 @@ function RowPanel({ row }: { row: CoverageLayer }) {
       {row.rules !== undefined && <span>{plural(row.rules, 'active rule')}.</span>}
       {row.observable && <span>{row.observable}</span>}
       {row.reason && <span className="x1-muted">Not checked: {row.reason}</span>}
+      {row.judged_real && <JudgedDetail j={row.judged_real} />}
     </div>
+  )
+}
+
+/** "N of M judged real", with unknown (under the judged minimum) and not checked shown. */
+function Judged({ j }: { j: LayerJudged }) {
+  if (j.result === 'not_checked') return <span className="x1-muted">not checked</span>
+  return (
+    <>
+      <b>{j.real}</b> of <b>{j.judged}</b> judged real
+      {j.result === 'unknown' && <span className="x1-muted"> · unknown</span>}
+    </>
+  )
+}
+
+function JudgedDetail({ j }: { j: LayerJudged }) {
+  if (j.result === 'not_checked') return <span className="x1-muted">Judged real not checked: {j.reason}</span>
+  return (
+    <span>
+      <Judged j={j} /> · {j.not_real} not real · by a person {j.person}, by an agent {j.agent} · {plural(j.findings ?? 0, 'finding')} in the window
+      {(j.emulation ?? 0) > 0 && <>, {j.emulation} raised by emulation counted apart</>}
+      {j.result === 'unknown' && <span className="x1-muted"> · fewer than 20 judged</span>}
+    </span>
   )
 }
