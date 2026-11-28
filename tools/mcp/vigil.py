@@ -2224,14 +2224,30 @@ async def start_run(
     site declares (``get_site_context``), its selectors as the scope; an unknown
     zone, or no site declared, is refused. A ``propose_lead_hunt`` proposal passes as-is.
     Returns ``run_id``, ``case_id`` and ``status``; re-read the run with
-    ``get_run``."""
+    ``get_run``.
+
+    One start needs no Case: ``agent-run-mitre_analyst`` with no ``case_id``, no
+    ``finding_id`` and no ``restricted`` queues the console's Emulate, its brief
+    from ``hypothesis`` and ``context``. Nothing has launched yet, so it returns
+    ``intake_id`` and ``state: queued`` and no ``run_id``; the daemon launches
+    the run with no Case, and ``list_runs`` then shows it."""
     from core.agents.tool_registry import _restricter
     from core.auth import tool_principal
+    from core.workflows.routing import EMULATE_WORKFLOW
     from core.workflows.start_case import StartRefused, start_on_case
     from core.workflows.workflows_service import WorkflowsService
 
     if tool_principal.current_claims() is not None:
         return jdump(_OUTSIDE_ONLY)
+    if (
+        workflow_id == EMULATE_WORKFLOW
+        and not case_id
+        and not finding_id
+        and not restricted
+    ):
+        return await _acall(
+            lambda: asyncio.to_thread(_queue_caseless, hypothesis, context)
+        )
     if not case_id and not restricted:
         return jdump({"error": "case_id is required unless restricted is set"})
 
@@ -2279,6 +2295,44 @@ async def start_run(
         }
 
     return await _acall(start)
+
+
+def _queue_caseless(hypothesis: Optional[str], context: Optional[str]) -> dict:
+    """The intake row POST /orchestrator/investigations queues for an Emulate
+    with no Case, so the daemon (and caseless_run_of on a restart) reads it alike."""
+    from core.auth import tool_principal
+    from core.storage.intake_queue import insert_intake_trigger
+    from core.workflows.routing import EMULATE_WORKFLOW
+
+    principal, username = _person()
+    brief = "\n\n".join(b for b in (hypothesis, context) if b) or None
+    intake_id = insert_intake_trigger(
+        kind="human_ask",
+        payload={
+            "workflow_id": EMULATE_WORKFLOW,
+            "finding_ids": [],
+            "case_id": None,
+            "hypothesis": brief,
+            "hypothesis_subjects": None,
+            "no_case": True,
+            "started_by": username,
+            "principal": tool_principal.mint(
+                username,
+                person_id=principal,
+                origin="person",
+                ttl=tool_principal.RUN_TTL,
+            ),
+        },
+    )
+    return {
+        "intake_id": intake_id,
+        "state": "queued",
+        "workflow_id": EMULATE_WORKFLOW,
+        "case_id": None,
+        "note": "Queued with no Case; there is no run_id until the daemon "
+        "launches it. Find it then with list_runs (newest first) and read it "
+        "with get_run.",
+    }
 
 
 @tool("Propose an insider lead hunt", reads=True)
