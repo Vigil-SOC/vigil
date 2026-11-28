@@ -299,6 +299,9 @@
 .case-needs .step-score-factors summary { cursor: pointer; color: var(--tx2); font-size: 12px; width: fit-content; }
 .case-needs .step-score-factors ul { margin: 4px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; background: none; border-radius: 0; }
 .case-needs .step-score-factors li { display: flex; gap: 12px; flex-direction: row; justify-content: space-between; max-width: 260px; padding: 0; background: none; }
+/* A label and its value each stay whole; a value with no room drops under its label. */
+.case-needs .step-score-factors li { flex-wrap: wrap; row-gap: 0; }
+.case-needs .step-score-factors li > span { white-space: nowrap; }
 .case-needs .needs-row-score { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; font-size: 13px; }
 .case-needs .needs-row-score-label { color: var(--tx2); }
 
