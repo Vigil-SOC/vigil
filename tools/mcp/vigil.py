@@ -1980,8 +1980,14 @@ async def get_detection_coverage(
     (declaring rules and their checks, the newest emulation run: hosts and steps
     caught of steps run, older runs, LogLM flags, blind spots). Measures are
     counts: validated per layer and combined, loglm_lift, validated by one
-    layer, present never validated, not observable. Evidence is the last 30
-    days' compose emulation runs. ``scope``: all (the map's techniques),
+    layer, present never validated, not observable. Each layer row carries
+    ``judged_real``: its findings in the window, judged, real, not_real, person,
+    agent (who made the winning determination) and emulation (findings an
+    emulation step cited, counted apart), from the determinations the Accurate
+    check reads (noise marks, proven or false_positive Case closes; a person's
+    latest wins over an agent's); result unknown under 20 judged, never pass or
+    fail. ``unresolved_findings`` counts elastic/splunk findings on no SIEM row.
+    Evidence is the last 30 days' compose emulation runs. ``scope``: all (the map's techniques),
     emulated (those emulated in the window) or intel (those the connected
     threat intelligence names; says so when none is connected). ``techniques``
     (e.g. ["T1059", "T1003.001"]) answers for exactly those and implies
