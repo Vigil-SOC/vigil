@@ -1986,7 +1986,7 @@ async def get_detection_coverage(
     are counts: validated per layer and combined, ``lift`` (per layer, the
     techniques the combined row validates only with it in) with
     ``validated_only_by`` naming them, loglm_lift (lift's loglm), validated by
-    one layer, present never validated, not observable, unknown_steps. Each
+    one layer, present never validated, not observable. Each
     layer row carries
     ``judged_real``: its findings in the window, judged, real, not_real, person,
     agent (who made the winning determination) and emulation (findings an

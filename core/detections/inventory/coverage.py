@@ -318,8 +318,8 @@ LAYER_SOURCE = (
     "validates that it would not with that layer left out, and "
     "validated_only_by naming them (a not_checked layer adds nothing); "
     "loglm_lift (only with a loglm row, equal to lift's loglm); validated by "
-    "exactly one layer; present and never validated; not observable by any "
-    "layer; and unknown_steps, the rows' unknown steps summed. Each layer row also gives judged_real: its findings created in the "
+    "exactly one layer; present and never validated; and not observable by any "
+    "layer. Each layer row also gives judged_real: its findings created in the "
     "window, how many carry a determination, how many of those were judged real "
     "and not real, and whether a person or an agent made the winning one, read "
     "with the Accurate check's own readers (a noise mark, or a closed Case's "
@@ -855,7 +855,6 @@ def _by_layer(
         # What the layers together would lose without each one, and which.
         "lift": {layer: len(only[layer]) for layer in layers},
         "validated_only_by": {layer: sorted(only[layer]) for layer in layers},
-        "unknown_steps": sum(r["unknown"]["steps"] for r in rows),
     }
     if LOGLM in layers:
         measures["loglm_lift"] = measures["lift"][LOGLM]
