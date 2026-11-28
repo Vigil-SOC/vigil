@@ -115,9 +115,13 @@ class SecurityDetectionsTools:
         techniques: Optional[List[str]] = None,
         run_id: Optional[str] = None,
         steps: Any = None,
+        by_layer: bool = False,
+        scope: Optional[str] = None,
         **_kwargs: object,
     ) -> Dict:
-        """Catalog counts for techniques, or a run report when run_id / steps is set.
+        """Catalog counts for techniques, a run report when run_id / steps is set,
+        or the map by layer when by_layer / scope is set (``coverage.by_layer``,
+        with the calling agent's own unfinished run read in).
 
         Catalog counts carry by_tool: each SIEM's Runs, Sees, Quiet, Noisy and
         Silent results tallied and its never-firing rules, and repo_deployed: the repo rules' linked copies by state.
@@ -126,6 +130,8 @@ class SecurityDetectionsTools:
         are ignored. A run id or action trace is the report path, not catalog
         counts mixed into the same rows.
         """
+        if by_layer or scope:
+            return await self._by_layer(scope or "all", techniques)
         trace_given = isinstance(steps, list)
         if (trace_given and steps) or run_id or (trace_given and not techniques):
             return await self._run_coverage(
@@ -141,6 +147,20 @@ class SecurityDetectionsTools:
             technique: catalog.rules_for_technique(technique.upper())
             for technique in techniques
         }
+
+    async def _by_layer(self, scope: str, techniques: Optional[List[str]]) -> Dict:
+        from core.auth.tool_principal import current_claims
+        from core.detections.inventory import coverage
+
+        # The run is the tool principal's own; with no claims there is none.
+        claims = current_claims()
+        try:
+            report = await coverage.read(
+                True, scope, techniques, claims.run_id if claims else None
+            )
+        except ValueError as exc:
+            return {"error": str(exc)}
+        return report["by_layer"]
 
     async def _run_coverage(self, run_id: Optional[str], steps: Any) -> Dict:
         read: Optional[EmulatedSteps] = None

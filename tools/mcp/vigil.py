@@ -1978,16 +1978,24 @@ async def get_detection_coverage(
     validated, partial, present (not validated), no_detection or not_checked,
     with marks tested_missed, not_observable and shadow, and its evidence
     (declaring rules and their checks, the newest emulation run: hosts and steps
-    caught of steps run, older runs, LogLM flags, blind spots). Measures are
-    counts: validated per layer and combined, loglm_lift, validated by one
-    layer, present never validated, not observable. Each layer row carries
+    caught of steps run, older runs, LogLM flags, blind spots). Each technique
+    row's ``unknown`` gives the steps scored unknown in the newest run that
+    tried it, each with its host and reason (they count toward nothing);
+    ``emulation.set_aside`` gives, per run, the steps its emulators reported
+    that were never scored, with why, and handles still unfinished. Measures
+    are counts: validated per layer and combined, ``lift`` (per layer, the
+    techniques the combined row validates only with it in) with
+    ``validated_only_by`` naming them, loglm_lift (lift's loglm), validated by
+    one layer, present never validated, not observable. Each
+    layer row carries
     ``judged_real``: its findings in the window, judged, real, not_real, person,
     agent (who made the winning determination) and emulation (findings an
     emulation step cited, counted apart), from the determinations the Accurate
     check reads (noise marks, proven or false_positive Case closes; a person's
     latest wins over an agent's); result unknown under 20 judged, never pass or
     fail. ``unresolved_findings`` counts elastic/splunk findings on no SIEM row.
-    Evidence is the last 30 days' compose emulation runs. ``scope``: all (the map's techniques),
+    Evidence is the last 30 days' finished compose emulation runs (an agent's
+    own coverage tool also reads its unfinished run; this does not). ``scope``: all (the map's techniques),
     emulated (those emulated in the window) or intel (those the connected
     threat intelligence names; says so when none is connected). ``techniques``
     (e.g. ["T1059", "T1003.001"]) answers for exactly those and implies
