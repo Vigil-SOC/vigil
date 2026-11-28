@@ -447,48 +447,152 @@ def _coverage_layers() -> dict[str, Any]:
 _LAYER_RANK = {"no_detection": 0, "present": 1, "partial": 2, "validated": 3}
 
 
-def _layers_comparison(current: Any, prior: Any) -> Any:
-    """Each (technique, layer) cell against the compared run's. Read, never stored.
+def layers_comparison(current: Any, prior: Any) -> Any:
+    """Each (technique, layer) cell either side has against the other's. Read,
+    never stored; the one comparison of two by-layer bodies.
 
-    ``not_in_compared_run`` when the compared record has no by-layer body. A
-    cell either side could not check, or that only one side has, is not compared,
-    and so is every cell when the compared run's read failed.
+    A cell is improved or regressed when both sides scored it; newly scored when
+    only the newer did (the older lacks the cell or read it not checked), no
+    longer scored for the reverse, and not compared when neither did.
+    ``not_in_compared_run`` when the older side has no by-layer body.
     """
     if not isinstance(current, dict) or not isinstance(current.get("techniques"), list):
         return None
     if not isinstance(prior, dict):
         return "not_in_compared_run"
-    before = {
-        (row.get("technique"), layer): cell
-        for row in prior.get("techniques") or []
-        for layer, cell in (row.get("layers") or {}).items()
-    }
-    counts = {"improved": 0, "regressed": 0, "unchanged": 0, "not_compared": 0}
+
+    def cells(body: dict) -> dict:
+        return {
+            (row.get("technique"), layer): (row, cell)
+            for row in body.get("techniques") or []
+            for layer, cell in (row.get("layers") or {}).items()
+            if isinstance(cell, dict)
+        }
+
+    after_cells, before_cells = cells(current), cells(prior)
+    counts = dict.fromkeys(
+        (
+            "improved",
+            "regressed",
+            "newly_scored",
+            "no_longer_scored",
+            "unchanged",
+            "not_compared",
+        ),
+        0,
+    )
     moves = []
-    for row in current["techniques"]:
-        for layer, cell in (row.get("layers") or {}).items():
-            was = before.get((row.get("technique"), layer)) or {}
-            now_rank = _LAYER_RANK.get(cell.get("state"))
-            was_rank = _LAYER_RANK.get(was.get("state"))
-            if now_rank is None or was_rank is None:
-                counts["not_compared"] += 1
-                continue
-            if now_rank == was_rank:
-                counts["unchanged"] += 1
-                continue
+    # The newer side's cells in its order, then those only the older side has.
+    for key in [*after_cells, *(k for k in before_cells if k not in after_cells)]:
+        row, now = after_cells.get(key) or before_cells[key]
+        was = (before_cells.get(key) or (None, {}))[1]
+        now = now if key in after_cells else {}
+        now_rank = _LAYER_RANK.get(now.get("state"))
+        was_rank = _LAYER_RANK.get(was.get("state"))
+        if now_rank is None and was_rank is None:
+            counts["not_compared"] += 1
+            continue
+        if now_rank == was_rank:
+            counts["unchanged"] += 1
+            continue
+        if was_rank is None:
+            kind = "newly_scored"
+        elif now_rank is None:
+            kind = "no_longer_scored"
+        else:
             kind = "improved" if now_rank > was_rank else "regressed"
-            counts[kind] += 1
-            moves.append(
-                {
-                    "technique": row.get("technique"),
-                    "name": row.get("name"),
-                    "layer": layer,
-                    "kind": kind,
-                    "before": was["state"],
-                    "after": cell["state"],
-                }
-            )
+        counts[kind] += 1
+        moves.append(
+            {
+                "technique": key[0],
+                "name": row.get("name"),
+                "layer": key[1],
+                "kind": kind,
+                "before": was.get("state"),
+                "after": now.get("state"),
+            }
+        )
     return {"counts": counts, "moves": moves}
+
+
+# The kept records a by-layer history reads, newest first. A constant, not a setting.
+LAYERS_HISTORY = 10
+
+
+def _layers_body(record: ReportRecord) -> Optional[dict[str, Any]]:
+    body = (record.evidence or {}).get(COVERAGE.id)
+    if isinstance(body, dict) and isinstance(body.get("techniques"), list):
+        return body
+    return None
+
+
+class KeptRecordError(Exception):
+    """A record id the by-layer read cannot use; ``status`` is its HTTP code."""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+def kept_layers(record_id: str) -> dict[str, Any]:
+    """A Day 1 record's kept by-layer body, as stored (run ids unchecked).
+
+    KeptRecordError, 404 when there is no such record and 400 when it is not a
+    Day 1 record or keeps no by-layer body.
+    """
+    with unit_of_work() as session:
+        record = session.get(ReportRecord, record_id)
+        if record is None:
+            raise KeptRecordError(f"No report record {record_id}.", 404)
+        if record.trigger not in DAY1_TRIGGERS:
+            raise KeptRecordError(f"Report record {record_id} is not a Day 1 record.")
+        body = _layers_body(record)
+        if body is None:
+            raise KeptRecordError(
+                f"Day 1 record {record_id} keeps no by-layer body (its coverage "
+                "module was off or could not be read)."
+            )
+        return {
+            "record_id": record.record_id,
+            "recorded_at": _iso(record.recorded_at),
+            "body": body,
+        }
+
+
+def layers_history(techniques: list[str]) -> dict[str, Any]:
+    """Each technique's state per layer in each of the newest ``LAYERS_HISTORY``
+    Day 1 records with a by-layer body. ``states`` lists line up with
+    ``records`` (newest first); null where that record has no such cell."""
+    with unit_of_work() as session:
+        records = [
+            (record.record_id, _iso(record.recorded_at), body)
+            for record in session.query(ReportRecord)
+            .filter(
+                ReportRecord.trigger.in_(DAY1_TRIGGERS),
+                ReportRecord.evidence[COVERAGE.id].has_key("techniques"),
+            )
+            .order_by(ReportRecord.recorded_at.desc())
+            .limit(LAYERS_HISTORY)
+            for body in [_layers_body(record)]
+            if body is not None
+        ]
+    rows: dict[str, dict[str, Any]] = {
+        t: {"technique": t, "name": None, "states": {}} for t in techniques
+    }
+    for i, (_, _, body) in enumerate(records):
+        for row in body["techniques"]:
+            out = rows.get(row.get("technique"))
+            if out is None:
+                continue
+            out["name"] = out["name"] or row.get("name")
+            for layer, cell in (row.get("layers") or {}).items():
+                states = out["states"].setdefault(layer, [None] * len(records))
+                states[i] = cell.get("state") if isinstance(cell, dict) else None
+    return {
+        "depth": LAYERS_HISTORY,
+        "records": [{"record_id": r, "recorded_at": at} for r, at, _ in records],
+        "techniques": list(rows.values()),
+    }
 
 
 def status() -> dict[str, Any]:
@@ -625,7 +729,7 @@ def _present(
             forecast = stored
     coverage_comparison = None
     if compared is not None and COVERAGE.id not in hidden:
-        coverage_comparison = _layers_comparison(
+        coverage_comparison = layers_comparison(
             evidence.get(COVERAGE.id), (compared.evidence or {}).get(COVERAGE.id)
         )
     return {
@@ -700,6 +804,11 @@ def _readable_evidence(
             continue
         if missing_permission(user_id, module.permission, session) is not None:
             continue
+        if key == COVERAGE.id:
+            # Each run id the kept body names, re-checked for this reader.
+            from core.detections.inventory.coverage import withhold_runs
+
+            body = withhold_runs(body, session)
         shown[key] = body
     return shown
 

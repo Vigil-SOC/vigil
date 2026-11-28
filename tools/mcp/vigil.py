@@ -1966,6 +1966,9 @@ async def get_detection_coverage(
     by_layer: bool = False,
     scope: Literal["all", "emulated", "intel"] = "all",
     techniques: Optional[list[str]] = None,
+    compare_to: Optional[str] = None,
+    record_id: Optional[str] = None,
+    history: bool = False,
 ) -> str:
     """ATT&CK coverage by technique and SIEM: each technique an active rule
     declares or an alert shows, proven (an active SIEM copy passes Runs and
@@ -1999,10 +2002,32 @@ async def get_detection_coverage(
     emulated (those emulated in the window) or intel (those the connected
     threat intelligence names; says so when none is connected). ``techniques``
     (e.g. ["T1059", "T1003.001"]) answers for exactly those and implies
-    by_layer."""
-    from core.detections.inventory import coverage
+    by_layer.
 
-    return jdump(await coverage.read(by_layer, scope, techniques))
+    Kept results are Day 1 records (``get_day1_report`` lists their ids); each
+    of these implies by_layer. ``record_id`` makes ``by_layer`` that record's
+    kept body (scope all plus the techniques emulated in its window; narrow it
+    with techniques) instead of the live read. ``compare_to``, an older Day 1
+    record id, adds ``by_layer.comparison``: its cells against the newer side
+    (the live read, or ``record_id``), each moved cell improved, regressed,
+    newly_scored (the older side lacked or could not check it) or
+    no_longer_scored, with counts (and unchanged, not_compared). ``history``
+    adds ``by_layer.history``: each technique's state per layer in the 10
+    newest records with a by-layer body, lists in ``records`` order (newest
+    first, each with record_id and recorded_at; null where a record has no
+    such cell). A run id in a kept body on a Case you can't read reads null,
+    restricted. Nothing about a comparison is stored."""
+    from core.detections.inventory import coverage
+    from core.reporting.day1 import KeptRecordError
+
+    try:
+        return jdump(
+            await coverage.read(
+                by_layer, scope, techniques, None, compare_to, record_id, history
+            )
+        )
+    except (KeptRecordError, ValueError) as exc:
+        return jdump({"error": str(exc)})
 
 
 @tool("List detection proposals", reads=True)

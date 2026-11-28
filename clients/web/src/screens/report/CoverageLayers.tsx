@@ -119,6 +119,11 @@ export function comparisonLine(comparison: Comparison | undefined, comparedAt: s
   return `${against}${c.improved} improved, ${c.regressed} regressed, ${c.unchanged} unchanged${c.not_compared ? `, ${c.not_compared} not compared` : ''}.`
 }
 
+// A side with no such cell (newly or no longer scored) reads as an empty cell does.
+function sideWord(state: string | null | undefined): string {
+  return state ? (STATE[state] ?? state) : '—'
+}
+
 function cellWord(cell: Cell | undefined): string {
   if (!cell) return '—'
   const marks = (cell.marks ?? []).map((mark) => MARK[mark] ?? mark)
@@ -202,8 +207,8 @@ export function CoverageLayers({
           {moves.map((move) => (
             <p className="d1-compare" key={`${move.technique}-${move.layer}`}>
               {move.technique}
-              {move.name ? ` ${move.name}` : ''} · {name(move.layer)}: {STATE[move.before] ?? move.before} →{' '}
-              {STATE[move.after] ?? move.after} ({move.kind})
+              {move.name ? ` ${move.name}` : ''} · {name(move.layer)}: {sideWord(move.before)} →{' '}
+              {sideWord(move.after)} ({move.kind})
             </p>
           ))}
         </div>

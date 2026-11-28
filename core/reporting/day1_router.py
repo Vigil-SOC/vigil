@@ -351,14 +351,17 @@ class LayerMove(BaseModel):
     technique: str
     name: Optional[str] = None
     layer: str
-    kind: Literal["improved", "regressed"]
-    before: str
-    after: str
+    kind: Literal["improved", "regressed", "newly_scored", "no_longer_scored"]
+    # Null on the side that has no such cell.
+    before: Optional[str] = None
+    after: Optional[str] = None
 
 
 class LayerCounts(BaseModel):
     improved: int
     regressed: int
+    newly_scored: int
+    no_longer_scored: int
     unchanged: int
     not_compared: int
 
