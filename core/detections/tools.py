@@ -27,6 +27,7 @@ from core.detections.lint import lint_sigma
 from core.detections.overlay import save_rule
 from core.detections.reconstruction import (
     EmulatedSteps,
+    _entities_from_step,
     coverage_report,
     reconstruct,
     span_for_steps,
@@ -88,6 +89,21 @@ async def _readable_emulations(
     return [e for e, h in zip(episodes, hidden) if not h]
 
 
+def _unaddressed_hosts(trace: List[Any]) -> List[str]:
+    """The trace's hosts, once each, that have no address listed for them."""
+    from core.response.emulation import read_emulation
+
+    emulation = read_emulation()
+    hosts: Dict[str, str] = {}
+    for step in trace:
+        if not isinstance(step, dict):
+            continue
+        for host in _entities_from_step(step)["hostnames"]:
+            if not emulation.addresses_of(host):
+                hosts.setdefault(host.lower(), host)
+    return list(hosts.values())
+
+
 class SecurityDetectionsTools:
     """
     Main class for security detection tools integration.
@@ -146,6 +162,18 @@ class SecurityDetectionsTools:
             trace = steps if isinstance(steps, list) else []
         reconstructed = await self.reconstruct_run(steps=trace)
         report = coverage_report(trace, reconstructed)
+        unaddressed = await asyncio.to_thread(_unaddressed_hosts, trace)
+        if unaddressed:
+            # Named only; no count changes on this account (#5369).
+            report["unaddressed_hosts"] = unaddressed
+            report["unaddressed_note"] = (
+                "No address is listed for "
+                + ", ".join(unaddressed)
+                + ", so Findings naming "
+                + ("it" if len(unaddressed) == 1 else "them")
+                + " only by address could not join. List addresses under "
+                "Settings → Limits & autonomy → Emulators."
+            )
         if read is not None:
             # What the run's emulators reported that is not scored, beside the techniques.
             report.update(read.notes())
@@ -510,13 +538,17 @@ class SecurityDetectionsTools:
         Extra kwargs (including ``limit`` injected by ``/internal/tools/invoke``)
         are ignored so this does not freeze a later execute-tool JSON shape.
         """
+        from core.response.emulation import read_emulation
+
         span = span_for_steps(steps)
+        emulation = await asyncio.to_thread(read_emulation)
         findings = DatabaseDataService().get_findings(
             limit=FINDINGS_LIMIT,
             timestamp_start=span[0] if span else None,
             timestamp_end=span[1] if span else None,
         )
-        out = reconstruct(steps, findings)
+        # A step on a listed host joins Findings naming its listed addresses too.
+        out = reconstruct(steps, findings, emulation.addresses_of)
         if len(findings) >= FINDINGS_LIMIT:
             # coverage_report reads a step no rule cited as unknown, not missed.
             out["cut_off"] = (

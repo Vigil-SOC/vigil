@@ -381,13 +381,21 @@ class EmulationBody(BaseModel):
 
     tools: Optional[List[Any]] = None
     hosts: Optional[List[str]] = Field(None, max_length=500)
+    # Listed host -> the IP addresses findings may name it by; replaces what is stored.
+    addresses: Optional[Dict[str, List[str]]] = Field(None, max_length=500)
+
+
+class EmulationDefaults(BaseModel):
+    hosts: List[str]
+    addresses: Dict[str, List[str]]
 
 
 class EmulationResponse(BaseModel):
-    """The hosts emulators may run on, and the defaults."""
+    """The hosts emulators may run on, their addresses, and the defaults."""
 
     hosts: List[str]
-    defaults: Dict[str, List[str]]
+    addresses: Dict[str, List[str]]
+    defaults: EmulationDefaults
 
 
 def _emulation_view(current: emulation.Emulation) -> EmulationResponse:
@@ -416,10 +424,15 @@ def put_emulation(
 
     Adding a host lets an emulator act where it could not: a person's
     ``ai_autonomy.write``, refused while stopped, as loosening a tool's class
-    is. Removing one is ``ai_autonomy.stop``. One trail entry names who
-    changed what.
+    is. Removing one is ``ai_autonomy.stop``. A host's addresses change only
+    what its steps are joined to, never where an emulator runs: changing them is
+    ``ai_autonomy.write`` alone. One trail entry names who changed what.
     """
-    if body.hosts is None and "tools" not in body.model_fields_set:
+    if (
+        body.hosts is None
+        and body.addresses is None
+        and "tools" not in body.model_fields_set
+    ):
         raise HTTPException(status_code=422, detail="Nothing to change")
     bad = [h for h in body.hosts or [] if not emulation.valid_host(h)]
     if bad:
@@ -434,9 +447,16 @@ def put_emulation(
         raise HTTPException(
             status_code=503, detail="Could not read the emulators"
         ) from exc
-    if body.hosts is None:  # only the ignored tools
+    if body.hosts is None and body.addresses is None:  # only the ignored tools
         return _emulation_view(current)
-    change = emulation.diff(current, emulation.Emulation(hosts=tuple(body.hosts)))
+    try:
+        change = emulation.diff(
+            current, emulation.proposed(current, body.hosts, body.addresses)
+        )
+    except emulation.EmulationRefusal as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    if change.readdresses:
+        deny_unless(current_user.user_id, "ai_autonomy.write", session)
     if change.adds:
         deny_unless(current_user.user_id, "ai_autonomy.write", session)
         if is_machine_request(current_user):
@@ -457,7 +477,13 @@ def put_emulation(
 
     def allow(locked: emulation.Change) -> None:
         # What was checked above is what is written; an edit in between is redone.
-        if (locked.adds and not change.adds) or (locked.removes and not change.removes):
+        if (
+            (locked.adds and not change.adds)
+            or (locked.removes and not change.removes)
+            # An address map is sent whole: any other address edit meanwhile is redone.
+            or locked.addresses_added != change.addresses_added
+            or locked.addresses_removed != change.addresses_removed
+        ):
             raise emulation.EmulationRefusal(409, "Changed meanwhile: reload and retry")
 
     try:
@@ -465,6 +491,7 @@ def put_emulation(
             emulation.update_emulation(
                 actor=current_user.principal_id,
                 hosts=body.hosts,
+                addresses=body.addresses,
                 allow=allow,
             )
         )

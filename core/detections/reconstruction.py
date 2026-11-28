@@ -11,15 +11,29 @@ step is ``unknown`` (with a ``reason``), never missed, when its runner reported 
 error or a null or non-zero exit, or when it ended less than ``LAG`` ago.
 
 A run's steps are read by ``steps_from_dispatch_results`` from emulator answers
-only (docs/emulators.md), so they correlate on hostname and window alone.
+only (docs/emulators.md), so they correlate on hostname and window alone, plus
+(#5369) any address the operator listed for that host: a Finding naming one as
+its source or destination joins, and its citation names the ``matched_address``.
 """
 
 from __future__ import annotations
 
+import ipaddress
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Deque, Dict, Iterable, List, Literal, Optional, Set, Tuple
+from typing import (
+    Any,
+    Callable,
+    Deque,
+    Dict,
+    Iterable,
+    List,
+    Literal,
+    Optional,
+    Set,
+    Tuple,
+)
 
 Verdict = Literal["rule", "loglm", "both", "missed", "unknown"]
 
@@ -32,8 +46,28 @@ _START_KEYS = ("started_at", "start", "start_time", "timestamp")
 _END_KEYS = ("ended_at", "end", "end_time")
 
 
-def reconstruct(steps: Any, findings: Any) -> Dict[str, Any]:
-    """Return one reconstruction record: a verdict per step, with citations."""
+# A step's hostname -> the addresses listed for it (``Emulation.addresses_of``).
+AddressesOf = Callable[[str], Iterable[str]]
+
+
+def normal_address(value: Any) -> Optional[str]:
+    """One IPv4 or IPv6 address in its normal spelling, or None for anything
+    else (a network, a hostname, an address with a port)."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        return None
+
+
+def reconstruct(
+    steps: Any, findings: Any, addresses_of: Optional[AddressesOf] = None
+) -> Dict[str, Any]:
+    """Return one reconstruction record: a verdict per step, with citations.
+
+    ``addresses_of`` names the addresses listed for a step's host; a Finding in
+    the window naming one on either side of a flow joins too."""
     if not isinstance(steps, list):
         return {"error": "steps must be a list of action-trace objects"}
 
@@ -45,7 +79,7 @@ def reconstruct(steps: Any, findings: Any) -> Dict[str, Any]:
 
     results: List[Dict[str, Any]] = []
     for index, raw in enumerate(steps):
-        results.append(_reconstruct_step(index, raw, parsed))
+        results.append(_reconstruct_step(index, raw, parsed, addresses_of))
     return {"steps": results}
 
 
@@ -69,7 +103,10 @@ def span_for_steps(steps: Any) -> Optional[Tuple[datetime, datetime]]:
 
 
 def _reconstruct_step(
-    index: int, raw: Any, findings: List[Dict[str, Any]]
+    index: int,
+    raw: Any,
+    findings: List[Dict[str, Any]],
+    addresses_of: Optional[AddressesOf] = None,
 ) -> Dict[str, Any]:
     record: Dict[str, Any] = {"index": index, "verdict": "missed", "citations": []}
     if not isinstance(raw, dict):
@@ -85,14 +122,23 @@ def _reconstruct_step(
         return record
 
     start, end = window
-    hits: List[Dict[str, Any]] = []
+    listed: Set[str] = set()
+    if addresses_of is not None:
+        listed = {
+            a
+            for host in step_entities["hostnames"]
+            for a in map(normal_address, addresses_of(host))
+            if a
+        }
+    hits: List[Tuple[Dict[str, Any], Optional[str]]] = []
     for finding in findings:
-        if _correlates(finding, start, end, step_entities):
-            hits.append(finding)
+        joined, matched = _correlates(finding, start, end, step_entities, listed)
+        if joined:
+            hits.append((finding, matched))
 
-    hits.sort(key=lambda item: str(item.get("finding_id") or ""))
-    record["verdict"] = _verdict(hits)
-    record["citations"] = [_cite(finding) for finding in hits]
+    hits.sort(key=lambda item: str(item[0].get("finding_id") or ""))
+    record["verdict"] = _verdict([finding for finding, _ in hits])
+    record["citations"] = [_cite(finding, matched) for finding, matched in hits]
     return record
 
 
@@ -101,15 +147,27 @@ def _correlates(
     start: datetime,
     end: datetime,
     step_entities: Dict[str, List[str]],
-) -> bool:
+    listed: Set[str],
+) -> Tuple[bool, Optional[str]]:
+    """Whether the Finding joins, and the listed address it joined by, if that
+    is the only way it did."""
     finding_ts = _parse_time(finding.get("timestamp"))
     if finding_ts is None or finding_ts < start or finding_ts > end:
-        return False
+        return False, None
     context = finding.get("entity_context")
-    finding_entities = _entities_from_context(
-        context if isinstance(context, dict) else None
-    )
-    return _overlaps(step_entities, finding_entities)
+    context = context if isinstance(context, dict) else None
+    if _overlaps(step_entities, _entities_from_context(context)):
+        return True, None
+    if listed and context:
+        named = (
+            normal_address(v)
+            for key in ("src_ip", "src_ips", "dst_ip", "dst_ips")
+            for v in _as_values(context.get(key))
+        )
+        matched = sorted({a for a in named if a in listed})
+        if matched:
+            return True, matched[0]
+    return False, None
 
 
 def _verdict(hits: List[Dict[str, Any]]) -> Verdict:
@@ -129,8 +187,10 @@ def _verdict(hits: List[Dict[str, Any]]) -> Verdict:
     return "missed"
 
 
-def _cite(finding: Dict[str, Any]) -> Dict[str, Any]:
+def _cite(finding: Dict[str, Any], matched: Optional[str] = None) -> Dict[str, Any]:
     citation: Dict[str, Any] = {"finding_id": finding.get("finding_id") or ""}
+    if matched:
+        citation["matched_address"] = matched
     data_source = finding.get("data_source")
     if isinstance(data_source, str) and data_source:
         citation["data_source"] = data_source

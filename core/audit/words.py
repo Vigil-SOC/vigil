@@ -271,6 +271,13 @@ def _emulation(p: Mapping[str, Any]) -> str:
         )
         if p.get(key)
     ]
+    # Addresses findings may name a host by (#5369): {host: [address, ...]}.
+    for key, verb, to in (
+        ("addresses_added", "added address", "to"),
+        ("addresses_removed", "removed address", "from"),
+    ):
+        if isinstance(p.get(key), dict):
+            parts += [f"{verb} {', '.join(a)} {to} {h}" for h, a in p[key].items()]
     return "Emulators: " + "; ".join(parts) if parts else "Changed the emulators"
 
 
