@@ -1,12 +1,16 @@
 # .github/workflows/release.yml
 #
 # Triggered when release-please merges a release PR and pushes a vX.Y.Z tag.
-# Builds (via build-images.yml), signs and publishes four OCI images to ghcr.io:
+# Builds (via build-images.yml), signs and publishes to ghcr.io:
 #
 #   ghcr.io/vigil-soc/vigil-backend:<tag>   (FastAPI API + bundled SPA)
 #   ghcr.io/vigil-soc/vigil-daemon:<tag>    (headless SOC daemon)
 #   ghcr.io/vigil-soc/vigil-agent:<tag>     (TypeScript agent: worker + serve)
 #   ghcr.io/vigil-soc/vigil-mcp-runner:<tag> (MCP servers, each under its own uid)
+#   ghcr.io/vigil-soc/vigil-medic, -medic-gateway, -medic-dockerproxy:<tag> (Medic)
+#   oci://ghcr.io/vigil-soc/charts/vigil:<version> (the Helm chart)
+#   ghcr.io/vigil-soc/vigil-release:<version> (list.json of every required image
+#                                              by digest, plus the source tree)
 #
 # The llm-worker Deployment reuses the backend image (different command), and
 # agent-worker/agent-serve are the same arrangement over the agent image: one
@@ -51,7 +55,8 @@ jobs:
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
   # ---------------------------------------------------------------------------
-  # Build, push and smoke-test the four images (shared with beta.yml)
+  # Build, push and smoke-test the seven images, then publish the chart and
+  # the release list (shared with beta.yml)
   # ---------------------------------------------------------------------------
   build:
     name: Build images
@@ -89,14 +94,23 @@ jobs:
       - name: Install Cosign
         uses: sigstore/cosign-installer@v4.1.3
 
-      # Sign the multi-arch index digests, not the tags: tags are mutable.
-      - name: Sign images (keyless)
+      # Sign digests, not tags: tags are mutable. --recursive signs each index
+      # and every manifest it lists, so a single platform verifies on its own.
+      - name: Sign images, chart and release list (keyless)
         env:
           BACKEND: ghcr.io/vigil-soc/vigil-backend@${{ needs.build.outputs.backend_digest }}
           DAEMON: ghcr.io/vigil-soc/vigil-daemon@${{ needs.build.outputs.daemon_digest }}
           AGENT: ghcr.io/vigil-soc/vigil-agent@${{ needs.build.outputs.agent_digest }}
           MCP_RUNNER: ghcr.io/vigil-soc/vigil-mcp-runner@${{ needs.build.outputs.mcp_runner_digest }}
-        run: cosign sign --yes "$BACKEND" "$DAEMON" "$AGENT" "$MCP_RUNNER"
+          MEDIC: ghcr.io/vigil-soc/vigil-medic@${{ needs.build.outputs.medic_digest }}
+          MEDIC_GATEWAY: ghcr.io/vigil-soc/vigil-medic-gateway@${{ needs.build.outputs.medic_gateway_digest }}
+          MEDIC_DOCKERPROXY: ghcr.io/vigil-soc/vigil-medic-dockerproxy@${{ needs.build.outputs.medic_dockerproxy_digest }}
+          CHART: ghcr.io/vigil-soc/charts/vigil@${{ needs.build.outputs.chart_digest }}
+          RELEASE: ghcr.io/vigil-soc/vigil-release@${{ needs.build.outputs.release_digest }}
+        run: |
+          cosign sign --yes --recursive "$BACKEND" "$DAEMON" "$AGENT" "$MCP_RUNNER" \
+            "$MEDIC" "$MEDIC_GATEWAY" "$MEDIC_DOCKERPROXY"
+          cosign sign --yes "$CHART" "$RELEASE"
 
   # ---------------------------------------------------------------------------
   # Attach image digests to the GitHub Release
@@ -124,9 +138,14 @@ jobs:
           DAEMON: ${{ needs.build.outputs.daemon_digest }}
           AGENT: ${{ needs.build.outputs.agent_digest }}
           MCP_RUNNER: ${{ needs.build.outputs.mcp_runner_digest }}
+          MEDIC: ${{ needs.build.outputs.medic_digest }}
+          MEDIC_GATEWAY: ${{ needs.build.outputs.medic_gateway_digest }}
+          MEDIC_DOCKERPROXY: ${{ needs.build.outputs.medic_dockerproxy_digest }}
+          CHART: ${{ needs.build.outputs.chart_digest }}
+          RELEASE: ${{ needs.build.outputs.release_digest }}
         run: |
           fail=0
-          for name in BACKEND DAEMON AGENT MCP_RUNNER; do
+          for name in BACKEND DAEMON AGENT MCP_RUNNER MEDIC MEDIC_GATEWAY MEDIC_DOCKERPROXY CHART RELEASE; do
             case "${!name}" in
               sha256:?*) ;;
               *) echo "::error::${name} digest is '${!name}', expected sha256:…"; fail=1 ;;
@@ -144,19 +163,41 @@ jobs:
           body: |
 
             ---
-            ### Container Images
+            ### Container images, chart and release list
 
-            | Image | Tag | Digest |
-            |-------|-----|--------|
+            Every artifact is signed keyless by `release.yml`. Images are multi-arch (amd64, arm64); each platform manifest is signed too.
+
+            | Artifact | Tag | Digest |
+            |----------|-----|--------|
             | `ghcr.io/vigil-soc/vigil-backend` | `${{ needs.version.outputs.version }}` | `${{ needs.build.outputs.backend_digest }}` |
             | `ghcr.io/vigil-soc/vigil-daemon`  | `${{ needs.version.outputs.version }}` | `${{ needs.build.outputs.daemon_digest }}`  |
             | `ghcr.io/vigil-soc/vigil-agent`   | `${{ needs.version.outputs.version }}` | `${{ needs.build.outputs.agent_digest }}`   |
             | `ghcr.io/vigil-soc/vigil-mcp-runner` | `${{ needs.version.outputs.version }}` | `${{ needs.build.outputs.mcp_runner_digest }}` |
+            | `ghcr.io/vigil-soc/vigil-medic` | `${{ needs.version.outputs.version }}` | `${{ needs.build.outputs.medic_digest }}` |
+            | `ghcr.io/vigil-soc/vigil-medic-gateway` | `${{ needs.version.outputs.version }}` | `${{ needs.build.outputs.medic_gateway_digest }}` |
+            | `ghcr.io/vigil-soc/vigil-medic-dockerproxy` | `${{ needs.version.outputs.version }}` | `${{ needs.build.outputs.medic_dockerproxy_digest }}` |
+            | `oci://ghcr.io/vigil-soc/charts/vigil` (Helm chart) | `${{ needs.version.outputs.version }}` | `${{ needs.build.outputs.chart_digest }}` |
+            | `ghcr.io/vigil-soc/vigil-release` (`list.json` + source) | `${{ needs.version.outputs.version }}` | `${{ needs.build.outputs.release_digest }}` |
+
+            `vigil-release` holds `list.json`, every image an install runs (Vigil's and third-party) by index digest and per-platform digest, and `vigil-${{ needs.version.outputs.version }}-source.tar.gz`, the source tree this release was built from.
 
             ```bash
             # Pull by tag
             docker pull ghcr.io/vigil-soc/vigil-backend:${{ needs.version.outputs.version }}
-            docker pull ghcr.io/vigil-soc/vigil-daemon:${{ needs.version.outputs.version }}
-            docker pull ghcr.io/vigil-soc/vigil-agent:${{ needs.version.outputs.version }}
-            docker pull ghcr.io/vigil-soc/vigil-mcp-runner:${{ needs.version.outputs.version }}
+            helm pull oci://ghcr.io/vigil-soc/charts/vigil --version ${{ needs.version.outputs.version }}
+
+            # Verify: an image, one of its platform manifests, the chart and the list.
+            # Every image above verifies the same way.
+            ID=https://github.com/Vigil-SOC/vigil/.github/workflows/release.yml@refs/tags/v${{ needs.version.outputs.version }}
+            ISSUER=https://token.actions.githubusercontent.com
+            cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" \
+              ghcr.io/vigil-soc/vigil-backend@${{ needs.build.outputs.backend_digest }}
+            AMD64=$(docker buildx imagetools inspect --raw ghcr.io/vigil-soc/vigil-backend@${{ needs.build.outputs.backend_digest }} \
+              | jq -r '.manifests[] | select(.platform.architecture == "amd64") | .digest')
+            cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" \
+              "ghcr.io/vigil-soc/vigil-backend@$AMD64"
+            cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" \
+              ghcr.io/vigil-soc/charts/vigil@${{ needs.build.outputs.chart_digest }}
+            cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" \
+              ghcr.io/vigil-soc/vigil-release@${{ needs.build.outputs.release_digest }}
             ```

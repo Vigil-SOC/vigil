@@ -9,12 +9,16 @@ on:
       - 'infra/helm/**'
       - 'infra/database/init/**'
       - 'infra/docker/bifrost/**'
+      - 'infra/docker/docker-compose.yml'
+      - 'clients/desktop/standalone/docker-compose.yml'
       - '.github/workflows/helm-chart.yml'
   pull_request:
     paths:
       - 'infra/helm/**'
       - 'infra/database/init/**'
       - 'infra/docker/bifrost/**'
+      - 'infra/docker/docker-compose.yml'
+      - 'clients/desktop/standalone/docker-compose.yml'
       - '.github/workflows/helm-chart.yml'
 
 jobs:
@@ -24,9 +28,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Helm cannot read outside the chart, so it carries a copy of Compose's file.
+      # Helm cannot read outside the chart, so it carries copies of Compose's files.
       - name: Bifrost config matches Compose's
-        run: cmp infra/docker/bifrost/config.json infra/helm/vigil/files/bifrost/config.json
+        run: |
+          for f in config.json pricing.json params.json; do
+            cmp "infra/docker/bifrost/$f" "infra/helm/vigil/files/bifrost/$f"
+          done
 
       - name: Set up Helm
         uses: azure/setup-helm@v5
@@ -78,6 +85,26 @@ jobs:
             --set redis.enabled=false --set redis.bitnami.enabled=true \
             > /tmp/manifest-bitnami.yaml
           echo "Rendered $(grep -c '^kind:' /tmp/manifest-bitnami.yaml) resources."
+
+      # The chart and both Compose files pin Postgres, Redis and Bifrost to the
+      # same digests. The chart writes Docker Hub's library/ out; Compose doesn't.
+      - name: Postgres/Redis/Bifrost images match Compose's
+        env:
+          # Compose refuses to render without these; any value does.
+          REDIS_PASSWORD: x
+          POSTGRES_PASSWORD: x
+          POSTGRES_APP_PASSWORD: x
+          AGENT_INTERNAL_TOKEN: x
+          BIFROST_ADMIN_PASSWORD: x
+          JWT_SECRET_KEY: x
+        run: |
+          pick() { grep -oE '(library/)?(postgres|redis|maximhq/bifrost):[^" ]+' | sed 's|^library/||' | sort -u; }
+          sed -n 's/^ *image: //p' /tmp/manifest-default.yaml | pick > /tmp/images-chart.txt
+          cat /tmp/images-chart.txt
+          test "$(wc -l < /tmp/images-chart.txt)" -eq 3
+          for f in infra/docker/docker-compose.yml clients/desktop/standalone/docker-compose.yml; do
+            docker compose -f "$f" config --images | pick | diff -u /tmp/images-chart.txt - || { echo "::error file=$f::image pins differ from the chart's"; exit 1; }
+          done
 
       - name: Validate manifests with kubeconform
         run: |

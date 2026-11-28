@@ -1,9 +1,10 @@
 # .github/workflows/beta.yml
 #
-# Daily beta of main: builds the four images (via build-images.yml), signs them
-# and publishes them to ghcr.io tagged <next minor>.0-beta.<date>.<run> plus a
-# moving "beta" tag. Images only: no git tag, no GitHub Release, and never
-# latest, stable, X.Y or sha- tags. Releases (release.yml) own those.
+# Daily beta of main: builds the seven images, the chart and the release list
+# (via build-images.yml), signs them and publishes them to ghcr.io tagged
+# <next minor>.0-beta.<date>.<run>, the images also under a moving "beta" tag.
+# No git tag, no GitHub Release, and never latest, stable, X.Y or sha- tags.
+# Releases (release.yml) own those.
 #
 # Skips when the current beta was built from main's head already, or when CI
 # did not finish green on main's head. Signatures name this workflow, so the
@@ -38,6 +39,7 @@ jobs:
     permissions:
       contents: read
       actions: read            # list the CI/CD Pipeline runs
+      packages: read           # read the beta images; anonymous, a missing package is a 403, not "not found"
     outputs:
       build: ${{ steps.c.outputs.build }}
       sha: ${{ steps.c.outputs.sha }}
@@ -46,19 +48,33 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
     steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - id: c
         run: |
           set -eu
           sha=$(gh api "repos/$REPO/commits/main" -q .sha)
           echo "main head: $sha"
 
-          # Built already? The revision label of the current beta backend image.
-          # A missing beta tag means build; any other registry error fails the run.
+          # Built already? The revision label of the current beta backend image,
+          # and its vigil-release, pushed last: without it, rebuild (publish failed).
+          # A missing tag means build; any other registry error fails the run.
           if out=$(docker buildx imagetools inspect ghcr.io/vigil-soc/vigil-backend:beta --format '{{json .Image}}' 2>&1); then
             built=$(echo "$out" | jq -r 'map(.config.Labels["org.opencontainers.image.revision"])[0] // empty')
+            built_version=$(echo "$out" | jq -r 'map(.config.Labels["org.opencontainers.image.version"])[0] // empty')
             if [ "$built" = "$sha" ]; then
-              echo "::notice::beta already built from $sha; nothing to do"
-              echo "build=false" >> "$GITHUB_OUTPUT"; exit 0
+              if rel=$(docker buildx imagetools inspect "ghcr.io/vigil-soc/vigil-release:$built_version" 2>&1); then
+                echo "::notice::beta $built_version already built from $sha; nothing to do"
+                echo "build=false" >> "$GITHUB_OUTPUT"; exit 0
+              elif ! echo "$rel" | grep -qi 'not found'; then
+                echo "::error::could not read vigil-release:$built_version: $rel"; exit 1
+              fi
+              echo "::notice::beta $built_version has no vigil-release; building again"
             fi
           elif ! echo "$out" | grep -qi 'not found'; then
             echo "::error::could not read the beta image: $out"; exit 1
@@ -80,7 +96,8 @@ jobs:
           { echo "build=true"; echo "sha=$sha"; echo "version=$version"; } >> "$GITHUB_OUTPUT"
 
   # ---------------------------------------------------------------------------
-  # Build, push and smoke-test the four images (shared with release.yml)
+  # Build, push and smoke-test the seven images, then publish the chart and
+  # the release list (shared with release.yml)
   # ---------------------------------------------------------------------------
   build:
     name: Build images
@@ -117,11 +134,20 @@ jobs:
       - name: Install Cosign
         uses: sigstore/cosign-installer@v4.1.3
 
-      # Sign the multi-arch index digests, not the tags: tags are mutable.
-      - name: Sign images (keyless)
+      # Sign digests, not tags: tags are mutable. --recursive signs each index
+      # and every manifest it lists, so a single platform verifies on its own.
+      - name: Sign images, chart and release list (keyless)
         env:
           BACKEND: ghcr.io/vigil-soc/vigil-backend@${{ needs.build.outputs.backend_digest }}
           DAEMON: ghcr.io/vigil-soc/vigil-daemon@${{ needs.build.outputs.daemon_digest }}
           AGENT: ghcr.io/vigil-soc/vigil-agent@${{ needs.build.outputs.agent_digest }}
           MCP_RUNNER: ghcr.io/vigil-soc/vigil-mcp-runner@${{ needs.build.outputs.mcp_runner_digest }}
-        run: cosign sign --yes "$BACKEND" "$DAEMON" "$AGENT" "$MCP_RUNNER"
+          MEDIC: ghcr.io/vigil-soc/vigil-medic@${{ needs.build.outputs.medic_digest }}
+          MEDIC_GATEWAY: ghcr.io/vigil-soc/vigil-medic-gateway@${{ needs.build.outputs.medic_gateway_digest }}
+          MEDIC_DOCKERPROXY: ghcr.io/vigil-soc/vigil-medic-dockerproxy@${{ needs.build.outputs.medic_dockerproxy_digest }}
+          CHART: ghcr.io/vigil-soc/charts/vigil@${{ needs.build.outputs.chart_digest }}
+          RELEASE: ghcr.io/vigil-soc/vigil-release@${{ needs.build.outputs.release_digest }}
+        run: |
+          cosign sign --yes --recursive "$BACKEND" "$DAEMON" "$AGENT" "$MCP_RUNNER" \
+            "$MEDIC" "$MEDIC_GATEWAY" "$MEDIC_DOCKERPROXY"
+          cosign sign --yes "$CHART" "$RELEASE"
