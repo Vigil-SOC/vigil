@@ -1681,8 +1681,9 @@ export interface paths {
          *
          *     Adding a host lets an emulator act where it could not: a person's
          *     ``ai_autonomy.write``, refused while stopped, as loosening a tool's class
-         *     is. Removing one is ``ai_autonomy.stop``. One trail entry names who
-         *     changed what.
+         *     is. Removing one is ``ai_autonomy.stop``. A host's addresses change only
+         *     what its steps are joined to, never where an emulator runs: changing them is
+         *     ``ai_autonomy.write`` alone. One trail entry names who changed what.
          */
         put: operations["put_api_autonomy_emulation"];
         post?: never;
@@ -14348,20 +14349,34 @@ export interface components {
          *     set on its classify row (``PUT /api/v1/autonomy/tools/{name}``).
          */
         EmulationBody: {
+            /** Addresses */
+            addresses?: {
+                [key: string]: string[];
+            } | null;
             /** Hosts */
             hosts?: string[] | null;
             /** Tools */
             tools?: unknown[] | null;
         };
-        /**
-         * EmulationResponse
-         * @description The hosts emulators may run on, and the defaults.
-         */
-        EmulationResponse: {
-            /** Defaults */
-            defaults: {
+        /** EmulationDefaults */
+        EmulationDefaults: {
+            /** Addresses */
+            addresses: {
                 [key: string]: string[];
             };
+            /** Hosts */
+            hosts: string[];
+        };
+        /**
+         * EmulationResponse
+         * @description The hosts emulators may run on, their addresses, and the defaults.
+         */
+        EmulationResponse: {
+            /** Addresses */
+            addresses: {
+                [key: string]: string[];
+            };
+            defaults: components["schemas"]["EmulationDefaults"];
             /** Hosts */
             hosts: string[];
         };

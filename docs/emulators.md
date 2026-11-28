@@ -93,7 +93,16 @@ Beside the techniques the report also says `capped` when an answer had more
 rows than the call allowed, and lists in `unfinished` each handle whose latest
 answer said `done: false`.
 
-A step is joined to Findings on its hostname and its time window only.
+A step is joined to a Finding whose time falls inside the step's start and
+end, and that names the step's hostname or any address listed for that host
+under Settings › Limits & autonomy › Emulators, as its source or destination
+(`src_ip`, `src_ips`, `dst_ip`, `dst_ips`). Addresses are compared in their
+normal spelling, so IPv6 written two ways still matches. A citation made by
+address names the listed address that matched in `matched_address`. Addresses
+come only from that list: one an emulator reports about itself is never used,
+and listing one never widens where an emulator may run. The report names in
+`unaddressed_hosts` each scored host with no listed address, since Findings
+naming it only by address could not join; no count changes on that account.
 
 ## Changes
 

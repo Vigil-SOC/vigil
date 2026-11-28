@@ -5385,6 +5385,11 @@
       color: var(--tx0);
    }
 
+   /* A listed host's addresses, under the host list (#5369) */
+   .lim-emu-addr {
+      padding-left: 14px;
+   }
+
    .lim-emu-err {
       grid-column: 1 / -1;
       justify-self: end;

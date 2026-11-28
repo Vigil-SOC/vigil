@@ -1074,10 +1074,11 @@ class IngestionService:
         }
 
     def ingest_parquet_file(
-        self, file_path: Union[str, Path], data_source: str = "flow"
+        self, file_path: Union[str, Path], data_source: Optional[str] = None
     ) -> Dict[str, Any]:
         """LogLM embedding exports route through _parquet_row_to_finding; anything
-        else ingests generically via _generic_row_to_finding."""
+        else ingests generically via _generic_row_to_finding. With no
+        ``data_source``, a LogLM-schema file is stored as ``loglm``, else ``flow``."""
         self.reset_stats()
         file_path = Path(file_path)
 
@@ -1097,6 +1098,8 @@ class IngestionService:
 
             schema_kind = self._detect_parquet_schema(col_names)
             logger.info(f"Detected parquet schema: {schema_kind}")
+            if data_source is None:
+                data_source = "loglm" if schema_kind == "loglm" else "flow"
 
             sampled_first_row = False
             batch_size = 1000
@@ -1282,7 +1285,7 @@ class IngestionService:
         self,
         file_path: Path,
         fmt: str,
-        data_source: str = "flow",
+        data_source: Optional[str] = None,
         data_type: str = "finding",
     ) -> Dict[str, Any]:
         """Dispatch a local file to the appropriate ingestion method."""

@@ -1770,7 +1770,7 @@ export function useEmulation() {
   }, [load])
   // refetch after a failure too: a 409 may mean someone stopped or edited meanwhile
   const save = useCallback(
-    async (body: { tools?: string[]; hosts?: string[] }) => {
+    async (body: { hosts?: string[]; addresses?: Record<string, string[]> }) => {
       try {
         setData((await autonomyApi.updateEmulation(body)).data)
       } catch (err) {

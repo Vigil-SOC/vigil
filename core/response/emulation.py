@@ -8,6 +8,11 @@ Red Team's shipped binding is one. Read on each use, never at import. A missing
 row, or one that cannot be read, lists no host, so every emulator call is refused.
 A stored ``tools`` field from before #5315 is ignored.
 
+``addresses`` (#5369) maps a listed host to the IP addresses findings may name
+it by. They change only what a step is joined to (``core.detections.reconstruction``),
+never where an emulator may run: ``refusal`` and the tool spec read ``hosts`` only.
+A row without the field lists no address; dropping a host drops its addresses.
+
 ``refusal`` is the check ``core.agents.tools_router`` makes before a call to an
 emulator leaves; ``unlisted_hosts`` reads an answer back for steps on hosts
 outside the list.
@@ -17,14 +22,14 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from sqlalchemy import select
 
 from core.auth.principals import SYSTEM_PRINCIPAL_ID
 from core.detections.gaps import TECHNIQUE_ID
-from core.detections.reconstruction import answer_steps
+from core.detections.reconstruction import answer_steps, normal_address
 from core.storage import config_service as config_store
 from core.storage.models import SystemConfig
 from core.storage.unit_of_work import unit_of_work
@@ -47,11 +52,18 @@ MAX_HOST = 253  # longest DNS name
 @dataclass(frozen=True)
 class Emulation:
     hosts: Tuple[str, ...] = ()
+    # Listed host (its listed spelling) -> its normalized addresses; no empty lists.
+    addresses: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
 
     def listed(self, hostname: str) -> Optional[str]:
         """The listed entry ``hostname`` names, ignoring case, or None."""
         want = hostname.lower()
         return next((h for h in self.hosts if h.lower() == want), None)
+
+    def addresses_of(self, hostname: str) -> Tuple[str, ...]:
+        """The addresses listed for the host ``hostname`` names, or none."""
+        host = self.listed(hostname)
+        return self.addresses.get(host, ()) if host else ()
 
 
 DEFAULTS = Emulation()
@@ -80,6 +92,47 @@ def valid_host(entry: Any) -> bool:
     )
 
 
+def _address_map(
+    hosts: Tuple[str, ...], value: Any, strict: bool = False
+) -> Dict[str, Tuple[str, ...]]:
+    """``value`` keyed by listed host, each address normalized once. Entries for
+    hosts not listed, and values that are not one address, are dropped, or with
+    ``strict`` refused."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        if strict:
+            raise EmulationRefusal(422, "addresses maps a listed host to a list")
+        logger.error("%s.addresses is not an object; none listed", EMULATION_KEY)
+        return {}
+    by_low = {h.lower(): h for h in hosts}
+    out: Dict[str, Tuple[str, ...]] = {}
+    for key, values in value.items():
+        host = by_low.get(str(key).lower())
+        items = list(values) if isinstance(values, (list, tuple)) else []
+        normal = [normal_address(v) for v in items]
+        bad = [v for v, n in zip(items, normal) if n is None]
+        problem = None
+        if host is None:
+            problem = f"addresses name {key!r}, which is not a listed host"
+        elif not isinstance(values, (list, tuple)):
+            problem = f"the addresses for {key!r} are not a list"
+        elif bad:
+            problem = f"an address for {key!r} is not one IP address: " + ", ".join(
+                repr(v) for v in bad
+            )
+        if problem:
+            if strict:
+                raise EmulationRefusal(422, problem[0].upper() + problem[1:])
+            logger.error("%s.addresses ignores: %s", EMULATION_KEY, problem)
+        if host is None:
+            continue
+        kept = _unique([*out.get(host, ()), *(n for n in normal if n)])
+        if kept:
+            out[host] = kept
+    return out
+
+
 def _unique(items: Iterable[str], key: Callable[[str], str] = str) -> Tuple[str, ...]:
     seen: Dict[str, str] = {}
     for item in items:
@@ -102,7 +155,10 @@ def _parse(value: Any) -> Emulation:
     bad = [h for h in hosts if not valid_host(h)]
     if bad:
         logger.error("%s.hosts ignores %r", EMULATION_KEY, bad)
-    return Emulation(hosts=_unique((h for h in hosts if valid_host(h)), str.lower))
+    listed = _unique((h for h in hosts if valid_host(h)), str.lower)
+    return Emulation(
+        hosts=listed, addresses=_address_map(listed, value.get("addresses"))
+    )
 
 
 def read_stored() -> Emulation:
@@ -119,14 +175,23 @@ def read_emulation() -> Emulation:
         return DEFAULTS
 
 
-def dump(emulation: Emulation) -> Dict[str, List[str]]:
-    return {"hosts": list(emulation.hosts)}
+def dump(emulation: Emulation) -> Dict[str, Any]:
+    return {
+        "hosts": list(emulation.hosts),
+        "addresses": {h: list(a) for h, a in emulation.addresses.items()},
+    }
 
 
 @dataclass(frozen=True)
 class Change:
     hosts_added: Tuple[str, ...]
     hosts_removed: Tuple[str, ...]
+    # Host -> addresses, on the host's spelling after (added) or before (removed).
+    addresses_added: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
+    addresses_removed: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
+    # An address changed on a host listed after the change: what ai_autonomy.write
+    # covers. A removed host's addresses go with it under the host's own check.
+    readdresses: bool = False
 
     @property
     def adds(self) -> bool:
@@ -140,9 +205,43 @@ class Change:
 def diff(current: Emulation, after: Emulation) -> Change:
     low = {h.lower() for h in current.hosts}
     low_after = {h.lower() for h in after.hosts}
+    before = {h.lower(): set(a) for h, a in current.addresses.items()}
+    now = {h.lower(): set(a) for h, a in after.addresses.items()}
+    added: Dict[str, Tuple[str, ...]] = {}
+    removed: Dict[str, Tuple[str, ...]] = {}
+    for h, addrs in after.addresses.items():
+        new = tuple(a for a in addrs if a not in before.get(h.lower(), set()))
+        if new:
+            added[h] = new
+    for h, addrs in current.addresses.items():
+        gone = tuple(a for a in addrs if a not in now.get(h.lower(), set()))
+        if gone:
+            removed[h] = gone
     return Change(
         hosts_added=tuple(h for h in after.hosts if h.lower() not in low),
         hosts_removed=tuple(h for h in current.hosts if h.lower() not in low_after),
+        addresses_added=added,
+        addresses_removed=removed,
+        readdresses=bool(added) or any(h.lower() in low_after for h in removed),
+    )
+
+
+def proposed(
+    current: Emulation,
+    hosts: Optional[List[str]],
+    addresses: Optional[Dict[str, List[str]]],
+) -> Emulation:
+    """``current`` with ``hosts`` and ``addresses`` put in place of what each
+    replaces (None keeps it). Refuses, 422, an address that is not one IP
+    address or is keyed by a host not listed after the change."""
+    listed = current.hosts if hosts is None else _unique(hosts, str.lower)
+    return Emulation(
+        hosts=listed,
+        addresses=(
+            _address_map(listed, current.addresses)
+            if addresses is None
+            else _address_map(listed, addresses, strict=True)
+        ),
     )
 
 
@@ -151,10 +250,12 @@ def update_emulation(
     actor: str,
     hosts: Optional[List[str]],
     allow: Callable[[Change], None],
+    addresses: Optional[Dict[str, List[str]]] = None,
 ) -> Emulation:
     """Store the host list and one trail entry together.
 
-    ``hosts`` replaces what is stored; None leaves it as it is. ``allow`` is
+    ``hosts`` and ``addresses`` each replace what is stored; None leaves it as it
+    is. An address is keyed by a host listed after the change. ``allow`` is
     called with what changes while the row is locked, and raises to refuse it:
     adding is a person's act, removing is not.
     """
@@ -167,7 +268,7 @@ def update_emulation(
                 + ", ".join(repr(h) for h in bad),
             )
     try:
-        return _write_locked(actor, hosts, allow)
+        return _write_locked(actor, hosts, addresses, allow)
     except EmulationRefusal:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -177,6 +278,7 @@ def update_emulation(
 def _write_locked(
     actor: str,
     hosts: Optional[List[str]],
+    addresses: Optional[Dict[str, List[str]]],
     allow: Callable[[Change], None],
 ) -> Emulation:
     from core.auth import trail_events
@@ -188,11 +290,14 @@ def _write_locked(
             .with_for_update()
         ).scalar_one_or_none()
         current = _parse(row.value) if row is not None else DEFAULTS
-        updated = Emulation(
-            hosts=current.hosts if hosts is None else _unique(hosts, str.lower)
-        )
+        updated = proposed(current, hosts, addresses)
         change = diff(current, updated)
-        if not (change.adds or change.removes):
+        if not (
+            change.adds
+            or change.removes
+            or change.addresses_added
+            or change.addresses_removed
+        ):
             return current
         allow(change)
         value = dump(updated)
@@ -201,7 +306,7 @@ def _write_locked(
                 SystemConfig(
                     key=EMULATION_KEY,
                     value=value,
-                    description="The hosts emulators may run on",
+                    description="The hosts emulators may run on, and their addresses",
                     config_type="autonomy",
                     updated_by=actor,
                 )
@@ -216,6 +321,10 @@ def _write_locked(
             actor=actor,
             hosts_added=list(change.hosts_added) or None,
             hosts_removed=list(change.hosts_removed) or None,
+            addresses_added={h: list(a) for h, a in change.addresses_added.items()}
+            or None,
+            addresses_removed={h: list(a) for h, a in change.addresses_removed.items()}
+            or None,
         )
         return updated
 
