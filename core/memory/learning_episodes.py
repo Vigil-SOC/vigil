@@ -417,6 +417,16 @@ async def _emulation_by_id(run_id: str) -> Optional[Dict[str, Any]]:
     return await _score(run, await read_projection(run_id))
 
 
+async def emulation_as_it_stands(run_id: str) -> Optional[Dict[str, Any]]:
+    """``run_id`` scored now, finished or not (the calling agent's own run,
+    #5373), concluded now so it reads newest. None for no run or no steps."""
+    run = WorkflowRunService().get_run(run_id)
+    if not isinstance(run, Mapping):
+        return None
+    now = datetime.now(timezone.utc)
+    return await _score({**run, "finished_at": now}, await read_projection(run_id))
+
+
 def _strip_emulation(episode: Dict[str, Any]) -> Dict[str, Any]:
     """Drop host, ip, user, and command from steps, missed and set-aside steps, and
     the hosts and handles the run's notes name. Citations stay."""

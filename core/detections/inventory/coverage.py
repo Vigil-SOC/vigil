@@ -289,8 +289,16 @@ LAYER_SOURCE = (
     "loglm when LogLM findings exist in the window, and the combined row last. "
     "Probe is never a layer; a source with findings and no labels is listed under "
     "unlabelled. Evidence is the compose emulation runs finished in the last "
-    "window_days days, each step scored as the coverage report scores it (steps "
-    "scored unknown count toward nothing). A step's citation credits a SIEM row "
+    "window_days days and, when the calling agent reads it through its own "
+    "coverage tool, that agent's own run as it stands though unfinished (marked "
+    "in_progress, read as of now; a step that ended under 30 minutes ago reads "
+    "unknown). Each step is scored as the coverage report scores it. A step "
+    "scored unknown counts toward nothing, but each technique row's unknown gives "
+    "the steps scored unknown in the newest run that tried it, each with its "
+    "host and reason, whether or not that run scored other steps; emulation."
+    "set_aside gives, per run, the steps its emulators reported that were never "
+    "scored, with why, and the handles still unfinished. A step's citation "
+    "credits a SIEM row "
     "only when it resolves to an active rule version whose rule declares the "
     "step's technique at parent level (Caught's rule); it credits an alert source "
     "or LogLM only when the cited finding's own predictions hold that technique at "
@@ -306,9 +314,12 @@ LAYER_SOURCE = (
     "combined row counts a step caught when any checked layer credited it, and is "
     "not_observable only when every shown layer is. A layer whose read failed "
     "reads not_checked with the reason and counts toward nothing. Measures are "
-    "counts: validated per row, loglm_lift (only with a loglm row), validated by "
-    "exactly one layer, present and never validated, and not observable by any "
-    "layer. Each layer row also gives judged_real: its findings created in the "
+    "counts: validated per row; lift, per layer, the techniques the combined row "
+    "validates that it would not with that layer left out, and "
+    "validated_only_by naming them (a not_checked layer adds nothing); "
+    "loglm_lift (only with a loglm row, equal to lift's loglm); validated by "
+    "exactly one layer; present and never validated; not observable by any "
+    "layer; and unknown_steps, the rows' unknown steps summed. Each layer row also gives judged_real: its findings created in the "
     "window, how many carry a determination, how many of those were judged real "
     "and not real, and whether a person or an agent made the winning one, read "
     "with the Accurate check's own readers (a noise mark, or a closed Case's "
@@ -342,6 +353,11 @@ class _Run:
     at: datetime
     steps: List[_Step] = field(default_factory=list)  # scored (not unknown)
     techniques: Set[str] = field(default_factory=set)  # every emulated one
+    # Steps scored unknown, (technique, host, reason): reported, credited nowhere.
+    unknown: List[Tuple[str, Optional[str], str]] = field(default_factory=list)
+    set_aside: List[Any] = field(default_factory=list)
+    unfinished: List[Any] = field(default_factory=list)
+    live: bool = False  # the calling agent's own run, read before it finished
 
 
 def _parent(technique: str) -> str:
@@ -354,20 +370,30 @@ def _toward(t: str, technique: str) -> bool:
     return t == technique or _parent(t) == technique
 
 
-def _runs(episodes: List[Dict[str, Any]]) -> List[_Run]:
-    """Each episode's scored steps, newest run first."""
+def _runs(episodes: List[Dict[str, Any]], live: Optional[str] = None) -> List[_Run]:
+    """Each episode's steps and notes, newest run first; ``live`` is the id of
+    the calling agent's unfinished run, if one was added."""
     runs = []
     for episode in episodes:
         when = catalog._when(episode.get("concluded_at"))
+        payload = episode["payload"]
         run = _Run(
             str(episode["investigation_id"]),
             when or datetime.min.replace(tzinfo=timezone.utc),
+            set_aside=list(payload.get("set_aside") or []),
+            unfinished=list(payload.get("unfinished") or []),
+            live=str(episode["investigation_id"]) == live,
         )
-        for row in episode["payload"].get("techniques") or []:
+        for row in payload.get("techniques") or []:
             technique = str(row["technique_id"]).strip().upper()
             run.techniques.add(technique)
             for step in row.get("steps") or []:
-                if not isinstance(step, dict) or step.get("verdict") == "unknown":
+                if not isinstance(step, dict):
+                    continue
+                if step.get("verdict") == "unknown":
+                    run.unknown.append(
+                        (technique, step.get("hostname"), str(step.get("reason") or ""))
+                    )
                     continue
                 cites = [
                     (str(c["finding_id"]), str(c.get("data_source") or ""))
@@ -623,9 +649,38 @@ def _run_evidence(
         "run_id": None if restricted else run.run_id,
         **({"restricted": True} if restricted else {}),
         "finished_at": run.at.isoformat(),
+        **({"in_progress": True} if run.live else {}),
         "hosts": sorted({s.host for s in steps if s.host}),
         "steps_caught": caught,
         "steps_run": len(steps),
+    }
+
+
+def _run_id(run: _Run, hidden: Set[str]) -> Dict[str, Any]:
+    """The run's id, or only that it is restricted (counted, not named)."""
+    if run.run_id in hidden:
+        return {"run_id": None, "restricted": True}
+    return {"run_id": run.run_id}
+
+
+def _unknown(runs: List[_Run], technique: str, hidden: Set[str]) -> Dict[str, Any]:
+    """The steps scored unknown in the newest run that tried ``technique``,
+    each with its reason, whether or not that run scored any of its steps."""
+    run = next(
+        (r for r in runs if any(_toward(t, technique) for t in r.techniques)), None
+    )
+    if run is None:
+        return {"steps": 0}
+    reasons = [
+        {"technique": t, "host": host, "reason": reason}
+        for t, host, reason in run.unknown
+        if _toward(t, technique)
+    ]
+    return {
+        "steps": len(reasons),
+        "reasons": reasons,
+        **_run_id(run, hidden),
+        **({"in_progress": True} if run.live else {}),
     }
 
 
@@ -686,7 +741,8 @@ def _by_layer(
     columns = {_label(t): t for t in order}
     rank = {t: i for i, t in enumerate(order)}
     rows = []
-    without_loglm = 0  # combined validated with the loglm row left out
+    # Per layer, the techniques the combined row validates only with it in.
+    only: Dict[str, List[str]] = {layer: [] for layer in layers}
     for technique in wanted:
         known = by_id.get(technique)
         name, tactic = (
@@ -760,11 +816,19 @@ def _by_layer(
             cells[layer] = {"state": state, **({"marks": marks} if marks else {})}
             cells[layer]["evidence"] = evidence
         cells[COMBINED] = _combined(cells, scored, reads["hidden"])
-        if LOGLM in cells:
-            without = _combined(cells, scored, reads["hidden"], without=LOGLM)
-            without_loglm += without["state"] == "validated"
+        if cells[COMBINED]["state"] == "validated":
+            for layer in layers:
+                without = _combined(cells, scored, reads["hidden"], without=layer)
+                if without["state"] != "validated":
+                    only[layer].append(technique)
         rows.append(
-            {"technique": technique, "name": name, "tactic": tactic, "layers": cells}
+            {
+                "technique": technique,
+                "name": name,
+                "tactic": tactic,
+                "layers": cells,
+                "unknown": _unknown(runs, technique, reads["hidden"]),
+            }
         )
     rows.sort(key=lambda r: (rank.get(r["tactic"], len(order)), r["technique"]))
 
@@ -788,9 +852,13 @@ def _by_layer(
         "not_observable": sum(
             "not_observable" in r["layers"][COMBINED].get("marks", ()) for r in rows
         ),
+        # What the layers together would lose without each one, and which.
+        "lift": {layer: len(only[layer]) for layer in layers},
+        "validated_only_by": {layer: sorted(only[layer]) for layer in layers},
+        "unknown_steps": sum(r["unknown"]["steps"] for r in rows),
     }
     if LOGLM in layers:
-        measures["loglm_lift"] = count(COMBINED, "validated") - without_loglm
+        measures["loglm_lift"] = measures["lift"][LOGLM]
     rule_of = reads["rule_of"]
     judged, unresolved = reads["judged"] or ({}, None)
     if unresolved is not None:  # a SIEM the map has no row for is no row either
@@ -830,6 +898,17 @@ def _by_layer(
         "emulation": {
             "runs": len(runs),
             **({"error": emulation_error} if emulation_error else {}),
+            # What each run's emulators reported that was never scored, and why.
+            "set_aside": [
+                {
+                    **_run_id(run, reads["hidden"]),
+                    "finished_at": run.at.isoformat(),
+                    **({"in_progress": True} if run.live else {}),
+                    "set_aside": run.set_aside,
+                    "unfinished": run.unfinished,
+                }
+                for run in runs
+            ],
             **(
                 {
                     "note": (
@@ -931,11 +1010,16 @@ async def by_layer(
     report: Dict[str, Any],
     scope: str = "all",
     techniques: Optional[Iterable[str]] = None,
+    run_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """The map by layer for ``scope`` or the ``techniques`` given, from
-    ``report`` (``coverage()``) and the window's compose emulation runs."""
+    ``report`` (``coverage()``) and the window's compose emulation runs, plus
+    ``run_id`` (the calling agent's own run) scored as it stands though unfinished."""
     from core.detections.inventory import caught
-    from core.memory.learning_episodes import emulation_episodes
+    from core.memory.learning_episodes import (
+        emulation_as_it_stands,
+        emulation_episodes,
+    )
 
     wanted = technique_ids(techniques or ())
     if wanted:
@@ -969,7 +1053,16 @@ async def by_layer(
         )
     except Exception as exc:  # noqa: BLE001 -- every layer reads not checked
         episodes, error = [], f"the emulation runs could not be read: {exc}"
-    runs = _runs(episodes)
+    live = None
+    if run_id and not any(e["investigation_id"] == run_id for e in episodes):
+        try:  # a run that just finished is already in the window, once
+            mine = await emulation_as_it_stands(run_id)
+        except Exception as exc:  # noqa: BLE001 -- the window reads without it
+            logger.warning("Coverage by layer: run %s not read: %s", run_id, exc)
+            mine = None
+        if mine:
+            episodes, live = [*episodes, mine], run_id
+    runs = _runs(episodes, live)
     if scope == "emulated":
         wanted = sorted({t for r in runs for t in r.techniques})
     elif scope == "all":
@@ -983,12 +1076,14 @@ async def read(
     layers: bool = False,
     scope: str = "all",
     techniques: Optional[Iterable[str]] = None,
+    run_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """``coverage()``, with ``by_layer`` added only when asked for (``layers``,
     a scope other than all, or a techniques list). A bad id raises ValueError
-    before anything is read."""
+    before anything is read. ``run_id`` is the calling agent's unfinished run,
+    read into ``by_layer``; only the agents' own tool passes one."""
     techniques = technique_ids(techniques or ())
     report = await asyncio.to_thread(coverage)
     if layers or scope != "all" or techniques:
-        report["by_layer"] = await by_layer(report, scope, techniques)
+        report["by_layer"] = await by_layer(report, scope, techniques, run_id)
     return report
