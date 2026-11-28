@@ -32,6 +32,9 @@ export interface WfRun {
   workflow_name?: string | null
   workflow_version?: number | null
   trigger_context?: Record<string, unknown> | null
+  /** A dismissal's whole score with its close check: closed (with bar), held (with reason), or
+   *  held_by_bar (with reason and bar). Null on a run that never dismissed. */
+  step_score?: Record<string, unknown> | null
 }
 
 export function fmtDuration(ms?: number | null): string {
