@@ -1010,10 +1010,13 @@ async def by_layer(
     scope: str = "all",
     techniques: Optional[Iterable[str]] = None,
     run_id: Optional[str] = None,
+    with_emulated: bool = False,
 ) -> Dict[str, Any]:
     """The map by layer for ``scope`` or the ``techniques`` given, from
     ``report`` (``coverage()``) and the window's compose emulation runs, plus
-    ``run_id`` (the calling agent's own run) scored as it stands though unfinished."""
+    ``run_id`` (the calling agent's own run) scored as it stands though unfinished.
+    ``with_emulated`` widens scope all by every technique emulated in the window
+    that no map row already counts, the body a Day 1 record keeps."""
     from core.detections.inventory import caught
     from core.memory.learning_episodes import (
         emulation_as_it_stands,
@@ -1066,9 +1069,72 @@ async def by_layer(
         wanted = sorted({t for r in runs for t in r.techniques})
     elif scope == "all":
         wanted = [row["technique"] for row in report["techniques"]]
+        if with_emulated:
+            emulated = sorted({t.strip().upper() for r in runs for t in r.techniques})
+            wanted += [t for t in emulated if not any(_toward(t, w) for w in wanted)]
     since = utcnow() - timedelta(days=caught.LOOKBACK_DAYS)
     body = await asyncio.to_thread(_by_layer, report, wanted, runs, error, since)
     return {**head, **body, "source": LAYER_SOURCE}
+
+
+def withhold_runs(body: Any, session: Any = None) -> Any:
+    """A copy of a kept by-layer body for this reader: each run id it names
+    (cell evidence, newest and older runs, unknown steps, emulation.set_aside)
+    that the reader cannot read (``run_hidden``) reads ``run_id: null,
+    restricted: true``, as ``_run_evidence`` writes it. A failed check
+    withholds every id."""
+    from core.workflows.workflow_run_service import run_hidden
+
+    ids: Set[str] = set()
+
+    def collect(node: Any) -> None:
+        if isinstance(node, dict):
+            if isinstance(node.get("run_id"), str):
+                ids.add(node["run_id"])
+            for value in node.values():
+                collect(value)
+        elif isinstance(node, list):
+            for value in node:
+                collect(value)
+
+    collect(body)
+    hidden = set()
+    if ids:
+        try:
+            if session is not None:
+                hidden = {r for r in ids if run_hidden(session, r)}
+            else:
+                with get_db_manager().session_scope() as own:
+                    hidden = {r for r in ids if run_hidden(own, r)}
+        except Exception as exc:  # noqa: BLE001 -- withheld, not shown
+            logger.warning("Kept by-layer body: run ids not checked: %s", exc)
+            hidden = ids
+
+    def copy(node: Any) -> Any:
+        if isinstance(node, dict):
+            out = {k: copy(v) for k, v in node.items()}
+            if out.get("run_id") in hidden:
+                out.update(run_id=None, restricted=True)
+            return out
+        if isinstance(node, list):
+            return [copy(v) for v in node]
+        return node
+
+    return copy(body)
+
+
+def _narrowed(body: Dict[str, Any], wanted: Optional[Set[str]]) -> Dict[str, Any]:
+    """``body`` with only the technique rows in ``wanted`` (all when None)."""
+    if wanted is None:
+        return body
+    rows = [r for r in body.get("techniques") or [] if r.get("technique") in wanted]
+    return {**body, "techniques": rows}
+
+
+def _kept(record_id: Optional[str], compare_to: Optional[str]) -> Dict[str, Any]:
+    from core.reporting.day1 import kept_layers
+
+    return {r: kept_layers(r) for r in (record_id, compare_to) if r}
 
 
 async def read(
@@ -1076,13 +1142,74 @@ async def read(
     scope: str = "all",
     techniques: Optional[Iterable[str]] = None,
     run_id: Optional[str] = None,
+    compare_to: Optional[str] = None,
+    record_id: Optional[str] = None,
+    history: bool = False,
 ) -> Dict[str, Any]:
     """``coverage()``, with ``by_layer`` added only when asked for (``layers``,
-    a scope other than all, or a techniques list). A bad id raises ValueError
-    before anything is read. ``run_id`` is the calling agent's unfinished run,
-    read into ``by_layer``; only the agents' own tool passes one."""
+    a scope other than all, a techniques list, or any of the three below). A
+    bad id raises ValueError before anything is read. ``run_id`` is the calling
+    agent's unfinished run, read into ``by_layer``; only the agents' own tool
+    passes one.
+
+    ``record_id`` makes ``by_layer`` that Day 1 record's kept body instead of
+    the live read (narrowed by ``techniques``; scope must stay all).
+    ``compare_to`` adds ``comparison``: that older record's kept body against
+    the newer side, cell by cell. ``history`` adds each technique's state per
+    layer in the newest kept records. Scope all reads with every technique
+    emulated in the window whenever it is compared or has history, as kept
+    bodies do. An unknown record id raises LookupError; one that is not a Day 1
+    record, or keeps no by-layer body, ValueError. Run ids in a kept body are
+    re-checked for the reader."""
+    from core.reporting.day1 import layers_comparison, layers_history
+
     techniques = technique_ids(techniques or ())
+    if record_id and scope != "all":
+        raise ValueError(
+            "record_id reads a kept body: narrow it with techniques, not scope"
+        )
+    kept = await asyncio.to_thread(_kept, record_id, compare_to)
     report = await asyncio.to_thread(coverage)
-    if layers or scope != "all" or techniques:
-        report["by_layer"] = await by_layer(report, scope, techniques, run_id)
+    if not (
+        layers or scope != "all" or techniques or compare_to or record_id or history
+    ):
+        return report
+    wanted = set(techniques) if techniques else None
+    if record_id:
+        newer = kept[record_id]
+        body = {
+            **await asyncio.to_thread(withhold_runs, _narrowed(newer["body"], wanted)),
+            "record": {
+                "record_id": newer["record_id"],
+                "recorded_at": newer["recorded_at"],
+            },
+        }
+    else:
+        body = await by_layer(
+            report,
+            scope,
+            techniques,
+            run_id,
+            with_emulated=bool(compare_to or history),
+        )
+    rows = [r["technique"] for r in body.get("techniques") or []]
+    if compare_to:
+        older = kept[compare_to]
+        # A narrower newer side is compared on its own techniques only.
+        narrow = wanted or (None if body.get("scope", "all") == "all" else set(rows))
+        result = layers_comparison(
+            {**body, "techniques": body.get("techniques") or []},
+            _narrowed(older["body"], narrow),
+        )
+        body["comparison"] = {
+            "newer": body.get("record") or {"live": True},
+            "older": {
+                "record_id": older["record_id"],
+                "recorded_at": older["recorded_at"],
+            },
+            **result,
+        }
+    if history:
+        body["history"] = await asyncio.to_thread(layers_history, techniques or rows)
+    report["by_layer"] = body
     return report

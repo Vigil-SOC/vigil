@@ -4609,7 +4609,11 @@ export interface paths {
          *     many were judged and how many of those judged real, by person or agent,
          *     from the determinations the Accurate check reads (noise marks and closed
          *     Cases); emulation-raised findings counted apart; unknown under 20 judged.
-         *     Read-only.
+         *     ``record_id`` reads a Day 1 record's kept by-layer body instead of the live
+         *     read; ``compare_to`` (an older Day 1 record id) adds ``comparison``, each
+         *     cell improved, regressed, newly or no longer scored, counted; ``history``
+         *     adds each technique's state per layer in the 10 newest kept records. A run
+         *     id on a Case the reader can't read is withheld. Read-only.
          */
         get: operations["get_api_detection-rules_coverage"];
         put?: never;
@@ -16110,6 +16114,10 @@ export interface components {
         LayerCounts: {
             /** Improved */
             improved: number;
+            /** Newly Scored */
+            newly_scored: number;
+            /** No Longer Scored */
+            no_longer_scored: number;
             /** Not Compared */
             not_compared: number;
             /** Regressed */
@@ -16120,14 +16128,14 @@ export interface components {
         /** LayerMove */
         LayerMove: {
             /** After */
-            after: string;
+            after?: string | null;
             /** Before */
-            before: string;
+            before?: string | null;
             /**
              * Kind
              * @enum {string}
              */
-            kind: "improved" | "regressed";
+            kind: "improved" | "regressed" | "newly_scored" | "no_longer_scored";
             /** Layer */
             layer: string;
             /** Name */
@@ -28651,6 +28659,9 @@ export interface operations {
                 by_layer?: boolean;
                 scope?: "all" | "emulated" | "intel";
                 techniques?: string[] | null;
+                compare_to?: string | null;
+                record_id?: string | null;
+                history?: boolean;
             };
             header?: {
                 authorization?: string | null;

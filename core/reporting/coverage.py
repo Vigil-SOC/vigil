@@ -416,13 +416,15 @@ def _suffix(value: Any) -> str:
 
 
 def by_layer() -> dict[str, Any]:
-    """The by-layer read (scope all) as stored figures, without its source line.
+    """The by-layer read (scope all, plus every technique emulated in the
+    window, so a technique every layer missed still has a row) as stored
+    figures, without its source line.
 
     Read after :func:`produce`, so it sees the rule checks that run refreshed.
     It applies no demo filter; neither does the rest of this module.
     """
     from core.detections.inventory.coverage import by_layer as read_by_layer
 
-    body = asyncio.run(read_by_layer(technique_coverage(), "all"))
+    body = asyncio.run(read_by_layer(technique_coverage(), "all", with_emulated=True))
     body.pop("source", None)
     return body

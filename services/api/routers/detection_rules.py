@@ -589,6 +589,9 @@ async def get_coverage(
     by_layer: bool = False,
     scope: Literal["all", "emulated", "intel"] = "all",
     techniques: Optional[List[str]] = Query(default=None),
+    compare_to: Optional[str] = None,
+    record_id: Optional[str] = None,
+    history: bool = False,
 ):
     """ATT&CK coverage by technique and SIEM: each technique an active rule
     declares or an alert shows, proven (an active SIEM copy passes Runs and
@@ -600,14 +603,25 @@ async def get_coverage(
     many were judged and how many of those judged real, by person or agent,
     from the determinations the Accurate check reads (noise marks and closed
     Cases); emulation-raised findings counted apart; unknown under 20 judged.
-    Read-only."""
+    ``record_id`` reads a Day 1 record's kept by-layer body instead of the live
+    read; ``compare_to`` (an older Day 1 record id) adds ``comparison``, each
+    cell improved, regressed, newly or no longer scored, counted; ``history``
+    adds each technique's state per layer in the 10 newest kept records. A run
+    id on a Case the reader can't read is withheld. Read-only."""
     from core.detections.inventory import coverage
 
     try:
         wanted = coverage.technique_ids(techniques or ())
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
-    return await coverage.read(by_layer, scope, wanted)
+    try:
+        return await coverage.read(
+            by_layer, scope, wanted, None, compare_to, record_id, history
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("/overlay-only")
