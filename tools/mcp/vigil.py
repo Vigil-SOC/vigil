@@ -2120,6 +2120,114 @@ def approve_detection_rule(
         return jdump({"error": str(exc)})
 
 
+# --- Engagements: an attack Vigil did not start (#5396) ------------------------
+
+
+def _engagement_call(fn, *args) -> str:
+    """Call core.detections.engagements as the bound caller; a refusal is an error."""
+    from core.detections import engagements
+
+    username = actor()
+    try:
+        return jdump(
+            getattr(engagements, fn)((username, acting_principal() or username), *args)
+        )
+    except (LookupError, ValueError) as exc:
+        return jdump({"error": str(exc)})
+
+
+@tool("Record an engagement")
+@requires("detections.write")
+def record_engagement(
+    name: Annotated[str, Field(min_length=1, max_length=200)],
+    start: str,
+    end: str,
+    scope: Optional[list[str]] = None,
+    attacker: Optional[list[str]] = None,
+    emulation_hosts: Optional[list[str]] = None,
+) -> str:
+    """Record a red team or other outside attack on your own estate: its window
+    (``start``/``end``, ISO 8601), its ``scope`` as site selectors (``cidr:10.0.0.0/24``
+    or an Entity Key such as ``host:web-01``), listed emulation hosts to add to
+    the scope, and the addresses or hosts the ``attacker`` runs from. It authorizes
+    nothing and starts nothing. The answer names every declared crown jewel the
+    scope touches (``crown_jewels``); none is refused. Audited as you."""
+    return _engagement_call(
+        "record", name, start, end, scope or [], attacker or [], emulation_hosts or []
+    )
+
+
+@tool("Change an engagement", destructive=True)
+@requires("detections.write")
+def change_engagement(
+    engagement_id: str,
+    name: Optional[str] = None,
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+    scope: Optional[list[str]] = None,
+    attacker: Optional[list[str]] = None,
+    emulation_hosts: Optional[list[str]] = None,
+) -> str:
+    """Change an engagement's name, window, scope (replaced; ``emulation_hosts``
+    adds to it) or attacker list; fields left out stay. A new window or scope
+    sorts every stored step again and scores those it now keeps. Audited as you."""
+    return _engagement_call(
+        "change",
+        engagement_id,
+        name,
+        start,
+        end,
+        scope,
+        attacker,
+        emulation_hosts or [],
+    )
+
+
+@tool("End an engagement", destructive=True)
+@requires("detections.write")
+def end_engagement(engagement_id: str) -> str:
+    """End an engagement now: its end moves to now when later. Steps may still be
+    imported. Audited as you."""
+    return _engagement_call("end", engagement_id)
+
+
+@tool("Import engagement steps")
+@requires("detections.write")
+def import_engagement_steps(engagement_id: str, steps: list[dict[str, Any]]) -> str:
+    """Import the attacker's own record of what it did, in the published step shape
+    (docs/emulators.md): ``id``, ``technique_id``, ``hostname`` and/or ``address``,
+    ``started_at``/``ended_at``, ``exit``, ``campaign``; ``parent``, ``agent`` and
+    ``action`` are kept as evidence. Up to 2,000 per call and 20,000 per engagement,
+    refused whole over either; a step reported again under its ``id`` replaces the
+    stored one. A step outside the window or scope, or with a technique that is not
+    an ATT&CK id, is set aside with its reason; a step with no ``exit`` reads
+    unknown. Answers how many were taken, set aside and refused. Audited as you."""
+    return _engagement_call("import_steps", engagement_id, steps)
+
+
+@tool("Read an engagement", reads=True)
+@requires("detections.read")
+def get_engagement(
+    engagement_id: Optional[str] = None,
+    offset: int = 0,
+    limit: int = 100,
+    verdict: Optional[Literal["rule", "loglm", "both", "missed", "unknown"]] = None,
+) -> str:
+    """With no ``engagement_id``, the newest engagements. With one: the engagement,
+    its kept steps counted by verdict with a page of them (``offset``/``limit``,
+    at most 500, optionally one ``verdict``), what was set aside and why, and what
+    each layer raised in its window naming an in-scope entity or a declared
+    attacker address (counts by data_source and the newest finding ids)."""
+    from core.detections import engagements
+
+    try:
+        if not engagement_id:
+            return jdump(engagements.list_engagements(limit))
+        return jdump(engagements.read(engagement_id, offset, limit, verdict))
+    except (LookupError, ValueError) as exc:
+        return jdump({"error": str(exc)})
+
+
 # --- Rule libraries: rules imported from a git repo (#5116) -------------------
 
 

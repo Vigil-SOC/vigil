@@ -531,6 +531,14 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "emulation.unlisted_host": lambda p: f"{p.get('tool') or 'An emulator'} reported steps "
     f"on hosts not listed for emulation: {', '.join(p.get('hosts') or []) or 'unknown'}",
     "detections.rule_staged": _staged,
+    # Engagements (core/detections/engagements.py)
+    "engagement.recorded": lambda p: f"Recorded engagement {p.get('name') or ''}".strip(),
+    "engagement.changed": lambda p: "Changed engagement"
+    + _fields(list(p.get("changed") or {})),
+    "engagement.ended": "Ended an engagement",
+    "engagement.steps_imported": lambda p: f"Imported {p.get('taken') or 0} engagement "
+    f"step{'' if p.get('taken') == 1 else 's'} ({p.get('set_aside') or 0} set aside, "
+    f"{p.get('refused') or 0} refused)",
     "detections.proposal_rejected": lambda p: "Dismissed detection proposal"
     + (f" {p['proposal_id']}" if p.get("proposal_id") else "")
     + (f" for {p['technique']}" if p.get("technique") else ""),

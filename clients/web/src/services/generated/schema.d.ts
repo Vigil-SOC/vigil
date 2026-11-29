@@ -4649,6 +4649,101 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/detection-rules/engagements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Engagements
+         * @description The newest engagements, each with its kept and set-aside step counts.
+         */
+        get: operations["get_api_detection-rules_engagements"];
+        put?: never;
+        /**
+         * Record Engagement
+         * @description Record an engagement. It authorizes nothing. The answer names every
+         *     declared crown jewel its scope touches; none is refused. Audited.
+         */
+        post: operations["post_api_detection-rules_engagements"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/detection-rules/engagements/{engagement_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Engagement
+         * @description The engagement; its kept steps counted by verdict, with one page of them;
+         *     what was set aside and why; and what each layer raised in its window naming
+         *     an in-scope entity or a declared attacker address. Steps unknown for LAG or
+         *     a cut-off read are scored again first; every other verdict is as stored.
+         */
+        get: operations["get_api_detection-rules_engagements_engagement_id"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change Engagement
+         * @description Change an engagement. A new window or scope sorts every stored step again
+         *     and scores the ones it now keeps. Audited.
+         */
+        patch: operations["patch_api_detection-rules_engagements_engagement_id"];
+        trace?: never;
+    };
+    "/api/detection-rules/engagements/{engagement_id}/end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * End Engagement
+         * @description End an engagement now; steps may still be imported. Audited.
+         */
+        post: operations["post_api_detection-rules_engagements_engagement_id_end"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/detection-rules/engagements/{engagement_id}/steps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Engagement Steps
+         * @description Import the attacker's steps: up to 2,000 per post and 20,000 per
+         *     engagement, refused whole over either with the count and limit named. Says
+         *     how many were taken, set aside and refused. Audited.
+         */
+        post: operations["post_api_detection-rules_engagements_engagement_id_steps"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/detection-rules/gaps-run": {
         parameters: {
             query?: never;
@@ -14405,6 +14500,51 @@ export interface components {
              * @default false
              */
             signed_out: boolean;
+        };
+        /**
+         * EngagementChange
+         * @description Only the fields given change; ``emulation_hosts`` adds to the scope.
+         */
+        EngagementChange: {
+            /** Attacker */
+            attacker?: string[] | null;
+            /** Emulation Hosts */
+            emulation_hosts?: string[];
+            /** End */
+            end?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Scope */
+            scope?: string[] | null;
+            /** Start */
+            start?: string | null;
+        };
+        /**
+         * EngagementRequest
+         * @description An engagement's window, scope (site selectors: ``cidr:`` or an Entity
+         *     Key), listed emulation hosts added to it, and where the attacker runs from.
+         */
+        EngagementRequest: {
+            /** Attacker */
+            attacker?: string[];
+            /** Emulation Hosts */
+            emulation_hosts?: string[];
+            /** End */
+            end: string;
+            /** Name */
+            name: string;
+            /** Scope */
+            scope?: string[];
+            /** Start */
+            start: string;
+        };
+        /**
+         * EngagementSteps
+         * @description Steps in the published step shape (docs/emulators.md).
+         */
+        EngagementSteps: {
+            /** Steps */
+            steps: unknown[];
         };
         /**
          * EntityContext
@@ -28703,6 +28843,218 @@ export interface operations {
         requestBody: {
             content: {
                 "multipart/form-data": components["schemas"]["Body_import_detection_skill_api_detection_rules_detection_skill_import_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_detection-rules_engagements": {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_detection-rules_engagements": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EngagementRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_detection-rules_engagements_engagement_id": {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+                verdict?: ("rule" | "loglm" | "both" | "missed" | "unknown") | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                engagement_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "patch_api_detection-rules_engagements_engagement_id": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                engagement_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EngagementChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_detection-rules_engagements_engagement_id_end": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                engagement_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_detection-rules_engagements_engagement_id_steps": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                engagement_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EngagementSteps"];
             };
         };
         responses: {
