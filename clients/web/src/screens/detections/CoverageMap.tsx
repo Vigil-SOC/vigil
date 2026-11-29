@@ -37,12 +37,12 @@ function caughtIn(cell: CoverageCell, lens: Lens): number {
   return lens === 'all' ? cell.caught : cell.siems[lens]?.caught ?? 0
 }
 
-/** "caught, stale" and the newest pass's day, beside a stale technique's caught count. */
-function staleNote(cell: CoverageCell): string {
-  if (!cell.caught_stale) return ''
+/** ", stale" and the newest pass's day, beside a stale technique's caught count. */
+function StaleNote({ cell }: { cell: CoverageCell }) {
+  if (!cell.caught_stale) return null
   const at = cell.caught_at ? new Date(cell.caught_at) : null
-  const day = at && !Number.isNaN(at.getTime()) ? ` ${at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })}` : ''
-  return `, stale${day}`
+  const day = at && !Number.isNaN(at.getTime()) ? at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : ''
+  return <span className="de-cell-stale">, stale{day && <> <span className="de-cell-day">{day}</span></>}</span>
 }
 
 function plural(count: number, one: string, many = `${one}s`): string {
@@ -189,7 +189,7 @@ function Cell({ cell, lens, on, onSelect, extra }: { cell: CoverageCell; lens: L
   return (
     <button type="button" className={`de-cell ${state}${on ? ' on' : ''}`} aria-pressed={on} title={stateName(state, lens)} onClick={() => onSelect(cell.technique)}>
       <b>{cell.name}</b>
-      <span className="x1-mono">{cell.technique}{rules ? ` · ${rules}` : ''}{caught > 0 && <span className="de-cell-caught"> · {caught} caught</span>}{caught > 0 && cell.caught_stale && <span className="de-cell-stale">{staleNote(cell)}</span>}{extra ? ` · ${extra}` : ''}</span>
+      <span className="x1-mono">{cell.technique}{rules ? ` · ${rules}` : ''}{caught > 0 && <span className="de-cell-caught"> · {caught} caught</span>}{caught > 0 && <StaleNote cell={cell} />}{extra ? ` · ${extra}` : ''}</span>
     </button>
   )
 }
@@ -303,7 +303,7 @@ function CellDetail({ cell }: { cell: CoverageCell }) {
   return (
     <div className="de-cov-detail" data-testid="coverage-cell">
       <div className="de-cov-detail-head">
-        <b>{cell.name} <span className="x1-mono x1-muted">{cell.technique}</span> · {STATES[cell.state]}{cell.caught > 0 && <span className="de-cell-caught"> · {plural(cell.caught, 'rule')} caught</span>}{cell.caught > 0 && cell.caught_stale && <span className="de-cell-stale">{staleNote(cell)}</span>}</b>
+        <b>{cell.name} <span className="x1-mono x1-muted">{cell.technique}</span> · {STATES[cell.state]}{cell.caught > 0 && <span className="de-cell-caught"> · {plural(cell.caught, 'rule')} caught</span>}{cell.caught > 0 && <StaleNote cell={cell} />}</b>
         <Emulate key={cell.technique} className="btn ghost" goal={`Emulate ${cell.technique} (${cell.name}) on a listed host and report whether any rule caught it. On the coverage map it is ${STATES[cell.state].toLowerCase()}, ${plural(cell.rules, 'active rule')}, ${cell.caught} caught${cell.caught_stale ? ', every catch stale' : ''}.`} />
       </div>
       <span className="x1-muted">

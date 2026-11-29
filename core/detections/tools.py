@@ -440,7 +440,8 @@ class SecurityDetectionsTools:
     async def emulate_next(self, **_kwargs: object) -> Dict:
         """The coverage map's techniques in the order to emulate next (no rule,
         unproven, proven with nothing caught, caught with every catch stale,
-        then the rest), as coverage() orders them. Says nothing about which tests an emulation runner holds."""
+        then the rest), as coverage() orders them. Says nothing about which
+        tests an emulation runner holds."""
         report = await asyncio.to_thread(coverage.coverage)
         rows = {row["technique"]: row for row in report["techniques"]}
         keys = (
