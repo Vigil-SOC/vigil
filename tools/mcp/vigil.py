@@ -2012,8 +2012,11 @@ async def get_detection_coverage(
     check reads (noise marks, proven or false_positive Case closes; a person's
     latest wins over an agent's); result unknown under 20 judged, never pass or
     fail. ``unresolved_findings`` counts elastic/splunk findings on no SIEM row.
-    Evidence is the last 30 days' finished compose emulation runs (an agent's
-    own coverage tool also reads its unfinished run; this does not). ``scope``: all (the map's techniques),
+    Evidence is the last 30 days' finished compose emulation runs and the
+    engagements that ended in them (from their stored verdicts, named by
+    ``engagement_id``, their paths one per campaign; ``get_engagement`` reads one
+    on its own) (an agent's own coverage tool also reads its unfinished run;
+    this does not). ``scope``: all (the map's techniques),
     emulated (those emulated in the window) or intel (those the connected
     threat intelligence names; says so when none is connected). ``techniques``
     (e.g. ["T1059", "T1003.001"]) answers for exactly those and implies
@@ -2222,23 +2225,37 @@ def import_engagement_steps(engagement_id: str, steps: list[dict[str, Any]]) -> 
 
 @tool("Read an engagement", reads=True)
 @requires("detections.read")
-def get_engagement(
+async def get_engagement(
     engagement_id: Optional[str] = None,
     offset: int = 0,
     limit: int = 100,
     verdict: Optional[Literal["rule", "loglm", "both", "missed", "unknown"]] = None,
+    compare_to: Optional[str] = None,
 ) -> str:
     """With no ``engagement_id``, the newest engagements. With one: the engagement,
-    its kept steps counted by verdict with a page of them (``offset``/``limit``,
-    at most 500, optionally one ``verdict``), what was set aside and why, and what
-    each layer raised in its window naming an in-scope entity or a declared
-    attacker address (counts by data_source and the newest finding ids)."""
+    its kept steps counted by verdict (unknown ones also by reason) with a page
+    of them (``offset``/``limit``, at most 500, optionally one ``verdict``), what
+    was set aside and why, what each layer raised in its window naming an
+    in-scope entity or a declared attacker address (counts by data_source and the
+    newest finding ids), ``by_layer`` (the map by layer over its own techniques,
+    from its stored verdicts) and ``paths``: one per ``campaign`` (the steps
+    naming none form one), steps in order of start with the layers crediting
+    each, ``depth`` before the first credited step, ``first_layers``,
+    ``seconds_to_first`` and the ``uncredited`` steps. A step with no technique
+    counts toward depth and credits nothing (cited, not credited: no technique);
+    an unknown step sits in place and counts toward nothing. ``compare_to``,
+    another engagement's id, adds ``comparison``: each cell against that
+    engagement's (improved, regressed, newly_scored, no_longer_scored),
+    ``scopes_equal`` with a line saying whether the scope selectors match, and
+    both sides' path figures side by side. Nothing about it is stored."""
     from core.detections import engagements
 
     try:
         if not engagement_id:
             return jdump(engagements.list_engagements(limit))
-        return jdump(engagements.read(engagement_id, offset, limit, verdict))
+        return jdump(
+            await engagements.result(engagement_id, offset, limit, verdict, compare_to)
+        )
     except (LookupError, ValueError) as exc:
         return jdump({"error": str(exc)})
 

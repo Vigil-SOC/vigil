@@ -272,20 +272,25 @@ def claim_of(
 
 def ledger_claims(since_days: int) -> List[Claim]:
     """Every Case and hunt Verdict concluded in the window, and every emulated step
-    of a compose run finished in it, as a claim. Blocking: call off the loop."""
+    of a compose run finished in it or kept step of an engagement ending in it, as
+    a claim. Blocking: call off the loop."""
     from core.detections.gaps import RULED_OUT, read_ledger
 
-    return [
-        claim_of(
-            f"{v['investigation_kind']}:{v['investigation_id']}",
-            v.get("entities") or {},
-            v["first_seen"],
-            v["last_seen"],
-            ruled_out=v["outcome"] in RULED_OUT,
-        )
-        for v in read_ledger(since_days)
-        if v.get("first_seen") and v.get("last_seen")
-    ] + asyncio.run(emulation_claims(since_days))
+    return (
+        [
+            claim_of(
+                f"{v['investigation_kind']}:{v['investigation_id']}",
+                v.get("entities") or {},
+                v["first_seen"],
+                v["last_seen"],
+                ruled_out=v["outcome"] in RULED_OUT,
+            )
+            for v in read_ledger(since_days)
+            if v.get("first_seen") and v.get("last_seen")
+        ]
+        + asyncio.run(emulation_claims(since_days))
+        + engagement_claims(since_days)
+    )
 
 
 async def emulation_claims(since_days: int) -> List[Claim]:
@@ -312,6 +317,33 @@ async def emulation_claims(since_days: int) -> List[Claim]:
                         window[1],
                     )
                 )
+    return claims
+
+
+def engagement_claims(since_days: int) -> List[Claim]:
+    """One claim per kept step of each engagement ending in the window (its host
+    or address, started_at to ended_at), ref ``engagement:<id>``, never a run's."""
+    from core.detections import engagements
+
+    end = datetime.now(timezone.utc)
+    claims = []
+    for episode in engagements.emulation_episodes(
+        end - timedelta(days=since_days), end
+    ):
+        payload = episode["payload"]
+        steps = [s for row in payload["techniques"] for s in row["steps"]]
+        for step in steps + payload["no_technique"]:
+            claims.append(
+                claim_of(
+                    f"engagement:{episode['engagement_id']}",
+                    {
+                        "hostnames": [step["hostname"]] if step.get("hostname") else [],
+                        "src_ips": [step["address"]] if step.get("address") else [],
+                    },
+                    datetime.fromisoformat(step["started_at"]),
+                    datetime.fromisoformat(step["ended_at"]),
+                )
+            )
     return claims
 
 
@@ -354,6 +386,12 @@ def run_claims(refs: Iterable[str], claims: Sequence[Claim]) -> List[Claim]:
     """The proven claims of the runs a gap names: one per Verdict, each with its
     own entities and window. Ruled-out and entity-less Verdicts are left out."""
     wanted = set(refs)
+    # A gap lists an engagement as an emulation; its claims name the engagement.
+    wanted |= {
+        "engagement:" + r.partition(":")[2]
+        for r in wanted
+        if r.startswith("emulation:")
+    }
     return [c for c in claims if c.ref in wanted and not c.ruled_out and not c.empty()]
 
 

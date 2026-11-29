@@ -13,7 +13,8 @@ the alert, so a version is never credited on alerts from before it existed.
 It passes only when its rule declares the step's technique, at parent level
 (T1059.001 ~ T1059): correlation is host, IP or user plus time, so without it
 any noisy rule on the host would pass. A pass records ``technique`` and ``at``,
-and from an emulation also ``hostname`` and ``run_id``.
+and from an emulation also ``hostname`` and ``run_id`` (``engagement_id`` for a
+step of an engagement, #5398).
 
 A catch newer than a version's stored result renews it: a pass gets the newer
 ``at``, ``technique`` and reason (a catch as old or older writes nothing, so a
@@ -95,6 +96,7 @@ class Evidence:
     finding_ids: List[str]
     hostname: Optional[str] = None
     run_id: Optional[str] = None
+    engagement: bool = False  # run_id is an engagement's id (#5398)
 
 
 @dataclass
@@ -105,6 +107,7 @@ class Miss:
     technique: str
     hostname: str
     run_id: str
+    engagement: bool = False
 
 
 @dataclass
@@ -117,6 +120,7 @@ class Step:
     run_id: str
     start: datetime
     end: datetime
+    engagement: bool = False
 
 
 @dataclass
@@ -183,6 +187,18 @@ def resolve_cited(
     return catalog.resolve_findings(session, findings, full=False)
 
 
+def _named(run_id: str, engagement: bool, host: Optional[str]) -> str:
+    """What an emulated step's text names: its compose run or its engagement."""
+    on = f" on {host}" if host else ""
+    if engagement:
+        return f"engagement {run_id} (red team engagement{on})"
+    return f"emulation {run_id} (compose run{on})"
+
+
+def _id_of(item: Any) -> Dict[str, str]:
+    return {("engagement_id" if item.engagement else "run_id"): item.run_id}
+
+
 def _from_runs(
     start: datetime, end: datetime
 ) -> Tuple[List[Evidence], List[Miss], List[Step]]:
@@ -192,8 +208,9 @@ def _from_runs(
 
     caught, missed, steps = [], [], []
     for episode in asyncio.run(emulation_episodes(start, end)):
-        at = _utc(episode.get("concluded_at"))
+        concluded = _utc(episode.get("concluded_at"))
         run_id = episode["investigation_id"]
+        engaged = bool(episode.get("engagement_id"))
         for row in episode["payload"].get("techniques") or []:
             for step in row.get("steps") or []:
                 host = step.get("hostname")
@@ -201,24 +218,28 @@ def _from_runs(
                 began, ended = (
                     catalog._when(step.get(k)) for k in ("started_at", "ended_at")
                 )
+                # An engagement may run for weeks: each step is dated by its own end.
+                at = (ended or concluded) if engaged else concluded
                 if verdict != "unknown" and host and began and ended:
                     steps.append(
-                        Step(at, row["technique_id"], host, run_id, began, ended)
+                        Step(
+                            at, row["technique_id"], host, run_id, began, ended, engaged
+                        )
                     )
                 if verdict in ("rule", "both"):
-                    on = f" on {host}" if host else ""
                     caught.append(
                         Evidence(
                             at,
                             {row["technique_id"]},
-                            f"emulation {run_id} (compose run{on})",
+                            _named(run_id, engaged, host),
                             _cited([step]),
                             host,
                             run_id,
+                            engaged,
                         )
                     )
                 elif verdict in ("missed", "loglm") and host:
-                    missed.append(Miss(at, row["technique_id"], host, run_id))
+                    missed.append(Miss(at, row["technique_id"], host, run_id, engaged))
     return caught, missed, steps
 
 
@@ -330,7 +351,7 @@ def judge(
             if e.hostname:
                 result["hostname"] = e.hostname
                 if e.run_id:
-                    result["run_id"] = e.run_id
+                    result.update(_id_of(e))
             elif stored.get("result") == "pass" and stored.get("hostname"):
                 # A Verdict renewing an emulation's pass keeps its host, so a later
                 # miss there still fails it; the reason now names the Verdict.
@@ -385,12 +406,12 @@ def judge(
             {
                 "result": "fail",
                 "reason": (
-                    f"fail: missed in emulation {miss.run_id} (compose run on "
-                    f"{miss.hostname}), {miss.technique}{_day(miss.at)}"
+                    f"fail: missed in {_named(miss.run_id, miss.engagement, miss.hostname)}, "
+                    f"{miss.technique}{_day(miss.at)}"
                 ),
                 "technique": miss.technique,
                 "hostname": miss.hostname,
-                "run_id": miss.run_id,
+                **_id_of(miss),
                 "at": miss.at.isoformat(),
             },
         )
@@ -477,12 +498,12 @@ async def _search(
                 out[(copy.rule_id, copy.version)] = {
                     "result": "pass",
                     "reason": (
-                        f"pass: caught in shadow in emulation {step.run_id} (compose "
-                        f"run on {step.hostname}), {step.technique}{_day(step.at)}"
+                        f"pass: caught in shadow in {_named(step.run_id, step.engagement, step.hostname)}, "
+                        f"{step.technique}{_day(step.at)}"
                     ),
                     "technique": step.technique,
                     "hostname": step.hostname,
-                    "run_id": step.run_id,
+                    **_id_of(step),
                     "at": step.at.isoformat(),
                     "shadow": True,
                 }
