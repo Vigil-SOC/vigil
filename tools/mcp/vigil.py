@@ -2433,7 +2433,8 @@ def list_runs(
 @requires("ai_chat.use")
 async def get_run(run_id: str) -> str:
     """A run's status. While paused, the pending approval ids it waits on; once
-    ended, its conclusion, citation refs and declared gaps."""
+    ended, its conclusion, citation refs, declared gaps and, for a dismissal, its
+    step_score: the whole score with its close check (closed, held or held_by_bar)."""
     from core.agents.projections import read_projection
     from core.workflows.workflow_run_service import (
         IN_FLIGHT_STATUSES,
@@ -2479,6 +2480,7 @@ async def get_run(run_id: str) -> str:
             disposition=folded.get("disposition") or value.get("disposition"),
             citations=[c for c in value.get("citations") or [] if isinstance(c, str)],
             declared_gaps=conclusion.get("declared_gaps"),
+            step_score=row.get("step_score"),
         )
         if out["reason"] == out["conclusion"]:
             del out["reason"]
