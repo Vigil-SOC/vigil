@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from core.config import REPO_ROOT, get_settings
+from core.response.step_confidence import FACTORS
 from core.frontmatter import (
     FrontmatterError,
     frontmatter_key_lines,
@@ -114,7 +115,7 @@ INTENT_FIELDS: Tuple[IntentField, ...] = (
         IntentField(
             f"confidence.{name}", f"ceiling.confidence_{name}", None, HIGHER_TIGHTER
         )
-        for name in ("precedent", "blind_spots", "run_quality")
+        for name in FACTORS
     ),
     IntentField(
         "investigate.enabled",

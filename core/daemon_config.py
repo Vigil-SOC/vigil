@@ -84,6 +84,9 @@ class CeilingConfig:
     confidence_precedent: bool = True
     confidence_blind_spots: bool = True
     confidence_run_quality: bool = True
+    confidence_proven_detection: bool = False
+    confidence_detector_score: bool = False
+    confidence_seen_before: bool = False
 
 
 @dataclass
