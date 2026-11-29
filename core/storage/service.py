@@ -11,9 +11,25 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
-from sqlalchemy import String, Text, and_
+from sqlalchemy import (
+    String,
+    Text,
+    and_,
+)
 from sqlalchemy import case as sql_case
-from sqlalchemy import cast, delete, distinct, exists, func, literal, or_, select, true
+from sqlalchemy import (
+    cast,
+    delete,
+    distinct,
+    exists,
+    func,
+    literal,
+    literal_column,
+    or_,
+    select,
+    text,
+    true,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import array as pg_array
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -37,6 +53,7 @@ from core.storage.models import (
     Investigation,
     case_findings,
 )
+from core.storage.models.finding import EVENT_END_IS_NUMBER, EVENT_END_MS
 from core.storage.schemas import FindingSchema
 from core.storage.shared_ioc_repository import reconcile_case_safely
 from core.storage.technique_confidence import rank_by_confidence
@@ -767,6 +784,7 @@ class DatabaseService:
         timestamp_end: Optional[datetime] = None,
         exclusions: str = "include",
         dated_only: bool = False,
+        spanning: bool = False,
     ) -> List[Finding]:
         """
         Get findings with optional filters, search, and pagination.
@@ -786,6 +804,8 @@ class DatabaseService:
             exclusions: ``include`` (default), ``hide`` or ``only`` findings
                 naming an analyst-excluded IP (core.findings.exclusions)
             dated_only: leave out findings whose source gave no timestamp
+            spanning: also findings timestamped before ``timestamp_start`` whose
+                stored end (entity_context.event_end_time) is at or after it
 
         Returns:
             List of Finding objects
@@ -802,10 +822,29 @@ class DatabaseService:
                 search_query=search_query,
                 exclusions=exclusions,
             )
+            in_window = []
             if timestamp_start is not None:
-                filters.append(Finding.timestamp >= timestamp_start)
+                in_window.append(Finding.timestamp >= timestamp_start)
             if timestamp_end is not None:
-                filters.append(Finding.timestamp <= timestamp_end)
+                in_window.append(Finding.timestamp <= timestamp_end)
+            if spanning and timestamp_start is not None:
+                # Or began before the window and stores an end at or after its start.
+                start = timestamp_start
+                if start.tzinfo is None:
+                    start = start.replace(tzinfo=timezone.utc)
+                filters.append(
+                    or_(
+                        and_(*in_window),
+                        and_(
+                            Finding.timestamp < timestamp_start,
+                            text(EVENT_END_IS_NUMBER),
+                            literal_column(EVENT_END_MS)
+                            >= int(start.timestamp() * 1000),
+                        ),
+                    )
+                )
+            else:
+                filters.extend(in_window)
             if dated_only:
                 filters.append(Finding.timestamp.isnot(None))
 

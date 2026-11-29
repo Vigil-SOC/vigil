@@ -34,7 +34,6 @@ from core.detections.reconstruction import (
     steps_from_dispatch_results,
 )
 from core.detections.replay import replay_sigma
-from core.storage.database_data_service import DatabaseDataService
 from core.workflows.workflow_run_service import run_unreadable
 
 
@@ -582,10 +581,8 @@ class SecurityDetectionsTools:
 
         span = span_for_steps(steps)
         emulation = await asyncio.to_thread(read_emulation)
-        findings = DatabaseDataService().get_findings(
-            limit=FINDINGS_LIMIT,
-            timestamp_start=span[0] if span else None,
-            timestamp_end=span[1] if span else None,
+        findings = await asyncio.to_thread(
+            read_window_findings, *(span or (None, None))
         )
         # A step on a listed host joins Findings naming its listed addresses too.
         out = reconstruct(steps, findings, emulation.addresses_of)
