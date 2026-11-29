@@ -58,7 +58,11 @@ from core.detections.inventory import catalog
 from core.storage.connection import get_db_manager
 from core.storage.models import DetectionRule, DetectionRuleVersion
 from core.storage.models.finding import Finding, FindingMitrePrediction
-from core.threat_intel.mitre_lookup import attack_tactics, resolve_technique
+from core.threat_intel.mitre_lookup import (
+    attack_tactics,
+    attack_techniques,
+    resolve_technique,
+)
 from core.time import utcnow
 
 logger = logging.getLogger(__name__)
@@ -297,19 +301,34 @@ LAYER_SOURCE = (
     "the steps scored unknown in the newest run that tried it, each with its "
     "host and reason, whether or not that run scored other steps; emulation."
     "set_aside gives, per run, the steps its emulators reported that were never "
-    "scored, with why, and the handles still unfinished. A step's citation "
+    "scored, with why, and the handles still unfinished. emulation.paths gives, "
+    "per run newest first and whatever the scope, its path: every step in order "
+    "of start (unknown ones in place, counting toward nothing; untimed ones last "
+    "in recorded order) with the checked layers crediting it; depth, the scored "
+    "steps before the first credited one; first_layers, those crediting it; "
+    "seconds_to_first, from the first scored step's start to when Vigil held "
+    "the earliest finding crediting it (time_not_read with the reason when that "
+    "read failed); and the uncredited scored steps. A not_checked layer credits "
+    "nothing on a path and is named under not_checked; a run with no credited "
+    "step reads seen false, with no depth, first layer or time. A step's citation "
     "credits a SIEM row "
     "only when it resolves to an active rule version whose rule declares the "
     "step's technique at parent level (Caught's rule); it credits an alert source "
-    "or LogLM only when the cited finding's own predictions hold that technique at "
-    "parent level. A step counts toward a technique when it is that technique or "
+    "or LogLM when the cited finding's own predictions hold that technique at "
+    "parent level, or else name one of its tactics as the pinned ATT&CK release "
+    "names them (ignoring case, spaces, hyphens and underscores; a key that is "
+    "neither, such as mitre_class_7, credits nothing): a tactic-level credit, "
+    "which a technique-level one by the same layer outranks. A step counts toward a technique when it is that technique or "
     "a sub-technique of it. The newest run in the window that scored the technique "
     "decides: every step credited is validated, some is partial, none is "
-    "no_detection marked tested_missed; a SIEM row whose only catch is a shadow "
+    "no_detection marked tested_missed; a cell where any credited step in that "
+    "run rests only on a tactic-level credit is marked tactic_level (the combined "
+    "cell when every layer that credited such a step did so on a tactic label "
+    "alone); a SIEM row whose only catch is a shadow "
     "Caught pass in the window reads partial marked shadow. With no run: present "
     "(not validated) when an active rule in that SIEM declares it, the source "
     "labelled it on a finding in the window, or a LogLM finding predicted it in "
-    "the window; else no_detection. A SIEM cell whose every declaring active copy "
+    "the window (a tactic label never makes a cell present); else no_detection. A SIEM cell whose every declaring active copy "
     "fails Sees is marked not_observable (no other layer is ever marked). The "
     "combined row counts a step caught when any checked layer credited it, and is "
     "not_observable only when every shown layer is. A layer whose read failed "
@@ -317,8 +336,10 @@ LAYER_SOURCE = (
     "counts: validated per row; lift, per layer, the techniques the combined row "
     "validates that it would not with that layer left out, and "
     "validated_only_by naming them (a not_checked layer adds nothing); "
-    "loglm_lift (only with a loglm row, equal to lift's loglm); validated by "
-    "exactly one layer; present and never validated; and not observable by any "
+    "validated_on_tactic_labels, per row, the validated techniques marked "
+    "tactic_level; loglm_lift (only with a loglm row, equal to lift's loglm) and "
+    "loglm_lift_on_tactic_labels, how many of those rest on tactic labels alone; "
+    "validated by exactly one layer; present and never validated; and not observable by any "
     "layer. Each layer row also gives judged_real: its findings created in the "
     "window, how many carry a determination, how many of those were judged real "
     "and not real, and whether a person or an agent made the winning one, read "
@@ -345,6 +366,9 @@ class _Step:
     technique: str
     host: Optional[str]
     cites: List[Tuple[str, str]]  # (finding id, data_source), probe dropped
+    started_at: Optional[datetime] = None
+    order: int = 0  # recorded order (the trace's index), for steps with no time
+    reason: Optional[str] = None  # why it was scored unknown
 
 
 @dataclass
@@ -353,8 +377,8 @@ class _Run:
     at: datetime
     steps: List[_Step] = field(default_factory=list)  # scored (not unknown)
     techniques: Set[str] = field(default_factory=set)  # every emulated one
-    # Steps scored unknown, (technique, host, reason): reported, credited nowhere.
-    unknown: List[Tuple[str, Optional[str], str]] = field(default_factory=list)
+    # Steps scored unknown, with their reason: reported, credited nowhere.
+    unknown: List[_Step] = field(default_factory=list)
     set_aside: List[Any] = field(default_factory=list)
     unfinished: List[Any] = field(default_factory=list)
     live: bool = False  # the calling agent's own run, read before it finished
@@ -384,15 +408,27 @@ def _runs(episodes: List[Dict[str, Any]], live: Optional[str] = None) -> List[_R
             unfinished=list(payload.get("unfinished") or []),
             live=str(episode["investigation_id"]) == live,
         )
+        seq = 0
         for row in payload.get("techniques") or []:
             technique = str(row["technique_id"]).strip().upper()
             run.techniques.add(technique)
             for step in row.get("steps") or []:
                 if not isinstance(step, dict):
                     continue
+                seq += 1
+                index = step.get("index")
+                at = catalog._when(step.get("started_at"))
+                order = index if isinstance(index, int) else 10**6 + seq
                 if step.get("verdict") == "unknown":
                     run.unknown.append(
-                        (technique, step.get("hostname"), str(step.get("reason") or ""))
+                        _Step(
+                            technique,
+                            step.get("hostname"),
+                            [],
+                            at,
+                            order,
+                            str(step.get("reason") or ""),
+                        )
                     )
                     continue
                 cites = [
@@ -402,7 +438,9 @@ def _runs(episodes: List[Dict[str, Any]], live: Optional[str] = None) -> List[_R
                     and c.get("finding_id")
                     and c.get("data_source") != PROBE
                 ]
-                run.steps.append(_Step(technique, step.get("hostname"), cites))
+                run.steps.append(
+                    _Step(technique, step.get("hostname"), cites, at, order)
+                )
         runs.append(run)
     return sorted(runs, key=lambda r: r.at, reverse=True)
 
@@ -565,6 +603,9 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
                 )
             )
             predicted: Dict[str, Set[str]] = {}
+            # Each cited finding's labels that are not technique ids, normalised
+            # as tactic labels are (#5370); a tactic name among them may credit.
+            named: Dict[str, Set[str]] = {}
             if cited:
                 for fid, t in session.execute(
                     select(
@@ -573,7 +614,9 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
                     ).where(FindingMitrePrediction.finding_id.in_(set(cited)))
                 ):
                     predicted.setdefault(fid, set()).add(_parent(t))
-        out.update(labels=labels, sources=sources, predicted=predicted)
+                    if not TECHNIQUE_ID.match(str(t).strip().upper()):
+                        named.setdefault(fid, set()).add(_label(str(t)))
+        out.update(labels=labels, sources=sources, predicted=predicted, named=named)
     except Exception as exc:  # noqa: BLE001 -- those layers read not checked
         out["errors"]["labels"] = f"the findings' labels could not be read: {exc}"
         # The cited sources still get rows, read not checked; none is unlabelled.
@@ -581,6 +624,7 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
             labels={ds: {} for ds in cited.values()},
             sources=set(cited.values()),
             predicted={},
+            named={},
         )
     try:
         with get_db_manager().session_scope() as session:
@@ -618,27 +662,63 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 -- only judged_real reads not checked
         out["errors"]["judged"] = f"the determinations could not be read: {exc}"
         out["judged"] = None
+    try:  # when Vigil held each cited finding: a path's time to first credit
+        with get_db_manager().session_scope() as session:
+            out["created"] = {
+                fid: catalog._when(at)
+                for fid, at in session.execute(
+                    select(Finding.finding_id, Finding.created_at).where(
+                        Finding.finding_id.in_(set(cited))
+                    )
+                )
+            }
+    except Exception as exc:  # noqa: BLE001 -- only a path's time reads not read
+        out["errors"]["created"] = f"the findings' times could not be read: {exc}"
+        out["created"] = {}
     return out
 
 
-def _credited(step: _Step, reads: Dict[str, Any], siem_rows: Set[str]) -> Set[str]:
-    """The layers a step's citations credit: a SIEM by Caught's rule, any other
-    source (LogLM included) by the cited finding's own label."""
+def _tactics(technique: str) -> Set[str]:
+    """The technique's tactics in the pinned ATT&CK release, as _label keys."""
+    entry = attack_techniques().get(technique) or {}
+    # A kill-chain phase (lateral-movement) is its tactic's _label once normalised.
+    return {_label(phase) for phase in entry.get("tactics") or ()}
+
+
+def _credited(
+    step: _Step, reads: Dict[str, Any], siem_rows: Set[str]
+) -> Tuple[Set[str], Set[str]]:
+    """The layers a step's citations credit, and those of them credited on a
+    tactic label alone: a SIEM by Caught's rule; any other source (LogLM
+    included) by the cited finding's own label, the technique, else one of its
+    tactics (#5370). A technique-level match by the same layer wins."""
     parent = _parent(step.technique)
-    layers = set()
+    tactics = _tactics(parent)
+    layers, tactic_only = set(), set()
     for fid, ds in step.cites:
         siem, declared = reads["fired"].get(fid, (None, set()))
         if siem in siem_rows and parent in declared:
             layers.add(siem)
         elif ds not in SIEMS and parent in reads["predicted"].get(fid, ()):
             layers.add(ds)
-    return layers
+        elif ds not in SIEMS and tactics & reads["named"].get(fid, set()):
+            tactic_only.add(ds)
+    tactic_only -= layers
+    return layers | tactic_only, tactic_only
 
 
 def _state(caught: int, scored: int) -> Tuple[str, List[str]]:
     if caught == scored:
         return "validated", []
     return ("partial", []) if caught else ("no_detection", ["tested_missed"])
+
+
+def _tactic_level(
+    credits: List[Set[str]], tactic: List[Set[str]], shown: Set[str]
+) -> bool:
+    """Some step the ``shown`` layers caught rests, for each of them that
+    credited it, on a tactic label alone."""
+    return any(c & shown and c & shown <= t for c, t in zip(credits, tactic))
 
 
 def _run_evidence(
@@ -672,9 +752,9 @@ def _unknown(runs: List[_Run], technique: str, hidden: Set[str]) -> Dict[str, An
     if run is None:
         return {"steps": 0}
     reasons = [
-        {"technique": t, "host": host, "reason": reason}
-        for t, host, reason in run.unknown
-        if _toward(t, technique)
+        {"technique": s.technique, "host": s.host, "reason": s.reason}
+        for s in run.unknown
+        if _toward(s.technique, technique)
     ]
     return {
         "steps": len(reasons),
@@ -682,6 +762,95 @@ def _unknown(runs: List[_Run], technique: str, hidden: Set[str]) -> Dict[str, An
         **_run_id(run, hidden),
         **({"in_progress": True} if run.live else {}),
     }
+
+
+def _path(
+    run: _Run,
+    reads: Dict[str, Any],
+    siem_set: Set[str],
+    layers: List[str],
+    failed: Dict[str, str],
+) -> Dict[str, Any]:
+    """The run's steps in order of start (unknown ones in place, untimed ones last
+    in recorded order), each with the checked layers ``_credited`` gives it; the
+    depth before the first credited step, its layers, and the time from the first
+    scored step's start to the earliest finding crediting it."""
+
+    def layers_of(step: _Step) -> Set[str]:
+        # Only the map's checked layers, as _combined counts them.
+        # Tactic-level credits count here too, as they do on the map (#5370).
+        credited, _ = _credited(step, reads, siem_set)
+        return credited & (set(layers) - set(failed))
+
+    def when(step: _Step) -> Optional[str]:
+        return step.started_at.isoformat() if step.started_at else None
+
+    path = sorted(
+        [*run.steps, *run.unknown],
+        key=lambda s: (s.started_at is None, s.started_at or run.at, s.order),
+    )
+    steps: List[Dict[str, Any]] = []
+    first: Optional[int] = None
+    depth = 0
+    for step in path:
+        entry = {
+            "technique": step.technique,
+            "host": step.host,
+            "started_at": when(step),
+        }
+        if step.reason is not None:
+            steps.append({**entry, "unknown": step.reason})
+            continue
+        entry["layers"] = sorted(layers_of(step))
+        if first is None:
+            if entry["layers"]:
+                first = len(steps)
+            else:
+                depth += 1
+        steps.append(entry)
+    scored = [s for s in path if s.reason is None]
+    out: Dict[str, Any] = {
+        **_run_id(run, reads["hidden"]),
+        "finished_at": run.at.isoformat(),
+        **({"in_progress": True} if run.live else {}),
+        "steps": steps,
+        "scored": len(scored),
+        "seen": first is not None,
+        "depth": depth if first is not None else None,
+        "first_step": first,
+        "first_layers": steps[first]["layers"] if first is not None else [],
+        "seconds_to_first": None,
+        "uncredited": [
+            {
+                "technique": s["technique"],
+                "host": s["host"],
+                "started_at": s["started_at"],
+            }
+            for s in steps
+            if "layers" in s and not s["layers"]
+        ],
+        **({"not_checked": dict(failed)} if failed else {}),
+    }
+    if first is None:
+        return out
+    # The crediting findings of the first credited step, each judged on its own.
+    step = next(s for s in scored if layers_of(s))
+    held = [
+        reads["created"].get(fid)
+        for fid, ds in step.cites
+        if layers_of(_Step(step.technique, step.host, [(fid, ds)]))
+    ]
+    start = scored[0].started_at
+    if "created" in reads["errors"]:
+        out["time_not_read"] = reads["errors"]["created"]
+    elif start is None:
+        out["time_not_read"] = "the first scored step names no start time"
+    elif not held or None in held:
+        out["time_not_read"] = "a crediting finding's time could not be read"
+    else:
+        out["first_finding_at"] = min(held).isoformat()
+        out["seconds_to_first"] = round((min(held) - start).total_seconds())
+    return out
 
 
 def _by_layer(
@@ -750,14 +919,14 @@ def _by_layer(
             if known
             else _tactic_of(technique, {}, columns)
         )
-        # The runs that scored it, newest first, each with its credited steps.
+        # The runs that scored it, newest first, each with its credited steps
+        # and, per step, the layers that credited it on a tactic label alone.
         scored = []
         for run in runs:
             steps = [s for s in run.steps if _toward(s.technique, technique)]
             if steps:
-                scored.append(
-                    (run, steps, [_credited(s, reads, siem_set) for s in steps])
-                )
+                both = [_credited(s, reads, siem_set) for s in steps]
+                scored.append((run, steps, [c for c, _ in both], [t for _, t in both]))
         cells: Dict[str, Dict[str, Any]] = {}
         for layer in layers:
             if layer in failed:
@@ -797,15 +966,17 @@ def _by_layer(
                 evidence["loglm_flags" if layer == LOGLM else "labelled"] = flagged
                 present, shadow, observable = flagged > 0, False, True
             if scored:
-                run, steps, credits = scored[0]
+                run, steps, credits, on_tactic = scored[0]
                 caught = sum(layer in c for c in credits)
                 state, marks = _state(caught, len(steps))
+                if _tactic_level(credits, on_tactic, {layer}):
+                    marks = [*marks, "tactic_level"]
                 evidence["newest_run"] = _run_evidence(
                     run, steps, caught, reads["hidden"]
                 )
                 evidence["older_runs"] = [
                     _run_evidence(r, s, sum(layer in c for c in cs), reads["hidden"])
-                    for r, s, cs in scored[1:]
+                    for r, s, cs, _ in scored[1:]
                 ]
             else:
                 state = "present" if present else "no_detection"
@@ -835,6 +1006,11 @@ def _by_layer(
     def count(layer: str, state: str) -> int:
         return sum(r["layers"][layer]["state"] == state for r in rows)
 
+    by_row = {r["technique"]: r["layers"] for r in rows}
+
+    def tactic_marked(layer: str, technique: str) -> bool:
+        return "tactic_level" in by_row[technique][layer].get("marks", ())
+
     measures: Dict[str, Any] = {
         "techniques": len(rows),
         "validated": {
@@ -855,9 +1031,21 @@ def _by_layer(
         # What the layers together would lose without each one, and which.
         "lift": {layer: len(only[layer]) for layer in layers},
         "validated_only_by": {layer: sorted(only[layer]) for layer in layers},
+        # Validated with some step resting only on a tactic label (#5370).
+        "validated_on_tactic_labels": {
+            layer: sum(
+                r["layers"][layer]["state"] == "validated"
+                and tactic_marked(layer, r["technique"])
+                for r in rows
+            )
+            for layer in [*layers, COMBINED]
+        },
     }
     if LOGLM in layers:
         measures["loglm_lift"] = measures["lift"][LOGLM]
+        measures["loglm_lift_on_tactic_labels"] = sum(
+            tactic_marked(LOGLM, t) for t in only[LOGLM]
+        )
     rule_of = reads["rule_of"]
     judged, unresolved = reads["judged"] or ({}, None)
     if unresolved is not None:  # a SIEM the map has no row for is no row either
@@ -908,6 +1096,8 @@ def _by_layer(
                 }
                 for run in runs
             ],
+            # Each run's path, whatever the scope: order, depth, first layer, time.
+            "paths": [_path(run, reads, siem_set, layers, failed) for run in runs],
             **(
                 {
                     "note": (
@@ -928,7 +1118,7 @@ def _by_layer(
 
 def _combined(
     cells: Dict[str, Dict[str, Any]],
-    scored: List[Tuple[_Run, List[_Step], List[Set[str]]]],
+    scored: List[Tuple[_Run, List[_Step], List[Set[str]], List[Set[str]]]],
     hidden: Set[str],
     without: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -943,12 +1133,14 @@ def _combined(
     states = {cell["state"] for cell in shown.values()}
     evidence: Dict[str, Any] = {}
     if scored:
-        run, steps, credits = scored[0]
+        run, steps, credits, on_tactic = scored[0]
         caught = sum(bool(c & set(shown)) for c in credits)
         state, marks = _state(caught, len(steps))
         evidence["newest_run"] = _run_evidence(run, steps, caught, hidden)
         if state == "no_detection" and "partial" in states:
             state, marks = "partial", ["shadow"]  # a SIEM's shadow catch
+        if _tactic_level(credits, on_tactic, set(shown)):
+            marks = [*marks, "tactic_level"]
     elif "partial" in states:
         state, marks = "partial", ["shadow"]
     else:

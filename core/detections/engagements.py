@@ -598,6 +598,8 @@ def _score(
                 limit=FINDINGS_LIMIT,
                 timestamp_start=start,
                 timestamp_end=start + SLICE,
+                # A Finding spanning into this slice joins by its span (#5372).
+                spanning=True,
             )
             cache[index] = (rows, len(rows) >= FINDINGS_LIMIT)
         return cache[index]

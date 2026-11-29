@@ -85,6 +85,10 @@ class Ceiling:
     confidence_precedent: bool = True
     confidence_blind_spots: bool = True
     confidence_run_quality: bool = True
+    # Factors added by #5387. Off unless stored on (epic #5385 decision 1).
+    confidence_proven_detection: bool = False
+    confidence_detector_score: bool = False
+    confidence_seen_before: bool = False
     # Proposals the ceiling releases in any 60 minutes (#5274). 0 releases none.
     released_per_hour: int = RELEASED_PER_HOUR
 
@@ -94,7 +98,15 @@ CONFIDENCE_SWITCHES = {
     "confidence_precedent": "confidence.precedent",
     "confidence_blind_spots": "confidence.blind_spots",
     "confidence_run_quality": "confidence.run_quality",
+    "confidence_proven_detection": "confidence.proven_detection",
+    "confidence_detector_score": "confidence.detector_score",
+    "confidence_seen_before": "confidence.seen_before",
 }
+
+# Switches a stored row without the key reads as on; the rest read off.
+_ON_UNLESS_STORED = frozenset(
+    ("confidence_precedent", "confidence_blind_spots", "confidence_run_quality")
+)
 
 
 def factors_in_force(ceiling: Ceiling) -> list[str]:
@@ -202,7 +214,10 @@ def _parse(value: Any) -> Ceiling:
         four_eyes=_flag(value.get("four_eyes")),
         workflows=_workflow_entries(value.get("workflows")),
         hold_crown_jewels=_on(value.get("hold_crown_jewels")),
-        **{attr: _on(value.get(attr)) for attr in CONFIDENCE_SWITCHES},
+        **{
+            attr: (_on if attr in _ON_UNLESS_STORED else _flag)(value.get(attr))
+            for attr in CONFIDENCE_SWITCHES
+        },
         released_per_hour=_cap(value.get("released_per_hour")),
     )
 
@@ -556,6 +571,9 @@ def update_ceiling(
     confidence_precedent: Optional[bool] = None,
     confidence_blind_spots: Optional[bool] = None,
     confidence_run_quality: Optional[bool] = None,
+    confidence_proven_detection: Optional[bool] = None,
+    confidence_detector_score: Optional[bool] = None,
+    confidence_seen_before: Optional[bool] = None,
     released_per_hour: Optional[int] = None,
     lowers_only: bool = False,
     locked: Optional[bool] = None,
@@ -584,6 +602,9 @@ def update_ceiling(
             ("confidence_precedent", confidence_precedent),
             ("confidence_blind_spots", confidence_blind_spots),
             ("confidence_run_quality", confidence_run_quality),
+            ("confidence_proven_detection", confidence_proven_detection),
+            ("confidence_detector_score", confidence_detector_score),
+            ("confidence_seen_before", confidence_seen_before),
         )
         if value is not None
     }

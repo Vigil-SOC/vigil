@@ -1,12 +1,12 @@
 """Engagements and their imported steps, each step's verdict stored (#5396).
 
-Chains after ``0137_emulator_bindings``.
+Chains after ``0138_finding_event_end``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0138_engagements"
-down_revision = "0137_emulator_bindings"
+revision = "0139_engagements"
+down_revision = "0138_finding_event_end"
 
 
 def upgrade() -> None:

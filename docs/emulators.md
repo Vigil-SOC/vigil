@@ -104,6 +104,18 @@ and listing one never widens where an emulator may run. The report names in
 `unaddressed_hosts` each scored host with no listed address, since Findings
 naming it only by address could not join; no count changes on that account.
 
+A Finding that stores its own end, as a number of epoch milliseconds in
+`entity_context.event_end_time` (a LogLM Parquet import does), joins by its span
+instead of its one time: it joins when the span from its `timestamp` to that end
+overlaps the step's start and end, touching included. Its citation says
+`span: true` and carries the Finding's `started_at` and `ended_at`, so a
+Finding that began before the step reads as one. The reads behind a run's
+report, Verdicts, Caught and the metrics also load such a Finding when it began
+before their window and ended at or after its start. A stored end that does not
+parse, or is earlier than the `timestamp`, is ignored and the Finding joins on
+its `timestamp` alone, as does one with no stored end. There is no cap on a
+span's length, so one long Finding can be cited by every step it overlaps.
+
 ## Engagements: steps an outside attacker reports
 
 An attack Vigil did not start — a red team, a commercial service, an

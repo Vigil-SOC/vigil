@@ -15,6 +15,8 @@ only (docs/emulators.md), so they correlate on hostname and window alone, plus
 (#5369) any address the operator listed for that host: a Finding naming one as
 its source or destination joins, and its citation names the ``matched_address``.
 A step's own ``address`` (an engagement step, #5396) joins the same way.
+A Finding that stores ``entity_context.event_end_time`` joins by its span (#5372):
+when [timestamp, end] overlaps the step's window, and its citation says ``span``.
 """
 
 from __future__ import annotations
@@ -154,9 +156,15 @@ def _correlates(
 ) -> Tuple[bool, Optional[str]]:
     """Whether the Finding joins, and the listed address it joined by, if that
     is the only way it did."""
-    finding_ts = _parse_time(finding.get("timestamp"))
-    if finding_ts is None or finding_ts < start or finding_ts > end:
-        return False, None
+    span = _span(finding)
+    if span is not None:
+        # A Finding that stores its own end joins when its span touches the step.
+        if span[0] > end or span[1] < start:
+            return False, None
+    else:
+        finding_ts = _parse_time(finding.get("timestamp"))
+        if finding_ts is None or finding_ts < start or finding_ts > end:
+            return False, None
     context = finding.get("entity_context")
     context = context if isinstance(context, dict) else None
     if _overlaps(step_entities, _entities_from_context(context)):
@@ -171,6 +179,19 @@ def _correlates(
         if matched:
             return True, matched[0]
     return False, None
+
+
+def _span(finding: Dict[str, Any]) -> Optional[Tuple[datetime, datetime]]:
+    """The Finding's own [timestamp, entity_context.event_end_time], when it stores
+    a parseable end no earlier than its timestamp."""
+    context = finding.get("entity_context")
+    if not isinstance(context, dict) or "event_end_time" not in context:
+        return None
+    start = _parse_time(finding.get("timestamp"))
+    end = _parse_time(context.get("event_end_time"))
+    if start is None or end is None or end < start:
+        return None
+    return start, end
 
 
 def _verdict(hits: List[Dict[str, Any]]) -> Verdict:
@@ -205,6 +226,10 @@ def _cite(finding: Dict[str, Any], matched: Optional[str] = None) -> Dict[str, A
         rule_name = context.get("rule_name")
         if isinstance(rule_name, str) and rule_name.strip():
             citation["rule_name"] = rule_name
+    span = _span(finding)
+    if span is not None:
+        citation["span"] = True
+        citation["started_at"], citation["ended_at"] = (t.isoformat() for t in span)
     return citation
 
 

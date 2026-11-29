@@ -508,12 +508,16 @@ def verdict_row(v: EpisodicVerdict) -> Dict[str, Any]:
     }
 
 
-def read_window_findings(start: datetime, end: datetime) -> List[Dict[str, Any]]:
-    """The Findings a Verdict's window is reconstructed against."""
+def read_window_findings(
+    start: Optional[datetime], end: Optional[datetime]
+) -> List[Dict[str, Any]]:
+    """The Findings a window is reconstructed against: those timestamped in it, and
+    those that began before it and store an end at or after its start. The one read
+    behind a run's report, Verdicts, Caught and the metrics."""
     from core.storage.database_data_service import DatabaseDataService
 
     return DatabaseDataService().get_findings(
-        limit=FINDINGS_LIMIT, timestamp_start=start, timestamp_end=end
+        limit=FINDINGS_LIMIT, timestamp_start=start, timestamp_end=end, spanning=True
     )
 
 

@@ -230,6 +230,24 @@ const SCORE_FACTORS = [
     label: 'Score: run quality',
     hint: 'The run hit its turn cap, cited nothing, or was not grounded.',
   },
+  {
+    key: 'confidence.proven_detection',
+    attr: 'confidence_proven_detection',
+    label: 'Score: proven detection',
+    hint: 'A containment counts only if the detection behind it was shown to catch its technique (Caught, or a kept by-layer result).',
+  },
+  {
+    key: 'confidence.detector_score',
+    attr: 'confidence_detector_score',
+    label: 'Score: detector score',
+    hint: 'The source’s own score on the finding.',
+  },
+  {
+    key: 'confidence.seen_before',
+    attr: 'confidence_seen_before',
+    label: 'Score: seen before',
+    hint: 'A dismissal counts only if a person dismissed this kind on one of the case’s hosts, accounts or addresses before.',
+  },
 ] as const
 const ON_TIGHTER_KEYS: string[] = ['act.hold_crown_jewels', ...SCORE_FACTORS.map((f) => f.key)]
 type HeldRow = Ceiling['held'][number]

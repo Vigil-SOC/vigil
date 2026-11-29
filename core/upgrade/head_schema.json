@@ -6153,6 +6153,7 @@
  "index idx_finding_data_source": "CREATE INDEX idx_finding_data_source ON public.findings USING btree (data_source)",
  "index idx_finding_description": "CREATE INDEX idx_finding_description ON public.findings USING gin (description gin_trgm_ops)",
  "index idx_finding_entity_context_trgm": "CREATE INDEX idx_finding_entity_context_trgm ON public.findings USING gin (((entity_context)::text) gin_trgm_ops)",
+ "index idx_finding_event_end": "CREATE INDEX idx_finding_event_end ON public.findings USING btree ((\nCASE\n    WHEN (jsonb_typeof((entity_context -> 'event_end_time'::text)) = 'number'::text) THEN ((entity_context ->> 'event_end_time'::text))::numeric\n    ELSE NULL::numeric\nEND)) WHERE (jsonb_typeof((entity_context -> 'event_end_time'::text)) = 'number'::text)",
  "index idx_finding_finding_id_trgm": "CREATE INDEX idx_finding_finding_id_trgm ON public.findings USING gin (finding_id gin_trgm_ops)",
  "index idx_finding_ip_addresses": "CREATE INDEX idx_finding_ip_addresses ON public.findings USING gin (ip_addresses)",
  "index idx_finding_mitre_predictions_technique_confidence": "CREATE INDEX idx_finding_mitre_predictions_technique_confidence ON public.finding_mitre_predictions USING btree (technique_id, confidence DESC)",
