@@ -76,15 +76,19 @@ async def _readable_emulations(
     since_days: int, since: Optional[datetime]
 ) -> List[Dict[str, Any]]:
     """Scored compose runs over the gaps window, less those on a Case the caller
-    can't read."""
+    can't read, and the engagements ending in it (no Case: detections.read)."""
     from core.memory.learning_episodes import emulation_episodes
 
     end = datetime.now(timezone.utc)
     start = since or end - timedelta(days=since_days)
     episodes = await emulation_episodes(start, end)
-    hidden = await asyncio.gather(
-        *(asyncio.to_thread(run_unreadable, e["investigation_id"]) for e in episodes)
-    )
+
+    async def unreadable(e: Dict[str, Any]) -> bool:
+        if e.get("engagement_id"):
+            return False
+        return await asyncio.to_thread(run_unreadable, e["investigation_id"])
+
+    hidden = await asyncio.gather(*(unreadable(e) for e in episodes))
     return [e for e, h in zip(episodes, hidden) if not h]
 
 
@@ -119,6 +123,7 @@ class SecurityDetectionsTools:
         compare_to: Optional[str] = None,
         record_id: Optional[str] = None,
         history: bool = False,
+        engagement_id: Optional[str] = None,
         **_kwargs: object,
     ) -> Dict:
         """Catalog counts for techniques, a run report when run_id / steps is set,
@@ -131,8 +136,16 @@ class SecurityDetectionsTools:
 
         Extra kwargs (including ``limit`` injected by ``/internal/tools/invoke``)
         are ignored. A run id or action trace is the report path, not catalog
-        counts mixed into the same rows.
+        counts mixed into the same rows. ``engagement_id`` reads that engagement's
+        result (``engagements.result``); compare_to then names another engagement.
         """
+        if engagement_id:
+            from core.detections import engagements
+
+            try:
+                return await engagements.result(engagement_id, compare_to=compare_to)
+            except (LookupError, ValueError) as exc:
+                return {"error": str(exc)}
         if by_layer or scope or compare_to or record_id or history:
             return await self._by_layer(
                 scope or "all", techniques, compare_to, record_id, history
