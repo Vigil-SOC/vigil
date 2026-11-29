@@ -64,6 +64,11 @@ _MCP_ONLY = frozenset(
         "get_day1_report",
         "start_day1_report",
         "approve_detection_rule",
+        "record_engagement",
+        "change_engagement",
+        "end_engagement",
+        "import_engagement_steps",
+        "get_engagement",
     }
 )
 

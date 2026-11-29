@@ -798,6 +798,151 @@ class ProofCardRequest(BaseModel):
     )
 
 
+# --- Engagements: an attack Vigil did not start, recorded and scored (#5396) ---
+
+
+class EngagementRequest(BaseModel):
+    """An engagement's window, scope (site selectors: ``cidr:`` or an Entity
+    Key), listed emulation hosts added to it, and where the attacker runs from."""
+
+    name: str = Field(min_length=1, max_length=200)
+    start: str
+    end: str
+    scope: List[str] = Field(default_factory=list, max_length=200)
+    emulation_hosts: List[str] = Field(default_factory=list, max_length=200)
+    attacker: List[str] = Field(default_factory=list, max_length=200)
+
+
+class EngagementChange(BaseModel):
+    """Only the fields given change; ``emulation_hosts`` adds to the scope."""
+
+    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    start: Optional[str] = None
+    end: Optional[str] = None
+    scope: Optional[List[str]] = Field(default=None, max_length=200)
+    emulation_hosts: List[str] = Field(default_factory=list, max_length=200)
+    attacker: Optional[List[str]] = Field(default=None, max_length=200)
+
+
+class EngagementSteps(BaseModel):
+    """Steps in the published step shape (docs/emulators.md)."""
+
+    steps: List[Any]
+
+
+def _engagement_who(user: User) -> tuple:
+    from core.agents.attribution import principal_id_for_username
+
+    return (user.username, principal_id_for_username(user.username) or user.username)
+
+
+def _engagement_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@router.get("/engagements")
+def list_engagements(limit: int = Query(default=100, ge=1, le=500)):
+    """The newest engagements, each with its kept and set-aside step counts."""
+    from core.detections import engagements
+
+    return engagements.list_engagements(limit)
+
+
+@router.post("/engagements", dependencies=_SETTINGS_WRITE)
+def record_engagement(
+    body: EngagementRequest, current_user: User = Depends(get_current_active_user)
+):
+    """Record an engagement. It authorizes nothing. The answer names every
+    declared crown jewel its scope touches; none is refused. Audited."""
+    from core.detections import engagements
+
+    return _engagement_call(
+        engagements.record,
+        _engagement_who(current_user),
+        body.name,
+        body.start,
+        body.end,
+        body.scope,
+        body.attacker,
+        body.emulation_hosts,
+    )
+
+
+@router.get("/engagements/{engagement_id}")
+def read_engagement(
+    engagement_id: str,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
+    verdict: Optional[Literal["rule", "loglm", "both", "missed", "unknown"]] = None,
+):
+    """The engagement; its kept steps counted by verdict, with one page of them;
+    what was set aside and why; and what each layer raised in its window naming
+    an in-scope entity or a declared attacker address. Steps unknown for LAG or
+    a cut-off read are scored again first; every other verdict is as stored."""
+    from core.detections import engagements
+
+    return _engagement_call(engagements.read, engagement_id, offset, limit, verdict)
+
+
+@router.patch("/engagements/{engagement_id}", dependencies=_SETTINGS_WRITE)
+def change_engagement(
+    engagement_id: str,
+    body: EngagementChange,
+    current_user: User = Depends(get_current_active_user),
+):
+    """Change an engagement. A new window or scope sorts every stored step again
+    and scores the ones it now keeps. Audited."""
+    from core.detections import engagements
+
+    return _engagement_call(
+        engagements.change,
+        _engagement_who(current_user),
+        engagement_id,
+        body.name,
+        body.start,
+        body.end,
+        body.scope,
+        body.attacker,
+        body.emulation_hosts,
+    )
+
+
+@router.post("/engagements/{engagement_id}/end", dependencies=_SETTINGS_WRITE)
+def end_engagement(
+    engagement_id: str, current_user: User = Depends(get_current_active_user)
+):
+    """End an engagement now; steps may still be imported. Audited."""
+    from core.detections import engagements
+
+    return _engagement_call(
+        engagements.end, _engagement_who(current_user), engagement_id
+    )
+
+
+@router.post("/engagements/{engagement_id}/steps", dependencies=_SETTINGS_WRITE)
+def import_engagement_steps(
+    engagement_id: str,
+    body: EngagementSteps,
+    current_user: User = Depends(get_current_active_user),
+):
+    """Import the attacker's steps: up to 2,000 per post and 20,000 per
+    engagement, refused whole over either with the count and limit named. Says
+    how many were taken, set aside and refused. Audited."""
+    from core.detections import engagements
+
+    return _engagement_call(
+        engagements.import_steps,
+        _engagement_who(current_user),
+        engagement_id,
+        body.steps,
+    )
+
+
 @router.post("/proof-card")
 def export_proof_card(
     body: ProofCardRequest, user: User = Depends(get_current_active_user)
