@@ -1677,7 +1677,7 @@ def _judge_session(
         ),
         (
             "settings.length",
-            policy.absolute_hours,
+            policy.absolute_minutes,
             _length_reason(policy),
             None,
             False,
@@ -2208,7 +2208,7 @@ def _idle_reason(policy) -> str:
 def _length_reason(policy) -> str:
     return (
         "Session length: a sign-in ends after "
-        f"{policy.absolute_hours} hours whether or not it is in use."
+        f"{policy.absolute_minutes} minutes whether or not it is in use."
     )
 
 

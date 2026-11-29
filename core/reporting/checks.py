@@ -352,7 +352,7 @@ CHECKS: tuple[ReportCheck, ...] = (
             _cited(
                 _EVERY,
                 direction="ceiling",
-                bound=12,
+                bound=720,
                 cited_value="12 hours or fewer",
                 source_id="NIST SP 800-63B-4",
                 clause="AAL3 reauthentication",
