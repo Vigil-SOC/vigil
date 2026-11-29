@@ -15,6 +15,9 @@ Verdicts and Gaps as ``payload``, in the same shape ``recall_entity`` returns
 them. A marker with neither is still an episode: concluding nothing is a
 conclusion. An emulation episode uses the same envelope with ``kind``
 ``emulation``, both ids the run id, and the coverage report as ``payload``.
+An engagement that ended in the window is one too: ``investigation_id`` and
+``engagement_id`` its id, ``origin_run_id`` null, and the same payload built
+from its stored verdicts (``core/detections/engagements.py``), never scored here.
 
 Export redacts by default. ``identified=False`` keeps every entity's *type* and
 drops its value (``ip:10.0.0.7`` becomes ``ip:*``), on Verdicts and Gaps alike,
@@ -28,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -55,6 +59,8 @@ from core.storage.models.episodic import (
 )
 from core.storage.unit_of_work import unit_of_work
 from core.workflows.workflow_run_service import LIST_RUNS_MAX, WorkflowRunService
+
+logger = logging.getLogger(__name__)
 
 Args = Dict[str, Any]
 Pair = Tuple[str, str]
@@ -289,11 +295,20 @@ async def _emulated_runs(
 
 async def emulation_episodes(start: datetime, end: datetime) -> List[Dict[str, Any]]:
     """Compose runs finished in [start, end] with emulated steps, each scored on
-    the filtered steps only: nothing set aside reaches caught or the gaps report."""
-    return [
+    the filtered steps only: nothing set aside reaches caught or the gaps report.
+    Then each engagement ending in the window, from its stored verdicts (#5398)."""
+    from core.detections import engagements
+
+    runs = [
         await _scored(run, read.steps, read.notes())
         for run, read in await _emulated_runs(start, end)
     ]
+    try:
+        engaged = await asyncio.to_thread(engagements.emulation_episodes, start, end)
+    except Exception as exc:  # noqa: BLE001 -- compose runs still read
+        logger.warning("Engagements not read as emulation episodes: %s", exc)
+        engaged = []
+    return runs + engaged
 
 
 def _newest(episodes: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
@@ -413,7 +428,10 @@ def _compose_terminal(run: Optional[Mapping[str, Any]]) -> bool:
 async def _emulation_by_id(run_id: str) -> Optional[Dict[str, Any]]:
     run = WorkflowRunService().get_run(run_id)
     if not isinstance(run, Mapping) or not _compose_terminal(run):
-        return None
+        # Not a compose run: an engagement's id, read from its stored verdicts.
+        from core.detections import engagements
+
+        return await asyncio.to_thread(engagements.episode, run_id)
     return await _score(run, await read_projection(run_id))
 
 
@@ -427,9 +445,14 @@ async def emulation_as_it_stands(run_id: str) -> Optional[Dict[str, Any]]:
     return await _score({**run, "finished_at": now}, await read_projection(run_id))
 
 
+# An engagement step also names its address and the attacker's agent and action.
+_STRIPPED = (*_EVIDENCE_KEYS, "address", "agent", "action")
+
+
 def _strip_emulation(episode: Dict[str, Any]) -> Dict[str, Any]:
-    """Drop host, ip, user, and command from steps, missed and set-aside steps, and
-    the hosts and handles the run's notes name. Citations stay."""
+    """Drop host, ip, user, and command (and an engagement step's address, agent
+    and action) from steps, missed and set-aside steps, and the hosts and handles
+    the run's notes name. Citations stay."""
 
     def strip(steps: Any) -> List[Any]:
         return [
@@ -438,7 +461,7 @@ def _strip_emulation(episode: Dict[str, Any]) -> Dict[str, Any]:
                     key: value
                     for key, value in step.items()
                     # reason may quote the runner's own error text.
-                    if key not in _EVIDENCE_KEYS and key != "reason"
+                    if key not in _STRIPPED and key != "reason"
                 }
                 if isinstance(step, dict)
                 else step
@@ -462,6 +485,8 @@ def _strip_emulation(episode: Dict[str, Any]) -> Dict[str, Any]:
     # What was set aside names hosts; the export keeps only how much.
     if "set_aside" in payload:
         payload["set_aside"] = strip(payload["set_aside"])
+    if "no_technique" in payload:
+        payload["no_technique"] = strip(payload["no_technique"])
     payload.pop("outside_hosts", None)
     payload.pop("unfinished", None)
     return {**episode, "payload": payload}

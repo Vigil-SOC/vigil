@@ -1235,6 +1235,24 @@ def _check_flags(checks: Dict[str, Any]) -> Tuple[List[str], bool]:
     ) == "pass"
 
 
+def _caught_max_days() -> int:
+    """The age a Caught pass counts as fresh for: read once per call, never per row."""
+    from core.detections.inventory.rollout_limits import read_limits
+
+    return read_limits().caught_max_days
+
+
+def _caught_age(
+    stored: Any, max_days: int, now: Optional[datetime] = None
+) -> Dict[str, Any]:
+    """A stored Caught result's ``caught_at`` and ``stale`` (a pass older than
+    ``max_days``): shown beside ``caught``, never a state of its own."""
+    from core.detections.inventory.caught import stale
+
+    at = stored.get("at") if isinstance(stored, dict) else None
+    return {"caught_at": at, "stale": stale(stored, max_days, now)}
+
+
 def _worst(health: str, flags: List[str], caught: bool) -> str:
     """The row's worst problem: a rule that can't fire, or is off or removed,
     stays so; else its worst failing flag; else Caught over Fires; else its health."""
@@ -1547,6 +1565,8 @@ def _health_rows(
                 "health": state,
                 "flags": flags,
                 "caught": caught,
+                # The stored Caught result: its age is judged on each read.
+                "_caught": checks.get(CAUGHT_CHECK),
                 "worst": _worst(state, flags, caught),
                 "why": why,
                 "raw": raw,
@@ -1849,6 +1869,14 @@ def _with_days_in_shadow(row: Dict[str, Any], now: datetime) -> Dict[str, Any]:
     return {**row, "days_in_shadow": since // timedelta(days=1)}
 
 
+def _page_row(row: Dict[str, Any], now: datetime, max_days: int) -> Dict[str, Any]:
+    """A listed row as the page shows it: its shadow days and its Caught age."""
+    out = {k: v for k, v in row.items() if k != "_caught"}
+    return _with_days_in_shadow(
+        {**out, **_caught_age(row.get("_caught"), max_days, now)}, now
+    )
+
+
 def health_listing(
     health: Optional[str] = None,
     tool: Optional[str] = None,
@@ -1879,6 +1907,7 @@ def health_listing(
     so a healthy rule's exceptions are never out of sight.
     """
     built = _listing_now()
+    max_days = _caught_max_days()
     states = (
         HEALTH_ORDER
         if has_exceptions
@@ -1953,7 +1982,7 @@ def health_listing(
         ),
         "offset": offset,
         "rules": [
-            _with_days_in_shadow(row, now or datetime.now(timezone.utc))
+            _page_row(row, now or datetime.now(timezone.utc), max_days)
             for row in shown[offset : offset + RULE_ROWS]
         ],
         "by_siem": built["by_siem"],
@@ -2087,6 +2116,7 @@ def search(
         statement = statement.where(is_flagged if flagged else ~is_flagged)
     with get_db_manager().session_scope() as session:
         rows = session.execute(statement).all()
+        max_days = _caught_max_days()
         ids = [rule.id for rule, _, _ in rows]
         flagged_ids = set(
             session.scalars(
@@ -2096,6 +2126,7 @@ def search(
         hits = [
             {
                 **_summary(rule, content, checks, 300),
+                **_caught_age((checks or {}).get(CAUGHT_CHECK), max_days),
                 "flagged": rule.id in flagged_ids,
             }
             for rule, content, checks in rows
@@ -2711,13 +2742,14 @@ def case_rules(session: Any, findings: Iterable[Any]) -> Dict[str, Any]:
         card["by_name"] += by_name
     overlay = [c["rule_id"] for c in cards.values() if c["tool"] == OVERLAY]
     stages = _stage_rows(session, overlay) if overlay else {}
+    max_days = _caught_max_days()
     listed = []
     for card in cards.values():
         history = stages.get(card["rule_id"]) or []
         card["stage"] = history[-1]["stage"] if history else None
-        health, _why, _raw = _health(
-            card["status"], card.pop("_checks"), len(card["findings"])
-        )
+        checks = card.pop("_checks")
+        card.update(_caught_age(checks.get(CAUGHT_CHECK), max_days))
+        health, _why, _raw = _health(card["status"], checks, len(card["findings"]))
         card["health"] = health
         card["worst"] = _worst(health, card["flags"], card["caught"])
         listed.append(card)

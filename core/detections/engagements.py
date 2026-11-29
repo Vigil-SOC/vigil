@@ -982,6 +982,18 @@ def read(
             """),
             eid,
         ).scalar_one()
+        # Kept but not scored: each reason a step reads unknown, counted.
+        unknown_reasons = dict(
+            session.execute(
+                text("""
+                    SELECT reason, count(*) FROM public.engagement_steps
+                    WHERE engagement_id = :eid AND state = 'kept'
+                      AND verdict = 'unknown'
+                    GROUP BY reason ORDER BY count(*) DESC
+                """),
+                eid,
+            ).all()
+        )
         aside_counts = dict(
             session.execute(
                 text("""
@@ -1024,6 +1036,7 @@ def read(
             "kept": kept,
             "by_verdict": counts,
             "no_technique": no_technique,
+            "unknown_by_reason": unknown_reasons,
             "rescored": rescored,
             "offset": offset,
             "limit": limit,
@@ -1055,4 +1068,219 @@ def _step_view(r: Any) -> Dict[str, Any]:
         out["set_aside"] = r["set_aside_kind"]
     if r["reason"]:
         out["reason"] = r["reason"]
+    return out
+
+
+# --- As an emulation episode, its result and a comparison (#5398) -------------
+
+
+def _record(index: int, r: Any) -> Dict[str, Any]:
+    """One kept step in coverage_report's step shape, from its stored verdict."""
+    from core.detections.inventory.coverage import NO_TECHNIQUE
+
+    out: Dict[str, Any] = {
+        "index": index,
+        "id": r["step_id"] or r["step_key"],
+        "verdict": r["verdict"],
+        "citations": r["citations"] or [],
+    }
+    for k in ("hostname", "address", "campaign", "parent", "agent", "action"):
+        if r[k] is not None:
+            out[k] = r[k]
+    out["started_at"], out["ended_at"] = (
+        _utc(r[k]).isoformat() for k in ("started_at", "ended_at")
+    )
+    if r["reason"]:
+        out["reason"] = r["reason"]
+    if not r["technique_id"]:
+        out["credit"] = NO_TECHNIQUE
+    return out
+
+
+def _payload(
+    start: datetime, kept: Sequence[Any], aside: Sequence[Any], aside_total: int
+):
+    """coverage_report's shape over the stored verdicts: never scored here (D6).
+    Steps with no technique, which it would drop, go under ``no_technique``."""
+    from core.detections.reconstruction import _caught_in, _layer_verdict, _missed_step
+
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    untechniqued = []
+    for index, r in enumerate(kept):
+        record = _record(index, r)
+        if r["technique_id"]:
+            grouped.setdefault(r["technique_id"], []).append(record)
+        else:
+            untechniqued.append(record)
+    techniques = []
+    for tid, steps in grouped.items():
+        missed = []
+        for s in steps:
+            if s["verdict"] == "missed":
+                entry = _missed_step(s, s)
+                if s.get("address"):
+                    entry["address"] = s["address"]
+                missed.append(entry)
+        techniques.append(
+            {
+                "technique_id": tid,
+                "verdict": _layer_verdict([s["verdict"] for s in steps]),
+                "steps": steps,
+                "missed": missed,
+                "caught_in": _caught_in(steps),
+            }
+        )
+    return {
+        "start": _iso(start),
+        "techniques": techniques,
+        "no_technique": untechniqued,
+        "set_aside": [_step_view(r) for r in aside],
+        "set_aside_total": aside_total,
+        "unfinished": [],
+    }
+
+
+def _episodes(session, where: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows = [
+        _row(session, r)
+        for r in session.execute(
+            text(f"SELECT engagement_id FROM public.engagements WHERE {where}"), params
+        ).scalars()
+    ]
+    out = []
+    for row in rows:
+        eid = {"eid": row["engagement_id"]}
+        kept = (
+            session.execute(
+                text("""
+                    SELECT * FROM public.engagement_steps
+                    WHERE engagement_id = :eid AND state = 'kept'
+                    ORDER BY started_at, step_key
+                """),
+                eid,
+            )
+            .mappings()
+            .all()
+        )
+        aside = (
+            session.execute(
+                text("""
+                    SELECT * FROM public.engagement_steps
+                    WHERE engagement_id = :eid AND state = 'set_aside'
+                    ORDER BY started_at NULLS LAST, step_key LIMIT :limit
+                """),
+                {**eid, "limit": SET_ASIDE_SHOWN},
+            )
+            .mappings()
+            .all()
+        )
+        total = session.execute(
+            text("""
+                SELECT count(*) FROM public.engagement_steps
+                WHERE engagement_id = :eid AND state = 'set_aside'
+            """),
+            eid,
+        ).scalar_one()
+        out.append(
+            {
+                "kind": "emulation",
+                "investigation_id": row["engagement_id"],
+                "engagement_id": row["engagement_id"],
+                "origin_run_id": None,
+                "concluded_at": _iso(row["ends_at"]),
+                "payload": _payload(row["starts_at"], kept, aside, total),
+            }
+        )
+    return out
+
+
+def emulation_episodes(start: datetime, end: datetime) -> List[Dict[str, Any]]:
+    """Each engagement whose end falls in [start, end] as an emulation episode
+    (D1), from its stored verdicts: nothing is scored at read."""
+    with get_db_manager().session_scope() as session:
+        return _episodes(
+            session,
+            "ends_at >= :s AND ends_at <= :e",
+            {"s": _aware(_utc(start)), "e": _aware(_utc(end))},
+        )
+
+
+def episode(engagement_id: str) -> Optional[Dict[str, Any]]:
+    """One engagement as an emulation episode; None when there is none."""
+    try:
+        uuid.UUID(str(engagement_id))
+    except ValueError:
+        return None
+    with get_db_manager().session_scope() as session:
+        found = _episodes(session, "engagement_id = :id", {"id": str(engagement_id)})
+    return found[0] if found else None
+
+
+def _figures(path: Dict[str, Any]) -> Dict[str, Any]:
+    """A path's figures, set beside another engagement's and never diffed."""
+    keys = ("campaign", "scored", "seen", "depth", "first_layers", "seconds_to_first")
+    return {"steps": len(path.get("steps") or []), **{k: path.get(k) for k in keys}}
+
+
+async def _layers(engagement_id: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """The by-layer body over this engagement's episode alone, and its paths."""
+    import asyncio
+
+    from core.detections.inventory import coverage
+
+    mine = await asyncio.to_thread(episode, engagement_id)
+    if mine is None:
+        raise LookupError(f"No engagement {engagement_id}")
+    report = await asyncio.to_thread(coverage.coverage)
+    # Its own sources and findings are read back to its start when older.
+    start = _time(mine["payload"]["start"], "start")
+    body = await coverage.by_layer(report, "emulated", episodes=[mine], since=start)
+    paths = body.get("emulation", {}).pop("paths", [])
+    return body, paths
+
+
+async def result(
+    engagement_id: str,
+    offset: int = 0,
+    limit: int = PAGE_DEFAULT,
+    verdict: Optional[str] = None,
+    compare_to: Optional[str] = None,
+) -> Dict[str, Any]:
+    """``read``, plus the engagement's map by layer over its own techniques, its
+    paths (one per campaign) and, with ``compare_to``, that engagement read
+    against it. Nothing about it is stored."""
+    import asyncio
+
+    from core.reporting.day1 import layers_comparison
+
+    if compare_to and str(compare_to) == str(engagement_id):
+        raise ValueError("compare_to must name another engagement")
+    out = await asyncio.to_thread(read, engagement_id, offset, limit, verdict)
+    out["by_layer"], out["paths"] = await _layers(engagement_id)
+    if not compare_to:
+        return out
+
+    def other_view() -> Dict[str, Any]:
+        with get_db_manager().session_scope() as session:
+            return _view(_row(session, compare_to))
+
+    other = await asyncio.to_thread(other_view)
+    other_body, other_paths = await _layers(compare_to)
+    mine, theirs = set(out["engagement"]["scope"]), set(other["scope"])
+    out["comparison"] = {
+        "compared_to": {k: other[k] for k in ("engagement_id", "name", "start", "end")},
+        "scopes_equal": mine == theirs,
+        "scope": (
+            "The two engagements' scopes are equal."
+            if mine == theirs
+            else "The scopes differ: only this one names "
+            f"{sorted(mine - theirs) or 'nothing more'}; only the other names "
+            f"{sorted(theirs - mine) or 'nothing more'}."
+        ),
+        **(layers_comparison(out["by_layer"], other_body) or {}),
+        "paths": {
+            "this": [_figures(p) for p in out["paths"]],
+            "compared_to": [_figures(p) for p in other_paths],
+        },
+    }
     return out

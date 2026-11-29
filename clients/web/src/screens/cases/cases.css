@@ -644,6 +644,7 @@
 .case-side .case-rule-line.warn svg { stroke: var(--fair); }
 .case-side .case-rule-line.warn > span { color: var(--tx1); }
 .case-side .case-rule-line a { color: var(--ac); text-decoration: none; }
+.case-side .case-rule-day { white-space: nowrap; }
 .case-side .case-rule-line a:hover { text-decoration: underline; }
 
 /* Related cases: title and state on one line, the case ID as the link beneath. */

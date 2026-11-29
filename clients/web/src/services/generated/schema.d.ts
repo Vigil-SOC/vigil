@@ -4684,10 +4684,14 @@ export interface paths {
         };
         /**
          * Read Engagement
-         * @description The engagement; its kept steps counted by verdict, with one page of them;
-         *     what was set aside and why; and what each layer raised in its window naming
-         *     an in-scope entity or a declared attacker address. Steps unknown for LAG or
-         *     a cut-off read are scored again first; every other verdict is as stored.
+         * @description The engagement; its kept steps counted by verdict (and unknown ones by
+         *     reason), with one page of them; what was set aside and why; what each layer
+         *     raised in its window naming an in-scope entity or a declared attacker
+         *     address; ``by_layer``, the map over its own techniques; and ``paths``, one
+         *     per campaign. Steps unknown for LAG or a cut-off read are scored again
+         *     first; every other verdict is as stored. ``compare_to``, another engagement,
+         *     adds ``comparison``: cells, whether the scopes are equal, and both sides'
+         *     path figures. Nothing about it is stored.
          */
         get: operations["get_api_detection-rules_engagements_engagement_id"];
         put?: never;
@@ -12976,6 +12980,8 @@ export interface components {
              * @default false
              */
             caught: boolean;
+            /** Caught At */
+            caught_at?: string | null;
             /**
              * Checks
              * @default {}
@@ -13009,6 +13015,11 @@ export interface components {
             source: string;
             /** Stage */
             stage?: string | null;
+            /**
+             * Stale
+             * @default false
+             */
+            stale: boolean;
             /** Status */
             status: string;
             /** Tool */
@@ -29006,6 +29017,7 @@ export interface operations {
                 offset?: number;
                 limit?: number;
                 verdict?: ("rule" | "loglm" | "both" | "missed" | "unknown") | null;
+                compare_to?: string | null;
             };
             header?: {
                 authorization?: string | null;

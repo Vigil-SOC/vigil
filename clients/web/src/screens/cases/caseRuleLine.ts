@@ -29,6 +29,8 @@ export interface RuleLine {
   title: string
   /** False for a removed rule: Detections no longer lists it. */
   link: boolean
+  /** The day of a proven rule's stale Caught pass: "stale since" it. */
+  staleSince?: string
 }
 
 /** The one line an alert's rule gets in the Case rail: removed, switched off, proven,
@@ -55,7 +57,8 @@ export function ruleLine(card: CaseRuleCard): RuleLine {
     card.latest_version && card.latest_version !== card.version ? `fired from v${card.version}; now v${card.latest_version}` : '',
     card.by_name ? `${card.by_name} matched by the rule's name only` : '',
   ].filter(Boolean)
-  return { ok: healthy, text, title: [card.name, checks.join(' · '), ...notes].filter(Boolean).join('\n'), link: !removed }
+  const staleSince = !removed && !off && noFail && card.caught && card.stale && card.caught_at ? card.caught_at.slice(0, 10) : undefined
+  return { ok: healthy, text, staleSince, title: [card.name, checks.join(' · '), ...notes].filter(Boolean).join('\n'), link: !removed }
 }
 
 /** Each alert's rule card, by finding id. */
