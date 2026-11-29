@@ -13,6 +13,7 @@ import RuleStages from './RuleStages'
 import RuleImport from './RuleImport'
 import DeployAgain from './DeployAgain'
 import Emulate from './Emulate'
+import Engagements from './Engagements'
 import { IMPORT_HELD, IMPORT_STATE, stageLine, waitingNote, type Stage, type StageFields } from './ruleStage'
 import CoverageMap from './CoverageMap'
 import RolloutMetrics from './RolloutMetrics'
@@ -60,6 +61,9 @@ interface RuleRow extends StageFields {
   flags: Flag[]
   /** Its Caught check passed: it alerted on a real or replayed attack. */
   caught: boolean
+  /** Its stored Caught result's time, and whether that pass is older than the rollout limit. */
+  caught_at?: string | null
+  stale?: boolean
   /** Its worst problem across every check: a health state, a flag, or caught. */
   worst: RuleHealth | Flag | 'caught'
   why: string
@@ -217,10 +221,11 @@ function prompt(r: RuleRow, days: number): string {
   }
 }
 
-type Section = 'rules' | 'coverage' | 'proposed'
+type Section = 'rules' | 'coverage' | 'engagements' | 'proposed'
 const SECTIONS: readonly { id: Section; label: string }[] = [
   { id: 'rules', label: 'Rules' },
   { id: 'coverage', label: 'Coverage' },
+  { id: 'engagements', label: 'Engagements' },
   { id: 'proposed', label: 'Proposed' },
 ]
 
@@ -235,6 +240,7 @@ export default function DetectionsScreen({ goSettings, openChat }: ConsoleScreen
     if (id === 'rules') next.delete('tab')
     else next.set('tab', id)
     if (id !== 'proposed') next.delete('proposal')
+    if (id !== 'engagements') next.delete('engagement')
     return next
   })
   const { notify } = useToast()
@@ -256,7 +262,7 @@ export default function DetectionsScreen({ goSettings, openChat }: ConsoleScreen
           }}
         />
       )}
-      {section === 'rules' ? <RulesTab goSettings={goSettings} openChat={openChat} onImport={canImport ? () => setImporting(true) : undefined} /> : section === 'coverage' ? <CoverageMap goSettings={goSettings} /> : <ProposedRules />}
+      {section === 'rules' ? <RulesTab goSettings={goSettings} openChat={openChat} onImport={canImport ? () => setImporting(true) : undefined} /> : section === 'coverage' ? <CoverageMap goSettings={goSettings} /> : section === 'engagements' ? <Engagements /> : <ProposedRules />}
     </div>
   )
 }
@@ -631,6 +637,8 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
             const waiting = waitingNote(r, canWrite)
             const siemOnly = r.fires === 0 && (r.siem_alerts ?? 0) > 0
             const split = falseSplitLine(r.false_split)
+            // A stale Caught pass's day, beside its chip: the chip's tone stays as is.
+            const staleSince = r.stale && r.caught_at ? r.caught_at.slice(0, 10) : null
             const fired = siemOnly ? `${n(r.siem_alerts ?? 0)} in SIEM` : r.health === 'no_fire_data' ? 'No data' : r.health === 'never_fired' ? 'Never' : 'None'
             return (
               <div key={item.key} data-index={item.index} ref={virtual.measureElement} className="de-tr de-row" style={{ transform: `translateY(${item.start - HEAD_ROW}px)` }}>
@@ -651,6 +659,7 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
                         <span key={f} className="de-flag-line">
                           <span className={`de-flag ${FLAG[f].tone}`} title={FLAG[f].note}>{FLAG[f].label}</span>
                           {f === 'accurate' && split && <span className="de-split">{split}</span>}
+                          {f === 'caught' && staleSince && <span className="de-stale">stale since <span>{staleSince}</span></span>}
                         </span>
                       ))}
                     </div>
@@ -724,6 +733,8 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
                 </div>
                 <div className="col-low de-health-cell">
                   <span className={`de-health ${h.tone}`}><i />{h.label}</span>
+                  {/* the chip stays one line in a narrow column: its staleness wraps under it */}
+                  {r.worst === 'caught' && staleSince && <span className="de-stale">stale since <span>{staleSince}</span></span>}
                   {r.worst === 'accurate' && split && <span className="de-split">{split}</span>}
                 </div>
                 <div className={`de-right de-fires${r.fires > 0 ? ' de-fired' : ''}`}>

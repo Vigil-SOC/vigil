@@ -4675,6 +4675,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/detection-rules/engagements/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Engagement
+         * @description Read a draft as recording it would: each field that would be refused,
+         *     with why, and the crown jewels its scope touches (none is refused). Stores
+         *     nothing; not audited.
+         */
+        post: operations["post_api_detection-rules_engagements_check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/detection-rules/engagements/{engagement_id}": {
         parameters: {
             query?: never;
@@ -4684,10 +4706,14 @@ export interface paths {
         };
         /**
          * Read Engagement
-         * @description The engagement; its kept steps counted by verdict, with one page of them;
-         *     what was set aside and why; and what each layer raised in its window naming
-         *     an in-scope entity or a declared attacker address. Steps unknown for LAG or
-         *     a cut-off read are scored again first; every other verdict is as stored.
+         * @description The engagement; its kept steps counted by verdict (and unknown ones by
+         *     reason), with one page of them; what was set aside and why; what each layer
+         *     raised in its window naming an in-scope entity or a declared attacker
+         *     address; ``by_layer``, the map over its own techniques; and ``paths``, one
+         *     per campaign. Steps unknown for LAG or a cut-off read are scored again
+         *     first; every other verdict is as stored. ``compare_to``, another engagement,
+         *     adds ``comparison``: cells, whether the scopes are equal, and both sides'
+         *     path figures. Nothing about it is stored.
          */
         get: operations["get_api_detection-rules_engagements_engagement_id"];
         put?: never;
@@ -12976,6 +13002,8 @@ export interface components {
              * @default false
              */
             caught: boolean;
+            /** Caught At */
+            caught_at?: string | null;
             /**
              * Checks
              * @default {}
@@ -13009,6 +13037,11 @@ export interface components {
             source: string;
             /** Stage */
             stage?: string | null;
+            /**
+             * Stale
+             * @default false
+             */
+            stale: boolean;
             /** Status */
             status: string;
             /** Tool */
@@ -14531,6 +14564,34 @@ export interface components {
             scope?: string[] | null;
             /** Start */
             start?: string | null;
+        };
+        /**
+         * EngagementDraft
+         * @description A draft engagement as the console's form holds it; any field may be blank.
+         *     The limits are EngagementRequest's, so a draft it would refuse is refused here.
+         */
+        EngagementDraft: {
+            /** Attacker */
+            attacker?: string[];
+            /** Emulation Hosts */
+            emulation_hosts?: string[];
+            /**
+             * End
+             * @default
+             */
+            end: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /** Scope */
+            scope?: string[];
+            /**
+             * Start
+             * @default
+             */
+            start: string;
         };
         /**
          * EngagementRequest
@@ -28982,12 +29043,48 @@ export interface operations {
             };
         };
     };
+    "post_api_detection-rules_engagements_check": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EngagementDraft"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "get_api_detection-rules_engagements_engagement_id": {
         parameters: {
             query?: {
                 offset?: number;
                 limit?: number;
                 verdict?: ("rule" | "loglm" | "both" | "missed" | "unknown") | null;
+                compare_to?: string | null;
             };
             header?: {
                 authorization?: string | null;

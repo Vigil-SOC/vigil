@@ -4946,6 +4946,11 @@
       color: var(--tx3);
    }
 
+   /* A range like 1–10080 breaks as a whole, never after its dash. */
+   .lim-row-range {
+      white-space: nowrap;
+   }
+
    .lim-row-tag.fair {
       color: var(--fair);
    }

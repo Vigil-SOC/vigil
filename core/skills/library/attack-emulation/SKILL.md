@@ -14,7 +14,9 @@ below: take what the goal in your brief needs.
 
 When the brief names no technique, read what to emulate next with
 `emulate_next`: techniques with no active rule come first, then a rule not
-proven, then proven with nothing caught. It does not know which tests your emulators
+proven, then proven with nothing caught, then caught with every catch stale
+(`caught_stale`: each caught rule's pass is older than the rollout limit
+`caught_max_days`; re-emulate it to renew the proof). It does not know which tests your emulators
 hold. `analyze_coverage` and `identify_gaps` say what
 covers a technique today and which gaps are already on record. To judge a
 scope's detections layer by layer, read `detection-evaluation`.

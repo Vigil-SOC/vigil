@@ -76,15 +76,19 @@ async def _readable_emulations(
     since_days: int, since: Optional[datetime]
 ) -> List[Dict[str, Any]]:
     """Scored compose runs over the gaps window, less those on a Case the caller
-    can't read."""
+    can't read, and the engagements ending in it (no Case: detections.read)."""
     from core.memory.learning_episodes import emulation_episodes
 
     end = datetime.now(timezone.utc)
     start = since or end - timedelta(days=since_days)
     episodes = await emulation_episodes(start, end)
-    hidden = await asyncio.gather(
-        *(asyncio.to_thread(run_unreadable, e["investigation_id"]) for e in episodes)
-    )
+
+    async def unreadable(e: Dict[str, Any]) -> bool:
+        if e.get("engagement_id"):
+            return False
+        return await asyncio.to_thread(run_unreadable, e["investigation_id"])
+
+    hidden = await asyncio.gather(*(unreadable(e) for e in episodes))
     return [e for e, h in zip(episodes, hidden) if not h]
 
 
@@ -119,6 +123,7 @@ class SecurityDetectionsTools:
         compare_to: Optional[str] = None,
         record_id: Optional[str] = None,
         history: bool = False,
+        engagement_id: Optional[str] = None,
         **_kwargs: object,
     ) -> Dict:
         """Catalog counts for techniques, a run report when run_id / steps is set,
@@ -131,8 +136,16 @@ class SecurityDetectionsTools:
 
         Extra kwargs (including ``limit`` injected by ``/internal/tools/invoke``)
         are ignored. A run id or action trace is the report path, not catalog
-        counts mixed into the same rows.
+        counts mixed into the same rows. ``engagement_id`` reads that engagement's
+        result (``engagements.result``); compare_to then names another engagement.
         """
+        if engagement_id:
+            from core.detections import engagements
+
+            try:
+                return await engagements.result(engagement_id, compare_to=compare_to)
+            except (LookupError, ValueError) as exc:
+                return {"error": str(exc)}
         if by_layer or scope or compare_to or record_id or history:
             return await self._by_layer(
                 scope or "all", techniques, compare_to, record_id, history
@@ -264,7 +277,9 @@ class SecurityDetectionsTools:
                 coverage (True: checks.import pending, flagged or failed) or not
 
         Returns:
-            List of matching detection rules, each with its status, checks and
+            List of matching detection rules, each with its status, checks,
+            caught_at (its stored Caught result's time) and stale (that result is
+            a pass older than the rollout limits' caught_max_days), and
             whether it is flagged and held; an overlay rule also with its stage and stage
             rows; a single hit also carries its recent check changes. With
             rule_id, that one rule plus ``judged_false``.
@@ -439,16 +454,31 @@ class SecurityDetectionsTools:
 
     async def emulate_next(self, **_kwargs: object) -> Dict:
         """The coverage map's techniques in the order to emulate next (no rule,
-        unproven, proven with nothing caught, then the rest), as coverage()
-        orders them. Says nothing about which tests an emulation runner holds."""
+        unproven, proven with nothing caught, caught with every catch stale,
+        then the rest), as coverage() orders them. Says nothing about which
+        tests an emulation runner holds."""
         report = await asyncio.to_thread(coverage.coverage)
         rows = {row["technique"]: row for row in report["techniques"]}
-        keys = ("technique", "name", "tactic", "state", "rules", "caught")
+        keys = (
+            "technique",
+            "name",
+            "tactic",
+            "state",
+            "rules",
+            "caught",
+            "caught_stale",
+            "caught_at",
+        )
         return {
             "techniques": [
                 {k: rows[t][k] for k in keys} for t in report["emulate_next"]
             ],
-            "summary": {**report["summary"], "caught": report["caught_techniques"]},
+            "summary": {
+                **report["summary"],
+                "caught": report["caught_techniques"],
+                "caught_stale": report["caught_stale_techniques"],
+            },
+            "caught_max_days": report["caught_max_days"],
             "source": report["source"],
         }
 

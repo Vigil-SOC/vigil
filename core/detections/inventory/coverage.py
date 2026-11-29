@@ -23,9 +23,12 @@ so the map lists every technique the Rules page counts as declared (``mapped``).
 Each row also says how many active rules were ``caught``: their copy's latest
 version passed the caught check (``catalog.CAUGHT``: it alerted on a real
 attack step, #3803). ``caught`` is a detail beside the state; it does
-not change what proven means. ``emulate_next`` lists the techniques in the
-order to emulate next: no rule, then unproven, then proven with nothing
-caught, then the rest; most alerts seen first within each. It says nothing
+not change what proven means. ``caught_stale`` says every caught rule's pass
+is older than ``rollout_limits.caught_max_days`` (``caught.stale``), with
+``caught_at`` its newest pass; stale is a detail too, not a state.
+``emulate_next`` lists the techniques in the order to emulate next: no rule,
+then unproven, then proven with nothing caught, then caught with every catch
+stale, then the rest; most alerts seen first within each. It says nothing
 about which tests an emulation runner holds (#5050).
 
 Ported from Alex Margaris's heat map on the 1.x line (vigil-1.x d0a56ef6 and
@@ -90,6 +93,7 @@ def _copies(session: Any) -> List[Any]:
             catalog.RUNS.label("runs"),
             catalog.SEES.label("sees"),
             catalog.CAUGHT.label("caught"),
+            DetectionRuleVersion.checks["caught"]["at"].astext.label("caught_at"),
             catalog.CREDITED.label("credited"),
             catalog.HELD.label("held"),
             DetectionRuleVersion.checks["replay"]["result"].astext.label("replay"),
@@ -150,13 +154,15 @@ def _siem_of(source: str) -> Optional[str]:
 
 def emulate_next(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The rows in the order to emulate next: no rule, unproven, proven with
-    nothing caught, then the rest; within each, most alerts seen first, then
-    the map's order."""
+    nothing caught, caught with every catch stale, then the rest; within each,
+    most alerts seen first, then the map's order."""
 
     def group(row: Dict[str, Any]) -> int:
         if row["state"] != "proven":
             return 0 if row["state"] == "no_rule" else 1
-        return 3 if row["caught"] else 2
+        if not row["caught"]:
+            return 2
+        return 3 if row.get("caught_stale") else 4
 
     return sorted(rows, key=lambda r: (group(r), -r["seen"], r["technique"]))
 
@@ -164,6 +170,10 @@ def emulate_next(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def coverage() -> Dict[str, Any]:
     """The heat map: each technique's state and SIEM split, the tactics in
     order, and the totals."""
+    from core.detections.inventory import caught as caught_check
+    from core.detections.inventory.rollout_limits import read_limits
+
+    max_days = read_limits().caught_max_days
     with get_db_manager().session_scope() as session:
         copies = _copies(session)
         seen = _seen(session)
@@ -175,6 +185,9 @@ def coverage() -> Dict[str, Any]:
     uncounted: Set[str] = set()
     replayed: Dict[str, Set[Any]] = {}
     caught: Dict[str, Set[Any]] = {}
+    # Caught rules with a pass no older than caught_max_days, and the newest pass.
+    fresh: Dict[str, Set[Any]] = {}
+    caught_at: Dict[str, datetime] = {}
     siems: Dict[str, Dict[str, Dict[str, int]]] = {}
     declared: Dict[str, str] = {}
     for copy in copies:
@@ -200,6 +213,12 @@ def coverage() -> Dict[str, Any]:
                 replayed.setdefault(technique, set()).add(rule)
             if copy.caught == "pass":
                 caught.setdefault(technique, set()).add(rule)
+                stored = {"result": copy.caught, "at": copy.caught_at}
+                if not caught_check.stale(stored, max_days):
+                    fresh.setdefault(technique, set()).add(rule)
+                at = catalog._when(copy.caught_at)
+                if at and (technique not in caught_at or at > caught_at[technique]):
+                    caught_at[technique] = at
             if siem is None:
                 continue
             tally = siems.setdefault(technique, {}).setdefault(
@@ -236,6 +255,12 @@ def coverage() -> Dict[str, Any]:
                 "seen": seen.get(technique, 0),
                 "replayed": len(replayed.get(technique, ())),
                 "caught": len(caught.get(technique, ())),
+                # Every caught rule's pass is past caught_max_days: still caught.
+                "caught_stale": bool(caught.get(technique))
+                and not fresh.get(technique),
+                "caught_at": (
+                    caught_at[technique].isoformat() if technique in caught_at else None
+                ),
                 "siems": {
                     siem: {
                         **split[siem],
@@ -257,6 +282,8 @@ def coverage() -> Dict[str, Any]:
         "summary": {s: sum(1 for row in rows if row["state"] == s) for s in STATES},
         # Techniques with any caught rule, beside the states, not one of them.
         "caught_techniques": sum(1 for row in rows if row["caught"]),
+        "caught_stale_techniques": sum(1 for row in rows if row["caught_stale"]),
+        "caught_max_days": max_days,
         "emulate_next": [row["technique"] for row in emulate_next(rows)],
         "rule_total": len(
             {rule_of.get(c.id, (c.id,)) for c in copies if c.status == "active"}
@@ -269,8 +296,11 @@ def coverage() -> Dict[str, Any]:
             "(finding_mitre_predictions). Proven: an active SIEM copy passes Runs "
             "and Sees. Caught: an active rule's latest version passed the caught "
             "check (it alerted on a real attack step: a scored run, or a proven "
-            "hunt or Case). The emulate-next order is no rule, then unproven, then "
-            "proven with nothing caught, then the rest, most alerts seen first; it "
+            "hunt or Case). Caught stale: every caught rule's pass is older than "
+            "caught_max_days (the rollout limit), still counted as caught. The "
+            "emulate-next order is no rule, then unproven, then proven with nothing "
+            "caught, then caught with every catch stale, then the rest, most alerts "
+            "seen first; it "
             "says nothing about which tests an emulation runner holds. A disabled "
             "rule, one failing lint, or one held by the import check (a new repo "
             "rule or version not yet passed or approved) is no coverage. A rule counts once however many copies it has."
@@ -283,6 +313,8 @@ def coverage() -> Dict[str, Any]:
 SCOPES = ("all", "emulated", "intel")
 LOGLM = "loglm"
 PROBE = "probe"
+# An engagement step with no technique: it ran, its citations shown, never credited.
+NO_TECHNIQUE = "cited, not credited: no technique"
 COMBINED = "combined"
 NOT_CHECKED = "not_checked"
 LAYER_SOURCE = (
@@ -293,7 +325,11 @@ LAYER_SOURCE = (
     "loglm when LogLM findings exist in the window, and the combined row last. "
     "Probe is never a layer; a source with findings and no labels is listed under "
     "unlabelled. Evidence is the compose emulation runs finished in the last "
-    "window_days days and, when the calling agent reads it through its own "
+    "window_days days, the engagements that ended in it (read from their stored "
+    "verdicts, each named by engagement_id, never a run id, its paths one per "
+    "campaign; a step with no technique counts toward depth and credits nothing, "
+    "its citations shown as cited, not credited) and, when the calling agent "
+    "reads it through its own "
     "coverage tool, that agent's own run as it stands though unfinished (marked "
     "in_progress, read as of now; a step that ended under 30 minutes ago reads "
     "unknown). Each step is scored as the coverage report scores it. A step "
@@ -369,6 +405,7 @@ class _Step:
     started_at: Optional[datetime] = None
     order: int = 0  # recorded order (the trace's index), for steps with no time
     reason: Optional[str] = None  # why it was scored unknown
+    campaign: Optional[str] = None  # an engagement step's path id (D4)
 
 
 @dataclass
@@ -382,6 +419,9 @@ class _Run:
     set_aside: List[Any] = field(default_factory=list)
     unfinished: List[Any] = field(default_factory=list)
     live: bool = False  # the calling agent's own run, read before it finished
+    # An engagement (#5398): named by its id, never a run id, never restricted.
+    engagement_id: Optional[str] = None
+    campaign: Optional[str] = None  # set on one engagement path
 
 
 def _parent(technique: str) -> str:
@@ -407,40 +447,44 @@ def _runs(episodes: List[Dict[str, Any]], live: Optional[str] = None) -> List[_R
             set_aside=list(payload.get("set_aside") or []),
             unfinished=list(payload.get("unfinished") or []),
             live=str(episode["investigation_id"]) == live,
+            engagement_id=episode.get("engagement_id"),
         )
         seq = 0
+
+        def add(technique: str, step: Dict[str, Any]) -> None:
+            nonlocal seq
+            seq += 1
+            index = step.get("index")
+            at = catalog._when(step.get("started_at"))
+            order = index if isinstance(index, int) else 10**6 + seq
+            # An engagement step may name only an address (D3).
+            host = step.get("hostname") or step.get("address")
+            campaign = step.get("campaign")
+            if step.get("verdict") == "unknown":
+                reason = str(step.get("reason") or "")
+                run.unknown.append(
+                    _Step(technique, host, [], at, order, reason, campaign)
+                )
+                return
+            cites = [
+                (str(c["finding_id"]), str(c.get("data_source") or ""))
+                for c in step.get("citations") or []
+                if isinstance(c, dict)
+                and c.get("finding_id")
+                and c.get("data_source") != PROBE
+            ]
+            run.steps.append(_Step(technique, host, cites, at, order, None, campaign))
+
         for row in payload.get("techniques") or []:
             technique = str(row["technique_id"]).strip().upper()
             run.techniques.add(technique)
             for step in row.get("steps") or []:
-                if not isinstance(step, dict):
-                    continue
-                seq += 1
-                index = step.get("index")
-                at = catalog._when(step.get("started_at"))
-                order = index if isinstance(index, int) else 10**6 + seq
-                if step.get("verdict") == "unknown":
-                    run.unknown.append(
-                        _Step(
-                            technique,
-                            step.get("hostname"),
-                            [],
-                            at,
-                            order,
-                            str(step.get("reason") or ""),
-                        )
-                    )
-                    continue
-                cites = [
-                    (str(c["finding_id"]), str(c.get("data_source") or ""))
-                    for c in step.get("citations") or []
-                    if isinstance(c, dict)
-                    and c.get("finding_id")
-                    and c.get("data_source") != PROBE
-                ]
-                run.steps.append(
-                    _Step(technique, step.get("hostname"), cites, at, order)
-                )
+                if isinstance(step, dict):
+                    add(technique, step)
+        # An engagement's steps with no technique: on its paths, credited nowhere.
+        for step in payload.get("no_technique") or []:
+            if isinstance(step, dict):
+                add("", step)
         runs.append(run)
     return sorted(runs, key=lambda r: r.at, reverse=True)
 
@@ -572,7 +616,12 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
         ).all()
         out["rule_of"] = catalog._rule_of_copy(session)
         # Counted, not named (#4359): run_unreadable's test, in this session.
-        out["hidden"] = {r.run_id for r in runs if run_hidden(session, r.run_id)}
+        # An engagement is no run: detections.read gates it, not a Case.
+        out["hidden"] = {
+            r.run_id
+            for r in runs
+            if not r.engagement_id and run_hidden(session, r.run_id)
+        }
     try:
         with get_db_manager().session_scope() as session:
             # Per source, findings labelled with each id and with each parent
@@ -693,6 +742,8 @@ def _credited(
     included) by the cited finding's own label, the technique, else one of its
     tactics (#5370). A technique-level match by the same layer wins."""
     parent = _parent(step.technique)
+    if not parent:  # a step with no technique is cited, never credited
+        return set(), set()
     tactics = _tactics(parent)
     layers, tactic_only = set(), set()
     for fid, ds in step.cites:
@@ -721,15 +772,23 @@ def _tactic_level(
     return any(c & shown and c & shown <= t for c, t in zip(credits, tactic))
 
 
+def _ident(run: _Run, hidden: Set[str]) -> Dict[str, Any]:
+    """What names a run (its id or that it is restricted, when it finished) or an
+    engagement (its id and end)."""
+    if run.engagement_id:
+        return {"engagement_id": run.engagement_id, "ended_at": run.at.isoformat()}
+    return {
+        **_run_id(run, hidden),
+        "finished_at": run.at.isoformat(),
+        **({"in_progress": True} if run.live else {}),
+    }
+
+
 def _run_evidence(
     run: _Run, steps: List[_Step], caught: int, hidden: Set[str]
 ) -> Dict[str, Any]:
-    restricted = run.run_id in hidden
     return {
-        "run_id": None if restricted else run.run_id,
-        **({"restricted": True} if restricted else {}),
-        "finished_at": run.at.isoformat(),
-        **({"in_progress": True} if run.live else {}),
+        **_ident(run, hidden),
         "hosts": sorted({s.host for s in steps if s.host}),
         "steps_caught": caught,
         "steps_run": len(steps),
@@ -737,7 +796,10 @@ def _run_evidence(
 
 
 def _run_id(run: _Run, hidden: Set[str]) -> Dict[str, Any]:
-    """The run's id, or only that it is restricted (counted, not named)."""
+    """The run's id, or only that it is restricted (counted, not named); an
+    engagement's id."""
+    if run.engagement_id:
+        return {"engagement_id": run.engagement_id}
     if run.run_id in hidden:
         return {"run_id": None, "restricted": True}
     return {"run_id": run.run_id}
@@ -794,7 +856,7 @@ def _path(
     depth = 0
     for step in path:
         entry = {
-            "technique": step.technique,
+            "technique": step.technique or None,
             "host": step.host,
             "started_at": when(step),
         }
@@ -802,6 +864,9 @@ def _path(
             steps.append({**entry, "unknown": step.reason})
             continue
         entry["layers"] = sorted(layers_of(step))
+        if not step.technique:  # it ran: depth counts it, no layer can be credited
+            entry["cited"] = [fid for fid, _ in step.cites]
+            entry["credit"] = NO_TECHNIQUE
         if first is None:
             if entry["layers"]:
                 first = len(steps)
@@ -810,9 +875,8 @@ def _path(
         steps.append(entry)
     scored = [s for s in path if s.reason is None]
     out: Dict[str, Any] = {
-        **_run_id(run, reads["hidden"]),
-        "finished_at": run.at.isoformat(),
-        **({"in_progress": True} if run.live else {}),
+        **_ident(run, reads["hidden"]),
+        **({"campaign": run.campaign} if run.engagement_id else {}),
         "steps": steps,
         "scored": len(scored),
         "seen": first is not None,
@@ -853,6 +917,30 @@ def _path(
     return out
 
 
+def _campaigns(run: _Run) -> List[_Run]:
+    """A run is one path; an engagement is one per ``campaign``, the steps naming
+    none forming one more, each ordered by start by ``_path`` (D4: no branching
+    on ``parent``). Paths in order of their first step."""
+    if not run.engagement_id:
+        return [run]
+    groups: Dict[Optional[str], _Run] = {}
+    for kind, step in [("steps", s) for s in run.steps] + [
+        ("unknown", s) for s in run.unknown
+    ]:
+        path = groups.setdefault(
+            step.campaign,
+            _Run(run.run_id, run.at, engagement_id=run.engagement_id),
+        )
+        path.campaign = step.campaign
+        getattr(path, kind).append(step)
+
+    def first(path: _Run) -> Tuple[bool, datetime]:
+        starts = [s.started_at for s in [*path.steps, *path.unknown] if s.started_at]
+        return (not starts, min(starts) if starts else run.at)
+
+    return sorted(groups.values(), key=first)
+
+
 def _by_layer(
     report: Dict[str, Any],
     wanted: List[str],
@@ -860,8 +948,12 @@ def _by_layer(
     emulation_error: Optional[str],
     since: datetime,
 ) -> Dict[str, Any]:
+    from core.detections.inventory import caught as caught_check
+
     reads = _reads(runs, since)
     errors = reads["errors"]
+    # The age coverage() read, so the map and its layers judge one age.
+    max_days = report["caught_max_days"]
     by_id = {row["technique"]: row for row in report["techniques"]}
     siem_rows = [s for s in SIEMS if s in report["siems"]]
     siem_set = set(siem_rows)
@@ -951,6 +1043,7 @@ def _by_layer(
                         "sees": c.sees,
                         "caught": held(c).get("result"),
                         "caught_at": held(c).get("at"),
+                        "stale": caught_check.stale(held(c), max_days),
                         **({"shadow": True} if held(c).get("shadow") else {}),
                     }
                     for c in mine
@@ -1055,6 +1148,7 @@ def _by_layer(
             if k in SIEMS and k not in siem_set
         )
     zero = dict.fromkeys(JUDGED, 0)
+    engaged = sum(bool(r.engagement_id) for r in runs)
     return {
         "window_days": (utcnow() - since).days,
         "layers": [
@@ -1083,30 +1177,37 @@ def _by_layer(
         "unlabelled": unlabelled,
         **({} if unresolved is None else {"unresolved_findings": unresolved}),
         "emulation": {
-            "runs": len(runs),
+            "runs": len(runs) - engaged,
+            **({"engagements": engaged} if engaged else {}),
             **({"error": emulation_error} if emulation_error else {}),
             # What each run's emulators reported that was never scored, and why.
             "set_aside": [
                 {
-                    **_run_id(run, reads["hidden"]),
-                    "finished_at": run.at.isoformat(),
-                    **({"in_progress": True} if run.live else {}),
+                    **_ident(run, reads["hidden"]),
                     "set_aside": run.set_aside,
                     "unfinished": run.unfinished,
                 }
                 for run in runs
             ],
-            # Each run's path, whatever the scope: order, depth, first layer, time.
-            "paths": [_path(run, reads, siem_set, layers, failed) for run in runs],
+            # Each run's path (an engagement's, one per campaign), whatever the
+            # scope: order, depth, first layer, time.
+            "paths": [
+                _path(path, reads, siem_set, layers, failed)
+                for run in runs
+                for path in _campaigns(run)
+            ],
             **(
                 {
                     "note": (
                         f"No compose emulation run finished in the last "
                         f"{(utcnow() - since).days} days with a scored step, so "
                         "nothing reads validated."
+                        if engaged < len(runs) or not runs
+                        else "No step of the engagement with a technique was "
+                        "scored, so nothing reads validated."
                     )
                 }
-                if not any(r.steps for r in runs)
+                if not any(s.technique for r in runs for s in r.steps)
                 else {}
             ),
         },
@@ -1203,12 +1304,16 @@ async def by_layer(
     techniques: Optional[Iterable[str]] = None,
     run_id: Optional[str] = None,
     with_emulated: bool = False,
+    episodes: Optional[List[Dict[str, Any]]] = None,
+    since: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """The map by layer for ``scope`` or the ``techniques`` given, from
     ``report`` (``coverage()``) and the window's compose emulation runs, plus
     ``run_id`` (the calling agent's own run) scored as it stands though unfinished.
     ``with_emulated`` widens scope all by every technique emulated in the window
-    that no map row already counts, the body a Day 1 record keeps."""
+    that no map row already counts, the body a Day 1 record keeps. ``episodes``
+    replaces the window's read: one engagement's episode is its own result;
+    ``since`` (naive UTC) reaches the findings read back further than the window."""
     from core.detections.inventory import caught
     from core.memory.learning_episodes import (
         emulation_as_it_stands,
@@ -1241,12 +1346,13 @@ async def by_layer(
         wanted = sorted(intel)
     end = datetime.now(timezone.utc)
     error = None
-    try:
-        episodes = await emulation_episodes(
-            end - timedelta(days=caught.LOOKBACK_DAYS), end
-        )
-    except Exception as exc:  # noqa: BLE001 -- every layer reads not checked
-        episodes, error = [], f"the emulation runs could not be read: {exc}"
+    if episodes is None:
+        try:
+            episodes = await emulation_episodes(
+                end - timedelta(days=caught.LOOKBACK_DAYS), end
+            )
+        except Exception as exc:  # noqa: BLE001 -- every layer reads not checked
+            episodes, error = [], f"the emulation runs could not be read: {exc}"
     live = None
     if run_id and not any(e["investigation_id"] == run_id for e in episodes):
         try:  # a run that just finished is already in the window, once
@@ -1264,7 +1370,8 @@ async def by_layer(
         if with_emulated:
             emulated = sorted({t.strip().upper() for r in runs for t in r.techniques})
             wanted += [t for t in emulated if not any(_toward(t, w) for w in wanted)]
-    since = utcnow() - timedelta(days=caught.LOOKBACK_DAYS)
+    window = utcnow() - timedelta(days=caught.LOOKBACK_DAYS)
+    since = min(window, since) if since else window
     body = await asyncio.to_thread(_by_layer, report, wanted, runs, error, since)
     return {**head, **body, "source": LAYER_SOURCE}
 
@@ -1274,8 +1381,13 @@ def withhold_runs(body: Any, session: Any = None) -> Any:
     (cell evidence, newest and older runs, unknown steps, emulation.set_aside)
     that the reader cannot read (``run_hidden``) reads ``run_id: null,
     restricted: true``, as ``_run_evidence`` writes it. A failed check
-    withholds every id."""
+    withholds every id. Each rule's ``stale`` is judged now, against the
+    ``caught_max_days`` in force, not as kept."""
+    from core.detections.inventory import caught as caught_check
+    from core.detections.inventory.rollout_limits import read_limits
     from core.workflows.workflow_run_service import run_hidden
+
+    max_days: Optional[int] = None
 
     ids: Set[str] = set()
 
@@ -1306,7 +1418,13 @@ def withhold_runs(body: Any, session: Any = None) -> Any:
 
     def copy(node: Any) -> Any:
         if isinstance(node, dict):
+            nonlocal max_days
             out = {k: copy(v) for k, v in node.items()}
+            if "rule_id" in out and "caught_at" in out:  # a layer's rule evidence
+                if max_days is None:
+                    max_days = read_limits().caught_max_days
+                stored = {"result": out.get("caught"), "at": out["caught_at"]}
+                out["stale"] = caught_check.stale(stored, max_days)
             if out.get("run_id") in hidden:
                 out.update(run_id=None, restricted=True)
             return out

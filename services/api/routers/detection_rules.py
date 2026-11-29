@@ -873,20 +873,61 @@ def record_engagement(
     )
 
 
+class EngagementDraft(BaseModel):
+    """A draft engagement as the console's form holds it; any field may be blank.
+    The limits are EngagementRequest's, so a draft it would refuse is refused here."""
+
+    name: str = Field(default="", max_length=200)
+    start: str = ""
+    end: str = ""
+    scope: List[str] = Field(default_factory=list, max_length=200)
+    emulation_hosts: List[str] = Field(default_factory=list, max_length=200)
+    attacker: List[str] = Field(default_factory=list, max_length=200)
+
+
+@router.post("/engagements/check", dependencies=_SETTINGS_WRITE)
+def check_engagement(body: EngagementDraft):
+    """Read a draft as recording it would: each field that would be refused,
+    with why, and the crown jewels its scope touches (none is refused). Stores
+    nothing; not audited."""
+    from core.detections import engagements
+
+    return engagements.check(
+        body.name,
+        body.start,
+        body.end,
+        body.scope,
+        body.attacker,
+        body.emulation_hosts,
+    )
+
+
 @router.get("/engagements/{engagement_id}")
-def read_engagement(
+async def read_engagement(
     engagement_id: str,
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=500),
     verdict: Optional[Literal["rule", "loglm", "both", "missed", "unknown"]] = None,
+    compare_to: Optional[str] = Query(default=None, max_length=64),
 ):
-    """The engagement; its kept steps counted by verdict, with one page of them;
-    what was set aside and why; and what each layer raised in its window naming
-    an in-scope entity or a declared attacker address. Steps unknown for LAG or
-    a cut-off read are scored again first; every other verdict is as stored."""
+    """The engagement; its kept steps counted by verdict (and unknown ones by
+    reason), with one page of them; what was set aside and why; what each layer
+    raised in its window naming an in-scope entity or a declared attacker
+    address; ``by_layer``, the map over its own techniques; and ``paths``, one
+    per campaign. Steps unknown for LAG or a cut-off read are scored again
+    first; every other verdict is as stored. ``compare_to``, another engagement,
+    adds ``comparison``: cells, whether the scopes are equal, and both sides'
+    path figures. Nothing about it is stored."""
     from core.detections import engagements
 
-    return _engagement_call(engagements.read, engagement_id, offset, limit, verdict)
+    try:
+        return await engagements.result(
+            engagement_id, offset, limit, verdict, compare_to
+        )
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
 
 
 @router.patch("/engagements/{engagement_id}", dependencies=_SETTINGS_WRITE)

@@ -1921,7 +1921,11 @@ def list_detection_rules(
     ``health`` ("attention" is every state to act on), ``tool``, ``stage``,
     ``flag`` (a failing Noisy, Quiet, Accurate, Silent or drift check, or a
     passing Caught), the search ``q`` and ``rule_ids``, in ``sort`` order; with
-    ``has_exceptions``, every copy with an active exception."""
+    ``has_exceptions``, every copy with an active exception. Each row carries
+    ``caught`` (its Caught check passed), ``caught_at`` (when that stored result
+    was written) and ``stale`` (a pass older than the rollout limits'
+    caught_max_days, read on each call): stale is shown beside a pass, not a
+    state or filter."""
     from core.detections.inventory import catalog
 
     return jdump(
@@ -1983,8 +1987,9 @@ async def get_detection_coverage(
     with marks tested_missed, not_observable, shadow and tactic_level (some
     credited step rests only on a cited alert or LogLM finding naming one of
     the technique's tactics, not the technique), and its evidence
-    (declaring rules and their checks, the newest emulation run: hosts and steps
-    caught of steps run, older runs, LogLM flags, blind spots). Each technique
+    (declaring rules and their checks, each with caught, caught_at and stale:
+    a pass older than caught_max_days, judged when read, kept records too; the
+    newest emulation run: hosts and steps caught of steps run, older runs, LogLM flags, blind spots). Each technique
     row's ``unknown`` gives the steps scored unknown in the newest run that
     tried it, each with its host and reason (they count toward nothing);
     ``emulation.set_aside`` gives, per run, the steps its emulators reported
@@ -2007,8 +2012,11 @@ async def get_detection_coverage(
     check reads (noise marks, proven or false_positive Case closes; a person's
     latest wins over an agent's); result unknown under 20 judged, never pass or
     fail. ``unresolved_findings`` counts elastic/splunk findings on no SIEM row.
-    Evidence is the last 30 days' finished compose emulation runs (an agent's
-    own coverage tool also reads its unfinished run; this does not). ``scope``: all (the map's techniques),
+    Evidence is the last 30 days' finished compose emulation runs and the
+    engagements that ended in them (from their stored verdicts, named by
+    ``engagement_id``, their paths one per campaign; ``get_engagement`` reads one
+    on its own) (an agent's own coverage tool also reads its unfinished run;
+    this does not). ``scope``: all (the map's techniques),
     emulated (those emulated in the window) or intel (those the connected
     threat intelligence names; says so when none is connected). ``techniques``
     (e.g. ["T1059", "T1003.001"]) answers for exactly those and implies
@@ -2217,23 +2225,37 @@ def import_engagement_steps(engagement_id: str, steps: list[dict[str, Any]]) -> 
 
 @tool("Read an engagement", reads=True)
 @requires("detections.read")
-def get_engagement(
+async def get_engagement(
     engagement_id: Optional[str] = None,
     offset: int = 0,
     limit: int = 100,
     verdict: Optional[Literal["rule", "loglm", "both", "missed", "unknown"]] = None,
+    compare_to: Optional[str] = None,
 ) -> str:
     """With no ``engagement_id``, the newest engagements. With one: the engagement,
-    its kept steps counted by verdict with a page of them (``offset``/``limit``,
-    at most 500, optionally one ``verdict``), what was set aside and why, and what
-    each layer raised in its window naming an in-scope entity or a declared
-    attacker address (counts by data_source and the newest finding ids)."""
+    its kept steps counted by verdict (unknown ones also by reason) with a page
+    of them (``offset``/``limit``, at most 500, optionally one ``verdict``), what
+    was set aside and why, what each layer raised in its window naming an
+    in-scope entity or a declared attacker address (counts by data_source and the
+    newest finding ids), ``by_layer`` (the map by layer over its own techniques,
+    from its stored verdicts) and ``paths``: one per ``campaign`` (the steps
+    naming none form one), steps in order of start with the layers crediting
+    each, ``depth`` before the first credited step, ``first_layers``,
+    ``seconds_to_first`` and the ``uncredited`` steps. A step with no technique
+    counts toward depth and credits nothing (cited, not credited: no technique);
+    an unknown step sits in place and counts toward nothing. ``compare_to``,
+    another engagement's id, adds ``comparison``: each cell against that
+    engagement's (improved, regressed, newly_scored, no_longer_scored),
+    ``scopes_equal`` with a line saying whether the scope selectors match, and
+    both sides' path figures side by side. Nothing about it is stored."""
     from core.detections import engagements
 
     try:
         if not engagement_id:
             return jdump(engagements.list_engagements(limit))
-        return jdump(engagements.read(engagement_id, offset, limit, verdict))
+        return jdump(
+            await engagements.result(engagement_id, offset, limit, verdict, compare_to)
+        )
     except (LookupError, ValueError) as exc:
         return jdump({"error": str(exc)})
 
@@ -2784,9 +2806,11 @@ async def get_gaps_report() -> str:
 @requires("detections.read")
 async def get_emulate_next() -> str:
     """The coverage map's techniques in the order to emulate next: no rule,
-    unproven, proven with nothing caught, then the rest. Each row has
-    technique, name, tactic, state, rules and caught. Says nothing about which
-    tests an emulation runner holds."""
+    unproven, proven with nothing caught, caught with every catch stale (each
+    caught rule's pass older than caught_max_days), then the rest. Each row
+    has technique, name, tactic, state, rules, caught, caught_stale and
+    caught_at (the newest pass). Says nothing about which tests an emulation
+    runner holds."""
     from core.detections.tools import get_security_detection_tools
 
     return await _acall(get_security_detection_tools().emulate_next)

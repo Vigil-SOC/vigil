@@ -1241,6 +1241,10 @@ export interface CoverageCell {
   replayed: number
   /** Active rules whose latest version caught a real attack step, counted once across copies. */
   caught: number
+  /** Every caught rule's pass is older than caught_max_days: still caught, not a state. */
+  caught_stale: boolean
+  /** The newest caught pass, or null. */
+  caught_at: string | null
   siems: Partial<Record<CoverageSiemName, CoverageSiem>>
 }
 
@@ -1251,7 +1255,10 @@ export type LayerMark = 'tested_missed' | 'shadow' | 'not_observable' | 'tactic_
 export interface LayerRun {
   run_id: string | null
   restricted?: boolean
-  finished_at: string
+  /** A run's; an engagement's carries engagement_id and ended_at instead (#5398). */
+  finished_at?: string
+  engagement_id?: string
+  ended_at?: string
   hosts: string[]
   steps_caught: number
   steps_run: number
@@ -1265,6 +1272,8 @@ export interface LayerRule {
   sees: string | null
   caught: string | null
   caught_at: string | null
+  /** A pass older than caught_max_days, judged when read (kept records too). */
+  stale?: boolean
   shadow?: boolean
 }
 
@@ -1316,6 +1325,7 @@ export interface LayerRunId {
 
 /** The steps scored unknown in the newest run that tried a technique, each with its reason. */
 export interface LayerUnknown extends Partial<LayerRunId> {
+  engagement_id?: string
   steps: number
   reasons?: { technique: string; host: string | null; reason: string }[]
   in_progress?: boolean
@@ -1330,8 +1340,11 @@ export interface LayerTechnique {
 }
 
 /** One run's emulator reports never scored (with why) and handles still unfinished. */
-export interface LayerSetAside extends LayerRunId {
-  finished_at: string
+export interface LayerSetAside extends Partial<LayerRunId> {
+  /** A run's; an engagement's carries engagement_id and ended_at instead. */
+  finished_at?: string
+  engagement_id?: string
+  ended_at?: string
   in_progress?: boolean
   set_aside: { technique_id?: string; hostname?: string; tool?: string; reason: string }[]
   unfinished: string[]
@@ -1339,7 +1352,10 @@ export interface LayerSetAside extends LayerRunId {
 
 /** One step on a run's path: a scored step carries the checked layers crediting it, an unknown one its reason. */
 export interface LayerPathStep {
-  technique: string
+  /** null on an engagement step with no technique: it counts toward depth, cited, never credited. */
+  technique: string | null
+  cited?: string[]
+  credit?: string
   host: string | null
   started_at: string | null
   layers?: string[]
@@ -1347,8 +1363,12 @@ export interface LayerPathStep {
 }
 
 /** emulation.paths (#5395): a run's steps in order of start, how far they ran before a layer credited one, and how long that took. */
-export interface LayerPath extends LayerRunId {
-  finished_at: string
+export interface LayerPath extends Partial<LayerRunId> {
+  /** A run's path; an engagement's carries engagement_id, ended_at and campaign instead. */
+  finished_at?: string
+  engagement_id?: string
+  ended_at?: string
+  campaign?: string | null
   in_progress?: boolean
   steps: LayerPathStep[]
   scored: number
@@ -1425,6 +1445,129 @@ export interface CoverageByLayer {
   source: string
 }
 
+/** An engagement (#5396): an attack Vigil did not start, its window, scope and attacker. */
+export interface Engagement {
+  engagement_id: string
+  name: string
+  start: string
+  end: string
+  scope: string[]
+  attacker: string[]
+  recorded_by: string
+  ended_at: string | null
+  ended_by: string | null
+  created_at: string
+  updated_at: string
+  /** On GET /engagements only. */
+  steps?: { kept: number; set_aside: number }
+}
+
+/** A declared crown jewel an engagement's scope touches; none is refused. */
+export interface EngagementCrownJewel {
+  selector: string
+  name: string
+  mission?: string
+  zone?: string
+  why?: string
+  value: string
+}
+
+export interface EngagementDraft {
+  name: string
+  start: string
+  end: string
+  scope: string[]
+  emulation_hosts: string[]
+  attacker: string[]
+}
+
+/** POST /engagements/check: each field the server would refuse, with why; stores nothing. */
+export interface EngagementCheck {
+  ok: boolean
+  errors: Partial<Record<'name' | 'start' | 'end' | 'scope' | 'attacker', string>>
+  scope?: string[]
+  crown_jewels?: EngagementCrownJewel[]
+  attacker?: string[]
+}
+
+export type EngagementVerdict = 'rule' | 'loglm' | 'both' | 'missed' | 'unknown'
+
+/** One stored step: a kept one carries its verdict and citations, a set-aside one its kind and reason. */
+export interface EngagementStep {
+  key: string
+  id?: string
+  technique_id?: string
+  hostname?: string
+  address?: string
+  campaign?: string
+  parent?: string
+  agent?: string
+  action?: string
+  started_at: string | null
+  ended_at: string | null
+  exit?: number | null
+  verdict?: EngagementVerdict
+  citations?: { finding_id?: string; data_source?: string; [k: string]: unknown }[]
+  technique_coverage?: string
+  set_aside?: string
+  reason?: string
+}
+
+export interface EngagementImport {
+  posted: number
+  taken: number
+  set_aside: number
+  refused: number
+  replaced: number
+  duplicates_in_post: number
+  refusals: { index: number; reason: string; id?: string }[]
+  steps_stored: number
+}
+
+/** A path's figures in a comparison, set beside the other's and never diffed. */
+export interface EngagementPathFigures {
+  campaign: string | null
+  steps: number
+  scored: number
+  seen: boolean
+  depth: number | null
+  first_layers: string[]
+  seconds_to_first: number | null
+}
+
+/** GET /engagements/{id}: the result (#5398). */
+export interface EngagementResult {
+  engagement: Engagement
+  steps: {
+    kept: number
+    by_verdict: Partial<Record<EngagementVerdict, number>>
+    no_technique: number
+    unknown_by_reason: Record<string, number>
+    rescored: number
+    offset: number
+    limit: number
+    page: EngagementStep[]
+  }
+  set_aside: { total: number; by_kind: Record<string, number>; steps: EngagementStep[] }
+  raised: {
+    read: number
+    cut_off: boolean
+    note?: string
+    by_data_source: Record<string, number>
+    newest: { finding_id: string; data_source: string; timestamp: string }[]
+  }
+  by_layer: CoverageByLayer
+  paths: LayerPath[]
+  comparison?: {
+    compared_to: Pick<Engagement, 'engagement_id' | 'name' | 'start' | 'end'>
+    scopes_equal: boolean
+    scope: string
+    counts?: LayerComparison['counts']
+    moves?: LayerComparison['moves']
+    paths: { this: EngagementPathFigures[]; compared_to: EngagementPathFigures[] }
+  }
+}
+
 /** GET /detection-rules/coverage: ATT&CK coverage by technique and SIEM (#4103). */
 export interface DetectionCoverage {
   techniques: CoverageCell[]
@@ -1434,7 +1577,11 @@ export interface DetectionCoverage {
   summary: Record<CoverageState, number>
   /** Techniques with any caught rule. */
   caught_techniques: number
-  /** Technique ids in the order to emulate next: no rule, unproven, proven with nothing caught, then the rest. */
+  /** Techniques whose every caught rule's pass is stale. */
+  caught_stale_techniques: number
+  /** Days a Caught pass counts as fresh (the rollout limit in force). */
+  caught_max_days: number
+  /** Technique ids in the order to emulate next: no rule, unproven, proven with nothing caught, caught with every catch stale, then the rest. */
   emulate_next: string[]
   rule_total: number
   mapped: number
@@ -1796,6 +1943,22 @@ export const detectionRulesApi = {
       },
       paramsSerializer: { indexes: null },
     }),
+
+  /** The newest 500 engagements (#5396; the route's most), each with its kept and set-aside step counts. */
+  engagements: () => api.get<{ engagements: Engagement[] }>('/detection-rules/engagements', { params: { limit: 500 } }),
+  /** One engagement's result; compareTo, another engagement, adds comparison. */
+  engagement: (id: string, params: { offset?: number; limit?: number; verdict?: EngagementVerdict; compare_to?: string } = {}) =>
+    api.get<EngagementResult>(`/detection-rules/engagements/${encodeURIComponent(id)}`, { params, timeout: 120000 }),
+  /** A draft read as recording would read it; stores nothing. */
+  checkEngagement: (draft: EngagementDraft) => api.post<EngagementCheck>('/detection-rules/engagements/check', draft),
+  recordEngagement: (draft: EngagementDraft) =>
+    api.post<{ engagement: Engagement; crown_jewels: EngagementCrownJewel[] }>('/detection-rules/engagements', draft),
+  changeEngagement: (id: string, draft: Partial<EngagementDraft>) =>
+    api.patch<{ engagement: Engagement; changed: string[]; crown_jewels: EngagementCrownJewel[] }>(`/detection-rules/engagements/${encodeURIComponent(id)}`, draft),
+  endEngagement: (id: string) => api.post<{ engagement: Engagement }>(`/detection-rules/engagements/${encodeURIComponent(id)}/end`),
+  /** At most 2,000 steps per post (the server's MAX_STEPS_PER_POST). */
+  importEngagementSteps: (id: string, steps: unknown[]) =>
+    api.post<EngagementImport>(`/detection-rules/engagements/${encodeURIComponent(id)}/steps`, { steps }, { timeout: 300000 }),
 
   /** Marks these entries read for the signed-in person, or every open one; returns the inbox. */
   markHealthRead: (changeIds: number[] | 'all') =>

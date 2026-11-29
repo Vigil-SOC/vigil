@@ -155,6 +155,7 @@ who did it, and need `detections.write`; reading needs `detections.read`.
 | End | `POST /engagements/{id}/end` | `end_engagement` |
 | Import steps | `POST /engagements/{id}/steps` with `{"steps": [...]}` | `import_engagement_steps` |
 | Read | `GET /engagements`, `GET /engagements/{id}` | `get_engagement` |
+| Check a draft | `POST /engagements/check`: each field that would be refused, with why, and the crown jewels in scope; stores nothing | — |
 
 ### Five added fields
 

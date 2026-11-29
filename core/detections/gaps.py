@@ -636,6 +636,7 @@ def missed_runs_report(
     verdict is ``missed`` or ``loglm`` lists the run as ``("emulation", run_id)``,
     counted as confirmed: the step is known to have run. One whose steps are all
     ``unknown`` is listed in ``unknown`` with their reasons. Not read for a Case.
+    An engagement's episode is listed the same way, its row naming ``engagement_id``.
     """
     # Hunt evidence is checked against the catalogue when recorded, but Verdicts
     # written before that check hold unchecked ids: one that is not an active ATT&CK
@@ -697,6 +698,15 @@ def missed_runs_report(
     # Proven runs that also count a technique-less Verdict are not technique-less.
     without_technique -= {_run(v) for v in missed if v["techniques"]}
 
+    engaged = {str(e["investigation_id"]) for e in emulations if e.get("engagement_id")}
+
+    def run_row(run: Tuple[str, str]) -> Dict[str, str]:
+        # An engagement is named as one, not as a compose run.
+        row = _run_row(run)
+        if run[0] == EMULATION and run[1] in engaged:
+            row["engagement_id"] = run[1]
+        return row
+
     emulated = set()
     emulations_caught = 0
     for episode in () if is_case else emulations:
@@ -714,7 +724,7 @@ def missed_runs_report(
                 )
                 unknown.append(
                     {
-                        **_run_row(run),
+                        **run_row(run),
                         "technique": technique,
                         "reason": "; ".join(reasons) or "no step could be judged",
                     }
@@ -739,10 +749,10 @@ def missed_runs_report(
     rows = [
         {
             "technique": technique,
-            "runs": [_run_row(run) for run in sorted(group["runs"])],
+            "runs": [run_row(run) for run in sorted(group["runs"])],
             "confirmed": len(group["confirmed"]),
             # Which of ``runs`` a person confirmed (a Verdict with analyst trust).
-            "confirmed_runs": [_run_row(run) for run in sorted(group["confirmed"])],
+            "confirmed_runs": [run_row(run) for run in sorted(group["confirmed"])],
             "rules": len(set(rules_by_technique.get(technique, ()))),
             "ruled_out": [
                 {**_run_row((kind, run_id)), "outcome": outcome}
