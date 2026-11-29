@@ -86,12 +86,14 @@ class SessionPolicy(BaseModel):
     password_max_age_days: Optional[int] = Field(None, ge=1, le=365)
     # Days after a change before a voluntary one is allowed; 0: off.
     password_min_age_days: int = Field(0, ge=0, le=7)
-    # Failures in a row that lock an account. Off, the lock holds until an
-    # administrator's Unlock or the person's reset link; on, it ends after
-    # lockout_minutes. LOCK_UNTIL_UNLOCKED failures lock until unlocked either way.
-    lockout_threshold: int = Field(3, ge=3, le=10)
+    # Failures in a row that lock an account, 1–99: at LOCK_UNTIL_UNLOCKED a
+    # timed lock would never apply. Off, the lock holds until an administrator's
+    # Unlock or the person's reset link; on, it ends after lockout_minutes (up to
+    # a week), which also sets a break-glass account's always-timed lock.
+    # LOCK_UNTIL_UNLOCKED failures lock until unlocked either way.
+    lockout_threshold: int = Field(3, ge=1, le=99)
     lockout_timed: bool = False
-    lockout_minutes: int = Field(30, ge=30, le=1440)
+    lockout_minutes: int = Field(30, ge=1, le=10080)
     # Days without a sign-in or a personal MCP token's use before an account is
     # deactivated; None: never. Any change to it is a person's act.
     dormancy_days: Optional[int] = Field(35, ge=7, le=90)

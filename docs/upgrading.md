@@ -145,6 +145,14 @@ A privileged idle of 0 does not turn off Confirm it's you. That window stays 10 
 
 Saving Settings > Sessions again writes a policy the previous release can read, and those stop.
 
+## Lockout ranges and lock notices
+
+Failed sign-ins before a lock accept 1–99 (default 3) and a timed lock length accepts 1–10080 minutes, a week (default 30). 99, not 100: failure 100 in a row locks until unlocked whatever the mode, so at 100 a timed lock would never apply. The timed length also sets a break-glass account's lock, which is always timed. Raising the threshold, turning timed locks on and shortening a timed lock are still loosenings. An install that never changed a setting still locks after 3 failures until unlocked. Nothing is migrated.
+
+The first lock since the last full sign-in, Unlock or reset link notifies the person and their managers. A timed re-lock in the same run notifies them again only if the person has had no lock notice in the last 24 hours. A lock until unlocked always notifies. The audit trail and the log still record every lock.
+
+**Rolling back** to the previous release after saving a threshold outside 3–10 or a timed length outside 30–1440 makes the stored policy unreadable until an administrator saves Settings › Sessions again, with the costs listed under [Idle limits](#idle-limits-of-0-to-12-hours). Save values inside those ranges before rolling back.
+
 ## What the sign-in changes do on upgrade day
 
 An upgrade from a database older than these changes does the following. Everything is read from the revisions and the sign-in code.
@@ -161,7 +169,7 @@ An upgrade from a database older than these changes does the following. Everythi
 
 **Failure counts reset.** Revision `0047_lockout_policy` sets every account's failed-login count to 0. Locks are the session policy's now (`auth.session_policy`).
 
-**A saved lockout count outside 3–10 moves to the nearest bound.** Revision `0079_lockout_threshold` sets a saved `lockout_threshold` of 1 or 2 to 3, and of 11 through 20 to 10, and increments that policy's version. `updated_by` is left as it was. The audit trail records the move once, as the upgrade's act (`session_policy.changed`, actor `system`), with the old and the new value. A value already from 3 to 10, no saved policy, and a value outside 1–20 stay as they are, and no entry is written. From then on the setting is 3–10.
+**A saved lockout count outside 3–10 moves to the nearest bound.** Revision `0079_lockout_threshold` sets a saved `lockout_threshold` of 1 or 2 to 3, and of 11 through 20 to 10, and increments that policy's version. `updated_by` is left as it was. The audit trail records the move once, as the upgrade's act (`session_policy.changed`, actor `system`), with the old and the new value. A value already from 3 to 10, no saved policy, and a value outside 1–20 stay as they are, and no entry is written. The setting was then 3–10; it is now 1–99 (see [Lockout ranges](#lockout-ranges-and-lock-notices)), and the revision is unchanged.
 
 **The first sign-in of each person, in order:**
 
