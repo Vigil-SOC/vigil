@@ -439,16 +439,30 @@ class SecurityDetectionsTools:
 
     async def emulate_next(self, **_kwargs: object) -> Dict:
         """The coverage map's techniques in the order to emulate next (no rule,
-        unproven, proven with nothing caught, then the rest), as coverage()
-        orders them. Says nothing about which tests an emulation runner holds."""
+        unproven, proven with nothing caught, caught with every catch stale,
+        then the rest), as coverage() orders them. Says nothing about which tests an emulation runner holds."""
         report = await asyncio.to_thread(coverage.coverage)
         rows = {row["technique"]: row for row in report["techniques"]}
-        keys = ("technique", "name", "tactic", "state", "rules", "caught")
+        keys = (
+            "technique",
+            "name",
+            "tactic",
+            "state",
+            "rules",
+            "caught",
+            "caught_stale",
+            "caught_at",
+        )
         return {
             "techniques": [
                 {k: rows[t][k] for k in keys} for t in report["emulate_next"]
             ],
-            "summary": {**report["summary"], "caught": report["caught_techniques"]},
+            "summary": {
+                **report["summary"],
+                "caught": report["caught_techniques"],
+                "caught_stale": report["caught_stale_techniques"],
+            },
+            "caught_max_days": report["caught_max_days"],
             "source": report["source"],
         }
 
