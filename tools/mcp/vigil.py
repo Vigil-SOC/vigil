@@ -1983,8 +1983,9 @@ async def get_detection_coverage(
     with marks tested_missed, not_observable, shadow and tactic_level (some
     credited step rests only on a cited alert or LogLM finding naming one of
     the technique's tactics, not the technique), and its evidence
-    (declaring rules and their checks, the newest emulation run: hosts and steps
-    caught of steps run, older runs, LogLM flags, blind spots). Each technique
+    (declaring rules and their checks, each with caught, caught_at and stale:
+    a pass older than caught_max_days, judged when read, kept records too; the
+    newest emulation run: hosts and steps caught of steps run, older runs, LogLM flags, blind spots). Each technique
     row's ``unknown`` gives the steps scored unknown in the newest run that
     tried it, each with its host and reason (they count toward nothing);
     ``emulation.set_aside`` gives, per run, the steps its emulators reported
@@ -2801,9 +2802,11 @@ async def get_gaps_report() -> str:
 @requires("detections.read")
 async def get_emulate_next() -> str:
     """The coverage map's techniques in the order to emulate next: no rule,
-    unproven, proven with nothing caught, then the rest. Each row has
-    technique, name, tactic, state, rules and caught. Says nothing about which
-    tests an emulation runner holds."""
+    unproven, proven with nothing caught, caught with every catch stale (each
+    caught rule's pass older than caught_max_days), then the rest. Each row
+    has technique, name, tactic, state, rules, caught, caught_stale and
+    caught_at (the newest pass). Says nothing about which tests an emulation
+    runner holds."""
     from core.detections.tools import get_security_detection_tools
 
     return await _acall(get_security_detection_tools().emulate_next)
