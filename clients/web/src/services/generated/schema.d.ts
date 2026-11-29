@@ -1791,11 +1791,12 @@ export interface paths {
         get: operations["get_api_autonomy_rollout-limits"];
         /**
          * Put Rollout Limits
-         * @description Change the promotion cap, the days in shadow or the daily hit ceiling.
+         * @description Change the promotion cap, the days in shadow, the daily hit ceiling or the
+         *     days a caught attack counts as fresh proof.
          *
          *     ``ai_autonomy.write``, as raising the ceiling is: these decide how fast a
          *     rule reaches live. A service account may only tighten (a lower cap, more
-         *     days, a lower hit ceiling). The change and who made it go on the audit trail.
+         *     days in shadow, a lower hit ceiling, fewer days of fresh proof). The change and who made it go on the audit trail.
          */
         put: operations["put_api_autonomy_rollout-limits"];
         post?: never;
@@ -17880,6 +17881,8 @@ export interface components {
          *     Whole numbers only; an unknown key is a 422. ``reason`` goes on the audit entry.
          */
         RolloutLimitsBody: {
+            /** Caught Max Days */
+            caught_max_days?: number | null;
             /** Live Per Day */
             live_per_day?: number | null;
             /** Max Hits Per Day */
