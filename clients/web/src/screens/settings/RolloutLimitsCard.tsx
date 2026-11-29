@@ -7,7 +7,7 @@ import { ScrubField } from '../../shared/ScrubField'
 import { ConfirmDialog, Field, SettingsCard, TextInput } from '../../shared/ui'
 import type { SectionProps } from './types'
 
-type LimitField = 'live_per_day' | 'shadow_days' | 'max_hits_per_day'
+type LimitField = 'live_per_day' | 'shadow_days' | 'max_hits_per_day' | 'caught_max_days'
 
 interface Row {
   field: LimitField
@@ -15,7 +15,7 @@ interface Row {
   hint: string
   label: string
   unit: string
-  /** Which way is looser: more promotions or hits, or fewer days in shadow. */
+  /** Which way is looser: more promotions or hits, fewer days in shadow, or longer-lived proof. */
   looser: 'up' | 'down'
   ask: (next: number, now: number) => { title: string; body: string }
 }
@@ -38,10 +38,16 @@ const ROWS: Row[] = [
     label: 'Hits', unit: 'a day', looser: 'up',
     ask: (next, now) => ({ title: `Allow up to ${plural(next, 'hit', 'hits')} a day?`, body: `Louder rules can go live and stay live (now ${now.toLocaleString()}).` }),
   },
+  {
+    field: 'caught_max_days', title: 'Days a caught attack counts as fresh proof',
+    hint: 'Past it a rule reads “caught, stale” and emulate-next lists it sooner. Nothing is disabled.',
+    label: 'Fresh for', unit: 'days', looser: 'up',
+    ask: (next, now) => ({ title: `Count a catch as fresh proof for ${plural(next, 'day', 'days')}?`, body: `Older catches keep counting as current proof, so rules are tested again less often (now ${now.toLocaleString()}).` }),
+  },
 ]
 
-/** Settings › Limits & autonomy: how fast Vigil moves its own rules from shadow to live
- * (GET/PUT /api/autonomy/rollout-limits). Tightening saves at once; loosening asks first,
+/** Settings › Limits & autonomy: how fast Vigil moves its own rules from shadow to live, and
+ * how long a caught attack counts as fresh proof (GET/PUT /api/autonomy/rollout-limits). Tightening saves at once; loosening asks first,
  * with an optional reason for the audit trail. Quiet, Noisy and Silent stay on each SIEM. */
 export default function RolloutLimitsCard({ notify, canWrite }: { notify: SectionProps['notify']; canWrite: boolean }) {
   const [data, setData] = useState<RolloutLimits | null>(null)
@@ -79,7 +85,7 @@ export default function RolloutLimitsCard({ notify, canWrite }: { notify: Sectio
     <SettingsCard
       wide
       title="Detection rules"
-      desc="How fast Vigil moves its own rules from shadow to live. The next rule sweep uses these. Click a value to type a new one. Tightening applies at once; loosening asks you to confirm."
+      desc="How fast Vigil moves its own rules from shadow to live, and how long a caught attack counts as fresh proof. The next rule sweep uses these. Click a value to type a new one. Tightening applies at once; loosening asks you to confirm."
     >
       {failed && (
         <div className="settings-banner err">
