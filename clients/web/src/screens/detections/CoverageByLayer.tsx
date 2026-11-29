@@ -2,7 +2,7 @@ import { Fragment, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   detectionRulesApi, type CoverageByLayer as ByLayer, type CoverageLayer, type CoverageScope, type LayerJudged,
-  type LayerCell, type LayerComparison, type LayerHistory, type LayerMark, type LayerMoveKind, type LayerRecord,
+  type LayerCell, type LayerComparison, type LayerHistory, type LayerMark, type LayerMoveKind, type LayerPath, type LayerRecord,
   type LayerRun, type LayerRunId, type LayerSetAside, type LayerState, type LayerTechnique,
 } from '../../services/api'
 import { errorText } from '../../shared/errorText'
@@ -106,6 +106,7 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
   const pickedTech = sel?.technique ? rows.find((t) => t.technique === sel.technique) ?? null : null
   const m = data?.measures
   const asides = (data?.emulation?.set_aside ?? []).filter((r) => r.set_aside.length || r.unfinished.length)
+  const paths = (data?.emulation?.paths ?? []).filter((p) => p.steps.length)
   const goal = `Evaluate how well this estate's detections work over ${scope === 'techniques' ? `the pasted techniques ${asked.join(', ')}` : SCOPE_GOAL[scope]}, layer by layer, and what each layer adds.`
 
   return (
@@ -181,6 +182,7 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
           )}
           {data.emulation?.error && <p className="de-lay-err">{data.emulation.error}</p>}
           {data.emulation?.note && <p className="de-lay-msg">{data.emulation.note}</p>}
+          {paths.length > 0 && <Paths paths={paths} />}
           {asides.length > 0 && <SetAside runs={asides} />}
           {data.comparison && <Comparison c={data.comparison} />}
           <div className="de-cov-legend">
@@ -301,6 +303,55 @@ function SetAside({ runs }: { runs: LayerSetAside[] }) {
               </div>
             ))}
             {r.unfinished.length > 0 && <div className="x1-muted">Unfinished: <span className="x1-mono">{r.unfinished.join(', ')}</span></div>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/** 4m 12s, 1h 3m, 45s: the time from a path's first step to its first credit. */
+const duration = (s: number) => {
+  const sign = s < 0 ? '−' : ''
+  const a = Math.abs(s)
+  const h = Math.floor(a / 3600), m = Math.floor((a % 3600) / 60), r = a % 60
+  return sign + (h ? `${h}h ${m}m` : m ? `${m}m ${r}s` : `${r}s`)
+}
+
+/** Each run's path: its steps in order of start, then how far it ran before a layer credited a step, which layer, and when. */
+function Paths({ paths }: { paths: LayerPath[] }) {
+  return (
+    <div className="de-lay-msg" data-testid="coverage-layer-paths">
+      Each emulation run’s path, steps in order of start:
+      <ul className="de-lay-runs">
+        {paths.map((p, i) => (
+          <li key={p.run_id ?? `p${i}`} className="de-lay-path">
+            <div>{formatDateTime(p.finished_at)}{p.in_progress && ' (in progress)'} · <RunLink run={p} /></div>
+            <ol className="de-lay-steps">
+              {p.steps.map((s, j) => {
+                const kind = s.unknown !== undefined ? 'unknown' : s.layers?.length ? 'credited' : 'missed'
+                const what = kind === 'unknown' ? `unknown: ${s.unknown}` : kind === 'credited' ? s.layers!.map(layerName).join(', ') : 'no layer'
+                return (
+                  <li
+                    key={j} className={`de-lay-step ${kind}${j === p.first_step ? ' first' : ''}`}
+                    title={`${s.technique}${s.host ? ` on ${s.host}` : ''}${s.started_at ? `, started ${formatDateTime(s.started_at)}` : ', no start time'}: ${what}`}
+                  >
+                    <span className="x1-mono">{s.technique}</span>
+                    <span className="de-lay-step-w">{kind === 'unknown' ? '? unknown' : what}</span>
+                  </li>
+                )
+              })}
+            </ol>
+            <div className="x1-muted">
+              {p.seen
+                ? <>First seen after {plural(p.depth!, 'unseen step')} by <b className="de-lay-mark">{p.first_layers.map(layerName).join(', ')}</b>
+                  {' · '}{p.seconds_to_first !== null ? `${duration(p.seconds_to_first)} from the first step` : `time not read: ${p.time_not_read}`}</>
+                : <>Unseen: no layer credited any of its {plural(p.scored, 'scored step')}.</>}
+              {p.seen && p.uncredited.length > 0 && <> · Uncredited: <span className="x1-mono">{p.uncredited.map((u) => u.technique).join(', ')}</span></>}
+            </div>
+            {p.not_checked && (
+              <div className="x1-muted">Not checked, so credit nothing here: {Object.entries(p.not_checked).map(([l, r]) => `${layerName(l)} (${r})`).join('; ')}</div>
+            )}
           </li>
         ))}
       </ul>

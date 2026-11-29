@@ -26,6 +26,10 @@ read in already; do not pass a `run_id`. In it:
   each with its reason.
 - `emulation.set_aside`: per run, what its emulators reported that was never
   scored (`set_aside`) and what did not finish (`unfinished`), with reasons.
+- `emulation.paths`: per run, its path: the steps in order of start with the
+  layers crediting each (unknown steps in place), `depth` (scored steps before
+  the first credited one), `first_layers`, `seconds_to_first`, and the
+  `uncredited` steps. `seen: false` means no layer credited any step.
 - `unlabelled`: sources whose findings carry no technique.
 
 ## What an honest answer requires

@@ -1337,6 +1337,35 @@ export interface LayerSetAside extends LayerRunId {
   unfinished: string[]
 }
 
+/** One step on a run's path: a scored step carries the checked layers crediting it, an unknown one its reason. */
+export interface LayerPathStep {
+  technique: string
+  host: string | null
+  started_at: string | null
+  layers?: string[]
+  unknown?: string
+}
+
+/** emulation.paths (#5395): a run's steps in order of start, how far they ran before a layer credited one, and how long that took. */
+export interface LayerPath extends LayerRunId {
+  finished_at: string
+  in_progress?: boolean
+  steps: LayerPathStep[]
+  scored: number
+  seen: boolean
+  /** Scored steps before the first credited one; null when unseen. */
+  depth: number | null
+  /** Index into steps of the first credited step. */
+  first_step: number | null
+  first_layers: string[]
+  seconds_to_first: number | null
+  first_finding_at?: string
+  time_not_read?: string
+  uncredited: { technique: string; host: string | null; started_at: string | null }[]
+  /** Layers whose read failed: they credit nothing on the path. */
+  not_checked?: Record<string, string>
+}
+
 export type LayerMoveKind = 'improved' | 'regressed' | 'newly_scored' | 'no_longer_scored'
 
 /** A kept Day 1 record with a by-layer body. */
@@ -1372,7 +1401,7 @@ export interface CoverageByLayer {
   layers?: CoverageLayer[]
   unlabelled?: string[]
   unresolved_findings?: number
-  emulation?: { runs: number; error?: string; note?: string; set_aside?: LayerSetAside[] }
+  emulation?: { runs: number; error?: string; note?: string; set_aside?: LayerSetAside[]; paths?: LayerPath[] }
   techniques?: LayerTechnique[]
   tactics?: string[]
   measures?: {

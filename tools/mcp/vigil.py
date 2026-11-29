@@ -1985,7 +1985,12 @@ async def get_detection_coverage(
     row's ``unknown`` gives the steps scored unknown in the newest run that
     tried it, each with its host and reason (they count toward nothing);
     ``emulation.set_aside`` gives, per run, the steps its emulators reported
-    that were never scored, with why, and handles still unfinished. Measures
+    that were never scored, with why, and handles still unfinished;
+    ``emulation.paths`` gives each run's path, whatever the scope: its steps in
+    order of start with the layers crediting each (unknown steps in place),
+    ``depth`` before the first credited step, ``first_layers``,
+    ``seconds_to_first`` and the ``uncredited`` steps (``seen`` false when no
+    layer credited any). Measures
     are counts: validated per layer and combined, ``lift`` (per layer, the
     techniques the combined row validates only with it in) with
     ``validated_only_by`` naming them, loglm_lift (lift's loglm), validated by
