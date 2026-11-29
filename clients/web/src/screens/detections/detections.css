@@ -463,6 +463,17 @@
 .de-lay-mark { color: var(--tx1); font-weight: 600; }
 .de-lay-runs { margin: 2px 0 0; padding-left: 18px; display: grid; gap: 2px; }
 .de-lay-campaign { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; flex-basis: 100%; min-width: 0; }
+.de-lay-path { display: grid; gap: 4px; padding-bottom: 4px; min-width: 0; }
+.de-lay-steps { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.de-lay-step { counter-increment: step; display: inline-flex; gap: 6px; align-items: baseline; max-width: 100%; padding: 2px 6px; border: 1px solid var(--ln1); border-radius: 6px; background: var(--bg1); font-size: 11.5px; color: var(--tx0); }
+.de-lay-step::before { content: counter(step); color: var(--tx2); font-variant-numeric: tabular-nums; }
+.de-lay-step-w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.de-lay-step.credited { border-color: var(--good-ln); background: var(--good-bg); }
+.de-lay-step.credited .de-lay-step-w { color: var(--good); }
+.de-lay-step.missed { border-color: var(--poor-ln); background: var(--poor-bg); }
+.de-lay-step.missed .de-lay-step-w { color: var(--poor); }
+.de-lay-step.unknown { border-style: dashed; color: var(--tx2); }
+.de-lay-step.first { outline: 2px solid var(--ac); outline-offset: 1px; }
 .de-lay-compare { display: flex; gap: 6px; align-items: center; font-size: 12px; min-width: 0; }
 .de-lay-compare .de-x-in { height: 28px; width: auto; max-width: 100%; }
 .de-lay-lift { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }

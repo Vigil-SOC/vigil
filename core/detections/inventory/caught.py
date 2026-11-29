@@ -216,20 +216,11 @@ def _from_runs(
 
 def _from_verdicts(since_days: int) -> List[Evidence]:
     """Each proven Verdict as one step, as ``missed_runs_report`` reconstructs it."""
-    from core.storage.database_data_service import DatabaseDataService
-
-    data = DatabaseDataService()
-
-    def read(start: datetime, end: datetime) -> List[Dict[str, Any]]:
-        return data.get_findings(
-            limit=gaps.FINDINGS_LIMIT, timestamp_start=start, timestamp_end=end
-        )
-
     out = []
     for v in gaps.read_ledger(since_days):
         if v["outcome"] != "proven" or not v["techniques"]:
             continue
-        why, record = gaps.reconstruct_verdict(v, read)
+        why, record = gaps.reconstruct_verdict(v, gaps.read_window_findings)
         if why:
             continue
         kind = "Case" if v["investigation_kind"] == "case" else "hunt"

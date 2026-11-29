@@ -180,21 +180,17 @@ def gap_to_shadow(
 
 
 def _gaps(days: int) -> Dict[str, Dict[str, Any]]:
-    from core.detections.gaps import FINDINGS_LIMIT, read_ledger, reconstruct_verdict
-    from core.storage.database_data_service import DatabaseDataService
-
-    data = DatabaseDataService()
-
-    def read(start: datetime, end: datetime) -> List[Dict[str, Any]]:
-        return data.get_findings(
-            limit=FINDINGS_LIMIT, timestamp_start=start, timestamp_end=end
-        )
+    from core.detections.gaps import (
+        read_ledger,
+        read_window_findings,
+        reconstruct_verdict,
+    )
 
     gaps: Dict[str, Dict[str, Any]] = {}
     for v in read_ledger(days):
         if v["outcome"] != "proven" or v["trust"] != "analyst":
             continue
-        reason, record = reconstruct_verdict(v, read)
+        reason, record = reconstruct_verdict(v, read_window_findings)
         if reason or record.get("verdict") not in ("missed", "loglm"):
             continue
         at = _utc(v["concluded_at"])

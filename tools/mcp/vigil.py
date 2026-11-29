@@ -1731,8 +1731,9 @@ def get_autonomy_ceiling() -> str:
     flags, who stopped it, the actions that stop is holding, the effective
     read/write/propose state, environment_locked, four_eyes, hold_crown_jewels,
     the declared crown_jewels count, the step-score factor switches
-    (confidence_precedent, confidence_blind_spots, confidence_run_quality: on
-    counts the factor), released_per_hour and each workflow's own tier. Read only.
+    (confidence_precedent, confidence_blind_spots, confidence_run_quality,
+    confidence_proven_detection, confidence_detector_score,
+    confidence_seen_before: on counts the factor), released_per_hour and each workflow's own tier. Read only.
     """
     try:
         return jdump(ceiling_read())
@@ -1979,17 +1980,26 @@ async def get_detection_coverage(
     shown by attack. Rows are layers (each SIEM with rules, each alert source
     that labels techniques, LogLM when present) and a combined row; each cell is
     validated, partial, present (not validated), no_detection or not_checked,
-    with marks tested_missed, not_observable and shadow, and its evidence
+    with marks tested_missed, not_observable, shadow and tactic_level (some
+    credited step rests only on a cited alert or LogLM finding naming one of
+    the technique's tactics, not the technique), and its evidence
     (declaring rules and their checks, the newest emulation run: hosts and steps
     caught of steps run, older runs, LogLM flags, blind spots). Each technique
     row's ``unknown`` gives the steps scored unknown in the newest run that
     tried it, each with its host and reason (they count toward nothing);
     ``emulation.set_aside`` gives, per run, the steps its emulators reported
-    that were never scored, with why, and handles still unfinished. Measures
+    that were never scored, with why, and handles still unfinished;
+    ``emulation.paths`` gives each run's path, whatever the scope: its steps in
+    order of start with the layers crediting each (unknown steps in place),
+    ``depth`` before the first credited step, ``first_layers``,
+    ``seconds_to_first`` and the ``uncredited`` steps (``seen`` false when no
+    layer credited any). Measures
     are counts: validated per layer and combined, ``lift`` (per layer, the
     techniques the combined row validates only with it in) with
-    ``validated_only_by`` naming them, loglm_lift (lift's loglm), validated by
-    one layer, present never validated, not observable. Each
+    ``validated_only_by`` naming them, validated_on_tactic_labels (per row, the
+    validated techniques marked tactic_level), loglm_lift (lift's loglm) and
+    loglm_lift_on_tactic_labels (how many of those rest on tactic labels
+    alone), validated by one layer, present never validated, not observable. Each
     layer row carries
     ``judged_real``: its findings in the window, judged, real, not_real, person,
     agent (who made the winning determination) and emulation (findings an

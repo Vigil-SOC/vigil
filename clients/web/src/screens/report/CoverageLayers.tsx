@@ -23,7 +23,9 @@ type Measures = {
   validated_by_one_layer: number
   present_never_validated: number
   not_observable: number
+  validated_on_tactic_labels?: Record<string, number>
   loglm_lift?: number
+  loglm_lift_on_tactic_labels?: number
 }
 type Body = {
   not_checked?: string
@@ -56,6 +58,7 @@ const MARK: Record<string, string> = {
   tested_missed: 'tested, missed',
   shadow: 'shadow',
   not_observable: 'not observable',
+  tactic_level: 'on a tactic label',
 }
 
 export function layersBody(evidence: Report['evidence'] | undefined): Body | null {
@@ -107,7 +110,12 @@ export function measureLines(body: Body, name: (key: string) => string): string[
     `Present, never validated: ${m.present_never_validated}.`,
     `Not observable: ${m.not_observable}.`,
   ]
-  if (m.loglm_lift != null) lines.push(`Validated only with ${name(LOGLM)}: ${m.loglm_lift}.`)
+  const onTactic = order.filter((key) => m.validated_on_tactic_labels?.[key]).map((key) => `${name(key)} ${m.validated_on_tactic_labels![key]}`)
+  if (onTactic.length) lines.push(`Validated on tactic labels alone: ${onTactic.join(' · ')}.`)
+  if (m.loglm_lift != null) {
+    const tactic = m.loglm_lift_on_tactic_labels ? ` (${m.loglm_lift_on_tactic_labels} on tactic labels alone)` : ''
+    lines.push(`Validated only with ${name(LOGLM)}: ${m.loglm_lift}${tactic}.`)
+  }
   return lines
 }
 

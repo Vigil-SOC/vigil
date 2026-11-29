@@ -120,6 +120,18 @@ network finding about it usually names the source host's address, which joins
 it to the step; the target's addresses join the steps a campaign runs on the
 target, and both are on hand for the analyst reading the finding.
 
+A Finding that stores its own end, as a number of epoch milliseconds in
+`entity_context.event_end_time` (a LogLM Parquet import does), joins by its span
+instead of its one time: it joins when the span from its `timestamp` to that end
+overlaps the step's start and end, touching included. Its citation says
+`span: true` and carries the Finding's `started_at` and `ended_at`, so a
+Finding that began before the step reads as one. The reads behind a run's
+report, Verdicts, Caught and the metrics also load such a Finding when it began
+before their window and ended at or after its start. A stored end that does not
+parse, or is earlier than the `timestamp`, is ignored and the Finding joins on
+its `timestamp` alone, as does one with no stored end. There is no cap on a
+span's length, so one long Finding can be cited by every step it overlaps.
+
 ## Changes
 
 This shape changes only by addition: a field is never removed or given a new
