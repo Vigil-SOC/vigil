@@ -1241,6 +1241,10 @@ export interface CoverageCell {
   replayed: number
   /** Active rules whose latest version caught a real attack step, counted once across copies. */
   caught: number
+  /** Every caught rule's pass is older than caught_max_days: still caught, not a state. */
+  caught_stale: boolean
+  /** The newest caught pass, or null. */
+  caught_at: string | null
   siems: Partial<Record<CoverageSiemName, CoverageSiem>>
 }
 
@@ -1265,6 +1269,8 @@ export interface LayerRule {
   sees: string | null
   caught: string | null
   caught_at: string | null
+  /** A pass older than caught_max_days, judged when read (kept records too). */
+  stale?: boolean
   shadow?: boolean
 }
 
@@ -1434,7 +1440,11 @@ export interface DetectionCoverage {
   summary: Record<CoverageState, number>
   /** Techniques with any caught rule. */
   caught_techniques: number
-  /** Technique ids in the order to emulate next: no rule, unproven, proven with nothing caught, then the rest. */
+  /** Techniques whose every caught rule's pass is stale. */
+  caught_stale_techniques: number
+  /** Days a Caught pass counts as fresh (the rollout limit in force). */
+  caught_max_days: number
+  /** Technique ids in the order to emulate next: no rule, unproven, proven with nothing caught, caught with every catch stale, then the rest. */
   emulate_next: string[]
   rule_total: number
   mapped: number

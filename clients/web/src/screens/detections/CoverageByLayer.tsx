@@ -443,7 +443,7 @@ function CellPanel({ tech, layer, history, order }: { tech: LayerTechnique; laye
                   <td><Link className="de-link" to={ruleHref(r.rule_id)}>{r.name}</Link></td>
                   <td className={r.runs === 'fail' ? 'failing' : r.runs === 'pass' ? 'proven' : undefined}>{r.runs ?? '—'}</td>
                   <td className={r.sees === 'fail' ? 'failing' : r.sees === 'pass' ? 'proven' : undefined}>{r.sees ?? '—'}</td>
-                  <td>{r.caught ? `${r.caught}${r.shadow ? ' (shadow)' : ''}${r.caught_at ? ` · ${formatDateTime(r.caught_at)}` : ''}` : '—'}</td>
+                  <td className={r.stale ? 'stale' : undefined}>{r.caught ? `${r.stale ? 'caught, stale' : r.caught}${r.shadow ? ' (shadow)' : ''}${r.caught_at ? ` · ${formatDateTime(r.caught_at)}` : ''}` : '—'}</td>
                 </tr>
               ))}
             </tbody>

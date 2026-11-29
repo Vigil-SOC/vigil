@@ -41,7 +41,10 @@ read in already; do not pass a `run_id`. In it:
   no emulator tool, do not call it, on any host: emulate nothing, answer from
   the read alone, and name the setting to change: Settings → Limits &
   autonomy. Otherwise, how to emulate is `attack-emulation`, and the order
-  within a scope is `emulate_next`.
+  within a scope is `emulate_next` (no rule, unproven, proven with nothing
+  caught, caught with every catch stale, then the rest). A declaring rule
+  whose evidence reads `stale` caught the technique longer ago than
+  `caught_max_days`: say so with its `caught_at`, not as fresh proof.
 - An `unknown` step is not a miss. A call waiting for approval did not run.
 - Say what each layer adds from its lift and the techniques only it
   validated, and name each step that could not be scored, with its reason.

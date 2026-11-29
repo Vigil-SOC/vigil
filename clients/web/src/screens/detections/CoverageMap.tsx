@@ -37,6 +37,14 @@ function caughtIn(cell: CoverageCell, lens: Lens): number {
   return lens === 'all' ? cell.caught : cell.siems[lens]?.caught ?? 0
 }
 
+/** ", stale" and the newest pass's day, beside a stale technique's caught count. */
+function StaleNote({ cell }: { cell: CoverageCell }) {
+  if (!cell.caught_stale) return null
+  const at = cell.caught_at ? new Date(cell.caught_at) : null
+  const day = at && !Number.isNaN(at.getTime()) ? at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : ''
+  return <span className="de-cell-stale">, stale{day && <> <span className="de-cell-day">{day}</span></>}</span>
+}
+
 function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`
 }
@@ -167,7 +175,7 @@ export default function CoverageMap({ goSettings }: { goSettings: (section: 'dat
       {view === 'full' && cell && <CellDetail cell={cell} />}
       {view === 'layer' && <CoverageByLayer tactics={known.length ? known : null} />}
       {view !== 'layer' && <p className="de-note">
-        Proven: an active copy in a SIEM passes Runs and Sees, as the Rules page counts it. Caught: an active rule's latest version alerted on a real attack step. A rule counts once however many SIEM copies it has. {plural(coverage.mapped, 'rule')} declare a technique, as on the Rules page; a disabled rule, one failing lint, or one held from coverage (a new repo rule the import check has not passed and no person approved) is no coverage, so a technique only those declare shows as no active rule.
+        Proven: an active copy in a SIEM passes Runs and Sees, as the Rules page counts it. Caught: an active rule's latest version alerted on a real attack step; caught, stale: every such catch is older than {plural(coverage.caught_max_days, 'day')}, still counted as caught. A rule counts once however many SIEM copies it has. {plural(coverage.mapped, 'rule')} declare a technique, as on the Rules page; a disabled rule, one failing lint, or one held from coverage (a new repo rule the import check has not passed and no person approved) is no coverage, so a technique only those declare shows as no active rule.
       </p>}
     </div>
   )
@@ -181,7 +189,7 @@ function Cell({ cell, lens, on, onSelect, extra }: { cell: CoverageCell; lens: L
   return (
     <button type="button" className={`de-cell ${state}${on ? ' on' : ''}`} aria-pressed={on} title={stateName(state, lens)} onClick={() => onSelect(cell.technique)}>
       <b>{cell.name}</b>
-      <span className="x1-mono">{cell.technique}{rules ? ` · ${rules}` : ''}{caught > 0 && <span className="de-cell-caught"> · {caught} caught</span>}{extra ? ` · ${extra}` : ''}</span>
+      <span className="x1-mono">{cell.technique}{rules ? ` · ${rules}` : ''}{caught > 0 && <span className="de-cell-caught"> · {caught} caught</span>}{caught > 0 && <StaleNote cell={cell} />}{extra ? ` · ${extra}` : ''}</span>
     </button>
   )
 }
@@ -295,8 +303,8 @@ function CellDetail({ cell }: { cell: CoverageCell }) {
   return (
     <div className="de-cov-detail" data-testid="coverage-cell">
       <div className="de-cov-detail-head">
-        <b>{cell.name} <span className="x1-mono x1-muted">{cell.technique}</span> · {STATES[cell.state]}{cell.caught > 0 && <span className="de-cell-caught"> · {plural(cell.caught, 'rule')} caught</span>}</b>
-        <Emulate key={cell.technique} className="btn ghost" goal={`Emulate ${cell.technique} (${cell.name}) on a listed host and report whether any rule caught it. On the coverage map it is ${STATES[cell.state].toLowerCase()}, ${plural(cell.rules, 'active rule')}, ${cell.caught} caught.`} />
+        <b>{cell.name} <span className="x1-mono x1-muted">{cell.technique}</span> · {STATES[cell.state]}{cell.caught > 0 && <span className="de-cell-caught"> · {plural(cell.caught, 'rule')} caught</span>}{cell.caught > 0 && <StaleNote cell={cell} />}</b>
+        <Emulate key={cell.technique} className="btn ghost" goal={`Emulate ${cell.technique} (${cell.name}) on a listed host and report whether any rule caught it. On the coverage map it is ${STATES[cell.state].toLowerCase()}, ${plural(cell.rules, 'active rule')}, ${cell.caught} caught${cell.caught_stale ? ', every catch stale' : ''}.`} />
       </div>
       <span className="x1-muted">
         {plural(cell.rules, 'active rule')} declare it{[cell.disabled > 0 && plural(cell.disabled, 'disabled rule'), cell.held > 0 && `${plural(cell.held, 'rule')} held from coverage`].filter(Boolean).map((part) => `, and ${part}`).join('')}. Seen on {plural(cell.seen, 'stored alert')}.
@@ -328,9 +336,10 @@ const NEXT_GROUPS = [
   { id: 'no_rule', label: 'No active rule' },
   { id: 'unproven', label: 'Rule, not proven' },
   { id: 'uncaught', label: 'Proven, nothing caught' },
+  { id: 'stale', label: 'Proven, caught, stale' },
   { id: 'caught', label: 'Proven and caught' },
 ] as const
-const nextGroup = (c: CoverageCell) => c.state !== 'proven' ? c.state : c.caught ? 'caught' : 'uncaught'
+const nextGroup = (c: CoverageCell) => c.state !== 'proven' ? c.state : !c.caught ? 'uncaught' : c.caught_stale ? 'stale' : 'caught'
 
 /** The techniques in the order to emulate next, as the server orders them; nothing about which tests a runner holds. */
 function EmulateNext({ coverage, tactics, selected, onSelect }: { coverage: DetectionCoverage; tactics: string[]; selected: string | null; onSelect: (technique: string) => void }) {
@@ -338,7 +347,7 @@ function EmulateNext({ coverage, tactics, selected, onSelect }: { coverage: Dete
   const ordered = coverage.emulate_next.map((id) => byId.get(id)).filter((t): t is CoverageCell => !!t && tactics.includes(t.tactic))
   return (
     <div className="de-next" data-testid="coverage-next">
-      <p className="de-note">Across every SIEM: no active rule first, then a rule not proven, then proven with nothing caught; most alerts seen first within each. It says nothing about which tests an emulation runner holds.</p>
+      <p className="de-note">Across every SIEM: no active rule first, then a rule not proven, then proven with nothing caught, then caught with every catch older than {plural(coverage.caught_max_days, 'day')}; most alerts seen first within each. It says nothing about which tests an emulation runner holds.</p>
       {NEXT_GROUPS.map((g) => {
         const cells = ordered.filter((c) => nextGroup(c) === g.id)
         if (!cells.length) return null

@@ -5,7 +5,7 @@ closed, or held for a person), a blocked attempt (closed as resolved, or held),
 or a containment the run proposed. The score is
 worked out from stored records only: no model call and nothing per vendor.
 
-The rule, version 2 (#5386). Six factors, each a number from 0 to 1, unknown, or
+The rule, version 3 (#5407). Six factors, each a number from 0 to 1, unknown, or
 not applicable (``value: None, applies: False``: the factor does not bear on
 this step). The case's earliest finding is the one by timestamp, then stored time.
 
@@ -34,7 +34,11 @@ this step). The case's earliest finding is the one by timestamp, then stored tim
   0. Otherwise the newest Day 1 record with a by-layer body: the cell for each of
   the finding's techniques (parent level, as Caught matches) on the layer named by
   its data source; any ``validated`` gives 1, else 0, as does no record, row or
-  cell. A finding with no technique label gives 0.
+  cell. A finding with no technique label gives 0. Proof has an age: a pass whose
+  ``at``, or a newest record whose ``recorded_at``, is more than the proof age
+  (``caught_max_days`` on the rollout limits, Settings › Limits & autonomy) before
+  now is stale and gives 0, by ``caught.stale``; an older record is not looked for.
+  Both carry ``stale`` and ``max_days`` in the inputs.
 - **Detector score.** The earliest finding's ``anomaly_score``: as-is for a
   containment or blocked attempt, 1 minus it for a dismissal. Not applicable
   when null; unknown, with the reason "outside 0..1", when outside 0..1.
@@ -76,7 +80,7 @@ from typing import Any, Dict, Optional
 
 from sqlalchemy import Text, cast, func, or_, select
 
-RULE_VERSION = 2
+RULE_VERSION = 3
 DISMISSAL = "dismissal"
 CONTAINMENT = "containment"
 # A real attack that failed (#5364): agrees with "real", as a containment does.
@@ -295,23 +299,25 @@ def _kinds(
 
 def proven_detection(step: str, case_id: str) -> Dict[str, Any]:
     """Whether the earliest finding's detection is proven to catch its technique."""
+    from core.detections.inventory.rollout_limits import read_limits
     from core.storage.unit_of_work import unit_of_work
 
     if step == DISMISSAL:
         return dict(NOT_APPLICABLE)
+    max_days = read_limits().caught_max_days  # the proof age, read once
     with unit_of_work() as session:
         first = _first(session, case_id)
         if first is None:
             return {"value": 0.0, "applies": True, "via": None}
         kind = _kind(session, case_id)
         if kind and kind["kind"] == "rule":
-            return _caught(session, kind["rule_id"])
-        return _by_layer(session, first.finding_id, first.data_source)
+            return _caught(session, kind["rule_id"], max_days)
+        return _by_layer(session, first.finding_id, first.data_source, max_days)
 
 
-def _caught(session: Any, rule_id: Any) -> Dict[str, Any]:
+def _caught(session: Any, rule_id: Any, max_days: int) -> Dict[str, Any]:
     """The rule's latest version's Caught result: result, technique and at only."""
-    from core.detections.inventory.caught import _JUDGED, CHECK, _parent
+    from core.detections.inventory.caught import _JUDGED, CHECK, _parent, stale
     from core.storage.models import DetectionRule, DetectionRuleVersion
 
     row = session.execute(
@@ -334,7 +340,8 @@ def _caught(session: Any, rule_id: Any) -> Dict[str, Any]:
         if held.get("result")
         else None
     )
-    passed = bool(judged) and (caught or {}).get("result") == "pass"
+    is_stale = stale(caught, max_days)
+    passed = bool(judged) and (caught or {}).get("result") == "pass" and not is_stale
     return {
         "value": 1.0 if passed else 0.0,
         "applies": True,
@@ -343,6 +350,8 @@ def _caught(session: Any, rule_id: Any) -> Dict[str, Any]:
         "judged": bool(judged),
         "techniques": sorted({_parent(t) for t in techniques or [] if t}),
         "caught": caught,
+        "stale": is_stale,
+        "max_days": max_days,
     }
 
 
@@ -361,9 +370,11 @@ def _techniques(session: Any, finding_id: str) -> list:
     )
 
 
-def _by_layer(session: Any, finding_id: str, layer: str) -> Dict[str, Any]:
+def _by_layer(
+    session: Any, finding_id: str, layer: str, max_days: int
+) -> Dict[str, Any]:
     """The newest kept by-layer body's states for the finding's techniques on its layer."""
-    from core.detections.inventory.caught import _parent
+    from core.detections.inventory.caught import _parent, stale
     from core.reporting.day1 import COVERAGE, DAY1_TRIGGERS, _iso, _layers_body
     from core.storage.models import ReportRecord
 
@@ -374,6 +385,8 @@ def _by_layer(session: Any, finding_id: str, layer: str) -> Dict[str, Any]:
         "layer": layer,
         "techniques": _techniques(session, finding_id),
         "record_id": None,
+        "stale": False,
+        "max_days": max_days,
     }
     if not out["techniques"]:
         return out
@@ -399,11 +412,15 @@ def _by_layer(session: Any, finding_id: str, layer: str) -> Dict[str, Any]:
         if parent in states and isinstance(cell, dict):
             states[parent].append(cell.get("state"))
     validated = any("validated" in s for s in states.values())
+    recorded_at = _iso(record.recorded_at)
+    # Caught's one age rule, on the record's date as if it were a pass.
+    is_stale = stale({"result": "pass", "at": recorded_at}, max_days)
     out.update(
-        value=1.0 if validated else 0.0,
+        value=1.0 if validated and not is_stale else 0.0,
         record_id=record.record_id,
-        recorded_at=_iso(record.recorded_at),
+        recorded_at=recorded_at,
         states=states,
+        stale=is_stale,
     )
     return out
 
@@ -654,6 +671,12 @@ def _proven_line(factor: Dict[str, Any]) -> str:
         caught = factor.get("caught") or {}
         if not factor.get("judged"):
             return f"Caught does not judge {factor.get('source')} rules, so none is proven."
+        if factor.get("stale"):
+            return (
+                f"Caught's pass for this rule on {caught.get('technique')} is from "
+                f"{_date(caught.get('at'))}, older than {factor.get('max_days')} days; "
+                "emulate it again to renew it."
+            )
         if caught.get("result") == "pass":
             return f"Caught records a pass for this rule on {caught.get('technique')}."
         technique = caught.get("technique") or next(
@@ -667,11 +690,21 @@ def _proven_line(factor: Dict[str, Any]) -> str:
         return "The finding has no technique label; one names what to emulate."
     states = factor.get("states") or {}
     missing = next((t for t in techniques if not states.get(t)), None)
+    if factor.get("record_id") is not None and factor.get("stale"):
+        return (
+            f"The newest by-layer result is from {_date(factor.get('recorded_at'))}, "
+            f"older than {factor.get('max_days')} days; a new evaluation would renew it."
+        )
     if factor.get("record_id") is None or missing:
         return f"No Day 1 record keeps a by-layer result for {layer} on {missing or techniques[0]}."
     technique = next((t for t in techniques if "validated" in states[t]), techniques[0])
     state = "validated" if "validated" in states[technique] else states[technique][0]
     return f"The newest by-layer result reads {state} for {layer} on {technique}."
+
+
+def _date(at: Any) -> str:
+    """A stored ISO time as YYYY-MM-DD."""
+    return str(at or "")[:10] or "an unknown date"
 
 
 def safe_score(
