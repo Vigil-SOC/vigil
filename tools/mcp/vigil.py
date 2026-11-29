@@ -1979,7 +1979,9 @@ async def get_detection_coverage(
     shown by attack. Rows are layers (each SIEM with rules, each alert source
     that labels techniques, LogLM when present) and a combined row; each cell is
     validated, partial, present (not validated), no_detection or not_checked,
-    with marks tested_missed, not_observable and shadow, and its evidence
+    with marks tested_missed, not_observable, shadow and tactic_level (some
+    credited step rests only on a cited alert or LogLM finding naming one of
+    the technique's tactics, not the technique), and its evidence
     (declaring rules and their checks, the newest emulation run: hosts and steps
     caught of steps run, older runs, LogLM flags, blind spots). Each technique
     row's ``unknown`` gives the steps scored unknown in the newest run that
@@ -1988,8 +1990,10 @@ async def get_detection_coverage(
     that were never scored, with why, and handles still unfinished. Measures
     are counts: validated per layer and combined, ``lift`` (per layer, the
     techniques the combined row validates only with it in) with
-    ``validated_only_by`` naming them, loglm_lift (lift's loglm), validated by
-    one layer, present never validated, not observable. Each
+    ``validated_only_by`` naming them, validated_on_tactic_labels (per row, the
+    validated techniques marked tactic_level), loglm_lift (lift's loglm) and
+    loglm_lift_on_tactic_labels (how many of those rest on tactic labels
+    alone), validated by one layer, present never validated, not observable. Each
     layer row carries
     ``judged_real``: its findings in the window, judged, real, not_real, person,
     agent (who made the winning determination) and emulation (findings an

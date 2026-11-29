@@ -58,7 +58,11 @@ from core.detections.inventory import catalog
 from core.storage.connection import get_db_manager
 from core.storage.models import DetectionRule, DetectionRuleVersion
 from core.storage.models.finding import Finding, FindingMitrePrediction
-from core.threat_intel.mitre_lookup import attack_tactics, resolve_technique
+from core.threat_intel.mitre_lookup import (
+    attack_tactics,
+    attack_techniques,
+    resolve_technique,
+)
 from core.time import utcnow
 
 logger = logging.getLogger(__name__)
@@ -301,15 +305,21 @@ LAYER_SOURCE = (
     "credits a SIEM row "
     "only when it resolves to an active rule version whose rule declares the "
     "step's technique at parent level (Caught's rule); it credits an alert source "
-    "or LogLM only when the cited finding's own predictions hold that technique at "
-    "parent level. A step counts toward a technique when it is that technique or "
+    "or LogLM when the cited finding's own predictions hold that technique at "
+    "parent level, or else name one of its tactics as the pinned ATT&CK release "
+    "names them (ignoring case, spaces, hyphens and underscores; a key that is "
+    "neither, such as mitre_class_7, credits nothing): a tactic-level credit, "
+    "which a technique-level one by the same layer outranks. A step counts toward a technique when it is that technique or "
     "a sub-technique of it. The newest run in the window that scored the technique "
     "decides: every step credited is validated, some is partial, none is "
-    "no_detection marked tested_missed; a SIEM row whose only catch is a shadow "
+    "no_detection marked tested_missed; a cell where any credited step in that "
+    "run rests only on a tactic-level credit is marked tactic_level (the combined "
+    "cell when every layer that credited such a step did so on a tactic label "
+    "alone); a SIEM row whose only catch is a shadow "
     "Caught pass in the window reads partial marked shadow. With no run: present "
     "(not validated) when an active rule in that SIEM declares it, the source "
     "labelled it on a finding in the window, or a LogLM finding predicted it in "
-    "the window; else no_detection. A SIEM cell whose every declaring active copy "
+    "the window (a tactic label never makes a cell present); else no_detection. A SIEM cell whose every declaring active copy "
     "fails Sees is marked not_observable (no other layer is ever marked). The "
     "combined row counts a step caught when any checked layer credited it, and is "
     "not_observable only when every shown layer is. A layer whose read failed "
@@ -317,8 +327,10 @@ LAYER_SOURCE = (
     "counts: validated per row; lift, per layer, the techniques the combined row "
     "validates that it would not with that layer left out, and "
     "validated_only_by naming them (a not_checked layer adds nothing); "
-    "loglm_lift (only with a loglm row, equal to lift's loglm); validated by "
-    "exactly one layer; present and never validated; and not observable by any "
+    "validated_on_tactic_labels, per row, the validated techniques marked "
+    "tactic_level; loglm_lift (only with a loglm row, equal to lift's loglm) and "
+    "loglm_lift_on_tactic_labels, how many of those rest on tactic labels alone; "
+    "validated by exactly one layer; present and never validated; and not observable by any "
     "layer. Each layer row also gives judged_real: its findings created in the "
     "window, how many carry a determination, how many of those were judged real "
     "and not real, and whether a person or an agent made the winning one, read "
@@ -565,6 +577,9 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
                 )
             )
             predicted: Dict[str, Set[str]] = {}
+            # Each cited finding's labels that are not technique ids, normalised
+            # as tactic labels are (#5370); a tactic name among them may credit.
+            named: Dict[str, Set[str]] = {}
             if cited:
                 for fid, t in session.execute(
                     select(
@@ -573,7 +588,9 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
                     ).where(FindingMitrePrediction.finding_id.in_(set(cited)))
                 ):
                     predicted.setdefault(fid, set()).add(_parent(t))
-        out.update(labels=labels, sources=sources, predicted=predicted)
+                    if not TECHNIQUE_ID.match(str(t).strip().upper()):
+                        named.setdefault(fid, set()).add(_label(str(t)))
+        out.update(labels=labels, sources=sources, predicted=predicted, named=named)
     except Exception as exc:  # noqa: BLE001 -- those layers read not checked
         out["errors"]["labels"] = f"the findings' labels could not be read: {exc}"
         # The cited sources still get rows, read not checked; none is unlabelled.
@@ -581,6 +598,7 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
             labels={ds: {} for ds in cited.values()},
             sources=set(cited.values()),
             predicted={},
+            named={},
         )
     try:
         with get_db_manager().session_scope() as session:
@@ -621,24 +639,47 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
     return out
 
 
-def _credited(step: _Step, reads: Dict[str, Any], siem_rows: Set[str]) -> Set[str]:
-    """The layers a step's citations credit: a SIEM by Caught's rule, any other
-    source (LogLM included) by the cited finding's own label."""
+def _tactics(technique: str) -> Set[str]:
+    """The technique's tactics in the pinned ATT&CK release, as _label keys."""
+    entry = attack_techniques().get(technique) or {}
+    # A kill-chain phase (lateral-movement) is its tactic's _label once normalised.
+    return {_label(phase) for phase in entry.get("tactics") or ()}
+
+
+def _credited(
+    step: _Step, reads: Dict[str, Any], siem_rows: Set[str]
+) -> Tuple[Set[str], Set[str]]:
+    """The layers a step's citations credit, and those of them credited on a
+    tactic label alone: a SIEM by Caught's rule; any other source (LogLM
+    included) by the cited finding's own label, the technique, else one of its
+    tactics (#5370). A technique-level match by the same layer wins."""
     parent = _parent(step.technique)
-    layers = set()
+    tactics = _tactics(parent)
+    layers, tactic_only = set(), set()
     for fid, ds in step.cites:
         siem, declared = reads["fired"].get(fid, (None, set()))
         if siem in siem_rows and parent in declared:
             layers.add(siem)
         elif ds not in SIEMS and parent in reads["predicted"].get(fid, ()):
             layers.add(ds)
-    return layers
+        elif ds not in SIEMS and tactics & reads["named"].get(fid, set()):
+            tactic_only.add(ds)
+    tactic_only -= layers
+    return layers | tactic_only, tactic_only
 
 
 def _state(caught: int, scored: int) -> Tuple[str, List[str]]:
     if caught == scored:
         return "validated", []
     return ("partial", []) if caught else ("no_detection", ["tested_missed"])
+
+
+def _tactic_level(
+    credits: List[Set[str]], tactic: List[Set[str]], shown: Set[str]
+) -> bool:
+    """Some step the ``shown`` layers caught rests, for each of them that
+    credited it, on a tactic label alone."""
+    return any(c & shown and c & shown <= t for c, t in zip(credits, tactic))
 
 
 def _run_evidence(
@@ -750,14 +791,14 @@ def _by_layer(
             if known
             else _tactic_of(technique, {}, columns)
         )
-        # The runs that scored it, newest first, each with its credited steps.
+        # The runs that scored it, newest first, each with its credited steps
+        # and, per step, the layers that credited it on a tactic label alone.
         scored = []
         for run in runs:
             steps = [s for s in run.steps if _toward(s.technique, technique)]
             if steps:
-                scored.append(
-                    (run, steps, [_credited(s, reads, siem_set) for s in steps])
-                )
+                both = [_credited(s, reads, siem_set) for s in steps]
+                scored.append((run, steps, [c for c, _ in both], [t for _, t in both]))
         cells: Dict[str, Dict[str, Any]] = {}
         for layer in layers:
             if layer in failed:
@@ -797,15 +838,17 @@ def _by_layer(
                 evidence["loglm_flags" if layer == LOGLM else "labelled"] = flagged
                 present, shadow, observable = flagged > 0, False, True
             if scored:
-                run, steps, credits = scored[0]
+                run, steps, credits, on_tactic = scored[0]
                 caught = sum(layer in c for c in credits)
                 state, marks = _state(caught, len(steps))
+                if _tactic_level(credits, on_tactic, {layer}):
+                    marks = [*marks, "tactic_level"]
                 evidence["newest_run"] = _run_evidence(
                     run, steps, caught, reads["hidden"]
                 )
                 evidence["older_runs"] = [
                     _run_evidence(r, s, sum(layer in c for c in cs), reads["hidden"])
-                    for r, s, cs in scored[1:]
+                    for r, s, cs, _ in scored[1:]
                 ]
             else:
                 state = "present" if present else "no_detection"
@@ -835,6 +878,11 @@ def _by_layer(
     def count(layer: str, state: str) -> int:
         return sum(r["layers"][layer]["state"] == state for r in rows)
 
+    by_row = {r["technique"]: r["layers"] for r in rows}
+
+    def tactic_marked(layer: str, technique: str) -> bool:
+        return "tactic_level" in by_row[technique][layer].get("marks", ())
+
     measures: Dict[str, Any] = {
         "techniques": len(rows),
         "validated": {
@@ -855,9 +903,21 @@ def _by_layer(
         # What the layers together would lose without each one, and which.
         "lift": {layer: len(only[layer]) for layer in layers},
         "validated_only_by": {layer: sorted(only[layer]) for layer in layers},
+        # Validated with some step resting only on a tactic label (#5370).
+        "validated_on_tactic_labels": {
+            layer: sum(
+                r["layers"][layer]["state"] == "validated"
+                and tactic_marked(layer, r["technique"])
+                for r in rows
+            )
+            for layer in [*layers, COMBINED]
+        },
     }
     if LOGLM in layers:
         measures["loglm_lift"] = measures["lift"][LOGLM]
+        measures["loglm_lift_on_tactic_labels"] = sum(
+            tactic_marked(LOGLM, t) for t in only[LOGLM]
+        )
     rule_of = reads["rule_of"]
     judged, unresolved = reads["judged"] or ({}, None)
     if unresolved is not None:  # a SIEM the map has no row for is no row either
@@ -928,7 +988,7 @@ def _by_layer(
 
 def _combined(
     cells: Dict[str, Dict[str, Any]],
-    scored: List[Tuple[_Run, List[_Step], List[Set[str]]]],
+    scored: List[Tuple[_Run, List[_Step], List[Set[str]], List[Set[str]]]],
     hidden: Set[str],
     without: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -943,12 +1003,14 @@ def _combined(
     states = {cell["state"] for cell in shown.values()}
     evidence: Dict[str, Any] = {}
     if scored:
-        run, steps, credits = scored[0]
+        run, steps, credits, on_tactic = scored[0]
         caught = sum(bool(c & set(shown)) for c in credits)
         state, marks = _state(caught, len(steps))
         evidence["newest_run"] = _run_evidence(run, steps, caught, hidden)
         if state == "no_detection" and "partial" in states:
             state, marks = "partial", ["shadow"]  # a SIEM's shadow catch
+        if _tactic_level(credits, on_tactic, set(shown)):
+            marks = [*marks, "tactic_level"]
     elif "partial" in states:
         state, marks = "partial", ["shadow"]
     else:
