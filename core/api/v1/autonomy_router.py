@@ -83,6 +83,9 @@ class CeilingBody(BaseModel):
     confidence_precedent: Optional[bool] = None
     confidence_blind_spots: Optional[bool] = None
     confidence_run_quality: Optional[bool] = None
+    confidence_proven_detection: Optional[bool] = None
+    confidence_detector_score: Optional[bool] = None
+    confidence_seen_before: Optional[bool] = None
     # Proposals the ceiling releases per hour (#5274). A higher number is a raise.
     released_per_hour: Optional[int] = Field(
         default=None, ge=0, le=RELEASED_PER_HOUR_MAX, strict=True
@@ -127,6 +130,9 @@ class CeilingResponse(BaseModel):
     confidence_precedent: bool
     confidence_blind_spots: bool
     confidence_run_quality: bool
+    confidence_proven_detection: bool
+    confidence_detector_score: bool
+    confidence_seen_before: bool
     # Proposals the ceiling releases in any 60 minutes; 0 releases none (#5274).
     released_per_hour: int
 

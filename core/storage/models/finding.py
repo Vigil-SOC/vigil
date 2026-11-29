@@ -29,6 +29,15 @@ from core.storage.ip_address import canonical_entity_context
 from core.storage.models.base import Base, case_findings
 from core.time import utcnow
 
+# A Finding's stored end (entity_context.event_end_time, epoch ms) when it is a
+# JSON number, else NULL, so a bad value never throws. The window reads filter on
+# it and idx_finding_event_end indexes it: both must keep the same text.
+EVENT_END_IS_NUMBER = "jsonb_typeof(entity_context -> 'event_end_time') = 'number'"
+EVENT_END_MS = (
+    f"(CASE WHEN {EVENT_END_IS_NUMBER} "
+    "THEN (entity_context ->> 'event_end_time')::numeric END)"
+)
+
 if TYPE_CHECKING:
     from core.storage.models.case import Case
 
@@ -121,6 +130,11 @@ class Finding(Base):
     # Indexes
     __table_args__ = (
         Index("idx_finding_timestamp", "timestamp"),
+        Index(
+            "idx_finding_event_end",
+            literal_column(EVENT_END_MS),
+            postgresql_where=text(EVENT_END_IS_NUMBER),
+        ),
         Index(
             "idx_finding_created_at",
             text("created_at DESC"),
