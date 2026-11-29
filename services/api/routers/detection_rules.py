@@ -873,6 +873,35 @@ def record_engagement(
     )
 
 
+class EngagementDraft(BaseModel):
+    """A draft engagement as the console's form holds it; any field may be blank.
+    The limits are EngagementRequest's, so a draft it would refuse is refused here."""
+
+    name: str = Field(default="", max_length=200)
+    start: str = ""
+    end: str = ""
+    scope: List[str] = Field(default_factory=list, max_length=200)
+    emulation_hosts: List[str] = Field(default_factory=list, max_length=200)
+    attacker: List[str] = Field(default_factory=list, max_length=200)
+
+
+@router.post("/engagements/check", dependencies=_SETTINGS_WRITE)
+def check_engagement(body: EngagementDraft):
+    """Read a draft as recording it would: each field that would be refused,
+    with why, and the crown jewels its scope touches (none is refused). Stores
+    nothing; not audited."""
+    from core.detections import engagements
+
+    return engagements.check(
+        body.name,
+        body.start,
+        body.end,
+        body.scope,
+        body.attacker,
+        body.emulation_hosts,
+    )
+
+
 @router.get("/engagements/{engagement_id}")
 async def read_engagement(
     engagement_id: str,

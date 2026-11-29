@@ -247,6 +247,59 @@ def _check_window(start: datetime, end: datetime) -> None:
         raise ValueError("end must be after start")
 
 
+def _draft(
+    name: Any,
+    start: Any,
+    end: Any,
+    scope: Sequence[Any] = (),
+    attacker: Sequence[Any] = (),
+    emulation_hosts: Sequence[Any] = (),
+) -> Tuple[Dict[str, Any], Dict[str, str]]:
+    """Each field in its stored form, and each refused field's reason, in the
+    order record() names them. Emulation hosts are refused under ``scope``."""
+    values: Dict[str, Any] = {}
+    errors: Dict[str, str] = {}
+
+    def field(key: str, fn, *args) -> None:
+        try:
+            values[key] = fn(*args)
+        except ValueError as e:
+            errors[key] = str(e)
+
+    field("name", _name, name)
+    field("start", _time, start, "start")
+    field("end", _time, end, "end")
+    if "start" in values and "end" in values:
+        try:
+            _check_window(values["start"], values["end"])
+        except ValueError as e:
+            errors["end"] = str(e)
+    field("scope", _scope, scope, emulation_hosts)
+    field("attacker", _attacker, attacker)
+    return values, errors
+
+
+def check(
+    name: Any,
+    start: Any,
+    end: Any,
+    scope: Sequence[Any] = (),
+    attacker: Sequence[Any] = (),
+    emulation_hosts: Sequence[Any] = (),
+) -> Dict[str, Any]:
+    """A draft read as record() reads it: each field the server would refuse,
+    with why, and the stored scope and the crown jewels it touches (refused for
+    none). Stores nothing and writes no audit row."""
+    values, errors = _draft(name, start, end, scope, attacker, emulation_hosts)
+    out: Dict[str, Any] = {"ok": not errors, "errors": errors}
+    if "scope" in values:
+        out["scope"] = values["scope"]
+        out["crown_jewels"] = _crown_jewels(values["scope"])
+    if "attacker" in values:
+        out["attacker"] = values["attacker"]
+    return out
+
+
 def record(
     who: Who,
     name: Any,
@@ -258,11 +311,11 @@ def record(
 ) -> Dict[str, Any]:
     """Record an engagement. The answer names every crown jewel its scope
     touches; none is refused."""
-    name = _name(name)
-    starts, ends = _time(start, "start"), _time(end, "end")
-    _check_window(starts, ends)
-    selectors = _scope(scope, emulation_hosts)
-    attackers = _attacker(attacker)
+    values, errors = _draft(name, start, end, scope, attacker, emulation_hosts)
+    if errors:
+        raise ValueError(next(iter(errors.values())))
+    name, starts, ends = values["name"], values["start"], values["end"]
+    selectors, attackers = values["scope"], values["attacker"]
     engagement_id = str(uuid.uuid4())
     with get_db_manager().session_scope() as session:
         session.execute(

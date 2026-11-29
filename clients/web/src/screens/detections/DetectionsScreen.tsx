@@ -13,6 +13,7 @@ import RuleStages from './RuleStages'
 import RuleImport from './RuleImport'
 import DeployAgain from './DeployAgain'
 import Emulate from './Emulate'
+import Engagements from './Engagements'
 import { IMPORT_HELD, IMPORT_STATE, stageLine, waitingNote, type Stage, type StageFields } from './ruleStage'
 import CoverageMap from './CoverageMap'
 import RolloutMetrics from './RolloutMetrics'
@@ -220,10 +221,11 @@ function prompt(r: RuleRow, days: number): string {
   }
 }
 
-type Section = 'rules' | 'coverage' | 'proposed'
+type Section = 'rules' | 'coverage' | 'engagements' | 'proposed'
 const SECTIONS: readonly { id: Section; label: string }[] = [
   { id: 'rules', label: 'Rules' },
   { id: 'coverage', label: 'Coverage' },
+  { id: 'engagements', label: 'Engagements' },
   { id: 'proposed', label: 'Proposed' },
 ]
 
@@ -238,6 +240,7 @@ export default function DetectionsScreen({ goSettings, openChat }: ConsoleScreen
     if (id === 'rules') next.delete('tab')
     else next.set('tab', id)
     if (id !== 'proposed') next.delete('proposal')
+    if (id !== 'engagements') next.delete('engagement')
     return next
   })
   const { notify } = useToast()
@@ -259,7 +262,7 @@ export default function DetectionsScreen({ goSettings, openChat }: ConsoleScreen
           }}
         />
       )}
-      {section === 'rules' ? <RulesTab goSettings={goSettings} openChat={openChat} onImport={canImport ? () => setImporting(true) : undefined} /> : section === 'coverage' ? <CoverageMap goSettings={goSettings} /> : <ProposedRules />}
+      {section === 'rules' ? <RulesTab goSettings={goSettings} openChat={openChat} onImport={canImport ? () => setImporting(true) : undefined} /> : section === 'coverage' ? <CoverageMap goSettings={goSettings} /> : section === 'engagements' ? <Engagements /> : <ProposedRules />}
     </div>
   )
 }
