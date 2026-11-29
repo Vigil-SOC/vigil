@@ -1921,7 +1921,11 @@ def list_detection_rules(
     ``health`` ("attention" is every state to act on), ``tool``, ``stage``,
     ``flag`` (a failing Noisy, Quiet, Accurate, Silent or drift check, or a
     passing Caught), the search ``q`` and ``rule_ids``, in ``sort`` order; with
-    ``has_exceptions``, every copy with an active exception."""
+    ``has_exceptions``, every copy with an active exception. Each row carries
+    ``caught`` (its Caught check passed), ``caught_at`` (when that stored result
+    was written) and ``stale`` (a pass older than the rollout limits'
+    caught_max_days, read on each call): stale is shown beside a pass, not a
+    state or filter."""
     from core.detections.inventory import catalog
 
     return jdump(

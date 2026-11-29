@@ -222,6 +222,10 @@ class CaseRuleCard(BaseModel):
     checks: dict[str, dict[str, Any]] = {}
     flags: list[str] = []
     caught: bool = False
+    # The stored Caught result's ``at``, and whether a pass is older than
+    # rollout limits' caught_max_days: shown beside ``caught``, not a state.
+    caught_at: Optional[str] = None
+    stale: bool = False
     health: str
     worst: str
     # The overlay copy's current stage (shadow, live, off); None elsewhere.

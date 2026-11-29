@@ -147,6 +147,9 @@
 .de-fired { color: var(--tx0); font-weight: 600; }
 .de-health { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 6px; font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--t); border: 1px solid color-mix(in srgb, var(--t) 40%, transparent); background: color-mix(in srgb, var(--t) 12%, transparent); }
 .de-health.none, .de-health.idle { color: var(--tx1); }
+/* A stale Caught pass's date under its chip: wraps at its space, never inside the date. */
+.de-stale { font-size: 12px; line-height: 16px; color: var(--tx3); }
+.de-stale span { white-space: nowrap; }
 .de-health i { width: 6px; height: 6px; border-radius: 50%; background: var(--t); }
 .de-why { min-width: 0; }
 .de-rule .de-why-text { margin-top: 2px; }
