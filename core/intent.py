@@ -22,12 +22,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from core.config import REPO_ROOT, get_settings
-from core.response.step_confidence import FACTORS
 from core.frontmatter import (
     FrontmatterError,
     frontmatter_key_lines,
     split_frontmatter,
 )
+from core.response.step_confidence import FACTORS
 
 logger = logging.getLogger(__name__)
 
