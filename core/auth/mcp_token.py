@@ -13,7 +13,7 @@ deleted. If the MCP surface is closed it is opened first (``config.changed`` on
 are on the audit trail by ``system``, and the holder gets a notice without the
 token. The token is a ``vgl_api_`` one: it reaches ``/mcp`` and the HTTP API as
 its holder, for 90 days unless ``--expires-days`` says otherwise, and never past
-the personal token maximum the session policy sets (365 days unless lowered).
+the personal token maximum the session policy sets (365 days by default, at most 3650).
 
 stdout carries the token alone, on one line; everything else goes to stderr.
 It is not an API route: nothing reachable over the network can run it.

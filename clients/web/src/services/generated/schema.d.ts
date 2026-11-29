@@ -16419,7 +16419,10 @@ export interface components {
         };
         /** MintRequest */
         MintRequest: {
-            /** Expires In Days */
+            /**
+             * Expires In Days
+             * @description Days the token lasts. 1 to 3650, and no more than the holder's maximum.
+             */
             expires_in_days?: number | null;
             /** Label */
             label: string;
@@ -17149,6 +17152,7 @@ export interface components {
             absolute_hours: number;
             /**
              * Dormancy Days
+             * @description Days without a sign-in or a personal token's use before an account is deactivated. 2 to 3650. Empty is never.
              * @default 35
              */
             dormancy_days: number | null;
@@ -17189,13 +17193,18 @@ export interface components {
             password_character_rules: "none" | "letters_digits" | "four_classes";
             /**
              * Password History
+             * @description Previous passwords kept and refused on reuse. 0 to 24. 0 keeps none; the current password is still refused.
              * @default 5
              */
             password_history: number;
-            /** Password Max Age Days */
+            /**
+             * Password Max Age Days
+             * @description Days a password lasts before its person must change it. 1 to 3650. Empty is no expiry.
+             */
             password_max_age_days?: number | null;
             /**
              * Password Min Age Days
+             * @description Days after a change before a voluntary one is allowed. 0 to 365, and less than the maximum age. 0 is off.
              * @default 0
              */
             password_min_age_days: number;
@@ -17211,6 +17220,7 @@ export interface components {
             password_min_score: number;
             /**
              * Personal Token Max Days
+             * @description The most days a personal API token may live. 1 to 3650.
              * @default 365
              */
             personal_token_max_days: number;
@@ -17232,11 +17242,15 @@ export interface components {
             require_phishing_resistant: "nobody" | "privileged" | "everyone";
             /**
              * Service Token Max Days
+             * @description The most days a service-account API token may live. 1 to 3650.
              * @default 365
              */
             service_token_max_days: number;
             shortened?: components["schemas"]["TokenShortening"] | null;
-            /** Sign In Limit */
+            /**
+             * Sign In Limit
+             * @description Most open sign-ins one account may hold. 1 to 100. Empty is no limit.
+             */
             sign_in_limit?: number | null;
             /** Token Pass At */
             token_pass_at?: string | null;
@@ -17247,6 +17261,7 @@ export interface components {
             token_pass_late: boolean;
             /**
              * Token Unused Days
+             * @description Days a token may sit unused before it is revoked. 7 to 3650. Empty is never.
              * @default 45
              */
             token_unused_days: number | null;
@@ -17778,7 +17793,10 @@ export interface components {
         };
         /** RotateRequest */
         RotateRequest: {
-            /** Expires In Days */
+            /**
+             * Expires In Days
+             * @description Days the replacement lasts. 1 to 3650, and no more than the holder's maximum.
+             */
             expires_in_days?: number | null;
             /**
              * Suspected Compromise
@@ -18178,6 +18196,7 @@ export interface components {
             absolute_hours: number;
             /**
              * Dormancy Days
+             * @description Days without a sign-in or a personal token's use before an account is deactivated. 2 to 3650. Empty is never.
              * @default 35
              */
             dormancy_days: number | null;
@@ -18216,13 +18235,18 @@ export interface components {
             password_character_rules: "none" | "letters_digits" | "four_classes";
             /**
              * Password History
+             * @description Previous passwords kept and refused on reuse. 0 to 24. 0 keeps none; the current password is still refused.
              * @default 5
              */
             password_history: number;
-            /** Password Max Age Days */
+            /**
+             * Password Max Age Days
+             * @description Days a password lasts before its person must change it. 1 to 3650. Empty is no expiry.
+             */
             password_max_age_days?: number | null;
             /**
              * Password Min Age Days
+             * @description Days after a change before a voluntary one is allowed. 0 to 365, and less than the maximum age. 0 is off.
              * @default 0
              */
             password_min_age_days: number;
@@ -18238,6 +18262,7 @@ export interface components {
             password_min_score: number;
             /**
              * Personal Token Max Days
+             * @description The most days a personal API token may live. 1 to 3650.
              * @default 365
              */
             personal_token_max_days: number;
@@ -18255,13 +18280,18 @@ export interface components {
             require_phishing_resistant: "nobody" | "privileged" | "everyone";
             /**
              * Service Token Max Days
+             * @description The most days a service-account API token may live. 1 to 3650.
              * @default 365
              */
             service_token_max_days: number;
-            /** Sign In Limit */
+            /**
+             * Sign In Limit
+             * @description Most open sign-ins one account may hold. 1 to 100. Empty is no limit.
+             */
             sign_in_limit?: number | null;
             /**
              * Token Unused Days
+             * @description Days a token may sit unused before it is revoked. 7 to 3650. Empty is never.
              * @default 45
              */
             token_unused_days: number | null;

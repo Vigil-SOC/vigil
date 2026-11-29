@@ -51,8 +51,6 @@ _MCP_ONLY = (MCP_TOKEN_PREFIX, GRANT_ACCESS_PREFIX, GRANT_REFRESH_PREFIX)
 # A person's token lasts this long unless they ask for less, and never longer than
 # the maximum the session policy sets (token_policy). There is no "never".
 PERSON_DEFAULT_DAYS = 90
-# The ceiling the policy's maximums can be set to; the request models' ceiling too.
-PERSON_MAX_DAYS = 365
 # What a rotated token keeps working for, unless it is suspected compromised.
 ROTATION_GRACE = timedelta(hours=24)
 
