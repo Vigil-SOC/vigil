@@ -519,6 +519,35 @@ function CaseNeed(props: NeedProps) {
   )
 }
 
+/** A dismissal's close check in words: closed on its own (and the bar it passed), or held and why. */
+function dismissalCheck(score: Record<string, unknown>): string {
+  const bar = typeof score.bar === 'number' ? ` ${score.bar.toFixed(2)}` : ''
+  const reason = typeof score.reason === 'string' && score.reason ? `: ${score.reason}` : ''
+  if (score.check === 'closed') return `Closed on its own${bar && ` · bar${bar}`}`
+  if (score.check === 'held') return `Held for a person${reason}`
+  // The bar's own reason already names the bar and the score.
+  if (score.check === 'held_by_bar') return `Held by the workflow's bar${reason || bar}`
+  return ''
+}
+
+/** A dismissal's stored check and whole step score (#5388), as a containment row shows its score; an unscored run shows the check alone. */
+function DismissalScore({ score }: { score: Record<string, unknown> }) {
+  const check = dismissalCheck(score)
+  const scored = !score.unscored
+  if (!check && !scored) return null
+  return (
+    <div className="case-dismissal">
+      {check && <span className="case-dismissal-check">{check}</span>}
+      {scored && (
+        <div className="needs-row-score">
+          <span className="needs-row-score-label">Step score</span>
+          <StepScore score={score} />
+        </div>
+      )}
+    </div>
+  )
+}
+
 /** Keep going on a hunt stopped at a limit: the run page's control, sending the run page's directive. */
 function KeepGoingRow({ runId }: { runId: string }) {
   const [busy, setBusy] = useState(false)
@@ -706,11 +735,18 @@ interface CaseRun {
   phase: Phase
 }
 
+/** What RunReader reports up for one run: its fold, where the read stands, and the dismissal's stored score (#5388). */
+interface RunRead {
+  fold: RunFold | null
+  phase: Phase
+  stepScore: Record<string, unknown> | null
+}
+
 /** Reads one run on the case on Watch a run's interval while it is in flight, and reports each read up. Renders nothing. */
 function RunReader({ runId, evidenceLimit, onRead, onLoader, onSettled, onReread }: {
   runId: string
   evidenceLimit?: number
-  onRead: (runId: string, read: { fold: RunFold | null; phase: Phase } | null) => void
+  onRead: (runId: string, read: RunRead | null) => void
   onLoader: (runId: string, load: (() => Promise<void>) | null) => void
   /** A read at this evidence limit has answered, with rows or without. */
   onSettled: (runId: string, evidenceLimit: number) => void
@@ -730,7 +766,8 @@ function RunReader({ runId, evidenceLimit, onRead, onLoader, onSettled, onReread
   const detail = run.detail?.run_id === runId ? run.detail : null
   const fold = useMemo(() => readFold(detail), [detail])
   const phase: Phase = detail ? 'ready' : run.dphase === 'error' ? 'error' : 'loading'
-  useEffect(() => onRead(runId, { fold, phase }), [runId, fold, phase, onRead])
+  const stepScore = detail?.step_score ?? null
+  useEffect(() => onRead(runId, { fold, phase, stepScore }), [runId, fold, phase, stepScore, onRead])
   useEffect(() => () => onRead(runId, null), [runId, onRead])
   const seen = useRef<string | null>(null)
   useEffect(() => {
@@ -1331,15 +1368,15 @@ export function CasePage({
     return latest ? [latest, ...rest] : rest
   }, [investigations, latest])
   const [evidenceLimits, setEvidenceLimits] = useState<Record<string, number>>({})
-  const [reads, setReads] = useState<Record<string, { fold: RunFold | null; phase: Phase }>>({})
-  const onRead = useCallback((key: string, read: { fold: RunFold | null; phase: Phase } | null) => {
+  const [reads, setReads] = useState<Record<string, RunRead>>({})
+  const onRead = useCallback((key: string, read: RunRead | null) => {
     setReads((held) => {
       if (read === null) {
         if (!(key in held)) return held
         const { [key]: _gone, ...rest } = held // eslint-disable-line @typescript-eslint/no-unused-vars
         return rest
       }
-      return held[key]?.fold === read.fold && held[key]?.phase === read.phase ? held : { ...held, [key]: read }
+      return held[key]?.fold === read.fold && held[key]?.phase === read.phase && held[key]?.stepScore === read.stepScore ? held : { ...held, [key]: read }
     })
   }, [])
   const loaders = useRef(new Map<string, () => Promise<void>>())
@@ -1721,6 +1758,15 @@ export function CasePage({
   const stopped = closed || needsShown > 0 || answeredHere ? null : stoppedRun(fold)
   const ended = closed || needsShown > 0 ? null : endedRun(fold)
   const report = runReport(fold)
+  // The newest run's stored dismissal score with one of these checks, as its RunReader read it.
+  const dismissal = (checks: string[]) =>
+    [...runs]
+      .sort((a, b) => (b.ref.created_at ?? '').localeCompare(a.ref.created_at ?? ''))
+      .map((one) => reads[one.ref.run_id]?.stepScore)
+      .find((score) => checks.includes(String(score?.check))) ?? null
+  // The run that closed the case, while an agent is still its closer; a held one while it stays open.
+  const closedScore = closed && closure?.closed_by_kind === 'agent' ? dismissal(['closed']) : null
+  const heldScore = closed ? null : dismissal(['held', 'held_by_bar'])
   const pillState = closed ? 'closed' : answeredHere ? (answer === 'reject' ? 'stopped' : 'executing') : stopped?.state ?? pill
   // Full page only: the drawer has its own Escape handler. Escape leaves the page unless something
   // else took the key (a menu or dialog is showing, or a text field has focus). A closed dialog that
@@ -1900,6 +1946,7 @@ export function CasePage({
                     {closedLine(closure)}
                   </span>
                   <p className="case-closed-verdict">{closure?.verdict || '—'}</p>
+                  {closedScore && <DismissalScore score={closedScore} />}
                   {verdict && closureFlag(closure, verdict.word) && <VerdictBlock verdict={verdict} card={false} />}
                   <ClosedRows fold={fold} phase={foldPhase} shown={[report, closure?.verdict ?? '']} />
                   {(canWrite || assessed) && (
@@ -1946,6 +1993,12 @@ export function CasePage({
                 {answeredHere && needsShown === 0 && <AnsweredCard answer={answer} watch={watch} />}
                 {stopped && <StoppedCard stopped={stopped} runId={runId} watch={watch} />}
                 {ended && <OutcomeCard ended={ended} watch={watch} onAsk={(text) => setAskSeed({ id, seed: { text } })} />}
+                {heldScore && (
+                  <section className="case-stopped" aria-label="Left open">
+                    <div className="stopped-line"><b>Left open</b></div>
+                    <DismissalScore score={heldScore} />
+                  </section>
+                )}
                 {report && <ReportCard key={runId} report={report} />}
                 {rootCauseNotStarted && (
                   <section className="case-stopped" aria-label="Root cause">
