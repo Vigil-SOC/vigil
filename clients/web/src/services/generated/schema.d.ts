@@ -4675,6 +4675,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/detection-rules/engagements/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Engagement
+         * @description Read a draft as recording it would: each field that would be refused,
+         *     with why, and the crown jewels its scope touches (none is refused). Stores
+         *     nothing; not audited.
+         */
+        post: operations["post_api_detection-rules_engagements_check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/detection-rules/engagements/{engagement_id}": {
         parameters: {
             query?: never;
@@ -14542,6 +14564,34 @@ export interface components {
             scope?: string[] | null;
             /** Start */
             start?: string | null;
+        };
+        /**
+         * EngagementDraft
+         * @description A draft engagement as the console's form holds it; any field may be blank.
+         *     The limits are EngagementRequest's, so a draft it would refuse is refused here.
+         */
+        EngagementDraft: {
+            /** Attacker */
+            attacker?: string[];
+            /** Emulation Hosts */
+            emulation_hosts?: string[];
+            /**
+             * End
+             * @default
+             */
+            end: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /** Scope */
+            scope?: string[];
+            /**
+             * Start
+             * @default
+             */
+            start: string;
         };
         /**
          * EngagementRequest
@@ -28958,6 +29008,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["EngagementRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_detection-rules_engagements_check": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EngagementDraft"];
             };
         };
         responses: {

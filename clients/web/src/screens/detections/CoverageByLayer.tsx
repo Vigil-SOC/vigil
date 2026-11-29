@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import {
   detectionRulesApi, type CoverageByLayer as ByLayer, type CoverageLayer, type CoverageScope, type LayerJudged,
@@ -27,9 +27,9 @@ const MARK: Record<LayerMark, { label: string; glyph: string }> = {
   tactic_level: { label: 'On a tactic label', glyph: 't' },
 }
 const NAMES: Record<string, string> = { elastic: 'Elastic', splunk: 'Splunk', wazuh: 'Wazuh', loglm: 'LogLM', combined: 'Combined' }
-const layerName = (layer: string) => NAMES[layer] ?? layer
-const formatDateTime = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+export const layerName = (layer: string) => NAMES[layer] ?? layer
+export const formatDateTime = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 const MOVES: { kind: LayerMoveKind; label: string }[] = [
   { kind: 'improved', label: 'Improved' },
   { kind: 'regressed', label: 'Regressed' },
@@ -46,7 +46,7 @@ const SCOPE_GOAL: Record<CoverageScope, string> = {
 }
 
 type Scope = CoverageScope | 'techniques'
-type Pick = { technique: string; layer: string } | { layer: string; technique?: undefined }
+export type Pick = { technique: string; layer: string } | { layer: string; technique?: undefined }
 
 /** Ids from a pasted list: split on commas, spaces or new lines; the server checks each. */
 const parseIds = (text: string) => [...new Set(text.split(/[\s,;]+/).map((t) => t.trim().toUpperCase()).filter(Boolean))]
@@ -101,12 +101,6 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
     { id: 'emulated', label: 'Emulated in the window' },
     { id: 'intel', label: intelOff ? 'Threat intelligence · not connected' : 'Threat intelligence' },
   ]
-  const layers = data?.layers ?? []
-  const shownTactics = (data?.tactics ?? []).filter((t) => !picked || picked.includes(t))
-  const rows = (data?.techniques ?? []).filter((t) => shownTactics.includes(t.tactic))
-  const pickedRow = sel ? layers.find((l) => l.layer === sel.layer) ?? null : null
-  const pickedTech = sel?.technique ? rows.find((t) => t.technique === sel.technique) ?? null : null
-  const m = data?.measures
   const asides = (data?.emulation?.set_aside ?? []).filter((r) => r.set_aside.length || r.unfinished.length)
   const paths = (data?.emulation?.paths ?? []).filter((p) => p.steps.length)
   const goal = `Evaluate how well this estate's detections work over ${scope === 'techniques' ? `the pasted techniques ${asked.join(', ')}` : SCOPE_GOAL[scope]}, layer by layer, and what each layer adds.`
@@ -147,77 +141,99 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
       {data && data.intel?.connected === false && <p className="de-lay-msg">{data.note}</p>}
 
       {data && data.techniques && (
-        <>
-          {m && (
-            <div className="de-lay-measures" role="group" aria-label="Measures">
-              <span><b>{m.techniques}</b> techniques</span>
-              <span><b>{m.validated.combined ?? 0}</b> validated by the layers together</span>
-              {layers.filter((l) => l.kind !== 'combined').map((l) => (
-                <span key={l.layer}><b>{m.validated[l.layer] ?? 0}</b> by {layerName(l.layer)}</span>
-              ))}
-              <span><b>{m.validated_by_one_layer}</b> by one layer only</span>
-              <span><b>{m.present_never_validated}</b> present, never validated</span>
-              <span><b>{m.not_observable}</b> not observable by any layer</span>
-              {m.validated_on_tactic_labels && Object.values(m.validated_on_tactic_labels).some(Boolean) && (
-                <span title="Validated with some step resting only on a finding that names the technique's tactic">
-                  On tactic labels alone:{layers.filter((l) => m.validated_on_tactic_labels![l.layer]).map((l, i) => (
-                    <Fragment key={l.layer}>{i ? ' ·' : ''} {layerName(l.layer)} <b>{m.validated_on_tactic_labels![l.layer]}</b></Fragment>
-                  ))}
-                </span>
-              )}
-              {/* lift.loglm is loglm_lift: shown once, here. */}
-              {m.lift && Object.keys(m.lift).length > 0 && (
-                <span className="de-lay-lift">
-                  <span className="x1-muted">Lift, validated only with</span>
-                  {Object.entries(m.lift).map(([layer, n]) => (
-                    <button
-                      key={layer} type="button" className={`de-cov-lens-b${onlyBy === layer ? ' on' : ''}`} aria-pressed={onlyBy === layer} disabled={!n}
-                      title={(m.validated_only_by?.[layer] ?? []).join(', ') || undefined} onClick={() => setOnlyBy(onlyBy === layer ? null : layer)}
-                    >{layerName(layer)} <b>{n}</b>{layer === 'loglm' && m.loglm_lift_on_tactic_labels ? ` · ${m.loglm_lift_on_tactic_labels} on tactic labels` : ''}</button>
-                  ))}
-                </span>
-              )}
-            </div>
-          )}
-          {m && onlyBy && (m.validated_only_by?.[onlyBy]?.length ?? 0) > 0 && (
-            <p className="de-lay-msg">Validated only with {layerName(onlyBy)}: <span className="x1-mono">{m.validated_only_by![onlyBy].join(', ')}</span></p>
-          )}
-          {layers.some((l) => l.judged_real) && (
-            <div className="de-lay-measures" role="group" aria-label="Judged real in the window">
-              <span className="x1-muted">Judged real</span>
-              {layers.filter((l) => l.judged_real).map((l) => (
-                <span key={l.layer} title={l.judged_real!.reason}>{layerName(l.layer)}: <Judged j={l.judged_real!} /></span>
-              ))}
-            </div>
-          )}
+        <LayerMap
+          data={data} picked={picked} sel={sel} onSelect={setSel} onlyBy={onlyBy} onOnlyBy={setOnlyBy}
+          footer={<p className="de-note">States are the server’s, from the newest compose emulation run in the last {data.window_days ?? 30} days that scored the technique; older runs are evidence. Measures count the whole scope, whichever tactics are shown; counts only, no percentage.</p>}
+        >
           {data.emulation?.error && <p className="de-lay-err">{data.emulation.error}</p>}
           {data.emulation?.note && <p className="de-lay-msg">{data.emulation.note}</p>}
           {paths.length > 0 && <Paths paths={paths} />}
           {asides.length > 0 && <SetAside runs={asides} />}
-          {data.comparison && <Comparison c={data.comparison} />}
-          <div className="de-cov-legend">
-            {(Object.keys(STATE) as LayerState[]).map((s) => (
-              <span key={s}><span className={`de-lay-g ${s}`} aria-hidden="true">{STATE[s].glyph}</span>{STATE[s].label}</span>
-            ))}
-            {(Object.keys(MARK) as LayerMark[]).map((k) => (
-              <span key={k}><span className="de-lay-mk" aria-hidden="true">{MARK[k].glyph}</span>{MARK[k].label}</span>
-            ))}
-          </div>
-          {rows.length === 0
-            ? <p className="de-note">No technique in this scope{picked ? ' under the tactics shown' : ''}.</p>
-            : <Grid layers={layers} tactics={shownTactics} rows={rows} sel={sel} onSelect={setSel} />}
-          {pickedTech && sel && <CellPanel tech={pickedTech} layer={sel.layer} history={data.history} order={layers.map((l) => l.layer)} />}
-          {!sel?.technique && pickedRow && <RowPanel row={pickedRow} />}
-          {(data.unlabelled?.length ?? 0) > 0 && (
-            <p className="de-note">Sources with findings in the window but no technique label, so no row: {data.unlabelled!.join(', ')}.</p>
-          )}
-          {(data.unresolved_findings ?? 0) > 0 && (
-            <p className="de-note">{plural(data.unresolved_findings!, 'Elastic or Splunk finding')} in the window resolved to no SIEM rule, so they count on no row’s judged figure.</p>
-          )}
-          <p className="de-note">States are the server’s, from the newest compose emulation run in the last {data.window_days ?? 30} days that scored the technique; older runs are evidence. Measures count the whole scope, whichever tactics are shown; counts only, no percentage.</p>
-        </>
+          {data.comparison && <Comparison title={<>Now against Day 1 · {formatDateTime(data.comparison.older.recorded_at)}</>} counts={data.comparison.counts} moves={data.comparison.moves} />}
+        </LayerMap>
       )}
     </div>
+  )
+}
+
+/** The map by layer for one by-layer body: its measures, legend, grid and the picked cell or row. The
+ * coverage view and an engagement's result both render through it; children sit above the legend. */
+export function LayerMap({ data, picked, sel, onSelect, onlyBy, onOnlyBy, children, footer }: {
+  data: ByLayer; picked: string[] | null; sel: Pick | null; onSelect: (p: Pick | null) => void
+  onlyBy: string | null; onOnlyBy: (layer: string | null) => void; children?: ReactNode; footer?: ReactNode
+}) {
+  const layers = data.layers ?? []
+  const shownTactics = (data.tactics ?? []).filter((t) => !picked || picked.includes(t))
+  const rows = (data.techniques ?? []).filter((t) => shownTactics.includes(t.tactic))
+  const pickedRow = sel ? layers.find((l) => l.layer === sel.layer) ?? null : null
+  const pickedTech = sel?.technique ? rows.find((t) => t.technique === sel.technique) ?? null : null
+  const m = data.measures
+  return (
+    <>
+      {m && (
+        <div className="de-lay-measures" role="group" aria-label="Measures">
+          <span><b>{m.techniques}</b> techniques</span>
+          <span><b>{m.validated.combined ?? 0}</b> validated by the layers together</span>
+          {layers.filter((l) => l.kind !== 'combined').map((l) => (
+            <span key={l.layer}><b>{m.validated[l.layer] ?? 0}</b> by {layerName(l.layer)}</span>
+          ))}
+          <span><b>{m.validated_by_one_layer}</b> by one layer only</span>
+          <span><b>{m.present_never_validated}</b> present, never validated</span>
+          <span><b>{m.not_observable}</b> not observable by any layer</span>
+          {m.validated_on_tactic_labels && Object.values(m.validated_on_tactic_labels).some(Boolean) && (
+            <span title="Validated with some step resting only on a finding that names the technique's tactic">
+              On tactic labels alone:{layers.filter((l) => m.validated_on_tactic_labels![l.layer]).map((l, i) => (
+                <Fragment key={l.layer}>{i ? ' ·' : ''} {layerName(l.layer)} <b>{m.validated_on_tactic_labels![l.layer]}</b></Fragment>
+              ))}
+            </span>
+          )}
+          {/* lift.loglm is loglm_lift: shown once, here. */}
+          {m.lift && Object.keys(m.lift).length > 0 && (
+            <span className="de-lay-lift">
+              <span className="x1-muted">Lift, validated only with</span>
+              {Object.entries(m.lift).map(([layer, n]) => (
+                <button
+                  key={layer} type="button" className={`de-cov-lens-b${onlyBy === layer ? ' on' : ''}`} aria-pressed={onlyBy === layer} disabled={!n}
+                  title={(m.validated_only_by?.[layer] ?? []).join(', ') || undefined} onClick={() => onOnlyBy(onlyBy === layer ? null : layer)}
+                >{layerName(layer)} <b>{n}</b>{layer === 'loglm' && m.loglm_lift_on_tactic_labels ? ` · ${m.loglm_lift_on_tactic_labels} on tactic labels` : ''}</button>
+              ))}
+            </span>
+          )}
+        </div>
+      )}
+      {m && onlyBy && (m.validated_only_by?.[onlyBy]?.length ?? 0) > 0 && (
+        <p className="de-lay-msg">Validated only with {layerName(onlyBy)}: <span className="x1-mono">{m.validated_only_by![onlyBy].join(', ')}</span></p>
+      )}
+      {layers.some((l) => l.judged_real) && (
+        <div className="de-lay-measures" role="group" aria-label="Judged real in the window">
+          <span className="x1-muted">Judged real</span>
+          {layers.filter((l) => l.judged_real).map((l) => (
+            <span key={l.layer} title={l.judged_real!.reason}>{layerName(l.layer)}: <Judged j={l.judged_real!} /></span>
+          ))}
+        </div>
+      )}
+      {children}
+      <div className="de-cov-legend">
+        {(Object.keys(STATE) as LayerState[]).map((s) => (
+          <span key={s}><span className={`de-lay-g ${s}`} aria-hidden="true">{STATE[s].glyph}</span>{STATE[s].label}</span>
+        ))}
+        {(Object.keys(MARK) as LayerMark[]).map((k) => (
+          <span key={k}><span className="de-lay-mk" aria-hidden="true">{MARK[k].glyph}</span>{MARK[k].label}</span>
+        ))}
+      </div>
+      {rows.length === 0
+        ? <p className="de-note">No technique in this scope{picked ? ' under the tactics shown' : ''}.</p>
+        : <Grid layers={layers} tactics={shownTactics} rows={rows} sel={sel} onSelect={onSelect} />}
+      {pickedTech && sel && <CellPanel tech={pickedTech} layer={sel.layer} history={data.history} order={layers.map((l) => l.layer)} />}
+      {!sel?.technique && pickedRow && <RowPanel row={pickedRow} />}
+      {(data.unlabelled?.length ?? 0) > 0 && (
+        <p className="de-note">Sources with findings in the window but no technique label, so no row: {data.unlabelled!.join(', ')}.</p>
+      )}
+      {(data.unresolved_findings ?? 0) > 0 && (
+        <p className="de-note">{plural(data.unresolved_findings!, 'Elastic or Splunk finding')} in the window resolved to no SIEM rule, so they count on no row’s judged figure.</p>
+      )}
+      {footer}
+    </>
   )
 }
 
@@ -292,7 +308,8 @@ const unknownTitle = (t: LayerTechnique) =>
   `${plural(t.unknown!.steps, 'step')} not scored: ${(t.unknown!.reasons ?? []).map((r) => `${r.technique}${r.host ? ` on ${r.host}` : ''}: ${r.reason}`).join('; ')}`
 
 /** A run's link, or "restricted" when it ran on a Case the reader can't read. */
-function RunLink({ run }: { run: LayerRunId }) {
+function RunLink({ run }: { run: LayerRunId & { engagement_id?: string } }) {
+  if (run.engagement_id) return <Link className="de-link" to={`/detections?tab=engagements&engagement=${encodeURIComponent(run.engagement_id)}`}>Open engagement</Link>
   return run.run_id
     ? <Link className="de-link" to={`/workflows?run=${encodeURIComponent(run.run_id)}`}>Open run</Link>
     : <span className="x1-muted" title="It ran on a Case you can’t read: counted, not linked">restricted</span>
@@ -305,8 +322,10 @@ function SetAside({ runs }: { runs: LayerSetAside[] }) {
       Set aside by emulation runs, never scored:
       <ul className="de-lay-runs">
         {runs.map((r, i) => (
-          <li key={r.run_id ?? `r${i}`}>
-            {formatDateTime(r.finished_at)}{r.in_progress && ' (in progress)'} · <RunLink run={r} />
+          <li key={r.run_id ?? r.engagement_id ?? `r${i}`}>
+            {r.engagement_id
+              ? <>Engagement · ended {formatDateTime(r.ended_at!)} · <RunLink run={{ run_id: null, engagement_id: r.engagement_id }} /></>
+              : <>{formatDateTime(r.finished_at!)}{r.in_progress && ' (in progress)'} · <RunLink run={{ run_id: r.run_id ?? null, restricted: r.restricted }} /></>}
             {r.set_aside.map((a, j) => (
               <div key={j} className="x1-muted">
                 <span className="x1-mono">{String(a.technique_id ?? 'no technique')}</span>{a.hostname ? ` on ${a.hostname}` : ''}: {a.reason}
@@ -321,69 +340,99 @@ function SetAside({ runs }: { runs: LayerSetAside[] }) {
 }
 
 /** 4m 12s, 1h 3m, 45s: the time from a path's first step to its first credit. */
-const duration = (s: number) => {
+// An engagement path's steps and uncredited techniques shown before "show all".
+const PATH_STEPS_SHOWN = 40
+const UNCREDITED_SHOWN = 12
+
+export const duration = (s: number) => {
   const sign = s < 0 ? '−' : ''
   const a = Math.abs(s)
   const h = Math.floor(a / 3600), m = Math.floor((a % 3600) / 60), r = a % 60
   return sign + (h ? `${h}h ${m}m` : m ? `${m}m ${r}s` : `${r}s`)
 }
 
-/** Each run's path: its steps in order of start, then how far it ran before a layer credited a step, which layer, and when. */
-function Paths({ paths }: { paths: LayerPath[] }) {
+/** A path's head: a run's finish and link, or an engagement's campaign (and its end, off its own result). */
+function PathHead({ p, own }: { p: LayerPath; own: boolean }) {
+  if (!p.engagement_id) return <div>{formatDateTime(p.finished_at!)}{p.in_progress && ' (in progress)'} · <RunLink run={{ run_id: p.run_id ?? null, restricted: p.restricted }} /></div>
+  const campaign = p.campaign ? <>Campaign <span className="x1-mono">{p.campaign}</span></> : 'Steps naming no campaign'
+  return <div>{!own && <>Engagement · ended {formatDateTime(p.ended_at!)} · <RunLink run={{ run_id: null, engagement_id: p.engagement_id }} /> · </>}{campaign}</div>
+}
+
+/** Each run's path: its steps in order of start, then how far it ran before a layer credited a step, which layer, and when.
+ * An engagement's are one per campaign (own: on that engagement's result); a step with no technique is cited, never credited. */
+export function Paths({ paths, own = false }: { paths: LayerPath[]; own?: boolean }) {
+  // An engagement's path can hold thousands of steps: the first ones (through the first credit), then all on asking.
+  // A run's path is listed whole, as before.
+  const [open, setOpen] = useState<string[]>([])
   return (
     <div className="de-lay-msg" data-testid="coverage-layer-paths">
-      Each emulation run’s path, steps in order of start:
+      {own ? 'Each campaign’s path, steps in order of start:' : 'Each emulation run’s path, steps in order of start:'}
       <ul className="de-lay-runs">
-        {paths.map((p, i) => (
-          <li key={p.run_id ?? `p${i}`} className="de-lay-path">
-            <div>{formatDateTime(p.finished_at)}{p.in_progress && ' (in progress)'} · <RunLink run={p} /></div>
+        {paths.map((p, i) => {
+          const id = `${p.engagement_id}|${p.campaign ?? ''}`
+          const all = !p.engagement_id || open.includes(id) || p.steps.length <= PATH_STEPS_SHOWN
+          const shown = all ? p.steps : p.steps.slice(0, Math.max(PATH_STEPS_SHOWN, (p.first_step ?? 0) + 1))
+          const uncredited = p.uncredited.map((u) => u.technique ?? 'no technique')
+          return (
+          <li key={p.run_id ?? `${p.engagement_id ?? ''}${p.campaign ?? ''}p${i}`} className="de-lay-path">
+            <PathHead p={p} own={own} />
             <ol className="de-lay-steps">
-              {p.steps.map((s, j) => {
-                const kind = s.unknown !== undefined ? 'unknown' : s.layers?.length ? 'credited' : 'missed'
-                const what = kind === 'unknown' ? `unknown: ${s.unknown}` : kind === 'credited' ? s.layers!.map(layerName).join(', ') : 'no layer'
+              {shown.map((s, j) => {
+                const kind = s.unknown !== undefined ? 'unknown' : s.layers?.length ? 'credited' : s.credit ? 'cited' : 'missed'
+                const what = kind === 'unknown' ? `unknown: ${s.unknown}` : kind === 'credited' ? s.layers!.map(layerName).join(', ')
+                  : kind === 'cited' ? (s.cited?.length ? `${plural(s.cited.length, 'finding')} cited, not credited` : 'nothing cited') : 'no layer'
+                const tech = s.technique ?? 'no technique'
                 return (
                   <li
                     key={j} className={`de-lay-step ${kind}${j === p.first_step ? ' first' : ''}`}
-                    title={`${s.technique}${s.host ? ` on ${s.host}` : ''}${s.started_at ? `, started ${formatDateTime(s.started_at)}` : ', no start time'}: ${what}`}
+                    title={`${tech}${s.host ? ` on ${s.host}` : ''}${s.started_at ? `, started ${formatDateTime(s.started_at)}` : ', no start time'}: ${what}${s.cited?.length ? ` (${s.cited.join(', ')})` : ''}`}
                   >
-                    <span className="x1-mono">{s.technique}</span>
+                    <span className="x1-mono">{tech}</span>
                     <span className="de-lay-step-w">{kind === 'unknown' ? '? unknown' : what}</span>
                   </li>
                 )
               })}
+              {shown.length < p.steps.length && (
+                <li><button type="button" className="x1-link" onClick={() => setOpen([...open, id])}>+{p.steps.length - shown.length} more · show all {p.steps.length}</button></li>
+              )}
             </ol>
             <div className="x1-muted">
               {p.seen
                 ? <>First seen after {plural(p.depth!, 'unseen step')} by <b className="de-lay-mark">{p.first_layers.map(layerName).join(', ')}</b>
                   {' · '}{p.seconds_to_first !== null ? `${duration(p.seconds_to_first)} from the first step` : `time not read: ${p.time_not_read}`}</>
                 : <>Unseen: no layer credited any of its {plural(p.scored, 'scored step')}.</>}
-              {p.seen && p.uncredited.length > 0 && <> · Uncredited: <span className="x1-mono">{p.uncredited.map((u) => u.technique).join(', ')}</span></>}
+              {p.seen && uncredited.length > 0 && <> · Uncredited: <span className="x1-mono">{(all ? uncredited : uncredited.slice(0, UNCREDITED_SHOWN)).join(', ')}</span>{!all && uncredited.length > UNCREDITED_SHOWN && ` +${uncredited.length - UNCREDITED_SHOWN}`}</>}
             </div>
             {p.not_checked && (
               <div className="x1-muted">Not checked, so credit nothing here: {Object.entries(p.not_checked).map(([l, r]) => `${layerName(l)} (${r})`).join('; ')}</div>
             )}
           </li>
-        ))}
+          )
+        })}
       </ul>
     </div>
   )
 }
 
-/** The live read against an older kept record: the counts, and each moved cell by kind. */
-function Comparison({ c }: { c: LayerComparison }) {
+/** One by-layer read against another (the live read against an older kept record, or two engagements):
+ * the counts, and each moved cell by kind. */
+export function Comparison({ title, counts, moves: allMoves, children, after }: {
+  title: ReactNode; counts: LayerComparison['counts']; moves: LayerComparison['moves']; children?: ReactNode; after?: ReactNode
+}) {
   // A record kept before any run can differ in hundreds of cells: the first few per kind, then all on asking.
   const [open, setOpen] = useState<LayerMoveKind[]>([])
   return (
     <div className="de-cov-detail" data-testid="coverage-layer-comparison">
-      <b>Now against Day 1 · {formatDateTime(c.older.recorded_at)}</b>
+      <b>{title}</b>
+      {children}
       <div className="de-lay-measures">
-        {MOVES.map((k) => <span key={k.kind}><b>{c.counts[k.kind]}</b> {k.label.toLowerCase()}</span>)}
-        <span><b>{c.counts.unchanged}</b> unchanged</span>
-        <span><b>{c.counts.not_compared}</b> scored on neither side</span>
+        {MOVES.map((k) => <span key={k.kind}><b>{counts[k.kind]}</b> {k.label.toLowerCase()}</span>)}
+        <span><b>{counts.unchanged}</b> unchanged</span>
+        <span><b>{counts.not_compared}</b> scored on neither side</span>
       </div>
-      {c.moves.length === 0 && <span className="x1-muted">No cell moved.</span>}
+      {allMoves.length === 0 && <span className="x1-muted">No cell moved.</span>}
       {MOVES.map((k) => {
-        const moves = c.moves.filter((mv) => mv.kind === k.kind)
+        const moves = allMoves.filter((mv) => mv.kind === k.kind)
         const all = open.includes(k.kind)
         return moves.length > 0 && (
           <div key={k.kind}>
@@ -403,6 +452,7 @@ function Comparison({ c }: { c: LayerComparison }) {
           </div>
         )
       })}
+      {after}
     </div>
   )
 }
@@ -410,7 +460,7 @@ function Comparison({ c }: { c: LayerComparison }) {
 function RunLine({ run }: { run: LayerRun }) {
   return (
     <li>
-      {formatDateTime(run.finished_at)} · {run.hosts.length ? run.hosts.join(', ') : 'no host named'} · {run.steps_caught} of {plural(run.steps_run, 'step')} caught ·{' '}
+      {formatDateTime(run.finished_at ?? run.ended_at!)} · {run.hosts.length ? run.hosts.join(', ') : 'no host named'} · {run.steps_caught} of {plural(run.steps_run, 'step')} caught ·{' '}
       <RunLink run={run} />
     </li>
   )
@@ -462,7 +512,7 @@ function CellPanel({ tech, layer, history, order }: { tech: LayerTechnique; laye
         <div>
           <span className="x1-muted">
             Not scored · {plural(tech.unknown!.steps, 'step')} scored unknown in the newest run that tried it{tech.unknown!.in_progress && ' (in progress)'}, counted toward nothing ·{' '}
-            <RunLink run={{ run_id: tech.unknown!.run_id ?? null, restricted: tech.unknown!.restricted }} />
+            <RunLink run={{ run_id: tech.unknown!.run_id ?? null, restricted: tech.unknown!.restricted, engagement_id: tech.unknown!.engagement_id }} />
           </span>
           <ul className="de-lay-runs">
             {(tech.unknown!.reasons ?? []).map((r, i) => <li key={i}><span className="x1-mono">{r.technique}</span>{r.host ? ` on ${r.host}` : ''}: {r.reason}</li>)}
