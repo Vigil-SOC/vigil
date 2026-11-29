@@ -5,11 +5,13 @@ closed, or held for a person), a blocked attempt (closed as resolved, or held),
 or a containment the run proposed. The score is
 worked out from stored records only: no model call and nothing per vendor.
 
-The rule, version 1. Three factors, each a number from 0 to 1 or unknown:
+The rule, version 2 (#5386). Six factors, each a number from 0 to 1, unknown, or
+not applicable (``value: None, applies: False``: the factor does not bear on
+this step). The case's earliest finding is the one by timestamp, then stored time.
 
-- **Precedent.** The step's kind is that of the case's earliest finding (by
-  timestamp, then stored time): the detection rule that fired it when the
-  catalog resolves one, else its (data source, title). This is the grouping of
+- **Precedent.** The step's kind is that of the case's earliest finding: the
+  detection rule that fired it when the catalog resolves one, else its (data
+  source, title). This is the grouping of
   ``_groups`` in ``core/reporting/production_tuning.py``. For a rule, the counts
   are those the Accurate sweep stored on the rule's latest version
   (``checks['accurate']``); for a title they are counted now, over every stored
@@ -26,40 +28,76 @@ The rule, version 1. Three factors, each a number from 0 to 1 or unknown:
 - **Run quality.** From the terminal's ``capped``, ``citation_count`` and
   ``grounded``: 0 when the run was capped, cited nothing it holds, or its review
   was not grounded; 1 when all three were said and none flags; else unknown.
+- **Proven detection.** Not applicable to a dismissal. When the earliest finding
+  resolves to a rule, its latest version's Caught result (``checks['caught']``):
+  a pass gives 1, a fail or none 0, and a rule whose source Caught does not judge
+  0. Otherwise the newest Day 1 record with a by-layer body: the cell for each of
+  the finding's techniques (parent level, as Caught matches) on the layer named by
+  its data source; any ``validated`` gives 1, else 0, as does no record, row or
+  cell. A finding with no technique label gives 0.
+- **Detector score.** The earliest finding's ``anomaly_score``: as-is for a
+  containment or blocked attempt, 1 minus it for a dismissal. Not applicable
+  when null; unknown, with the reason "outside 0..1", when outside 0..1.
+- **Seen before.** Dismissals only. Findings not linked to this case, stored no
+  later than its newest finding, of the same kind and sharing a host, user
+  (``entity_context``) or IP with the case's findings, compared as Entity Keys.
+  The newest person's determination across them (closes and noise marks)
+  decides: not real gives 1, real or none 0; a case naming no entity gives 0. The
+  read is bounded at SEEN_LIMIT findings and says when it hit that.
+
+Inputs never hold the id of another case, finding or run. Each factor is read
+on its own: one that fails is unknown with ``error`` naming the cause, and the
+others stand.
 
 Which factors are in force is read from the autonomy ceiling (#5277): the
-``confidence.*`` switches in INTENT.md or on Settings › Limits & autonomy, each
-on unless switched off. An off factor's inputs are still worked out and stored
-for display; it never enters the score.
+``confidence.*`` switches in INTENT.md or on Settings › Limits & autonomy. An
+off factor's inputs are still worked out and stored for display; it never
+enters the score.
 
-The score is the lowest factor in force. It is unknown when a factor in force is
-unknown, unless a known one is already 0. With no factor in force nothing is left
-to lower it: the value is 1, the band is ``none`` ("no factors in force"), and
-there is no lowest factor and no raise line. That is a person's choice to count
-nothing, not an unknown, so switching factors off never lowers a score or makes
-a known one unknown. The band is display only. The line on what
-would raise the score is built from the lowest factor's inputs, never from text
-the model wrote. Each score records the rule version, the factors in force and
-the applied INTENT.md revision, so it can be worked again from the same records.
+The score is the lowest factor in force that applies. It is unknown when such a
+factor is unknown, unless a known one is already 0. With no factor in force, or
+none in force that applies, nothing is left to lower it: the value is 1, the
+band is ``none`` ("no factors in force"), and there is no lowest factor and no
+raise line. That is a person's choice to count nothing, not an unknown, so
+switching factors off never lowers a score or makes a known one unknown. The
+band is display only. The line on what would raise the score is built from the
+lowest factor's inputs, never from text the model wrote. Each score records the
+rule version, the factors in force and the applied INTENT.md revision, so it can
+be worked again from the same records.
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import math
+import re
 from typing import Any, Dict, Optional
 
-from sqlalchemy import select
+from sqlalchemy import Text, cast, func, or_, select
 
-RULE_VERSION = 1
+RULE_VERSION = 2
 DISMISSAL = "dismissal"
 CONTAINMENT = "containment"
 # A real attack that failed (#5364): agrees with "real", as a containment does.
 BLOCKED_ATTEMPT = "blocked_attempt"
-FACTORS = ("precedent", "blind_spots", "run_quality")
+FACTORS = (
+    "precedent",
+    "blind_spots",
+    "run_quality",
+    "proven_detection",
+    "detector_score",
+    "seen_before",
+)
 # Display only: nothing reads the band to decide.
 BANDS = ((0.8, "high"), (0.5, "medium"), (0.0, "low"))
 # The band when every factor is switched off: "no factors in force", not unknown.
 NONE_IN_FORCE = "none"
+# Findings seen_before reads at most, newest first.
+SEEN_LIMIT = 200
+# This case's entities seen_before searches on at most.
+SEEN_ENTITIES = 50
+NOT_APPLICABLE = {"value": None, "applies": False}
 
 logger = logging.getLogger(__name__)
 
@@ -70,25 +108,21 @@ def score(step: str, case_id: str, facts: Dict[str, Any]) -> Dict[str, Any]:
     from core.response.ceiling import factors_in_force, read_ceiling
     from core.response.config import applied_intent
 
-    blind_spots = facts.get("blind_spots")
     factors = {
-        "precedent": precedent(step, case_id),
-        "blind_spots": {
-            "value": None if blind_spots is None else (0.0 if blind_spots else 1.0),
-            "count": blind_spots,
-            "tools": facts.get("unserved_tools") or [],
-        },
-        "run_quality": run_quality(facts),
+        "precedent": _read("precedent", precedent, step, case_id),
+        "blind_spots": _read("blind_spots", blind_spots, facts),
+        "run_quality": _read("run_quality", run_quality, facts),
+        "proven_detection": _read("proven_detection", proven_detection, step, case_id),
+        "detector_score": _read("detector_score", detector_score, step, case_id),
+        "seen_before": _read("seen_before", seen_before, step, case_id),
     }
     in_force = factors_in_force(read_ceiling())
-    if in_force:
-        value, lowest = combine({name: factors[name]["value"] for name in in_force})
-    else:
-        value, lowest = 1.0, None  # nothing in force: see the module docstring
+    value, lowest = combine({name: factors[name] for name in in_force})
     return {
         "step": step,
         "value": value,
-        "band": band(value) if in_force else NONE_IN_FORCE,
+        # No lowest only when nothing in force applies: see the module docstring.
+        "band": band(value) if lowest else NONE_IN_FORCE,
         "lowest": lowest,
         "raise": raise_line(lowest, factors[lowest]) if lowest else None,
         "factors": factors,
@@ -98,8 +132,26 @@ def score(step: str, case_id: str, facts: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def combine(values: Dict[str, Optional[float]]) -> tuple:
-    """(score, lowest factor): the minimum, unknown when a factor is and none is 0."""
+def _read(name: str, read: Any, *args: Any) -> Dict[str, Any]:
+    """One factor's read; a failure makes that factor unknown, not the whole score."""
+    try:
+        return read(*args)
+    except Exception as exc:  # noqa: BLE001 — the other factors stand
+        logger.exception("could not read step-score factor %s", name)
+        cause = (str(exc).strip().splitlines() or [""])[0][:200]
+        return {"value": None, "error": cause or type(exc).__name__}
+
+
+def combine(factors: Dict[str, Dict[str, Any]]) -> tuple:
+    """(score, lowest factor) over the factors that apply: the minimum, unknown
+    when one is and none is 0; (1, None) when none applies."""
+    values = {
+        name: f.get("value")
+        for name, f in factors.items()
+        if f.get("applies") is not False
+    }
+    if not values:
+        return 1.0, None
     known = {name: v for name, v in values.items() if v is not None}
     unknown = [name for name, v in values.items() if v is None]
     lowest = min(known, key=known.get) if known else None
@@ -107,7 +159,7 @@ def combine(values: Dict[str, Optional[float]]) -> tuple:
         return 0.0, lowest
     if unknown:
         return None, unknown[0]
-    return (known[lowest], lowest) if lowest else (None, None)
+    return known[lowest], lowest
 
 
 def band(value: Optional[float]) -> str:
@@ -124,6 +176,15 @@ def quote(step_score: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return {
         k: step_score.get(k)
         for k in ("value", "band", "lowest", "factors_in_force", "rule_version")
+    }
+
+
+def blind_spots(facts: Dict[str, Any]) -> Dict[str, Any]:
+    count = facts.get("blind_spots")
+    return {
+        "value": None if count is None else (0.0 if count else 1.0),
+        "count": count,
+        "tools": facts.get("unserved_tools") or [],
     }
 
 
@@ -179,15 +240,17 @@ def precedent(step: str, case_id: str) -> Dict[str, Any]:
     }
 
 
-def _kind(session: Any, case_id: str) -> Optional[Dict[str, Any]]:
-    """The kind of the case's earliest finding, as ``_groups`` keys it."""
-    from core.detections.inventory import catalog
-    from core.detections.inventory.accurate import _findings
-    from core.reporting.production_tuning import _groups
+def _first(session: Any, case_id: str) -> Any:
+    """The case's earliest finding: id, title, data source, anomaly score."""
     from core.storage.models import Finding, case_findings
 
-    first = session.execute(
-        select(Finding.finding_id, Finding.title)
+    return session.execute(
+        select(
+            Finding.finding_id,
+            Finding.title,
+            Finding.data_source,
+            Finding.anomaly_score,
+        )
         .join(case_findings, case_findings.c.finding_id == Finding.finding_id)
         .where(case_findings.c.case_id == case_id)
         .order_by(
@@ -197,15 +260,287 @@ def _kind(session: Any, case_id: str) -> Optional[Dict[str, Any]]:
         )
         .limit(1)
     ).first()
+
+
+def _kind(session: Any, case_id: str) -> Optional[Dict[str, Any]]:
+    """The kind of the case's earliest finding, as ``_groups`` keys it."""
+    from core.detections.inventory.accurate import _findings
+    from core.storage.models import Finding
+
+    first = _first(session, case_id)
     if first is None:
         return None
-    fid, title = first
-    found = _findings(session, Finding.finding_id == fid, sources=None)
-    resolved = catalog.resolve_findings(session, found, full=False)
-    (group,) = _groups(found, {fid: title}, resolved, {}).values()
-    if group["kind"] == "rule":
-        return {"kind": "rule", "rule_id": group["rule_id"], "name": group["name"]}
-    return {"kind": "title", "source": group["source"], "title": group["title"]}
+    found = _findings(session, Finding.finding_id == first.finding_id, sources=None)
+    return _kinds(session, found, {first.finding_id: first.title})[first.finding_id]
+
+
+def _kinds(
+    session: Any, found: Dict[str, Dict[str, Any]], titles: Dict[str, Optional[str]]
+) -> Dict[str, Dict[str, Any]]:
+    """Each of ``found``'s kinds (``accurate._findings`` rows), as ``_groups`` keys it."""
+    from core.detections.inventory import catalog
+    from core.reporting.production_tuning import _groups
+
+    resolved = catalog.resolve_findings(session, found, full=False) if found else {}
+    out = {}
+    for fid, row in found.items():
+        (group,) = _groups({fid: row}, {fid: titles.get(fid)}, resolved, {}).values()
+        out[fid] = (
+            {"kind": "rule", "rule_id": group["rule_id"], "name": group["name"]}
+            if group["kind"] == "rule"
+            else {"kind": "title", "source": group["source"], "title": group["title"]}
+        )
+    return out
+
+
+def proven_detection(step: str, case_id: str) -> Dict[str, Any]:
+    """Whether the earliest finding's detection is proven to catch its technique."""
+    from core.storage.unit_of_work import unit_of_work
+
+    if step == DISMISSAL:
+        return dict(NOT_APPLICABLE)
+    with unit_of_work() as session:
+        first = _first(session, case_id)
+        if first is None:
+            return {"value": 0.0, "applies": True, "via": None}
+        kind = _kind(session, case_id)
+        if kind and kind["kind"] == "rule":
+            return _caught(session, kind["rule_id"])
+        return _by_layer(session, first.finding_id, first.data_source)
+
+
+def _caught(session: Any, rule_id: Any) -> Dict[str, Any]:
+    """The rule's latest version's Caught result: result, technique and at only."""
+    from core.detections.inventory.caught import _JUDGED, CHECK, _parent
+    from core.storage.models import DetectionRule, DetectionRuleVersion
+
+    row = session.execute(
+        select(
+            DetectionRule.source,
+            DetectionRule.techniques,
+            _JUDGED.label("judged"),
+            DetectionRuleVersion.checks[CHECK],
+        )
+        .join(DetectionRule, DetectionRule.id == DetectionRuleVersion.rule_id)
+        .where(
+            DetectionRule.id == rule_id,
+            DetectionRuleVersion.version == DetectionRule.latest_version,
+        )
+    ).first()
+    source, techniques, judged, held = row or (None, None, False, None)
+    held = held if isinstance(held, dict) else {}
+    caught = (
+        {k: held.get(k) for k in ("result", "technique", "at")}
+        if held.get("result")
+        else None
+    )
+    passed = bool(judged) and (caught or {}).get("result") == "pass"
+    return {
+        "value": 1.0 if passed else 0.0,
+        "applies": True,
+        "via": "caught",
+        "source": source,
+        "judged": bool(judged),
+        "techniques": sorted({_parent(t) for t in techniques or [] if t}),
+        "caught": caught,
+    }
+
+
+def _techniques(session: Any, finding_id: str) -> list:
+    """The finding's ATT&CK technique labels at parent level (tactic-name keys dropped)."""
+    from core.detections.inventory.caught import _parent
+    from core.storage.models import FindingMitrePrediction
+
+    labels = session.execute(
+        select(FindingMitrePrediction.technique_id).where(
+            FindingMitrePrediction.finding_id == finding_id
+        )
+    ).scalars()
+    return sorted(
+        {_parent(t) for t in labels if re.match(r"^\s*T\d{4}", t or "", re.I)}
+    )
+
+
+def _by_layer(session: Any, finding_id: str, layer: str) -> Dict[str, Any]:
+    """The newest kept by-layer body's states for the finding's techniques on its layer."""
+    from core.detections.inventory.caught import _parent
+    from core.reporting.day1 import COVERAGE, DAY1_TRIGGERS, _iso, _layers_body
+    from core.storage.models import ReportRecord
+
+    out: Dict[str, Any] = {
+        "value": 0.0,
+        "applies": True,
+        "via": "by_layer",
+        "layer": layer,
+        "techniques": _techniques(session, finding_id),
+        "record_id": None,
+    }
+    if not out["techniques"]:
+        return out
+    record = (
+        session.query(ReportRecord)
+        .filter(
+            ReportRecord.trigger.in_(DAY1_TRIGGERS),
+            ReportRecord.evidence[COVERAGE.id].has_key("techniques"),
+        )
+        .order_by(ReportRecord.recorded_at.desc())
+        .first()
+    )
+    body = _layers_body(record) if record is not None else None
+    if body is None:
+        return out
+    # Per technique, each matching row's cell state on this layer (cell evidence left out).
+    states: Dict[str, list] = {t: [] for t in out["techniques"]}
+    for row in body["techniques"]:
+        if not isinstance(row, dict) or not row.get("technique"):
+            continue
+        cell = (row.get("layers") or {}).get(layer)
+        parent = _parent(str(row["technique"]))
+        if parent in states and isinstance(cell, dict):
+            states[parent].append(cell.get("state"))
+    validated = any("validated" in s for s in states.values())
+    out.update(
+        value=1.0 if validated else 0.0,
+        record_id=record.record_id,
+        recorded_at=_iso(record.recorded_at),
+        states=states,
+    )
+    return out
+
+
+def detector_score(step: str, case_id: str) -> Dict[str, Any]:
+    """The source's own score of the earliest finding; 1 minus it for a dismissal."""
+    from core.storage.unit_of_work import unit_of_work
+
+    with unit_of_work() as session:
+        first = _first(session, case_id)
+    raw = first.anomaly_score if first is not None else None
+    if raw is None:
+        return dict(NOT_APPLICABLE)
+    dismissal = step == DISMISSAL
+    out = {"applies": True, "score": raw, "source": first.data_source}
+    out["inverted"] = dismissal
+    if not 0.0 <= raw <= 1.0:  # a source bug shows as unknown, not clamped (NaN too)
+        # JSONB refuses NaN and Infinity, so a non-finite score is kept as text.
+        out["score"] = raw if math.isfinite(raw) else str(raw)
+        return {"value": None, **out, "reason": "outside 0..1"}
+    return {"value": 1.0 - raw if dismissal else raw, **out}
+
+
+def _named(context: Any, ips: Any) -> list:
+    """(Entity Key, type, value) for each host, user and IP one finding names."""
+    from core.cases.linked_entities import SUMMARY_KEYS, _values
+    from core.memory.entity_keys import entity_key
+
+    named = [
+        (kind, v)
+        for kind, keys in (
+            ("host", SUMMARY_KEYS["hosts"]),
+            ("user", SUMMARY_KEYS["users"]),
+        )
+        for key in keys
+        for v in _values(context, key)
+    ] + [("ip", str(ip)) for ip in ips or []]
+    return [(entity_key(kind, v), kind, v) for kind, v in named if entity_key(kind, v)]
+
+
+def seen_before(step: str, case_id: str) -> Dict[str, Any]:
+    """Whether a person already called this kind not real on this case's entities."""
+    from core.detections.inventory.accurate import _closes, _findings, determination_of
+    from core.storage.models import Finding, case_findings
+    from core.storage.unit_of_work import unit_of_work
+
+    if step != DISMISSAL:
+        return dict(NOT_APPLICABLE)
+    out: Dict[str, Any] = {
+        "value": 0.0,
+        "applies": True,
+        "entity": None,
+        "judged": False,
+    }
+    with unit_of_work() as session:
+        kind = _kind(session, case_id)
+        own = select(case_findings.c.finding_id).where(
+            case_findings.c.case_id == case_id
+        )
+        mine = session.execute(
+            select(Finding.entity_context, Finding.ip_addresses).where(
+                Finding.finding_id.in_(own)
+            )
+        ).all()
+        newest = session.execute(
+            select(func.max(Finding.created_at)).where(Finding.finding_id.in_(own))
+        ).scalar()
+        entities: Dict[str, Dict[str, str]] = {}
+        for context, ips in mine:
+            for key, etype, value in _named(context, ips):
+                if len(entities) < SEEN_ENTITIES:
+                    entities.setdefault(key, {"type": etype, "value": value})
+        if kind is None or not entities:
+            return out
+        out["entity"] = next(iter(entities.values()))
+
+        def like(value: str) -> str:
+            quoted = json.dumps(value, ensure_ascii=False)
+            return "%" + "".join("\\" + c if c in "%_\\" else c for c in quoted) + "%"
+
+        text = cast(Finding.entity_context, Text)
+        found_by = [
+            text.ilike(like(e["value"]), escape="\\")
+            for e in entities.values()
+            if e["type"] != "ip"
+        ]
+        ips = [e["value"] for e in entities.values() if e["type"] == "ip"]
+        if ips:
+            found_by.append(Finding.ip_addresses.overlap(ips))
+        # By entity first, newest first and bounded; the kind is checked after.
+        rows = session.execute(
+            select(
+                Finding.finding_id,
+                Finding.title,
+                Finding.entity_context,
+                Finding.ip_addresses,
+            )
+            .where(
+                or_(*found_by),
+                Finding.finding_id.notin_(own),
+                Finding.created_at <= newest,
+            )
+            .order_by(Finding.created_at.desc(), Finding.finding_id)
+            .limit(SEEN_LIMIT)
+        ).all()
+        out["bounded"] = len(rows) >= SEEN_LIMIT
+        shared = {
+            fid: next(k for k, _, _ in _named(ctx, fips) if k in entities)
+            for fid, _, ctx, fips in rows
+            if any(k in entities for k, _, _ in _named(ctx, fips))
+        }
+        if not shared:
+            return out
+        titles = {fid: title for fid, title, _, _ in rows if fid in shared}
+        found = _findings(session, Finding.finding_id.in_(list(shared)), sources=None)
+        kinds = _kinds(session, found, titles)
+        same = [fid for fid in found if kinds.get(fid) == kind]
+        closes = (
+            _closes(session, Finding.finding_id.in_(same), sources=None) if same else {}
+        )
+    judged = [
+        (won, shared[fid])
+        for fid in same
+        for won in [determination_of(closes.get(fid, []), *found[fid]["noise"])]
+        if won is not None and won.analyst
+    ]
+    if not judged:
+        return out
+    won, key = max(judged, key=lambda j: j[0].at)
+    out.update(
+        value=0.0 if won.real else 1.0,
+        entity=entities[key],
+        judged=True,
+        real=won.real,
+        at=won.at.isoformat(),
+    )
+    return out
 
 
 def _counts(session: Any, kind: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -253,6 +588,33 @@ def _title_counts(session: Any, source: str, title: Optional[str]) -> Dict[str, 
 
 def raise_line(lowest: str, factor: Dict[str, Any]) -> str:
     """What would raise the score, from the lowest factor's own inputs."""
+    if factor.get("error"):
+        return f"Could not read {lowest}: {factor['error']}."
+    if lowest == "proven_detection":
+        return _proven_line(factor)
+    if lowest == "detector_score":
+        source = factor.get("source") or "The source"
+        if factor.get("value") is None:
+            return (
+                f"{source} stored {factor.get('score')} for this finding, outside 0..1."
+            )
+        line = f"{source} scored this finding {factor['score']:.2f}."
+        return (
+            f"{line} A dismissal reads 1 minus that."
+            if factor.get("inverted")
+            else line
+        )
+    if lowest == "seen_before":
+        entity = factor.get("entity")
+        if entity is None:
+            return (
+                "The case's findings name no host, user or IP to look this kind up on."
+            )
+        on = f"{entity['type']} {entity['value']}"
+        if not factor.get("judged"):
+            return f"No person has judged this kind on {on}."
+        verdict = "real" if factor.get("real") else "not real"
+        return f"A person judged this kind {verdict} on {on} ({factor.get('at')})."
     if lowest == "precedent":
         kind = factor.get("kind")
         if kind is None:
@@ -282,6 +644,34 @@ def raise_line(lowest: str, factor: Dict[str, Any]) -> str:
         k for k in ("capped", "citation_count", "grounded") if factor.get(k) is None
     ]
     return f"The run did not say {', '.join(unsaid)}; a run that says all three would."
+
+
+def _proven_line(factor: Dict[str, Any]) -> str:
+    via = factor.get("via")
+    if via is None:
+        return "The case has no finding, so no detection to prove."
+    if via == "caught":
+        caught = factor.get("caught") or {}
+        if not factor.get("judged"):
+            return f"Caught does not judge {factor.get('source')} rules, so none is proven."
+        if caught.get("result") == "pass":
+            return f"Caught records a pass for this rule on {caught.get('technique')}."
+        technique = caught.get("technique") or next(
+            iter(factor.get("techniques") or []), None
+        )
+        if technique is None:
+            return "This rule declares no technique, so Caught has nothing to record."
+        return f"Emulate {technique} against this rule; Caught records a pass."
+    layer, techniques = factor.get("layer"), factor.get("techniques") or []
+    if not techniques:
+        return "The finding has no technique label; one names what to emulate."
+    states = factor.get("states") or {}
+    missing = next((t for t in techniques if not states.get(t)), None)
+    if factor.get("record_id") is None or missing:
+        return f"No Day 1 record keeps a by-layer result for {layer} on {missing or techniques[0]}."
+    technique = next((t for t in techniques if "validated" in states[t]), techniques[0])
+    state = "validated" if "validated" in states[technique] else states[technique][0]
+    return f"The newest by-layer result reads {state} for {layer} on {technique}."
 
 
 def safe_score(

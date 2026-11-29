@@ -1245,7 +1245,7 @@ export interface CoverageCell {
 }
 
 export type LayerState = 'validated' | 'partial' | 'present' | 'no_detection' | 'not_checked'
-export type LayerMark = 'tested_missed' | 'shadow' | 'not_observable'
+export type LayerMark = 'tested_missed' | 'shadow' | 'not_observable' | 'tactic_level'
 
 /** A compose emulation run in a cell's evidence; run_id is null when it ran on a Case the reader can't read. */
 export interface LayerRun {
@@ -1413,8 +1413,12 @@ export interface CoverageByLayer {
     /** Per layer, the techniques the combined row validates that it would not without that layer. */
     lift?: Record<string, number>
     validated_only_by?: Record<string, string[]>
+    /** Per row, validated techniques marked tactic_level (#5370); absent on a record kept before it. */
+    validated_on_tactic_labels?: Record<string, number>
     /** Equals lift.loglm. */
     loglm_lift?: number
+    /** How many of loglm_lift's techniques rest on tactic labels alone. */
+    loglm_lift_on_tactic_labels?: number
   }
   comparison?: LayerComparison | null
   history?: LayerHistory

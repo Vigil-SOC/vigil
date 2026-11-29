@@ -23,6 +23,7 @@ const MARK: Record<LayerMark, { label: string; glyph: string }> = {
   tested_missed: { label: 'Tested, missed', glyph: '!' },
   shadow: { label: 'Caught in shadow', glyph: 's' },
   not_observable: { label: 'Not observable', glyph: '⊘' },
+  tactic_level: { label: 'On a tactic label', glyph: 't' },
 }
 const NAMES: Record<string, string> = { elastic: 'Elastic', splunk: 'Splunk', wazuh: 'Wazuh', loglm: 'LogLM', combined: 'Combined' }
 const layerName = (layer: string) => NAMES[layer] ?? layer
@@ -155,6 +156,13 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
               <span><b>{m.validated_by_one_layer}</b> by one layer only</span>
               <span><b>{m.present_never_validated}</b> present, never validated</span>
               <span><b>{m.not_observable}</b> not observable by any layer</span>
+              {m.validated_on_tactic_labels && Object.values(m.validated_on_tactic_labels).some(Boolean) && (
+                <span title="Validated with some step resting only on a finding that names the technique's tactic">
+                  On tactic labels alone:{layers.filter((l) => m.validated_on_tactic_labels![l.layer]).map((l, i) => (
+                    <Fragment key={l.layer}>{i ? ' ·' : ''} {layerName(l.layer)} <b>{m.validated_on_tactic_labels![l.layer]}</b></Fragment>
+                  ))}
+                </span>
+              )}
               {/* lift.loglm is loglm_lift: shown once, here. */}
               {m.lift && Object.keys(m.lift).length > 0 && (
                 <span className="de-lay-lift">
@@ -163,7 +171,7 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
                     <button
                       key={layer} type="button" className={`de-cov-lens-b${onlyBy === layer ? ' on' : ''}`} aria-pressed={onlyBy === layer} disabled={!n}
                       title={(m.validated_only_by?.[layer] ?? []).join(', ') || undefined} onClick={() => setOnlyBy(onlyBy === layer ? null : layer)}
-                    >{layerName(layer)} <b>{n}</b></button>
+                    >{layerName(layer)} <b>{n}</b>{layer === 'loglm' && m.loglm_lift_on_tactic_labels ? ` · ${m.loglm_lift_on_tactic_labels} on tactic labels` : ''}</button>
                   ))}
                 </span>
               )}
