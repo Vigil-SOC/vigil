@@ -10,11 +10,11 @@ const EMULATE_WORKFLOW = 'agent-run-mitre_analyst'
 /** "Emulate": queues the MITRE analyst with ``goal`` as its brief, opening no Case. The
  * agent picks the host from the listed ones, and its execute call waits in Approvals.
  * Hidden from anyone who can't queue a run (POST /orchestrator/investigations).
- * ``skill``, ``label`` and ``title`` name another skill and button (Evaluate this scope). */
+ * ``skill``, ``label`` and ``title`` name another skill and button (Evaluate this scope, a campaign). */
 export default function Emulate({
   goal, className = 'de-link', skill = 'attack-emulation', label = 'Emulate', queued = 'Emulation queued',
-  title = 'Run the MITRE analyst to emulate this on a listed host; its execute call waits for an approval',
-}: { goal: string; className?: string; skill?: string; label?: string; queued?: string; title?: string }) {
+  title = 'Run the MITRE analyst to emulate this on a listed host; its execute call waits for an approval', disabled = false,
+}: { goal: string; className?: string; skill?: string; label?: string; queued?: string; title?: string; disabled?: boolean }) {
   const { hasPermission } = useAuth()
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<{ text: string; bad?: boolean } | null>(null)
@@ -34,7 +34,7 @@ export default function Emulate({
     )
   }
   return (
-    <button type="button" className={className} disabled={busy} title={title} onClick={go}>
+    <button type="button" className={className} disabled={busy || disabled} title={title} onClick={go}>
       {busy ? 'Queuing…' : label}
     </button>
   )

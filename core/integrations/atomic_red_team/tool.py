@@ -4,7 +4,10 @@ Thin invoke of one Atomic technique on a ``hostname``. Vigil marks this tool
 as an emulator and refuses a call on a host not listed under Settings → Limits
 & autonomy before it reaches this server (``core.response.emulation``). The
 operator installs the runner, which must accept ``--technique`` and
-``--hostname``; this slice does not vendor the atomics repo. The execute tool's JSON is the interface — an action-trace step in the
+``--hostname``, and ``--target <host>`` (the host a step acts toward), which is
+passed only when a call names a target; a runner that does not take it should
+exit non-zero, and the step reads unknown. This slice does not vendor the
+atomics repo. The execute tool's JSON is the interface — an action-trace step in the
 spelling ``core.detections.reconstruction`` joins on, not fabricated sensor
 events and not a ledger write.
 
@@ -45,9 +48,11 @@ logger = logging.getLogger(__name__)
 RUNNER_TIMEOUT = 180
 
 # argv the operator-installed runner must accept. Technique and hostname are
-# required; ``--atomics-path`` is omitted when the field is empty (runner default).
+# required; ``--target`` only when a call names one; ``--atomics-path`` is
+# omitted when the field is empty (runner default).
 _TECHNIQUE_FLAG = "--technique"
 _HOSTNAME_FLAG = "--hostname"
+_TARGET_FLAG = "--target"
 _ATOMICS_FLAG = "--atomics-path"
 
 
@@ -71,12 +76,19 @@ def _now() -> str:
 
 
 def _runner_argv(
-    runner_path: str, technique: str, hostname: str, atomics_path: str
+    runner_path: str, technique: str, hostname: str, target: str, atomics_path: str
 ) -> List[str]:
     argv = [runner_path, _TECHNIQUE_FLAG, technique, _HOSTNAME_FLAG, hostname]
+    if target:
+        argv.extend([_TARGET_FLAG, target])
     if atomics_path:
         argv.extend([_ATOMICS_FLAG, atomics_path])
     return argv
+
+
+def _one_host(name: str) -> bool:
+    # Never something the runner could read as a flag, or two names.
+    return bool(name) and not name.startswith("-") and not re.search(r"\s", name)
 
 
 def execute_atomic(
@@ -94,9 +106,11 @@ def execute_atomic(
     """
     args = arguments or {}
     hostname = str(args.get("hostname") or "").strip()
-    # Never something the runner could read as a flag, or two names.
-    if not hostname or hostname.startswith("-") or re.search(r"\s", hostname):
+    if not _one_host(hostname):
         return {"error": f"hostname {hostname!r} is not one hostname"}
+    target = str(args.get("target") or "").strip()
+    if target and not _one_host(target):
+        return {"error": f"target {target!r} is not one hostname"}
 
     technique = str(args.get("technique") or "").strip()
     if not TECHNIQUE_ID.match(technique):
@@ -112,8 +126,10 @@ def execute_atomic(
         return {"error": "Atomic Red Team not configured (missing runner_path)"}
 
     argv = _runner_argv(
-        runner_path, technique, hostname, config.get("atomics_path") or ""
+        runner_path, technique, hostname, target, config.get("atomics_path") or ""
     )
+    # Echoed as evidence only; the join is on hostname.
+    toward = {"target": target} if target else {}
     started_at = _now()
     try:
         completed = run(
@@ -129,6 +145,7 @@ def execute_atomic(
         return {
             "technique_id": technique,
             "hostname": hostname,
+            **toward,
             "command": argv,
             "exit": None,
             "stdout": exc.stdout or "",
@@ -141,6 +158,7 @@ def execute_atomic(
     return {
         "technique_id": technique,
         "hostname": hostname,
+        **toward,
         "command": argv,
         "exit": completed.returncode,
         "stdout": completed.stdout or "",
@@ -155,7 +173,8 @@ async def handle_list_tools() -> List[types.Tool]:
         types.Tool(
             name="atomic_red_team_execute",
             description=(
-                "Execute one Atomic Red Team technique on a named hostname. "
+                "Execute one Atomic Red Team technique on a named hostname, "
+                "optionally toward a second listed host (target). "
                 "Hosts are limited to the ones the operator lists in Settings → "
                 "Limits & autonomy; any other hostname is refused and the "
                 "refusal names the listed hosts. Returns an action trace step "
@@ -178,6 +197,15 @@ async def handle_list_tools() -> List[types.Tool]:
                             "Must be one of the hosts listed for emulation; "
                             "echoed on the trace so Findings on that host can "
                             "be correlated."
+                        ),
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": (
+                            "Optional host the technique acts toward, for a step "
+                            "that reaches from hostname to another host. Must be "
+                            "one of the hosts listed for emulation; echoed on the "
+                            "trace as evidence."
                         ),
                     },
                 },

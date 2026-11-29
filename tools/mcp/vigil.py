@@ -2265,7 +2265,12 @@ async def start_run(
     ``finding_id`` and no ``restricted`` queues the console's Emulate, its brief
     from ``hypothesis`` and ``context``. Nothing has launched yet, so it returns
     ``intake_id`` and ``state: queued`` and no ``run_id``; the daemon launches
-    the run with no Case, and ``list_runs`` then shows it."""
+    the run with no Case, and ``list_runs`` then shows it. A campaign (a skill
+    named ``campaign-...``) starts the same way, with a ``hypothesis`` that names
+    the campaign and a listed host for each of its roles: "Run the
+    campaign-remote-service-example campaign with source on lab-a and target
+    on lab-b. Read the campaign-remote-service-example skill." A role with no
+    host runs nothing."""
     from core.agents.tool_registry import _restricter
     from core.auth import tool_principal
     from core.workflows.routing import EMULATE_WORKFLOW
