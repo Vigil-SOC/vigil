@@ -222,13 +222,16 @@ def _scoped(
     limits: "emulation.Emulation",
     registry: Optional["MCPRegistry"] = None,
 ) -> Dict[str, Any]:
-    """An emulator's call as sent: the hostname in its listed spelling, and the
-    listed hosts in ``allowed_hosts`` when the schema declares that argument, as
-    ``_bounded`` fills a declared row cap. Never sent otherwise: it would be a
-    keyword the tool does not take."""
-    hostname = str(args.get("hostname") or "").strip()
-    listed = limits.listed(hostname) if hostname else None
-    scoped = {**args, "hostname": listed} if listed else {**args}
+    """An emulator's call as sent: the hostname and target in their listed
+    spelling, and the listed hosts in ``allowed_hosts`` when the schema declares
+    that argument, as ``_bounded`` fills a declared row cap. Never sent
+    otherwise: it would be a keyword the tool does not take."""
+    scoped = {**args}
+    for field in ("hostname", "target"):
+        name = str(args.get(field) or "").strip()
+        listed = limits.listed(name) if name else None
+        if listed:
+            scoped[field] = listed
     declared = (_schema_properties(tool, registry) or {}).get("allowed_hosts")
     if declared is None:
         return scoped
@@ -470,6 +473,14 @@ async def _run(
     emulator = await asyncio.to_thread(bindings.is_emulator, tool, fresh=True)
     limits = await asyncio.to_thread(emulation.read_emulation) if emulator else None
     held = emulation.refusal(limits, tool, raw) if limits is not None else None
+    # A target the tool does not take is refused, never dropped: the step would
+    # run toward nobody while the agent believes it acted toward the target.
+    if held is None and limits is not None and str(raw.get("target") or "").strip():
+        if "target" not in (_schema_properties(tool, registry) or {}):
+            held = (
+                f"{tool} does not declare target in its input schema, so it "
+                "cannot act toward a second host; call it without target"
+            )
     if held is not None:
         if attributed(claims):
             _outcome(claims, tool, raw, "refused")

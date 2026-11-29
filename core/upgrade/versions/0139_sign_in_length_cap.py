@@ -7,13 +7,13 @@ password sign-in never has one. The count starts at the provider sign-in
 when that factor counted, and at the start otherwise. It is not
 ``confirmed_at``, which a later confirm moves.
 
-Chains after ``0138_finding_event_end``.
+Chains after ``0139_engagements``.
 """
 
 from core.upgrade.revision import run_sql
 
 revision = "0139_sign_in_length_cap"
-down_revision = "0138_finding_event_end"
+down_revision = "0139_engagements"
 
 
 def upgrade() -> None:

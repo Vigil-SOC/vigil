@@ -27,6 +27,7 @@ from core.frontmatter import (
     frontmatter_key_lines,
     split_frontmatter,
 )
+from core.response.step_confidence import FACTORS
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +115,7 @@ INTENT_FIELDS: Tuple[IntentField, ...] = (
         IntentField(
             f"confidence.{name}", f"ceiling.confidence_{name}", None, HIGHER_TIGHTER
         )
-        for name in ("precedent", "blind_spots", "run_quality")
+        for name in FACTORS
     ),
     IntentField(
         "investigate.enabled",

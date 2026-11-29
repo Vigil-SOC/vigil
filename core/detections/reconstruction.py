@@ -14,6 +14,7 @@ A run's steps are read by ``steps_from_dispatch_results`` from emulator answers
 only (docs/emulators.md), so they correlate on hostname and window alone, plus
 (#5369) any address the operator listed for that host: a Finding naming one as
 its source or destination joins, and its citation names the ``matched_address``.
+A step's own ``address`` (an engagement step, #5396) joins the same way.
 A Finding that stores ``entity_context.event_end_time`` joins by its span (#5372):
 when [timestamp, end] overlaps the step's window, and its citation says ``span``.
 """
@@ -132,6 +133,8 @@ def _reconstruct_step(
             for a in map(normal_address, addresses_of(host))
             if a
         }
+    # A step's own address joins Findings naming it on either side, as a listed one does.
+    listed.update(step_entities["addresses"])
     hits: List[Tuple[Dict[str, Any], Optional[str]]] = []
     for finding in findings:
         joined, matched = _correlates(finding, start, end, step_entities, listed)
@@ -293,15 +296,19 @@ def _entities_from_step(step: Dict[str, Any]) -> Dict[str, List[str]]:
     if not users:
         user = step.get("user") or step.get("username")
         users = [user] if user else []
+    address = normal_address(step.get("address"))
     return {
         "hostnames": _as_values(hostnames),
         "src_ips": _as_values(src_ips),
         "users": _as_values(users),
+        "addresses": [address] if address else [],
     }
 
 
 def _has_entity(entities: Dict[str, List[str]]) -> bool:
-    return any(entities[key] for key in ("hostnames", "src_ips", "users"))
+    return any(
+        entities.get(key) for key in ("hostnames", "src_ips", "users", "addresses")
+    )
 
 
 def _overlaps(
@@ -551,12 +558,25 @@ def coverage_report(
     return {"techniques": techniques}
 
 
+# An imported step that does not say it ran (#5396): the attacker's claim, never a miss.
+NO_EXIT = "the attacker did not report whether the step ran"
+
+
+def lag_reason(lag: timedelta = LAG) -> str:
+    """Why a step that ended under ``lag`` ago is unknown; it changes with time."""
+    return (
+        f"it ended under {int(lag.total_seconds() // 60)} minutes ago; "
+        "alerts may still be arriving"
+    )
+
+
 def judge_step(
     raw: Any,
     record: Dict[str, Any],
     now: datetime,
     lag: timedelta = LAG,
     cut_off: Optional[str] = None,
+    exit_required: bool = False,
 ) -> Dict[str, Any]:
     """The step rule: the record as scored, with the step's hostname and times.
 
@@ -564,6 +584,7 @@ def judge_step(
     error, a null or non-zero ``exit`` (only when the step carries ``exit``: a
     hand-written trace has none), an end within ``lag`` of ``now``, a step with no
     time or no host/IP/user to join on, or a cut-off Findings read is unknown.
+    ``exit_required`` (engagement steps only) makes a missing ``exit`` unknown too.
     """
     out = dict(record)
     if not isinstance(raw, dict):
@@ -580,6 +601,8 @@ def judge_step(
     error = raw.get("error")
     if error:
         reason = f"the runner reported an error ({str(error)[:200]})"
+    elif exit_required and "exit" not in raw:
+        reason = NO_EXIT
     elif "exit" in raw and raw["exit"] is None:
         reason = "the runner reported no exit code"
     elif "exit" in raw and raw["exit"] != 0:
@@ -587,10 +610,7 @@ def judge_step(
     elif window is None or not _has_entity(_entities_from_step(raw)):
         reason = "it names no time or no host, IP or user, so no Finding can join it"
     elif window[1] + lag > now:
-        reason = (
-            f"it ended under {int(lag.total_seconds() // 60)} minutes ago; "
-            "alerts may still be arriving"
-        )
+        reason = lag_reason(lag)
     elif cut_off:
         reason = cut_off
     if reason:

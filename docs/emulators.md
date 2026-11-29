@@ -25,6 +25,7 @@ A call that starts work takes:
 |---|---|---|
 | `technique` | string | An ATT&CK technique id, such as `T1003` or `T1003.001`. Anything else is refused before it leaves. |
 | `hostname` | string | The host to run on, as sensors report it. Must be a listed host. |
+| `target` | string | Optional. The host a step acts toward, for a step that reaches from `hostname` to another host. Must be a listed host; it may equal `hostname`. |
 | `allowed_hosts` | list of strings | Optional. Declare it in your input schema and Vigil sends the listed hosts in it, so the tool can check them too. |
 
 A tool whose work outlasts one call answers with a `handle`. A later call that
@@ -36,6 +37,15 @@ reads the rest takes:
 
 A call names a `hostname` or a `handle`; one with neither is refused. Vigil
 never reads a handle for the analyst: the analyst calls again.
+
+Vigil sends `hostname` and `target` in their listed spelling. An unlisted
+`target` is refused like an unlisted `hostname`, and the refusal names the
+listed hosts. A tool receives `target` only when its input schema declares it:
+a call that names a `target` to a tool whose schema does not is refused with
+that reason, never sent without it, since the step would then act toward no
+one. Atomic Red Team declares it and passes the runner `--target <host>` only
+when one is given; a runner that does not take the flag should exit non-zero,
+and the step reads unknown.
 
 ## The answer
 
@@ -104,6 +114,12 @@ and listing one never widens where an emulator may run. The report names in
 `unaddressed_hosts` each scored host with no listed address, since Findings
 naming it only by address could not join; no count changes on that account.
 
+A step joins on its `hostname` only; `target` is evidence and is never scored.
+For a step that acts toward another host, list addresses for both hosts. A
+network finding about it usually names the source host's address, which joins
+it to the step; the target's addresses join the steps a campaign runs on the
+target, and both are on hand for the analyst reading the finding.
+
 A Finding that stores its own end, as a number of epoch milliseconds in
 `entity_context.event_end_time` (a LogLM Parquet import does), joins by its span
 instead of its one time: it joins when the span from its `timestamp` to that end
@@ -115,6 +131,79 @@ before their window and ended at or after its start. A stored end that does not
 parse, or is earlier than the `timestamp`, is ignored and the Finding joins on
 its `timestamp` alone, as does one with no stored end. There is no cap on a
 span's length, so one long Finding can be cited by every step it overlaps.
+
+## Engagements: steps an outside attacker reports
+
+An attack Vigil did not start — a red team, a commercial service, an
+autonomous framework — reaches Vigil as an **engagement**. An operator records
+one with a name, a start and end, a scope and the addresses or hosts the
+attacker runs from, then imports the attacker's own record of what it did as
+steps in the shape above. An engagement authorizes nothing: it starts no tool,
+marks no Finding and leaves the emulator host list as it is.
+
+The scope is a list of site selectors (`cidr:10.20.0.0/16`, or an Entity Key
+such as `host:web-01`), plus any listed emulation hosts the operator adds. A
+malformed selector is refused with its reason. Recording or changing an
+engagement names every declared crown jewel the scope touches; none is refused.
+Recording, changing, ending and importing are each an audit-trail entry naming
+who did it, and need `detections.write`; reading needs `detections.read`.
+
+| | REST (`/api/detection-rules`) | `/mcp` |
+|---|---|---|
+| Record | `POST /engagements` | `record_engagement` |
+| Change | `PATCH /engagements/{id}` | `change_engagement` |
+| End | `POST /engagements/{id}/end` | `end_engagement` |
+| Import steps | `POST /engagements/{id}/steps` with `{"steps": [...]}` | `import_engagement_steps` |
+| Read | `GET /engagements`, `GET /engagements/{id}` | `get_engagement` |
+
+### Five added fields
+
+An imported step may carry five more fields beside the six above:
+
+| Field | | |
+|---|---|---|
+| `address` | string | One IP address of the host the step ran on or against, beside or instead of `hostname`. **Read**: it puts the step in scope through a `cidr:` or `ip:` selector, and the step joins Findings naming it as source or destination (`src_ip`, `src_ips`, `dst_ip`, `dst_ips`). |
+| `campaign` | string | The id of the path the step belongs to. **Read** and kept. |
+| `parent` | string | The id of the step this one followed. Evidence: kept and shown, never scored. |
+| `agent` | string | The attacker's agent that ran the step. Evidence. |
+| `action` | string | What the step did, in the attacker's words. Evidence; no technique is guessed from it. |
+
+An emulator's answer from a run is read exactly as before: these fields are
+read only on an engagement's steps.
+
+### The import
+
+- **Limits**: 2,000 steps per post and 20,000 per engagement. A post over
+  either is refused whole, naming the count and the limit; send a long record
+  in parts, or across two engagements. Each text field holds at most 1,000
+  characters and a name at most 200; a step over that, with an `address` that
+  is not one IP address, or with an `exit` that is not an integer or null, is
+  refused on its own.
+- The answer says how many steps were `taken` (kept and scored), `set_aside`
+  and `refused`, and how many replaced a stored step.
+- A step reported again under the same `id` counts once: the latest report
+  replaces the stored one. A step with no `id` is keyed by its technique, host,
+  address and start.
+- Set aside, with the reason, and never scored: a step with no time; one that
+  ran outside the window; one whose `hostname` and `address` are both outside
+  the scope (an Entity Key selector matches the host, a `cidr:` selector the
+  address); and one whose `technique_id` is present but is not an ATT&CK id. A
+  step with no technique is kept and scored, and reads as not scored for
+  technique coverage.
+- **No `exit`, no verdict**: an imported step that does not carry `exit` reads
+  unknown, "the attacker did not report whether the step ran", never missed,
+  unless a rule already cited it. An outside attacker's outcome is its own claim.
+- Each step is scored on import by the step rule above, against Findings read
+  one hour at a time; a read cut off at 10,000 Findings leaves unknown only the
+  steps in that hour, and a step whose window spans over 24 hours reads unknown
+  rather than reading every hour of it. The verdict is stored. Reading the engagement scores again
+  only the steps unknown because they ended under 30 minutes ago or because a
+  read was cut off.
+
+The read answers with the engagement, its kept steps counted by verdict with a
+page of them, what was set aside and why, and what each layer raised in the
+window naming an in-scope entity or a declared attacker address: counts by
+`data_source` and the newest Finding ids, from one bounded read.
 
 ## Changes
 

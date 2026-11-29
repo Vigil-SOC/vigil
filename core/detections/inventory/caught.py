@@ -15,9 +15,17 @@ It passes only when its rule declares the step's technique, at parent level
 any noisy rule on the host would pass. A pass records ``technique`` and ``at``,
 and from an emulation also ``hostname`` and ``run_id``.
 
+A catch newer than a version's stored result renews it: a pass gets the newer
+``at``, ``technique`` and reason (a catch as old or older writes nothing, so a
+re-read catch adds no change row). A Verdict renewing an emulation's pass keeps
+its ``hostname`` and drops its ``run_id``. ``stale()`` reads a pass older than
+``rollout_limits.caught_max_days`` as stale; nothing is written as it ages.
+
 Emulation runs finished in the last RUNS_WINDOW are read on every sync, so a
-catch is recorded within the hour. Verdicts are read at most once per
-HOLD_SECONDS per process. An emulated step that missed (the runner exited 0, past
+catch is recorded within the hour. At most once per HOLD_SECONDS per process
+the read looks back LOOKBACK_DAYS instead, with proven Verdicts over the same
+days, so repeat catches renew; misses and shadow searches still come from
+RUNS_WINDOW alone. An emulated step that missed (the runner exited 0, past
 ``reconstruction.LAG``, and no rule-origin Finding cites it) writes ``fail`` on a
 version whose stored pass came from an emulation of the same technique (parent
 level) on the same host, and is newer than that pass. The change row keeps the
@@ -235,6 +243,17 @@ def _from_verdicts(since_days: int) -> List[Evidence]:
     return out
 
 
+def stale(stored: Any, max_days: int, now: Optional[datetime] = None) -> bool:
+    """Whether a stored Caught result is a pass older than ``max_days``
+    (``rollout_limits.caught_max_days``). A pass with no readable ``at`` is not."""
+    if not isinstance(stored, Mapping) or stored.get("result") != "pass":
+        return False
+    at = catalog._when(stored.get("at"))
+    if at is None:
+        return False
+    return (now or datetime.now(timezone.utc)) - at > timedelta(days=max_days)
+
+
 def _day(at: datetime) -> str:
     return f", {at:%Y-%m-%d}" if at.year > 1 else ""
 
@@ -244,8 +263,9 @@ def judge(
 ) -> Dict[Tuple[int, int], Tuple[str, Dict[str, Any]]]:
     """Per (rule id, version) a new Caught result: its rule's source and the result.
 
-    The newest evidence names a version. A pass is written on a version not
-    already passing whose stored result is older than the catch; a fail on a
+    The newest evidence names a version. A pass is written on a version whose
+    stored result (pass or fail) is older than the catch, so a newer catch renews
+    a pass; a fail on a
     rule's latest version whose stored pass is an emulation of a missed step's
     technique on its host, older than the miss, when no version of that rule
     caught a step at or after the miss.
@@ -299,10 +319,8 @@ def judge(
             newest[key] = e.at
             caught_rule[key[0]] = max(caught_rule.get(key[0], e.at), e.at)
             stored = stored if isinstance(stored, dict) else {}
-            if stored.get("result") == "pass":
-                continue
             if stored.get("at") and _utc(stored["at"]) >= e.at:
-                continue  # a fail newer than this catch stands
+                continue  # a result as new or newer stands (a pass is not renewed twice)
             result = {
                 "result": "pass",
                 "reason": f"pass: caught in {e.label}, {technique}{_day(e.at)}",
@@ -311,8 +329,12 @@ def judge(
             }
             if e.hostname:
                 result["hostname"] = e.hostname
-            if e.run_id:
-                result["run_id"] = e.run_id
+                if e.run_id:
+                    result["run_id"] = e.run_id
+            elif stored.get("result") == "pass" and stored.get("hostname"):
+                # A Verdict renewing an emulation's pass keeps its host, so a later
+                # miss there still fails it; the reason now names the Verdict.
+                result["hostname"] = stored["hostname"]
             out[key] = (source, result)
 
     misses = sorted(misses, key=lambda m: m.at, reverse=True)
@@ -557,9 +579,16 @@ def sweep() -> CaughtReport:
     report.held = not due
     try:
         end = datetime.now(timezone.utc)
-        runs, misses, steps = _from_runs(end - RUNS_WINDOW, end)
-        verdicts = _from_verdicts(LOOKBACK_DAYS) if due else []
+        recent = end - RUNS_WINDOW
+        # The daily read renews passes from LOOKBACK_DAYS of catches; misses and
+        # shadow searches stay on RUNS_WINDOW, so an old miss fails nothing.
+        runs, misses, steps = _from_runs(
+            end - timedelta(days=LOOKBACK_DAYS) if due else recent, end
+        )
         report.runs = len({e.run_id for e in runs} | {m.run_id for m in misses})
+        misses = [m for m in misses if m.at >= recent]
+        steps = [s for s in steps if s.at >= recent]
+        verdicts = _from_verdicts(LOOKBACK_DAYS) if due else []
         report.missed = len(misses)
         report.verdicts = len(verdicts)
         evidence = runs + verdicts

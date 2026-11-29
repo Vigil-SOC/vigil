@@ -49,6 +49,7 @@ from core.skills.skill_library import (
     read_skill_file,
     skill_body,
     skill_files,
+    skill_metadata,
     skill_roots,
     skill_version,
     skipped_note,
@@ -132,6 +133,8 @@ class SkillResponse(BaseModel):
     source_path: str
     bundled: bool
     file_count: int
+    # The frontmatter's metadata map; empty when it has none.
+    metadata: Dict[str, str] = {}
     # Reads of the skill body in the last 7 days, and the distinct agents
     # that made them (#1560). Zero when the usage query could not run: the
     # skills themselves come from disk and must still list.
@@ -377,6 +380,7 @@ def _response(
         source_path=str(skill.path),
         bundled=is_bundled(skill),
         file_count=len(skill_files(skill)),
+        metadata=skill_metadata(skill),
         reads_7d=reads,
         agents_7d=agents,
         scan=SkillScanSummary(**_scan_summary(state)),

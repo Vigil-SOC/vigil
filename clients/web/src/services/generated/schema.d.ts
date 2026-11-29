@@ -1791,11 +1791,12 @@ export interface paths {
         get: operations["get_api_autonomy_rollout-limits"];
         /**
          * Put Rollout Limits
-         * @description Change the promotion cap, the days in shadow or the daily hit ceiling.
+         * @description Change the promotion cap, the days in shadow, the daily hit ceiling or the
+         *     days a caught attack counts as fresh proof.
          *
          *     ``ai_autonomy.write``, as raising the ceiling is: these decide how fast a
          *     rule reaches live. A service account may only tighten (a lower cap, more
-         *     days, a lower hit ceiling). The change and who made it go on the audit trail.
+         *     days in shadow, a lower hit ceiling, fewer days of fresh proof). The change and who made it go on the audit trail.
          */
         put: operations["put_api_autonomy_rollout-limits"];
         post?: never;
@@ -4643,6 +4644,101 @@ export interface paths {
          *     the import, or its refusal, as this user.
          */
         post: operations["post_api_detection-rules_detection-skill_import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/detection-rules/engagements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Engagements
+         * @description The newest engagements, each with its kept and set-aside step counts.
+         */
+        get: operations["get_api_detection-rules_engagements"];
+        put?: never;
+        /**
+         * Record Engagement
+         * @description Record an engagement. It authorizes nothing. The answer names every
+         *     declared crown jewel its scope touches; none is refused. Audited.
+         */
+        post: operations["post_api_detection-rules_engagements"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/detection-rules/engagements/{engagement_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Engagement
+         * @description The engagement; its kept steps counted by verdict, with one page of them;
+         *     what was set aside and why; and what each layer raised in its window naming
+         *     an in-scope entity or a declared attacker address. Steps unknown for LAG or
+         *     a cut-off read are scored again first; every other verdict is as stored.
+         */
+        get: operations["get_api_detection-rules_engagements_engagement_id"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change Engagement
+         * @description Change an engagement. A new window or scope sorts every stored step again
+         *     and scores the ones it now keeps. Audited.
+         */
+        patch: operations["patch_api_detection-rules_engagements_engagement_id"];
+        trace?: never;
+    };
+    "/api/detection-rules/engagements/{engagement_id}/end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * End Engagement
+         * @description End an engagement now; steps may still be imported. Audited.
+         */
+        post: operations["post_api_detection-rules_engagements_engagement_id_end"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/detection-rules/engagements/{engagement_id}/steps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Engagement Steps
+         * @description Import the attacker's steps: up to 2,000 per post and 20,000 per
+         *     engagement, refused whole over either with the count and limit named. Says
+         *     how many were taken, set aside and refused. Audited.
+         */
+        post: operations["post_api_detection-rules_engagements_engagement_id_steps"];
         delete?: never;
         options?: never;
         head?: never;
@@ -13378,10 +13474,16 @@ export interface components {
             act_reversible?: boolean | null;
             /** Confidence Blind Spots */
             confidence_blind_spots?: boolean | null;
+            /** Confidence Detector Score */
+            confidence_detector_score?: boolean | null;
             /** Confidence Precedent */
             confidence_precedent?: boolean | null;
+            /** Confidence Proven Detection */
+            confidence_proven_detection?: boolean | null;
             /** Confidence Run Quality */
             confidence_run_quality?: boolean | null;
+            /** Confidence Seen Before */
+            confidence_seen_before?: boolean | null;
             /** Four Eyes */
             four_eyes?: boolean | null;
             /** Hold Crown Jewels */
@@ -13397,10 +13499,16 @@ export interface components {
             act_reversible: boolean;
             /** Confidence Blind Spots */
             confidence_blind_spots: boolean;
+            /** Confidence Detector Score */
+            confidence_detector_score: boolean;
             /** Confidence Precedent */
             confidence_precedent: boolean;
+            /** Confidence Proven Detection */
+            confidence_proven_detection: boolean;
             /** Confidence Run Quality */
             confidence_run_quality: boolean;
+            /** Confidence Seen Before */
+            confidence_seen_before: boolean;
             /** Crown Jewels */
             crown_jewels: number;
             /** Environment Locked */
@@ -14405,6 +14513,51 @@ export interface components {
              * @default false
              */
             signed_out: boolean;
+        };
+        /**
+         * EngagementChange
+         * @description Only the fields given change; ``emulation_hosts`` adds to the scope.
+         */
+        EngagementChange: {
+            /** Attacker */
+            attacker?: string[] | null;
+            /** Emulation Hosts */
+            emulation_hosts?: string[];
+            /** End */
+            end?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Scope */
+            scope?: string[] | null;
+            /** Start */
+            start?: string | null;
+        };
+        /**
+         * EngagementRequest
+         * @description An engagement's window, scope (site selectors: ``cidr:`` or an Entity
+         *     Key), listed emulation hosts added to it, and where the attacker runs from.
+         */
+        EngagementRequest: {
+            /** Attacker */
+            attacker?: string[];
+            /** Emulation Hosts */
+            emulation_hosts?: string[];
+            /** End */
+            end: string;
+            /** Name */
+            name: string;
+            /** Scope */
+            scope?: string[];
+            /** Start */
+            start: string;
+        };
+        /**
+         * EngagementSteps
+         * @description Steps in the published step shape (docs/emulators.md).
+         */
+        EngagementSteps: {
+            /** Steps */
+            steps: unknown[];
         };
         /**
          * EntityContext
@@ -17734,6 +17887,8 @@ export interface components {
          *     Whole numbers only; an unknown key is a 422. ``reason`` goes on the audit entry.
          */
         RolloutLimitsBody: {
+            /** Caught Max Days */
+            caught_max_days?: number | null;
             /** Live Per Day */
             live_per_day?: number | null;
             /** Max Hits Per Day */
@@ -18640,6 +18795,13 @@ export interface components {
             /** Files */
             files: components["schemas"]["SkillFile"][];
             managed?: components["schemas"]["SkillsManaged"] | null;
+            /**
+             * Metadata
+             * @default {}
+             */
+            metadata: {
+                [key: string]: string;
+            };
             /** Name */
             name: string;
             /** Operator Root Set */
@@ -18850,6 +19012,13 @@ export interface components {
             /** File Count */
             file_count: number;
             managed?: components["schemas"]["SkillsManaged"] | null;
+            /**
+             * Metadata
+             * @default {}
+             */
+            metadata: {
+                [key: string]: string;
+            };
             /** Name */
             name: string;
             /**
@@ -18962,6 +19131,13 @@ export interface components {
             /** File Count */
             file_count: number;
             managed?: components["schemas"]["SkillsManaged"] | null;
+            /**
+             * Metadata
+             * @default {}
+             */
+            metadata: {
+                [key: string]: string;
+            };
             /** Name */
             name: string;
             /**
@@ -28715,6 +28891,218 @@ export interface operations {
         requestBody: {
             content: {
                 "multipart/form-data": components["schemas"]["Body_import_detection_skill_api_detection_rules_detection_skill_import_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_detection-rules_engagements": {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_detection-rules_engagements": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EngagementRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_detection-rules_engagements_engagement_id": {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+                verdict?: ("rule" | "loglm" | "both" | "missed" | "unknown") | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                engagement_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "patch_api_detection-rules_engagements_engagement_id": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                engagement_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EngagementChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_detection-rules_engagements_engagement_id_end": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                engagement_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_detection-rules_engagements_engagement_id_steps": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                engagement_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EngagementSteps"];
             };
         };
         responses: {

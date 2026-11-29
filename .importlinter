@@ -93,6 +93,9 @@ ignore_imports =
     ; applied_site(), a config row; the import sits inside that lookup, and
     ; core.site reaches federation only through its report view.
     core.memory.source_tier -> core.site
+    ; INTENT.md's confidence.* keys come from step_confidence.FACTORS (#5387), a
+    ; constant; step_confidence reaches federation only through by-layer reads.
+    core.intent -> core.response.step_confidence
 
 [importlinter:contract:tools]
 name = core reaches tools/ at exactly one place, and that place is named here

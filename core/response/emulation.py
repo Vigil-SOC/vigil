@@ -345,6 +345,13 @@ def refusal(emulation: Emulation, tool: str, args: Dict[str, Any]) -> Optional[s
             f"hostname {hostname!r} is not listed for emulation; "
             f"emulators run only on: {', '.join(emulation.hosts)}"
         )
+    # The host a step acts toward is held to the same list; it may be hostname.
+    target = str(args.get("target") or "").strip()
+    if target and emulation.listed(target) is None:
+        return (
+            f"target {target!r} is not listed for emulation; "
+            f"emulators act only toward: {', '.join(emulation.hosts)}"
+        )
     technique = args.get("technique")
     if technique is not None and not TECHNIQUE_ID.match(str(technique).strip()):
         return (
