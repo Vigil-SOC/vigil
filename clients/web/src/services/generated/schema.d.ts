@@ -18628,6 +18628,13 @@ export interface components {
             /** Files */
             files: components["schemas"]["SkillFile"][];
             managed?: components["schemas"]["SkillsManaged"] | null;
+            /**
+             * Metadata
+             * @default {}
+             */
+            metadata: {
+                [key: string]: string;
+            };
             /** Name */
             name: string;
             /** Operator Root Set */
@@ -18838,6 +18845,13 @@ export interface components {
             /** File Count */
             file_count: number;
             managed?: components["schemas"]["SkillsManaged"] | null;
+            /**
+             * Metadata
+             * @default {}
+             */
+            metadata: {
+                [key: string]: string;
+            };
             /** Name */
             name: string;
             /**
@@ -18950,6 +18964,13 @@ export interface components {
             /** File Count */
             file_count: number;
             managed?: components["schemas"]["SkillsManaged"] | null;
+            /**
+             * Metadata
+             * @default {}
+             */
+            metadata: {
+                [key: string]: string;
+            };
             /** Name */
             name: string;
             /**

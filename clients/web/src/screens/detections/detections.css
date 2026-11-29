@@ -462,6 +462,7 @@
 .de-cov-legend .de-lay-mk { margin: 0; width: 12px; text-align: center; }
 .de-lay-mark { color: var(--tx1); font-weight: 600; }
 .de-lay-runs { margin: 2px 0 0; padding-left: 18px; display: grid; gap: 2px; }
+.de-lay-campaign { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; flex-basis: 100%; min-width: 0; }
 .de-lay-compare { display: flex; gap: 6px; align-items: center; font-size: 12px; min-width: 0; }
 .de-lay-compare .de-x-in { height: 28px; width: auto; max-width: 100%; }
 .de-lay-lift { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }

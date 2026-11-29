@@ -25,6 +25,7 @@ A call that starts work takes:
 |---|---|---|
 | `technique` | string | An ATT&CK technique id, such as `T1003` or `T1003.001`. Anything else is refused before it leaves. |
 | `hostname` | string | The host to run on, as sensors report it. Must be a listed host. |
+| `target` | string | Optional. The host a step acts toward, for a step that reaches from `hostname` to another host. Must be a listed host; it may equal `hostname`. |
 | `allowed_hosts` | list of strings | Optional. Declare it in your input schema and Vigil sends the listed hosts in it, so the tool can check them too. |
 
 A tool whose work outlasts one call answers with a `handle`. A later call that
@@ -36,6 +37,15 @@ reads the rest takes:
 
 A call names a `hostname` or a `handle`; one with neither is refused. Vigil
 never reads a handle for the analyst: the analyst calls again.
+
+Vigil sends `hostname` and `target` in their listed spelling. An unlisted
+`target` is refused like an unlisted `hostname`, and the refusal names the
+listed hosts. A tool receives `target` only when its input schema declares it:
+a call that names a `target` to a tool whose schema does not is refused with
+that reason, never sent without it, since the step would then act toward no
+one. Atomic Red Team declares it and passes the runner `--target <host>` only
+when one is given; a runner that does not take the flag should exit non-zero,
+and the step reads unknown.
 
 ## The answer
 
@@ -103,6 +113,12 @@ come only from that list: one an emulator reports about itself is never used,
 and listing one never widens where an emulator may run. The report names in
 `unaddressed_hosts` each scored host with no listed address, since Findings
 naming it only by address could not join; no count changes on that account.
+
+A step joins on its `hostname` only; `target` is evidence and is never scored.
+For a step that acts toward another host, list addresses for both hosts. A
+network finding about it usually names the source host's address, which joins
+it to the step; the target's addresses join the steps a campaign runs on the
+target, and both are on hand for the analyst reading the finding.
 
 ## Changes
 
