@@ -23,9 +23,12 @@ so the map lists every technique the Rules page counts as declared (``mapped``).
 Each row also says how many active rules were ``caught``: their copy's latest
 version passed the caught check (``catalog.CAUGHT``: it alerted on a real
 attack step, #3803). ``caught`` is a detail beside the state; it does
-not change what proven means. ``emulate_next`` lists the techniques in the
-order to emulate next: no rule, then unproven, then proven with nothing
-caught, then the rest; most alerts seen first within each. It says nothing
+not change what proven means. ``caught_stale`` says every caught rule's pass
+is older than ``rollout_limits.caught_max_days`` (``caught.stale``), with
+``caught_at`` its newest pass; stale is a detail too, not a state.
+``emulate_next`` lists the techniques in the order to emulate next: no rule,
+then unproven, then proven with nothing caught, then caught with every catch
+stale, then the rest; most alerts seen first within each. It says nothing
 about which tests an emulation runner holds (#5050).
 
 Ported from Alex Margaris's heat map on the 1.x line (vigil-1.x d0a56ef6 and
@@ -90,6 +93,7 @@ def _copies(session: Any) -> List[Any]:
             catalog.RUNS.label("runs"),
             catalog.SEES.label("sees"),
             catalog.CAUGHT.label("caught"),
+            DetectionRuleVersion.checks["caught"]["at"].astext.label("caught_at"),
             catalog.CREDITED.label("credited"),
             catalog.HELD.label("held"),
             DetectionRuleVersion.checks["replay"]["result"].astext.label("replay"),
@@ -150,13 +154,15 @@ def _siem_of(source: str) -> Optional[str]:
 
 def emulate_next(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The rows in the order to emulate next: no rule, unproven, proven with
-    nothing caught, then the rest; within each, most alerts seen first, then
-    the map's order."""
+    nothing caught, caught with every catch stale, then the rest; within each,
+    most alerts seen first, then the map's order."""
 
     def group(row: Dict[str, Any]) -> int:
         if row["state"] != "proven":
             return 0 if row["state"] == "no_rule" else 1
-        return 3 if row["caught"] else 2
+        if not row["caught"]:
+            return 2
+        return 3 if row.get("caught_stale") else 4
 
     return sorted(rows, key=lambda r: (group(r), -r["seen"], r["technique"]))
 
@@ -164,6 +170,10 @@ def emulate_next(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def coverage() -> Dict[str, Any]:
     """The heat map: each technique's state and SIEM split, the tactics in
     order, and the totals."""
+    from core.detections.inventory import caught as caught_check
+    from core.detections.inventory.rollout_limits import read_limits
+
+    max_days = read_limits().caught_max_days
     with get_db_manager().session_scope() as session:
         copies = _copies(session)
         seen = _seen(session)
@@ -175,6 +185,9 @@ def coverage() -> Dict[str, Any]:
     uncounted: Set[str] = set()
     replayed: Dict[str, Set[Any]] = {}
     caught: Dict[str, Set[Any]] = {}
+    # Caught rules with a pass no older than caught_max_days, and the newest pass.
+    fresh: Dict[str, Set[Any]] = {}
+    caught_at: Dict[str, datetime] = {}
     siems: Dict[str, Dict[str, Dict[str, int]]] = {}
     declared: Dict[str, str] = {}
     for copy in copies:
@@ -200,6 +213,12 @@ def coverage() -> Dict[str, Any]:
                 replayed.setdefault(technique, set()).add(rule)
             if copy.caught == "pass":
                 caught.setdefault(technique, set()).add(rule)
+                stored = {"result": copy.caught, "at": copy.caught_at}
+                if not caught_check.stale(stored, max_days):
+                    fresh.setdefault(technique, set()).add(rule)
+                at = catalog._when(copy.caught_at)
+                if at and (technique not in caught_at or at > caught_at[technique]):
+                    caught_at[technique] = at
             if siem is None:
                 continue
             tally = siems.setdefault(technique, {}).setdefault(
@@ -236,6 +255,12 @@ def coverage() -> Dict[str, Any]:
                 "seen": seen.get(technique, 0),
                 "replayed": len(replayed.get(technique, ())),
                 "caught": len(caught.get(technique, ())),
+                # Every caught rule's pass is past caught_max_days: still caught.
+                "caught_stale": bool(caught.get(technique))
+                and not fresh.get(technique),
+                "caught_at": (
+                    caught_at[technique].isoformat() if technique in caught_at else None
+                ),
                 "siems": {
                     siem: {
                         **split[siem],
@@ -257,6 +282,8 @@ def coverage() -> Dict[str, Any]:
         "summary": {s: sum(1 for row in rows if row["state"] == s) for s in STATES},
         # Techniques with any caught rule, beside the states, not one of them.
         "caught_techniques": sum(1 for row in rows if row["caught"]),
+        "caught_stale_techniques": sum(1 for row in rows if row["caught_stale"]),
+        "caught_max_days": max_days,
         "emulate_next": [row["technique"] for row in emulate_next(rows)],
         "rule_total": len(
             {rule_of.get(c.id, (c.id,)) for c in copies if c.status == "active"}
@@ -269,8 +296,11 @@ def coverage() -> Dict[str, Any]:
             "(finding_mitre_predictions). Proven: an active SIEM copy passes Runs "
             "and Sees. Caught: an active rule's latest version passed the caught "
             "check (it alerted on a real attack step: a scored run, or a proven "
-            "hunt or Case). The emulate-next order is no rule, then unproven, then "
-            "proven with nothing caught, then the rest, most alerts seen first; it "
+            "hunt or Case). Caught stale: every caught rule's pass is older than "
+            "caught_max_days (the rollout limit), still counted as caught. The "
+            "emulate-next order is no rule, then unproven, then proven with nothing "
+            "caught, then caught with every catch stale, then the rest, most alerts "
+            "seen first; it "
             "says nothing about which tests an emulation runner holds. A disabled "
             "rule, one failing lint, or one held by the import check (a new repo "
             "rule or version not yet passed or approved) is no coverage. A rule counts once however many copies it has."
@@ -860,8 +890,12 @@ def _by_layer(
     emulation_error: Optional[str],
     since: datetime,
 ) -> Dict[str, Any]:
+    from core.detections.inventory import caught as caught_check
+
     reads = _reads(runs, since)
     errors = reads["errors"]
+    # The age coverage() read, so the map and its layers judge one age.
+    max_days = report["caught_max_days"]
     by_id = {row["technique"]: row for row in report["techniques"]}
     siem_rows = [s for s in SIEMS if s in report["siems"]]
     siem_set = set(siem_rows)
@@ -951,6 +985,7 @@ def _by_layer(
                         "sees": c.sees,
                         "caught": held(c).get("result"),
                         "caught_at": held(c).get("at"),
+                        "stale": caught_check.stale(held(c), max_days),
                         **({"shadow": True} if held(c).get("shadow") else {}),
                     }
                     for c in mine
@@ -1274,8 +1309,13 @@ def withhold_runs(body: Any, session: Any = None) -> Any:
     (cell evidence, newest and older runs, unknown steps, emulation.set_aside)
     that the reader cannot read (``run_hidden``) reads ``run_id: null,
     restricted: true``, as ``_run_evidence`` writes it. A failed check
-    withholds every id."""
+    withholds every id. Each rule's ``stale`` is judged now, against the
+    ``caught_max_days`` in force, not as kept."""
+    from core.detections.inventory import caught as caught_check
+    from core.detections.inventory.rollout_limits import read_limits
     from core.workflows.workflow_run_service import run_hidden
+
+    max_days: Optional[int] = None
 
     ids: Set[str] = set()
 
@@ -1306,7 +1346,13 @@ def withhold_runs(body: Any, session: Any = None) -> Any:
 
     def copy(node: Any) -> Any:
         if isinstance(node, dict):
+            nonlocal max_days
             out = {k: copy(v) for k, v in node.items()}
+            if "rule_id" in out and "caught_at" in out:  # a layer's rule evidence
+                if max_days is None:
+                    max_days = read_limits().caught_max_days
+                stored = {"result": out.get("caught"), "at": out["caught_at"]}
+                out["stale"] = caught_check.stale(stored, max_days)
             if out.get("run_id") in hidden:
                 out.update(run_id=None, restricted=True)
             return out
