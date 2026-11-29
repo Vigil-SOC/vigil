@@ -48,11 +48,11 @@ const FIELDS: FieldDef[] = [
   },
   {
     key: 'lockout_threshold', title: 'Failed sign-ins before a lock', unit: 'failures',
-    hint: 'Failures in a row that lock an account. Anyone who knows a username can lock that person out. Without mail, only Unlock or the host reset script ends a lock that does not time out.',
+    hint: 'Failures in a row that lock an account. Anyone who knows a username can lock that person out. Without mail, only Unlock or the host reset script ends a lock that does not time out. The first lock notifies the person and their managers.',
   },
   {
     key: 'lockout_minutes', title: 'Timed lock length', unit: 'min',
-    hint: 'How long a timed lock lasts. A person who keeps failing after it ends is locked again, and a long run of failures locks until unlocked.',
+    hint: 'How long a timed lock lasts, and a break-glass account’s lock, which is always timed. A person who keeps failing after it ends is locked again, notified at most once a day, and a long run of failures locks until unlocked.',
   },
   {
     key: 'dormancy_days', title: 'Dormancy period', unit: 'days', optional: true, none: 'Off',
@@ -287,7 +287,7 @@ export default function SessionsSection({ notify }: SectionProps) {
         {f.title}
         <span>{f.hint}</span>
       </label>
-      <span className="lim-row-tag">Saved: {shown(f, saved[f.key])} · allowed {range(f).min}–{range(f).max}</span>
+      <span className="lim-row-tag">Saved: {shown(f, saved[f.key])} · <span className="lim-row-range">allowed {range(f).min}–{range(f).max}</span></span>
       <span className="lim-row-ctl flex items-center gap-2">
         <NumberInput
           id={`sp-${f.key}`}
