@@ -1731,8 +1731,9 @@ def get_autonomy_ceiling() -> str:
     flags, who stopped it, the actions that stop is holding, the effective
     read/write/propose state, environment_locked, four_eyes, hold_crown_jewels,
     the declared crown_jewels count, the step-score factor switches
-    (confidence_precedent, confidence_blind_spots, confidence_run_quality: on
-    counts the factor), released_per_hour and each workflow's own tier. Read only.
+    (confidence_precedent, confidence_blind_spots, confidence_run_quality,
+    confidence_proven_detection, confidence_detector_score,
+    confidence_seen_before: on counts the factor), released_per_hour and each workflow's own tier. Read only.
     """
     try:
         return jdump(ceiling_read())

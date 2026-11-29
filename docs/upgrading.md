@@ -281,6 +281,10 @@ From this release `confidence` on an approval, in `/api/v1` and in `/mcp`, carri
 
 `create_approval_action` no longer takes `confidence`; one a caller still sends is ignored, and the action files. An agent you wrote that asks for it in its prompt can drop that line.
 
+## Three more step-score factors, all off
+
+This release adds three `confidence.*` switches beside `precedent`, `blind_spots` and `run_quality` (#5387): `proven_detection`, `detector_score` and `seen_before`. Each ships off, and a stored ceiling from before the upgrade, which has no key for them, reads them off, so a step score is unchanged until someone turns one on. Turn one on in Settings › Limits & autonomy, with `PUT /api/v1/autonomy`, or in a declared `INTENT.md`. The usual rule applies: on needs only `ai_autonomy.stop`; off is a loosening and needs `ai_autonomy.write` and a person.
+
 ## One image registry for the Helm chart
 
 From this release `global.imageRegistry` moves every image the chart renders, not only Vigil's own: Postgres, Redis, Bifrost, pgAdmin, Splunk, the `helm test` pod, and the Bitnami and OpenTelemetry subcharts. Its default is now empty. Unset, Vigil's images still come from `ghcr.io/vigil-soc/vigil-<component>` and the others from Docker Hub.

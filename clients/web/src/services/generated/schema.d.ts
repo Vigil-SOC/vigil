@@ -13378,10 +13378,16 @@ export interface components {
             act_reversible?: boolean | null;
             /** Confidence Blind Spots */
             confidence_blind_spots?: boolean | null;
+            /** Confidence Detector Score */
+            confidence_detector_score?: boolean | null;
             /** Confidence Precedent */
             confidence_precedent?: boolean | null;
+            /** Confidence Proven Detection */
+            confidence_proven_detection?: boolean | null;
             /** Confidence Run Quality */
             confidence_run_quality?: boolean | null;
+            /** Confidence Seen Before */
+            confidence_seen_before?: boolean | null;
             /** Four Eyes */
             four_eyes?: boolean | null;
             /** Hold Crown Jewels */
@@ -13397,10 +13403,16 @@ export interface components {
             act_reversible: boolean;
             /** Confidence Blind Spots */
             confidence_blind_spots: boolean;
+            /** Confidence Detector Score */
+            confidence_detector_score: boolean;
             /** Confidence Precedent */
             confidence_precedent: boolean;
+            /** Confidence Proven Detection */
+            confidence_proven_detection: boolean;
             /** Confidence Run Quality */
             confidence_run_quality: boolean;
+            /** Confidence Seen Before */
+            confidence_seen_before: boolean;
             /** Crown Jewels */
             crown_jewels: number;
             /** Environment Locked */

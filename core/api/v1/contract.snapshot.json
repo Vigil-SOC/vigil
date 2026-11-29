@@ -3440,6 +3440,17 @@
             ],
             "title": "Confidence Blind Spots"
           },
+          "confidence_detector_score": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Detector Score"
+          },
           "confidence_precedent": {
             "anyOf": [
               {
@@ -3451,6 +3462,17 @@
             ],
             "title": "Confidence Precedent"
           },
+          "confidence_proven_detection": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Proven Detection"
+          },
           "confidence_run_quality": {
             "anyOf": [
               {
@@ -3461,6 +3483,17 @@
               }
             ],
             "title": "Confidence Run Quality"
+          },
+          "confidence_seen_before": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Seen Before"
           },
           "four_eyes": {
             "anyOf": [
@@ -3515,12 +3548,24 @@
             "title": "Confidence Blind Spots",
             "type": "boolean"
           },
+          "confidence_detector_score": {
+            "title": "Confidence Detector Score",
+            "type": "boolean"
+          },
           "confidence_precedent": {
             "title": "Confidence Precedent",
             "type": "boolean"
           },
+          "confidence_proven_detection": {
+            "title": "Confidence Proven Detection",
+            "type": "boolean"
+          },
           "confidence_run_quality": {
             "title": "Confidence Run Quality",
+            "type": "boolean"
+          },
+          "confidence_seen_before": {
+            "title": "Confidence Seen Before",
             "type": "boolean"
           },
           "crown_jewels": {
@@ -3624,6 +3669,9 @@
           "confidence_precedent",
           "confidence_blind_spots",
           "confidence_run_quality",
+          "confidence_proven_detection",
+          "confidence_detector_score",
+          "confidence_seen_before",
           "released_per_hour"
         ],
         "title": "CeilingResponse",
