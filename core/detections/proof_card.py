@@ -39,6 +39,8 @@ from core.auth import trail_events
 from core.auth.signing_key import canonical, sign
 from core.detections import proof_pdf
 from core.detections.inventory.catalog import OVERLAY, redact_caught, tool_of
+from core.detections.inventory.caught import stale
+from core.detections.inventory.rollout_limits import read_limits
 from core.storage.connection import get_db_manager
 from core.storage.models import DetectionRule, DetectionRuleStage, DetectionRuleVersion
 from core.storage.unit_of_work import unit_of_work
@@ -210,6 +212,8 @@ def build(
         "exported_from": instance_name(),
         "rule_count": len(rules),
         "rules": rules,
+        # The age in force at export: a Caught pass older than this is stale.
+        "caught_max_days": read_limits().caught_max_days,
     }
     if table is not None:
         card["coverage"] = table
@@ -338,6 +342,8 @@ def _pdf_lines(
     card: Dict[str, Any], digest: str, signature: str, kid: str
 ) -> List[proof_pdf.Line]:
     lines: List[proof_pdf.Line] = []
+    exported = datetime.fromisoformat(card["exported_at"])
+    max_days = card.get("caught_max_days")
 
     def add(
         text: str, size: float = 9, font: str = "regular", indent: float = 0
@@ -425,6 +431,8 @@ def _pdf_lines(
             when = check.get("checked_at") or check.get("at") or ""
             reason = str(check.get("reason") or "").replace("\n", " ")[:220]
             parts = [f"{CHECK_NAMES[key]}: {check.get('result', '?')}", when, reason]
+            if key == "caught" and max_days and stale(check, max_days, exported):
+                parts[1] = f"stale since {str(check.get('at'))[:10]}"
             add(" · ".join(p for p in parts if p), 8, "regular", 10)
         if rule["path_to_live"]:
             add("Path to live", 8, "bold", 10)

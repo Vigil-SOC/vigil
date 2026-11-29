@@ -264,7 +264,9 @@ class SecurityDetectionsTools:
                 coverage (True: checks.import pending, flagged or failed) or not
 
         Returns:
-            List of matching detection rules, each with its status, checks and
+            List of matching detection rules, each with its status, checks,
+            caught_at (its stored Caught result's time) and stale (that result is
+            a pass older than the rollout limits' caught_max_days), and
             whether it is flagged and held; an overlay rule also with its stage and stage
             rows; a single hit also carries its recent check changes. With
             rule_id, that one rule plus ``judged_false``.

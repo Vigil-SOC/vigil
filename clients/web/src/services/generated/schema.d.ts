@@ -12976,6 +12976,8 @@ export interface components {
              * @default false
              */
             caught: boolean;
+            /** Caught At */
+            caught_at?: string | null;
             /**
              * Checks
              * @default {}
@@ -13009,6 +13011,11 @@ export interface components {
             source: string;
             /** Stage */
             stage?: string | null;
+            /**
+             * Stale
+             * @default false
+             */
+            stale: boolean;
             /** Status */
             status: string;
             /** Tool */

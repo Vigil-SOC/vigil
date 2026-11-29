@@ -154,6 +154,7 @@ function RuleLineView({ card }: { card: CaseRuleCard }) {
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d={line.ok ? 'M5 12.5l4.5 4.5L19 7.5' : 'M12 7v6M12 17h.01'} /></svg>
       <span>
         {line.text}
+        {line.staleSince && <> · stale since <span className="case-rule-day">{line.staleSince}</span></>}
         {line.link && <> · <Link to={{ pathname: '/detections', search: `?rules=${card.rule_id}` }}>Rule</Link></>}
       </span>
     </span>
