@@ -301,7 +301,16 @@ LAYER_SOURCE = (
     "the steps scored unknown in the newest run that tried it, each with its "
     "host and reason, whether or not that run scored other steps; emulation."
     "set_aside gives, per run, the steps its emulators reported that were never "
-    "scored, with why, and the handles still unfinished. A step's citation "
+    "scored, with why, and the handles still unfinished. emulation.paths gives, "
+    "per run newest first and whatever the scope, its path: every step in order "
+    "of start (unknown ones in place, counting toward nothing; untimed ones last "
+    "in recorded order) with the checked layers crediting it; depth, the scored "
+    "steps before the first credited one; first_layers, those crediting it; "
+    "seconds_to_first, from the first scored step's start to when Vigil held "
+    "the earliest finding crediting it (time_not_read with the reason when that "
+    "read failed); and the uncredited scored steps. A not_checked layer credits "
+    "nothing on a path and is named under not_checked; a run with no credited "
+    "step reads seen false, with no depth, first layer or time. A step's citation "
     "credits a SIEM row "
     "only when it resolves to an active rule version whose rule declares the "
     "step's technique at parent level (Caught's rule); it credits an alert source "
@@ -357,6 +366,9 @@ class _Step:
     technique: str
     host: Optional[str]
     cites: List[Tuple[str, str]]  # (finding id, data_source), probe dropped
+    started_at: Optional[datetime] = None
+    order: int = 0  # recorded order (the trace's index), for steps with no time
+    reason: Optional[str] = None  # why it was scored unknown
 
 
 @dataclass
@@ -365,8 +377,8 @@ class _Run:
     at: datetime
     steps: List[_Step] = field(default_factory=list)  # scored (not unknown)
     techniques: Set[str] = field(default_factory=set)  # every emulated one
-    # Steps scored unknown, (technique, host, reason): reported, credited nowhere.
-    unknown: List[Tuple[str, Optional[str], str]] = field(default_factory=list)
+    # Steps scored unknown, with their reason: reported, credited nowhere.
+    unknown: List[_Step] = field(default_factory=list)
     set_aside: List[Any] = field(default_factory=list)
     unfinished: List[Any] = field(default_factory=list)
     live: bool = False  # the calling agent's own run, read before it finished
@@ -396,15 +408,27 @@ def _runs(episodes: List[Dict[str, Any]], live: Optional[str] = None) -> List[_R
             unfinished=list(payload.get("unfinished") or []),
             live=str(episode["investigation_id"]) == live,
         )
+        seq = 0
         for row in payload.get("techniques") or []:
             technique = str(row["technique_id"]).strip().upper()
             run.techniques.add(technique)
             for step in row.get("steps") or []:
                 if not isinstance(step, dict):
                     continue
+                seq += 1
+                index = step.get("index")
+                at = catalog._when(step.get("started_at"))
+                order = index if isinstance(index, int) else 10**6 + seq
                 if step.get("verdict") == "unknown":
                     run.unknown.append(
-                        (technique, step.get("hostname"), str(step.get("reason") or ""))
+                        _Step(
+                            technique,
+                            step.get("hostname"),
+                            [],
+                            at,
+                            order,
+                            str(step.get("reason") or ""),
+                        )
                     )
                     continue
                 cites = [
@@ -414,7 +438,9 @@ def _runs(episodes: List[Dict[str, Any]], live: Optional[str] = None) -> List[_R
                     and c.get("finding_id")
                     and c.get("data_source") != PROBE
                 ]
-                run.steps.append(_Step(technique, step.get("hostname"), cites))
+                run.steps.append(
+                    _Step(technique, step.get("hostname"), cites, at, order)
+                )
         runs.append(run)
     return sorted(runs, key=lambda r: r.at, reverse=True)
 
@@ -636,6 +662,19 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 -- only judged_real reads not checked
         out["errors"]["judged"] = f"the determinations could not be read: {exc}"
         out["judged"] = None
+    try:  # when Vigil held each cited finding: a path's time to first credit
+        with get_db_manager().session_scope() as session:
+            out["created"] = {
+                fid: catalog._when(at)
+                for fid, at in session.execute(
+                    select(Finding.finding_id, Finding.created_at).where(
+                        Finding.finding_id.in_(set(cited))
+                    )
+                )
+            }
+    except Exception as exc:  # noqa: BLE001 -- only a path's time reads not read
+        out["errors"]["created"] = f"the findings' times could not be read: {exc}"
+        out["created"] = {}
     return out
 
 
@@ -713,9 +752,9 @@ def _unknown(runs: List[_Run], technique: str, hidden: Set[str]) -> Dict[str, An
     if run is None:
         return {"steps": 0}
     reasons = [
-        {"technique": t, "host": host, "reason": reason}
-        for t, host, reason in run.unknown
-        if _toward(t, technique)
+        {"technique": s.technique, "host": s.host, "reason": s.reason}
+        for s in run.unknown
+        if _toward(s.technique, technique)
     ]
     return {
         "steps": len(reasons),
@@ -723,6 +762,95 @@ def _unknown(runs: List[_Run], technique: str, hidden: Set[str]) -> Dict[str, An
         **_run_id(run, hidden),
         **({"in_progress": True} if run.live else {}),
     }
+
+
+def _path(
+    run: _Run,
+    reads: Dict[str, Any],
+    siem_set: Set[str],
+    layers: List[str],
+    failed: Dict[str, str],
+) -> Dict[str, Any]:
+    """The run's steps in order of start (unknown ones in place, untimed ones last
+    in recorded order), each with the checked layers ``_credited`` gives it; the
+    depth before the first credited step, its layers, and the time from the first
+    scored step's start to the earliest finding crediting it."""
+
+    def layers_of(step: _Step) -> Set[str]:
+        # Only the map's checked layers, as _combined counts them.
+        # Tactic-level credits count here too, as they do on the map (#5370).
+        credited, _ = _credited(step, reads, siem_set)
+        return credited & (set(layers) - set(failed))
+
+    def when(step: _Step) -> Optional[str]:
+        return step.started_at.isoformat() if step.started_at else None
+
+    path = sorted(
+        [*run.steps, *run.unknown],
+        key=lambda s: (s.started_at is None, s.started_at or run.at, s.order),
+    )
+    steps: List[Dict[str, Any]] = []
+    first: Optional[int] = None
+    depth = 0
+    for step in path:
+        entry = {
+            "technique": step.technique,
+            "host": step.host,
+            "started_at": when(step),
+        }
+        if step.reason is not None:
+            steps.append({**entry, "unknown": step.reason})
+            continue
+        entry["layers"] = sorted(layers_of(step))
+        if first is None:
+            if entry["layers"]:
+                first = len(steps)
+            else:
+                depth += 1
+        steps.append(entry)
+    scored = [s for s in path if s.reason is None]
+    out: Dict[str, Any] = {
+        **_run_id(run, reads["hidden"]),
+        "finished_at": run.at.isoformat(),
+        **({"in_progress": True} if run.live else {}),
+        "steps": steps,
+        "scored": len(scored),
+        "seen": first is not None,
+        "depth": depth if first is not None else None,
+        "first_step": first,
+        "first_layers": steps[first]["layers"] if first is not None else [],
+        "seconds_to_first": None,
+        "uncredited": [
+            {
+                "technique": s["technique"],
+                "host": s["host"],
+                "started_at": s["started_at"],
+            }
+            for s in steps
+            if "layers" in s and not s["layers"]
+        ],
+        **({"not_checked": dict(failed)} if failed else {}),
+    }
+    if first is None:
+        return out
+    # The crediting findings of the first credited step, each judged on its own.
+    step = next(s for s in scored if layers_of(s))
+    held = [
+        reads["created"].get(fid)
+        for fid, ds in step.cites
+        if layers_of(_Step(step.technique, step.host, [(fid, ds)]))
+    ]
+    start = scored[0].started_at
+    if "created" in reads["errors"]:
+        out["time_not_read"] = reads["errors"]["created"]
+    elif start is None:
+        out["time_not_read"] = "the first scored step names no start time"
+    elif not held or None in held:
+        out["time_not_read"] = "a crediting finding's time could not be read"
+    else:
+        out["first_finding_at"] = min(held).isoformat()
+        out["seconds_to_first"] = round((min(held) - start).total_seconds())
+    return out
 
 
 def _by_layer(
@@ -968,6 +1096,8 @@ def _by_layer(
                 }
                 for run in runs
             ],
+            # Each run's path, whatever the scope: order, depth, first layer, time.
+            "paths": [_path(run, reads, siem_set, layers, failed) for run in runs],
             **(
                 {
                     "note": (
