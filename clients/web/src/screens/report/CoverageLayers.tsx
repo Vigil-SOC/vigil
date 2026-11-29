@@ -14,7 +14,8 @@ type Run = {
   steps_caught?: number
   steps_run?: number
 }
-type Cell = { state: string; marks?: string[]; reason?: string; evidence?: { newest_run?: Run } }
+type Rule = { rule_id?: number; name?: string; caught?: string | null; caught_at?: string | null; stale?: boolean }
+type Cell = { state: string; marks?: string[]; reason?: string; evidence?: { newest_run?: Run; rules?: Rule[] } }
 type LayerRow = { layer: string; kind: string; state?: string; reason?: string }
 type Technique = { technique: string; name?: string; tactic?: string; layers: Record<string, Cell> }
 type Measures = {
@@ -178,6 +179,20 @@ export function CoverageLayers({
     Object.values(row.layers).some((cell) => cell.state !== 'no_detection' || (cell.marks ?? []).length > 0),
   )
   const blank = techniques.length - shown.length
+  // Declaring rules whose Caught pass is stale, judged against the age in force when shown:
+  // one line per rule and layer, naming each technique it declares toward (a parent and its sub).
+  const stale = new Map<string, { layer: string; rule: Rule; techniques: string[] }>()
+  for (const row of techniques) {
+    for (const [layer, cell] of Object.entries(row.layers)) {
+      for (const rule of cell.evidence?.rules ?? []) {
+        if (!rule.stale) continue
+        const key = `${layer}-${rule.rule_id}`
+        const seen = stale.get(key) ?? { layer, rule, techniques: [] }
+        seen.techniques.push(row.technique)
+        stale.set(key, seen)
+      }
+    }
+  }
   const proof = techniques.flatMap((row) => {
     const run = row.layers[COMBINED]?.evidence?.newest_run
     return run ? [{ row, run }] : []
@@ -230,6 +245,21 @@ export function CoverageLayers({
                 <p>
                   {row.technique}
                   {row.name ? ` ${row.name}` : ''}: {runLine(run)}.
+                </p>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+      {stale.size > 0 && (
+        <>
+          <p className="d1-sub">Caught, stale</p>
+          <div className="d1-rows">
+            {[...stale].map(([key, { layer, rule, techniques: ids }]) => (
+              <div className="d1-row" key={key}>
+                <p className="d1-facts">
+                  {name(layer)}: {hideNames ? 'a rule' : (rule.name ?? `rule ${rule.rule_id}`)} caught, stale
+                  {rule.caught_at ? `, ${reportStamp(rule.caught_at)}` : ''} ({ids.join(', ')}).
                 </p>
               </div>
             ))}

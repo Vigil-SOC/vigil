@@ -367,6 +367,10 @@
 .de-tac-counts .unproven { color: var(--fair); }
 .de-tac-counts .caught, .de-cov-caught, .de-cell .de-cell-caught { color: var(--good); }
 .de-cell-caught { white-space: nowrap; }
+/* Caught, stale: muted beside the caught count, not a state of its own. */
+.de-cell-stale, .de-cell .de-cell-stale { color: var(--tx2); }
+.de-cell-day { white-space: nowrap; }
+.de-cov-siems td.stale { color: var(--tx2); }
 /* Emulate next: the techniques in the server's order, one block per group. */
 .de-next { display: grid; gap: 12px; min-width: 0; }
 .de-next-group { display: grid; gap: 6px; }
