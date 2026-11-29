@@ -23,7 +23,8 @@ scope's detections layer by layer, read `detection-evaluation`.
 
 An emulator tool you hold runs one technique on one host, and only on a host
 the operator listed for emulation. The tool names those hosts: its `hostname`
-parameter allows only them and its description lists them. Pick one of them;
+parameter, and `target` where the tool declares one, allow only them and its
+description lists them. Pick one of them;
 never ask for a host the tool does not name. When the description says no host
 is listed, every call is refused: say so and do not call the tool. Whether a
 call waits in Approvals for a person depends on the deployment's autonomy
@@ -31,6 +32,24 @@ ceiling: when it waits, say what it will run and where,
 and do not treat a call that is waiting as one that ran. An answer with
 `done: false` and a `handle` is still running: call the emulator again with
 that handle to read the rest before you report.
+
+## A campaign
+
+A skill whose name begins `campaign-` is a campaign: roles, then ordered steps,
+each a technique id, the role it runs on and, where it acts toward another
+host, the role it acts toward (the emulator's `target`). The brief names a
+listed host for each role. Run its steps in the stated order, all in this one
+run, on those hosts.
+
+- If any role has no listed host in the brief, run nothing: say which role has
+  no host. Never pick a host for a role yourself.
+- Carry on past a step that did not run, unless the next step requires it; then
+  skip that one too and say why.
+- Never substitute a technique the emulator does not hold. That step fails in
+  the runner and reads unknown, which is the honest result.
+- Report by reading the run in `analyze_coverage` with `by_layer` and the run's
+  id: the steps in order and which layers caught each. Name each unknown step
+  and each set-aside with its reason.
 
 ## Read each step's result
 

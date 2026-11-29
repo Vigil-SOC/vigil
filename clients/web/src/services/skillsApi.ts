@@ -13,6 +13,8 @@ export interface ApiSkill {
   bundled: boolean
   /** Regular files in the skill folder, SKILL.md included; same list the drawer shows. */
   file_count: number
+  /** The frontmatter's metadata map; a campaign- skill names its roles in `roles`, space-separated. Absent from an API that predates it. */
+  metadata?: Record<string, string>
   /** Reads of the skill body in the last 7 days, and the distinct agents that made them. Absent from an API that predates usage recording. */
   reads_7d?: number
   agents_7d?: number

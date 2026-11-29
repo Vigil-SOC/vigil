@@ -500,6 +500,16 @@ def skill_version(skill: Skill) -> int:
     return _version_of(_frontmatter_of(skill.path))
 
 
+def skill_metadata(skill: Skill) -> Dict[str, str]:
+    """The frontmatter ``metadata`` map, or ``{}``; the loader already checked its shape."""
+    metadata = _frontmatter_of(skill.path).get("metadata")
+    if not isinstance(metadata, dict):
+        return {}
+    return {
+        k: v for k, v in metadata.items() if isinstance(k, str) and isinstance(v, str)
+    }
+
+
 def skill_files(skill: Skill) -> List[Dict[str, Any]]:
     """Regular files in the skill folder as ``{path, size}``: SKILL.md, then sorted.
 

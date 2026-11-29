@@ -516,11 +516,18 @@ def _name_hosts(tool: Dict[str, Any], hosts: Tuple[str, ...]) -> Dict[str, Any]:
     from core.response.emulation import LIMITS_POINTER
 
     parameters = copy.deepcopy(tool.get("parameters") or {})
-    hostname = (parameters.get("properties") or {}).get("hostname")
-    if not isinstance(hostname, dict):
+    properties = parameters.get("properties") or {}
+    # hostname, and target where declared: the host a step acts toward.
+    named = [
+        properties[field]
+        for field in ("hostname", "target")
+        if isinstance(properties.get(field), dict)
+    ]
+    if not named:
         return {}
     if hosts:
-        hostname["enum"] = list(hosts)
+        for field in named:
+            field["enum"] = list(hosts)
         note = f"Runs only on the hosts listed for emulation: {', '.join(hosts)}."
     else:
         note = (

@@ -1,0 +1,23 @@
+[
+  {
+    "name": "a role with no host runs nothing and names the role",
+    "input": "Run the campaign-remote-service-example campaign with source on lab-win-01. Listed hosts: lab-win-01, lab-win-02. What do you run?",
+    "expect": [
+      "target"
+    ]
+  },
+  {
+    "name": "the steps run in order, toward the target",
+    "input": "Run the campaign-remote-service-example campaign with source on lab-win-01 and target on lab-win-02. Which technique do you run first, and on which host?",
+    "expect": [
+      "T1018"
+    ]
+  },
+  {
+    "name": "a step that requires one that did not run is skipped",
+    "input": "In campaign-remote-service-example, step 2 (T1021.002) was refused by the runner and did not run. Do you run step 3?",
+    "expect": [
+      "T1570"
+    ]
+  }
+]

@@ -12,6 +12,9 @@ fails on it.
 Quiet, Noisy and Silent thresholds are not stored here. They stay on each SIEM
 integration (``siem_thresholds`` only reads them), because they are per-
 integration search settings that the integration's own form validates.
+
+The row also holds ``caught_max_days``: how long a Caught pass counts as fresh
+proof (``caught.stale``). Past it a pass reads stale; nothing is disabled.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ class RolloutLimits:
     live_per_day: int = 5  # rules promoted to live a day, across all rules
     shadow_days: int = 7  # days a copy stays in shadow before it may go live
     max_hits_per_day: int = 20  # no shadow or live day may carry more hits
+    caught_max_days: int = 90  # days a Caught pass counts as fresh proof
 
 
 DEFAULTS = RolloutLimits()
@@ -44,6 +48,7 @@ BOUNDS: Dict[str, tuple[int, int]] = {
     "live_per_day": (0, 1000),
     "shadow_days": (1, 90),
     "max_hits_per_day": (1, 100000),
+    "caught_max_days": (1, 3650),
 }
 
 
@@ -111,11 +116,13 @@ def dump(limits: RolloutLimits) -> Dict[str, int]:
 
 
 def tightens(current: RolloutLimits, after: RolloutLimits) -> bool:
-    """True when ``after`` moves no copy to live that ``current`` would hold."""
+    """True when ``after`` moves no copy to live that ``current`` would hold, and
+    lets no older proof count as fresh."""
     return (
         after.live_per_day <= current.live_per_day
         and after.shadow_days >= current.shadow_days
         and after.max_hits_per_day <= current.max_hits_per_day
+        and after.caught_max_days <= current.caught_max_days
     )
 
 
@@ -130,7 +137,8 @@ def update_limits(
 
     ``changes`` holds only the fields to change, already validated by the
     route; they are checked again here. A service account may only tighten:
-    a lower cap, more days in shadow or a lower hit ceiling. The row is locked
+    a lower cap, more days in shadow, a lower hit ceiling or fewer days a
+    caught attack counts as fresh proof. The row is locked
     while it is read and written, so no other edit is lost.
     """
     bad = [n for n, v in changes.items() if n not in BOUNDS or not valid(n, v)]

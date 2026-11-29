@@ -7,6 +7,7 @@ import {
 } from '../../services/api'
 import { errorText } from '../../shared/errorText'
 import Emulate from './Emulate'
+import RunCampaign from './RunCampaign'
 import { ruleHref } from './proposalLinks'
 
 // "By layer": each technique's state per detection layer and for the layers together, as
@@ -137,6 +138,7 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
           key={goal} className="btn ghost" goal={goal} skill="detection-evaluation" label="Evaluate this scope" queued="Evaluation queued"
           title="Run the MITRE analyst to evaluate this scope's detections layer by layer; any execute call waits for an approval"
         />
+        <RunCampaign />
         <span className="de-note" role="status">{busy ? 'Reading every layer…' : ''}</span>
       </div>
 
