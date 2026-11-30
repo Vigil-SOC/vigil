@@ -37,6 +37,25 @@ gcp-secops:
   search: telemetry_search
 crowdstrike:
   falcon_search_detects: telemetry_search
+  # falcon-mcp; the first host matching the name. Its state_reads.yaml entry is
+  # a separate record with the same filter.
+  falcon_search_hosts:
+    capability: host_record
+    facts:
+      label: Falcon
+      kinds:
+        host:
+          - args: {filter: "hostname:'{value}'", limit: 1}
+            rows: results
+            fields:
+              hostname: hostname
+              platform: platform_name
+              os: os_version
+              containment: status
+              last user: last_login_user
+              tags: tags
+              host group ids: groups
+              last seen: last_seen
   query: telemetry_search
   search: telemetry_search
 
@@ -56,8 +75,27 @@ opencti:
   opencti_get_related: intel_relationships
 
 # One account read; aad_disable_user carries disable_user and answers nothing.
+# A fact read (docs/entity-facts.md) is how entity facts reads a bound tool, and
+# its fields are the allowlist of what is stored.
 azure-ad:
-  aad_get_user: identity_lookup
+  aad_get_user:
+    capability: identity_lookup
+    facts:
+      label: Entra
+      kinds:
+        user: &entra
+          # The in-repo server (core/integrations/azure_ad/tool.py) answers
+          # found: false for an account Graph does not know.
+          - args: {user: "{value}"}
+            fields:
+              display name: displayName
+              user principal name: [userPrincipalName, mail]
+              title: jobTitle
+              user type: userType
+              account: {path: accountEnabled, map: {true: enabled, false: disabled}}
+              manager: [manager.displayName, manager.userPrincipalName]
+              groups: groups
+        email: *entra
   aad_disable_user:
     act: disable_user
     id_arg: user_id
@@ -74,7 +112,30 @@ azure-ad:
     undo: aad_enable_user
 # fctr-id/okta-mcp-server's names at the tag mcp-config.json pins.
 okta:
-  get_okta_user: identity_lookup
+  get_okta_user:
+    capability: identity_lookup
+    facts:
+      label: Okta
+      kinds:
+        user: &okta
+          - args: {user_id: "{value}"}
+            fields:
+              display name: profile.displayName
+              # Only with no display name, each as the profile states it.
+              first name: {path: profile.firstName, unless: display name}
+              last name: {path: profile.lastName, unless: display name}
+              login: profile.login
+              title: profile.title
+              manager: profile.manager
+              status: status
+          # Groups are extra: a missing tool or a failed call leaves them out.
+          - tool: list_okta_user_groups
+            args: {user_id: "{value}"}
+            rows: groups
+            optional: true
+            fields:
+              groups: {each: profile.name}
+        email: *okta
 
 # Sandboxes, split by question. Reads only: no submit tool is bound.
 cape-sandbox:

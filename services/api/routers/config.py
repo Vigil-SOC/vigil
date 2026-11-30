@@ -1144,7 +1144,9 @@ def _copy_classes(
         after = (
             {**bindings.stored_carrier(binding.carrier), "server": instance_id}
             if binding.carrier
-            else bindings.stored_form(binding.capability or "", instance_id)
+            else bindings.stored_form(
+                binding.capability or "", instance_id, binding.facts
+            )
         )
         before = existing.binding if existing is not None else None
         store_tool_binding(session, target, before, after, actor)

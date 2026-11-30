@@ -1,6 +1,6 @@
 # Entity facts
 
-When triage looks at a finding, Vigil asks the identity provider and the EDR who its users and hosts are: name, title, groups, manager, account state, and the host's platform and containment. The answers are kept for a short time so the next finding about the same user or host does not ask again. This page says what is fetched, from where, how long it is kept, what you can see of it, and what outlives it.
+When triage looks at a finding, Vigil asks the identity provider, the EDR and any system of record bound to answer who its users, hosts and addresses are: name, title, groups, manager, account state, and the host's platform and containment. The answers are kept for a short time so the next finding about the same user or host does not ask again. This page says what is fetched, from where, how long it is kept, what you can see of it, and what outlives it.
 
 Facts inform triage. Nothing branches on them: they go into the triage prompt and its stored result, never into a gate, a ceiling or a verdict.
 
@@ -20,9 +20,11 @@ There are no edit or delete controls. Limits change through system config (below
 
 ## What is fetched, and from where
 
-Each source has one projection in `core/integrations/entity_facts.py`, and that projection is the allowlist. Only these fields are stored; anything else the source returns is dropped before the row is written. An empty field is not stored.
+A source is any tool binding that carries a **fact read**: how entity facts calls the tool and which fields it keeps. Entra, Okta and Falcon arrive bound from shipped records in `core/integrations/bindings.yaml`. Any other connected MCP server, a declared remote source included, becomes a source when a person binds one of its tools with a fact read. No release is needed. The read takes the bindings in force each time it runs, so a source that is unbound stops being asked within 10 seconds, with no restart. Rows keep the server id (`azure-ad`, `okta`, `crowdstrike`, …) as their source, and the prompt names them by the fact read's label.
 
-**Entra** (`azure-ad`, for user and email entities), from Microsoft Graph `GET /users/{id}` and `/users/{id}/memberOf`:
+The fact read's fields are the allowlist. Only those fields are stored; anything else the source returns is dropped before the row is written. An empty field is not stored, and a field keeps a value or a list of values, never a nested object.
+
+**Entra** (`azure-ad: aad_get_user`, bound as `identity_lookup`, for user and email entities), from Microsoft Graph `GET /users/{id}` and `/users/{id}/memberOf`:
 
 | Field | From |
 |---|---|
@@ -34,18 +36,21 @@ Each source has one projection in `core/integrations/entity_facts.py`, and that 
 | manager | the manager's `displayName`, else `userPrincipalName` |
 | groups | the group display names |
 
-**Okta** (`okta`, for user and email entities), from `get_okta_user` and `list_okta_user_groups`:
+**Okta** (`okta: get_okta_user`, bound as `identity_lookup`, for user and email entities), from `get_okta_user` and `list_okta_user_groups`:
 
 | Field | From |
 |---|---|
-| display name | `profile.displayName`, else first and last name |
+| display name | `profile.displayName` |
+| first name, last name | `profile.firstName` and `profile.lastName`, only when there is no display name |
 | login | `profile.login` |
 | title | `profile.title` |
 | manager | `profile.manager` |
 | status | `status` |
 | groups | each group's `profile.name` (left out if the tool is missing or its call fails) |
 
-**Falcon** (`crowdstrike`, for host entities), from `falcon_search_hosts`, first match only:
+Before #5422 a profile with no display name stored its first and last name joined as the display name. They are now two fields.
+
+**Falcon** (`crowdstrike: falcon_search_hosts`, bound as `host_record`, for host entities), from `falcon_search_hosts` with the filter `hostname:'{value}'`, first match only:
 
 | Field | From |
 |---|---|
@@ -60,7 +65,43 @@ Each source has one projection in `core/integrations/entity_facts.py`, and that 
 
 A user or host the source does not know is stored as `found: false`.
 
-**Never stored**, because no projection names them: passwords and their hashes, MFA factors and seeds, recovery codes, keys and other credentials, custom profile attributes and extension attributes, and HR, health or compensation data.
+### The fact read
+
+A person binds a tool, and writes or edits its fact read, on the tool's row under **Settings › Limits & autonomy**, or with `PUT /api/v1/autonomy/tools/{tool}` and a body like `{"binding": {"capability": "host_record", "facts": {…}}}`. Each change goes on the audit trail with who made it and when. If a person rebinds a shipped tool to the same capability with no `facts`, the shipped fact read stays, so rows stored earlier keep reading. To stop entity facts reading a tool, bind it to nothing (`{}`). Any capability can carry a fact read; a carrier or an emulator cannot.
+
+```yaml
+label: NetBox                     # how the prompt and Settings name the source
+kinds:                            # Entity Key kind -> ordered calls
+  host:
+    - args: {filters: {name__ie: "{value}"}}   # {value}: the key's value
+      rows: results               # the list the answer holds, when enveloped
+      fields:                     # label -> where it sits in the first record
+        role: role.name
+        site: [site.name, site.slug]            # fallback paths, first non-empty
+        status: {path: status.value, map: {active: active, offline: offline}}
+        tags: {path: tags, each: name}          # a path from each item of a list
+    - tool: other_tool_of_this_server           # optional; default the bound tool
+      args: {q: "name:'{value}'"}
+      while_none: true            # tried only while nothing has been found
+      fields: {role: role}
+```
+
+- **Calls** run in order. `tool` names a bare tool of the bound tool's own server, never another server's. An argument that is exactly `{value}` is passed as the key's value. Inside a longer template, `{value}` is filled with quotes and backslashes escaped, as a single-quoted query string needs.
+- **Records.** With `rows`, the records are that list when the answer's first row holds it. Otherwise they are the rows themselves. Fields read the first record. A field with `each` and no `path` collects from every record.
+- **Field forms.** `map` takes a carrier's map form (`{value: shown}`); a value not in the map is not stored. `unless: <label>` reads the field only when that earlier field was empty.
+- **Not found** is no records, or a record stating `found: false`. Once a call finds nothing, later calls are skipped except those marked `while_none`, which run only then. `optional: true` marks a call whose failure, missing tool or empty answer only leaves its fields out.
+- **Address keys** (`ip`) are asked for only where a binding answers them. Users, emails and hosts take the per-finding key limit first, and addresses fill what is left.
+- **The tool's class** is checked before every call, for each tool a read would call. A tool classed reversible or irreversible is not called: the read records the source as unavailable with that reason (`classed_reversible`, `classed_irreversible`). A shipped fact read still reads through a tool nobody has classed, as the three sources always have. A fact read a person wrote does not (`unclassified`).
+
+### Never stored
+
+A fact read is refused when a field's label or path names something entity facts never stores: passwords and their hashes, credentials, keys, tokens and secrets, MFA and other authentication factors, PINs, seeds and recovery codes, and HR, health or compensation data (employee records, hire and birth dates, salary, payroll, benefits, medical). The refusal names the field. It applies to shipped records, which then fail to load, and to a person's binding, which is answered 422 and not stored. A stored binding that no longer passes reads as having no fact read and logs a warning; the tool keeps its capability.
+
+**This check reads names, not meanings.** A field labelled `notes` whose path holds a password passes it. Entity facts rows go into prompts sent to whichever model provider the gateway routes to, and they are copied into triage results and run journals, which a cleanup does not reach (below). Read a fact read's paths against what the source actually answers before you bind it.
+
+### Binding a system of record
+
+Connect the CMDB's or inventory's MCP server, as a shipped integration or as a declared remote source. Then, on the server's search or get tool under Settings › Limits & autonomy, class the tool `read` and bind it to `host_record` (or `identity_lookup` for a directory), with a fact read that names the key kinds it answers, its arguments and the fields to keep. Label a criticality field `criticality` if the source states one. The site questions read it as the source states it; Vigil does not map it onto a scale of its own.
 
 **Declared** rows come from no source. When a site is declared (`site/*.md` in the declared directory), each read also carries one row for every zone, crown jewel, owner or blind spot whose selector matches a key the finding or run names, `ip:` keys included: its kind, name, mission or what is unseen, zone, owner (resolved against active teams, or `unassigned: no team named …`), selector, file, line and revision. They are read from the applied revision each time, never stored in `entity_facts`, never counted against a source or the key limit, and a key the read would otherwise leave out joins it only when a declared item matched. A hunt reads these rows only (`read_entity_facts` with `declared_only`), and asks no source.
 
@@ -90,7 +131,7 @@ Rows written by triage carry no case. Rows tied to a case will be written by run
 |---|---|---|---|
 | `ttl_hours` | 24 | 1–720 | How long a row is served |
 | `max_rows` | 10000 | 100–1000000 | Rows held at most |
-| `max_keys` | 10 | 1–100 | Users and hosts looked up for one finding |
+| `max_keys` | 10 | 1–100 | Entities looked up for one finding; addresses fill what users, emails and hosts leave |
 | `calls_per_minute` | 30 | 1–1000 | Tool calls a minute, per source |
 | `budget_seconds` | 5 | 1–60 | How long triage waits for the whole read, connecting included |
 | `failure_skip_seconds` | 300 | 0–3600 | How long a failed source is not asked again |

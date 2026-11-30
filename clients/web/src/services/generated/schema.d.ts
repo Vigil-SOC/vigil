@@ -11816,6 +11816,10 @@ export interface components {
             carrier?: string | null;
             /** Emulation */
             emulation?: boolean | null;
+            /** Facts */
+            facts?: {
+                [key: string]: unknown;
+            } | null;
             /** Id */
             id?: string | null;
             /** Id Arg */
@@ -19990,6 +19994,10 @@ export interface components {
              * @default false
              */
             emulation: boolean;
+            /** Facts */
+            facts?: {
+                [key: string]: unknown;
+            } | null;
             /** Server */
             server?: string | null;
         };

@@ -47,6 +47,8 @@ CAPABILITY_NAMES: Tuple[str, ...] = (
     "intel_entities",
     "intel_relationships",
     "identity_lookup",
+    # The record of a host or an address in a system of record or an EDR (#5421).
+    "host_record",
     "sandbox_hash_lookup",
     "sandbox_report",
     "topology_graph",
@@ -70,6 +72,8 @@ class Binding:
     source: Source
     # The validated carrier of an act tool (``carrier()``); None for a capability.
     carrier: Optional[Dict[str, Any]] = None
+    # How entity facts reads the tool (``fact_read()``); None when it does not.
+    facts: Optional[Dict[str, Any]] = None
 
 
 class InvalidBinding(ValueError):
@@ -85,11 +89,16 @@ def validate(capability: Any) -> str:
     return capability
 
 
-def stored_form(capability: str, server: Optional[str]) -> dict:
+def stored_form(
+    capability: str, server: Optional[str], facts: Optional[Dict[str, Any]] = None
+) -> dict:
     """What a class row stores for a binding to ``capability``."""
     if capability == EMULATION:
         return {"emulation": True, "server": server}
-    return {"capability": capability, "server": server}
+    out = {"capability": capability, "server": server}
+    if facts:
+        out["facts"] = facts
+    return out
 
 
 def catalogue_name(server: str, tool: str) -> str:
@@ -105,7 +114,16 @@ def shipped() -> Dict[str, Binding]:
     for server, tools in doc.items():
         for tool, value in (tools or {}).items():
             name = catalogue_name(server, tool)
-            if isinstance(value, dict):
+            if isinstance(value, dict) and "capability" in value:
+                # A capability binding with a fact read; a bad one fails the load.
+                try:
+                    facts = fact_read(value.get("facts"))
+                except InvalidBinding as exc:
+                    raise InvalidBinding(f"bindings.yaml: {name}: {exc}") from exc
+                out[name] = Binding(
+                    name, server, validate(value["capability"]), "file", None, facts
+                )
+            elif isinstance(value, dict):
                 acts = carrier(value, server, tool)
                 out[name] = Binding(name, server, None, "file", acts)
             else:
@@ -187,7 +205,17 @@ def from_row(name: str, raw: Optional[dict]) -> Optional[Binding]:
     capability = EMULATION if raw.get("emulation") is True else raw.get("capability")
     if capability not in BINDABLE:
         return None
-    return Binding(name, server, capability, "person")
+    try:
+        facts = fact_read(raw.get("facts"))
+    except InvalidBinding as exc:
+        logger.warning("fact read on %s not read: %s", name, exc)
+        facts = None
+    if facts is None and "facts" not in raw:
+        # Rebound to the same capability with no fact read: the shipped one stays.
+        ship = shipped().get(name)
+        if ship is not None and ship.capability == capability:
+            facts = ship.facts
+    return Binding(name, server, capability, "person", None, facts)
 
 
 def tools_for(capability: str, *, fresh: bool = False) -> List[Binding]:
@@ -515,3 +543,272 @@ def state_reads() -> Tuple[Dict[str, Any], ...]:
                 }
             )
     return tuple(out)
+
+
+# ---- Fact reads (#5422) -----------------------------------------------------
+# How entity facts reads a capability binding's tool; the form is
+# docs/entity-facts.md. {label, kinds: {kind: [call]}}; each call is
+# {tool?, args, rows?, optional?, while_none?, fields: {label: path | [paths] |
+# {path, map, each, unless}}}. The fields are the allowlist: nothing else a
+# source answers is stored.
+
+# Parts of a label or path naming what entity facts never stores. Names, not
+# meanings: a field called "notes" holding a password passes.
+_NEVER_EXACT = frozenset(
+    "key keys pin pins seed seeds hr pay dob ssn otp totp hotp mfa 2fa pwd pw"
+    " secret secrets factor factors iban".split()
+)
+_NEVER_PREFIX = (
+    "password", "passwd", "passphrase", "passkey", "credential", "token", "hash",
+    "apikey", "privatekey", "accesskey", "authenticat", "authmethod", "recovery",
+    "salary", "salaries", "compensation", "payroll", "wage", "bonus", "benefit",
+    "health", "medical", "diagnos", "disabilit", "employee", "hire",
+    "termination", "birth",
+)  # fmt: skip
+# Checked against the words run together, so client_secret or api-key match too.
+_NEVER_COMPOUND = (
+    "apikey", "privatekey", "accesskey", "passcode", "clientsecret",
+    "socialsecurity", "nationalid", "bankaccount", "authmethod",
+)  # fmt: skip
+
+
+def _words(text: str) -> List[str]:
+    import re
+
+    # camelCase and an acronym before a word (MFAEnabled) split apart.
+    spaced = re.sub(r"([a-z0-9])([A-Z])|([A-Z])([A-Z][a-z])", r"\1\3 \2\4", text)
+    return [w for w in re.split(r"[^A-Za-z0-9]+", spaced.lower()) if w]
+
+
+def never_stored(text: str) -> Optional[str]:
+    """The word in ``text`` naming something entity facts never stores, or None."""
+    words = _words(text)
+    for word in words:
+        if word in _NEVER_EXACT or word.startswith(_NEVER_PREFIX):
+            return word
+    joined = "".join(words)
+    return next((c for c in _NEVER_COMPOUND if c in joined), None)
+
+
+def _paths(raw: Any, where: str) -> List[str]:
+    paths = [raw] if isinstance(raw, str) else raw
+    if not isinstance(paths, list) or not all(_name(p) for p in paths):
+        raise InvalidBinding(f"{where} needs a dotted path or a list of them")
+    return list(paths)
+
+
+def _fact_field(label: Any, raw: Any, before: List[str], where: str) -> Dict[str, Any]:
+    if not isinstance(label, str) or not label.strip():
+        raise InvalidBinding(f"{where}: a field needs a label")
+    where = f"{where} field {label!r}"
+    if label.strip().lower() == "found":
+        raise InvalidBinding(f"{where}: found is how a source says it knows none")
+    spec = raw if isinstance(raw, dict) else {"path": raw}
+    unknown = set(spec) - {"path", "map", "each", "unless"}
+    if unknown:
+        raise InvalidBinding(
+            f"{where} has {sorted(unknown)[0]!r}; path, map, each or unless"
+        )
+    each = spec.get("each")
+    if each is not None and not _name(each):
+        raise InvalidBinding(f"{where}: each must be a dotted path")
+    # With each and no path: each record of the answer.
+    paths = [] if each and spec.get("path") is None else _paths(spec.get("path"), where)
+    mapped = spec.get("map")
+    if mapped is not None:
+        if not isinstance(mapped, dict) or not mapped:
+            raise InvalidBinding(f"{where}: map must map values to text")
+        out_map = {}
+        for value, shown in mapped.items():
+            if _key(value) is None or not isinstance(shown, (str, int, float)):
+                raise InvalidBinding(f"{where}: map maps {value!r} to nothing kept")
+            out_map[_key(value)] = shown
+        mapped = out_map
+    unless = spec.get("unless")
+    if unless is not None and unless not in before:
+        raise InvalidBinding(f"{where}: unless must name a field listed before it")
+    for text in [label, *paths, *([each] if each else [])]:
+        word = never_stored(text)
+        if word:
+            raise InvalidBinding(
+                f"{where} names {text!r}, and entity facts never stores {word}: "
+                "credentials, keys, tokens, secrets, authentication factors, "
+                "recovery codes, or HR, health or compensation data"
+            )
+    return {"path": paths, "map": mapped, "each": each, "unless": unless}
+
+
+def _template(value: Any, where: str) -> None:
+    if isinstance(value, dict):
+        for k, v in value.items():
+            _template(v, f"{where}.{k}")
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            _template(v, f"{where}[{i}]")
+    elif isinstance(value, str):
+        import string
+
+        try:
+            parts = list(string.Formatter().parse(value))
+        except ValueError as exc:
+            raise InvalidBinding(f"{where} has an unmatched brace") from exc
+        # {value} alone: no other field, attribute, index, conversion or format.
+        if any(
+            f is not None and (f, spec, conv) != ("value", "", None)
+            for _, f, spec, conv in parts
+        ):
+            raise InvalidBinding(f"{where} has a field besides {{value}}")
+    elif value is not None and not isinstance(value, (bool, int, float)):
+        raise InvalidBinding(f"{where} is not an argument value")
+
+
+def _fact_call(raw: Any, where: str) -> Dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise InvalidBinding(f"{where} must be a call")
+    unknown = set(raw) - {"tool", "args", "rows", "optional", "while_none", "fields"}
+    if unknown:
+        raise InvalidBinding(f"{where} has {sorted(unknown)[0]!r}")
+    tool = raw.get("tool")
+    if tool is not None and not _name(tool):
+        raise InvalidBinding(f"{where}: tool must be a bare tool name of the server")
+    args = raw.get("args") or {}
+    if not isinstance(args, dict):
+        raise InvalidBinding(f"{where}: args must map argument names to values")
+    _template(args, f"{where}.args")
+    rows = raw.get("rows")
+    if rows is not None and not _name(rows):
+        raise InvalidBinding(f"{where}: rows must name the list the answer holds")
+    if rows and (word := never_stored(rows)):
+        raise InvalidBinding(
+            f"{where}: rows names {rows!r}, and entity facts never stores {word}"
+        )
+    fields = raw.get("fields")
+    if not isinstance(fields, dict) or not fields:
+        raise InvalidBinding(f"{where} needs fields: label to dotted path")
+    out_fields: Dict[str, Any] = {}
+    for label, spec in fields.items():
+        out_fields[label] = _fact_field(label, spec, list(out_fields), where)
+    flags = {k: raw.get(k, False) for k in ("optional", "while_none")}
+    if any(not isinstance(v, bool) for v in flags.values()):
+        raise InvalidBinding(f"{where}: optional and while_none are true or false")
+    return {"tool": tool, "args": args, "rows": rows, **flags, "fields": out_fields}
+
+
+def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
+    """The fact read ``raw`` declares, every part filled; None for none; or
+    InvalidBinding naming the part or field refused."""
+    from core.memory.recall_contract import ENTITY_KEY_TYPES
+
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise InvalidBinding("a fact read is an object: label and kinds")
+    unknown = set(raw) - {"label", "kinds"}
+    if unknown:
+        raise InvalidBinding(
+            f"the fact read has {sorted(unknown)[0]!r}; label or kinds"
+        )
+    label = raw.get("label")
+    if not isinstance(label, str) or not label.strip():
+        raise InvalidBinding("the fact read needs a label, how the prompt names it")
+    kinds = raw.get("kinds")
+    if not isinstance(kinds, dict) or not kinds:
+        raise InvalidBinding("the fact read needs kinds: Entity Key kind to calls")
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for kind, calls in kinds.items():
+        if kind not in ENTITY_KEY_TYPES:
+            raise InvalidBinding(
+                f"kind {kind!r} is not an Entity Key kind; one of {', '.join(ENTITY_KEY_TYPES)}"
+            )
+        if not isinstance(calls, list) or not calls:
+            raise InvalidBinding(f"kinds.{kind} needs a list of calls")
+        out[kind] = [_fact_call(c, f"kinds.{kind}[{i}]") for i, c in enumerate(calls)]
+    return {"label": label.strip(), "kinds": out}
+
+
+def fact_tools(facts: Dict[str, Any], tool: str) -> List[str]:
+    """Every bare tool ``facts`` calls, the bound ``tool`` for a call naming none."""
+    calls = [c for cs in facts["kinds"].values() for c in cs]
+    return list(dict.fromkeys(c["tool"] or tool for c in calls))
+
+
+def fact_args(call: Dict[str, Any], value: str) -> Dict[str, Any]:
+    """The call's arguments with the key's value filled in: as given where an
+    argument is ``{value}`` alone, quoted (``_quoted``) inside a longer template."""
+
+    def fill(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: fill(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [fill(x) for x in v]
+        if isinstance(v, str):
+            return value if v == "{value}" else v.format(value=_quoted(value))
+        return v
+
+    return fill(call["args"])
+
+
+def _at(value: Any, path: str) -> Any:
+    for step in path.split("."):
+        value = value.get(step) if isinstance(value, dict) else None
+    return value
+
+
+def _kept(value: Any) -> Any:
+    """A scalar, or a list's scalars; a nested object is never kept."""
+    if isinstance(value, list):
+        return [v for v in value if isinstance(v, (str, int, float, bool)) and v != ""]
+    return value if isinstance(value, (str, int, float, bool)) else None
+
+
+def fact_records(call: Dict[str, Any], rows: Any) -> List[Any]:
+    """The records an answer holds: under ``rows`` when its first row carries
+    that list, else the rows themselves."""
+    rows = rows if isinstance(rows, list) else []
+    head = rows[0] if rows and isinstance(rows[0], dict) else {}
+    if call["rows"] and call["rows"] in head:
+        inner = head[call["rows"]]
+        return inner if isinstance(inner, list) else []
+    return rows
+
+
+def found_none(records: List[Any]) -> bool:
+    """No records, or the source stating ``found: false``."""
+    head = records[0] if records else None
+    return not records or (isinstance(head, dict) and head.get("found") is False)
+
+
+def fact_fields(call: Dict[str, Any], records: List[Any]) -> Dict[str, Any]:
+    """The call's fields from the first record (``each``: from every item of a
+    list); empty ones left out."""
+    head = records[0] if records and isinstance(records[0], dict) else {}
+    out: Dict[str, Any] = {}
+    for label, spec in call["fields"].items():
+        if spec["unless"] and spec["unless"] in out:
+            continue
+        value: Any = None
+        if spec["each"]:
+            items = (
+                next(
+                    (
+                        v
+                        for v in (_at(head, p) for p in spec["path"])
+                        if isinstance(v, list)
+                    ),
+                    None,
+                )
+                if spec["path"]
+                else records
+            )
+            value = _kept([_at(i, spec["each"]) for i in items or []])
+        else:
+            for path in spec["path"]:
+                value = _at(head, path)
+                if spec["map"] is not None:
+                    value = spec["map"].get(_key(value))
+                value = _kept(value)
+                if value not in (None, "", []):
+                    break
+        if value not in (None, "", []):
+            out[label] = value
+    return out

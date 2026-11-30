@@ -350,6 +350,9 @@ EffectClass = Literal["read", "read_unverified", "reversible", "irreversible"]
 class BindingBody(BaseModel):
     # One of GET /capabilities; null or omitted binds nothing.
     capability: Optional[str] = None
+    # Beside a capability: how entity facts reads the tool (#5422,
+    # docs/entity-facts.md). Omitted on a tool shipped with one keeps the shipped.
+    facts: Optional[Dict[str, Any]] = None
     # True binds the tool as an emulator (#5315), as capability "emulation" does.
     # A tool has one binding: not with another capability.
     emulation: Optional[bool] = None
@@ -397,6 +400,8 @@ class ToolBinding(BaseModel):
     emulation: bool = False
     act: Optional[str] = None
     carrier: Optional[Dict[str, Any]] = None
+    # The fact read in force on a capability binding, as validated (#5422).
+    facts: Optional[Dict[str, Any]] = None
 
 
 class ToolDefinition(BaseModel):
@@ -443,7 +448,9 @@ def _binding(b: Optional[bindings.Binding]) -> Optional[ToolBinding]:
             carrier=bindings.stored_carrier(b.carrier),
         )
     emulator = b.capability == bindings.EMULATION
-    return ToolBinding(capability=b.capability, server=b.server, emulation=emulator)
+    return ToolBinding(
+        capability=b.capability, server=b.server, emulation=emulator, facts=b.facts
+    )
 
 
 def _server(name: str, remote: frozenset) -> bool:
@@ -626,6 +633,13 @@ def _requested_binding(
     registry lists the tool under, never split from its name."""
     if body is None:
         return None
+    if body.facts is not None and (
+        body.act or body.emulation or body.capability in (None, bindings.EMULATION)
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="facts, the fact read, goes beside a capability only",
+        )
     if body.emulation:
         if body.capability not in (None, bindings.EMULATION) or body.act:
             raise HTTPException(
@@ -652,11 +666,32 @@ def _requested_binding(
             detail="Its server is not connected; connect it to bind the tool",
         )
     if capability:
-        return bindings.stored_form(capability, server)
+        try:
+            facts = _requested_facts(name, server, body.facts, listed)
+        except bindings.InvalidBinding as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return bindings.stored_form(capability, server, facts)
     try:
         return _requested_carrier(name, server, body, listed)
     except bindings.InvalidBinding as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _requested_facts(
+    name: str, server: str, raw: Optional[Dict[str, Any]], listed: Dict[str, str]
+) -> Optional[dict]:
+    """A fact read as stored, or InvalidBinding naming the part or field refused;
+    every tool it calls its server's own while the server is connected."""
+    found = bindings.fact_read(raw)
+    if found is None:
+        return None
+    if not name.startswith(f"{server}_"):
+        raise bindings.InvalidBinding(f"{name} is not a tool of {server}")
+    connected = server in set(listed.values())
+    for tool in bindings.fact_tools(found, name[len(server) + 1 :]):
+        if connected and listed.get(bindings.catalogue_name(server, tool)) != server:
+            raise bindings.InvalidBinding(f"{tool} is not a tool of {server}")
+    return found
 
 
 def _requested_carrier(
