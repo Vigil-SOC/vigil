@@ -336,6 +336,15 @@ From this release `confidence` on an approval, in `/api/v1` and in `/mcp`, carri
 
 This release adds three `confidence.*` switches beside `precedent`, `blind_spots` and `run_quality` (#5387): `proven_detection`, `detector_score` and `seen_before`. Each ships off, and a stored ceiling from before the upgrade, which has no key for them, reads them off, so a step score is unchanged until someone turns one on. Turn one on in Settings › Limits & autonomy, with `PUT /api/v1/autonomy`, or in a declared `INTENT.md`. The usual rule applies: on needs only `ai_autonomy.stop`; off is a loosening and needs `ai_autonomy.write` and a person.
 
+## Defender alerts come from Microsoft Graph
+
+From this release the Microsoft Defender integration reads alerts from Microsoft Graph `/security/alerts_v2` instead of the Defender for Endpoint `/api/alerts` (#5446). That covers polling and federation, the closed-alert history import, a re-decision's re-read of one alert, the `mde_get_alerts` tool and Settings › Integrations › Test.
+
+- **Grant the new permission before upgrading.** On the app registration, add the Microsoft Graph application permission `SecurityAlert.Read.All` and grant admin consent. Without it every alert read fails with HTTP 403 and Test says so by name.
+- **Keep the existing Defender API permissions.** Machine reads, isolate and release, the estate counts and the Day 1 Report still use the Defender for Endpoint API (`Machine.Read.All`, and `Machine.Isolate` for containment); Graph has no equivalent. Test now probes both and names each one that fails. `Alert.Read.All` on the Defender API is no longer read and can be removed.
+- **More alerts arrive.** `alerts_v2` carries the whole Defender XDR stream: Defender for Identity, for Office 365 and for Cloud Apps, Entra ID Protection and the rest, not only Defender for Endpoint. Sentinel alerts are left out; the Sentinel integration owns them.
+- **Nothing else changes.** Alert ids keep the same form, so stored findings, portal links and dedup are unaffected. Graph's classification values (`truePositive`, `falsePositive`, `informationalExpectedActivity`) fold to the same labels as before. No migration.
+
 ## One image registry for the Helm chart
 
 From this release `global.imageRegistry` moves every image the chart renders, not only Vigil's own: Postgres, Redis, Bifrost, pgAdmin, Splunk, the `helm test` pod, and the Bitnami and OpenTelemetry subcharts. Its default is now empty. Unset, Vigil's images still come from `ghcr.io/vigil-soc/vigil-<component>` and the others from Docker Hub.

@@ -162,7 +162,7 @@ def _defender_alerts(alert: Mapping[str, Any]) -> List[Dict[str, Any]]:
     context = finding.get("entity_context") or {}
     return [
         _content(
-            time=alert.get("alertCreationTime"),
+            time=alert.get("createdDateTime"),
             title=alert.get("title"),
             rule=alert.get("detectorId"),
             severity=alert.get("severity"),

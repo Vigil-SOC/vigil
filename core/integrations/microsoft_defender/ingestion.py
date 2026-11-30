@@ -1,18 +1,21 @@
 """
-Microsoft Defender Ingestion Service - Ingest alerts from Microsoft Defender for Endpoint.
+Microsoft Defender Ingestion Service - Ingest Defender XDR alerts.
 
-Fetches security alerts from Microsoft Defender and converts them to findings.
+Alerts are read from Microsoft Graph ``/security/alerts_v2`` (every Defender
+XDR service source except Sentinel, which the azure_sentinel integration owns).
+Machine reads stay on the Defender for Endpoint API: Graph has no equivalent.
 """
 
 import asyncio
 import logging
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import httpx
 
+from core.federation.adapters._base import parse_alert_time
 from core.ingestion.siem_ingestion_service import SIEMIngestionService
 from core.integrations._base.config import resolve
 from core.integrations._base.config_gap import (
@@ -32,8 +35,13 @@ DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=30.0, write=10.0, pool=5.0)
 # login endpoints redirect.
 _FOLLOW_REDIRECTS = True
 
-# The /api/alerts maximum page size.
-_HISTORY_PAGE = 10000
+# Graph alerts_v2: v1.0, the Graph scope, and its maximum page size.
+_GRAPH = "https://graph.microsoft.com/"
+_ALERTS_URL = _GRAPH + "v1.0/security/alerts_v2"
+_GRAPH_SCOPE = _GRAPH + ".default"
+_ALERTS_PAGE = 2000
+# Sentinel alerts in alerts_v2 belong to the azure_sentinel integration.
+_SENTINEL_SOURCE = "microsoftsentinel"
 
 # Machines are read a page at a time. Nothing from a row is kept here.
 MACHINE_PAGE = 10000
@@ -56,6 +64,56 @@ def _push(bucket: List[str], value: Any) -> None:
         bucket.append(text)
 
 
+def _odata_time(value: datetime) -> str:
+    """An OData DateTimeOffset literal in UTC; a naive value is taken as UTC."""
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value.replace(microsecond=0).isoformat() + "Z"
+
+
+def _created(alert: Dict[str, Any]) -> datetime:
+    """An alert's createdDateTime as naive UTC; unreadable sorts first."""
+    return parse_alert_time(alert.get("createdDateTime")) or datetime.min
+
+
+def _is_sentinel(alert: Dict[str, Any]) -> bool:
+    return str(alert.get("serviceSource") or "").casefold() == _SENTINEL_SOURCE
+
+
+def _graph_pages(token: str, params: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Every alert alerts_v2 lists for ``params``, following @odata.nextLink.
+
+    Blocking. Raises on any HTTP error (429 included: the caller's cursor stays),
+    and on a nextLink that repeats or leaves graph.microsoft.com.
+    """
+    alerts: List[Dict[str, Any]] = []
+    seen = set()
+    url: Optional[str] = _ALERTS_URL
+    with httpx.Client(
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        timeout=DEFAULT_TIMEOUT,
+        follow_redirects=_FOLLOW_REDIRECTS,
+    ) as client:
+        while url:
+            if url in seen:
+                raise RuntimeError("Graph repeated an alerts_v2 nextLink")
+            if not url.startswith(_GRAPH):
+                raise RuntimeError(
+                    "Graph alerts_v2 nextLink is off graph.microsoft.com"
+                )
+            seen.add(url)
+            # The nextLink carries the query; params go on the first call only.
+            response = client.get(url, params=params if url == _ALERTS_URL else None)
+            response.raise_for_status()
+            body = response.json()
+            page = body.get("value") if isinstance(body, dict) else None
+            if not isinstance(page, list):
+                raise RuntimeError("Graph alerts_v2 page has no value list")
+            alerts.extend(a for a in page if isinstance(a, dict))
+            url = body.get("@odata.nextLink")
+    return alerts
+
+
 class MicrosoftDefenderIngestion(SIEMIngestionService):
     """Microsoft Defender ingestion service."""
 
@@ -64,11 +122,12 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
         super().__init__(integration_id)
         self.siem_name = "Microsoft Defender"
         self.config = resolve(MICROSOFT_DEFENDER, integration_id=integration_id)
-        self.access_token = None
+        self.access_token = None  # Graph, for alerts
+        self.machines_token = None  # Defender for Endpoint API, for machines
 
     def _get_access_token(self) -> Optional[str]:
         """
-        Get OAuth2 access token for Microsoft Defender API.
+        Get OAuth2 access token for Microsoft Graph (alerts_v2).
 
         Returns:
             Access token, or None when credentials are not configured.
@@ -99,7 +158,7 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
             token_data = {
                 "client_id": client_id,
                 "client_secret": client_secret,
-                "scope": "https://api.securitycenter.microsoft.com/.default",
+                "scope": _GRAPH_SCOPE,
                 "grant_type": "client_credentials",
             }
 
@@ -120,12 +179,12 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
             raise
 
     def _machines_token(self, timeout: float) -> str:
-        """The same client-credentials exchange alert collection uses.
+        """A Defender for Endpoint API token: alerts use Graph, machines do not.
 
         Logs nothing from the body. Raises ``MachineReadError``.
         """
-        if self.access_token:
-            return self.access_token
+        if self.machines_token:
+            return self.machines_token
         tenant_id = self.config.get("tenant_id")
         client_id = self.config.get("client_id")
         client_secret = self.config.get("client_secret")
@@ -155,7 +214,7 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
             raise MachineReadError("parse") from exc
         if not token:
             raise MachineReadError("parse")
-        self.access_token = token
+        self.machines_token = token
         return token
 
     def count_machine_page(
@@ -223,68 +282,41 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
         oldest_first: bool = False,
     ) -> List[Dict[str, Any]]:
         """
-        Fetch alerts from Microsoft Defender.
+        Fetch Defender XDR alerts created in the window from Graph alerts_v2.
 
-        Args:
-            start_time: Start time for alert query
-            end_time: End time for alert query
-            limit: Maximum number of alerts to fetch
-            oldest_first: Order by creation time ascending, so a batch that
-                fills ``limit`` is a contiguous oldest-first prefix of the
-                window. Federation asks for this; the default stays newest
-                first for the daemon poller.
-
-        Returns:
-            List of raw alert dictionaries
+        alerts_v2 documents no $orderby, so the whole window is read and sorted
+        here: with ``oldest_first`` a batch that fills ``limit`` is a contiguous
+        oldest-first prefix of the window, as federation needs. The default
+        stays newest first for the daemon poller. Sentinel alerts are dropped.
         """
         try:
-            # Token exchange and the alert fetch below are both blocking
-            # HTTP; this method is async by interface, so offload them.
             token = await asyncio.to_thread(self._get_access_token)
             if not token:
                 return []
 
-            # Set time range
             if not start_time:
                 start_time = utcnow() - timedelta(hours=24)
             if not end_time:
                 end_time = utcnow()
 
-            # Build API request
-            api_url = "https://api.securitycenter.microsoft.com/api/alerts"
-            headers = {
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-            }
-
-            # Filter by time
             params = {
-                "$filter": f"alertCreationTime ge {start_time.isoformat()}Z and alertCreationTime le {end_time.isoformat()}Z",
-                "$top": limit,
-                "$orderby": (
-                    "alertCreationTime asc"
-                    if oldest_first
-                    else "alertCreationTime desc"
+                "$filter": (
+                    f"createdDateTime ge {_odata_time(start_time)}"
+                    f" and createdDateTime le {_odata_time(end_time)}"
                 ),
+                "$top": _ALERTS_PAGE,
             }
-
-            response = await asyncio.to_thread(
-                httpx.get,
-                api_url,
-                headers=headers,
-                params=params,
-                timeout=DEFAULT_TIMEOUT,
-                follow_redirects=_FOLLOW_REDIRECTS,
-            )
-            response.raise_for_status()
-
-            alerts = response.json().get("value", [])
+            alerts = await asyncio.to_thread(_graph_pages, token, params)
+            alerts = [a for a in alerts if not _is_sentinel(a)]
+            # Parsed, not as text: Graph trims trailing fraction zeros.
+            alerts.sort(key=_created, reverse=not oldest_first)
+            alerts = alerts[:limit]
 
             logger.info(f"Fetched {len(alerts)} alerts from Microsoft Defender")
             return alerts
 
         except (httpx.HTTPError, httpx.InvalidURL) as e:
-            logger.error(f"Microsoft Defender API error: {e}")
+            logger.error(f"Microsoft Graph alerts_v2 error: {e}")
             # Raise, not []: federation must record the failure and keep its cursor.
             raise
         except Exception as e:
@@ -293,62 +325,44 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
 
     async def fetch_closed_history(self, days: int) -> List[Dict[str, Any]]:
         """Resolved, classified alerts created in the last ``days``, as ticket
-        rows for ``write_import`` (#3981). Pages with $skip so a long window is
-        not cut at $top. Raises when credentials are missing or a call fails."""
+        rows for ``write_import`` (#3981). Follows @odata.nextLink so a long
+        window is not cut at $top. Raises when credentials are missing or a
+        call fails."""
         token = await asyncio.to_thread(self._get_access_token)
         if not token:
             raise RuntimeError("Microsoft Defender credentials are not configured")
-        # Naive UTC, formatted here: an aware isoformat() would read "+00:00Z".
-        end = utcnow().replace(microsecond=0)
+        end = utcnow()
         start = end - timedelta(days=days)
-        headers = {"Authorization": f"Bearer {token}"}
-        rows: List[Dict[str, Any]] = []
-        skip = 0
-        while True:
-            params = {
-                "$filter": (
-                    f"alertCreationTime ge {start.isoformat()}Z"
-                    f" and alertCreationTime le {end.isoformat()}Z"
-                ),
-                "$orderby": "alertCreationTime asc",
-                # Without it evidence[] comes back empty: no IPs, users or hashes.
-                "$expand": "evidence",
-                "$top": _HISTORY_PAGE,
-                "$skip": skip,
-            }
-            response = await asyncio.to_thread(
-                httpx.get,
-                "https://api.securitycenter.microsoft.com/api/alerts",
-                headers=headers,
-                params=params,
-                timeout=DEFAULT_TIMEOUT,
-                follow_redirects=_FOLLOW_REDIRECTS,
-            )
-            response.raise_for_status()
-            page = response.json().get("value", [])
-            for alert in page:
-                # Legacy alerts say "Unknown" where nobody classified them.
-                if alert.get("status") == "Resolved" and alert.get(
-                    "classification"
-                ) not in (None, "", "Unknown"):
-                    rows.append(self._history_row(alert))
-            if len(page) < _HISTORY_PAGE:
-                break
-            skip += len(page)
+        params = {
+            "$filter": (
+                f"createdDateTime ge {_odata_time(start)}"
+                f" and createdDateTime le {_odata_time(end)}"
+                " and status eq 'resolved'"
+            ),
+            "$top": _ALERTS_PAGE,
+        }
+        alerts = await asyncio.to_thread(_graph_pages, token, params)
+        rows = [
+            self._history_row(alert)
+            for alert in alerts
+            # "unknown" is where nobody classified it.
+            if str(alert.get("status") or "").casefold() == "resolved"
+            and str(alert.get("classification") or "").casefold() not in ("", "unknown")
+            and not _is_sentinel(alert)
+        ]
+        rows.sort(key=lambda r: _created({"createdDateTime": r.get("opened_at")}))
         logger.info(f"Read {len(rows)} resolved alerts from Microsoft Defender")
         return rows
 
     async def fetch_alert(self, alert_id: str) -> Optional[Dict[str, Any]]:
-        """One alert by its stored id, or None when Defender no longer holds it."""
+        """One alert by its stored id, or None when Graph no longer holds it."""
         token = await asyncio.to_thread(self._get_access_token)
         if not token:
             return None
         response = await asyncio.to_thread(
             httpx.get,
-            "https://api.securitycenter.microsoft.com/api/alerts/"
-            + quote(str(alert_id), safe=""),
+            f"{_ALERTS_URL}/" + quote(str(alert_id), safe=""),
             headers={"Authorization": f"Bearer {token}"},
-            params={"$expand": "evidence"},
             timeout=DEFAULT_TIMEOUT,
             follow_redirects=_FOLLOW_REDIRECTS,
         )
@@ -366,8 +380,8 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
             "id": alert.get("id"),
             "title": alert.get("title"),
             "disposition": alert.get("classification"),
-            "opened_at": alert.get("alertCreationTime"),
-            "closed_at": alert.get("resolvedTime"),
+            "opened_at": alert.get("createdDateTime"),
+            "closed_at": alert.get("resolvedDateTime"),
             "closed_by": alert.get("assignedTo"),
             "close_notes": alert.get("determination"),
             "severity": alert.get("severity"),
@@ -380,7 +394,7 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
         self, alert: Dict[str, Any]
     ) -> Optional[Dict[str, Any]]:
         """
-        Transform Microsoft Defender alert to finding format.
+        Transform a Graph alerts_v2 alert to finding format.
 
         Emits the keys ``ingest_finding`` persists: description, entity_context,
         mitre_predictions. MDE often leaves description empty and puts the text
@@ -404,36 +418,31 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
             hostnames: List[str] = []
             file_hashes: List[str] = []
 
+            # Graph evidence is typed by @odata.type, with nested details.
             for item in alert.get("evidence") or []:
-                entity_type = (item.get("entityType") or "").lower()
-                if entity_type == "ip":
+                if not isinstance(item, dict):
+                    continue
+                kind = str(item.get("@odata.type") or "").rsplit(".", 1)[-1]
+                if kind == "ipEvidence":
                     _push(src_ips, item.get("ipAddress"))
-                elif entity_type == "url":
+                elif kind == "urlEvidence":
                     _push(domains, item.get("url"))
-                elif entity_type == "user":
-                    _push(usernames, item.get("userPrincipalName"))
-                elif entity_type == "machine":
+                elif kind == "userEvidence":
+                    account = item.get("userAccount") or {}
+                    if isinstance(account, dict):
+                        _push(
+                            usernames,
+                            account.get("userPrincipalName")
+                            or account.get("accountName"),
+                        )
+                elif kind == "deviceEvidence":
                     _push(hostnames, item.get("deviceDnsName"))
-                elif entity_type == "file":
-                    _push(file_hashes, item.get("sha256"))
-                    _push(file_hashes, item.get("sha1"))
-                    _push(file_hashes, item.get("md5"))
-
-            # Legacy /api/alerts carries entities at the top level with evidence[] empty.
-            # Evidence-derived values stay first; _push dedupes overlaps.
-            def _push_str(bucket: List[str], value: Any) -> None:
-                if isinstance(value, str):
-                    _push(bucket, value)
-
-            _push_str(hostnames, alert.get("computerDnsName"))
-            logged_on = alert.get("loggedOnUsers")
-            for user in logged_on if isinstance(logged_on, list) else []:
-                if isinstance(user, dict):
-                    _push_str(usernames, user.get("userName"))
-                    _push_str(usernames, user.get("accountName"))
-            alert_domains = alert.get("domains")
-            for domain in alert_domains if isinstance(alert_domains, list) else []:
-                _push_str(domains, domain)
+                elif kind == "fileEvidence":
+                    details = item.get("fileDetails") or {}
+                    if isinstance(details, dict):
+                        _push(file_hashes, details.get("sha256"))
+                        _push(file_hashes, details.get("sha1"))
+                        _push(file_hashes, details.get("md5"))
 
             title = alert.get("title") or "Microsoft Defender Alert"
             description = (alert.get("description") or "").strip() or title
@@ -464,7 +473,7 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
                 "finding_id": finding_id,
                 "external_id": alert_id,
                 "data_source": self.integration_id or "microsoft_defender",
-                "timestamp": alert.get("alertCreationTime", utcnow().isoformat()),
+                "timestamp": alert.get("createdDateTime") or utcnow().isoformat(),
                 "severity": self.normalize_severity(alert.get("severity")),
                 "title": title,
                 "description": description,

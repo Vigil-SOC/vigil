@@ -84,8 +84,15 @@ def isolation_state(actions: list[dict]) -> dict:
     }
 
 
-def get_token():
-    """Access token, or None when credentials are not configured.
+# Alerts come from Graph alerts_v2; machines and isolation stay on the Defender
+# for Endpoint API, which Graph has no equivalent for.
+DEFENDER_SCOPE = "https://api.securitycenter.microsoft.com/.default"
+GRAPH_SCOPE = "https://graph.microsoft.com/.default"
+GRAPH_ALERTS = "https://graph.microsoft.com/v1.0/security/alerts_v2"
+
+
+def get_token(scope: str = DEFENDER_SCOPE):
+    """Access token for ``scope``, or None when credentials are not configured.
 
     Raises ``TokenError`` when they are configured but the exchange fails.
     """
@@ -100,7 +107,7 @@ def get_token():
         tenant,
         client_id,
         client_secret,
-        "https://api.securitycenter.microsoft.com/.default",
+        scope,
     )
 
 
@@ -108,7 +115,8 @@ async def handle_list_tools():
     return [
         types.Tool(
             name="mde_get_alerts",
-            description="Get Microsoft Defender alerts",
+            description="Get recent Microsoft Defender XDR alerts (Microsoft Graph "
+            "alerts_v2; Sentinel alerts are left to the Sentinel integration)",
             inputSchema={
                 "type": "object",
                 "properties": {"limit": {"type": "integer", "default": 20}},
@@ -178,7 +186,7 @@ async def handle_list_tools():
 
 async def handle_call_tool(name: str, arguments: dict | None):
     try:
-        token = get_token()
+        token = get_token(GRAPH_SCOPE if name == "mde_get_alerts" else DEFENDER_SCOPE)
     except TokenError as exc:
         return result({"error": str(exc)})
     if not token:
@@ -191,20 +199,24 @@ async def handle_call_tool(name: str, arguments: dict | None):
     try:
         if name == "mde_get_alerts":
             resp = httpx.get(
-                f"{base}/alerts",
+                GRAPH_ALERTS,
                 headers=headers,
                 params={"$top": args.get("limit", 20)},
                 timeout=30,
             )
-            resp.raise_for_status()
+            if resp.is_error:
+                return result(refusal(resp))
             alerts = [
                 {
                     "id": a.get("id"),
                     "title": a.get("title"),
                     "severity": a.get("severity"),
                     "status": a.get("status"),
+                    "service_source": a.get("serviceSource"),
+                    "created": a.get("createdDateTime"),
                 }
                 for a in resp.json().get("value", [])
+                if str(a.get("serviceSource") or "").casefold() != "microsoftsentinel"
             ]
             return result({"count": len(alerts), "alerts": alerts})
 
