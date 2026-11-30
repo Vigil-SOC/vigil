@@ -9,6 +9,12 @@ name, address or id is stored, logged or put in a reason: hosts are turned
 into Entity Keys, matched through ``core.site.match``, and dropped. Each
 switched-on source is read on its own; the checks are not checked only when
 none could be read.
+
+Systems of record (#5426): every binding in force whose fact read carries a
+``list`` part is paged by ``read_listings`` on the caller's event loop, turned
+into Entity Keys there, and counted in the undeclared check: records in no
+zone, records sharing no key with a host a sensor listed, and records with
+nothing to match on. A listed record is never a sighting for crown jewels.
 """
 
 from __future__ import annotations
@@ -108,9 +114,14 @@ _UNKNOWN_SOURCES = "not checked: could not read which sources are set up"
 _NONE_ON = "not checked: none of Wazuh, CrowdStrike or Defender is switched on"
 
 
+def _noun(name: str) -> str:
+    """A sensor's word for a host; a system of record lists records."""
+    return _NOUN.get(name, "records")
+
+
 def _capped(name: str) -> str:
     return (
-        f"not checked: {name} lists more than {MAX_AGENTS} {_NOUN[name]}, "
+        f"not checked: {name} lists more than {MAX_AGENTS} {_noun(name)}, "
         "more than this read will page"
     )
 
@@ -124,8 +135,11 @@ def _check(
     }
 
 
-def produce(sources: Optional[list], health_failed: bool) -> tuple[list, dict]:
-    """The module's four checks and its evidence body."""
+def produce(
+    sources: Optional[list], health_failed: bool, listings: Optional[list] = None
+) -> tuple[list, dict]:
+    """The module's four checks and its evidence body. ``listings`` is
+    :func:`read_listings`' answer, read on the event loop."""
     stamp = _stamp(utcnow())
     row = site.applied_site(fresh=True)
     if not site.declared(row):
@@ -154,7 +168,7 @@ def produce(sources: Optional[list], health_failed: bool) -> tuple[list, dict]:
         why = _no_source(read_sources)
     if why == _UNKNOWN_SOURCES or why == _NONE_ON:
         logger.error("day1 site read: %s", why)
-    return _evaluate(row, hosts, why, stamp, read_sources)
+    return _evaluate(row, hosts, why, stamp, read_sources, listings or [])
 
 
 def _no_source(read_sources: list[dict]) -> Optional[str]:
@@ -292,14 +306,75 @@ _READS = {
 }
 
 
-def _host(names: list, ip: Any, heard: Any) -> dict:
-    """One host as Entity Keys and a last-heard time; nothing else is kept."""
-    keys = [normalise_key(f"host:{n}") for n in names if n]
+async def read_listings() -> list[dict]:
+    """What each bound system of record lists, as Entity Keys per record. Read
+    on the caller's event loop because MCP sessions are loop-bound; the report
+    thread gets the keys, never a record. Gated on the binding being in force,
+    not on integration health."""
+    from core.integrations import entity_facts
+
     try:
-        if not ipaddress.ip_address(str(ip or "")).is_unspecified:
-            keys.append(normalise_key(f"ip:{ip}"))
-    except ValueError:
-        pass  # Wazuh's "any" until the agent connects, or no address
+        found, blocked = await asyncio.to_thread(entity_facts._plan)
+    except Exception as exc:  # noqa: BLE001 - the report still completes
+        logger.error("day1 site listings: bindings not read: %s", type(exc).__name__)
+        return []
+    return [await _listing(s, blocked) for s in found if s.facts.get("list")]
+
+
+async def _listing(source, blocked: dict) -> dict:
+    from core.integrations import bindings, entity_facts
+
+    name = source.label
+    entry: dict[str, Any] = {
+        "source": name,
+        "kind": "system_of_record",
+        "checked_at": _stamp(utcnow()),
+    }
+    deadline = time.monotonic() + _BUDGET_S
+    keyed: list[list[str]] = []
+    nothing = claimed = 0
+    try:
+        async for first, records, total in entity_facts.list_pages(
+            source, blocked, deadline
+        ):
+            claimed += total if first and total is not None else 0
+            for record in records:
+                names, addresses = bindings.list_keys(source.facts["list"], record)
+                keys = _host(names, addresses, None)["keys"]
+                if keys:
+                    keyed.append(keys)
+                else:
+                    nothing += 1
+            del records  # nothing from a record outlives its page
+            if claimed > MAX_AGENTS or len(keyed) + nothing > MAX_AGENTS:
+                raise _Stop(_capped(name))
+    except _Stop as stop:
+        entry.update(state=NOT_CHECKED, reason=stop.reason)
+    except entity_facts.ListStop as stop:
+        entry.update(state=NOT_CHECKED, reason=f"not checked: {name}: {stop}")
+    except Exception as exc:  # noqa: BLE001 - the report still completes
+        logger.error("day1 site listing %s: %s", name, type(exc).__name__)
+        entry.update(state=NOT_CHECKED, reason=f"not checked: {name} could not be read")
+    else:
+        entry.update(
+            state="read", listed=len(keyed) + nothing, nothing_to_match=nothing
+        )
+        entry["keys"] = keyed  # dropped by _evaluate before anything is stored
+    if entry["state"] != "read":
+        logger.error("day1 site listing %s: %s", name, entry["reason"])
+    return entry
+
+
+def _host(names: list, ip: Any, heard: Any) -> dict:
+    """One host as Entity Keys and a last-heard time; nothing else is kept.
+    ``ip`` is one address or a list of them."""
+    keys = [normalise_key(f"host:{n}") for n in names if n]
+    for one in ip if isinstance(ip, list) else [ip]:
+        try:
+            if not ipaddress.ip_address(str(one or "")).is_unspecified:
+                keys.append(normalise_key(f"ip:{one}"))
+        except ValueError:
+            pass  # Wazuh's "any" until the agent connects, or no address
     return {"keys": list(dict.fromkeys(k for k in keys if k)), "heard": _at(heard)}
 
 
@@ -358,9 +433,11 @@ def _evaluate(
     why: Optional[str],
     stamp: str,
     read_sources: list[dict],
+    listings: list[dict],
 ) -> tuple[list, dict]:
     """Hosts are ``{source, keys, heard}`` from every source read, matched
-    through the one matcher; ``why`` is set only when no source was read."""
+    through the one matcher; ``why`` is set only when no source was read.
+    ``listings`` are systems of record's keys, kept out of ``hosts``."""
     items = row.get("items") or {}
     zones = items.get("zones") or []
     jewels = items.get("crown_jewels") or []
@@ -447,16 +524,40 @@ def _evaluate(
                 if h["source"] == entry["source"] and i not in zoned
             )
 
+    # Per system of record: records in no zone, and records sharing no Entity
+    # Key with a host a sensor read lists. The keys are dropped here.
+    zone_ids = {_id(z) for z in zones}
+    sensor_keys = {k for h in hosts for k in h["keys"]}
+    against = [] if why else read
+    records: list[dict] = []
+    for listing in listings:
+        entry = {k: v for k, v in listing.items() if k != "keys"}
+        if entry["state"] == "read":
+            keyed = listing.get("keys") or []
+            entry["undeclared"] = entry["nothing_to_match"] + sum(
+                1
+                for keys in keyed
+                if not any(_id(f) in zone_ids for f in site.match(keys, row))
+            )
+            if against:
+                entry["matched_against"] = against
+                entry["unmatched"] = sum(
+                    1 for keys in keyed if not sensor_keys & set(keys)
+                )
+            else:
+                entry["match_not_checked"] = why or _NONE_ON
+        records.append(entry)
+
     checks = [
         _seen_check(jewels, unseen, seen_count, skipped, why, stamp, sources_line),
         _place_check(jewels, outside, place_count, why, stamp, sources_line),
         _owner_check(view),
-        _undeclared_check(read_sources, why, stamp),
+        _undeclared_check(read_sources, why, stamp, records),
     ]
     evidence = {
         "revision": row.get("revision"),
         "checked_at": stamp,
-        "sources": read_sources,
+        "sources": read_sources + records,
         "items": listed,
     }
     return checks, evidence
@@ -621,33 +722,66 @@ def _owner_check(view: Optional[dict]) -> dict:
     )
 
 
-def _undeclared_check(read_sources: list[dict], why, stamp) -> dict:
-    """Counts per source read, never the hosts."""
-    if why:
-        return _check(UNDECLARED, NOT_CHECKED, why, {"checked_at": stamp})
-    read = [s for s in read_sources if s["state"] == "read"]
+def _against(names: list[str]) -> str:
+    """The sensors a record is matched against, by name; never "unseen"."""
+    listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + f" or {names[-1]}"
+    return f"not matched to a host {listed} lists"
+
+
+def _undeclared_check(
+    read_sources: list[dict], why, stamp, records: Optional[list[dict]] = None
+) -> dict:
+    """Counts per source read, never the hosts or records. A system of record is
+    counted even when no sensor was read; its match count then is not."""
+    records = records or []
+    got = [r for r in records if r["state"] == "read"]
+    # Each count names its source and when it was read; one not read says why.
+    tail = "".join(
+        (
+            f" {r['reason'].removeprefix('not checked: ')}."
+            if r["reason"].startswith(f"not checked: {r['source']}")
+            else f" {r['source']}: {r['reason']}."
+        )
+        for r in records
+        if r["state"] != "read"
+    )
+    if why and not got:
+        reason = f"{why}.{tail}" if tail else why
+        return _check(UNDECLARED, NOT_CHECKED, reason, {"checked_at": stamp})
+    read = ([] if why else [s for s in read_sources if s["state"] == "read"]) + got
     listed = sum(s["listed"] for s in read)
     if not listed:
         names = " and ".join(s["source"] for s in read)
-        nouns = " or ".join(dict.fromkeys(_NOUN[s["source"]] for s in read))
+        nouns = " or ".join(dict.fromkeys(_noun(s["source"]) for s in read))
         return _check(
             UNDECLARED,
             NOT_CHECKED,
-            f"not checked: {names} list{'s' if len(read) == 1 else ''} no {nouns}",
+            f"not checked: {names} list{'s' if len(read) == 1 else ''} no {nouns}"
+            f".{tail}",
             {"listed": 0, "checked_at": stamp},
         )
     count = sum(s["undeclared"] for s in read)
-    evidence = {
+    by_source: dict[str, dict] = {}
+    for s in read:
+        by_source[s["source"]] = {"listed": s["listed"], "undeclared": s["undeclared"]}
+        if s.get("kind") == "system_of_record":
+            by_source[s["source"]].update(
+                {k: s[k] for k in ("unmatched", "nothing_to_match") if k in s},
+                checked_at=s["checked_at"],
+            )
+    evidence: dict[str, Any] = {
         "listed": listed,
         "undeclared": count,
-        "by_source": {
-            s["source"]: {"listed": s["listed"], "undeclared": s["undeclared"]}
-            for s in read
-        },
+        "by_source": by_source,
         "checked_at": stamp,
     }
+    if got:
+        evidence["nothing_to_match"] = sum(r["nothing_to_match"] for r in got)
+    matched = [r for r in got if "unmatched" in r]
+    if matched:
+        evidence["unmatched"] = sum(r["unmatched"] for r in matched)
     counts = "; ".join(
-        f"{s['source']}: {s['undeclared']} of {s['listed']} {_NOUN[s['source']]}"
+        f"{s['source']}: {s['undeclared']} of {s['listed']} {_noun(s['source'])}"
         for s in read
     )
     manager = (
@@ -655,10 +789,24 @@ def _undeclared_check(read_sources: list[dict], why, stamp) -> dict:
         if any(s["source"] == "Wazuh" for s in read)
         else ""
     )
+    match = ""
+    for r in got:
+        if "unmatched" in r:
+            match += (
+                f" {r['source']} records {_against(r['matched_against'])}: "
+                f"{r['unmatched']} of {r['listed']}; with nothing to match on: "
+                f"{r['nothing_to_match']}."
+            )
+        else:
+            match += (
+                f" {r['source']} records matched to a sensor's hosts: "
+                f"{r['match_not_checked']}; with nothing to match on: "
+                f"{r['nothing_to_match']}."
+            )
     return _check(
         UNDECLARED,
         FAIL if count else PASS,
-        f"Hosts in no declared zone: {counts}.{manager}",
+        f"Hosts in no declared zone: {counts}.{manager}{match}{tail}",
         evidence,
     )
 

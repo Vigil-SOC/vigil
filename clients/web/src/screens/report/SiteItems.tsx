@@ -7,6 +7,13 @@ type Source = {
   reason?: string
   listed?: number
   undeclared?: number
+  checked_at?: string
+  // A bound system of record (#5426): its records matched against the sensors read.
+  kind?: 'system_of_record'
+  unmatched?: number
+  matched_against?: string[]
+  match_not_checked?: string
+  nothing_to_match?: number
 }
 type Item = {
   kind: 'zone' | 'crown_jewel' | 'owner' | 'blind_spot'
@@ -46,9 +53,25 @@ const SOURCE_WORDS: Record<string, { noun: string; note?: string }> = {
   },
 }
 
+/** "Wazuh, CrowdStrike or Defender": the sensors a record was matched against. */
+function either(names: string[]): string {
+  return names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`
+}
+
 function sourceLine(source: Source): string {
   // A record stored before a source was read carries another state: never shown as read.
   if (source.state !== 'read') return `${source.source}: ${(source.reason ?? 'not read').replace(/\.$/, '')}.`
+  if (source.kind === 'system_of_record') {
+    const parts = [`records listed ${source.listed ?? 0}`]
+    if (typeof source.undeclared === 'number') parts.push(`in no zone ${source.undeclared}`)
+    if (typeof source.unmatched === 'number')
+      parts.push(`not matched to a host ${either(source.matched_against ?? [])} lists ${source.unmatched}`)
+    else if (source.match_not_checked)
+      parts.push(`match against sensors' hosts ${source.match_not_checked.replace(/\.$/, '')}`)
+    parts.push(`nothing to match on ${source.nothing_to_match ?? 0}`)
+    const at = source.checked_at ? ` Read ${reportStamp(source.checked_at)}.` : ''
+    return `${source.source}: read; ${parts.join(', ')}.${at}`
+  }
   const words = SOURCE_WORDS[source.source] ?? { noun: 'hosts' }
   const parts = [`${words.noun} listed ${source.listed ?? 0}`]
   if (typeof source.undeclared === 'number') parts.push(`in no zone ${source.undeclared}`)

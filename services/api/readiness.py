@@ -59,8 +59,9 @@ async def tick(processes: ProcessHealth) -> None:
         run_id, trigger = started
         try:
             gateway = await day1.read_gateway()
+            listings = await day1.read_listings()
             record_id = await asyncio.to_thread(
-                day1.finish, run_id, trigger, None, state, gateway
+                day1.finish, run_id, trigger, None, state, gateway, listings
             )
         except (
             Exception

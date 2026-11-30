@@ -182,6 +182,18 @@ netbox:
             fields:
               device: [assigned_object.device.name, assigned_object.virtual_machine.name]
               tenant: tenant.name
+      # What the Day 1 site module counts (#5426): every device and VM, 100 a
+      # page (the server's most), read as Entity Keys and never stored.
+      list:
+        calls:
+          - args: &nb_list {object_type: dcim.device, filters: {}, fields: [name, primary_ip4, primary_ip6]}
+          - args: {<<: *nb_list, object_type: virtualization.virtualmachine}
+        page: {limit: limit, offset: offset, size: 100}
+        rows: results
+        total: count
+        names: name
+        # Given with the mask, read without it.
+        addresses: [primary_ip4.address, primary_ip6.address]
 
 # Sandboxes, split by question. Reads only: no submit tool is bound.
 cape-sandbox:

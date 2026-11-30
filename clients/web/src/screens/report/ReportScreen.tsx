@@ -321,6 +321,8 @@ const ESTATE_COUNTS: { key: keyof Evidence; label: string }[] = [
   { key: 'outside', label: 'outside their zone' },
   { key: 'unowned', label: 'with no active team' },
   { key: 'undeclared', label: 'in no zone' },
+  { key: 'unmatched', label: 'not matched to a host Wazuh, CrowdStrike or Defender lists' },
+  { key: 'nothing_to_match', label: 'with nothing to match on' },
 ]
 
 function countParts(evidence: Evidence): string[] {

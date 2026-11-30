@@ -118,6 +118,30 @@ kinds:                            # Entity Key kind -> ordered calls
 - **Address keys** (`ip`) are asked for only where a binding answers them. Users, emails and hosts take the per-finding key limit first, and addresses fill what is left.
 - **The tool's class** is checked before every call, for each tool a read would call. A tool classed reversible or irreversible is not called: the read records the source as unavailable with that reason (`classed_reversible`, `classed_irreversible`). A shipped fact read still reads through a tool nobody has classed, as the three sources always have. A fact read a person wrote does not (`unclassified`).
 
+### The listing, for the Day 1 Report
+
+A fact read may also carry a `list` part. Entity facts does not use it. The Day 1 Report's site module does: on each run, for every binding in force that carries one, it pages through what the system of record lists. Names and addresses become Entity Keys as each page is read, the records are dropped, and the report stores only counts, each naming the source and when it was read:
+
+- records in no declared zone;
+- records that share no Entity Key, on name or address, with a host Wazuh, CrowdStrike or Defender lists. The report words this as "not matched to a host Wazuh, CrowdStrike or Defender lists", naming only the sensors it read;
+- records with nothing to match on, which are not counted as unmatched.
+
+A listed record is never a sighting for crown jewels heard from or placed. A source that could not be read, or that states it holds more than 10,000 records, reads not checked, never 0. With no sensor read, the match count reads not checked. Listing pages do not count against the calls-a-minute limit below. The tool's class is checked in the same way as for facts.
+
+```yaml
+list:
+  calls:                          # one per kind of record; tool optional, as above
+    - args: {object_type: dcim.device, filters: {}, fields: [name, primary_ip4, primary_ip6]}
+    - args: {object_type: virtualization.virtualmachine, filters: {}, fields: [name, primary_ip4, primary_ip6]}
+  page: {limit: limit, offset: offset, size: 100}   # the paging arguments and the page size
+  rows: results                   # where each page's records sit
+  total: count                    # optional: how many records the answer says it holds
+  names: name                     # paths to a record's names
+  addresses: [primary_ip4.address, primary_ip6.address]   # a mask is dropped
+```
+
+NetBox's shipped record carries this listing. netbox-mcp-server 1.3.1 serves at most 100 records a call. The `names` and `addresses` paths go through the never-stored check below.
+
 ### Never stored
 
 A fact read is refused when a field's label or path names something entity facts never stores: passwords and their hashes, credentials, keys, tokens and secrets, MFA and other authentication factors, PINs, seeds and recovery codes, and HR, health or compensation data (employee records, hire and birth dates, salary, payroll, benefits, medical). The refusal names the field. It applies to shipped records, which then fail to load, and to a person's binding, which is answered 422 and not stored. A stored binding that no longer passes reads as having no fact read and logs a warning; the tool keeps its capability.
