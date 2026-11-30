@@ -1101,6 +1101,9 @@ export interface AgreementTally {
   agreed: number
   disagreed: number
   agreement_rate: number | null
+  /** 95% Wilson range on agreement; null with no scored closes. Not the false-close range below. */
+  agreement_wilson_low: number | null
+  agreement_wilson_high: number | null
   abstained: number
   closed_without_determination: number
   closed_by_agent_alone: number

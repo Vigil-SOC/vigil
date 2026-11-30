@@ -15,8 +15,10 @@ no live key holds (an emergency rotation, a restore under a new ring) is
 """
 
 import base64
+import functools
 import hmac
 import os
+import threading
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
@@ -188,8 +190,27 @@ def find(secret: str, stored: list[str]) -> int | None:
     return None
 
 
+# Bounds concurrent sign-in derivations, so a flood of them queues rather than
+# taking every core: each refused name now costs one.
+_SIGN_IN_SLOTS = threading.BoundedSemaphore(max(2, os.cpu_count() or 1))
+
+
 def verify(secret: str, stored: str) -> bool:
-    return find(secret, [stored]) is not None
+    with _SIGN_IN_SLOTS:
+        return find(secret, [stored]) is not None
+
+
+@functools.cache
+def _dummy() -> str:
+    return _format(
+        base64.b64encode(os.urandom(_SALT_BYTES)).decode(), os.urandom(_SALT_BYTES)
+    )
+
+
+def verify_dummy(secret: str) -> None:
+    """Do a sign-in's work for a name with no hash to check (unknown, inactive,
+    no password), so its refusal takes as long as a wrong password's."""
+    verify(secret, _dummy())
 
 
 def needs_rewrite(stored: str) -> bool:
