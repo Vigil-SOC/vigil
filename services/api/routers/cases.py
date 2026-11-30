@@ -26,6 +26,7 @@ from core.cases.assignee import (
     task_is_open,
     with_owner_state,
 )
+from core.cases.case_access import readable
 from core.cases.case_attachment_service import attach_document
 from core.cases.case_collaboration_service import CaseCollaborationService
 from core.cases.case_evidence_service import CaseEvidenceService
@@ -35,6 +36,7 @@ from core.cases.case_record import merge_record, unread_row
 from core.cases.case_sla_service import CaseSLAService, SlaOutcome
 from core.cases.case_state import case_run_refs, primary_choice, run_ids
 from core.documents.extract import ACCEPTED_TYPES, DocumentRefused, spool_upload
+from core.memory import parallel_hold
 from core.routing import Auth, OptionalUnitOfWorkSession, RouterMeta, UnitOfWorkSession
 from core.storage.database_data_service import DatabaseDataService
 from core.storage.models import User
@@ -52,6 +54,7 @@ from core.storage.schemas import (
 from core.storage.schemas.case_api import (
     CaseCommentsResponse,
     CaseEscalationsResponse,
+    CaseHeldImportsResponse,
     CasePurgeResponse,
     CaseRecordResponse,
     CaseRelationshipsResponse,
@@ -699,6 +702,17 @@ async def get_escalations(case_id: str, session: UnitOfWorkSession):
 
     escalations = case_records_service.list_escalations(session, case_id)
     return {"escalations": CaseEscalationSchema.dump_many(escalations)}
+
+
+@router.get("/{case_id}/held-imports", response_model=CaseHeldImportsResponse)
+async def get_held_imports(case_id: str):
+    """How many imported rows a Parallel Run's hold kept out of this case's reads.
+
+    Summed from the read log when asked; nothing is written to the case.
+    """
+    if not await asyncio.to_thread(readable, case_id):
+        raise HTTPException(status_code=404, detail="Case not found")
+    return {"held": await asyncio.to_thread(parallel_hold.held_for_case, case_id)}
 
 
 async def _run_events(ref: dict) -> tuple[Optional[list], str]:

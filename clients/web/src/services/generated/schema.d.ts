@@ -2821,6 +2821,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cases/{case_id}/held-imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Held Imports
+         * @description How many imported rows a Parallel Run's hold kept out of this case's reads.
+         *
+         *     Summed from the read log when asked; nothing is written to the case.
+         */
+        get: operations["get_api_cases_case_id_held-imports"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cases/{case_id}/iocs": {
         parameters: {
             query?: never;
@@ -12637,6 +12659,14 @@ export interface components {
             override_priority?: string | null;
             /** Title */
             title: string;
+        };
+        /**
+         * CaseHeldImportsResponse
+         * @description Imported rows a Parallel Run's hold kept out of reads made for this case.
+         */
+        CaseHeldImportsResponse: {
+            /** Held */
+            held: number;
         };
         /** CaseIOCBulkResponse */
         CaseIOCBulkResponse: {
@@ -25713,6 +25743,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseSchema"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_cases_case_id_held-imports": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseHeldImportsResponse"];
                 };
             };
             /** @description Validation Error */

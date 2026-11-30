@@ -56,6 +56,7 @@ from sqlalchemy.orm import Session
 
 from core.agents.attribution import column_present, current_claims
 from core.agents.mcp_tools import MCPFailure
+from core.memory import parallel_hold
 from core.memory.entity_keys import normalise_key, normalise_keys
 from core.memory.recall_contract import (
     DROPPED_KINDS,
@@ -222,6 +223,18 @@ _IMPORTED_HOLD = (
     " OR {alias}.investigation_kind <> 'imported')"
 )
 
+# A Parallel Run's hold (#5466): under a run's claims, imported rows from the run's
+# window are left out. A verdict sits at its first_seen (the vendor's creation
+# time); a sighting spans first_seen to last_seen and is held when that overlaps.
+# Bound as aware UTC against timestamptz, so the session timezone cannot shift it.
+_HOLD_ON = "CAST(:hold_on AS boolean) AND {alias}.investigation_kind = 'imported' AND "
+_FROM, _TO = "CAST(:hold_from AS timestamptz)", "CAST(:hold_to AS timestamptz)"
+_HELD = {
+    "verdicts": f"{_HOLD_ON}{{alias}}.first_seen BETWEEN {_FROM} AND {_TO}",
+    "sightings": f"{_HOLD_ON}{{alias}}.first_seen <= {_TO} AND {{alias}}.last_seen >= {_FROM}",
+}
+_RUN_HOLD = {kind: f" AND NOT ({cond})" for kind, cond in _HELD.items()}
+
 _OFFERED = f"""NOT ({{alias}}.investigation_kind = 'case'
     AND {{alias}}.investigation_id IS DISTINCT FROM CAST(:own_case AS text)
     AND EXISTS (
@@ -271,14 +284,20 @@ _GAP_COLUMNS = (
 _NOTE_COLUMNS = "r.id, r.entity_key, r.statement, r.written_by, r.concluded_at"
 
 _QUERIES = {
-    "sightings": _statement("episodic_sightings", _BY_KEY, _ANY_KEY, _SIGHTING_COLUMNS),
+    "sightings": _statement(
+        "episodic_sightings",
+        _BY_KEY,
+        _ANY_KEY,
+        _SIGHTING_COLUMNS,
+        hold=_RUN_HOLD["sightings"],
+    ),
     "verdicts": _statement(
         "episodic_verdicts",
         _BY_SUBJECT,
         _ANY_SUBJECT,
         _VERDICT_COLUMNS,
         collapse=True,
-        hold=_IMPORTED_HOLD,
+        hold=_IMPORTED_HOLD + _RUN_HOLD["verdicts"],
     ),
     "gaps": _statement(
         "episodic_gaps",
@@ -303,37 +322,42 @@ _VERDICT_SOURCES = text("""
     ORDER BY verdict_id ASC, source_system ASC
     """)
 
-_LOG_READ = text("""
-    INSERT INTO episodic_read_log
-        (caller_kind, caller_id, keys, as_of, row_counts, dropped, ranking)
-    VALUES
-        (:caller_kind, :caller_id, CAST(:keys AS text[]), :as_of,
-         CAST(:row_counts AS jsonb), CAST(:dropped AS jsonb), CAST(:ranking AS jsonb))
-    """).bindparams(bindparam("keys", type_=PGArray(SAText)))
+# Imported rows the hold withheld from a read, per kind: distinct rows the read
+# would otherwise have offered (same filters, the hold inverted).
+_HELD_COUNTS = {
+    kind: text(f"""
+        SELECT count(DISTINCT c.id) FROM {table} AS c
+        WHERE {matches.format(alias="c")} AND c.concluded_at <= :as_of
+          AND {_OFFERED.format(alias="c")}{imported.format(alias="c")}
+          AND {_HELD[kind].format(alias="c")}""").bindparams(
+        bindparam("keys", type_=PGArray(SAText))
+    )
+    for kind, table, matches, imported in (
+        ("verdicts", "episodic_verdicts", _ANY_SUBJECT, _IMPORTED_HOLD),
+        ("sightings", "episodic_sightings", _ANY_KEY, ""),
+    )
+}
 
-_LOG_READ_PRINCIPAL = text("""
-    INSERT INTO episodic_read_log
-        (caller_kind, caller_id, caller_principal_id, keys, as_of,
-         row_counts, dropped, ranking)
-    VALUES
-        (:caller_kind, :caller_id, :caller_principal_id, CAST(:keys AS text[]), :as_of,
-         CAST(:row_counts AS jsonb), CAST(:dropped AS jsonb), CAST(:ranking AS jsonb))
-    """).bindparams(bindparam("keys", type_=PGArray(SAText)))
+_LOG_CASTS = {
+    "keys": "text[]",
+    "row_counts": "jsonb",
+    "dropped": "jsonb",
+    "ranking": "jsonb",
+}
+# Columns a process started before the revision may not have yet.
+_OPTIONAL_LOG_COLUMNS = ("caller_principal_id", "own_case", "hold_run_id")
 
 
 _EXPIRE_READ_LOG = text("DELETE FROM episodic_read_log WHERE ts < :cutoff")
 
-_has_caller_principal: Optional[bool] = None
+_log_columns: Dict[str, bool] = {}
 
 
-def _caller_principal_column(session: Session) -> bool:
+def _log_column(session: Session, column: str) -> bool:
     """Cached: a process started before the revision does not grow the column."""
-    global _has_caller_principal
-    if _has_caller_principal is None:
-        _has_caller_principal = column_present(
-            session, "episodic_read_log", "caller_principal_id"
-        )
-    return _has_caller_principal
+    if column not in _log_columns:
+        _log_columns[column] = column_present(session, "episodic_read_log", column)
+    return _log_columns[column]
 
 
 def iso(value: Any) -> Any:
@@ -575,8 +599,15 @@ def _log(
     caller_kind: str,
     caller_id: str,
     caller_principal_id: Optional[str] = None,
+    held: Optional[Mapping[str, int]] = None,
+    own_case: Optional[str] = None,
+    hold_run_id: Optional[str] = None,
 ) -> None:
     """Record that the read happened, whoever asked.
+
+    ``held`` is the Parallel Run hold's count (#5466). It goes on the log row
+    alone, never in ``result``, which the agent sees; ``own_case`` and
+    ``hold_run_id`` tie the row to its Case and run.
 
     In the same transaction as the read and not best-effort. "Every read is
     logged" is the whole claim this table exists to make, and a read that
@@ -584,20 +615,37 @@ def _log(
     nobody made. A failure here means the table is gone or the database is down,
     in which case the query above would not have answered either.
     """
-    params = {
+    dropped = dict(result["dropped"])
+    if held is not None:
+        dropped["held"] = dict(held)
+    params: Dict[str, Any] = {
         "caller_kind": caller_kind,
         "caller_id": caller_id,
         "keys": list(result["keys"]),
         "as_of": as_of,
         "row_counts": json.dumps({kind: len(result[kind]) for kind in KINDS}),
-        "dropped": json.dumps(result["dropped"]),
+        "dropped": json.dumps(dropped),
         "ranking": json.dumps(result["ranking"]),
     }
-    statement = _LOG_READ
-    if caller_principal_id and _caller_principal_column(session):
-        params["caller_principal_id"] = caller_principal_id
-        statement = _LOG_READ_PRINCIPAL
-    session.execute(statement, params)
+    optional = {
+        "caller_principal_id": caller_principal_id,
+        "own_case": own_case if held is not None else None,
+        "hold_run_id": hold_run_id,
+    }
+    for column in _OPTIONAL_LOG_COLUMNS:
+        if optional[column] and _log_column(session, column):
+            params[column] = optional[column]
+    columns = ", ".join(params)
+    values = ", ".join(
+        f"CAST(:{name} AS {_LOG_CASTS[name]})" if name in _LOG_CASTS else f":{name}"
+        for name in params
+    )
+    session.execute(
+        text(f"INSERT INTO episodic_read_log ({columns}) VALUES ({values})").bindparams(
+            bindparam("keys", type_=PGArray(SAText))
+        ),
+        params,
+    )
 
 
 def recall(
@@ -635,6 +683,7 @@ def recall(
         else None
     )
     moment = close if close is not None else _as_of(as_of)
+    hold = parallel_hold.for_caller()
     result: Dict[str, Any] = {
         "keys": normalised,
         "as_of": iso(moment),
@@ -646,6 +695,7 @@ def recall(
         "ranking": recall_ranking(),
     }
 
+    held: Optional[Dict[str, int]] = None
     with unit_of_work(session) as db:
         if normalised:
             params = {
@@ -654,6 +704,9 @@ def recall(
                 "per_key_cap": RECALL_PER_KEY_CAP,
                 "own_case": own_case,
                 "drop_imported": close is not None,
+                "hold_on": hold is not None,
+                "hold_from": (hold.start if hold else parallel_hold.NO_WINDOW[0]),
+                "hold_to": (hold.end if hold else parallel_hold.NO_WINDOW[1]),
             }
             pages: Dict[str, List[_Selected]] = {}
             for kind in KINDS:
@@ -667,8 +720,23 @@ def recall(
                 result["dropped"][kind]["overall_cap"] = spent[kind]
 
             attach_sources(db, {s.id: s.row for s in kept["verdicts"]})
+            if hold is not None:
+                held = {
+                    kind: int(db.execute(stmt, params).scalar() or 0)
+                    for kind, stmt in _HELD_COUNTS.items()
+                }
 
-        _log(db, result, moment, caller_kind, caller_id, caller_principal_id)
+        _log(
+            db,
+            result,
+            moment,
+            caller_kind,
+            caller_id,
+            caller_principal_id,
+            held,
+            own_case,
+            hold.run_id if hold else None,
+        )
 
     return result
 

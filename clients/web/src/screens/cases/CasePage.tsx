@@ -1204,6 +1204,7 @@ export function CasePage({
   // The run fetch on mount does not count. Reset when the case changes.
   const [evidenceOpened, setEvidenceOpened] = useState(landingTab === 'Evidence')
   const [sla, setSla] = useState<{ due: string; health: string } | null>(null)
+  const [heldImports, setHeldImports] = useState(0) // imported tickets a Parallel Run held out of this case's reads
   const [workflowNames, setWorkflowNames] = useState<Record<string, string>>({})
   const [rows, setRows] = useState<CaseRecordRow[]>([])
   const [recordPhase, setRecordPhase] = useState<Phase>('loading')
@@ -1483,6 +1484,20 @@ export function CasePage({
       cancelled = true
     }
   }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    setHeldImports(0)
+    casesApi
+      .getHeldImports(id)
+      .then((res) => {
+        if (!cancelled) setHeldImports(res.data?.held ?? 0)
+      })
+      .catch(() => undefined) // the line is simply absent
+    return () => {
+      cancelled = true
+    }
+  }, [id])
 
   useEffect(() => {
     let cancelled = false
@@ -1918,6 +1933,11 @@ export function CasePage({
                   </>
                 )}
               </span>
+              {heldImports > 0 && (
+                <span title="A Parallel Run is open, so Vigil's reads for this case leave out the tickets imported from its window.">
+                  {heldImports} imported {heldImports === 1 ? 'ticket' : 'tickets'} held back from Vigil
+                </span>
+              )}
               <TrustStrip row={workflowAgreement} ceiling={ceiling} workflowId={latest?.workflow_id} />
             </div>
           </>

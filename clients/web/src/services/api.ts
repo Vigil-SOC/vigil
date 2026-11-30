@@ -455,6 +455,10 @@ export const casesApi = {
   getSLA: (id: string) =>
     api.get<Schema<'CaseSLAStatusSchema'>>(`/cases/${id}/sla`),
 
+  /** Imported rows a Parallel Run's hold kept out of reads made for the case. */
+  getHeldImports: (id: string) =>
+    api.get<Schema<'CaseHeldImportsResponse'>>(`/cases/${encodeURIComponent(id)}/held-imports`),
+
   /** The proof card of each rule version that raised the case's alerts, worst first. */
   getRules: (id: string) =>
     api.get<Schema<'CaseRulesResponse'>>(`/cases/${id}/rules`),
