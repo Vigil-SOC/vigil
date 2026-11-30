@@ -41,6 +41,10 @@ logger = logging.getLogger(__name__)
 # The refusal reason for a password hash under a retired pepper: reset, not retry.
 PASSWORD_RESET_REQUIRED = "password_reset_required"
 
+# The title of a person's own lock notice. The once-a-day re-lock gate counts only
+# this one, never a manager copy of someone else's lock under the same user_id.
+OWN_LOCK_TITLE = "Your account was locked"
+
 # A person's own act (decision 9). Never held by a service account, token, or agent.
 # ledgers.erase is the same string as permissions.LEDGERS_ERASE. This module
 # cannot import that one: permissions imports AuthService.
@@ -532,12 +536,13 @@ class AuthService:
     def _told_locked_since(
         session: Session, principal_id: str, since: datetime
     ) -> bool:
-        """Whether the person was sent a lock notice at or after ``since``."""
+        """Whether the person was sent their own lock notice at or after ``since``."""
         return (
             session.query(CaseNotification.notification_id)
             .filter(
                 CaseNotification.user_id == principal_id,
                 CaseNotification.notification_type == "account_locked",
+                CaseNotification.title == OWN_LOCK_TITLE,
                 CaseNotification.created_at >= since,
             )
             .first()
@@ -598,7 +603,7 @@ class AuthService:
             (
                 principal_id,
                 "account_locked",
-                "Your account was locked",
+                OWN_LOCK_TITLE,
                 person_text,
                 None,
             )
