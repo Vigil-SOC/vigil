@@ -278,12 +278,16 @@ def record_failed(
     _write(source_id, apply)
 
 
-def _collection_polled(source_id: str) -> bool:
-    """True when scheduled collection, not a lookup, owns this source's failure run."""
-    return source_id in LEGACY_POLLED
+def _collection_polled(source_id: str, polled: Optional[bool]) -> bool:
+    """True when scheduled collection, not a lookup, owns this source's failure run.
+
+    The caller knows whether an instance of a polled base is one
+    (``core.integrations.health.polled_federation_id``); this tier cannot ask.
+    """
+    return source_id in LEGACY_POLLED if polled is None else polled
 
 
-def record_lookup(source_id: str) -> None:
+def record_lookup(source_id: str, polled: Optional[bool] = None) -> None:
     """A real MCP read succeeded.
 
     Not a Test and not a collection, so ``last_check_*`` stays as it is.
@@ -291,7 +295,7 @@ def record_lookup(source_id: str) -> None:
     a collection failure run, and ``updated_at`` stays put. Every other
     integration ends that run and stamps last success.
     """
-    if _collection_polled(source_id):
+    if _collection_polled(source_id, polled):
         return
 
     def apply(row, now):
@@ -325,6 +329,7 @@ def record_recheck(
     success: bool,
     error: Optional[str],
     kind: Optional[str] = None,
+    polled: Optional[bool] = None,
 ) -> None:
     """A daily re-check. Both outcomes stamp ``last_check_*``.
 
@@ -333,7 +338,7 @@ def record_recheck(
     ``last_success_at`` stay as the last collection wrote them. A failed
     re-check still adds one. Every other integration's success ends the run.
     """
-    polled = _collection_polled(source_id)
+    polled = _collection_polled(source_id, polled)
 
     def apply(row, now):
         if not (polled and success):

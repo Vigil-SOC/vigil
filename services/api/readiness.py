@@ -18,6 +18,7 @@ from sqlalchemy import text
 
 from core.auth import trail_events
 from core.integrations.credential_check import NotChecked, check_credentials, has_check
+from core.integrations.health import polled_federation_id
 from core.integrations.readiness import NOT_READY, READY, evaluate
 from core.platform.process_health import ProcessHealth
 from core.reporting import capped_recheck, day1, production
@@ -182,4 +183,5 @@ async def _recheck(source_id: str) -> None:
         success=success,
         error=error,
         kind=kind,
+        polled=polled_federation_id(source_id) is not None,
     )

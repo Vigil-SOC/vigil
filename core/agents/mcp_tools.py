@@ -192,10 +192,13 @@ def _note_lookup(server: str, rows: Any) -> None:
 
 
 async def _write_lookup(source_id: str) -> None:
+    from core.integrations.health import polled_federation_id
     from core.storage.source_health import record_lookup
 
     try:
-        await asyncio.to_thread(record_lookup, source_id)
+        await asyncio.to_thread(
+            record_lookup, source_id, polled_federation_id(source_id) is not None
+        )
     except Exception:  # noqa: BLE001
         logger.debug("Lookup health write skipped for %s", source_id)
 

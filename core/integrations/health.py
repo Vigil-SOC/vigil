@@ -68,6 +68,19 @@ def health_id(federation_source_id: str) -> str:
     return FEDERATION_INTEGRATION.get(federation_source_id, federation_source_id)
 
 
+def polled_federation_id(integration_id: str) -> Optional[str]:
+    """The federation source id scheduled collection polls for this integration.
+
+    A base maps through ``LEGACY_POLLED``. An instance of a polled base is its
+    own federation source, so its id is its own. None when nothing polls it.
+    """
+    from core.integrations.integration_bridge_service import base_of
+
+    if fed_id := LEGACY_POLLED.get(integration_id):
+        return fed_id
+    return integration_id if base_of(integration_id) in LEGACY_POLLED else None
+
+
 def last_test(
     record: Optional[Dict[str, Any]], has_check: bool
 ) -> Optional[Dict[str, Any]]:
@@ -337,7 +350,7 @@ def collect(now: Optional[datetime] = None) -> List[Dict[str, Any]]:
             continue  # the audit feed has its own health (GET /api/audit/feed)
         if iid.startswith(SOURCE_PREFIX):
             continue  # a declared source's credentials; its row is below
-        fed_id = LEGACY_POLLED.get(iid)
+        fed_id = polled_federation_id(iid)
         fed_row = fed_rows.get(fed_id) if fed_id else None
         scheduled = bool(fed_on and fed_row and fed_row.get("enabled"))
         # A pulled source is judged on collection, which runs without its server.
