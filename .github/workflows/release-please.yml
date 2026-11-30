@@ -105,3 +105,21 @@ jobs:
           target-branch: ${{ github.ref_name }}
           config-file: .github/release-please-config.json
           manifest-file: .github/.release-please-manifest.json
+
+      - name: Checkout release-notes attribution script
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/attribute_release_notes.py
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+
+      - name: Attribute factory PRs in release notes
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          FACTORY_GH_APP_SLUG: ${{ vars.FACTORY_GH_APP_SLUG }}
+        run: |
+          if [ -f scripts/attribute_release_notes.py ]; then
+            python3 scripts/attribute_release_notes.py --repo "$REPO" --base-branch "$BRANCH"
+          fi
