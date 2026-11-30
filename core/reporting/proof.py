@@ -22,7 +22,9 @@ from sqlalchemy.orm import Session
 from core.config import is_demo_mode
 from core.reporting import production
 from core.reporting.checks import (
+    DELIVERY,
     HISTORY_CAPPED,
+    PROOF_30_ONLY,
     PROOF_MODULES,
     SPEND,
     TIME,
@@ -46,6 +48,7 @@ from core.reporting.enablement import disabled_module_ids
 from core.reporting.production import Kind
 from core.reporting.production_spend import spend as produce_spend
 from core.reporting.production_time import report as time_report
+from core.reporting.proof_delivery import delivery
 from core.reporting.proof_track_record import track_record
 from core.storage.models import ReportRecord, ReportRun
 from core.storage.unit_of_work import unit_of_work
@@ -179,8 +182,7 @@ def build(facts: dict[str, Any], window_end: datetime) -> dict[str, Any]:
     for module_id in PROOF_MODULES:
         if module_id in disabled:
             continue
-        # The 30-day record is for the + 30 edition and an on-demand run.
-        if module_id == TRACK_RECORD.id and facts.get("edition") == 7:
+        if module_id in PROOF_30_ONLY and facts.get("edition") == 7:
             continue
         if module_id == HISTORY_CAPPED.id:
             _append_capped(modules, evidence, disabled)
@@ -190,6 +192,8 @@ def build(facts: dict[str, Any], window_end: datetime) -> dict[str, Any]:
             evidence[module_id] = time_report({"start": started_at, "end": end})
         elif module_id == SPEND.id:
             evidence[module_id] = produce_spend(started_at, window_end)
+        elif module_id == DELIVERY.id:
+            evidence[module_id] = delivery(window_end)
         elif module_id == TRACK_RECORD.id:
             evidence[module_id] = track_record(window_end)
     return {

@@ -844,6 +844,15 @@ export const productionStartApi = {
     api.put<Schema<'ProductionStart'>>('/production-start', { started_at }),
 }
 
+export const parallelRunApi = {
+  get: () => api.get<Schema<'ParallelRunStatus'>>('/parallel-run'),
+  start: (length_days: number) => api.post<Schema<'ParallelRun'>>('/parallel-run', { length_days }),
+  end: (id: string) => api.post<Schema<'ParallelRun'>>(`/parallel-run/${encodeURIComponent(id)}/end`),
+  extend: (id: string, length_days: number) =>
+    api.post<Schema<'ParallelRun'>>(`/parallel-run/${encodeURIComponent(id)}/extend`, { length_days }),
+  freeze: (id: string) => api.post<Schema<'ParallelRun'>>(`/parallel-run/${encodeURIComponent(id)}/freeze`),
+}
+
 export const productionReportApi = {
   status: () => api.get<Schema<'ProductionReportStatus'>>('/production-report/status'),
   get: (record?: string) =>

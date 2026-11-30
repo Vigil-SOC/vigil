@@ -293,6 +293,8 @@ CONFIDENCE = ReportModule("production.confidence", "platform.read")
 AGREEMENT = ReportModule("production.agreement", "platform.read")
 # Figures, no checks. The body is evidence["production.spend"].
 SPEND = ReportModule("production.spend", "platform.read")
+# Figures and a flag, no checks. Only a + 30 or on-demand Proof Report runs it.
+DELIVERY = ReportModule("proof.delivery", "findings.read")
 # Information only: no checks. Day 1's build does not call it. The page
 # already requires platform.read, and each item keeps its own permission.
 CHANGES = ReportModule("production.changes", "platform.read")
@@ -858,11 +860,14 @@ MODULES = {
     SPEND.id: SPEND,
     CHANGES.id: CHANGES,
     TIME.id: TIME,
+    DELIVERY.id: DELIVERY,
     TRACK_RECORD.id: TRACK_RECORD,
 }
 
 # The Proof Report's own set: no settings checks.
-PROOF_MODULES = (HISTORY_CAPPED.id, TIME.id, SPEND.id, TRACK_RECORD.id)
+PROOF_MODULES = (HISTORY_CAPPED.id, TIME.id, SPEND.id, DELIVERY.id, TRACK_RECORD.id)
+# Left out of the + 7 edition. On-demand runs, which have no edition, keep them.
+PROOF_30_ONLY = frozenset({DELIVERY.id, TRACK_RECORD.id})
 
 
 def spec_for(check_id: str) -> ReportCheck:

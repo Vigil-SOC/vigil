@@ -11,6 +11,7 @@ import { stepUpDetailOf } from '../../services/stepUp'
 import { HistorySections } from './HistorySections'
 import { CoverageLayers, comparisonLine, layerNamer, layersBody, measureLines, nameMasker } from './CoverageLayers'
 import { ProductionFigures } from './ProductionFigures'
+import { DeliverySection } from './DeliverySection'
 import { SpendSection } from './ProductionSpend'
 import { CappedRecheckSection } from './CappedRecheckSection'
 import {
@@ -104,6 +105,7 @@ const MODULE_TITLE: Record<string, string> = {
   'production.spend': 'Spend since Production Start',
   'production.changes': 'What changed',
   'production.time': 'Time to first verdict and time to close',
+  'proof.delivery': 'Did each alert source deliver over the last 30 days',
   'proof.track_record': 'Autonomy track record',
 }
 
@@ -127,6 +129,7 @@ const MODULE_PERMISSION: Record<string, string> = {
   'production.spend': 'platform.read',
   'production.changes': 'platform.read',
   'production.time': 'findings.read',
+  'proof.delivery': 'findings.read',
   'proof.track_record': 'cases.read',
 }
 
@@ -141,6 +144,7 @@ const REPORT_SECTIONS = new Set([
   'production.agreement',
   'production.spend',
   'production.changes',
+  'proof.delivery',
   'proof.track_record',
 ])
 
@@ -1696,6 +1700,10 @@ export default function ReportScreen() {
             evidence={proof.evidence?.['production.spend']}
             title={proofSince ? `Spend since ${proofSince}` : undefined}
           />
+        )}
+        {proof && withheld.includes('proof.delivery') && <Withheld id="proof.delivery" />}
+        {proof && !withheld.includes('proof.delivery') && (proof.modules ?? []).includes('proof.delivery') && (
+          <DeliverySection evidence={proof.evidence?.['proof.delivery']} />
         )}
         {proof && withheld.includes('proof.track_record') && <Withheld id="proof.track_record" />}
         {proof && !withheld.includes('proof.track_record') && (proof.modules ?? []).includes('proof.track_record') && (
