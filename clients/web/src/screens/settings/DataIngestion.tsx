@@ -1281,6 +1281,28 @@ function KafkaForm({ notify, kafka }: SectionProps & { kafka: ReturnType<typeof 
   )
 }
 
+const DARKTRACE_BODY_KB_MIN = 1
+const DARKTRACE_BODY_KB_MAX = 16384
+
+/** A 422's `msg` does not name the field; `loc` does. A string `detail` is shown as-is. */
+function darktraceSaveError(error: unknown): string {
+  const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+  if (typeof detail === 'string' && detail.trim()) return detail
+  if (!Array.isArray(detail)) return 'Failed to save Darktrace config.'
+  const text = detail
+    .map((item) => {
+      if (!item || typeof item !== 'object') return String(item)
+      const row = item as { loc?: unknown; msg?: string }
+      const parts = Array.isArray(row.loc) ? row.loc.map(String) : []
+      const field = (parts[0] === 'body' ? parts.slice(1) : parts).join('.')
+      const msg = row.msg || JSON.stringify(item)
+      return field ? `${field}: ${msg}` : msg
+    })
+    .filter(Boolean)
+    .join(', ')
+  return text || 'Failed to save Darktrace config.'
+}
+
 function DarktraceForm({ notify, darktrace }: SectionProps & { darktrace: ReturnType<typeof useDarktrace> }) {
   const { config, setConfig, phase, reload, save } = darktrace
   const [saving, setSaving] = useState(false)
@@ -1294,7 +1316,7 @@ function DarktraceForm({ notify, darktrace }: SectionProps & { darktrace: Return
       await save(config)
       notify('ok', 'Darktrace config saved.')
     } catch (e) {
-      notify('err', (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Failed to save Darktrace config.')
+      notify('err', darktraceSaveError(e))
     } finally {
       setSaving(false)
     }
@@ -1315,8 +1337,21 @@ function DarktraceForm({ notify, darktrace }: SectionProps & { darktrace: Return
         <Field label="Darktrace Console URL" hint="Used to build deep links back into the Darktrace console.">
           <TextInput value={config.url} placeholder="https://your-instance.darktrace.com" onChange={(e) => setConfig({ ...config, url: e.target.value })} />
         </Field>
-        <Field label="Max body size (KB)" hint="Reject payloads larger than this.">
-          <NumberInput value={config.max_body_kb} min={1} max={16384} onChange={(e) => setConfig({ ...config, max_body_kb: Math.max(1, Number(e.target.value) || 1024) })} />
+        <Field label="Max body size (KB)" hint={`Reject payloads larger than this (${DARKTRACE_BODY_KB_MIN}–${DARKTRACE_BODY_KB_MAX}).`}>
+          <NumberInput
+            value={config.max_body_kb}
+            min={DARKTRACE_BODY_KB_MIN}
+            max={DARKTRACE_BODY_KB_MAX}
+            onChange={(e) =>
+              setConfig({
+                ...config,
+                max_body_kb: Math.min(
+                  DARKTRACE_BODY_KB_MAX,
+                  Math.max(DARKTRACE_BODY_KB_MIN, Number(e.target.value) || 1024),
+                ),
+              })
+            }
+          />
         </Field>
       </div>
       <SaveRow saving={saving} onSave={handleSave} />
