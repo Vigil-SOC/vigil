@@ -4675,6 +4675,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/detection-rules/engagements/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Engagement
+         * @description Read a draft as recording it would: each field that would be refused,
+         *     with why, and the crown jewels its scope touches (none is refused). Stores
+         *     nothing; not audited.
+         */
+        post: operations["post_api_detection-rules_engagements_check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/detection-rules/engagements/{engagement_id}": {
         parameters: {
             query?: never;
@@ -11794,6 +11816,10 @@ export interface components {
             carrier?: string | null;
             /** Emulation */
             emulation?: boolean | null;
+            /** Facts */
+            facts?: {
+                [key: string]: unknown;
+            } | null;
             /** Id */
             id?: string | null;
             /** Id Arg */
@@ -14069,6 +14095,8 @@ export interface components {
             listed?: number | null;
             /** Never Connected */
             never_connected?: number | null;
+            /** Nothing To Match */
+            nothing_to_match?: number | null;
             /** Outside */
             outside?: number | null;
             /** Over 30 Days */
@@ -14085,6 +14113,8 @@ export interface components {
             state?: string | null;
             /** Undeclared */
             undeclared?: number | null;
+            /** Unmatched */
+            unmatched?: number | null;
             /** Unowned */
             unowned?: number | null;
             /** Unseen */
@@ -14542,6 +14572,34 @@ export interface components {
             scope?: string[] | null;
             /** Start */
             start?: string | null;
+        };
+        /**
+         * EngagementDraft
+         * @description A draft engagement as the console's form holds it; any field may be blank.
+         *     The limits are EngagementRequest's, so a draft it would refuse is refused here.
+         */
+        EngagementDraft: {
+            /** Attacker */
+            attacker?: string[];
+            /** Emulation Hosts */
+            emulation_hosts?: string[];
+            /**
+             * End
+             * @default
+             */
+            end: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /** Scope */
+            scope?: string[];
+            /**
+             * Start
+             * @default
+             */
+            start: string;
         };
         /**
          * EngagementRequest
@@ -17299,9 +17357,15 @@ export interface components {
         PolicyOut: {
             /**
              * Absolute Hours
-             * @default 12
+             * @description The same length in whole hours when it divides evenly, from 1 to 24; empty when it does not. Omit it, or send the value last reported, to leave the saved length unchanged. Sending it with absolute_minutes when the two disagree is refused.
              */
-            absolute_hours: number;
+            absolute_hours?: number | null;
+            /**
+             * Absolute Minutes
+             * @description Minutes before a sign-in ends, however active it was. 5 to 1440 (24 hours). 720 is 12 hours.
+             * @default 720
+             */
+            absolute_minutes: number;
             /**
              * Dormancy Days
              * @description Days without a sign-in or a personal token's use before an account is deactivated. 2 to 3650. Empty is never.
@@ -18345,9 +18409,15 @@ export interface components {
         SessionPolicy: {
             /**
              * Absolute Hours
-             * @default 12
+             * @description The same length in whole hours when it divides evenly, from 1 to 24; empty when it does not. Omit it, or send the value last reported, to leave the saved length unchanged. Sending it with absolute_minutes when the two disagree is refused.
              */
-            absolute_hours: number;
+            absolute_hours?: number | null;
+            /**
+             * Absolute Minutes
+             * @description Minutes before a sign-in ends, however active it was. 5 to 1440 (24 hours). 720 is 12 hours.
+             * @default 720
+             */
+            absolute_minutes: number;
             /**
              * Dormancy Days
              * @description Days without a sign-in or a personal token's use before an account is deactivated. 2 to 3650. Empty is never.
@@ -18746,6 +18816,8 @@ export interface components {
         SiteQuestion: {
             /** Entity Key */
             entity_key?: string | null;
+            /** Evidence */
+            evidence?: components["schemas"]["SiteQuestionEvidence"][];
             /** File */
             file?: string | null;
             /** Investigations */
@@ -18760,6 +18832,22 @@ export interface components {
             name?: string | null;
             /** Question */
             question: string;
+        };
+        /**
+         * SiteQuestionEvidence
+         * @description A field a source states on a held entity fact, as it states it.
+         */
+        SiteQuestionEvidence: {
+            /** Entity Key */
+            entity_key: string;
+            /** Field */
+            field: string;
+            /** Label */
+            label: string;
+            /** Source */
+            source: string;
+            /** Value */
+            value: string;
         };
         /** SiteTelemetry */
         SiteTelemetry: {
@@ -19970,6 +20058,10 @@ export interface components {
              * @default false
              */
             emulation: boolean;
+            /** Facts */
+            facts?: {
+                [key: string]: unknown;
+            } | null;
             /** Server */
             server?: string | null;
         };
@@ -28988,6 +29080,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["EngagementRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_detection-rules_engagements_check": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EngagementDraft"];
             };
         };
         responses: {

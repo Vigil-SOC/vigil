@@ -10,6 +10,7 @@ as the defaults at its version, so a save overwrites it; minting is refused mean
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Optional, Union
 
 from fastapi import (
@@ -29,6 +30,7 @@ from core.auth import (
     mfa_coverage,
     security_keys,
     session_policy,
+    sign_ins,
     token_notices,
     token_policy,
     token_unused,
@@ -224,10 +226,13 @@ def put_policy(
     if old.version != expected:
         return stale()
 
-    # A body that leaves the score out keeps the stored one. Parsing has already
-    # filled the default, so this is what the loosening check, the dry run, the
-    # trail and the write all see.
-    body = session_policy.with_omitted_score(body, old.policy)
+    # A body that leaves the score or the length out keeps the stored one.
+    # Parsing has already filled the defaults, so this is what the loosening
+    # check, the dry run, the trail and the write all see.
+    try:
+        body = session_policy.with_omitted_score(body, old.policy)
+    except session_policy.LengthConflict as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
 
     # An unreadable row's real values are unknown, so no save over it can be shown
     # to tighten: a machine may not do it, and a person is asked to confirm.
@@ -302,6 +307,11 @@ def put_policy(
             raise HTTPException(status_code=refusal[0], detail=refusal[1])
         without_key = mfa_coverage.without_key(session, body.require_phishing_resistant)
         changes["without_key"] = without_key
+
+    if body.absolute_minutes < old.policy.absolute_minutes:
+        # Before the write is visible: a raise afterwards cannot hand the
+        # time back, including to a sign-in that does not request in between.
+        sign_ins.tighten_open(session, timedelta(minutes=body.absolute_minutes))
 
     value = {**body.model_dump(), "version": old.version + 1}
     if found:

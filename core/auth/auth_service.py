@@ -31,7 +31,7 @@ from core.auth import (
 from core.auth.identity import claim_sign_in_names, identifier_in_use, matching_accounts
 from core.config import _settings_env_file, get_settings
 from core.exceptions import default_on_error
-from core.storage.models import Principal, Role, User
+from core.storage.models import CaseNotification, Principal, Role, User
 from core.storage.unit_of_work import unit_of_work
 from core.teams import TeamRefused, join_for_new_account
 from core.time import utcnow
@@ -40,6 +40,10 @@ logger = logging.getLogger(__name__)
 
 # The refusal reason for a password hash under a retired pepper: reset, not retry.
 PASSWORD_RESET_REQUIRED = "password_reset_required"
+
+# The title of a person's own lock notice. The once-a-day re-lock gate counts only
+# this one, never a manager copy of someone else's lock under the same user_id.
+OWN_LOCK_TITLE = "Your account was locked"
 
 # A person's own act (decision 9). Never held by a service account, token, or agent.
 # ledgers.erase is the same string as permissions.LEDGERS_ERASE. This module
@@ -494,10 +498,20 @@ class AuthService:
                     policy.lockout_timed
                     and user.failed_login_count < session_policy.LOCK_UNTIL_UNLOCKED
                 )
+                # Only clear_lock empties locked_at, so None here is the run's first lock.
+                first = user.locked_at is None
                 user.locked_until = (
                     now + timedelta(minutes=policy.lockout_minutes) if timed else None
                 )
                 user.locked_at, user.locked_from = now, source
+                # A timed re-lock in the same run notifies at most once a day.
+                tell = (
+                    first
+                    or not timed
+                    or not AuthService._told_locked_since(
+                        session, user.principal_id, now - timedelta(days=1)
+                    )
+                )
                 locked = (
                     user.principal_id,
                     user.username,
@@ -515,7 +529,25 @@ class AuthService:
             # After the lock committed: a lock only reduces access, so the entry is
             # held to record late if the trail refuses, and never blocks the lock.
             trail_events.locked(locked[0], locked[2], locked[4], locked[5])
-            AuthService._tell_locked(*locked)
+            if tell:
+                AuthService._tell_locked(*locked)
+
+    @staticmethod
+    def _told_locked_since(
+        session: Session, principal_id: str, since: datetime
+    ) -> bool:
+        """Whether the person was sent their own lock notice at or after ``since``."""
+        return (
+            session.query(CaseNotification.notification_id)
+            .filter(
+                CaseNotification.user_id == principal_id,
+                CaseNotification.notification_type == "account_locked",
+                CaseNotification.title == OWN_LOCK_TITLE,
+                CaseNotification.created_at >= since,
+            )
+            .first()
+            is not None
+        )
 
     @staticmethod
     def _tell_locked(
@@ -571,7 +603,7 @@ class AuthService:
             (
                 principal_id,
                 "account_locked",
-                "Your account was locked",
+                OWN_LOCK_TITLE,
                 person_text,
                 None,
             )

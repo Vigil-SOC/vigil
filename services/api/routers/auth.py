@@ -1304,6 +1304,7 @@ def login(
         user_agent=_ua,
         address=source,
         confirmed_at=password_confirmed,
+        absolute=limit.absolute,
     )
     if evicted:
         _tell_of_eviction(session, user, sid, _ua, source)
@@ -1500,7 +1501,7 @@ def _with_sso_cookie(res: Response, value: str) -> Response:
 
 def _sso_absolute() -> timedelta:
     """The absolute sign-in length: how recent a provider's MFA must be to count."""
-    return timedelta(hours=session_policy.policy().absolute_hours)
+    return timedelta(minutes=session_policy.policy().absolute_minutes)
 
 
 @router.get("/sso/callback", include_in_schema=False)
@@ -2014,6 +2015,7 @@ def _sso_sign_in(
         mfa_met=mfa_met,
         confirmed_at=factor_at,
         ends_at=ends_at,
+        absolute=limit.absolute,
     )
     if evicted:
         _tell_of_eviction(session, user, sid, ua, source)

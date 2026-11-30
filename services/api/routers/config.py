@@ -1144,7 +1144,9 @@ def _copy_classes(
         after = (
             {**bindings.stored_carrier(binding.carrier), "server": instance_id}
             if binding.carrier
-            else bindings.stored_form(binding.capability or "", instance_id)
+            else bindings.stored_form(
+                binding.capability or "", instance_id, binding.facts
+            )
         )
         before = existing.binding if existing is not None else None
         store_tool_binding(session, target, before, after, actor)
@@ -2441,6 +2443,18 @@ class SiteProposalResponse(BaseModel):
     diff: list[SiteProposalChange] = Field(default_factory=list)
 
 
+class SiteQuestionEvidence(BaseModel):
+    """A field a source states on a held entity fact, as it states it."""
+
+    entity_key: str
+    # The server id; label is its fact read's, or the id when none is bound.
+    source: str
+    label: str
+    # criticality | owner
+    field: str
+    value: str
+
+
 class SiteQuestion(BaseModel):
     """Computed on read: unplaced, unowned or contradicted."""
 
@@ -2453,6 +2467,8 @@ class SiteQuestion(BaseModel):
     name: Optional[str] = None
     file: Optional[str] = None
     line: Optional[int] = None
+    # Contradicted: the stated criticality; unowned: a stated owner it covers.
+    evidence: list[SiteQuestionEvidence] = Field(default_factory=list)
 
 
 class SiteContextResponse(BaseModel):

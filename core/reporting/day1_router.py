@@ -87,6 +87,10 @@ class Day1Evidence(BaseModel):
     outside: Optional[int] = None
     unowned: Optional[int] = None
     undeclared: Optional[int] = None
+    # Systems of record's records (#5426): sharing no Entity Key with a host a
+    # sensor listed, and with nothing to match on. Unset when not checked.
+    unmatched: Optional[int] = None
+    nothing_to_match: Optional[int] = None
 
 
 class Day1Comparison(BaseModel):

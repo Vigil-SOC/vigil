@@ -88,6 +88,7 @@ _NO_CREDENTIAL_UNCHECKED = frozenset(
         "sentinelone",
         "carbon-black",
         "okta",
+        "netbox",
         "azure-ad",
         "cloudflare",
         "slack",
@@ -717,6 +718,12 @@ _READ_ONLY: Dict[str, FixedCall] = {
         "carbon-black", "cb_get_alerts", {"limit": 1}, "Carbon Black"
     ),
     "okta": FixedCall("okta", "list_okta_users", {"max_results": 1}, "Okta"),
+    "netbox": FixedCall(
+        "netbox",
+        "netbox_get_objects",
+        {"object_type": "dcim.site", "filters": {}, "limit": 1},
+        "NetBox",
+    ),
     "azure-ad": FixedCall("azure-ad", "aad_get_sign_ins", {"limit": 1}, "Entra"),
     "cloudflare": FixedCall(
         "cloudflare",
@@ -805,14 +812,14 @@ def not_checked_reason(integration_id: str) -> Optional[str]:
 async def _mcp_read(integration_id: str) -> Check:
     """One fixed call. Connecting and the call share ``CHECK_TIMEOUT``."""
     from core.agents.mcp_tools import MCPFailure, execute_mcp_tool, row_error
-    from core.integrations.entity_facts import Source, _connect
+    from core.integrations.entity_facts import _connect
 
     call = _READ_ONLY[_kind(integration_id)]
     if integration_id != _kind(integration_id):
         # An instance's own server answers its call.
         call = FixedCall(integration_id, call.tool, call.args, call.label)
     deadline = time.monotonic() + CHECK_TIMEOUT
-    registry, reason = await _connect(Source(call.server, "", (), ()), deadline)
+    registry, reason = await _connect(call.server, deadline)
     if registry is None:
         # ``reason`` can quote the server. Only its kind is kept, and a server
         # that is off is an expected "not checked", not a failed check.

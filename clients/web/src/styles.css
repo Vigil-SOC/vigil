@@ -4946,6 +4946,11 @@
       color: var(--tx3);
    }
 
+   /* A range like 1–10080 breaks as a whole, never after its dash. */
+   .lim-row-range {
+      white-space: nowrap;
+   }
+
    .lim-row-tag.fair {
       color: var(--fair);
    }
@@ -5021,6 +5026,24 @@
    .lim-row-ctl {
       justify-self: end;
       min-width: 0;
+   }
+
+   /* Sign-in length is one minutes value, edited as hours and a remainder. */
+   .lim-length-ctl {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+   }
+
+   .lim-length-ctl .field-input {
+      width: 72px;
+   }
+
+   .lim-length-tag {
+      min-width: 0;
+      overflow-wrap: anywhere;
    }
 
    /* A workflow row's choice, then its bar under it */
@@ -5411,6 +5434,17 @@
       .lim-wf-tag {
          grid-column: 1;
          grid-row: 2;
+      }
+
+      /* Hours and minutes sit on their own line, so the row cannot scroll sideways. */
+      .lim-row.lim-length {
+         grid-template-columns: minmax(0, 1fr);
+      }
+
+      .lim-row.lim-length .lim-row-ctl {
+         grid-column: 1;
+         grid-row: 3;
+         justify-self: start;
       }
    }
 

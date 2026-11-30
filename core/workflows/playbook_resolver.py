@@ -202,6 +202,8 @@ CAPABILITY_BOUNDS: Dict[str, Dict[str, int]] = {
     },
     # One account from an external API; the row cap allows a short user search.
     "identity_lookup": {"timeout_ms": 30_000, "max_rows": 20},
+    # One host or address record, from an EDR or a system of record, the same shape.
+    "host_record": {"timeout_ms": 30_000, "max_rows": 20},
     # A sandbox API read of one hash or one report; the row cap is the bounds
     # model's shape.
     "sandbox_hash_lookup": {"timeout_ms": 60_000, "max_rows": 50},
@@ -634,6 +636,8 @@ HUNT_CAPABILITIES = (
     "intel_relationships",
     # The account a hunt is about, from the identity provider when one is connected.
     "identity_lookup",
+    # The host or address a hunt is about, from an EDR or a system of record.
+    "host_record",
 )
 
 # Needs a run of any kind holds when the deployment answers them and goes without
@@ -649,6 +653,8 @@ OPTIONAL_CAPABILITIES = (
     # No identity provider is no blind spot on the estate: the account's existence
     # goes to open questions instead (the insider-threat skill).
     "identity_lookup",
+    # Nor is no system of record: a host's record is context, not visibility.
+    "host_record",
     # Sandboxes and a topology integration are opt-in.
     "sandbox_hash_lookup",
     "sandbox_report",

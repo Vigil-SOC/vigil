@@ -40,8 +40,8 @@ function span(from: number, to: number) {
   return h < 48 ? `${h}h${String(m % 60).padStart(2, '0')}m` : `${Math.floor(h / 24)}d`
 }
 
-/** Settings › Entity facts (#4743): what Vigil holds from Entra, Okta and Falcon about the
- * users and hosts in findings (GET /api/v1/entity-facts). Read only: limits are raised through
+/** Settings › Entity facts (#4743): what Vigil holds from the bound sources about the
+ * users, hosts and addresses in findings (GET /api/v1/entity-facts). Read only: limits are raised through
  * the entity_facts.limits system config, and rows leave by TTL or case close. */
 export default function EntityFactsSection() {
   const [data, setData] = useState<EntityFacts | null>(null)
@@ -63,7 +63,7 @@ export default function EntityFactsSection() {
     <SettingsCard
       wide
       title="What Vigil holds"
-      desc={'Triage looks up a finding’s users and hosts in Entra, Okta and Falcon and keeps only the fields each source’s allowlist names. ' +
+      desc={'Triage looks up a finding’s users, hosts and addresses in the sources bound to answer them (Entra, Okta, Falcon, NetBox) and keeps only the fields each source’s allowlist names. ' +
         'Rows on a case you can’t read are left out here, from the rows and from every count.'}
     >
       {failed && (

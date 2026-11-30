@@ -319,6 +319,17 @@ function SiteQuestions({ questions }: { questions: Question[] }) {
             )}
             {q.latest && <> · latest {utcStamp(q.latest)}</>}
           </span>
+          {/* What a source states, as it states it (#5425). */}
+          {(q.evidence ?? []).map((e) => (
+            <span key={`${e.source}:${e.entity_key}:${e.field}`} className="text-xs text-tx-3">
+              {e.label} states {e.field} <span className="text-tx">{e.value}</span>
+              {e.entity_key !== q.entity_key && (
+                <>
+                  {' '}for <span className="mono">{e.entity_key}</span>
+                </>
+              )}
+            </span>
+          ))}
         </Item>
       ))}
     </Group>

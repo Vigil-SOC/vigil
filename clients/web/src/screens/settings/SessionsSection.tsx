@@ -11,11 +11,19 @@ type Rules = SessionPolicyBody['password_character_rules']
 type Mfa = SessionPolicyBody['require_mfa']
 type Keys = SessionPolicyBody['require_phishing_resistant']
 type NumKey =
-  | 'idle_standard_minutes' | 'idle_privileged_minutes' | 'absolute_hours' | 'sign_in_limit'
+  | 'idle_standard_minutes' | 'idle_privileged_minutes' | 'absolute_minutes' | 'sign_in_limit'
   | 'password_min_length' | 'password_min_score' | 'password_history' | 'password_max_age_days' | 'password_min_age_days' | 'lockout_threshold' | 'lockout_minutes' | 'dormancy_days'
   | 'personal_token_max_days' | 'service_token_max_days' | 'token_unused_days'
-// What the form holds: every field of the body.
-type Form = Record<NumKey, string> & { password_character_rules: Rules; require_mfa: Mfa; require_phishing_resistant: Keys; lockout_timed: boolean }
+// What the form holds: every field of the body. Sign-in length is one minutes
+// value, edited as hours and minutes.
+type Form = Record<NumKey, string> & {
+  password_character_rules: Rules
+  require_mfa: Mfa
+  require_phishing_resistant: Keys
+  lockout_timed: boolean
+  lengthHours: string
+  lengthMinutes: string
+}
 
 interface FieldDef {
   key: NumKey
@@ -39,8 +47,8 @@ const FIELDS: FieldDef[] = [
     hint: 'Applies to a role that holds any of these permissions: users, roles, audit, integrations, AI autonomy, AI decision approval, sessions. Also how long a Confirm-it\'s-you lasts, up to 12 hours; at 0, 10 minutes. 0: no idle limit.',
   },
   {
-    key: 'absolute_hours', title: 'Sign-in length', unit: 'hours',
-    hint: 'A sign-in ends this long after it started, however active it was. Service accounts have this limit only.',
+    key: 'absolute_minutes', title: 'Sign-in length', unit: 'minutes',
+    hint: 'How many minutes a sign-in lasts, however active it was, shown here in hours and minutes. Through single sign-on, when the provider\'s MFA counted, it is counted from that sign-in. Service accounts have this limit only. Raising it does not lengthen a sign-in already open.',
   },
   {
     key: 'sign_in_limit', title: 'Open sign-ins per account', unit: 'sign-ins', optional: true, none: 'No limit',
@@ -48,11 +56,11 @@ const FIELDS: FieldDef[] = [
   },
   {
     key: 'lockout_threshold', title: 'Failed sign-ins before a lock', unit: 'failures',
-    hint: 'Failures in a row that lock an account. Anyone who knows a username can lock that person out. Without mail, only Unlock or the host reset script ends a lock that does not time out.',
+    hint: 'Failures in a row that lock an account. Anyone who knows a username can lock that person out. Without mail, only Unlock or the host reset script ends a lock that does not time out. The first lock notifies the person and their managers.',
   },
   {
     key: 'lockout_minutes', title: 'Timed lock length', unit: 'min',
-    hint: 'How long a timed lock lasts. A person who keeps failing after it ends is locked again, and a long run of failures locks until unlocked.',
+    hint: 'How long a timed lock lasts, and a break-glass account’s lock, which is always timed. A person who keeps failing after it ends is locked again, notified at most once a day, and a long run of failures locks until unlocked.',
   },
   {
     key: 'dormancy_days', title: 'Dormancy period', unit: 'days', optional: true, none: 'Off',
@@ -120,7 +128,7 @@ const timedText = (v: boolean) => (v ? 'on' : 'off')
 
 // Display order; the ones that are not plain numbers have their own rows, and 'api_tokens' is a group heading.
 const ORDER: (NumKey | 'require_mfa' | 'require_phishing_resistant' | 'lockout_timed' | 'password_character_rules' | 'api_tokens')[] = [
-  'idle_standard_minutes', 'idle_privileged_minutes', 'absolute_hours', 'sign_in_limit',
+  'idle_standard_minutes', 'idle_privileged_minutes', 'absolute_minutes', 'sign_in_limit',
   'require_mfa', 'require_phishing_resistant', 'lockout_threshold', 'lockout_timed', 'lockout_minutes', 'dormancy_days',
   'password_min_length', 'password_min_score', 'password_history', 'password_character_rules',
   'password_max_age_days', 'password_min_age_days',
@@ -134,7 +142,9 @@ const rulesText = (v: string | null | undefined) => RULES.find((r) => r.value ==
 const toForm = (p: SessionPolicy): Form => ({
   idle_standard_minutes: String(p.idle_standard_minutes),
   idle_privileged_minutes: String(p.idle_privileged_minutes),
-  absolute_hours: String(p.absolute_hours),
+  absolute_minutes: String(p.absolute_minutes),
+  lengthHours: String(Math.floor(p.absolute_minutes / 60)),
+  lengthMinutes: String(p.absolute_minutes % 60),
   sign_in_limit: p.sign_in_limit == null ? '' : String(p.sign_in_limit),
   password_min_length: String(p.password_min_length),
   password_min_score: String(p.password_min_score),
@@ -153,8 +163,17 @@ const toForm = (p: SessionPolicy): Form => ({
   require_phishing_resistant: p.require_phishing_resistant,
 })
 
+const lengthText = (minutes: number | null | undefined) => {
+  if (minutes == null) return 'None'
+  const h = Math.floor(minutes / 60)
+  const m = minutes % 60
+  return `${h} h ${m} min (${minutes} minutes)`
+}
+
 const shown = (f: FieldDef, v: number | null | undefined) =>
-  v == null || (f.zeroIsOff && v === 0) ? (f.none ?? 'None') : `${v} ${f.unit}`
+  f.key === 'absolute_minutes'
+    ? lengthText(v)
+    : v == null || (f.zeroIsOff && v === 0) ? (f.none ?? 'None') : `${v} ${f.unit}`
 
 const dayWord = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`
 
@@ -224,6 +243,7 @@ export default function SessionsSection({ notify }: SectionProps) {
   const parsed: Partial<Record<NumKey, number | null>> = {}
   let valid = true
   for (const f of FIELDS) {
+    if (f.key === 'absolute_minutes') continue
     const raw = form[f.key].trim()
     if (raw === '' && f.optional) parsed[f.key] = null
     else if (f.key === 'lockout_minutes' && !form.lockout_timed) parsed[f.key] = saved.lockout_minutes
@@ -232,8 +252,17 @@ export default function SessionsSection({ notify }: SectionProps) {
   }
   const minAge = minAgeNote(parsed.password_min_age_days, parsed.password_max_age_days)
   if (minAge.blocked) valid = false
+  const lengthRange = saved.ranges.absolute_minutes
+  const hoursOk = /^\d+$/.test(form.lengthHours.trim())
+  const minsOk = /^\d+$/.test(form.lengthMinutes.trim())
+  const lengthHours = hoursOk ? Number(form.lengthHours) : NaN
+  const lengthMinutes = minsOk ? Number(form.lengthMinutes) : NaN
+  const lengthTotal = hoursOk && minsOk && lengthMinutes < 60 ? lengthHours * 60 + lengthMinutes : NaN
+  if (!Number.isInteger(lengthTotal) || lengthTotal < lengthRange.min || lengthTotal > lengthRange.max) valid = false
   const body = {
     ...parsed,
+    absolute_minutes: Number.isInteger(lengthTotal) ? lengthTotal : lengthRange.min,
+    absolute_hours: Number.isInteger(lengthTotal) && lengthTotal % 60 === 0 ? lengthTotal / 60 : null,
     password_character_rules: form.password_character_rules,
     lockout_timed: form.lockout_timed,
     require_mfa: form.require_mfa,
@@ -250,7 +279,7 @@ export default function SessionsSection({ notify }: SectionProps) {
       setSaved(res.data)
       setForm(toForm(res.data))
       setStale(null)
-      notify('ok', `Session policy saved. It applies at each open sign-in’s next request.${res.data.notice ? ` ${res.data.notice}.` : ''}`)
+      notify('ok', `Session policy saved. It applies at each open sign-in’s next request. A longer sign-in length does not extend one already open.${res.data.notice ? ` ${res.data.notice}.` : ''}`)
     } catch (e) {
       refused(e)
     } finally {
@@ -295,6 +324,44 @@ export default function SessionsSection({ notify }: SectionProps) {
   const dormancyLonger = !!next && saved.dormancy_days != null && (next.dormancy_days == null || next.dormancy_days > saved.dormancy_days)
   const unusedLonger = !!next && saved.token_unused_days != null && (next.token_unused_days == null || next.token_unused_days > saved.token_unused_days)
   const set = (patch: Partial<Form>) => setForm({ ...form, ...patch })
+  const lengthField = FIELDS.find((f) => f.key === 'absolute_minutes')!
+  const hourMax = Math.floor(lengthRange.max / 60)
+
+  const lengthRow = (
+    <div className="lim-row lim-length" key="absolute_minutes">
+      <label className="lim-row-title" htmlFor="sp-length-hours">
+        {lengthField.title}
+        <span>{lengthField.hint}</span>
+      </label>
+      <span className="lim-row-tag lim-length-tag">
+        Saved: {lengthText(saved.absolute_minutes)} · allowed {lengthRange.min}–{lengthRange.max} minutes
+      </span>
+      <span className="lim-row-ctl lim-length-ctl">
+        <NumberInput
+          id="sp-length-hours"
+          aria-label="Sign-in length hours"
+          min={0}
+          max={hourMax}
+          step={1}
+          value={form.lengthHours}
+          disabled={busy}
+          onChange={(e) => set({ lengthHours: e.target.value })}
+        />
+        <span className="text-xs text-tx-3">h</span>
+        <NumberInput
+          id="sp-length-minutes"
+          aria-label="Sign-in length minutes"
+          min={0}
+          max={59}
+          step={1}
+          value={form.lengthMinutes}
+          disabled={busy}
+          onChange={(e) => set({ lengthMinutes: e.target.value })}
+        />
+        <span className="text-xs text-tx-3">min</span>
+      </span>
+    </div>
+  )
 
   const numberRow = (f: FieldDef) => (
     <div className="lim-row" key={f.key}>
@@ -307,7 +374,7 @@ export default function SessionsSection({ notify }: SectionProps) {
           )}
         </span>
       </label>
-      <span className="lim-row-tag">Saved: {shown(f, saved[f.key])} · allowed {range(f).min}–{range(f).max}</span>
+      <span className="lim-row-tag">Saved: {shown(f, saved[f.key])} · <span className="lim-row-range">allowed {range(f).min}–{range(f).max}</span></span>
       <span className="lim-row-ctl flex items-center gap-2">
         <NumberInput
           id={`sp-${f.key}`}
@@ -391,7 +458,7 @@ export default function SessionsSection({ notify }: SectionProps) {
     <>
     <SettingsCard
       title="Sign-in limits, MFA, lockout and password rules"
-      desc="How long a sign-in lasts, whose sign-in needs MFA, when failed sign-ins lock an account, when an unused one is deactivated, and what a new password must be. A saved change applies to every open sign-in at its next request."
+      desc="How long a sign-in lasts, whose sign-in needs MFA, when failed sign-ins lock an account, when an unused one is deactivated, and what a new password must be. A saved change applies at every open sign-in's next request. Raising the sign-in length does not lengthen one already open."
     >
       {stale && (
         <div className="settings-banner err mb-3" role="alert" style={{ alignItems: 'flex-start' }}>
@@ -442,6 +509,7 @@ export default function SessionsSection({ notify }: SectionProps) {
         )
         // The length applies only to timed locks.
         if (key === 'lockout_minutes' && !form.lockout_timed) return null
+        if (key === 'absolute_minutes') return lengthRow
         return numberRow(FIELDS.find((f) => f.key === key)!)
       })}
       <div className="flex flex-wrap items-center gap-2.5 mt-3.5">
