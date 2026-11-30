@@ -7304,6 +7304,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/parallel-run/{run_id}/pull": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retry Pull
+         * @description Pull the analysts' tickets again from the run's connected sources that have not arrived.
+         *
+         *     A pull that fails again is not an error: the run stays waiting and its ``pulls`` say why.
+         */
+        post: operations["post_api_parallel-run_run_id_pull"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/parallel-run/{run_id}/tickets": {
         parameters: {
             query?: never;
@@ -17308,6 +17330,11 @@ export interface components {
             length_days: number;
             /** Planned End */
             planned_end: string;
+            /**
+             * Pulls
+             * @default []
+             */
+            pulls: components["schemas"]["PullTry"][];
             /** Run Id */
             run_id: string;
             /** Sources */
@@ -17945,6 +17972,15 @@ export interface components {
             class: "local_by_address" | "your_cloud" | "hosted" | "unknown";
             /** Reason */
             reason?: string | null;
+        };
+        /** PullTry */
+        PullTry: {
+            /** Failure */
+            failure?: string | null;
+            /** Source */
+            source: string;
+            /** Tried At */
+            tried_at: string;
         };
         /** PushedGroup */
         PushedGroup: {
@@ -20222,6 +20258,11 @@ export interface components {
         };
         /** TicketCounts */
         TicketCounts: {
+            /**
+             * Close Unknown
+             * @default 0
+             */
+            close_unknown: number;
             /** Closed */
             closed: number;
             /** Closed In Bulk */
@@ -33999,6 +34040,39 @@ export interface operations {
         };
     };
     "post_api_parallel-run_run_id_freeze": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParallelRun"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_parallel-run_run_id_pull": {
         parameters: {
             query?: never;
             header?: {

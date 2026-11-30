@@ -54,6 +54,7 @@ function arrivalLine(source: string, counts: Schema<'TicketCounts'>): string {
     `${counts.closed} closed`,
     `${counts.closed_in_bulk} closed in bulk`,
     `${counts.closed_no_verdict} closed with no verdict`,
+    ...(counts.close_unknown ? [`${counts.close_unknown} closed, close time unknown`] : []),
   ]
   const aside = Object.entries(counts.set_aside).map(([why, n]) => `${n} ${why.replace(/_/g, ' ')}`)
   return `Tickets for ${source}: kept ${counts.kept} (${parts.join(', ')})${aside.length ? `; set aside ${aside.join(', ')}` : ''}.`
@@ -143,6 +144,19 @@ function ParallelRunBlock({ parallel, canWrite, canUpload, form, days, busy, ref
           {outstanding.length ? `Still waiting for the export from: ${outstanding.join(', ')}.` : 'Every source has had its tickets arrive.'}
         </p>
       )}
+      {shown?.state === 'waiting_for_tickets' &&
+        shown.pulls
+          .filter((pull) => pull.failure && !shown.arrived.includes(pull.source))
+          .map((pull) => (
+            <p className="home-report-line" role="alert" key={pull.source}>
+              {`Couldn't fetch the analysts' tickets: ${pull.failure}`}
+              {canUpload && (
+                <button type="button" className="btn ghost" disabled={busy} onClick={() => void run(() => parallelRunApi.pull(shown.run_id))}>
+                  Retry
+                </button>
+              )}
+            </p>
+          ))}
       {canUpload && shown?.state === 'waiting_for_tickets' && outstanding.length > 0 && (
         <form
           className="home-production-form"

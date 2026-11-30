@@ -32,7 +32,7 @@ from core.integrations.readiness import _ALERT_KINDS
 from core.reporting.day1 import PASS, _iso
 from core.reporting.production import _service_check, _source_check, _triage_check
 from core.storage.config_service import get_config_service
-from core.storage.models import ParallelRun, ParallelRunArrival
+from core.storage.models import ParallelRun, ParallelRunArrival, ParallelRunPull
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
 
@@ -83,6 +83,11 @@ def _view(row: ParallelRun, now: datetime) -> dict[str, Any]:
         "freeze_reason": row.freeze_reason,
         # The sources whose tickets have arrived.
         "arrived": sorted(a.source for a in row.arrivals),
+        # The connected pull's tries; ``failure`` is None when the last one worked.
+        "pulls": [
+            {"source": p.source, "tried_at": _iso(p.tried_at), "failure": p.failure}
+            for p in sorted(row.pulls, key=lambda p: p.source)
+        ],
     }
 
 
@@ -285,6 +290,7 @@ def freeze_without_tickets(run_id: str, user_id: str) -> dict[str, Any]:
         after,
         "Parallel Run frozen without the tickets",
     )
+    notify_frozen(after)
     return after
 
 
@@ -376,7 +382,34 @@ def record_arrival(
             after,
             "Parallel Run frozen with the tickets",
         )
+        notify_frozen(after)
     return {"run": after, "counts": counts}
+
+
+def notify_frozen(view: dict[str, Any]) -> None:
+    """One link-only notice to ``platform.write`` holders that a run froze, unless an
+    automatic Proof edition is still due: that report will include it. Best-effort."""
+    from core.auth.permissions import holders
+    from core.platform import notices
+    from core.reporting import proof
+
+    try:
+        if proof.automatic_due():
+            return
+        message = (
+            f"The Parallel Run of {_say(view['started_at'])} to {_say(view['planned_end'])}"
+            " is frozen. Run the Proof Report to include it."
+        )
+        for principal in holders("platform.write"):
+            notices.notify(
+                principal,
+                proof.KIND.notice_kind,
+                "A Parallel Run is frozen",
+                message,
+                link="/report?kind=proof",
+            )
+    except Exception:  # noqa: BLE001 - the freeze is already stored
+        logger.warning("The Parallel Run freeze notice was not sent", exc_info=True)
 
 
 def delete_tickets(run_id: str, user_id: str) -> dict[str, Any]:
@@ -398,6 +431,11 @@ def delete_tickets(run_id: str, user_id: str) -> dict[str, Any]:
                 ParallelRunArrival.run_id == run_id
             ).delete(synchronize_session=False)
             session.expire(row, ["arrivals"])
+            # A pulled source is not pulled again on its own: offer the Retry.
+            session.query(ParallelRunPull).filter(
+                ParallelRunPull.run_id == run_id
+            ).update({"failure": "The tickets were deleted."})
+            session.expire(row, ["pulls"])
         view = _view(row, now)
     _audit(
         user_id,

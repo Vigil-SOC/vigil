@@ -64,15 +64,28 @@ function isDay1(report: Loaded): report is Report {
   return !isProduction(report) && !isProof(report)
 }
 
-// evidence.proof: the start in force, the edition, and any edition skipped.
+type ProofRun = { start: string; end: string; label?: string; reason?: string | null }
+
+// A Parallel Run's own window, from evidence.proof.parallel_runs; a row without one is left out.
+function proofRun(row: unknown, label?: string): ProofRun[] {
+  const run = row as { window?: { start?: unknown; end?: unknown }; label?: unknown; freeze_reason?: unknown } | null
+  const { start, end } = run?.window ?? {}
+  if (typeof start !== 'string' || typeof end !== 'string') return []
+  return [{ start, end, label: typeof run?.label === 'string' ? run.label : label, reason: typeof run?.freeze_reason === 'string' ? run.freeze_reason : null }]
+}
+
+// evidence.proof: the start in force, the edition, any edition skipped, and the Parallel Runs it covers.
 function proofFacts(report: ProofReport): {
   startedAt: string | null
   edition: number | null
   skipped: { edition: number; reason: string }[]
+  frozenRuns: ProofRun[]
+  notFinal: ProofRun[]
 } {
   const body = report.evidence?.proof as
-    | { started_at?: unknown; edition?: unknown; skipped?: unknown }
+    | { started_at?: unknown; edition?: unknown; skipped?: unknown; parallel_runs?: { frozen?: unknown; not_final?: unknown } }
     | undefined
+  const runs = body?.parallel_runs
   const skipped = Array.isArray(body?.skipped)
     ? (body.skipped as { edition?: unknown; reason?: unknown }[]).flatMap((row) =>
         typeof row.edition === 'number' && typeof row.reason === 'string'
@@ -84,6 +97,8 @@ function proofFacts(report: ProofReport): {
     startedAt: typeof body?.started_at === 'string' ? body.started_at : null,
     edition: typeof body?.edition === 'number' ? body.edition : null,
     skipped,
+    frozenRuns: Array.isArray(runs?.frozen) ? runs.frozen.flatMap((row) => proofRun(row)) : [],
+    notFinal: proofRun(runs?.not_final),
   }
 }
 
@@ -1539,6 +1554,17 @@ export default function ReportScreen() {
         {proofInfo?.skipped.map((row) => (
           <p className="d1-meta" key={row.edition}>
             Skipped the {row.edition} day edition. {row.reason}
+          </p>
+        ))}
+        {proofInfo?.frozenRuns.map((run) => (
+          <p className="d1-meta" key={run.start}>
+            Parallel Run {reportStamp(run.start)} to {reportStamp(run.end)}, frozen
+            {run.reason === 'without_tickets' ? " without the analysts' tickets" : ''}.
+          </p>
+        ))}
+        {proofInfo?.notFinal.map((run) => (
+          <p className="d1-meta" key={run.start}>
+            Parallel Run {reportStamp(run.start)} to {reportStamp(run.end)}: {run.label}.
           </p>
         ))}
         {comparedAt && <p className="d1-meta">Compared with {reportStamp(comparedAt)}</p>}

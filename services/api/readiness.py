@@ -21,7 +21,7 @@ from core.integrations.credential_check import NotChecked, check_credentials, ha
 from core.integrations.health import polled_federation_id
 from core.integrations.readiness import NOT_READY, READY, evaluate
 from core.platform.process_health import ProcessHealth
-from core.reporting import capped_recheck, day1, production, proof
+from core.reporting import capped_recheck, day1, parallel_run_pull, production, proof
 from core.storage import source_health
 from core.storage.models import IntegrationConfig, SourceHealth
 from core.storage.unit_of_work import unit_of_work
@@ -53,8 +53,14 @@ async def run() -> None:
 
 
 async def tick(processes: ProcessHealth) -> None:
-    """One pass: the audit decision, a report when one is due, then at most one re-check."""
+    """One pass: the Parallel Run pull, the audit decision, a report when one is due, then at most one re-check."""
     state = await evaluate(processes)
+    # The Parallel Run's one pull per source: network calls, so outside the lock
+    # below, and before it so the + 7 edition sees the try.
+    try:
+        await parallel_run_pull.sweep()
+    except Exception:  # noqa: BLE001 - the readiness work below still runs
+        logger.exception("parallel run ticket pull failed")
     source_id, started, production_started, proof_started = await asyncio.to_thread(
         _commit, state
     )

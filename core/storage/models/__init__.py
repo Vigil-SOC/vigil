@@ -104,6 +104,7 @@ from core.storage.models.medic import (
 from core.storage.models.parallel_run import (
     ParallelRun,
     ParallelRunArrival,
+    ParallelRunPull,
     ParallelRunTicket,
 )
 from core.storage.models.recheck_review import RecheckReview
@@ -222,6 +223,7 @@ __all__ = [
     "MedicWatchState",
     "ParallelRun",
     "ParallelRunArrival",
+    "ParallelRunPull",
     "ParallelRunTicket",
     "ReportRecord",
     "ReportRun",

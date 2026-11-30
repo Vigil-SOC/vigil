@@ -1,5 +1,5 @@
 """Parallel Run: read under ``platform.read``, controls under ``platform.write``.
-The analysts' ticket upload and its delete are ``findings.write``, as every import is.
+The analysts' ticket upload, its delete and the pull's Retry are ``findings.write``, as every import is.
 
 A refusal is a 400 with its reason, never a 500.
 """
@@ -24,6 +24,7 @@ from core.ingestion.upload_spool import (
 from core.integrations.readiness import evaluate
 from core.platform.process_health import ProcessHealth
 from core.reporting import parallel_run as runs
+from core.reporting import parallel_run_pull as pull
 from core.reporting import parallel_run_tickets as tickets
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
@@ -35,6 +36,13 @@ ROUTER_META = RouterMeta(
     tags=["parallel-run"],
     auth=Auth.REQUIRED,
 )
+
+
+class PullTry(BaseModel):
+    source: str
+    tried_at: str
+    # Why the pull failed, with no credential in it; null when the last try worked.
+    failure: Optional[str] = None
 
 
 class ParallelRun(BaseModel):
@@ -51,6 +59,8 @@ class ParallelRun(BaseModel):
     freeze_reason: Optional[str] = None
     # The sources whose tickets have arrived.
     arrived: List[str]
+    # The connected pull's tries, one per pulled source.
+    pulls: List[PullTry] = []
 
 
 class TicketCounts(BaseModel):
@@ -60,6 +70,8 @@ class TicketCounts(BaseModel):
     closed: int
     closed_in_bulk: int
     closed_no_verdict: int
+    # Closed, but a Sentinel incident last modified after the cut-off: its close time is unknown.
+    close_unknown: int = 0
     # Rows left out, by reason: outside_window, no_creation_time, duplicate, unreadable.
     set_aside: Dict[str, int]
 
@@ -200,6 +212,20 @@ def freeze_parallel_run(
     """Freeze without the analysts' tickets, once the run is past its cut-off."""
     try:
         return runs.freeze_without_tickets(run_id, str(user.user_id))
+    except runs.Rejected as exc:
+        raise _refuse(exc) from None
+
+
+@router.post("/{run_id}/pull", response_model=ParallelRun)
+async def retry_pull(
+    run_id: str, user: User = Depends(require_permission("findings.write"))
+) -> Dict[str, Any]:
+    """Pull the analysts' tickets again from the run's connected sources that have not arrived.
+
+    A pull that fails again is not an error: the run stays waiting and its ``pulls`` say why.
+    """
+    try:
+        return await pull.retry(run_id, str(user.user_id))
     except runs.Rejected as exc:
         raise _refuse(exc) from None
 

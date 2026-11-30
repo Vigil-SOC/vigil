@@ -6,8 +6,9 @@ run row's ``edition`` (7 or 30) says which: a failed run has no record, and an
 edition is "once" when a run row of it exists, finished or not. It is keyed on
 the edition alone, so a start moved after the + 7 ran brings no second + 7.
 When more than one edition is due on one sweep only the latest runs, and its
-record names the skipped one. ``proof_on_demand`` is a person's run, with or
-without a start. The sweep calls :func:`consider` under the same lock as Day 1.
+record names the skipped one. The + 7 edition waits for an unfrozen Parallel
+Run (:func:`_waits`), and every record lists the runs frozen since the previous
+one. ``proof_on_demand`` is a person's run, with or without a start. The sweep calls :func:`consider` under the same lock as Day 1.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from core.config import is_demo_mode
-from core.reporting import production
+from core.reporting import parallel_run, production
 from core.reporting.checks import (
     DELIVERY,
     HISTORY_CAPPED,
@@ -47,6 +48,7 @@ from core.reporting.day1 import (
 from core.reporting.day1 import abandon as day1_abandon
 from core.reporting.day1 import producing_ids
 from core.reporting.enablement import disabled_module_ids
+from core.reporting.parallel_run_pull import pullable_sources
 from core.reporting.production import Kind
 from core.reporting.production_spend import spend as produce_spend
 from core.reporting.production_time import report as time_report
@@ -54,7 +56,7 @@ from core.reporting.proof_delivery import delivery
 from core.reporting.proof_track_record import track_record
 from core.reporting.proof_tuning import produce as produce_tuning_progress
 from core.reporting.proof_value import value
-from core.storage.models import ReportRecord, ReportRun
+from core.storage.models import ParallelRun, ReportRecord, ReportRun
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
 
@@ -77,6 +79,47 @@ _guard = threading.Lock()
 _pending: dict[str, dict[str, Any]] = {}
 
 
+# The + 7 edition waits for a Parallel Run no longer than this after the start.
+WAIT_DAYS = 8
+_IN_PROGRESS = "in progress, not final"
+_WAITING = "waiting for the analysts' tickets"
+
+
+def _ran(session: Session) -> list[int]:
+    return [
+        edition
+        for (edition,) in session.query(ReportRun.edition)
+        .filter(ReportRun.trigger == PROOF, ReportRun.edition.isnot(None))
+        .all()
+    ]
+
+
+def automatic_due() -> bool:
+    """Whether an automatic edition is still to come for the declared start."""
+    if _parse(production.read()["started_at"]) is None:
+        return False
+    with unit_of_work() as session:
+        return max(_ran(session), default=0) < max(EDITIONS)
+
+
+def _waits(session: Session, started: datetime, now: datetime) -> bool:
+    """Whether the + 7 edition holds for a Parallel Run: an unfrozen run whose cut-off
+    is by start + 8 days, until that cut-off has passed and every source that is pulled
+    has been tried once. A source that arrives by upload is never waited for."""
+    limit = started + timedelta(days=WAIT_DAYS)
+    if now >= limit:
+        return False
+    for run in session.query(ParallelRun).filter(ParallelRun.frozen_at.is_(None)):
+        if parallel_run.cutoff(run.planned_end) > limit:
+            continue
+        if now < parallel_run.cutoff(run.planned_end):
+            return True
+        tried = {p.source for p in run.pulls} | {a.source for a in run.arrivals}
+        if any(s not in tried for s in pullable_sources(list(run.sources or []))):
+            return True
+    return False
+
+
 def consider(
     session: Session, now: Optional[datetime] = None
 ) -> Optional[tuple[str, str]]:
@@ -91,13 +134,7 @@ def consider(
     started = _parse(declared["started_at"])
     if started is None:
         return None
-    ran = [
-        edition
-        for (edition,) in session.query(ReportRun.edition)
-        .filter(ReportRun.trigger == PROOF, ReportRun.edition.isnot(None))
-        .all()
-    ]
-    settled = max(ran, default=0)
+    settled = max(_ran(session), default=0)
     due = [
         edition
         for edition in EDITIONS
@@ -106,6 +143,8 @@ def consider(
     if not due:
         return None
     edition = max(due)
+    if edition == 7 and _waits(session, started, now):
+        return None
     skipped = [
         {
             "edition": earlier,
@@ -179,7 +218,11 @@ def build(facts: dict[str, Any], window_end: datetime) -> dict[str, Any]:
     started_at = facts["started_at"]
     end = _iso(window_end)
     evidence: dict[str, Any] = {
-        "proof": {**facts, "window": {"start": started_at, "end": end}}
+        "proof": {
+            **facts,
+            "window": {"start": started_at, "end": end},
+            "parallel_runs": parallel_runs(window_end),
+        }
     }
     disabled = disabled_module_ids()
     modules: list[str] = []
@@ -211,6 +254,63 @@ def build(facts: dict[str, Any], window_end: datetime) -> dict[str, Any]:
         "evidence": evidence,
         "preface": PREFACE if is_demo_mode() else None,
     }
+
+
+def _run_facts(run: ParallelRun) -> dict[str, Any]:
+    """A run with its own window, for the record. Never pooled with another's."""
+    return {
+        "run_id": run.run_id,
+        "window": {"start": _iso(run.started_at), "end": _iso(run.planned_end)},
+        "cutoff": _iso(parallel_run.cutoff(run.planned_end)),
+        "sources": list(run.sources or []),
+        "arrived": sorted(a.source for a in run.arrivals),
+        "frozen_at": _iso(run.frozen_at),
+        "freeze_reason": run.freeze_reason,
+    }
+
+
+def parallel_runs(window_end: datetime) -> dict[str, Any]:
+    """Every run frozen since the previous Proof run began, and the run not yet frozen.
+
+    ``frozen`` is each with its own window. ``not_final`` is the unfrozen run, marked
+    "in progress, not final" (open or in its grace period) or "waiting for the
+    analysts' tickets"; the next report after its freeze lists it.
+    """
+    with unit_of_work() as session:
+        previous = (
+            session.query(ReportRun.started_at)
+            .join(ReportRecord, ReportRecord.run_id == ReportRun.run_id)
+            .filter(
+                ReportRun.trigger.in_(KIND.triggers), ReportRun.started_at < window_end
+            )
+            .order_by(ReportRun.started_at.desc())
+            .first()
+        )
+        frozen = session.query(ParallelRun).filter(
+            ParallelRun.frozen_at.isnot(None), ParallelRun.frozen_at <= window_end
+        )
+        if previous is not None:
+            frozen = frozen.filter(ParallelRun.frozen_at > previous[0])
+        open_run = (
+            session.query(ParallelRun)
+            .filter(
+                ParallelRun.frozen_at.is_(None), ParallelRun.started_at <= window_end
+            )
+            .first()
+        )
+        not_final = None
+        if open_run is not None:
+            waiting = (
+                parallel_run.state_of(open_run, window_end) == parallel_run.WAITING
+            )
+            not_final = {
+                **_run_facts(open_run),
+                "label": _WAITING if waiting else _IN_PROGRESS,
+            }
+        return {
+            "frozen": [_run_facts(r) for r in frozen.order_by(ParallelRun.started_at)],
+            "not_final": not_final,
+        }
 
 
 def status() -> dict[str, Any]:

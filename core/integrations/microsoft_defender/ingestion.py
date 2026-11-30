@@ -363,6 +363,33 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
         logger.info(f"Read {len(rows)} resolved alerts from Microsoft Defender")
         return rows
 
+    async def fetch_window_history(
+        self, start: datetime, end: datetime
+    ) -> List[Dict[str, Any]]:
+        """Every alert created in ``start`` to ``end`` (naive UTC, ends included),
+        whatever its status, as ticket rows for a Parallel Run's own table. An
+        open alert has no ``closed_at``. Raises when credentials are missing or a
+        call fails."""
+        token = await asyncio.to_thread(self._get_access_token)
+        if not token:
+            raise RuntimeError("Microsoft Defender credentials are not configured")
+        params = {
+            "$filter": (
+                f"createdDateTime ge {_odata_time(start)}"
+                f" and createdDateTime le {_odata_time(end)}"
+            ),
+            "$top": _ALERTS_PAGE,
+        }
+        alerts = await asyncio.to_thread(_graph_pages, token, params)
+        rows = [self._history_row(a) for a in alerts if not _is_sentinel(a)]
+        for row in rows:
+            # "unknown" is where nobody classified it: closed with no verdict.
+            if str(row.get("disposition") or "").casefold() == "unknown":
+                row["disposition"] = None
+        rows.sort(key=lambda r: _created({"createdDateTime": r.get("opened_at")}))
+        logger.info(f"Read {len(rows)} alerts in the window from Microsoft Defender")
+        return rows
+
     async def fetch_alert(self, alert_id: str) -> Optional[Dict[str, Any]]:
         """One alert by its stored id, or None when Graph no longer holds it."""
         token = await asyncio.to_thread(self._get_access_token)
