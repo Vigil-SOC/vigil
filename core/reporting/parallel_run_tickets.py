@@ -10,8 +10,9 @@ instruction; no route returns it, only counts.
 from __future__ import annotations
 
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -34,6 +35,14 @@ from core.reporting.parallel_run import cutoff, naive_utc, set_aside_reason
 from core.storage.models import ParallelRun, ParallelRunTicket
 
 TEXT_CAP = 20_000
+
+
+def _utc(when: Optional[datetime]) -> Optional[datetime]:
+    """``when`` as naive UTC; None if absent or too far out to convert."""
+    try:
+        return naive_utc(when) if when else None
+    except (OverflowError, ValueError):
+        return None
 
 
 def read_rows(file_path: Path, fmt: str) -> List[Any]:
@@ -74,8 +83,11 @@ def store(
     limit = cutoff(run.planned_end)
     seen = set()
     for index, row in enumerate(clean):
-        ticket_id = _ticket_id(row) or "row-" + _row_hash(row)
-        created = parse_time(_first(row, _OPENED_KEYS))
+        # Id-less rows that differ only in who closed them are two tickets.
+        ticket_id = (_ticket_id(row) or "row-" + _row_hash(tickets[index])).replace(
+            "\x00", ""
+        )
+        created = _utc(parse_time(_first(row, _OPENED_KEYS)))
         reason = set_aside_reason(run.started_at, run.planned_end, created)
         if reason is None and ticket_id in seen:
             reason = "duplicate"
@@ -83,8 +95,7 @@ def store(
             aside[reason] += 1
             continue
         seen.add(ticket_id)
-        closed = parse_time(row.get("closed_at"))
-        closed = naive_utc(closed) if closed else None
+        closed = _utc(parse_time(row.get("closed_at")))
         if closed is not None and closed > limit:
             closed = None  # closed after the cut-off: still open for the run
         raw = _raw_key(row.get("disposition"))
@@ -101,7 +112,9 @@ def store(
                 )
             )
         ] += 1
-        ids = list(dict.fromkeys(ref[:500] for ref in _alert_ids(row)))
+        ids = list(
+            dict.fromkeys(ref[:500].replace("\x00", "") for ref in _alert_ids(row))
+        )
         text = "\n".join(
             str(v) for v in (row.get("description"), _first(row, _NOTE_KEYS)) if v
         )
@@ -111,7 +124,7 @@ def store(
                 source=source,
                 ticket_id=ticket_id[:500],
                 alert_ids=ids,
-                created_at=naive_utc(created),
+                created_at=created,
                 closed_at=closed,
                 closed_approximate=closed is not None and closed_approximate(row),
                 category=category_value(category, raw) if category else None,
