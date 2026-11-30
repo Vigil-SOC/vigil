@@ -14095,6 +14095,8 @@ export interface components {
             listed?: number | null;
             /** Never Connected */
             never_connected?: number | null;
+            /** Nothing To Match */
+            nothing_to_match?: number | null;
             /** Outside */
             outside?: number | null;
             /** Over 30 Days */
@@ -14111,6 +14113,8 @@ export interface components {
             state?: string | null;
             /** Undeclared */
             undeclared?: number | null;
+            /** Unmatched */
+            unmatched?: number | null;
             /** Unowned */
             unowned?: number | null;
             /** Unseen */

@@ -483,6 +483,72 @@ async def _connect(server: str, deadline: float) -> Tuple[Optional[Any], Reason]
     return _registry, ("", "")
 
 
+class ListStop(Exception):
+    """Why a listing stopped. Names a tool or a cause, never a record."""
+
+
+# Reasons safe to show: none carries a URL, an error body or a record.
+_LIST_SAFE = ("not_configured", "not_enabled", "no_client", "timeout")
+
+
+async def list_pages(source: Source, blocked: Dict[str, "Reason"], deadline: float):
+    """Each page of ``source``'s listing part (#5426) as (first page of its call,
+    records, the total the answer states or None). The class check is ``_plan``'s,
+    made at each call; pages are not charged to ``calls_per_minute``, which
+    guards triage. Raises ListStop."""
+    from core.agents.mcp_tools import MCPFailure, execute_mcp_tool, row_error
+    from core.integrations import bindings
+
+    listing = source.facts["list"]
+    tools = [
+        f"{source.server}_{t}" for t in bindings.list_tools(source.facts, source.tool)
+    ]
+    if why := next((blocked[t] for t in tools if t in blocked), None):
+        raise ListStop(why[1])
+    registry, reason = await _connect(source.server, deadline)
+    if registry is None:
+        raise ListStop(reason[1] if reason[0] in _LIST_SAFE else "could not connect")
+    missing = [t for t in tools if t not in set(registry.get_tool_names())]
+    if missing:
+        raise ListStop(f"does not offer {', '.join(missing)}")
+    page = listing["page"]
+    for call in listing["calls"]:
+        tool = f"{source.server}_{call['tool'] or source.tool}"
+        offset = 0
+        while True:
+            if not _left(deadline):
+                raise ListStop("the read's budget ran out")
+            args = {**call["args"], page["limit"]: page["size"], page["offset"]: offset}
+            try:
+                rows, handled = await execute_mcp_tool(
+                    tool, args, max(0.1, _left(deadline)), registry
+                )
+                if row_error(rows):
+                    raise MCPFailure("backend_error", "")
+            except MCPFailure as exc:
+                raise ListStop(f"{tool} failed ({exc.kind})") from None
+            if not handled:
+                raise ListStop(f"{tool} could not be called")
+            head = rows[0] if rows and isinstance(rows[0], dict) else {}
+            if listing["rows"] not in head:
+                raise ListStop(f"{tool} answered with no {listing['rows']}")
+            records = bindings.fact_records(listing, rows)
+            total = bindings._at(head, listing["total"]) if listing["total"] else None
+            total = (
+                total
+                if isinstance(total, int) and not isinstance(total, bool)
+                else None
+            )
+            yield offset == 0, records, total
+            offset += len(records)
+            # With a stated total, page to it (a server may serve fewer than
+            # asked); without one, a short page is the last.
+            if not records or (
+                offset >= total if total is not None else len(records) < page["size"]
+            ):
+                break
+
+
 def _refused(detail: str) -> bool:
     """A source turning down this one entity (a malformed name), not failing."""
     lowered = detail.lower()

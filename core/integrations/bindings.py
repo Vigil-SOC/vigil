@@ -15,6 +15,7 @@ or a carrier.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from dataclasses import dataclass
@@ -710,10 +711,10 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
         return None
     if not isinstance(raw, dict):
         raise InvalidBinding("a fact read is an object: label and kinds")
-    unknown = set(raw) - {"label", "kinds"}
+    unknown = set(raw) - {"label", "kinds", "list"}
     if unknown:
         raise InvalidBinding(
-            f"the fact read has {sorted(unknown)[0]!r}; label or kinds"
+            f"the fact read has {sorted(unknown)[0]!r}; label, kinds or list"
         )
     label = raw.get("label")
     if not isinstance(label, str) or not label.strip():
@@ -730,13 +731,102 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
         if not isinstance(calls, list) or not calls:
             raise InvalidBinding(f"kinds.{kind} needs a list of calls")
         out[kind] = [_fact_call(c, f"kinds.{kind}[{i}]") for i, c in enumerate(calls)]
-    return {"label": label.strip(), "kinds": out}
+    read: Dict[str, Any] = {"label": label.strip(), "kinds": out}
+    if raw.get("list") is not None:
+        read["list"] = _fact_list(raw["list"])
+    return read
+
+
+def _fact_list(raw: Any) -> Dict[str, Any]:
+    """The listing part (#5426): what the Day 1 site module pages through to
+    count a system of record's records. {calls: [{tool?, args}], page: {limit,
+    offset, size}, rows, total?, names, addresses}; names and addresses are
+    paths into each record, read as Entity Keys and never stored."""
+    where = "list"
+    if not isinstance(raw, dict):
+        raise InvalidBinding("list is an object: calls, page, rows, names, addresses")
+    unknown = set(raw) - {"calls", "page", "rows", "total", "names", "addresses"}
+    if unknown:
+        raise InvalidBinding(f"list has {sorted(unknown)[0]!r}")
+    calls = raw.get("calls")
+    if not isinstance(calls, list) or not calls:
+        raise InvalidBinding("list needs calls: one per kind of record")
+    out_calls = []
+    for i, call in enumerate(calls):
+        at = f"list.calls[{i}]"
+        if not isinstance(call, dict) or set(call) - {"tool", "args"}:
+            raise InvalidBinding(f"{at} is {{tool?, args}}")
+        tool = call.get("tool")
+        if tool is not None and not _name(tool):
+            raise InvalidBinding(f"{at}: tool must be a bare tool name of the server")
+        args = call.get("args") or {}
+        if not isinstance(args, dict):
+            raise InvalidBinding(f"{at}: args must map argument names to values")
+        _template(args, f"{at}.args")
+        if "{value}" in json.dumps(args):
+            raise InvalidBinding(f"{at}: a listing has no {{value}} to fill in")
+        out_calls.append({"tool": tool, "args": args})
+    page = raw.get("page")
+    if (
+        not isinstance(page, dict)
+        or set(page) != {"limit", "offset", "size"}
+        or not (_name(page["limit"]) and _name(page["offset"]))
+        or not isinstance(page["size"], int)
+        or isinstance(page["size"], bool)
+        or page["size"] < 1
+    ):
+        raise InvalidBinding(
+            f"{where}.page is {{limit, offset, size}}: two argument names and a page size"
+        )
+    rows, total = raw.get("rows"), raw.get("total")
+    if not _name(rows):
+        raise InvalidBinding(f"{where}.rows must name the list the answer holds")
+    if total is not None and not _name(total):
+        raise InvalidBinding(f"{where}.total must be a dotted path")
+    out: Dict[str, Any] = {"calls": out_calls, "page": dict(page), "rows": rows}
+    out["total"] = total
+    for part in ("names", "addresses"):
+        paths = _paths(raw.get(part), f"{where}.{part}")
+        for text in paths:
+            if word := never_stored(text):
+                raise InvalidBinding(
+                    f"{where}.{part} names {text!r}, and entity facts never stores {word}"
+                )
+        out[part] = paths
+    return out
 
 
 def fact_tools(facts: Dict[str, Any], tool: str) -> List[str]:
     """Every bare tool ``facts`` calls, the bound ``tool`` for a call naming none."""
     calls = [c for cs in facts["kinds"].values() for c in cs]
+    calls += (facts.get("list") or {}).get("calls", [])
     return list(dict.fromkeys(c["tool"] or tool for c in calls))
+
+
+def list_tools(facts: Dict[str, Any], tool: str) -> List[str]:
+    """Every bare tool the listing part calls."""
+    calls = (facts.get("list") or {}).get("calls", [])
+    return list(dict.fromkeys(c["tool"] or tool for c in calls))
+
+
+def list_keys(listing: Dict[str, Any], record: Any) -> Tuple[List[str], List[str]]:
+    """A listed record's names and addresses; an address with a mask is read
+    without it."""
+
+    def values(paths: List[str]) -> List[str]:
+        out: List[str] = []
+        for path in paths:
+            v = _kept(_at(record, path))
+            out += [
+                str(x)
+                for x in (v if isinstance(v, list) else [v])
+                if x not in (None, "")
+            ]
+        return out
+
+    return values(listing["names"]), [
+        a.split("/", 1)[0] for a in values(listing["addresses"])
+    ]
 
 
 def fact_args(call: Dict[str, Any], value: str) -> Dict[str, Any]:

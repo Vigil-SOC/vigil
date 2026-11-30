@@ -74,6 +74,7 @@ from core.reporting.history_sections import produce as produce_history
 from core.reporting.selection import SelectionError, SelectionView, read_view
 from core.reporting.site_report import CHECK_IDS as SITE_CHECKS
 from core.reporting.site_report import produce as produce_site
+from core.reporting.site_report import read_listings as _read_listings
 from core.storage.models import ReportRecord, ReportRun, SystemConfig, User
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
@@ -183,13 +184,15 @@ def finish(
     actor_id: Optional[str],
     state: dict,
     gateway: Optional[tuple] = None,
+    listings: Optional[list] = None,
 ) -> str:
     """Build the record for a committed start and insert it. Clears the running mark.
 
-    ``gateway`` is :func:`read_gateway`'s answer, read on the event loop.
+    ``gateway`` is :func:`read_gateway`'s answer and ``listings``
+    :func:`read_listings`', both read on the event loop.
     """
     try:
-        built = build(state, gateway)
+        built = build(state, gateway, listings)
         return _insert_record(run_id, trigger, actor_id, built)
     finally:
         _clear(run_id)
@@ -240,8 +243,9 @@ async def run_on_demand(
     if begun is not None and not begun.done():
         begun.set_result(run_id)
     gateway = await read_gateway()
+    listings = await read_listings()
     record_id = await asyncio.to_thread(
-        finish, run_id, ON_DEMAND, actor_id, state, gateway
+        finish, run_id, ON_DEMAND, actor_id, state, gateway, listings
     )
     await asyncio.to_thread(notify_finished, ON_DEMAND, actor_id, record_id)
     return record_id
@@ -261,7 +265,22 @@ async def read_gateway() -> tuple:
         return None, None
 
 
-def build(state: dict, gateway: Optional[tuple] = None) -> dict[str, Any]:
+async def read_listings() -> Optional[list]:
+    """What each bound system of record lists, as Entity Keys, for the site
+    module. Read here on the event loop because MCP sessions are loop-bound;
+    only when the site module is switched on."""
+    try:
+        if SITE.id in await asyncio.to_thread(disabled_module_ids):
+            return None
+        return await _read_listings()
+    except Exception as exc:  # noqa: BLE001 - the site module still runs
+        logger.error("Day 1 Report could not read listings: %s", type(exc).__name__)
+        return None
+
+
+def build(
+    state: dict, gateway: Optional[tuple] = None, listings: Optional[list] = None
+) -> dict[str, Any]:
     """Each module that is switched on.
 
     A listed id is left out, and ``modules`` names only what ran. Daemon,
@@ -310,7 +329,7 @@ def build(state: dict, gateway: Optional[tuple] = None) -> dict[str, Any]:
         checks.extend(produce_estate(sources, health_failed))
     if SITE.id not in disabled:
         modules.append(SITE.id)
-        checks.extend(_site(sources, health_failed, evidence))
+        checks.extend(_site(sources, health_failed, evidence, listings))
     _append_history(modules, evidence, disabled)
     _append_capped(modules, evidence, disabled)
     if FORECAST.id not in disabled:
@@ -326,12 +345,15 @@ def build(state: dict, gateway: Optional[tuple] = None) -> dict[str, Any]:
 
 
 def _site(
-    sources: Optional[list], health_failed: bool, evidence: dict[str, Any]
+    sources: Optional[list],
+    health_failed: bool,
+    evidence: dict[str, Any],
+    listings: Optional[list] = None,
 ) -> list[dict[str, Any]]:
-    """The declared site against what Wazuh, CrowdStrike and Defender list.
-    A failure is not checked."""
+    """The declared site against what Wazuh, CrowdStrike and Defender list,
+    and what each bound system of record lists. A failure is not checked."""
     try:
-        checks, evidence[SITE.id] = produce_site(sources, health_failed)
+        checks, evidence[SITE.id] = produce_site(sources, health_failed, listings)
         return checks
     except Exception as exc:  # noqa: BLE001 - the report still completes
         logger.error("Day 1 Report could not read the site: %s", type(exc).__name__)
