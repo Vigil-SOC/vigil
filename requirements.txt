@@ -22,7 +22,7 @@ aiohttp>=3.14.5
 # Core declared transitive deps
 pydantic>=2.0.0
 pydantic-settings>=2.16.2
-PyYAML>=6.0.3
+PyYAML>=6.0.4
 
 # Web Backend
 # 0.129.0 is the first release with Depends(scope=...), which the per-request
