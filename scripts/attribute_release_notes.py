@@ -250,8 +250,11 @@ def rewrite_changelog_section(
 
 class GitHubClient:
     def __init__(self, token: str, api_base: str = "https://api.github.com") -> None:
+        base = api_base.rstrip("/")
+        if not base.startswith("https://"):
+            raise ValueError(f"api_base must use https://, got {api_base!r}")
         self.token = token
-        self.api_base = api_base.rstrip("/")
+        self.api_base = base
 
     def request(
         self,
@@ -273,7 +276,7 @@ class GitHubClient:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=30) as resp:  # nosec B310
                 raw = resp.read().decode("utf-8")
                 return json.loads(raw) if raw else None
         except urllib.error.HTTPError as exc:
