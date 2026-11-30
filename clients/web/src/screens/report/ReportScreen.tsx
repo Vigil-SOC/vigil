@@ -871,9 +871,10 @@ function pct(value: number): string {
   return Math.abs(shown - rounded) < 0.05 ? `${rounded}%` : `${shown.toFixed(1)}%`
 }
 
-/** Under 20 the share is the count. At 20 or above, the count and the range. */
+/** Under 20 the share is the count, and a zero adds its upper bound. At 20 or above, the count and the range. */
 function countShare(k: number, n: number, low: number | null, high: number | null): string {
   if (low == null || high == null) return `${k} of ${n}`
+  if (n < 20) return `${k} of ${n}. Upper bound ${pct(high)}`
   const point = n > 0 ? pct(k / n) : '0%'
   return `${k} of ${n}, ${point} (${pct(low)}–${pct(high)})`
 }

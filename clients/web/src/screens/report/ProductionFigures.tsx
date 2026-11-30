@@ -29,7 +29,7 @@ const CONFIDENCE_TIP = {
 const AGREEMENT_TIP = {
   source: 'Closures in the window scored against the investigation, and the latest Day 1 Report',
   calculation:
-    'Under 20, a share is k of n. At 20 or above it is that count with a range. A close by Vigil alone is its own count.',
+    'Under 20, a share is k of n, and a zero adds its upper bound. At 20 or above it is that count with a range. A close by Vigil alone is its own count.',
   limit:
     "A case that names its readers is left out and counted. A person's view of a triage verdict is not recorded.",
 }
@@ -55,6 +55,7 @@ function pct(value: number): string {
 
 function share(figure: Figure): string {
   if (figure.low == null || figure.high == null) return `${figure.k} of ${figure.n}`
+  if (figure.n < 20) return `${figure.k} of ${figure.n}. Upper bound ${pct(figure.high)}`
   const point = figure.n > 0 ? pct(figure.k / figure.n) : '0%'
   return `${figure.k} of ${figure.n}, ${point} (${pct(figure.low)}–${pct(figure.high)})`
 }

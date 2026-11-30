@@ -281,6 +281,18 @@ def _copied_figure(figure: Any) -> Optional[dict[str, Any]]:
     kind = figure.get("kind")
     if kind not in ("measured", "estimated"):
         return None
+    low = figure.get("low") if isinstance(figure.get("low"), (int, float)) else None
+    high = figure.get("high") if isinstance(figure.get("high"), (int, float)) else None
+    # A copied zero under 20 gets its bound from the copied counts, not the stored one.
+    if (
+        low is None
+        and high is None
+        and figure["k"] == 0
+        and 0 < figure["n"] < MIN_JUDGED
+    ):
+        span = _wilson(0, figure["n"])
+        if span is not None:
+            low, high = span
     return {
         "label": label,
         "k": figure["k"],
@@ -301,12 +313,8 @@ def _copied_figure(figure: Any) -> Optional[dict[str, Any]]:
             if isinstance(figure.get("window_end"), str)
             else ""
         ),
-        "low": (
-            figure.get("low") if isinstance(figure.get("low"), (int, float)) else None
-        ),
-        "high": (
-            figure.get("high") if isinstance(figure.get("high"), (int, float)) else None
-        ),
+        "low": low,
+        "high": high,
     }
 
 
@@ -419,7 +427,7 @@ def _restricted_case():
 def _figure(
     label: str, k: int, n: int, definition: str, start: datetime, end: datetime
 ) -> dict[str, Any]:
-    """Under 20 the rate is the count. At 20 or above, the Wilson range, including zero."""
+    """Under 20 the rate is the count, and a zero adds its upper bound. At 20 or above, the Wilson range."""
     low = high = None
     kind = "measured"
     if n >= MIN_JUDGED:
@@ -427,6 +435,10 @@ def _figure(
         if span is not None:
             low, high = span
             kind = "estimated"
+    elif k == 0 and n > 0:
+        span = _wilson(0, n)
+        if span is not None:
+            low, high = span
     return {
         "label": label,
         "k": k,
