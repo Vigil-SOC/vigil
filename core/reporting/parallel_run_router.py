@@ -16,17 +16,17 @@ from starlette.concurrency import run_in_threadpool
 
 from core.auth.permissions import missing_permission, require_permission
 from core.deps import provide_process_health
+from core.ingestion.upload_spool import (
+    EXTENSION_FORMATS,
+    MAX_HISTORY_UPLOAD_BYTES,
+    spool_upload,
+)
 from core.integrations.readiness import evaluate
 from core.platform.process_health import ProcessHealth
 from core.reporting import parallel_run as runs
 from core.reporting import parallel_run_tickets as tickets
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
-from services.api.routers.ingestion import (
-    EXTENSION_FORMATS,
-    MAX_HISTORY_UPLOAD_BYTES,
-    _spool_upload,
-)
 
 router = APIRouter()
 
@@ -228,7 +228,7 @@ async def upload_tickets(
         fmt = EXTENSION_FORMATS.get(Path(name).suffix.lower())
         if fmt is None:
             raise runs.Rejected("Use a .json, .csv, .jsonl or .parquet file.")
-        path = await _spool_upload(file, f".{fmt}", MAX_HISTORY_UPLOAD_BYTES)
+        path = await spool_upload(file, f".{fmt}", MAX_HISTORY_UPLOAD_BYTES)
         try:
             try:
                 rows = await run_in_threadpool(tickets.read_rows, path, fmt)
