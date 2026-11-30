@@ -136,9 +136,12 @@ With no start nothing runs on its own. A person holding `platform.write` can
 run it at any time (`proof_on_demand`), and a section that needs a Production
 Start then reads "Not in production yet". Its modules are the figures from
 re-deciding a capped sample of earlier closures, time to first verdict and time to close, and spend, each
-covering the whole time since the start in force, and, on the + 30 edition and on demand only, tuning progress:
-each entry of the latest Day 1 and Production Start tuning lists, whether its rule changed or was
-switched off since the list, and how many of its re-checked closures Vigil also re-decided as not real. The page is `/report`, with
+covering the whole time since the start in force. The + 30 edition and an on-demand run add two more.
+Tuning progress: each entry of the latest Day 1 and Production Start tuning lists, whether its rule changed or was
+switched off since the list, and how many of its re-checked closures Vigil also re-decided as not real.
+Delivery: for each switched-on alert source, on how many of the last 30 days an alert arrived, the longest gap
+and the last arrival, with "needs a person" when none came in 7 days or a gap ran longer than 7.
+Push sources show their last arrival only. The page is `/report`, with
 `?kind=proof` for the latest record. It is unrelated to a detection's proof
 card.
 _Avoid_: Production Start Report (that one covers the first 48 hours)
