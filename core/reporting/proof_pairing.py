@@ -54,7 +54,9 @@ _IN_PROGRESS = "in progress, not final"
 _NEEDS_CASES = "Investigation verdicts need cases.read."
 _NEEDS_TEXT = "The analysts' close and ticket text need automation.read."
 _READ_FAILED = "not checked: could not read the Parallel Run pairing"
-_UUID = "'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'"
+_UUID = (
+    "'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'"
+)
 # The analysts' ticket, in the order a ticket that counts nowhere is named.
 _APART = ("open", "after_cutoff", "bulk", "approximate", "no_verdict")
 _SIDES = ("real", "not_real")
@@ -171,7 +173,9 @@ def _tickets(session: Session, run_id: str, limit: datetime) -> list[tuple]:
 def _vigil(word: Optional[str]) -> Optional[str]:
     if not word:
         return None
-    return "real" if word in _REAL else "not_real" if word in _NOT_REAL else "undetermined"
+    return (
+        "real" if word in _REAL else "not_real" if word in _NOT_REAL else "undetermined"
+    )
 
 
 def _alerts(session: Session, run: ParallelRun, bound: datetime) -> list[dict]:
@@ -324,7 +328,9 @@ def _pair(
         c["analysts"] = _side(c["statuses"])
     unpaired = _unpaired_tickets(session, rows, held, left)
     start, end = run.started_at, run.planned_end
-    shown = sorted(pairs, key=lambda p: _direction(p["triage"], p["analysts"]) == "agree")
+    shown = sorted(
+        pairs, key=lambda p: _direction(p["triage"], p["analysts"]) == "agree"
+    )
     return {
         "tickets": {
             "kept": len(rows),
@@ -348,7 +354,9 @@ def _pair(
         "unpaired_alerts": {
             "count": len(lone),
             "no_triage_verdict": sum(1 for a in lone if a["triage"] is None),
-            "no_tickets_from_source": sum(1 for a in lone if a["source"] not in arrived),
+            "no_tickets_from_source": sum(
+                1 for a in lone if a["source"] not in arrived
+            ),
         },
         "quiet": unpaired["gaps"],
         "per_source": _per_source(run, alerts, pairs, lone, rows, arrived, floors),
@@ -441,12 +449,12 @@ def _unpaired_tickets(
     lone = [
         (source, refs, made)
         for source, refs, _status, made in rows
-        if not any(
-            (source, key) in held for ref in refs for key in _keys(source, ref)
-        )
+        if not any((source, key) in held for ref in refs for key in _keys(source, ref))
     ]
     where: dict[str, set[str]] = defaultdict(set)
-    wanted = {key for source, refs, _ in lone for ref in refs for key in _keys(source, ref)}
+    wanted = {
+        key for source, refs, _ in lone for ref in refs for key in _keys(source, ref)
+    }
     ordered = sorted(wanted)
     for at in range(0, len(ordered), _CHUNK):
         for ext, source in session.execute(
@@ -459,7 +467,9 @@ def _unpaired_tickets(
     stretches: dict[tuple, int] = Counter()
     times: dict[str, list] = {}
     for source, refs, made in lone:
-        found = {s for ref in refs for k in _keys(source, ref) for s in where.get(k, ())}
+        found = {
+            s for ref in refs for k in _keys(source, ref) for s in where.get(k, ())
+        }
         if not refs:
             reasons["no_alert_id"] += 1
         elif any((source, k) in left for ref in refs for k in _keys(source, ref)):
