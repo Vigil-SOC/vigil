@@ -1,0 +1,243 @@
+import { InfoTip } from '../../shared/InfoTip'
+import { figureOf, share, type Figure } from './ProductionFigures'
+import { reportStamp } from './stamp'
+
+type LeftOut = { key: string; label: string; count: number; definition: string }
+type TakenOff = {
+  received: number
+  triage: Figure | null
+  cases: Figure | null
+  total: Figure | null
+  byPerson: number
+  unrecorded: number
+  leftOut: LeftOut[]
+  notChecked: string | null
+}
+type Cost = {
+  definition: string
+  floor: string
+  alerts: number
+  runs: number
+  calls: number
+  wallMs: number | null
+  wallUnrecorded: number
+  pricedRuns: number
+  unpricedRuns: number
+  dollars: number | null
+  zero: boolean
+  local: boolean
+  windowStart: string
+  windowEnd: string
+  windowLength: string
+  windowName: string
+  notChecked: string | null
+}
+type Body = {
+  notChecked: string | null
+  windowName: string
+  windowStart: string
+  windowEnd: string
+  windowLength: string
+  takenOff: TakenOff | null
+  cost: Cost | null
+  later: string
+}
+
+const TIP = {
+  source: 'Alerts stored in the window, their outcomes, and the investigation spend records of the same window',
+  calculation:
+    'A share is of all alerts received. Under 20 it is k of n, and from 20 it is that count with a 95% range. Cost per alert is investigation spend over the alerts given a first verdict in the window.',
+  limit:
+    'Nothing is typed in or projected. A person\'s dismissal is not counted as Vigil\'s. Triage spend is not recorded, so the cost is a floor. Alerts on restricted Cases are left out and counted.',
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+const text = (value: unknown): string | null => (typeof value === 'string' && value ? value : null)
+const num = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isFinite(value) ? value : null
+
+function noun(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`
+}
+
+function perAlert(value: number, alerts: number): string {
+  return (value / alerts).toFixed(2).replace(/0+$/, '').replace(/\.$/, '')
+}
+
+function money(value: number): string {
+  return `$${value.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')}`
+}
+
+function duration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const seconds = total % 60
+  if (hours > 0) return `${hours} h ${minutes} min`
+  if (minutes > 0) return seconds > 0 ? `${minutes} min ${seconds} s` : `${minutes} min`
+  return `${seconds} s`
+}
+
+function takenOffOf(value: unknown): TakenOff | null {
+  if (!isRecord(value)) return null
+  return {
+    received: num(value.received) ?? 0,
+    triage: figureOf(value.triage),
+    cases: figureOf(value.cases),
+    total: figureOf(value.total),
+    byPerson: num(value.dismissed_by_person) ?? 0,
+    unrecorded: num(value.dismissed_unrecorded) ?? 0,
+    leftOut: Array.isArray(value.left_out)
+      ? value.left_out.filter(isRecord).flatMap((row) =>
+          typeof row.key === 'string' && typeof row.label === 'string'
+            ? [{ key: row.key, label: row.label, count: num(row.count) ?? 0, definition: text(row.definition) ?? '' }]
+            : [],
+        )
+      : [],
+    notChecked: text(value.not_checked),
+  }
+}
+
+function costOf(value: unknown): Cost | null {
+  if (!isRecord(value)) return null
+  return {
+    definition: text(value.definition) ?? '',
+    floor: text(value.floor) ?? '',
+    alerts: num(value.alerts) ?? 0,
+    runs: num(value.runs) ?? 0,
+    calls: num(value.calls) ?? 0,
+    wallMs: num(value.wall_ms),
+    wallUnrecorded: num(value.wall_unrecorded) ?? 0,
+    pricedRuns: num(value.priced_runs) ?? 0,
+    unpricedRuns: num(value.unpriced_runs) ?? 0,
+    dollars: num(value.dollars),
+    zero: value.priced_at_zero === true,
+    local: value.local_model === true,
+    windowStart: text(value.window_start) ?? '',
+    windowEnd: text(value.window_end) ?? '',
+    windowLength: text(value.window_length) ?? '',
+    windowName: text(value.window_name) ?? '',
+    notChecked: text(value.not_checked),
+  }
+}
+
+function readBody(value: unknown): Body | null {
+  if (!isRecord(value)) return null
+  const window = isRecord(value.window) ? value.window : {}
+  return {
+    notChecked: text(value.not_checked),
+    windowName: text(window.name) ?? '',
+    windowStart: text(window.start) ?? '',
+    windowEnd: text(window.end) ?? '',
+    windowLength: text(window.length) ?? '',
+    takenOff: takenOffOf(value.taken_off),
+    cost: costOf(value.cost),
+    later: text(value.later) ?? '',
+  }
+}
+
+function FigureRow({ figure, window }: { figure: Figure; window: string }) {
+  return (
+    <div className="d1-row">
+      <p>
+        {figure.label}: {share(figure)}. {figure.kind === 'estimated' ? 'Estimated' : 'Measured'}.
+      </p>
+      <p className="d1-facts">
+        {figure.definition} Window {window}.
+      </p>
+    </div>
+  )
+}
+
+function TakenOffBlock({ body, window }: { body: TakenOff; window: string }) {
+  if (body.notChecked) return <p>{body.notChecked}</p>
+  return (
+    <>
+      <p className="d1-sub">Work taken off the team</p>
+      <p>
+        {noun(body.received, 'alert', 'alerts')} received. The alerts below were resolved with no person touching them.
+      </p>
+      <div className="d1-rows">
+        {body.triage && <FigureRow figure={body.triage} window={window} />}
+        {body.cases && <FigureRow figure={body.cases} window={window} />}
+        {body.total && <FigureRow figure={body.total} window={window} />}
+      </div>
+      <p className="d1-facts">
+        Not counted: {noun(body.byPerson, 'alert', 'alerts')} dismissed by a person. Counted apart, not claimed for Vigil:{' '}
+        {noun(body.unrecorded, 'dismissal', 'dismissals')} with no recorded marker.
+      </p>
+      <p className="d1-facts">
+        Left out: {body.leftOut.map((row) => `${row.label.toLowerCase()} ${row.count}`).join(', ')}.
+      </p>
+    </>
+  )
+}
+
+function CostBlock({ body }: { body: Cost }) {
+  if (body.notChecked) return <p>{body.notChecked}</p>
+  const window = `${reportStamp(body.windowStart)} to ${reportStamp(body.windowEnd)} (${body.windowLength}), ${body.windowName}`
+  const alerts = noun(body.alerts, 'alert', 'alerts')
+  const priced = body.dollars != null
+  // An unpriced run is never $0; a zero-priced model is stated as such.
+  const dollars = priced
+    ? body.zero
+      ? `priced at $0${body.local ? ' (local model)' : ''}`
+      : `${money(body.dollars! / Math.max(body.alerts, 1))} per alert on ${noun(body.pricedRuns, 'priced run', 'priced runs')}`
+    : 'unpriced'
+  return (
+    <>
+      <p className="d1-sub">Investigation spend per alert, a floor</p>
+      <p>
+        {noun(body.runs, 'investigation run', 'investigation runs')} in the window, {alerts} given a verdict.
+      </p>
+      {body.alerts === 0 && <p className="d1-quiet">No alert was given a verdict in the window, so there is no per-alert figure.</p>}
+      {body.alerts > 0 && (
+        <div className="d1-rows">
+          <div className="d1-row">
+            <p>
+              Per alert: {perAlert(body.runs, body.alerts)} runs, {perAlert(body.calls, body.alerts)} calls
+              {body.wallMs != null ? `, ${duration(body.wallMs / body.alerts)} of run time` : ', run time not recorded'}.
+              Measured.
+            </p>
+            <p>Money: {dollars}. Measured.</p>
+            {body.unpricedRuns > 0 && (
+              <p className="d1-facts">{noun(body.unpricedRuns, 'run', 'runs')} unpriced, so without a dollar figure.</p>
+            )}
+            {body.wallMs != null && body.wallUnrecorded > 0 && (
+              <p className="d1-facts">{noun(body.wallUnrecorded, 'run', 'runs')} with no recorded run time.</p>
+            )}
+            <p className="d1-facts">
+              {body.definition} Window {window}.
+            </p>
+          </div>
+        </div>
+      )}
+      <p className="d1-facts">{body.floor}</p>
+    </>
+  )
+}
+
+export function ValueSection({ evidence, title = 'Business value' }: { evidence: unknown; title?: string }) {
+  const body = readBody(evidence)
+  const window = body ? `${reportStamp(body.windowStart)} to ${reportStamp(body.windowEnd)} (${body.windowLength}), ${body.windowName}` : ''
+  return (
+    <section className="d1-card" aria-label={title}>
+      <div className="d1-card-head">
+        <h2>{title}</h2>
+        <InfoTip label="How business value is measured" align="start" {...TIP} />
+      </div>
+      {!body && <p className="d1-quiet">Nothing to report in this section.</p>}
+      {body?.notChecked && <p>{body.notChecked}</p>}
+      {body && !body.notChecked && (
+        <>
+          <p>Covers {window}.</p>
+          {body.takenOff && <TakenOffBlock body={body.takenOff} window={window} />}
+          {body.cost && <CostBlock body={body.cost} />}
+          {body.later && <p className="d1-facts">{body.later}</p>}
+        </>
+      )}
+    </section>
+  )
+}

@@ -1,0 +1,238 @@
+"""Business value in the Proof Report, from figures Vigil measures.
+
+Stored at ``evidence["proof.value"]``. Nothing is typed in and nothing is
+projected. Two figures:
+
+- (a) work taken off the team: alerts Vigil resolved with no person touching
+  them, as a count and a share of the alerts it received, triage and Cases
+  apart. The classifier and the shares are ``production_alerts``'s.
+- (d) cost per alert, a floor: investigation spend over alerts given a
+  verdict. Spend is ``production_spend``'s, investigations only.
+
+The window is the declared Production Start to the run's end. With no start it
+is the latest frozen Parallel Run's, named; with neither, "not in production
+yet". A failed read is "not checked"; the other modules still complete.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime
+from typing import Any, Optional
+
+from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE
+from core.reporting import parallel_run
+from core.reporting.checks import NOT_IN_PRODUCTION
+from core.reporting.day1 import _parse
+from core.reporting.model_price import is_local, model_price
+from core.reporting.production_alerts import PROBE, _share, _span, classified
+from core.reporting.production_spend import (
+    _gather,
+    _investigations,
+    _reason,
+    classify,
+)
+from core.storage.models import Finding
+from core.storage.unit_of_work import unit_of_work
+
+logger = logging.getLogger(__name__)
+
+_CHUNK = 5000
+_BASIS = "all alerts Vigil received in the window, without sample, probe and restricted-Case alerts"
+_TRIAGE_DEF = (
+    "Alerts the agent marked as noise at triage. A person's dismissal in the console"
+    " is not counted. A dismissal with no recorded marker is not claimed either."
+)
+_CASES_DEF = (
+    "Alerts on a Case closed without a person. A Case with no closure record"
+    " counts as closed without a person, so it is counted as Vigil's."
+)
+_TOTAL_DEF = "Dismissed at triage by the agent, plus on a Case closed without a person."
+_LEFT_OUT = (
+    ("restricted", "Restricted cases", "On a Case that names a reader."),
+    ("sample", "Sample alerts", "Vigil's sample alerts."),
+    ("probe", "Probe alerts", "Vigil's known-answer probes."),
+)
+_COST_DEF = (
+    "Investigation spend in the window over the alerts given a first verdict in the"
+    " window, without sample and probe alerts. Dollars come only from runs where"
+    " every call is priced."
+)
+_FLOOR = (
+    "A floor on what Vigil spent investigating, not its cost per alert: triage is"
+    " not recorded. Hunts and chat are not alert work, so they stay in the Spend"
+    " section's own totals."
+)
+_LATER = (
+    "Speed on the same alerts, and alerts the old process had not reached, appear"
+    " here once a Parallel Run has been paired."
+)
+_READ_FAILED = "not checked: could not read this figure."
+
+
+def value(started_at: Optional[str], window_end: datetime) -> dict[str, Any]:
+    """The body stored at ``evidence["proof.value"]``."""
+    try:
+        window = _window(started_at, window_end)
+        if window is None:
+            return {"not_checked": NOT_IN_PRODUCTION}
+        start, end, name, run_id = window
+        if end < start:
+            return {"not_checked": "not checked: the window ends before it starts."}
+        span = {**_span(start, end), "window_name": name}
+        return {
+            "window": {
+                "start": span["window_start"],
+                "end": span["window_end"],
+                "length": span["window_length"],
+                "name": name,
+                "parallel_run": run_id,
+            },
+            "taken_off": _guard(_taken_off, start, end, span),
+            "cost": _guard(_cost, start, end, span),
+            "later": _LATER,
+        }
+    except Exception as exc:  # noqa: BLE001 - the other modules still complete
+        logger.error("Proof Report could not read value: %s", type(exc).__name__)
+        return {
+            "not_checked": f"not checked: could not read business value ({type(exc).__name__})."
+        }
+
+
+def _guard(figure: Any, *args: Any) -> dict[str, Any]:
+    try:
+        return figure(*args)
+    except Exception as exc:  # noqa: BLE001 - one figure, not the section
+        logger.error("Proof Report value figure failed: %s", type(exc).__name__)
+        return {"not_checked": _READ_FAILED}
+
+
+def _window(
+    started_at: Optional[str], window_end: datetime
+) -> Optional[tuple[datetime, datetime, str, Optional[str]]]:
+    """``(start, end, name, run_id)``. A declared start wins over a frozen run."""
+    start, end = _parse(started_at), _parse(window_end)
+    if start is not None and end is not None:
+        return start, end, "since Production Start", None
+    run = parallel_run.latest_frozen()
+    if run is None:
+        return None
+    start, end = _parse(run["started_at"]), _parse(run["planned_end"])
+    if start is None or end is None:
+        return None
+    return start, end, "the latest frozen Parallel Run", run["run_id"]
+
+
+def _figure(
+    label: str, definition: str, k: int, n: int, span: dict[str, str]
+) -> dict[str, Any]:
+    return {
+        **_share(k, n),
+        "label": label,
+        "definition": f"{definition} Share of {_BASIS}.",
+        **span,
+    }
+
+
+def _taken_off(start: datetime, end: datetime, span: dict[str, str]) -> dict[str, Any]:
+    counted, left, states = classified(start, end)
+    ids = [finding_id for _source, finding_id in counted]
+    dismissed = [i for i in ids if states.get(i, ("waiting", None))[0] == "dismissed"]
+    kinds = _mark_kinds(dismissed)
+    by_agent = sum(1 for i in dismissed if kinds.get(i) == "agent")
+    by_person = sum(1 for i in dismissed if kinds.get(i) == "analyst")
+    unrecorded = len(dismissed) - by_agent - by_person
+    on_cases = sum(
+        1 for i in ids if states.get(i, ("waiting", None))[0] == "resolved_auto"
+    )
+    n = len(ids)
+    return {
+        "received": n,
+        "triage": _figure("Dismissed at triage", _TRIAGE_DEF, by_agent, n, span),
+        "cases": _figure(
+            "On a Case closed without a person", _CASES_DEF, on_cases, n, span
+        ),
+        "total": _figure(
+            "Resolved with no person touching them",
+            _TOTAL_DEF,
+            by_agent + on_cases,
+            n,
+            span,
+        ),
+        "dismissed_by_person": by_person,
+        "dismissed_unrecorded": unrecorded,
+        "left_out": [
+            {
+                "key": key,
+                "label": label,
+                "count": sum(counter[key] for counter in left.values()),
+                "definition": definition,
+            }
+            for key, label, definition in _LEFT_OUT
+        ],
+    }
+
+
+def _mark_kinds(finding_ids: list[str]) -> dict[str, Optional[str]]:
+    kinds: dict[str, Optional[str]] = {}
+    with unit_of_work() as session:
+        for at in range(0, len(finding_ids), _CHUNK):
+            rows = session.query(
+                Finding.finding_id, Finding.noise_marked_by_kind
+            ).filter(Finding.finding_id.in_(finding_ids[at : at + _CHUNK]))
+            kinds.update(rows)
+    return kinds
+
+
+def _cost(start: datetime, end: datetime, span: dict[str, str]) -> dict[str, Any]:
+    with unit_of_work() as session:
+        runs = _investigations(session, start, end)
+        alerts = int(
+            session.query(Finding.finding_id)
+            .filter(
+                Finding.first_verdict_at >= start,
+                Finding.first_verdict_at <= end,
+                Finding.data_source.notin_([SAMPLE_DATA_SOURCE, PROBE]),
+            )
+            .count()
+        )
+        source, provider_type = model_price(session)
+    base = {
+        "label": "Investigation spend per alert, a floor",
+        "definition": _COST_DEF,
+        "floor": _FLOOR,
+        "triage": "Triage is not recorded.",
+        "alerts": alerts,
+        **span,
+    }
+    try:
+        results = asyncio.run(_gather([run.run_id for run in runs if run.run_id]))
+    except Exception as exc:  # noqa: BLE001 - the agent layer, not the other figure
+        logger.error("Proof Report value could not read spend: %s", type(exc).__name__)
+        return {**base, "not_checked": _reason(exc)}
+    errors = [item for item in results if isinstance(item, Exception)]
+    if results and len(errors) == len(results):
+        return {**base, "not_checked": _reason(errors[0])}
+    priced, unpriced, partial, no_calls, unread = classify(runs, results)
+    rows = priced + unpriced + partial
+    walls = [row["wall_ms"] for row in rows if isinstance(row.get("wall_ms"), int)]
+    zero = source == "zero"
+    body: dict[str, Any] = {
+        **base,
+        "runs": len(rows),
+        "calls": sum(int(row["calls"]) for row in rows),
+        "wall_ms": sum(walls) if walls else None,
+        "wall_recorded": len(walls),
+        "wall_unrecorded": len(rows) - len(walls),
+        "priced_runs": len(priced),
+        "unpriced_runs": len(unpriced) + len(partial),
+        "no_calls": no_calls,
+        "unread": unread,
+        "dollars": (
+            round(sum(float(row["cost_usd"]) for row in priced), 4) if priced else None
+        ),
+        "priced_at_zero": zero,
+        "local_model": zero and is_local(provider_type),
+    }
+    return body

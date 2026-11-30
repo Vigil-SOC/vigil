@@ -105,6 +105,19 @@ def latest() -> Optional[dict[str, Any]]:
         return _view(row, now) if row is not None else None
 
 
+def latest_frozen() -> Optional[dict[str, Any]]:
+    """The newest frozen run, or None."""
+    now = utcnow()
+    with unit_of_work() as session:
+        row = (
+            session.query(ParallelRun)
+            .filter(ParallelRun.frozen_at.isnot(None))
+            .order_by(ParallelRun.started_at.desc())
+            .first()
+        )
+        return _view(row, now) if row is not None else None
+
+
 def start_refusal(state: dict) -> Optional[str]:
     """Why a run cannot start on this install, or None. Only a pass on all three allows it."""
     for check in (_service_check(state), _triage_check(), _source_check(state)):

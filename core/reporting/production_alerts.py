@@ -128,7 +128,17 @@ def quiet(
         return [_check("production.quiet", NOT_CHECKED, reason)], None
 
 
-def _alerts(start: datetime, end: datetime) -> dict[str, Any]:
+def classified(
+    start: datetime, end: datetime
+) -> tuple[
+    list[tuple[str, str]], dict[str, Counter], dict[str, tuple[str, Optional[str]]]
+]:
+    """Every alert stored in the window: ``(counted, left_out, states)``.
+
+    ``counted`` is ``(data_source, finding_id)`` for each alert in a group.
+    ``left_out`` counts sample, probe and restricted-case alerts per source.
+    ``states`` is ``finding_states`` for the counted alerts.
+    """
     with unit_of_work() as session:
         rows = (
             session.query(Finding.finding_id, Finding.data_source)
@@ -164,6 +174,11 @@ def _alerts(start: datetime, end: datetime) -> dict[str, Any]:
             left[source]["restricted"] += 1
         else:
             counted.append((source, finding_id))
+    return counted, left, states
+
+
+def _alerts(start: datetime, end: datetime) -> dict[str, Any]:
+    counted, left, states = classified(start, end)
     triage_ids = [
         finding_id
         for _source, finding_id in counted

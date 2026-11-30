@@ -117,18 +117,7 @@ def _load(
     start: datetime, end: datetime
 ) -> tuple[list[_Run], list[str], dict[str, int], dict[str, Any]]:
     with unit_of_work() as session:
-        investigations = (
-            session.query(
-                Investigation.investigation_id,
-                Investigation.started_at,
-                Investigation.completed_at,
-            )
-            .filter(
-                Investigation.created_at >= start,
-                Investigation.created_at <= end,
-            )
-            .all()
-        )
+        investigations = _investigations(session, start, end)
         hunts = (
             session.query(
                 WorkflowRun.run_id,
@@ -165,15 +154,7 @@ def _load(
             "chat": _count_before(session, Conversation, start),
         }
         forecast = _forecast(session, len(investigations), start, end)
-    runs = [
-        _Run(
-            "investigation",
-            row.investigation_id,
-            investigation_run_id(row.investigation_id),
-            _wall(row.started_at, row.completed_at),
-        )
-        for row in investigations
-    ]
+    runs = list(investigations)
     runs.extend(
         _Run(
             "hunt",
@@ -184,6 +165,27 @@ def _load(
         for row in hunts
     )
     return runs, chat_ids, before, forecast
+
+
+def _investigations(session: Session, start: datetime, end: datetime) -> list[_Run]:
+    rows = (
+        session.query(
+            Investigation.investigation_id,
+            Investigation.started_at,
+            Investigation.completed_at,
+        )
+        .filter(Investigation.created_at >= start, Investigation.created_at <= end)
+        .all()
+    )
+    return [
+        _Run(
+            "investigation",
+            row.investigation_id,
+            investigation_run_id(row.investigation_id),
+            _wall(row.started_at, row.completed_at),
+        )
+        for row in rows
+    ]
 
 
 def _count_before(session: Session, model: Any, start: datetime) -> int:
@@ -288,36 +290,7 @@ def _body(
     start: datetime,
     end: datetime,
 ) -> dict[str, Any]:
-    pending = iter(results)
-    priced: list[dict[str, Any]] = []
-    unpriced: list[dict[str, Any]] = []
-    partial: list[dict[str, Any]] = []
-    no_calls = 0
-    unread = 0
-    for run in runs:
-        if run.run_id is None:
-            unread += 1
-            continue
-        item = next(pending)
-        if isinstance(item, Exception) or item is None:
-            if item is None:
-                no_calls += 1
-            else:
-                unread += 1
-            continue
-        row = _row(run, item)
-        calls = row["calls"]
-        unpriced_calls = int(item["unpriced_calls"])
-        if calls > 0 and unpriced_calls == 0:
-            row["cost_usd"] = _money(float(item["cost_usd"]))
-            priced.append(row)
-        elif calls > 0 and unpriced_calls >= calls:
-            unpriced.append(row)
-        elif calls > 0:
-            row["unpriced_calls"] = unpriced_calls
-            partial.append(row)
-        else:
-            no_calls += 1
+    priced, unpriced, partial, no_calls, unread = classify(runs, results)
     span = _span(start, end)
     with unit_of_work() as session:
         source, provider_type = model_price(session)
@@ -355,6 +328,43 @@ def _body(
         },
         "forecast": forecast,
     }
+
+
+def classify(
+    runs: list[_Run], results: list[Any]
+) -> tuple[list[dict], list[dict], list[dict], int, int]:
+    """Sort each run's spend read: wholly priced, unpriced, partly priced, no calls, unread."""
+    pending = iter(results)
+    priced: list[dict[str, Any]] = []
+    unpriced: list[dict[str, Any]] = []
+    partial: list[dict[str, Any]] = []
+    no_calls = 0
+    unread = 0
+    for run in runs:
+        if run.run_id is None:
+            unread += 1
+            continue
+        item = next(pending)
+        if isinstance(item, Exception) or item is None:
+            if item is None:
+                no_calls += 1
+            else:
+                unread += 1
+            continue
+        row = _row(run, item)
+        calls = row["calls"]
+        unpriced_calls = int(item["unpriced_calls"])
+        if calls > 0 and unpriced_calls == 0:
+            row["cost_usd"] = _money(float(item["cost_usd"]))
+            priced.append(row)
+        elif calls > 0 and unpriced_calls >= calls:
+            unpriced.append(row)
+        elif calls > 0:
+            row["unpriced_calls"] = unpriced_calls
+            partial.append(row)
+        else:
+            no_calls += 1
+    return priced, unpriced, partial, no_calls, unread
 
 
 def _row(run: _Run, item: dict[str, Any]) -> dict[str, Any]:
