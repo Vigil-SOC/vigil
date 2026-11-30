@@ -855,6 +855,16 @@ export const parallelRunApi = {
   extend: (id: string, length_days: number) =>
     api.post<Schema<'ParallelRun'>>(`/parallel-run/${encodeURIComponent(id)}/extend`, { length_days }),
   freeze: (id: string) => api.post<Schema<'ParallelRun'>>(`/parallel-run/${encodeURIComponent(id)}/freeze`),
+  /** The analysts' export for one of the run's sources; the response carries counts only. */
+  uploadTickets: (id: string, source: string, file: File) => {
+    const form = new FormData()
+    form.append('source', source)
+    form.append('file', file)
+    return api.post<Schema<'TicketsArrived'>>(`/parallel-run/${encodeURIComponent(id)}/tickets`, form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 0,
+    })
+  },
 }
 
 export const productionReportApi = {

@@ -1,4 +1,5 @@
 """Parallel Run: read under ``platform.read``, controls under ``platform.write``.
+The analysts' ticket upload and its delete are ``findings.write``, as every import is.
 
 A refusal is a 400 with its reason, never a 500.
 """
@@ -6,16 +7,24 @@ A refusal is a 400 with its reason, never a 500.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from core.auth.permissions import missing_permission, require_permission
 from core.deps import provide_process_health
+from core.ingestion.upload_spool import (
+    EXTENSION_FORMATS,
+    MAX_HISTORY_UPLOAD_BYTES,
+    spool_upload,
+)
 from core.integrations.readiness import evaluate
 from core.platform.process_health import ProcessHealth
 from core.reporting import parallel_run as runs
+from core.reporting import parallel_run_tickets as tickets
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
 
@@ -40,6 +49,29 @@ class ParallelRun(BaseModel):
     started_by: str
     frozen_at: Optional[str] = None
     freeze_reason: Optional[str] = None
+    # The sources whose tickets have arrived.
+    arrived: List[str]
+
+
+class TicketCounts(BaseModel):
+    kept: int
+    open: int
+    # Closed with a verdict, not in bulk.
+    closed: int
+    closed_in_bulk: int
+    closed_no_verdict: int
+    # Rows left out, by reason: outside_window, no_creation_time, duplicate, unreadable.
+    set_aside: Dict[str, int]
+
+
+class TicketsArrived(BaseModel):
+    run: ParallelRun
+    counts: TicketCounts
+
+
+class TicketsDeleted(BaseModel):
+    removed: int
+    run: ParallelRun
 
 
 class Length(BaseModel):
@@ -168,5 +200,61 @@ def freeze_parallel_run(
     """Freeze without the analysts' tickets, once the run is past its cut-off."""
     try:
         return runs.freeze_without_tickets(run_id, str(user.user_id))
+    except runs.Rejected as exc:
+        raise _refuse(exc) from None
+
+
+@router.post("/{run_id}/tickets", response_model=TicketsArrived)
+async def upload_tickets(
+    run_id: str,
+    source: str = Form("", max_length=200),
+    file: UploadFile = File(...),
+    user: User = Depends(require_permission("findings.write")),
+) -> Dict[str, Any]:
+    """The analysts' tickets for one of the run's sources, once the run is past its cut-off.
+
+    Replaces that source's earlier upload. When the last source has arrived the run
+    freezes. Memory and the Day 1 history are not touched; the response is counts only.
+    """
+    source = source.strip()
+    try:
+        # Refused before the file is read.
+        refusal = runs.upload_refusal(
+            await asyncio.to_thread(runs.read, run_id), source
+        )
+        if refusal:
+            raise runs.Rejected(refusal)
+        name = file.filename or "upload"
+        fmt = EXTENSION_FORMATS.get(Path(name).suffix.lower())
+        if fmt is None:
+            raise runs.Rejected("Use a .json, .csv, .jsonl or .parquet file.")
+        path = await spool_upload(file, f".{fmt}", MAX_HISTORY_UPLOAD_BYTES)
+        try:
+            try:
+                rows = await run_in_threadpool(tickets.read_rows, path, fmt)
+            except ValueError as exc:
+                raise runs.Rejected(str(exc)) from None
+        finally:
+            path.unlink(missing_ok=True)
+        return await run_in_threadpool(
+            runs.record_arrival,
+            run_id,
+            source,
+            str(user.user_id),
+            lambda session, run: tickets.store(session, run, source, rows),
+        )
+    except runs.Rejected as exc:
+        raise _refuse(exc) from None
+
+
+@router.delete("/{run_id}/tickets", response_model=TicketsDeleted)
+def delete_tickets(
+    run_id: str, user: User = Depends(require_permission("findings.write"))
+) -> Dict[str, Any]:
+    """Remove the run's ticket rows, and so every ticket's close and text. On an unfrozen
+    run the arrivals go too; a frozen run stays frozen and keeps only the arrival counts.
+    """
+    try:
+        return runs.delete_tickets(run_id, str(user.user_id))
     except runs.Rejected as exc:
         raise _refuse(exc) from None

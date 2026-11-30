@@ -769,6 +769,11 @@
   width: 6rem;
 }
 
+.home-screen .home-production-form .home-length .home-upload-field {
+  flex: 0 1 14rem;
+  width: 14rem;
+}
+
 .home-screen .home-readiness p[role='alert'] {
   margin: 0;
   overflow-wrap: anywhere;

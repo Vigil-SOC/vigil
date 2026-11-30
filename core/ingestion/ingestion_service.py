@@ -1307,7 +1307,8 @@ class IngestionService:
     # Parquet row has every column, filled or not.
     _TICKET_FIELDS = ("closed_at", "disposition", "closed_by")
 
-    def _history_rows(self, file_path: Path, fmt: str) -> Iterable[Any]:
+    @staticmethod
+    def _history_rows(file_path: Path, fmt: str) -> Iterable[Any]:
         """Each row of a history file; a JSON object carries both kinds."""
         if fmt == "json":
             with open(file_path, "r", encoding="utf-8") as f:
