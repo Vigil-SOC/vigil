@@ -136,7 +136,8 @@ With no start nothing runs on its own. A person holding `platform.write` can
 run it at any time (`proof_on_demand`), and a section that needs a Production
 Start then reads "Not in production yet". Its modules are the figures from
 re-deciding a capped sample of earlier closures, time to first verdict and time to close, and spend, each
-covering the whole time since the start in force. The page is `/report`, with
+covering the whole time since the start in force, and on the + 30 edition and an
+on-demand run the autonomy track record, which covers the 30 days before the run. The page is `/report`, with
 `?kind=proof` for the latest record. It is unrelated to a detection's proof
 card.
 _Avoid_: Production Start Report (that one covers the first 48 hours)
@@ -147,10 +148,13 @@ as the customer's analysts without seeing their answers, so the Proof Report
 can set the two side by side. A person holding `platform.write` starts it.
 
 **Autonomy track record**:
-Not built yet. For each investigate workflow, how often Vigil's investigation
+A Proof Report module (`proof.track_record`, read with `cases.read`). For each investigate workflow, how often Vigil's investigation
 and a person's close of the Case agreed over 30 days for the model in force,
 with the count and, from 20 judged, a range. It informs a person deciding
-whether to raise a workflow's tier. Vigil never raises a tier.
+whether to raise a workflow's tier. Vigil never raises a tier. Under 20 judged
+an Assist workflow reads "not enough closes to judge"; an Act workflow shows its
+stored floor and what keeps it there. The Parallel Run's agreement is not shown
+until a Parallel Run exists.
 
 **Day 1 Report**:
 A stored report of what a new install can see, run from the Install Readiness

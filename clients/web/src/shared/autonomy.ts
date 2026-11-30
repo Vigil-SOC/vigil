@@ -10,6 +10,9 @@ export interface WorkflowTier {
     agreed: number
     disagreed: number
     agreement_rate: number | null
+    /** Absent on an entry stored before the range was kept. */
+    agreement_wilson_low?: number | null
+    agreement_wilson_high?: number | null
     window_end: string
     false_close_rate: number | null
     answered: number

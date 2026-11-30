@@ -4,7 +4,7 @@ import { reportStamp } from './stamp'
 
 type ProductionReport = Schema<'ProductionReport'>
 type Kind = 'measured' | 'estimated'
-type Figure = {
+export type Figure = {
   label: string
   k: number
   n: number
@@ -53,7 +53,7 @@ function pct(value: number): string {
   return Math.abs(shown - rounded) < 0.05 ? `${rounded}%` : `${shown.toFixed(1)}%`
 }
 
-function share(figure: Figure): string {
+export function share(figure: Figure): string {
   if (figure.low == null || figure.high == null) return `${figure.k} of ${figure.n}`
   if (figure.n < 20) return `${figure.k} of ${figure.n}. Upper bound ${pct(figure.high)}`
   const point = figure.n > 0 ? pct(figure.k / figure.n) : '0%'
@@ -84,7 +84,7 @@ function num(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
-function figureOf(value: unknown): Figure | null {
+export function figureOf(value: unknown): Figure | null {
   if (!isRecord(value)) return null
   const k = num(value.k)
   const n = num(value.n)
