@@ -88,6 +88,7 @@ _NO_CREDENTIAL_UNCHECKED = frozenset(
         "sentinelone",
         "carbon-black",
         "okta",
+        "netbox",
         "azure-ad",
         "cloudflare",
         "slack",
@@ -717,6 +718,12 @@ _READ_ONLY: Dict[str, FixedCall] = {
         "carbon-black", "cb_get_alerts", {"limit": 1}, "Carbon Black"
     ),
     "okta": FixedCall("okta", "list_okta_users", {"max_results": 1}, "Okta"),
+    "netbox": FixedCall(
+        "netbox",
+        "netbox_get_objects",
+        {"object_type": "dcim.site", "filters": {}, "limit": 1},
+        "NetBox",
+    ),
     "azure-ad": FixedCall("azure-ad", "aad_get_sign_ins", {"limit": 1}, "Entra"),
     "cloudflare": FixedCall(
         "cloudflare",

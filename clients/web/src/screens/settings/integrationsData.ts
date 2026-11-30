@@ -53,6 +53,7 @@ export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   'splunk-selfhosted': 'Splunk (Self-Hosted)',
   opencti: 'OpenCTI',
   'amazon-security-lake': 'Amazon Security Lake',
+  netbox: 'NetBox',
 }))
 
 interface McpCategory {
@@ -73,6 +74,7 @@ export const MCP_CATEGORIES: McpCategory[] = [
   { label: 'Threat Intelligence', icon: 'target', servers: ['virustotal', 'gcp-threat-intel', 'shodan', 'alienvault-otx', 'misp', 'opencti', 'firecrawl', 'cloudforce_one'] },
   { label: 'Cloud Security', icon: 'cloud', servers: ['aws-security', 'gcp-scc', 'palo-alto'] },
   { label: 'Identity & Access', icon: 'user', servers: ['okta', 'azure-ad'] },
+  { label: 'Asset & CMDB', icon: 'folder', servers: ['netbox'] },
   { label: 'Network Security', icon: 'globe', servers: ['vstrike', 'cloudflare'] },
   { label: 'Incident Management', icon: 'alert', servers: ['jira', 'pagerduty', 'slack', 'microsoft-teams'] },
   { label: 'Sandbox / Analysis', icon: 'eye', servers: ['joe-sandbox', 'hybrid-analysis', 'anyrun', 'url-analysis', 'ip-geolocation', 'cape-sandbox'] },
@@ -110,6 +112,7 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   'palo-alto': "Read threat logs from one Palo Alto firewall (vsys1) and block single IPs via the 'vigil-block' tag.",
   okta: 'Query Okta for user authentication events, suspicious sign-ins, and identity-based threat investigation.',
   'azure-ad': 'Query Microsoft Entra ID (Azure AD) for sign-in logs, risky users, and directory lookups.',
+  netbox: 'Read-only NetBox lookups. Entity facts read a host\'s role, tenant, site, status and primary addresses, and an address\'s device, tenant and innermost prefix with its VLAN, role and site. Give it a read-only API token.',
   jira: 'Create and manage Jira issues for incident tracking, remediation tasks, and SOC workflow integration.',
   pagerduty: 'Trigger and manage PagerDuty incidents for on-call alerting and escalation during security events.',
   slack: 'Send alerts and investigation summaries to Slack channels. Enables team collaboration during incidents.',

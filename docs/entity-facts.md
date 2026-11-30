@@ -1,6 +1,6 @@
 # Entity facts
 
-When triage looks at a finding, Vigil asks the identity provider, the EDR and any system of record bound to answer who its users, hosts and addresses are: name, title, groups, manager, account state, and the host's platform and containment. The answers are kept for a short time so the next finding about the same user or host does not ask again. This page says what is fetched, from where, how long it is kept, what you can see of it, and what outlives it.
+When triage looks at a finding, Vigil asks the identity provider, the EDR and any system of record bound to answer who its users, hosts and addresses are: name, title, groups, manager, account state, the host's platform and containment, and, from a CMDB such as NetBox, a host's role, tenant and site and the subnet an address sits in. The answers are kept for a short time so the next finding about the same user or host does not ask again. This page says what is fetched, from where, how long it is kept, what you can see of it, and what outlives it.
 
 Facts inform triage. Nothing branches on them: they go into the triage prompt and its stored result, never into a gate, a ceiling or a verdict.
 
@@ -20,7 +20,7 @@ There are no edit or delete controls. Limits change through system config (below
 
 ## What is fetched, and from where
 
-A source is any tool binding that carries a **fact read**: how entity facts calls the tool and which fields it keeps. Entra, Okta and Falcon arrive bound from shipped records in `core/integrations/bindings.yaml`. Any other connected MCP server, a declared remote source included, becomes a source when a person binds one of its tools with a fact read. No release is needed. The read takes the bindings in force each time it runs, so a source that is unbound stops being asked within 10 seconds, with no restart. Rows keep the server id (`azure-ad`, `okta`, `crowdstrike`, …) as their source, and the prompt names them by the fact read's label.
+A source is any tool binding that carries a **fact read**: how entity facts calls the tool and which fields it keeps. Entra, Okta, Falcon and NetBox arrive bound from shipped records in `core/integrations/bindings.yaml`. Any other connected MCP server, a declared remote source included, becomes a source when a person binds one of its tools with a fact read. No release is needed. The read takes the bindings in force each time it runs, so a source that is unbound stops being asked within 10 seconds, with no restart. Rows keep the server id (`azure-ad`, `okta`, `crowdstrike`, …) as their source, and the prompt names them by the fact read's label.
 
 The fact read's fields are the allowlist. Only those fields are stored; anything else the source returns is dropped before the row is written. An empty field is not stored, and a field keeps a value or a list of values, never a nested object.
 
@@ -63,6 +63,31 @@ Before #5422 a profile with no display name stored its first and last name joine
 | host group ids | `groups` |
 | last seen | `last_seen` |
 
+**NetBox** (`netbox: netbox_get_objects`, bound as `host_record`, for host and address entities), through [netbox-mcp-server](https://github.com/netboxlabs/netbox-mcp-server) 1.3.1, first match only. Paths checked against NetBox 4.7.6.
+
+For a host, the device whose name matches case-insensitively (`name__ie`), else the virtual machine of that name:
+
+| Field | From |
+|---|---|
+| role | `role.name` |
+| tenant | `tenant.name` |
+| site | `site.name` |
+| status | `status.label`, else `status.value` |
+| primary ipv4, primary ipv6 | `primary_ip4.address`, `primary_ip6.address`, as NetBox states them, mask included |
+
+For an address, the innermost prefix containing it (`contains`, ordered `-_depth`), then the IPAM address record. An address in a known prefix that IPAM does not record still gets the prefix's fields. An address in no prefix is stored as `found: false`.
+
+| Field | From |
+|---|---|
+| prefix | the prefix's `prefix` |
+| vlan, vlan id | the prefix's `vlan.name` and `vlan.vid` |
+| role | the prefix's `role.name` |
+| site | the prefix's `scope.name` (NetBox 4.2 and later: a site, location or region), else `site.name` |
+| device | the address's `assigned_object.device.name`, else `assigned_object.virtual_machine.name` (left out when IPAM has no record) |
+| tenant | the address's `tenant.name` (left out the same way) |
+
+The server's other tools are not bound; they stay reachable by name from chat.
+
 A user or host the source does not know is stored as `found: false`.
 
 ### The fact read
@@ -101,7 +126,13 @@ A fact read is refused when a field's label or path names something entity facts
 
 ### Binding a system of record
 
-Connect the CMDB's or inventory's MCP server, as a shipped integration or as a declared remote source. Then, on the server's search or get tool under Settings › Limits & autonomy, class the tool `read` and bind it to `host_record` (or `identity_lookup` for a directory), with a fact read that names the key kinds it answers, its arguments and the fields to keep. Label a criticality field `criticality` if the source states one. The site questions read it as the source states it; Vigil does not map it onto a scale of its own.
+NetBox ships bound. Any other CMDB or inventory is connected and bound by an operator, with no release:
+
+1. **Connect its MCP server.** A shipped integration is set up on its card under Settings › Integrations. Any other remote server is a declared source: a file `sources/<name>.md` in the declared directory whose front matter holds `url` (a literal https URL), `headers` (with `{{field}}` naming one of the file's own credentials, for example `Authorization: "Bearer {{token}}"`) and `credentials` (`[token]`). Enter the credential, and accept the source, under Settings › Integrations. `core/sources.py` states the rules.
+2. **Class its search tool read.** On the tool's row under Settings › Limits & autonomy, class it `read`. A fact read a person wrote is not called through a tool nobody has classed (`unclassified`), nor through one classed reversible or irreversible.
+3. **Bind it to `host_record`** (or `identity_lookup` for a directory) on the same row, with a fact read naming the key kinds it answers, its arguments and the fields to keep.
+
+**Criticality.** If the source states how critical a host is, keep it as a field labelled `criticality` on the `host` kind. In NetBox that is usually a custom field: rebind `netbox_get_objects` with a copy of the shipped fact read plus `criticality: custom_fields.criticality` (a person's fact read replaces the shipped one; it does not add to it). A held host row whose `criticality` reads `critical`, in any case, and that no declared crown jewel matches, is listed as a **contradicted** site question in the site proposal. That question is the only thing a stated criticality reaches. Vigil does not map it onto a scale of its own, and it never changes a rank, a verdict, a ceiling or a crown-jewel hold.
 
 **Declared** rows come from no source. When a site is declared (`site/*.md` in the declared directory), each read also carries one row for every zone, crown jewel, owner or blind spot whose selector matches a key the finding or run names, `ip:` keys included: its kind, name, mission or what is unseen, zone, owner (resolved against active teams, or `unassigned: no team named …`), selector, file, line and revision. They are read from the applied revision each time, never stored in `entity_facts`, never counted against a source or the key limit, and a key the read would otherwise leave out joins it only when a declared item matched. A hunt reads these rows only (`read_entity_facts` with `declared_only`), and asks no source.
 
@@ -113,6 +144,7 @@ Vigil only reads. Give each source a credential that can do nothing else.
 |---|---|
 | Entra | Microsoft Graph application permissions `User.Read.All` (the user and their manager) and `GroupMember.Read.All` (group names). If `memberOf` is denied, the other fields still come back. |
 | Okta | An API token of a **Read-only Administrator**, or, for OAuth, `okta.users.read` and `okta.groups.read`. |
+| NetBox | An API token with **Write enabled** unchecked, on a user whose permissions allow only the `view` action, on at least sites, devices, virtual machines, prefixes, IP addresses, VLANs, roles and tenants. Test lists one site. |
 | Falcon | **Hosts: Read** for host facts, and **Alerts: Read** for alert collection and the credential read. Hosts: Read is also optional for the Day 1 Report's counts of hosts CrowdStrike still lists, and it lets agents search Falcon hosts. |
 
 For Falcon, that same API client is also the CrowdStrike tool server's credential: agents can call that server's other tools (for example `falcon_search_detects`, which the hunt resolver prefers), and each tool needs its own scope in CrowdStrike and is refused without it.

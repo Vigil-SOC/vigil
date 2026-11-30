@@ -1034,6 +1034,30 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     docs_url: 'https://docs.microsoft.com/en-us/azure/active-directory/',
   },
   {
+    id: 'netbox',
+    name: 'NetBox',
+    category: 'Asset & CMDB',
+    description: 'Read-only lookups in NetBox: a host\'s role, tenant, site, status and primary addresses, and an address\'s device, tenant and innermost prefix with its VLAN, role and site. Triage, investigations and hunts read them as entity facts.',
+    functionality_type: 'Data Enrichment',
+    fields: [
+      {
+        name: 'url',
+        label: 'NetBox URL',
+        type: 'url',
+        required: true,
+        placeholder: 'https://netbox.example.com',
+      },
+      {
+        name: 'token',
+        label: 'API Token',
+        type: 'password',
+        required: true,
+        helpText: 'A read-only token: in NetBox, uncheck Write enabled when you create it. Vigil never writes.',
+      },
+    ],
+    docs_url: 'https://github.com/netboxlabs/netbox-mcp-server',
+  },
+  {
     id: 'palo-alto',
     name: 'Palo Alto Networks',
     logo: paloaltoLogo,

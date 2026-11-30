@@ -137,6 +137,52 @@ okta:
               groups: {each: profile.name}
         email: *okta
 
+# Systems of record. netbox-mcp-server (mcp-config.json pins 1.3.1); its other
+# tools stay unbound and reachable by name from chat. Paths and ordering checked
+# against NetBox 4.7.6 (netbox-docker 5.1.2); site.name on a prefix is the
+# pre-4.2 form, from NetBox's schema, not run.
+netbox:
+  netbox_get_objects:
+    capability: host_record
+    facts:
+      label: NetBox
+      kinds:
+        host:
+          - args: &nb_host {object_type: dcim.device, filters: {name__ie: "{value}"}, limit: 1}
+            rows: results
+            fields: &nb_host_fields
+              role: role.name
+              tenant: tenant.name
+              # A VM's own; its nested cluster carries no site.
+              site: site.name
+              status: [status.label, status.value]
+              # As NetBox states them, mask included.
+              primary ipv4: primary_ip4.address
+              primary ipv6: primary_ip6.address
+          - args: {<<: *nb_host, object_type: virtualization.virtualmachine}
+            rows: results
+            while_none: true
+            fields: *nb_host_fields
+        ip:
+          # The prefix first and required: an address IPAM does not record still
+          # gets the subnet it sits in. -_depth puts the innermost first
+          # (-mask_length is ignored); depth counts within a VRF.
+          - args: {object_type: ipam.prefix, filters: {contains: "{value}"}, ordering: -_depth, limit: 1}
+            rows: results
+            fields:
+              prefix: prefix
+              vlan: vlan.name
+              vlan id: vlan.vid
+              role: role.name
+              # scope from NetBox 4.2 (a site, location or region), site before.
+              site: [scope.name, site.name]
+          - args: {object_type: ipam.ipaddress, filters: {address: "{value}"}, limit: 1}
+            rows: results
+            optional: true
+            fields:
+              device: [assigned_object.device.name, assigned_object.virtual_machine.name]
+              tenant: tenant.name
+
 # Sandboxes, split by question. Reads only: no submit tool is bound.
 cape-sandbox:
   cape_search_hash: sandbox_hash_lookup

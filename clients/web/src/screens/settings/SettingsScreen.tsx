@@ -118,7 +118,7 @@ const NAV: NavDef[] = [
   { key: 'autoinvestigate', label: 'Limits & autonomy', desc: 'How much Vigil may do without you: whether agents start on their own, how many run at once, what they may spend, and which tools may act alone.', icon: 'bolt', Component: AutoInvestigateSection, perm: 'ai_autonomy.read' },
   { key: 'data', label: 'Data & uploads', desc: 'Bring data in without a live connector, and manage the detection rules applied to it.', icon: 'upload', Component: DataUploadsSection, perm: 'platform.read' },
   { key: 'audit', label: 'Audit', desc: AUDIT_DESC, icon: 'shield', Component: AuditSection, ownsHead: true, perm: 'audit.read' },
-  { key: 'entity-facts', label: 'Entity facts', desc: 'What Vigil holds about the users and hosts in findings, from where, how old it is, how often triage reuses it, and the limits it is kept under.', icon: 'user', Component: EntityFactsSection, perm: 'findings.read' },
+  { key: 'entity-facts', label: 'Entity facts', desc: 'What Vigil holds about the users, hosts and addresses in findings, from where, how old it is, how often triage reuses it, and the limits it is kept under.', icon: 'user', Component: EntityFactsSection, perm: 'findings.read' },
   // ungated for the Appearance tab; its admin tabs gate themselves
   { key: 'system', label: 'System', desc: 'Service health, system information, general options, users, and how the console looks for you.', icon: 'wrench', Component: SystemTabs },
 ]
