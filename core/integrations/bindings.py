@@ -90,14 +90,21 @@ def validate(capability: Any) -> str:
 
 
 def stored_form(
-    capability: str, server: Optional[str], facts: Optional[Dict[str, Any]] = None
+    capability: str,
+    server: Optional[str],
+    facts: Optional[Dict[str, Any]] = None,
+    *,
+    no_facts: bool = False,
 ) -> dict:
-    """What a class row stores for a binding to ``capability``."""
+    """What a class row stores for a binding to ``capability``. ``no_facts``
+    stores ``"facts": None``: no fact read, the shipped one not used either."""
     if capability == EMULATION:
         return {"emulation": True, "server": server}
     out = {"capability": capability, "server": server}
     if facts:
         out["facts"] = facts
+    elif no_facts:
+        out["facts"] = None
     return out
 
 

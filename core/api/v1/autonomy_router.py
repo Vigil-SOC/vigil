@@ -351,7 +351,8 @@ class BindingBody(BaseModel):
     # One of GET /capabilities; null or omitted binds nothing.
     capability: Optional[str] = None
     # Beside a capability: how entity facts reads the tool (#5422,
-    # docs/entity-facts.md). Omitted on a tool shipped with one keeps the shipped.
+    # docs/entity-facts.md). Omitted on a tool shipped with one keeps the shipped;
+    # null reads no facts from it.
     facts: Optional[Dict[str, Any]] = None
     # True binds the tool as an emulator (#5315), as capability "emulation" does.
     # A tool has one binding: not with another capability.
@@ -640,6 +641,8 @@ def _requested_binding(
             status_code=422,
             detail="facts, the fact read, goes beside a capability only",
         )
+    # Sent as null: no fact read, not the shipped one (#5423).
+    no_facts = "facts" in body.model_fields_set and body.facts is None
     if body.emulation:
         if body.capability not in (None, bindings.EMULATION) or body.act:
             raise HTTPException(
@@ -670,7 +673,7 @@ def _requested_binding(
             facts = _requested_facts(name, server, body.facts, listed)
         except bindings.InvalidBinding as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return bindings.stored_form(capability, server, facts)
+        return bindings.stored_form(capability, server, facts, no_facts=no_facts)
     try:
         return _requested_carrier(name, server, body, listed)
     except bindings.InvalidBinding as exc:
