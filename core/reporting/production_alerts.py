@@ -239,17 +239,7 @@ def _quiet(
     started_at: Optional[str], end: datetime
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     start = _parse(started_at)
-    sources = [
-        row
-        for row in collect_health(end)
-        if row.get("switched_on") and row.get("kind") in _ALERT_KINDS
-    ]
-    sources.sort(key=lambda row: row.get("source_id") or "")
-    names = {
-        row["source_id"]: _alert_name(row["source_id"], row.get("kind"))
-        for row in sources
-        if row.get("source_id")
-    }
+    sources, names = alert_sources(end)
     newest = _newest(end, [name for name in names.values() if name])
     # The last 24 hours of the window, and not before Production Start.
     recent_from = end - timedelta(hours=QUIET_HOURS)
@@ -277,6 +267,24 @@ def _quiet(
             week_start, changes, end.replace(tzinfo=timezone.utc)
         )
     return checks, evidence
+
+
+def alert_sources(
+    end: datetime,
+) -> tuple[list[dict[str, Any]], dict[str, Optional[str]]]:
+    """Switched-on alert sources, and the data_source each one's alerts carry."""
+    sources = [
+        row
+        for row in collect_health(end)
+        if row.get("switched_on") and row.get("kind") in _ALERT_KINDS
+    ]
+    sources.sort(key=lambda row: row.get("source_id") or "")
+    names = {
+        row["source_id"]: _alert_name(row["source_id"], row.get("kind"))
+        for row in sources
+        if row.get("source_id")
+    }
+    return sources, names
 
 
 def _quiet_check(

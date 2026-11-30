@@ -3,7 +3,7 @@ import { IntakeBanners } from '../../shared/AutoOpsOffBanner'
 import { useAutoOpsOff } from '../../shared/useAutoOpsOff'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import type { ConsoleScreenProps } from '../../shared/types'
-import { approvalsApi, configApi, day1Api, ingestionApi, productionReportApi, productionStartApi, triageApi, type NeedsYouItem } from '../../services/api'
+import { approvalsApi, configApi, day1Api, ingestionApi, parallelRunApi, productionReportApi, productionStartApi, triageApi, type NeedsYouItem } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { CallArgs } from '../../shared/CallArgs'
 import { visibleText } from '../../shared/visibleText'
@@ -35,6 +35,18 @@ import { caseLabel } from '../../shared/caseLabel'
 const POLL_MS = 20_000
 const VISIBLE = 4
 
+/** A whole number of days within the server's bounds, else the server's own sentence. */
+function lengthProblem(text: string, length: Schema<'ParallelRunStatus'>['length']): string | null {
+  const days = Number(text)
+  return text.trim() !== '' && Number.isInteger(days) && days >= length.min && days <= length.max ? null : length.rule
+}
+
+const PARALLEL_STATE: Record<string, string> = {
+  open: 'open',
+  grace: 'in its grace period',
+  waiting_for_tickets: "waiting for the analysts' tickets",
+}
+
 function sameInstant(left: string | null | undefined, right: string | null | undefined): boolean {
   if (!left || !right) return false
   const a = Date.parse(left)
@@ -49,6 +61,101 @@ function dateTimeLocal(iso: string | null): string {
   if (Number.isNaN(d.getTime())) return ''
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
+
+type ParallelRunBlockProps = {
+  parallel: Schema<'ParallelRunStatus'>
+  canWrite: boolean
+  form: 'start' | 'extend' | null
+  days: string
+  busy: boolean
+  refusal: string | null
+  setDays: (days: string) => void
+  openForm: (form: 'start' | 'extend') => void
+  run: (act: () => Promise<unknown>) => Promise<void>
+}
+
+/** The Parallel Run in Home's Production start section: its record and its controls. */
+function ParallelRunBlock({ parallel, canWrite, form, days, busy, refusal, setDays, openForm, run }: ParallelRunBlockProps) {
+  const current = parallel.run
+  // A run waiting for its tickets is shown to those who can freeze it, and to no one else.
+  const shown = current && (current.state !== 'waiting_for_tickets' || canWrite) ? current : null
+  const problem = form ? lengthProblem(days, parallel.length) : null
+  const submit = () => {
+    if (!form || problem) return
+    const length = Number(days)
+    void run(() => (form === 'start' ? parallelRunApi.start(length) : parallelRunApi.extend(current!.run_id, length)))
+  }
+  return (
+    <>
+      {shown && (
+        <p className="home-report-line">
+          {`Parallel Run ${PARALLEL_STATE[shown.state] ?? shown.state}: started ${reportStamp(shown.started_at)}, ${
+            shown.state === 'open' ? 'ends' : 'ended'
+          } ${reportStamp(shown.planned_end)}.`}
+          {canWrite && shown.state === 'open' && (
+            <button type="button" className="btn ghost" disabled={busy} onClick={() => void run(() => parallelRunApi.end(shown.run_id))}>
+              End early
+            </button>
+          )}
+          {canWrite && shown.state !== 'waiting_for_tickets' && (
+            <button type="button" className="btn ghost" aria-expanded={form === 'extend'} disabled={busy} onClick={() => openForm('extend')}>
+              Extend
+            </button>
+          )}
+          {canWrite && shown.state === 'waiting_for_tickets' && (
+            <button type="button" className="btn ghost" disabled={busy} onClick={() => void run(() => parallelRunApi.freeze(shown.run_id))}>
+              Freeze without the tickets
+            </button>
+          )}
+        </p>
+      )}
+      {shown?.state === 'grace' && (
+        <p className="home-report-line">Vigil's side is fixed at {reportStamp(shown.cutoff)}.</p>
+      )}
+      {canWrite && !current && parallel.start && (
+        <p className="home-report-line">
+          <button type="button" className="btn ghost" aria-expanded={form === 'start'} disabled={busy || !parallel.start.allowed} onClick={() => openForm('start')}>
+            Start a Parallel Run
+          </button>
+          {!parallel.start.allowed && parallel.start.reason}
+        </p>
+      )}
+      {canWrite && form && (
+        <form
+          className="home-production-form"
+          onSubmit={(event) => {
+            event.preventDefault()
+            submit()
+          }}
+        >
+          {form === 'start' && (
+            <p className="home-report-line">
+              A Parallel Run compares the team's current decisions with Vigil's on the same live alerts.
+            </p>
+          )}
+          <label className="home-length">
+            {form === 'start' ? 'Length in days' : 'New total length in days'}
+            <input
+              type="number"
+              className="field-input"
+              aria-invalid={problem !== null}
+              min={parallel.length.min}
+              max={parallel.length.max}
+              value={days}
+              disabled={busy}
+              onChange={(event) => setDays(event.target.value)}
+            />
+          </label>
+          <button type="submit" className="btn ghost" disabled={busy || problem !== null}>
+            {form === 'start' ? 'Start' : 'Save'}
+          </button>
+          {problem && <p role="alert">{problem}</p>}
+        </form>
+      )}
+      {refusal && <p role="alert">{refusal}</p>}
+    </>
+  )
 }
 
 const STEP_ACTION: Record<string, string> = {
@@ -298,6 +405,12 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   const [declaring, setDeclaring] = useState(false)
   const [declareError, setDeclareError] = useState<string | null>(null)
   const [closing, setClosing] = useState<string | null>(null)
+  const [parallel, setParallel] = useState<Schema<'ParallelRunStatus'> | null>(null)
+  const [parallelError, setParallelError] = useState<string | null>(null)
+  const [parallelForm, setParallelForm] = useState<'start' | 'extend' | null>(null)
+  const [parallelDays, setParallelDays] = useState('')
+  const [parallelBusy, setParallelBusy] = useState(false)
+  const [parallelRefusal, setParallelRefusal] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     const ticket = ++loadTicket.current
@@ -332,7 +445,11 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
       (res) => ({ ok: true as const, data: res.data }),
       (err: unknown) => ({ ok: false as const, err }),
     )
-    const [needsResult, pickup, readyResult, setupResult, reportResult, productionResult, productionReportResult] =
+    const parallelRead = parallelRunApi.get().then(
+      (res) => ({ ok: true as const, data: res.data }),
+      (err: unknown) => ({ ok: false as const, err }),
+    )
+    const [needsResult, pickup, readyResult, setupResult, reportResult, productionResult, productionReportResult, parallelResult] =
       await Promise.all([
         needs,
         shareRead,
@@ -341,6 +458,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
         reportRead,
         productionRead,
         productionReportRead,
+        parallelRead,
       ])
     if (ticket !== loadTicket.current) return
     setShare(pickup)
@@ -382,6 +500,15 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
       setProductionReportError(null)
     } else {
       setProductionReportError(errorText(productionReportResult.err, 'Could not load the Production Start Report'))
+    }
+    if (parallelResult.ok) {
+      setParallel(parallelResult.data)
+      setParallelError(null)
+    } else if ((parallelResult.err as { response?: { status?: number } })?.response?.status === 403) {
+      setParallel(null)
+      setParallelError(null)
+    } else {
+      setParallelError(errorText(parallelResult.err, 'Could not load the Parallel Run'))
     }
     if (!needsResult.ok) {
       setError(errorText(needsResult.err, 'Could not load what needs you'))
@@ -553,6 +680,31 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
       return
     }
     void saveProduction(started.toISOString())
+  }
+
+  const openParallelForm = (form: 'start' | 'extend') => {
+    setParallelRefusal(null)
+    if (parallelForm === form) {
+      setParallelForm(null)
+      return
+    }
+    setParallelDays(String(form === 'start' ? parallel?.length.default ?? 7 : parallel?.run?.length_days ?? ''))
+    setParallelForm(form)
+  }
+
+  // Each control shows the server's refusal as it words it, and reloads either way.
+  const runParallel = async (act: () => Promise<unknown>) => {
+    setParallelBusy(true)
+    setParallelRefusal(null)
+    try {
+      await act()
+      setParallelForm(null)
+    } catch (err) {
+      if (!stepUpDetailOf(err)) setParallelRefusal(errorText(err, 'Could not change the Parallel Run'))
+    } finally {
+      setParallelBusy(false)
+      await load()
+    }
   }
 
   const runProduction = async () => {
@@ -743,6 +895,20 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                   <Link to={`/report?record=${encodeURIComponent(productionReport.latest_id)}`}>
                     Latest production report
                   </Link>
+                )}
+                {parallelError && <p role="alert">{parallelError}</p>}
+                {parallel && (
+                  <ParallelRunBlock
+                    parallel={parallel}
+                    canWrite={canRunReport}
+                    form={parallelForm}
+                    days={parallelDays}
+                    busy={parallelBusy}
+                    refusal={parallelRefusal}
+                    setDays={setParallelDays}
+                    openForm={openParallelForm}
+                    run={runParallel}
+                  />
                 )}
               </div>
             )}
