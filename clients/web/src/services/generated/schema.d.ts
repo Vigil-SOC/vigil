@@ -1393,9 +1393,9 @@ export interface paths {
          *     email maps to an account — otherwise the response shape leaks which
          *     emails are registered.
          *
-         *     The actual email (with a one-hour, single-use link) is sent asynchronously
-         *     via the configured email backend. The default ConsoleBackend sends nothing;
-         *     with DEV_MODE on it logs the link.
+         *     The actual email (with a one-hour, single-use link) is sent after the
+         *     response, so the answer's timing doesn't wait on the mail relay either.
+         *     The default ConsoleBackend sends nothing; with DEV_MODE on it logs the link.
          */
         post: operations["post_api_auth_password-reset_request"];
         delete?: never;

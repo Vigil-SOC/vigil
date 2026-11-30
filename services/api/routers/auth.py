@@ -12,7 +12,16 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, List, NamedTuple, Optional, Union
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    Header,
+    HTTPException,
+    Request,
+    Response,
+    status,
+)
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import func, text
@@ -3603,15 +3612,16 @@ def password_reset_request(
     request: Request,
     body: PasswordResetRequest,
     session: UnitOfWorkSession,
+    background: BackgroundTasks,
 ):
     """
     Begin a password reset. Always returns 200 regardless of whether the
     email maps to an account — otherwise the response shape leaks which
     emails are registered.
 
-    The actual email (with a one-hour, single-use link) is sent asynchronously
-    via the configured email backend. The default ConsoleBackend sends nothing;
-    with DEV_MODE on it logs the link.
+    The actual email (with a one-hour, single-use link) is sent after the
+    response, so the answer's timing doesn't wait on the mail relay either.
+    The default ConsoleBackend sends nothing; with DEV_MODE on it logs the link.
     """
     settings = get_settings()
     user = session.query(User).filter(User.email == body.email).first()
@@ -3634,10 +3644,15 @@ def password_reset_request(
             f"{link}\n\n"
             "If you did not request this reset, you can ignore this email."
         )
-        # Once the link's row has committed: mail never carries a link that isn't.
+        # Once the link's row has committed (mail never carries a link that isn't),
+        # and after the response: the relay's round trip would time which emails
+        # have accounts.
         to = user.email
         when_committed(
-            session, lambda: send_email(to=to, subject=subject, body=body_text)
+            session,
+            lambda: background.add_task(
+                send_email, to=to, subject=subject, body=body_text
+            ),
         )
         logger.info("Password reset requested for %s", user.user_id)
     elif (
@@ -3650,8 +3665,8 @@ def password_reset_request(
         logger.info("Password reset skipped; email not confirmed for %s", user.user_id)
     else:
         # Unknown address, inactive user or service account — log for ops visibility but
-        # return the same response. Constant-time comparison isn't needed
-        # here because the DB lookup already dominates the timing.
+        # return the same response. Mail goes out after the response, so
+        # the lookup and the link's writes are all the timing holds.
         logger.info("Password reset requested for unknown/inactive email")
 
     return {"message": _reset_request_message(settings)}
