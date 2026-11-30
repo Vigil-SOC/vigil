@@ -1,5 +1,5 @@
-"""A Parallel Run's record and its tickets. The DDL is ``core/upgrade/versions/0141_parallel_runs.sql``
-and ``0143_parallel_run_tickets.sql``."""
+"""A Parallel Run's record and its tickets. The DDL is ``core/upgrade/versions/0141_parallel_runs.sql``,
+``0143_parallel_run_tickets.sql`` and ``0144_parallel_run_pulls.sql``."""
 
 from datetime import datetime
 from typing import Optional
@@ -37,6 +37,8 @@ class ParallelRun(Base):
     freeze_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # Read-only: the sources whose tickets have arrived.
     arrivals: Mapped[list["ParallelRunArrival"]] = relationship(viewonly=True)
+    # Read-only: the connected pull's tries, one per source.
+    pulls: Mapped[list["ParallelRunPull"]] = relationship(viewonly=True)
 
 
 class ParallelRunTicket(Base):
@@ -69,6 +71,8 @@ class ParallelRunTicket(Base):
     # A ClosureCategory value; None when closed with no verdict.
     category: Mapped[Optional[str]] = mapped_column(Text)
     bulk_closed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Closed, but the close time is unknown: a Sentinel incident modified after the cut-off.
+    close_unknown: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     title: Mapped[str] = mapped_column(Text, nullable=False, default="")
     ticket_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
 
@@ -96,3 +100,19 @@ class ParallelRunArrival(Base):
     arrived_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     # What the arrival kept and set aside; outlives the ticket rows.
     counts: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+
+
+class ParallelRunPull(Base):
+    """The connected pull of a source's tickets was tried for a run (``0144``)."""
+
+    __tablename__ = "parallel_run_pulls"
+
+    run_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("parallel_runs.run_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    source: Mapped[str] = mapped_column(Text, primary_key=True)
+    tried_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # None when the last try succeeded. Never holds a credential.
+    failure: Mapped[Optional[str]] = mapped_column(Text)

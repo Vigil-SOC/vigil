@@ -55,6 +55,36 @@ def _entity_context(entities: List[Any]) -> Dict[str, List[str]]:
     return context
 
 
+def _history_row(incident: Any, entities: Any = None) -> Dict[str, Any]:
+    """One incident as a ticket row. A closed one carries its last modification as
+    an approximate close time; any other has none. ``entities`` is the result of
+    ``list_entities``, or None when the entities are not wanted."""
+    closed = incident.status == "Closed"
+    owner = incident.owner
+    # A rule id only when one rule raised it; else the title stands in.
+    rules = list(getattr(incident, "related_analytic_rule_ids", None) or [])
+    return {
+        "id": incident.name,
+        "title": incident.title,
+        # An SDK enum; str() of one reads "IncidentClassification.X".
+        "disposition": getattr(
+            incident.classification, "value", incident.classification
+        ),
+        "opened_at": _iso(incident.created_time_utc),
+        # Sentinel has no closed-time property; a closed
+        # incident's last modification is the closest one.
+        "closed_at": _iso(incident.last_modified_time_utc) if closed else None,
+        "closed_at_approximate": closed,
+        "closed_by": owner
+        and (owner.email or owner.assigned_to or owner.user_principal_name),
+        "close_notes": incident.classification_comment,
+        "severity": getattr(incident.severity, "value", incident.severity),
+        "rule_id": rules[0] if len(rules) == 1 else None,
+        "entity_context": _entity_context(getattr(entities, "entities", None) or []),
+        "source_system": "azure_sentinel",
+    }
+
+
 class AzureSentinelIngestion(SIEMIngestionService):
     """Azure Sentinel ingestion service."""
 
@@ -254,43 +284,42 @@ class AzureSentinelIngestion(SIEMIngestionService):
                     workspace_name=workspace_name,
                     incident_id=incident.name,
                 )
-                owner = incident.owner
-                # A rule id only when one rule raised it; else the title stands in.
-                rules = list(getattr(incident, "related_analytic_rule_ids", None) or [])
-                rows.append(
-                    {
-                        "id": incident.name,
-                        "title": incident.title,
-                        # An SDK enum; str() of one reads "IncidentClassification.X".
-                        "disposition": getattr(
-                            incident.classification, "value", incident.classification
-                        ),
-                        "opened_at": _iso(incident.created_time_utc),
-                        # Sentinel has no closed-time property; a closed
-                        # incident's last modification is the closest one.
-                        "closed_at": _iso(incident.last_modified_time_utc),
-                        "closed_at_approximate": True,
-                        "closed_by": owner
-                        and (
-                            owner.email
-                            or owner.assigned_to
-                            or owner.user_principal_name
-                        ),
-                        "close_notes": incident.classification_comment,
-                        "severity": getattr(
-                            incident.severity, "value", incident.severity
-                        ),
-                        "rule_id": rules[0] if len(rules) == 1 else None,
-                        "entity_context": _entity_context(
-                            getattr(entities, "entities", None) or []
-                        ),
-                        "source_system": "azure_sentinel",
-                    }
-                )
+                rows.append(_history_row(incident, entities))
             return rows
 
         rows = await asyncio.to_thread(read)
         logger.info(f"Read {len(rows)} closed incidents from Azure Sentinel")
+        return rows
+
+    async def fetch_window_history(
+        self, start: datetime, end: datetime
+    ) -> List[Dict[str, Any]]:
+        """Every incident created in ``start`` to ``end`` (naive UTC, ends included),
+        whatever its status, as ticket rows for a Parallel Run's own table. An open
+        incident has no ``closed_at``. Entities are not read. Raises when the Azure
+        SDK or the config is missing, or a call fails."""
+        try:
+            setup = self._client()
+        except ImportError as e:
+            raise RuntimeError(_SDK_MISSING) from e
+        if setup is None:
+            raise RuntimeError("Azure Sentinel credentials are not configured")
+        client, resource_group, workspace_name = setup
+
+        def read() -> List[Dict[str, Any]]:
+            rows = []
+            for incident in client.incidents.list(
+                resource_group_name=resource_group, workspace_name=workspace_name
+            ):
+                created = incident.created_time_utc
+                if created and created.tzinfo is not None:
+                    created = created.astimezone(timezone.utc).replace(tzinfo=None)
+                if created and start <= created <= end:
+                    rows.append(_history_row(incident))
+            return rows
+
+        rows = await asyncio.to_thread(read)
+        logger.info(f"Read {len(rows)} incidents in the window from Azure Sentinel")
         return rows
 
     def fetch_incident(self, incident_id: str) -> Optional[Dict[str, Any]]:

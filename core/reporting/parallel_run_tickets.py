@@ -68,7 +68,8 @@ def store(
     """Replace ``source``'s ticket rows for ``run`` with ``rows``; return the counts.
 
     A row outside the run's window, or with no creation time, is set aside. A close
-    after the cut-off is stored open with no close time.
+    after the cut-off is stored open with no close time, unless the close time is an
+    estimate (Sentinel's last modification): then it is "close time unknown".
     """
     session.query(ParallelRunTicket).filter(
         ParallelRunTicket.run_id == run.run_id, ParallelRunTicket.source == source
@@ -96,19 +97,26 @@ def store(
             continue
         seen.add(ticket_id)
         closed = _utc(parse_time(row.get("closed_at")))
+        unknown = False
         if closed is not None and closed > limit:
-            closed = None  # closed after the cut-off: still open for the run
+            # Closed after the cut-off: still open for the run, unless the time is a guess.
+            unknown = closed_approximate(row)
+            closed = None
         raw = _raw_key(row.get("disposition"))
         category = RAW_LABELS.get(raw) if closed else None
         bulk_closed = closed is not None and index in bulk
         counts[
             (
-                "open"
-                if closed is None
+                "close_unknown"
+                if unknown
                 else (
-                    "closed_in_bulk"
-                    if bulk_closed
-                    else "closed_no_verdict" if category is None else "closed"
+                    "open"
+                    if closed is None
+                    else (
+                        "closed_in_bulk"
+                        if bulk_closed
+                        else "closed_no_verdict" if category is None else "closed"
+                    )
                 )
             )
         ] += 1
@@ -129,6 +137,7 @@ def store(
                 closed_approximate=closed is not None and closed_approximate(row),
                 category=category_value(category, raw) if category else None,
                 bulk_closed=bulk_closed,
+                close_unknown=unknown,
                 title=bounded_prose(row.get("title") or ""),
                 ticket_text=bounded_prose(text, TEXT_CAP),
             )
@@ -140,5 +149,6 @@ def store(
         "closed": counts["closed"],
         "closed_in_bulk": counts["closed_in_bulk"],
         "closed_no_verdict": counts["closed_no_verdict"],
+        "close_unknown": counts["close_unknown"],
         "set_aside": dict(aside),
     }

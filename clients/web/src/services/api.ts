@@ -855,6 +855,8 @@ export const parallelRunApi = {
   extend: (id: string, length_days: number) =>
     api.post<Schema<'ParallelRun'>>(`/parallel-run/${encodeURIComponent(id)}/extend`, { length_days }),
   freeze: (id: string) => api.post<Schema<'ParallelRun'>>(`/parallel-run/${encodeURIComponent(id)}/freeze`),
+  /** Pull the analysts' tickets again from the run's connected sources; a pull that fails again is in the run's `pulls`. */
+  pull: (id: string) => api.post<Schema<'ParallelRun'>>(`/parallel-run/${encodeURIComponent(id)}/pull`),
   /** The analysts' export for one of the run's sources; the response carries counts only. */
   uploadTickets: (id: string, source: string, file: File) => {
     const form = new FormData()
