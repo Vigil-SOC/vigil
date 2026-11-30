@@ -1,5 +1,5 @@
 """A Parallel Run's record and its tickets. The DDL is ``core/upgrade/versions/0141_parallel_runs.sql``
-and ``0142_parallel_run_tickets.sql``."""
+and ``0143_parallel_run_tickets.sql``."""
 
 from datetime import datetime
 from typing import Optional

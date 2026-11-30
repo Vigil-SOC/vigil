@@ -361,6 +361,9 @@ class EpisodicReadLog(Base):
     )
     # Beside caller_id. Null when the read did not name a principal.
     caller_principal_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # The Case and Parallel Run a held read was made under (#5466); null otherwise.
+    own_case: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    hold_run_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     keys: Mapped[List[str]] = mapped_column(ARRAY(Text), nullable=False)
     as_of: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     row_counts: Mapped[dict] = mapped_column(JSONB, nullable=False)

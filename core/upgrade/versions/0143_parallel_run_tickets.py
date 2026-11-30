@@ -1,12 +1,12 @@
 """Parallel Run: the analysts' tickets and the arrival of each source's (#5467).
 
-Chains after ``0141_parallel_runs``.
+Chains after ``0142_read_log_hold``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0142_parallel_run_tickets"
-down_revision = "0141_parallel_runs"
+revision = "0143_parallel_run_tickets"
+down_revision = "0142_read_log_hold"
 
 
 def upgrade() -> None:
