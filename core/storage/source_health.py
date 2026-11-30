@@ -278,9 +278,23 @@ def record_failed(
     _write(source_id, apply)
 
 
+def polled_federation_id(integration_id: str) -> Optional[str]:
+    """The federation source id scheduled collection polls for this integration.
+
+    A base maps through ``LEGACY_POLLED``. An instance of a polled base is its
+    own federation source, so its id is its own. None when nothing polls it.
+    """
+    if fed_id := LEGACY_POLLED.get(integration_id):
+        return fed_id
+    # Lazy: the storage tier imports no capability domain at module load.
+    from core.integrations.integration_bridge_service import base_of
+
+    return integration_id if base_of(integration_id) in LEGACY_POLLED else None
+
+
 def _collection_polled(source_id: str) -> bool:
     """True when scheduled collection, not a lookup, owns this source's failure run."""
-    return source_id in LEGACY_POLLED
+    return polled_federation_id(source_id) is not None
 
 
 def record_lookup(source_id: str) -> None:

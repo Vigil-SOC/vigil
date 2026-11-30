@@ -31,6 +31,7 @@ from core.storage.source_health import (  # noqa: F401 - the writers, re-exporte
     DROP_WINDOW,
     FEDERATION_INTEGRATION,
     LEGACY_POLLED,
+    polled_federation_id,
     read,
     read_all,
     record_collected,
@@ -337,7 +338,7 @@ def collect(now: Optional[datetime] = None) -> List[Dict[str, Any]]:
             continue  # the audit feed has its own health (GET /api/audit/feed)
         if iid.startswith(SOURCE_PREFIX):
             continue  # a declared source's credentials; its row is below
-        fed_id = LEGACY_POLLED.get(iid)
+        fed_id = polled_federation_id(iid)
         fed_row = fed_rows.get(fed_id) if fed_id else None
         scheduled = bool(fed_on and fed_row and fed_row.get("enabled"))
         # A pulled source is judged on collection, which runs without its server.
