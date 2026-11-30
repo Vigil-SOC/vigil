@@ -21,9 +21,9 @@ import logging
 from datetime import datetime
 from typing import Any, Optional
 
+from core.auth.permissions import missing_permission
 from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE
 from core.reporting import parallel_run
-from core.auth.permissions import missing_permission
 from core.reporting.checks import NOT_IN_PRODUCTION
 from core.reporting.day1 import _parse
 from core.reporting.model_price import is_local, model_price
