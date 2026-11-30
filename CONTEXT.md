@@ -124,6 +124,34 @@ An automatic run sends one link-only notice to `platform.write` holders; an
 on-demand run notifies the person who started it.
 _Avoid_: Day 1 Report (that report is the install before this window)
 
+**Proof Report**:
+A third stored report on the one Report Record, run from the same hourly sweep
+as the Day 1 Report. Its triggers are `proof` and `proof_on_demand`. Each
+declared Production Start gets two automatic runs, at the start plus 7 days and
+plus 30 days; the run row's `edition` (7 or 30) says which, so a run that did
+not finish still counts as that edition and nothing retries it. When more than
+one edition is due on one sweep, only the latest runs and its record names the
+one skipped and why. A start changed after the 7-day run brings no second one.
+With no start nothing runs on its own. A person holding `platform.write` can
+run it at any time (`proof_on_demand`), and a section that needs a Production
+Start then reads "Not in production yet". Its modules are the figures from
+re-deciding a capped sample of earlier closures, time to first verdict and time to close, and spend, each
+covering the whole time since the start in force. The page is `/report`, with
+`?kind=proof` for the latest record. It is unrelated to a detection's proof
+card.
+_Avoid_: Production Start Report (that one covers the first 48 hours)
+
+**Parallel Run**:
+Not built yet. A stretch of 1 to 60 days in which Vigil works the same alerts
+as the customer's analysts without seeing their answers, so the Proof Report
+can set the two side by side. A person holding `platform.write` starts it.
+
+**Autonomy track record**:
+Not built yet. For each investigate workflow, how often Vigil's investigation
+and a person's close of the Case agreed over 30 days for the model in force,
+with the count and, from 20 judged, a range. It informs a person deciding
+whether to raise a workflow's tier. Vigil never raises a tier.
+
 **Day 1 Report**:
 A stored report of what a new install can see, run from the Install Readiness
 sweep (`services/api/readiness.py` calls `core/reporting/day1.py`). It runs
@@ -169,7 +197,8 @@ One completed Day 1 Report run (`report_records`), inserted once and never
 rewritten. `vigil_app` may insert and read it, not update, delete or truncate
 it. It holds the modules that ran, each check's outcome with its evidence and
 reason, what started the run (readiness, the fallback time, a person's Day 1
-run, the automatic Production Start Report, or an on-demand one), the time
+run, the automatic Production Start Report, a Proof Report, or an on-demand
+one), the time
 and Vigil's version. The run's start is its own row
 (`report_runs`), so a start with no record can be shown. People are stored as
 account ids and shown by name when the record is read.

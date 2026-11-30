@@ -860,6 +860,13 @@ export const productionReportApi = {
   run: () => api.post<Schema<'ProductionReport'>>('/production-report'),
 }
 
+export const proofReportApi = {
+  status: () => api.get<Schema<'ProductionReportStatus'>>('/proof-report/status'),
+  get: (record?: string) =>
+    api.get<Schema<'ProofReport'>>('/proof-report', { params: record ? { record } : {} }),
+  run: () => api.post<Schema<'ProofReport'>>('/proof-report'),
+}
+
 export const day1Api = {
   status: () => api.get<Schema<'Day1Status'>>('/day1-report/status'),
   get: (record?: string) =>

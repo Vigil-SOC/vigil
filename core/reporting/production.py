@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import threading
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -80,10 +80,35 @@ KEY = "production.start"
 SKEW = timedelta(seconds=5)
 DUE_AFTER = timedelta(hours=48)
 _CONFIG_TYPE = "report"
-_REPORT_TRIGGERS = (PRODUCTION, PRODUCTION_ON_DEMAND)
 NOTICE_KIND = "production_report"
 NOTICE_TITLE = "Production Start Report"
 NOTICE_MESSAGE = "A Production Start Report is ready."
+
+
+class Kind(NamedTuple):
+    """One report kind on the shared rows: what status, read and notice share."""
+
+    automatic: str
+    on_demand: str
+    # The record's evidence key naming the start in force.
+    facts: str
+    notice_kind: str
+    notice_title: str
+    notice_message: str
+
+    @property
+    def triggers(self) -> tuple[str, str]:
+        return (self.automatic, self.on_demand)
+
+
+PRODUCTION_KIND = Kind(
+    PRODUCTION,
+    PRODUCTION_ON_DEMAND,
+    "production",
+    NOTICE_KIND,
+    NOTICE_TITLE,
+    NOTICE_MESSAGE,
+)
 SERVICE_OFF = "not checked: background service off, nothing is collected"
 TRIAGE_UNSET = "not checked: set in the background service's environment"
 
@@ -236,21 +261,30 @@ def finish(
         _clear(run_id)
 
 
-def notify_finished(trigger: str, actor_id: Optional[str], record_id: str) -> None:
+def notify_finished(
+    trigger: str,
+    actor_id: Optional[str],
+    record_id: str,
+    kind: Kind = PRODUCTION_KIND,
+) -> None:
     """One link-only notice. Automatic runs go to platform.write holders;
     an on-demand run goes to the person who started it."""
     link = f"/report?record={record_id}"
-    if trigger == PRODUCTION_ON_DEMAND and actor_id:
+    if trigger == kind.on_demand and actor_id:
         recipients = [actor_id]
     else:
         recipients = holders("platform.write")
     for principal in recipients:
         try:
             notices.notify(
-                principal, NOTICE_KIND, NOTICE_TITLE, NOTICE_MESSAGE, link=link
+                principal,
+                kind.notice_kind,
+                kind.notice_title,
+                kind.notice_message,
+                link=link,
             )
         except Exception:  # noqa: BLE001 - the record is already stored
-            logger.exception("production start report notice was not sent")
+            logger.exception("%s notice was not sent", kind.notice_title)
 
 
 def build(
@@ -422,8 +456,9 @@ def _source_check(state: dict) -> dict[str, Any]:
     )
 
 
-def status() -> dict[str, Any]:
+def status(kind: Kind = PRODUCTION_KIND) -> dict[str, Any]:
     """Home's line for this report: a run being written, an unfinished automatic start, the latest."""
+    triggers = kind.triggers
     running = producing_ids()
     with unit_of_work() as session:
         open_runs = (
@@ -431,14 +466,14 @@ def status() -> dict[str, Any]:
             .outerjoin(ReportRecord, ReportRecord.run_id == ReportRun.run_id)
             .filter(
                 ReportRecord.record_id.is_(None),
-                ReportRun.trigger.in_(_REPORT_TRIGGERS),
+                ReportRun.trigger.in_(triggers),
             )
             .order_by(ReportRun.started_at.desc())
             .all()
         )
         latest = (
             session.query(ReportRecord)
-            .filter(ReportRecord.trigger.in_(_REPORT_TRIGGERS))
+            .filter(ReportRecord.trigger.in_(triggers))
             .order_by(ReportRecord.recorded_at.desc())
             .first()
         )
@@ -449,11 +484,11 @@ def status() -> dict[str, Any]:
             (
                 row.started_at
                 for row in open_runs
-                if row.trigger == PRODUCTION and row.run_id not in running
+                if row.trigger == kind.automatic and row.run_id not in running
             ),
             None,
         )
-        facts = (latest.evidence or {}).get("production") if latest else None
+        facts = (latest.evidence or {}).get(kind.facts) if latest else None
         used = facts.get("started_at") if isinstance(facts, dict) else None
         return {
             "running_since": _iso(running_since),
@@ -464,19 +499,21 @@ def status() -> dict[str, Any]:
         }
 
 
-def read_record(user_id: str, record_id: Optional[str]) -> Optional[dict[str, Any]]:
-    """One production record, or the latest. Sections the caller cannot read are left out."""
+def read_record(
+    user_id: str, record_id: Optional[str], kind: Kind = PRODUCTION_KIND
+) -> Optional[dict[str, Any]]:
+    """One record of this kind, or the latest. Sections the caller cannot read are left out."""
     with unit_of_work() as session:
         if record_id:
             record = session.get(ReportRecord, record_id)
         else:
             record = (
                 session.query(ReportRecord)
-                .filter(ReportRecord.trigger.in_(_REPORT_TRIGGERS))
+                .filter(ReportRecord.trigger.in_(kind.triggers))
                 .order_by(ReportRecord.recorded_at.desc())
                 .first()
             )
-        if record is None or record.trigger not in _REPORT_TRIGGERS:
+        if record is None or record.trigger not in kind.triggers:
             return None
         run = session.get(ReportRun, record.run_id)
         started = run.started_at if run is not None else record.recorded_at

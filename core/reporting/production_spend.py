@@ -24,7 +24,9 @@ from core.chat.conversation_service import ledger_key
 from core.detections.inventory.accurate import MIN_JUDGED
 from core.llm.chat_layers import run_id_for as chat_run_id
 from core.reporting.analytics_service import _wilson
+from core.reporting.checks import NOT_IN_PRODUCTION
 from core.reporting.day1 import _iso, _parse
+from core.reporting.model_price import is_local, model_price
 from core.storage.models import Conversation, Investigation, ReportRecord, WorkflowRun
 from core.storage.unit_of_work import unit_of_work
 
@@ -76,7 +78,9 @@ def spend(started_at: Optional[str], window_end: datetime) -> dict[str, Any]:
     """The body stored at ``evidence["production.spend"]``."""
     start = _parse(started_at)
     end = _parse(window_end)
-    if start is None or end is None:
+    if start is None:
+        return {"not_checked": NOT_IN_PRODUCTION, "triage_insight": _TRIAGE}
+    if end is None:
         return {"not_checked": _NO_WINDOW, "triage_insight": _TRIAGE}
     try:
         runs, chat_ids, before, forecast = _load(start, end)
@@ -315,6 +319,10 @@ def _body(
         else:
             no_calls += 1
     span = _span(start, end)
+    with unit_of_work() as session:
+        source, provider_type = model_price(session)
+    # The model in force, as the capped re-check states it. Unpriced is never $0.
+    priced_zero = source == "zero"
     # A 404 and a failed read are not counted, so they are not in the rate.
     counted = len(priced) + len(unpriced) + len(partial)
     share = _share(len(priced), counted if runs else 0)
@@ -330,6 +338,8 @@ def _body(
             **share,
             **span,
         },
+        "priced_at_zero": priced_zero,
+        "local_model": priced_zero and is_local(provider_type),
         "priced": priced,
         "unpriced": unpriced,
         "partial": partial,

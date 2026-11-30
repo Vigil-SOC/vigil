@@ -1,4 +1,4 @@
-"""A Parallel Run's record. The DDL is ``core/upgrade/versions/0140_parallel_runs.sql``."""
+"""A Parallel Run's record. The DDL is ``core/upgrade/versions/0141_parallel_runs.sql``."""
 
 from datetime import datetime
 from typing import Optional

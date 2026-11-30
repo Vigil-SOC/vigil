@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, Text, text
+from sqlalchemy import DateTime, ForeignKey, Index, SmallInteger, String, Text, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -22,6 +22,8 @@ class ReportRun(Base):
     )
     trigger: Mapped[str] = mapped_column(Text, nullable=False)
     actor_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # A Proof Report's automatic run: 7 or 30 days after Production Start.
+    edition: Mapped[Optional[int]] = mapped_column(SmallInteger, nullable=True)
 
     __table_args__ = (Index("report_runs_started_at_idx", "started_at"),)
 

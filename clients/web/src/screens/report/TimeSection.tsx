@@ -34,6 +34,7 @@ type Before = {
   sources: { source: string; time_to_close: StoredTime[] }[]
 }
 type Body = {
+  not_checked?: string
   window?: { start?: string | null; end?: string | null; length?: string | null }
   close_note?: string
   sources?: Source[]
@@ -123,6 +124,7 @@ function readBody(value: unknown): Body | null {
   if (!isRecord(value)) return null
   const window = isRecord(value.window) ? value.window : undefined
   return {
+    not_checked: typeof value.not_checked === 'string' ? value.not_checked : undefined,
     window: window
       ? {
           start: typeof window.start === 'string' ? window.start : null,
@@ -202,16 +204,17 @@ function BeforeBlock({ before }: { before: Before }) {
   )
 }
 
-export function TimeSection({ evidence }: { evidence: unknown }) {
+export function TimeSection({ evidence, title = 'Time to first verdict and time to close' }: { evidence: unknown; title?: string }) {
   const body = readBody(evidence)
   return (
-    <section className="d1-card" aria-label="Time to first verdict and time to close">
+    <section className="d1-card" aria-label={title}>
       <div className="d1-card-head">
-        <h2>Time to first verdict and time to close</h2>
+        <h2>{title}</h2>
         <InfoTip label="How time to first verdict and time to close are judged" align="start" {...TIP} />
       </div>
       {!body && <p className="d1-quiet">Nothing to report in this section.</p>}
-      {body && (
+      {body?.not_checked && <p>{body.not_checked}</p>}
+      {body && !body.not_checked && (
         <>
           <p>{windowLine(body)}</p>
           {(body.sources ?? []).length === 0 && <p className="d1-quiet">No alerts in this window.</p>}

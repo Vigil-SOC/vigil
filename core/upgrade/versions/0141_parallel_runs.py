@@ -1,12 +1,12 @@
 """Parallel Run: its record, with its start, end and freeze (#5465).
 
-Chains after ``0139_sign_in_length_cap``.
+Chains after ``0140_proof_report_triggers``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0140_parallel_runs"
-down_revision = "0139_sign_in_length_cap"
+revision = "0141_parallel_runs"
+down_revision = "0140_proof_report_triggers"
 
 
 def upgrade() -> None:

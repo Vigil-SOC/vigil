@@ -19,16 +19,15 @@ from sqlalchemy.orm import Session
 from core.agents.projections import PROJECTION_READ_CONCURRENCY, read_spend
 from core.auth.permissions import missing_permission
 from core.detections.inventory.accurate import MIN_JUDGED
-from core.llm.providers.registry import _SELF_HOSTED_TYPES, get_registry
 from core.memory.imported_history import list_imports
 from core.reporting.analytics_service import _NOT_REAL, _REAL, _wilson
 from core.reporting.history_sections import _HOW_ADD, _row
+from core.reporting.model_price import is_local, model_price
 from core.storage.models import (
     CappedRecheckBatch,
     CappedRecheckTicket,
     HistoryImport,
     HistoryTicket,
-    LLMProviderConfig,
     WorkflowRun,
 )
 from core.storage.unit_of_work import unit_of_work
@@ -328,9 +327,9 @@ def _terminals(session: Session, run_ids: list[str]) -> dict[str, tuple[str, str
 
 def _cost(session: Session, run_ids: list[str]) -> dict[str, Any]:
     wall = _wall(session, run_ids)
-    source, provider_type = _model_price(session)
+    source, provider_type = model_price(session)
     priced_zero = source == "zero"
-    local = priced_zero and _local(provider_type)
+    local = priced_zero and is_local(provider_type)
     body: dict[str, Any] = {
         "runs": len(run_ids),
         "calls": 0 if not run_ids else None,
@@ -408,30 +407,6 @@ def _wall(session: Session, run_ids: list[str]) -> Optional[int]:
     if not known:
         return None
     return sum(known)
-
-
-def _model_price(session: Session) -> tuple[str, Optional[str]]:
-    try:
-        resolved = get_registry().resolve_model_for_component("investigation")
-        if resolved is None:
-            return "unknown", None
-        provider_id, model_id = resolved
-        row = session.get(LLMProviderConfig, provider_id)
-        provider_type = row.provider_type if row is not None else None
-        if not provider_type:
-            return "unknown", None
-        return get_registry().get_pricing_source(model_id, provider_type), provider_type
-    except Exception as exc:  # noqa: BLE001 - an unread price is not $0
-        logger.error(
-            "capped re-check could not read the model price: %s", type(exc).__name__
-        )
-        return "unknown", None
-
-
-def _local(provider_type: Optional[str]) -> bool:
-    return provider_type == "ollama" or (
-        provider_type is not None and provider_type in _SELF_HOSTED_TYPES
-    )
 
 
 async def _gather(run_ids: list[str]) -> list[Any]:

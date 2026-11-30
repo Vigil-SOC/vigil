@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { day1Api, productionReportApi } from '../../services/api'
+import { day1Api, productionReportApi, proofReportApi } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { useAuth } from '../../contexts/AuthContext'
 import { errorText } from '../../shared/errorText'
@@ -12,6 +12,7 @@ import { HistorySections } from './HistorySections'
 import { CoverageLayers, comparisonLine, layerNamer, layersBody, measureLines, nameMasker } from './CoverageLayers'
 import { ProductionFigures } from './ProductionFigures'
 import { SpendSection } from './ProductionSpend'
+import { CappedRecheckSection } from './CappedRecheckSection'
 import {
   ALERTS_TIP,
   AlertsSection,
@@ -34,7 +35,8 @@ import './report.css'
 
 type Report = Schema<'Day1Report'>
 type ProductionReport = Schema<'ProductionReport'>
-type Loaded = Report | ProductionReport
+type ProofReport = Schema<'ProofReport'>
+type Loaded = Report | ProductionReport | ProofReport
 type Check = Schema<'Day1Check'>
 type Evidence = Schema<'Day1Evidence'>
 type Comparison = Schema<'Day1Comparison'>
@@ -44,10 +46,41 @@ type ForecastSource = Schema<'Day1ForecastSource'>
 type ForecastLimits = Schema<'Day1ForecastLimits'>
 type ForecastSpend = Schema<'Day1ForecastSpend'>
 type Outcome = Check['outcome']
-type Trigger = Report['trigger'] | ProductionReport['trigger']
+type Trigger = Report['trigger'] | ProductionReport['trigger'] | ProofReport['trigger']
 
 function isProduction(report: Loaded): report is ProductionReport {
   return report.trigger === 'production' || report.trigger === 'production_on_demand'
+}
+
+function isProof(report: Loaded): report is ProofReport {
+  return report.trigger === 'proof' || report.trigger === 'proof_on_demand'
+}
+
+function isDay1(report: Loaded): report is Report {
+  return !isProduction(report) && !isProof(report)
+}
+
+// evidence.proof: the start in force, the edition, and any edition skipped.
+function proofFacts(report: ProofReport): {
+  startedAt: string | null
+  edition: number | null
+  skipped: { edition: number; reason: string }[]
+} {
+  const body = report.evidence?.proof as
+    | { started_at?: unknown; edition?: unknown; skipped?: unknown }
+    | undefined
+  const skipped = Array.isArray(body?.skipped)
+    ? (body.skipped as { edition?: unknown; reason?: unknown }[]).flatMap((row) =>
+        typeof row.edition === 'number' && typeof row.reason === 'string'
+          ? [{ edition: row.edition, reason: row.reason }]
+          : [],
+      )
+    : []
+  return {
+    startedAt: typeof body?.started_at === 'string' ? body.started_at : null,
+    edition: typeof body?.edition === 'number' ? body.edition : null,
+    skipped,
+  }
 }
 
 const MODULE_TITLE: Record<string, string> = {
@@ -217,7 +250,10 @@ function triggerWord(trigger: Trigger, name: string | null): string {
     case 'production':
       return 'Automatic'
     case 'production_on_demand':
+    case 'proof_on_demand':
       return name ? `On demand, by ${name}` : 'On demand'
+    case 'proof':
+      return 'Automatic'
     default: {
       const never: never = trigger
       return never
@@ -1104,6 +1140,7 @@ function ProductionSummary({ report }: { report: ProductionReport }) {
 }
 
 function Summary({ report, hideNames }: { report: Loaded; hideNames: boolean }) {
+  if (isProof(report)) return null
   if (isProduction(report)) return <ProductionSummary report={report} />
   const hidden = new Set(report.withheld ?? [])
   const modules = report.modules ?? []
@@ -1245,6 +1282,9 @@ function Summary({ report, hideNames }: { report: Loaded; hideNames: boolean }) 
 export default function ReportScreen() {
   const [params, setParams] = useSearchParams()
   const record = params.get('record')
+  // ?kind=proof opens the latest Proof Report. A record link finds its own kind.
+  const proofPage = params.get('kind') === 'proof'
+  const [proofRecord, setProofRecord] = useState(false)
   const { hasPermission } = useAuth()
   const canRun = hasPermission('platform.write')
   const { notify } = useToast()
@@ -1263,19 +1303,26 @@ export default function ReportScreen() {
   const [hideNames, setHideNames] = useState(false)
 
   const load = useCallback(async () => {
-    const statusRead = day1Api.status().then(
+    const statusRead = (proofPage ? proofReportApi.status() : day1Api.status()).then(
       (res) => res.data,
       (err: unknown) => (isStatus(err, 403) ? null : Promise.reject(err)),
     )
-    const reportRead = day1Api.get(record ?? undefined).then(
+    const reportRead = (proofPage ? proofReportApi.get(record ?? undefined) : day1Api.get(record ?? undefined)).then(
       (res) => ({ ok: true as const, data: res.data as Loaded }),
       async (err: unknown) => {
-        if (record && isStatus(err, 404)) {
+        if (record && !proofPage && isStatus(err, 404)) {
+          // Not a Day 1 record: try a Production Start Report, then a Proof Report.
           try {
             const res = await productionReportApi.get(record)
             return { ok: true as const, data: res.data as Loaded }
           } catch (prodErr) {
-            return { ok: false as const, err: prodErr }
+            if (!isStatus(prodErr, 404)) return { ok: false as const, err: prodErr }
+          }
+          try {
+            const res = await proofReportApi.get(record)
+            return { ok: true as const, data: res.data as Loaded }
+          } catch (proofErr) {
+            return { ok: false as const, err: proofErr }
           }
         }
         return { ok: false as const, err }
@@ -1308,6 +1355,14 @@ export default function ReportScreen() {
     setRecurringDays(days)
     if (days) setDaysDraft(String(days))
     const body = await reportRead
+    const onProof = proofPage || (body.ok && isProof(body.data))
+    setProofRecord(onProof)
+    if (onProof && !proofPage) {
+      // Opened from a notice link: the line above is the Proof Report's.
+      const line = await proofReportApi.status().then((res) => res.data, () => null)
+      setRunningSince(line?.running_since ?? null)
+      setIncompleteSince(line?.incomplete_since ?? null)
+    }
     if (body.ok) {
       setReport(body.data)
       setMissing(false)
@@ -1322,7 +1377,7 @@ export default function ReportScreen() {
     }
     if (!isStatus(body.err, 403)) setError(errorText(body.err, 'Could not load the Day 1 Report'))
     else setError(lineError)
-  }, [record])
+  }, [record, proofPage])
 
   useEffect(() => {
     void load()
@@ -1331,11 +1386,21 @@ export default function ReportScreen() {
   const run = async () => {
     setBusy(true)
     try {
+      if (proofRecord) {
+        const { data } = await proofReportApi.run()
+        setParams({ kind: 'proof', record: data.id })
+        notify('ok', 'Proof Report is ready.')
+        return
+      }
       const { data } = await day1Api.run()
       setParams(data.id ? { record: data.id } : {})
       notify('ok', 'Day 1 Report is ready.')
     } catch (err) {
-      if (!stepUpDetailOf(err)) notify('err', errorText(err, 'Could not run the Day 1 Report'))
+      if (!stepUpDetailOf(err)) {
+        notify('err', errorText(err, proofRecord ? 'Could not run the Proof Report' : 'Could not run the Day 1 Report'))
+      }
+      // A failed run is on the status line now.
+      if (proofRecord) void load()
     } finally {
       setBusy(false)
     }
@@ -1370,9 +1435,12 @@ export default function ReportScreen() {
   const draftDays = Number(daysDraft)
   const draftValid = Number.isInteger(draftDays) && draftDays >= 1 && draftDays <= 365
 
-  const day1 = report && !isProduction(report) ? report : null
+  const day1 = report && isDay1(report) ? report : null
   const produced = report && isProduction(report) ? report : null
-  const checks = report?.checks ?? []
+  const proof = report && isProof(report) ? report : null
+  const proofInfo = proof ? proofFacts(proof) : null
+  const proofSince = proofInfo?.startedAt ? reportStamp(proofInfo.startedAt) : null
+  const checks = report && !isProof(report) ? (report.checks ?? []) : []
   const visibilityChecks = checks.filter((check) => check.module === 'visibility')
   const settings = checks.filter((check) => check.module === 'settings')
   const coverageChecks = checks.filter((check) => check.module === 'coverage')
@@ -1433,6 +1501,13 @@ export default function ReportScreen() {
           </p>
         )}
         {report?.preface && <p className="d1-preface">{report.preface}</p>}
+        {proof && proofInfo && (
+          <p className="d1-preface">
+            {proofSince
+              ? `Proof Report. Describes this install from Production Start, ${proofSince}, to ${reportStamp(proof.recorded_at)}.`
+              : 'Proof Report. Not in production yet. No Production Start is declared, so the sections that need one say so.'}
+          </p>
+        )}
         {produced && span && (
           <p className="d1-preface">
             Describes this install&apos;s first {windowLength(span.start, span.end)} in production, as of{' '}
@@ -1443,8 +1518,14 @@ export default function ReportScreen() {
           <p className="d1-meta">
             {reportStamp(report.recorded_at)} · Vigil {report.vigil_version} ·{' '}
             {triggerWord(report.trigger, report.actor_name ?? null)}
+            {proofInfo?.edition ? `, ${proofInfo.edition} days after Production Start` : ''}
           </p>
         )}
+        {proofInfo?.skipped.map((row) => (
+          <p className="d1-meta" key={row.edition}>
+            Skipped the {row.edition} day edition. {row.reason}
+          </p>
+        ))}
         {comparedAt && <p className="d1-meta">Compared with {reportStamp(comparedAt)}</p>}
         {day1 && (day1.not_run ?? []).length > 0 && (
           <p className="d1-meta">
@@ -1463,15 +1544,26 @@ export default function ReportScreen() {
           </p>
         )}
         {error && <p role="alert">{error}</p>}
-        {missing && !report && <p className="d1-quiet">No Day 1 Report yet.</p>}
+        {missing && !report && (
+          <p className="d1-quiet">{proofPage ? 'No Proof Report yet.' : 'No Day 1 Report yet.'}</p>
+        )}
         {(canRun || report) && (
           <div className="d1-actions">
             {canRun && (
               <button type="button" className="btn primary" onClick={() => void run()} disabled={busy}>
-                {busy ? 'Running…' : 'Run report'}
+                {busy ? 'Running…' : proofRecord && incompleteSince ? 'Re-run' : 'Run report'}
               </button>
             )}
-            {report && (
+            {proofRecord ? (
+              <Link className="btn no-underline" to="/report">
+                Day 1 Report
+              </Link>
+            ) : (
+              <Link className="btn no-underline" to="/report?kind=proof">
+                Proof Report
+              </Link>
+            )}
+            {report && !proof && (
               <button type="button" className="btn" onClick={() => window.print()}>
                 Print summary
               </button>
@@ -1584,6 +1676,22 @@ export default function ReportScreen() {
         {produced && withheld.includes('production.spend') && <Withheld id="production.spend" />}
         {produced && !withheld.includes('production.spend') && (produced.modules ?? []).includes('production.spend') && (
           <SpendSection evidence={produced.evidence?.['production.spend']} />
+        )}
+        {proof && withheld.includes('history.capped_recheck') && <Withheld id="history.capped_recheck" />}
+        {proof && <CappedRecheckSection report={proof} />}
+        {proof && withheld.includes('production.time') && <Withheld id="production.time" />}
+        {proof && !withheld.includes('production.time') && (proof.modules ?? []).includes('production.time') && (
+          <TimeSection
+            evidence={proof.evidence?.['production.time']}
+            title={proofSince ? `Time to first verdict and time to close since ${proofSince}` : undefined}
+          />
+        )}
+        {proof && withheld.includes('production.spend') && <Withheld id="production.spend" />}
+        {proof && !withheld.includes('production.spend') && (proof.modules ?? []).includes('production.spend') && (
+          <SpendSection
+            evidence={proof.evidence?.['production.spend']}
+            title={proofSince ? `Spend since ${proofSince}` : undefined}
+          />
         )}
         {produced && withheld.includes('production.time') && <Withheld id="production.time" />}
         {produced && !withheld.includes('production.time') && (produced.modules ?? []).includes('production.time') && (
