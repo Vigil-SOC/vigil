@@ -529,6 +529,8 @@ def _independence(case: dict, changed: Optional[datetime]) -> Optional[str]:
     if changed is not None and any(changed < naive_utc(c) for c in case["elastic"]):
         return "write_back"
     return None
+
+
 # --- time ----------------------------------------------------------------------
 
 
