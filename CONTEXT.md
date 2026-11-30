@@ -161,6 +161,13 @@ an Assist workflow reads "not enough closes to judge"; an Act workflow shows its
 stored floor and what keeps it there. The Parallel Run's agreement is not shown
 until a Parallel Run exists.
 
+**Business value**:
+A Proof Report module (`proof.value`, read with `findings.read`), in the + 30 edition and on-demand runs. Only figures
+Vigil measures, nothing typed in or projected: the alerts Vigil resolved with no person touching them (dismissed at
+triage by the agent, and on a Case closed without a person, with a person's dismissals left out), and the
+investigation spend per alert, a floor because triage is not recorded. It covers the window since Production
+Start; with none declared, the latest frozen Parallel Run's window, named; with neither, "not in production yet".
+
 **Day 1 Report**:
 A stored report of what a new install can see, run from the Install Readiness
 sweep (`services/api/readiness.py` calls `core/reporting/day1.py`). It runs
