@@ -64,8 +64,7 @@ def window() -> timedelta:
     ``window_minutes``, the recovery-code step-down and the confirmation's
     ``window_ends_at`` all read this.
     """
-    minutes = session_policy.policy().idle_privileged_minutes or 10
-    return timedelta(minutes=minutes)
+    return timedelta(minutes=session_policy.step_up_minutes(session_policy.policy()))
 
 
 def window_end(confirmed_at: Optional[datetime]) -> Optional[datetime]:
