@@ -15,13 +15,20 @@ from typing import Any, Optional
 
 import httpx
 from fastapi import HTTPException
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.agents.projections import _headers, agent_route
 from core.auth.permissions import case_read_clause
 from core.cases.closure import closed_by_person, closure_says_real
-from core.reporting.analytics_service import _NOT_REAL, _REAL, _wilson
+from core.reporting.analytics_service import (
+    _CLOSURE_VERDICTS,
+    _NOT_REAL,
+    _REAL,
+    _in_window,
+    _wilson,
+)
+from core.reporting.production_agreement import _open_case
 from core.response.ceiling import AGREEMENT_WINDOW
 from core.storage.models import Case, InvestigationReplay, LLMProviderConfig
 from core.storage.unit_of_work import unit_of_work
@@ -37,36 +44,6 @@ WALL_S = DEFAULT_SPEND["max_wall_ms"] / 1000
 STALE = "no progress for one investigation wall budget"
 CONCURRENCY = 2
 _ROW_ID = 1
-
-# The agreement query's lateral, without the sampled_at arm: closed_at only,
-# and the run id the terminal belongs to. Open cases only: the result is one row
-# every platform.read holder sees, so a restricted case is never replayed.
-_CASES = text("""
-    SELECT ci.case_id, ci.closure_category, ci.close_channel, ci.evidence_opened,
-           picked.run_id, picked.workflow_id
-    FROM case_closure_info ci
-    JOIN cases c ON c.case_id = ci.case_id AND c.status = 'closed'
-         AND coalesce(cardinality(c.reader_principal_ids), 0) = 0
-         AND coalesce(cardinality(c.reader_team_ids), 0) = 0
-    JOIN LATERAL (
-        SELECT r.run_id, r.workflow_id
-        FROM workflow_runs r
-        JOIN agent_events e
-          ON e.run_id = CAST(substring(r.run_id FROM
-                 '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
-             ) AS uuid)
-        WHERE r.trigger_context->>'case_id' = ci.case_id
-          AND r.deleted_at IS NULL
-          AND e.kind = 'terminal'
-          AND e.run_kind = 'investigate'
-          AND coalesce(e.payload->>'disposition', '') <> ''
-          AND e.ts <= (ci.closed_at AT TIME ZONE 'UTC')
-        ORDER BY e.ts DESC, e.seq DESC
-        LIMIT 1
-    ) picked ON true
-    WHERE ci.closed_at >= :start AND ci.closed_at <= :end
-    ORDER BY ci.case_id
-    """)
 
 
 @dataclass
@@ -134,8 +111,30 @@ def _fail_stale(row: InvestigationReplay, now: datetime) -> None:
 
 
 def select_cases(db: Session, now: datetime) -> list[Selected]:
-    """Person-determined closes in the agreement window, with the run agreement picks."""
-    rows = db.execute(_CASES, {"start": now - AGREEMENT_WINDOW, "end": now}).all()
+    """Person-determined closes in the agreement window, with the run agreement picks.
+
+    Reads the shared agreement statement, so a Case opened from a re-check is left
+    out as it is there. Closed in the window only (not merely sampled in it), and
+    open cases only: the result is one row every platform.read holder sees.
+    """
+    start = now - AGREEMENT_WINDOW
+    rows = [
+        row
+        for row in db.execute(_CLOSURE_VERDICTS, {"start": start, "end": now})
+        if _in_window(row.closed_at, start, now)
+    ]
+    if rows:
+        open_ids = set(
+            db.scalars(
+                select(Case.case_id).where(
+                    Case.case_id.in_({row.case_id for row in rows}), _open_case()
+                )
+            )
+        )
+        rows = sorted(
+            (row for row in rows if row.case_id in open_ids),
+            key=lambda row: row.case_id,
+        )
     chosen: list[Selected] = []
     for row in rows:
         if not closed_by_person(row.close_channel):
