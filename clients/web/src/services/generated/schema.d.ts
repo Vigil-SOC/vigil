@@ -7198,6 +7198,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/parallel-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Parallel Run Status
+         * @description The unfrozen run and the newest one, with the length bounds and, to a writer, whether a start is allowed.
+         */
+        get: operations["get_api_parallel-run"];
+        put?: never;
+        /**
+         * Start Parallel Run
+         * @description Start a run. The same comparison of the team's current decisions with Vigil's, for 1 to 60 days.
+         */
+        post: operations["post_api_parallel-run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/parallel-run/{run_id}/end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * End Parallel Run
+         * @description End an open run now.
+         */
+        post: operations["post_api_parallel-run_run_id_end"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/parallel-run/{run_id}/extend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Extend Parallel Run
+         * @description Set a longer total length, 1 to 60 days from the start, before the cut-off.
+         */
+        post: operations["post_api_parallel-run_run_id_extend"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/parallel-run/{run_id}/freeze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Freeze Parallel Run
+         * @description Freeze without the analysts' tickets, once the run is past its cut-off.
+         */
+        post: operations["post_api_parallel-run_run_id_freeze"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/processes": {
         parameters: {
             query?: never;
@@ -14829,6 +14913,11 @@ export interface components {
             /** Reason */
             reason?: string | null;
         };
+        /** ExtendBody */
+        ExtendBody: {
+            /** Length Days */
+            length_days: number;
+        };
         /** FalseCloseRow */
         FalseCloseRow: {
             /** Case Id */
@@ -16394,6 +16483,17 @@ export interface components {
             /** Erased */
             erased: number;
         };
+        /** Length */
+        Length: {
+            /** Default */
+            default: number;
+            /** Max */
+            max: number;
+            /** Min */
+            min: number;
+            /** Rule */
+            rule: string;
+        };
         /** LinkRequest */
         LinkRequest: {
             /** User Id */
@@ -17081,6 +17181,36 @@ export interface components {
              * @default data/investigations
              */
             workdir_base: string;
+        };
+        /** ParallelRun */
+        ParallelRun: {
+            /** Cutoff */
+            cutoff: string;
+            /** Freeze Reason */
+            freeze_reason?: string | null;
+            /** Frozen At */
+            frozen_at?: string | null;
+            /** Length Days */
+            length_days: number;
+            /** Planned End */
+            planned_end: string;
+            /** Run Id */
+            run_id: string;
+            /** Sources */
+            sources: string[];
+            /** Started At */
+            started_at: string;
+            /** Started By */
+            started_by: string;
+            /** State */
+            state: string;
+        };
+        /** ParallelRunStatus */
+        ParallelRunStatus: {
+            latest?: components["schemas"]["ParallelRun"] | null;
+            length: components["schemas"]["Length"];
+            run?: components["schemas"]["ParallelRun"] | null;
+            start?: components["schemas"]["StartGate"] | null;
         };
         /**
          * PasswordResetConfirm
@@ -19508,6 +19638,21 @@ export interface components {
             current: components["schemas"]["PolicyOut"];
             /** Detail */
             detail: string;
+        };
+        /** StartBody */
+        StartBody: {
+            /**
+             * Length Days
+             * @default 7
+             */
+            length_days: number;
+        };
+        /** StartGate */
+        StartGate: {
+            /** Allowed */
+            allowed: boolean;
+            /** Reason */
+            reason?: string | null;
         };
         /** StartRunRequest */
         StartRunRequest: {
@@ -33496,6 +33641,175 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_parallel-run": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParallelRunStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_parallel-run": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParallelRun"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_parallel-run_run_id_end": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParallelRun"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_parallel-run_run_id_extend": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExtendBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParallelRun"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_parallel-run_run_id_freeze": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParallelRun"];
                 };
             };
             /** @description Validation Error */

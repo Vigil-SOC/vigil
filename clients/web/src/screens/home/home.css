@@ -755,6 +755,20 @@
   box-sizing: border-box;
 }
 
+.home-screen .home-length {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  color: var(--tx1);
+  font-size: 13px;
+}
+
+.home-screen .home-production-form .home-length .field-input {
+  flex: 0 1 6rem;
+  width: 6rem;
+}
+
 .home-screen .home-readiness p[role='alert'] {
   margin: 0;
   overflow-wrap: anywhere;
