@@ -757,7 +757,7 @@ def _undeclared_check(
             UNDECLARED,
             NOT_CHECKED,
             f"not checked: {names} list{'s' if len(read) == 1 else ''} no {nouns}"
-            f".{tail}",
+            + (f".{tail}" if tail else ""),
             {"listed": 0, "checked_at": stamp},
         )
     count = sum(s["undeclared"] for s in read)

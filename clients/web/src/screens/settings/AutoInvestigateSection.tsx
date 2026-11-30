@@ -157,7 +157,13 @@ const factsText = (t: ToolClass) => {
     const kinds = Object.fromEntries(
       Object.entries((own.kinds ?? {}) as Record<string, Facts[]>).map(([k, calls]) => [k, calls.map(compactCall)]),
     )
-    return yamlText({ label: own.label, kinds })
+    // The Day 1 listing part (#5426) is kept, so a resave does not drop it
+    const list = own.list as Facts | undefined
+    const listed = list && {
+      ...Object.fromEntries(Object.entries(list).filter(([, v]) => v != null)),
+      calls: ((list.calls ?? []) as Facts[]).map(compactCall),
+    }
+    return yamlText({ label: own.label, kinds, ...(listed ? { list: listed } : {}) })
   }
   const { server, tool } = splitTool(t.name)
   return [

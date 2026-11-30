@@ -541,7 +541,11 @@ async def list_pages(source: Source, blocked: Dict[str, "Reason"], deadline: flo
             )
             yield offset == 0, records, total
             offset += len(records)
-            if len(records) < page["size"] or (total is not None and offset >= total):
+            # With a stated total, page to it (a server may serve fewer than
+            # asked); without one, a short page is the last.
+            if not records or (
+                offset >= total if total is not None else len(records) < page["size"]
+            ):
                 break
 
 
