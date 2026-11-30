@@ -8,6 +8,7 @@ type Pair = {
   ref: string
   triage: string | null
   investigation: string | null
+  apart: string | null
   analysts: string | null
   direction: string | null
   tickets: Ticket[] | null
@@ -48,6 +49,7 @@ type Run = {
   sources: SourceRow[]
   pairs: Pair[]
   pairsTotal: number
+  noStatusTime: number
   ticketsPresent: boolean
   investigationNote: string | null
   textNote: string | null
@@ -59,7 +61,7 @@ const TIP = {
   calculation:
     'A ticket and an alert are paired only when the ticket carries the vendor alert id, never by entity or time. Triage is counted per alert and the investigation per Case, never together. Under 20 a share is k of n, and a zero adds its upper bound. From 20 it is that count with a 95% range, estimated.',
   limit:
-    "Tickets closed in bulk, with no verdict, with an approximate close time, still open, or closed after the cut-off are counted apart and never as agreement. Every pair is shown as independent. This compares decisions; it is not a score of any analyst, and no analyst is named. A finding about the analysts' past work is a candidate until a person confirms it.",
+    "Tickets closed in bulk, with no verdict, with an approximate close time, still open, or closed after the cut-off are counted apart and never as agreement. A Case where Vigil may have read the analysts' answer, or they may have read Vigil's, is counted apart too. This compares decisions; it is not a score of any analyst, and no analyst is named. A finding about the analysts' past work is a candidate until a person confirms it.",
 }
 
 const DIRECTION: Record<string, string> = {
@@ -79,6 +81,8 @@ const SIDE: Record<string, string> = {
   bulk: 'closed in bulk',
   approximate: 'close time unknown',
   no_verdict: 'closed with no verdict',
+  stored_copy: "Vigil's stored copy may carry the analysts' close",
+  write_back: "Vigil's status may have reached the analysts before their close",
 }
 const UNPAIRED: Record<string, string> = {
   no_alert_id: 'carries no alert id',
@@ -128,6 +132,7 @@ function pairOf(value: unknown): Pair[] {
       ref: value.ref,
       triage: text(value.triage),
       investigation: text(value.investigation),
+      apart: text(value.apart),
       analysts: text(value.analysts),
       direction: text(value.direction),
       tickets,
@@ -179,6 +184,7 @@ function runOf(value: unknown): Run[] {
         : [],
       pairs: Array.isArray(value.pairs) ? value.pairs.flatMap(pairOf) : [],
       pairsTotal: num(value.pairs_total) ?? 0,
+      noStatusTime: num((isRecord(value.independence) ? value.independence : {}).elastic_cases_no_status_time) ?? 0,
       ticketsPresent: value.tickets_present === true,
       investigationNote: text(value.investigation_note),
       textNote: text(value.text_note),
@@ -232,7 +238,8 @@ function PairRow({ pair, showCase }: { pair: Pair; showCase: boolean }) {
         <b>{pair.ref}</b> ({pair.source}). Triage: {pair.triage ? SIDE[pair.triage] : 'no triage verdict'}.
         {showCase && <> Investigation: {pair.investigation ? SIDE[pair.investigation] : 'none'}.</>}
         {pair.analysts && <> Analysts: {SIDE[pair.analysts] ?? pair.analysts}.</>}
-        {pair.direction && <> {DIRECTION[pair.direction] ?? pair.direction}.</>} Independent.
+        {pair.direction && <> {DIRECTION[pair.direction] ?? pair.direction}.</>}{' '}
+        {pair.apart ? `Investigation not independent: ${SIDE[pair.apart] ?? pair.apart}.` : 'Independent.'}
       </p>
       {pair.tickets?.map((t) => (
         <details key={t.ticketId} className="d1-facts">
@@ -279,6 +286,15 @@ function RunBlock({ run }: { run: Run }) {
           </p>
           {run.triageTally && <TallyBlock tally={run.triageTally} title="Triage, per alert" />}
           {run.caseTally && <TallyBlock tally={run.caseTally} title="Investigation, per Case" />}
+          <p className="d1-facts">
+            Independence, investigation only (triage never reads the stored copy): a Case is counted apart, never as agreement, when
+            Vigil's stored copy of one of its alerts may carry the analysts' close (a Sentinel incident stored as Closed; with no
+            readable status, and on every other source, an alert stored after the analysts closed it), or when its status changed in
+            Vigil before the analysts closed it on Elastic, where Vigil writes the status back. A Case counts when any of its paired
+            alerts meets a rule, and one that meets both is counted under the stored copy only. A ticket the analysts closed first
+            stays independent. {noun(run.noStatusTime, 'Elastic Case has', 'Elastic Cases have')} no recorded status-change time and
+            {run.noStatusTime === 1 ? ' is' : ' are'} not counted by the write-back rule.
+          </p>
           <p>
             Paired, still open at the cut-off, with a Vigil verdict already: {run.openWithVerdict}.
           </p>
@@ -300,6 +316,10 @@ function RunBlock({ run }: { run: Run }) {
                   <b>{s.source}</b>: {noun(s.alerts, 'alert', 'alerts')} ({s.paired} paired, {s.unpaired} without a ticket),{' '}
                   {noun(s.tickets, 'ticket', 'tickets')}
                   {s.arrived ? '' : ', tickets not received'}.
+                </p>
+                <p className="d1-facts">
+                  Independence from live telemetry searches is not checked on {s.source}. Otherwise it rests on the analysts not reading
+                  Vigil's console during the run, which Vigil cannot check.
                 </p>
                 {s.floor && (
                   <p className="d1-facts">

@@ -167,6 +167,10 @@ tickets of the latest frozen Parallel Run (and Vigil's side to date of an open o
 Vigil's alerts, paired by vendor alert id only. Triage is counted per alert and the investigation per Case, never
 pooled, with agreement in each direction ("k of n" under 20, a range from 20). A Case whose tickets split is
 "analysts differed"; bulk, no-verdict, close-time-unknown and still-open tickets are counted apart and never agree.
+An investigation (per Case, never triage) is also counted apart when Vigil may have read the analysts' answer (a
+Sentinel incident stored as Closed, else an alert stored after the analysts' close) or the analysts may have read Vigil's
+(an Elastic Case whose status changed in Vigil before their close, from the Case's closure and `case.status` records, never
+`cases.updated_at`); one that meets both is counted under the first. Independence from live telemetry searches is not checked.
 The record keeps the counts and, per pair, only the vendor reference and Vigil's verdicts; the analysts' close and the
 ticket text are read from the run's tickets when the page opens (`automation.read`), so deleting them leaves the
 counts. Investigation verdicts need `cases.read`.
