@@ -1,12 +1,13 @@
-"""Entity facts: what Entra, Okta and Falcon say about a finding's users and hosts.
+"""Entity facts: what a finding's users, hosts and addresses read as in the
+identity providers, EDRs and systems of record bound to answer them.
 
 The single home of the concept (#4741, epic #4719). ``read`` serves unexpired
 rows of ``entity_facts`` and fetches the misses from the connected sources
 through ``execute_mcp_tool``, inside the limits below; nothing preloads or
-prefetches. Each source has one projection, and the projection is the
-allowlist: identity, title, groups, manager, device ownership, account state,
-and criticality only where the source states it. Nothing else is stored, so
-credentials, auth factors and HR data cannot be.
+prefetches. A source is any tool binding carrying a fact read (#5422,
+``core/integrations/bindings.py``), read at read time: its calls, and its fields,
+which are the allowlist. Nothing else is stored, and a fact read naming
+credentials, auth factors or HR data is refused when it is bound.
 
 Facts inform and nothing branches on them: they go into the triage prompt and
 its stored result, never into a gate, ceiling or verdict.
@@ -106,145 +107,77 @@ def read_limits() -> FactLimits:
         return DEFAULTS
 
 
-# ---- Projections: the allowlist, one per source ----
-
-
-def _first(row: Any) -> Dict[str, Any]:
-    return row if isinstance(row, dict) else {}
-
-
-def _names(items: Any, *path: str) -> List[str]:
-    """The display names in a list of records, following ``path`` into each."""
-    out = []
-    for item in items if isinstance(items, list) else []:
-        for step in path:
-            item = item.get(step) if isinstance(item, dict) else None
-        if isinstance(item, str) and item:
-            out.append(item)
-    return out
-
-
-def _entra(rows: List[Any]) -> Dict[str, Any]:
-    row = _first(rows[0] if rows else None)
-    if row.get("found") is False:
-        return {"found": False}
-    manager = _first(row.get("manager"))
-    return {
-        "display name": row.get("displayName"),
-        "user principal name": row.get("userPrincipalName") or row.get("mail"),
-        "title": row.get("jobTitle"),
-        "user type": row.get("userType"),
-        "account": {True: "enabled", False: "disabled"}.get(row.get("accountEnabled")),
-        "manager": manager.get("displayName") or manager.get("userPrincipalName"),
-        "groups": [g for g in row.get("groups") or [] if isinstance(g, str)],
-    }
-
-
-def _okta_user(rows: List[Any]) -> Dict[str, Any]:
-    row = _first(rows[0] if rows else None)
-    profile = _first(row.get("profile"))
-    name = profile.get("displayName") or " ".join(
-        p for p in (profile.get("firstName"), profile.get("lastName")) if p
-    )
-    return {
-        "display name": name or None,
-        "login": profile.get("login"),
-        "title": profile.get("title"),
-        "manager": profile.get("manager"),
-        "status": row.get("status"),
-    }
-
-
-def _okta_groups(rows: List[Any]) -> Dict[str, Any]:
-    envelope = _first(rows[0] if rows else None)
-    groups = envelope["groups"] if "groups" in envelope else rows
-    return {"groups": _names(groups, "profile", "name")}
-
-
-def _falcon_host(rows: List[Any]) -> Dict[str, Any]:
-    envelope = _first(rows[0] if rows else None)
-    hosts = envelope.get("results") if "results" in envelope else rows
-    host = _first(hosts[0] if isinstance(hosts, list) and hosts else None)
-    if not host:
-        return {"found": False}
-    return {
-        "hostname": host.get("hostname"),
-        "platform": host.get("platform_name"),
-        "os": host.get("os_version"),
-        "containment": host.get("status"),
-        "last user": host.get("last_login_user"),
-        "tags": [t for t in host.get("tags") or [] if isinstance(t, str)],
-        "host group ids": [g for g in host.get("groups") or [] if isinstance(g, str)],
-        "last seen": host.get("last_seen"),
-    }
-
-
-@dataclass(frozen=True)
-class Call:
-    """One tool call of a source: the tool's names in preference order, matched
-    against what the server reports, its arguments, and its projection.
-    ``required`` False: a missing tool or a failed call only leaves its fields out."""
-
-    tools: Tuple[str, ...]
-    args: Callable[[str], Dict[str, Any]]
-    project: Callable[[List[Any]], Dict[str, Any]]
-    required: bool = True
+# ---- Sources: every binding that carries a fact read (#5422) ----
 
 
 @dataclass(frozen=True)
 class Source:
-    server: str  # as mcp-config.json names it
-    label: str  # how the prompt names it
-    kinds: Tuple[str, ...]  # Entity Key types it answers
-    calls: Tuple[Call, ...]
+    server: str  # as mcp-config.json names it; rows keep it as ``source``
+    label: str  # how the prompt names it, from the fact read
+    tool: str  # the bound tool's bare name
+    facts: Dict[str, Any]  # the validated fact read (``bindings.fact_read``)
+    shipped: bool  # the shipped fact read: reads through a tool nobody classed
+
+    @property
+    def kinds(self) -> set:
+        return set(self.facts["kinds"])
+
+    def calls(self, kind: str) -> List[Dict[str, Any]]:
+        return self.facts["kinds"].get(kind, [])
+
+    def tool_of(self, call: Dict[str, Any]) -> str:
+        """The call's catalogue name: a tool of the bound tool's own server."""
+        return f"{self.server}_{call['tool'] or self.tool}"
+
+    def tools(self) -> List[str]:
+        from core.integrations import bindings
+
+        return [
+            f"{self.server}_{t}" for t in bindings.fact_tools(self.facts, self.tool)
+        ]
 
 
-def _fql(value: str) -> str:
-    return "hostname:'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+def sources() -> List[Source]:
+    """Every server bound now with a fact read, whatever the capability, in
+    binding order; the first such tool of a server is its source. Blocking (the
+    stored bindings, through their 10 s cache): call off the loop."""
+    from core.integrations import bindings
+
+    out: Dict[str, Source] = {}
+    for b in bindings.merged().values():
+        if not b.facts or not b.server or b.server in out:
+            continue
+        ship = bindings.shipped().get(b.tool)
+        out[b.server] = Source(
+            b.server,
+            b.facts["label"],
+            b.tool[len(b.server) + 1 :],
+            b.facts,
+            ship is not None and ship.facts == b.facts,
+        )
+    return list(out.values())
 
 
-SOURCES: Tuple[Source, ...] = (
-    # In-repo: core/integrations/azure_ad/tool.py.
-    Source(
-        "azure-ad",
-        "Entra",
-        ("user", "email"),
-        (Call(("aad_get_user",), lambda v: {"user": v}, _entra),),
-    ),
-    # fctr-id/okta-mcp-server and falcon-mcp are third-party: preferences.
-    Source(
-        "okta",
-        "Okta",
-        ("user", "email"),
-        (
-            Call(("get_okta_user",), lambda v: {"user_id": v}, _okta_user),
-            Call(
-                ("list_okta_user_groups",),
-                lambda v: {"user_id": v},
-                _okta_groups,
-                required=False,
-            ),
-        ),
-    ),
-    Source(
-        "crowdstrike",
-        "Falcon",
-        ("host",),
-        (
-            Call(
-                ("falcon_search_hosts",),
-                lambda v: {"filter": _fql(v), "limit": 1},
-                _falcon_host,
-            ),
-        ),
-    ),
-)
-_BY_SERVER = {s.server: s for s in SOURCES}
-KINDS = {kind for s in SOURCES for kind in s.kinds}
+def _plan() -> Tuple[List[Source], Dict[str, "Reason"]]:
+    """The sources in force, and each tool a read may not call with why: classed
+    reversible or irreversible, or unclassified under a fact read a person wrote."""
+    from core.response.ceiling import tool_classes
+
+    found = sources()
+    classes = tool_classes([t for s in found for t in s.tools()])
+    blocked: Dict[str, Reason] = {}
+    for s in found:
+        for tool in s.tools():
+            effect = classes.get(tool, "read")
+            if effect in ("reversible", "irreversible"):
+                blocked[tool] = (f"classed_{effect}", f"{tool} is classed {effect}")
+            elif effect is None and not s.shipped:
+                blocked[tool] = ("unclassified", f"{tool} is not classed")
+    return found, blocked
 
 
 def _clean(facts: Dict[str, Any]) -> Dict[str, Any]:
-    """Drop what a source left empty; the allowlist decides the rest."""
+    """Drop what was left empty."""
     return {k: v for k, v in facts.items() if v not in (None, "", [], {})}
 
 
@@ -392,7 +325,7 @@ def field_name(label: str, value: str, name: str) -> str:
 
 
 def candidates(
-    finding: Dict[str, Any], kinds: Optional[set] = KINDS
+    finding: Dict[str, Any], kinds: Optional[set] = None
 ) -> List[Tuple[str, str]]:
     """(Entity Key, value as spelled) for the finding's entities of ``kinds``
     (None: every kind), in order."""
@@ -516,8 +449,8 @@ def _left(deadline: float) -> float:
     return max(0.0, deadline - time.monotonic())
 
 
-async def _connect(source: Source, deadline: float) -> Tuple[Optional[Any], Reason]:
-    """(registry, ("", "")) once the source is connected, else (None, reason)."""
+async def _connect(server: str, deadline: float) -> Tuple[Optional[Any], Reason]:
+    """(registry, ("", "")) once ``server`` is connected, else (None, reason)."""
     global _registry
     from core.integrations.mcp.client import process_mcp_client
     from core.integrations.mcp.registry import MCPRegistry, refresh_from_client
@@ -525,16 +458,16 @@ async def _connect(source: Source, deadline: float) -> Tuple[Optional[Any], Reas
     client = process_mcp_client()
     if client is None:
         return None, ("no_client", "no MCP client in this process")
-    if source.server not in client.mcp_service.servers:
+    if server not in client.mcp_service.servers:
         return None, ("not_configured", "not in mcp-config.json")
-    if not client.mcp_service.is_server_enabled(source.server):
+    if not client.mcp_service.is_server_enabled(server):
         return None, ("not_enabled", "not enabled")
     # Shielded: a cold start that outlasts this read finishes for the next one
     # rather than being torn down half-spawned.
-    task = _connecting.get(source.server)
+    task = _connecting.get(server)
     if task is None or task.done():
-        task = _spawn(client.connect_to_server(source.server))
-        _connecting[source.server] = task
+        task = _spawn(client.connect_to_server(server))
+        _connecting[server] = task
     try:
         on = await asyncio.wait_for(asyncio.shield(task), timeout=_left(deadline))
     except asyncio.TimeoutError:
@@ -542,7 +475,7 @@ async def _connect(source: Source, deadline: float) -> Tuple[Optional[Any], Reas
     if not on:
         return None, (
             "connect_failed",
-            client.last_errors.get(source.server) or "not connected",
+            client.last_errors.get(server) or "not connected",
         )
     if _registry is None:
         _registry = MCPRegistry()
@@ -558,20 +491,27 @@ def _refused(detail: str) -> bool:
 
 async def _fetch_one(
     source: Source,
-    tools: List[Optional[str]],
+    kind: str,
+    usable: set,
     registry: Any,
     value: str,
     limits: FactLimits,
     deadline: float,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[Reason], bool]:
-    """(facts, reason, source failed) for one entity."""
+    """(facts, reason, source failed) for one entity, by its kind's calls."""
     from core.agents.mcp_tools import MCPFailure, execute_mcp_tool, row_error
+    from core.integrations import bindings
 
     facts: Dict[str, Any] = {}
+    found: Optional[bool] = None  # None until a call that decides it answers
     read = False
-    for tool, call in zip(tools, source.calls):
-        if tool is None or _not_found(facts):
+    for call in source.calls(kind):
+        tool = source.tool_of(call)
+        # A while_none call only while nothing is found; any other not after.
+        if (found is True) if call["while_none"] else (found is False):
             continue
+        if tool not in usable:
+            continue  # an optional call's tool missing or not to be called
         if not _take_call(source.server, limits):
             return (
                 None,
@@ -580,34 +520,42 @@ async def _fetch_one(
             )
         try:
             rows, handled = await execute_mcp_tool(
-                tool, call.args(value), max(0.1, _left(deadline)), registry
+                tool,
+                bindings.fact_args(call, value),
+                max(0.1, _left(deadline)),
+                registry,
             )
             error = row_error(rows)
             if error:
                 raise MCPFailure("backend_error", error[:200])
         except MCPFailure as exc:
+            if call["optional"]:
+                continue
             if "not found" in exc.detail.lower() or "404" in exc.detail:
                 # A missing entity, not a credential that worked. A token
                 # request that failed with HTTP 404 lands here too, so this
                 # branch does not mark the integration healthy.
-                facts = {"found": False}
-                continue
-            if not call.required:
+                found = False
                 continue
             if _refused(exc.detail):
                 return None, ("entity_refused", exc.detail[:200]), False
             return None, (exc.kind, exc.detail[:200]), True
-        facts.update(call.project(rows or []))
+        records = bindings.fact_records(call, rows or [])
+        if not call["optional"]:
+            found = not bindings.found_none(records)
+        if found is not False:
+            facts.update(bindings.fact_fields(call, records))
         if handled:
             read = True
     if read:
         _mark_check(source.server)
-    return (facts if _not_found(facts) else _clean(facts)), None, False
+    return ({"found": False} if found is False else _clean(facts)), None, False
 
 
 async def _fetch(
     source: Source,
     items: List[Tuple[str, str]],
+    blocked: Dict[str, Reason],
     limits: FactLimits,
     deadline: float,
     out: Dict[Tuple[str, str], Dict[str, Any]],
@@ -615,33 +563,29 @@ async def _fetch(
 ) -> Optional[Reason]:
     """Fetch ``items`` from ``source`` into ``out``, each entity at once. Returns
     why the source as a whole could not answer; an entity it refused alone goes
-    into ``missed``."""
+    into ``missed``. A tool in ``blocked`` is never called."""
+    calls = [
+        c for k in {key.split(":", 1)[0] for key, _ in items} for c in source.calls(k)
+    ]
+    needed = list(dict.fromkeys(source.tool_of(c) for c in calls if not c["optional"]))
+    if why := next((blocked[t] for t in needed if t in blocked), None):
+        return why
     if reason := _skipped(source.server):
         return ("skipped", reason)
-    registry, reason = await _connect(source, deadline)
+    registry, reason = await _connect(source.server, deadline)
     if registry is None:
         if reason[0] not in ("not_enabled", "not_configured", "no_client"):
             _fail(source.server, reason[1], limits)
         return reason
     offered = set(registry.get_tool_names())
-    tools = [
-        next(
-            (
-                f"{source.server}_{t}"
-                for t in c.tools
-                if f"{source.server}_{t}" in offered
-            ),
-            None,
-        )
-        for c in source.calls
-    ]
-    if any(t is None for t, c in zip(tools, source.calls) if c.required):
-        names = ", ".join(t for c in source.calls if c.required for t in c.tools)
-        return ("no_tool", f"offers none of {names}")
+    missing = [t for t in needed if t not in offered]
+    if missing:
+        return ("no_tool", f"does not offer {', '.join(missing)}")
+    usable = offered - set(blocked)
 
     async def one(key: str, value: str) -> Optional[Reason]:
         facts, why, failed = await _fetch_one(
-            source, tools, registry, value, limits, deadline
+            source, key.split(":", 1)[0], usable, registry, value, limits, deadline
         )
         if facts is not None:
             out[(key, source.server)] = facts
@@ -659,17 +603,18 @@ async def _fetch(
 
 
 async def read(finding: Dict[str, Any]) -> FactRead:
-    """The facts for a finding's users and hosts. Never raises and never waits past
-    the budget: whatever a source has not answered by then is unavailable."""
+    """The facts for a finding's entities of the kinds some source answers. Never
+    raises and never waits past the budget: whatever a source has not answered by
+    then is unavailable."""
     return await _guarded(
         lambda: candidates(finding),
-        lambda: candidates(finding, None),
+        lambda: candidates(finding),
         {"finding_id": finding.get("finding_id")},
         None,
     )
 
 
-def key_pairs(keys: List[str], kinds: Optional[set] = KINDS) -> List[Tuple[str, str]]:
+def key_pairs(keys: List[str], kinds: Optional[set] = None) -> List[Tuple[str, str]]:
     """(Entity Key, value) for the keys of ``kinds`` (None: every kind), in order.
     The value is the part after ``type:``, as the key spells it."""
     out, seen = [], set()
@@ -715,12 +660,12 @@ async def read_keys(
     ``declared_only`` (a hunt's read): the Declared rows alone, no source asked,
     nothing loaded, stored or put on the trail."""
     if declared_only:
-        return await _guarded(lambda: [], lambda: key_pairs(keys, None), {}, None, True)
+        return await _guarded(lambda: [], lambda: key_pairs(keys), {}, None, True)
     if case_id and (why := await asyncio.to_thread(_case_refusal, case_id)):
         raise CaseUnreadable(why)
     return await _guarded(
         lambda: key_pairs(keys),
-        lambda: key_pairs(keys, None),
+        lambda: key_pairs(keys),
         {"case_id": case_id},
         case_id,
     )
@@ -843,6 +788,10 @@ def _load_for(
     return served, [(k, s, f, at, ex) for (k, s), (f, at, ex) in copied.items()]
 
 
+def _kind(key: str) -> str:
+    return key.split(":", 1)[0]
+
+
 async def _read(
     asked: List[Tuple[str, str]],
     result: FactRead,
@@ -859,16 +808,22 @@ async def _read(
     except asyncio.TimeoutError:
         logger.warning("%s not read in time; defaults apply", LIMITS_KEY)
     deadline = started + limits.budget_seconds
+    # Read now, so unbinding a source stops its reads within the bindings' cache.
+    bound, blocked = await asyncio.wait_for(asyncio.to_thread(_plan), _left(deadline))
+    by_server = {s.server: s for s in bound}
+    kinds = {k for s in bound for k in s.kinds}
+    # Only kinds some source answers; addresses fill what the others leave.
+    asked = [p for p in asked if _kind(p[0]) in kinds]
+    asked = [p for p in asked if _kind(p[0]) != "ip"] + [
+        p for p in asked if _kind(p[0]) == "ip"
+    ]
     result.dropped = max(0, len(asked) - limits.max_keys)
     asked = asked[: limits.max_keys]
     result.keys = [k for k, _ in asked]
+    if not asked:
+        return
     value_of = dict(asked)
-    pairs = [
-        (k, s.server)
-        for k, _ in asked
-        for s in SOURCES
-        if k.split(":", 1)[0] in s.kinds
-    ]
+    pairs = [(k, s.server) for k, _ in asked for s in bound if _kind(k) in s.kinds]
     served: Dict[Tuple[str, str], Row] = {}
     copied: List[StoredRow] = []
     try:
@@ -888,7 +843,13 @@ async def _read(
 
     async def one(server: str) -> None:
         why = await _fetch(
-            _BY_SERVER[server], misses[server], limits, deadline, fetched, missed
+            by_server[server],
+            misses[server],
+            blocked,
+            limits,
+            deadline,
+            fetched,
+            missed,
         )
         if why:
             reasons[server] = why
@@ -910,7 +871,7 @@ async def _read(
 
     fetched_at = utcnow()
     for key, server in pairs:
-        source = _BY_SERVER[server]
+        source = by_server[server]
         counts = result.counts.setdefault(
             server, {"served": 0, "fetched": 0, "unavailable": 0}
         )
@@ -1075,8 +1036,8 @@ def held(limit: int = 100) -> Dict[str, Any]:
         ).all()
 
     trail: Dict[str, Dict[str, Any]] = {}
-    for at, sources in reads:
-        for server, entry in (sources if isinstance(sources, dict) else {}).items():
+    for at, entries in reads:
+        for server, entry in (entries if isinstance(entries, dict) else {}).items():
             if not isinstance(entry, dict):
                 continue
             t = trail.setdefault(
@@ -1092,17 +1053,21 @@ def held(limit: int = 100) -> Dict[str, Any]:
                     "reason": str(entry["reason"]),
                 }
 
-    sources = []
-    for s in SOURCES:
-        n, oldest, newest = counts.get(s.server, (0, None, None))
+    # Every server bound with a fact read, then any other still holding rows.
+    labels = {s.server: s.label for s in sources()}
+    for server in sorted(set(counts) - set(labels)):
+        labels[server] = server
+    out = []
+    for server, label in labels.items():
+        n, oldest, newest = counts.get(server, (0, None, None))
         t = trail.get(
-            s.server, {"served": 0, "fetched": 0, "unavailable": 0, "failure": None}
+            server, {"served": 0, "fetched": 0, "unavailable": 0, "failure": None}
         )
         asked = t["served"] + t["fetched"] + t["unavailable"]
-        sources.append(
+        out.append(
             {
-                "source": s.server,
-                "label": s.label,
+                "source": server,
+                "label": label,
                 "rows": n,
                 "oldest_fetched_at": oldest,
                 "newest_fetched_at": newest,
@@ -1118,7 +1083,7 @@ def held(limit: int = 100) -> Dict[str, Any]:
         "window_hours": limits.ttl_hours,
         "limits": {name: getattr(limits, name) for name in BOUNDS},
         "defaults": {name: getattr(DEFAULTS, name) for name in BOUNDS},
-        "sources": sources,
+        "sources": out,
         "rows_total": sum(n for n, _, _ in counts.values()),
         "rows": rows,
     }

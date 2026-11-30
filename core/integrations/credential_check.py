@@ -805,14 +805,14 @@ def not_checked_reason(integration_id: str) -> Optional[str]:
 async def _mcp_read(integration_id: str) -> Check:
     """One fixed call. Connecting and the call share ``CHECK_TIMEOUT``."""
     from core.agents.mcp_tools import MCPFailure, execute_mcp_tool, row_error
-    from core.integrations.entity_facts import Source, _connect
+    from core.integrations.entity_facts import _connect
 
     call = _READ_ONLY[_kind(integration_id)]
     if integration_id != _kind(integration_id):
         # An instance's own server answers its call.
         call = FixedCall(integration_id, call.tool, call.args, call.label)
     deadline = time.monotonic() + CHECK_TIMEOUT
-    registry, reason = await _connect(Source(call.server, "", (), ()), deadline)
+    registry, reason = await _connect(call.server, deadline)
     if registry is None:
         # ``reason`` can quote the server. Only its kind is kept, and a server
         # that is off is an expected "not checked", not a failed check.
