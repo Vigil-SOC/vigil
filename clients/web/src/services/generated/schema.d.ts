@@ -7292,6 +7292,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/proof-report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Proof Report
+         * @description The latest Proof Report, or the one named by ``record``.
+         */
+        get: operations["get_api_proof-report"];
+        put?: never;
+        /**
+         * Run Proof Report
+         * @description Run the Proof Report now. Tells the person who started it.
+         */
+        post: operations["post_api_proof-report"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/proof-report/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Proof Report Status
+         * @description Whether a Proof Report is being written, failed to finish, or is ready.
+         */
+        get: operations["get_api_proof-report_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/recheck-review": {
         parameters: {
             query?: never;
@@ -17647,6 +17691,39 @@ export interface components {
         ProofCardRequest: {
             /** Rule Ids */
             rule_ids?: number[] | null;
+        };
+        /** ProofReport */
+        ProofReport: {
+            /** Actor Id */
+            actor_id?: string | null;
+            /** Actor Name */
+            actor_name?: string | null;
+            /** Evidence */
+            evidence?: {
+                [key: string]: unknown;
+            };
+            history_capped_recheck?: components["schemas"]["HistoryCappedRecheck"] | null;
+            /** Id */
+            id: string;
+            /** Modules */
+            modules: string[];
+            /** Preface */
+            preface?: string | null;
+            /** Recorded At */
+            recorded_at: string;
+            /** Run Id */
+            run_id: string;
+            /** Started At */
+            started_at: string;
+            /**
+             * Trigger
+             * @enum {string}
+             */
+            trigger: "proof" | "proof_on_demand";
+            /** Vigil Version */
+            vigil_version: string;
+            /** Withheld */
+            withheld: string[];
         };
         /**
          * ProposalState
@@ -33688,6 +33765,101 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProductionStart"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_proof-report": {
+        parameters: {
+            query?: {
+                record?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProofReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_proof-report": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProofReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_proof-report_status": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductionReportStatus"];
                 };
             };
             /** @description Validation Error */

@@ -4,7 +4,8 @@ import type { Schema } from '../../services/apiTypes'
 import { useAuth } from '../../contexts/AuthContext'
 import { errorText } from '../../shared/errorText'
 
-type Report = Schema<'Day1Report'>
+// Day 1 and Proof records both carry these four fields.
+type Report = Pick<Schema<'Day1Report'>, 'id' | 'modules' | 'withheld' | 'history_capped_recheck'>
 type Batch = Schema<'CappedBatch'>
 type Group = Schema<'CappedGroup'>
 type Direction = Schema<'CappedDirection'>

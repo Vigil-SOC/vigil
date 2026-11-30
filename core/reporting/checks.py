@@ -299,6 +299,9 @@ CHANGES = ReportModule("production.changes", "platform.read")
 # Figures only, no checks. Day 1's build does not call it.
 TIME = ReportModule("production.time", "findings.read")
 
+# What a module that needs Production Start says when none is declared.
+NOT_IN_PRODUCTION = "Not in production yet"
+
 # Ids are not prefixes of each other: spec_for also matches "id.".
 CHECKS: tuple[ReportCheck, ...] = (
     ReportCheck(
@@ -853,6 +856,9 @@ MODULES = {
     CHANGES.id: CHANGES,
     TIME.id: TIME,
 }
+
+# The Proof Report's own set: no new module ids, and no settings checks.
+PROOF_MODULES = (HISTORY_CAPPED.id, TIME.id, SPEND.id)
 
 
 def spec_for(check_id: str) -> ReportCheck:

@@ -21,7 +21,7 @@ from core.integrations.credential_check import NotChecked, check_credentials, ha
 from core.integrations.health import polled_federation_id
 from core.integrations.readiness import NOT_READY, READY, evaluate
 from core.platform.process_health import ProcessHealth
-from core.reporting import capped_recheck, day1, production
+from core.reporting import capped_recheck, day1, production, proof
 from core.storage import source_health
 from core.storage.models import IntegrationConfig, SourceHealth
 from core.storage.unit_of_work import unit_of_work
@@ -55,7 +55,9 @@ async def run() -> None:
 async def tick(processes: ProcessHealth) -> None:
     """One pass: the audit decision, a report when one is due, then at most one re-check."""
     state = await evaluate(processes)
-    source_id, started, production_started = await asyncio.to_thread(_commit, state)
+    source_id, started, production_started, proof_started = await asyncio.to_thread(
+        _commit, state
+    )
     if started:
         run_id, trigger = started
         try:
@@ -85,15 +87,33 @@ async def tick(processes: ProcessHealth) -> None:
             await asyncio.to_thread(
                 production.notify_finished, trigger, None, record_id
             )
+    if proof_started:
+        run_id, trigger = proof_started
+        try:
+            record_id = await asyncio.to_thread(proof.finish, run_id, trigger, None)
+        except (
+            Exception
+        ):  # noqa: BLE001 - the start stays; the next tick does not retry it
+            logger.exception("proof report did not complete")
+        else:
+            await asyncio.to_thread(
+                production.notify_finished, trigger, None, record_id, proof.KIND
+            )
     if source_id:
         await _recheck(source_id)
 
 
 def _commit(
     state: dict,
-) -> tuple[Optional[str], Optional[tuple[str, str]], Optional[tuple[str, str]]]:
+) -> tuple[
+    Optional[str],
+    Optional[tuple[str, str]],
+    Optional[tuple[str, str]],
+    Optional[tuple[str, str]],
+]:
     started: Optional[tuple[str, str]] = None
     production_started: Optional[tuple[str, str]] = None
+    proof_started: Optional[tuple[str, str]] = None
     try:
         with unit_of_work() as session:
             session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LOCK})
@@ -101,13 +121,16 @@ def _commit(
             source_id = _claim(session)
             started = day1.consider(session, state)
             production_started = production.consider(session)
+            proof_started = proof.consider(session)
             capped_recheck.consider(session)
-        return source_id, started, production_started
+        return source_id, started, production_started, proof_started
     except Exception:
         if started is not None:
             day1.abandon(started[0])
         if production_started is not None:
             production.abandon(production_started[0])
+        if proof_started is not None:
+            proof.abandon(proof_started[0])
         raise
 
 

@@ -298,6 +298,10 @@ function Figures({ body }: { body: Record<string, unknown> }) {
   const window = share
     ? windowText(share.window_start, share.window_end, share.window_length)
     : windowText(text(body.window_start) ?? '', text(body.window_end) ?? '', text(body.window_length) ?? '')
+  // The model in force, as the capped re-check states it. Priced at $0 is not unpriced.
+  const zeroPrice = body.priced_at_zero === true
+    ? body.local_model === true ? 'Priced at $0. Local model.' : 'Priced at $0.'
+    : null
   const wallMs = totals ? num(totals.wall_ms) : null
   const wallRecorded = totals ? num(totals.wall_recorded) : null
   const wallMissing = totals ? num(totals.wall_unrecorded) : null
@@ -312,7 +316,7 @@ function Figures({ body }: { body: Record<string, unknown> }) {
       )}
       {cost != null && (
         <p>
-          Dollars: {money(cost)}. Measured. {definition(body, 'dollars', 'sum of wholly priced runs')}. Window {window}.
+          Dollars: {money(cost)}. {zeroPrice ? `${zeroPrice} ` : ''}Measured. {definition(body, 'dollars', 'sum of wholly priced runs')}. Window {window}.
         </p>
       )}
       {priced.length > 0 && calls != null && (
@@ -409,14 +413,14 @@ function ForecastBlock({ forecast }: { forecast: ForecastBeside }) {
   )
 }
 
-export function SpendSection({ evidence }: { evidence: unknown }) {
+export function SpendSection({ evidence, title = 'Spend since Production Start' }: { evidence: unknown; title?: string }) {
   const body = isRecord(evidence) ? evidence : null
   const forecast = body ? forecastOf(body.forecast) : null
   return (
-    <section className="d1-card" aria-label="Spend since Production Start">
+    <section className="d1-card" aria-label={title}>
       <div className="d1-card-head">
-        <h2>Spend since Production Start</h2>
-        <InfoTip label="How spend since Production Start is counted" align="start" {...SPEND_TIP} />
+        <h2>{title}</h2>
+        <InfoTip label={`How ${title.charAt(0).toLowerCase()}${title.slice(1)} is counted`} align="start" {...SPEND_TIP} />
       </div>
       {!body && <p className="d1-quiet">Nothing to report in this section.</p>}
       {body && typeof body.not_checked === 'string' && <p>{body.not_checked}</p>}
