@@ -15,7 +15,6 @@ from urllib.parse import quote
 
 import httpx
 
-from core.federation.adapters._base import parse_alert_time
 from core.ingestion.siem_ingestion_service import SIEMIngestionService
 from core.integrations._base.config import resolve
 from core.integrations._base.config_gap import (
@@ -72,8 +71,18 @@ def _odata_time(value: datetime) -> str:
 
 
 def _created(alert: Dict[str, Any]) -> datetime:
-    """An alert's createdDateTime as naive UTC; unreadable sorts first."""
-    return parse_alert_time(alert.get("createdDateTime")) or datetime.min
+    """An alert's createdDateTime as naive UTC; unreadable sorts first.
+
+    Parsed here, not via core.federation: ingestion must not import it.
+    Python 3.11+ reads Graph's "Z" and seven fractional digits.
+    """
+    try:
+        parsed = datetime.fromisoformat(str(alert.get("createdDateTime") or ""))
+    except ValueError:
+        return datetime.min
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
 
 
 def _is_sentinel(alert: Dict[str, Any]) -> bool:
