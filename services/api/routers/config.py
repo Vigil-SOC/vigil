@@ -2807,7 +2807,9 @@ class DarktraceConfig(BaseModel):
 
     enabled: bool = False
     url: str = ""
-    max_body_kb: int = 1024
+    # Same 1–16384 the Settings field offers. A value outside it is refused
+    # before anything is written; GET still returns a number stored earlier.
+    max_body_kb: int = Field(1024, ge=1, le=16384)
     webhook_secret: Optional[str] = None  # write-only; never returned
 
 

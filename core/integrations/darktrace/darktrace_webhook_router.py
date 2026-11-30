@@ -67,9 +67,15 @@ ROUTER_META = RouterMeta(
 
 
 def _get_max_body_bytes() -> int:
-    settings = _get_settings()
+    # 0 or a missing value still means DARKTRACE_MAX_BODY_KB, and that fallback
+    # is not clamped. A stored value outside 1–16384 is brought inside the
+    # range so one saved before the API check cannot leave the receiver there.
+    raw = _get_settings().get("max_body_kb")
     try:
-        kb = int(settings.get("max_body_kb") or get_settings().darktrace_max_body_kb)
+        if not raw:
+            kb = int(get_settings().darktrace_max_body_kb)
+        else:
+            kb = min(16384, max(1, int(raw)))
     except (TypeError, ValueError):
         kb = 1024
     return max(1, kb) * 1024
