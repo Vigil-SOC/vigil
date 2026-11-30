@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from core.auth.permissions import require_permission
-from core.reporting.checks import PAIRING, TUNING_PROGRESS
+from core.reporting.checks import PAIRING, TUNING_PROGRESS, VALUE
 from core.reporting.day1 import PROOF_ON_DEMAND
 from core.reporting.day1_router import HistoryCappedRecheck
 from core.reporting.production import notify_finished, read_record
@@ -23,6 +23,7 @@ from core.reporting.production_report_router import ProductionReportStatus
 from core.reporting.proof import KIND, begin_on_demand, finish, status
 from core.reporting.proof_pairing import present as present_pairing
 from core.reporting.proof_tuning import present as present_tuning_progress
+from core.reporting.proof_value import present as present_value
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
 
@@ -66,6 +67,10 @@ def _report(user_id: str, record_id: Optional[str]) -> ProofReport:
     if pairing is not None:
         # Per-pair verdicts and the analysts' tickets are gated per reader.
         body["evidence"][PAIRING.id] = present_pairing(user_id, pairing)
+    stored_value = (body.get("evidence") or {}).get(VALUE.id)
+    if stored_value is not None:
+        # The Case pool of the speed line is a Case close: gated as Case verdicts are.
+        body["evidence"][VALUE.id] = present_value(user_id, stored_value)
     return ProofReport.model_validate(body)
 
 

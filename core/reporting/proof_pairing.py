@@ -4,7 +4,9 @@ The analysts' tickets of a run beside Vigil's alerts, paired by vendor alert id
 only, never by entity or time. Triage is read per alert and the investigation
 per Case, never pooled. Stored at ``evidence["proof.pairing"]``:
 
-- the counts, frozen, from the run's ticket table when the record is made;
+- the counts, frozen, from the run's ticket table when the record is made, and
+  the time figures (#5471): the analysts' close and Vigil's first verdict on the
+  paired alerts, and the one ratio, between two closes of the same alert;
 - per pair only the vendor alert reference and Vigil's own verdicts.
 
 The analysts' close and the ticket text are read from ``parallel_run_tickets``
@@ -27,7 +29,9 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from core.auth.permissions import case_reader_for, may_read_case, missing_permission
-from core.cases.closure import closure_says_real
+from core.cases.close_time import closed_at
+from core.cases.closure import closed_by_person, closure_says_real
+from core.detections.inventory.accurate import MIN_JUDGED
 from core.integrations._base.ids import EXTERNAL_ID_MAX, fit_id
 from core.reporting.analytics_service import _NOT_REAL, _REAL
 from core.reporting.day1 import _iso
@@ -37,6 +41,7 @@ from core.reporting.production_alerts import _floors, _naive
 from core.reporting.production_time import _restricted
 from core.storage.models import (
     Case,
+    CaseClosureInfo,
     Finding,
     ParallelRun,
     ParallelRunTicket,
@@ -60,6 +65,37 @@ _UUID = (
 # The analysts' ticket, in the order a ticket that counts nowhere is named.
 _APART = ("open", "after_cutoff", "bulk", "approximate", "no_verdict")
 _SIDES = ("real", "not_real")
+# A ticket whose close time cannot enter the analysts' time, in the order it is named.
+_TIME_APART = ("open", "after_cutoff", "bulk", "close_unknown")
+_NO_PARALLEL = "No Parallel Run has been paired."
+_ANALYSTS_DEF = (
+    "The analysts' time to close: the ticket's own creation time to its close, per"
+    " paired alert (the earliest close when an alert has several tickets). Tickets"
+    " still open, closed after the cut-off, closed in bulk or with an unknown close"
+    " time are counted apart."
+)
+_APPROX_DEF = (
+    "A close time the export only estimates, such as a Sentinel incident's last"
+    " modification. Shown here, and never in a ratio."
+)
+_FIRST_DEF = (
+    "Vigil's time to first verdict: the alert's creation to its first verdict, over"
+    " the same paired alerts. A first verdict is not a close, so no ratio is made with it."
+)
+_TRIAGE_POOL = (
+    "Alerts Vigil dismissed at triage",
+    "Vigil's close is the agent's noise mark at triage.",
+)
+_CASE_POOL = (
+    "Alerts on a Case Vigil closed alone",
+    "Vigil's close is the Case's close, when no person closed it. A Case with no closure record counts as Vigil's.",
+)
+_RATIO_DEF = (
+    " The analysts' close is a ticket close with a known time, never an approximate one."
+    " Under {n} pairs it is k of n alerts Vigil closed first, and the two median"
+    " durations. From {n} it adds the median of the analysts' close over Vigil's close"
+    " on each alert, and a 95% range on the share Vigil closed first."
+)
 
 # _CLOSURE_VERDICTS's selection rule (the newest investigate terminal with a
 # disposition on a run started on the Case, not deleted, Case not opened from a
@@ -151,7 +187,7 @@ def _side(statuses: Iterable[str]) -> str:
 
 
 def _tickets(session: Session, run_id: str, limit: datetime) -> list[tuple]:
-    """``(source, alert ids, status, created_at)`` per ticket. No text, no closer."""
+    """``(source, alert ids, status, created_at, closed_at, close_unknown)`` per ticket. No text, no closer."""
     rows = session.query(
         ParallelRunTicket.source,
         ParallelRunTicket.alert_ids,
@@ -160,9 +196,17 @@ def _tickets(session: Session, run_id: str, limit: datetime) -> list[tuple]:
         ParallelRunTicket.closed_approximate,
         ParallelRunTicket.category,
         ParallelRunTicket.bulk_closed,
+        ParallelRunTicket.close_unknown,
     ).filter(ParallelRunTicket.run_id == run_id)
     return [
-        (r.source, list(r.alert_ids or []), _status(r, limit), r.created_at)
+        (
+            r.source,
+            list(r.alert_ids or []),
+            _status(r, limit),
+            r.created_at,
+            r.closed_at,
+            r.close_unknown,
+        )
         for r in rows
     ]
 
@@ -292,7 +336,7 @@ def _run(
         body["tickets"] = None
         return body
     rows = _tickets(session, run.run_id, limit)
-    body.update(_pair(session, run, alerts, left, rows, arrived, floors))
+    body.update(_pair(session, run, alerts, left, rows, arrived, floors, bound))
     return body
 
 
@@ -304,17 +348,28 @@ def _pair(
     rows: list[tuple],
     arrived: set[str],
     floors: dict[str, Any],
+    bound: datetime,
 ) -> dict[str, Any]:
     by_key: dict[tuple[str, str], list[str]] = defaultdict(list)
-    for source, refs, status, _made in rows:
+    by_time: dict[tuple[str, str], list[tuple]] = defaultdict(list)
+    for source, refs, status, made, closed, unknown in rows:
+        spent = _kind(status, unknown), _seconds(made, closed)
         for ref in refs:
             for key in _keys(source, ref):
                 by_key[(source, key)].append(status)
+                by_time[(source, key)].append(spent)
     pairs, lone = [], []
     for a in alerts:
         statuses = by_key.get((a["source"], a["ref"]))
         if statuses:
-            pairs.append({**a, "analysts": _side(statuses), "statuses": statuses})
+            pairs.append(
+                {
+                    **a,
+                    "analysts": _side(statuses),
+                    "statuses": statuses,
+                    "times": by_time[(a["source"], a["ref"])],
+                }
+            )
         else:
             lone.append(a)
     held = {(a["source"], a["ref"]) for a in alerts}
@@ -360,6 +415,7 @@ def _pair(
         },
         "quiet": unpaired["gaps"],
         "per_source": _per_source(run, alerts, pairs, lone, rows, arrived, floors),
+        "time": _guard_time(session, pairs, bound, start, end),
         "pairs": [
             {
                 "source": p["source"],
@@ -371,6 +427,182 @@ def _pair(
             for p in shown[:PAIR_CAP]
         ],
         "pairs_total": len(pairs),
+    }
+
+
+# --- time ----------------------------------------------------------------------
+
+
+def _seconds(made: Optional[datetime], closed: Optional[datetime]) -> Optional[float]:
+    if made is None or closed is None:
+        return None
+    return max((closed - made).total_seconds(), 0.0)
+
+
+def _kind(status: str, unknown: bool) -> str:
+    """Where a ticket's time goes: ``exact``, ``approximate``, or why it has none."""
+    if unknown:
+        return "close_unknown"
+    return "exact" if status in ("real", "not_real", "no_verdict") else status
+
+
+def _analysts_time(tickets: list[tuple]) -> tuple[str, Optional[float]]:
+    """One alert's analysts' time: its earliest known close, else approximate, else why none."""
+    for kind in ("exact", "approximate"):
+        held = [s for k, s in tickets if k == kind and s is not None]
+        if held:
+            return kind, min(held)
+    return (
+        next((k for k in _TIME_APART if any(k == t[0] for t in tickets)), "open"),
+        None,
+    )
+
+
+def _median(values: list[float]) -> Optional[int]:
+    return round(median(values)) if values else None
+
+
+def _vigil_closes(
+    session: Session, pairs: list[dict], bound: datetime
+) -> tuple[dict[str, datetime], dict[str, datetime]]:
+    """Per paired alert id, when Vigil closed it alone: a triage dismissal, a Case."""
+    ids = [p["id"] for p in pairs]
+    triage: dict[str, datetime] = {}
+    cases: dict[str, list[tuple[datetime, bool]]] = defaultdict(list)
+    for at in range(0, len(ids), _CHUNK):
+        chunk = ids[at : at + _CHUNK]
+        for fid, marked in session.execute(
+            select(Finding.finding_id, Finding.noise_marked_at).where(
+                Finding.finding_id.in_(chunk),
+                Finding.noise_marked_by_kind == "agent",
+                Finding.noise_marked_at.isnot(None),
+            )
+        ):
+            triage[fid] = marked
+        for fid, when, channel in session.execute(
+            select(
+                case_findings.c.finding_id, closed_at(), CaseClosureInfo.close_channel
+            )
+            .select_from(case_findings)
+            .join(Case, Case.case_id == case_findings.c.case_id)
+            .outerjoin(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
+            .where(case_findings.c.finding_id.in_(chunk), Case.status == "closed")
+        ):
+            cases[fid].append((when, closed_by_person(channel)))
+    # A Case a person closed means a person touched the alert: not Vigil's alone.
+    alone = {
+        fid: min(w for w, _ in held)
+        for fid, held in cases.items()
+        if not any(person for _, person in held)
+    }
+    inside = lambda held: {f: w for f, w in held.items() if w <= bound}  # noqa: E731
+    return inside(triage), inside(alone)
+
+
+def _pool(
+    named: tuple[str, str],
+    rows: list[tuple[float, float]],
+    vigil: int,
+    start: datetime,
+    end: datetime,
+) -> dict[str, Any]:
+    """The ratio's one pool: ``(Vigil's close, the analysts' close)`` per alert."""
+    label, said = named
+    n = len(rows)
+    first = sum(1 for v, a in rows if v < a)
+    ratio = None
+    if n >= MIN_JUDGED:
+        ratio = round(median(a / max(v, 1.0) for v, a in rows), 1)
+    why = None
+    if n == 0:
+        why = (
+            "No paired alert was closed by Vigil alone."
+            if vigil == 0
+            else f"{vigil} paired alerts were closed by Vigil alone, none with an"
+            " analysts' close of a known, non-approximate time."
+        )
+    return {
+        "label": label,
+        "definition": said + _RATIO_DEF.format(n=MIN_JUDGED),
+        "pairs": n,
+        "vigil_closes": vigil,
+        "vigil_closed_first": first,
+        "vigil_median_seconds": _median([v for v, _ in rows]),
+        "analysts_median_seconds": _median([a for _, a in rows]),
+        "ratio": ratio,
+        "figure": _figure(
+            "Vigil closed first",
+            first,
+            n,
+            "Of the pairs, those Vigil closed first.",
+            start,
+            end,
+        ),
+        "why": why,
+    }
+
+
+def _guard_time(
+    session: Session, pairs: list[dict], bound: datetime, start: datetime, end: datetime
+) -> dict[str, Any]:
+    try:
+        return _time(session, pairs, bound, start, end)
+    except Exception as exc:  # noqa: BLE001 - the counts still stand
+        logger.error("Proof Report could not read pair times: %s", type(exc).__name__)
+        return {
+            "not_checked": f"not checked: could not read the times ({type(exc).__name__})."
+        }
+
+
+def _time(
+    session: Session, pairs: list[dict], bound: datetime, start: datetime, end: datetime
+) -> dict[str, Any]:
+    """The analysts' time and Vigil's side by side, and the one ratio. Aggregates only."""
+    mine = {id(p): _analysts_time(p["times"]) for p in pairs}
+    exact = [s for kind, s in mine.values() if kind == "exact"]
+    approx = [s for kind, s in mine.values() if kind == "approximate"]
+    apart = Counter(kind for kind, _ in mine.values() if kind in _TIME_APART)
+    first = [
+        (p["first"] - p["made"]).total_seconds()
+        for p in pairs
+        if p["first"] is not None and p["made"] is not None
+    ]
+    triage, cases = _vigil_closes(session, pairs, bound)
+    pools = {}
+    for key, named, held in (
+        ("triage", _TRIAGE_POOL, triage),
+        ("cases", _CASE_POOL, cases),
+    ):
+        # A close before the alert was made is not a time to close: left out.
+        both = [
+            ((held[p["id"]] - p["made"]).total_seconds(), mine[id(p)][1])
+            for p in pairs
+            if p["id"] in held
+            and p["made"] is not None
+            and held[p["id"]] >= p["made"]
+            and mine[id(p)][0] == "exact"
+        ]
+        vigil = sum(1 for p in pairs if p["id"] in held)
+        pools[key] = _pool(named, both, vigil, start, end)
+    return {
+        "pairs": len(pairs),
+        "analysts": {
+            "definition": _ANALYSTS_DEF,
+            "n": len(exact),
+            "median_seconds": _median(exact),
+            "approximate": {
+                "definition": _APPROX_DEF,
+                "n": len(approx),
+                "median_seconds": _median(approx),
+            },
+            "apart": {k: apart[k] for k in _TIME_APART},
+        },
+        "vigil": {
+            "definition": _FIRST_DEF,
+            "n": len(first),
+            "median_seconds": _median(first),
+        },
+        "speed": pools,
     }
 
 
@@ -448,7 +680,7 @@ def _unpaired_tickets(
     """
     lone = [
         (source, refs, made)
-        for source, refs, _status, made in rows
+        for source, refs, _status, made, _closed, _unknown in rows
         if not any((source, key) in held for ref in refs for key in _keys(source, ref))
     ]
     where: dict[str, set[str]] = defaultdict(set)
@@ -563,6 +795,14 @@ def _present_run(
     session: Session, run: dict, cases_ok: bool, text_ok: bool, reader: Any
 ) -> dict[str, Any]:
     shown = dict(run)
+    speed = (run.get("time") or {}).get("speed")
+    if not cases_ok and isinstance(speed, dict):
+        # The Case pool is a Case close: the same reader gate as the Case verdicts.
+        shown["time"] = {
+            **run["time"],
+            "speed": {k: v for k, v in speed.items() if k != "cases"},
+            "cases_note": _NEEDS_CASES,
+        }
     if not isinstance(run.get("pairs"), list):
         return shown
     limit = naive_utc(datetime.fromisoformat(run["window"]["cutoff"].rstrip("Z")))
