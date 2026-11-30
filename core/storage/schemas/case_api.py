@@ -34,6 +34,12 @@ class CaseSuccessResponse(BaseModel):
     success: bool
 
 
+class CaseHeldImportsResponse(BaseModel):
+    """Imported rows a Parallel Run's hold kept out of reads made for this case."""
+
+    held: int
+
+
 class CaseFieldConflict(BaseModel):
     """One field whose stored value is not what the caller last saw."""
 

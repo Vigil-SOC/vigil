@@ -21,6 +21,8 @@ import time
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.memory import parallel_hold
+
 Args = Dict[str, Any]
 
 RENDER_TTL_S = 60.0
@@ -339,6 +341,9 @@ async def render_case_view(case_id: str) -> Optional[bytes]:
     key = (case_id, *_caller())
     held = _renders.get(key)
     stamp = None
+    # What a Parallel Run holds out of the history (#5466) is part of the render:
+    # one made before the run started, or with none, is not served under the hold.
+    hold = await asyncio.to_thread(parallel_hold.for_caller)
     if held and held[0] > time.monotonic():
         # Asked again on every hit, so a reader removed inside the TTL is not
         # served what they could read a moment ago (#4358).
@@ -346,7 +351,7 @@ async def render_case_view(case_id: str) -> Optional[bytes]:
         if not may_read:
             _renders.pop(key, None)
             return None
-        if stamp is not None and stamp == held[1]:
+        if stamp is not None and (stamp, hold) == held[1]:
             return held[2]
     else:
         # Taken before the render, so a write during it re-renders next time.
@@ -382,7 +387,7 @@ async def render_case_view(case_id: str) -> Optional[bytes]:
     if stamp is None:
         _renders.pop(key, None)
         return view
-    _renders[key] = (time.monotonic() + RENDER_TTL_S, stamp, view)
+    _renders[key] = (time.monotonic() + RENDER_TTL_S, (stamp, hold), view)
     _renders.move_to_end(key)
     while len(_renders) > RENDERS_KEPT:
         _renders.popitem(last=False)
