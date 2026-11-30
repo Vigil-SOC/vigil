@@ -12,6 +12,7 @@ import { HistorySections } from './HistorySections'
 import { CoverageLayers, comparisonLine, layerNamer, layersBody, measureLines, nameMasker } from './CoverageLayers'
 import { ProductionFigures } from './ProductionFigures'
 import { DeliverySection } from './DeliverySection'
+import { PairingSection } from './PairingSection'
 import { SpendSection } from './ProductionSpend'
 import { CappedRecheckSection } from './CappedRecheckSection'
 import {
@@ -110,6 +111,7 @@ const MODULE_TITLE: Record<string, string> = {
   'proof.tuning_progress': 'Tuning progress',
   'proof.delivery': 'Did each alert source deliver over the last 30 days',
   'proof.track_record': 'Autonomy track record',
+  'proof.pairing': "The analysts' tickets beside Vigil's alerts",
   'proof.value': 'Business value',
 }
 
@@ -136,6 +138,7 @@ const MODULE_PERMISSION: Record<string, string> = {
   'proof.tuning_progress': 'findings.read',
   'proof.delivery': 'findings.read',
   'proof.track_record': 'cases.read',
+  'proof.pairing': 'findings.read',
   'proof.value': 'findings.read',
 }
 
@@ -152,6 +155,7 @@ const REPORT_SECTIONS = new Set([
   'production.changes',
   'proof.delivery',
   'proof.track_record',
+  'proof.pairing',
   'proof.value',
 ])
 
@@ -1719,6 +1723,10 @@ export default function ReportScreen() {
         {proof && withheld.includes('proof.track_record') && <Withheld id="proof.track_record" />}
         {proof && !withheld.includes('proof.track_record') && (proof.modules ?? []).includes('proof.track_record') && (
           <TrackRecordSection evidence={proof.evidence?.['proof.track_record']} />
+        )}
+        {proof && withheld.includes('proof.pairing') && <Withheld id="proof.pairing" />}
+        {proof && !withheld.includes('proof.pairing') && (proof.modules ?? []).includes('proof.pairing') && (
+          <PairingSection evidence={proof.evidence?.['proof.pairing']} />
         )}
         {proof && withheld.includes('proof.value') && <Withheld id="proof.value" />}
         {proof && !withheld.includes('proof.value') && (proof.modules ?? []).includes('proof.value') && (

@@ -1,0 +1,619 @@
+"""Parallel Run pairing in the Proof Report (#5469).
+
+The analysts' tickets of a run beside Vigil's alerts, paired by vendor alert id
+only, never by entity or time. Triage is read per alert and the investigation
+per Case, never pooled. Stored at ``evidence["proof.pairing"]``:
+
+- the counts, frozen, from the run's ticket table when the record is made;
+- per pair only the vendor alert reference and Vigil's own verdicts.
+
+The analysts' close and the ticket text are read from ``parallel_run_tickets``
+when the page opens (:func:`present`), and each pair's direction is worked out
+then, so deleting the run's tickets leaves the counts and removes the rest. A
+ticket's text is untrusted data: shown as plain text, never sent to an agent.
+No closer is stored or read. A failed read is "not checked".
+"""
+
+from __future__ import annotations
+
+import logging
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta
+from statistics import median
+from typing import Any, Iterable, Optional
+
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
+
+from core.auth.permissions import case_reader_for, may_read_case, missing_permission
+from core.cases.closure import closure_says_real
+from core.integrations._base.ids import EXTERNAL_ID_MAX, fit_id
+from core.reporting.analytics_service import _NOT_REAL, _REAL
+from core.reporting.day1 import _iso
+from core.reporting.parallel_run import cutoff, naive_utc
+from core.reporting.production_agreement import _figure
+from core.reporting.production_alerts import _floors, _naive
+from core.reporting.production_time import _restricted
+from core.storage.models import (
+    Case,
+    Finding,
+    ParallelRun,
+    ParallelRunTicket,
+    User,
+    case_findings,
+)
+from core.storage.unit_of_work import unit_of_work
+
+logger = logging.getLogger(__name__)
+
+PAIR_CAP = 200
+QUIET_GAP = timedelta(hours=6)
+_CHUNK = 2000
+_IN_PROGRESS = "in progress, not final"
+_NEEDS_CASES = "Investigation verdicts need cases.read."
+_NEEDS_TEXT = "The analysts' close and ticket text need automation.read."
+_READ_FAILED = "not checked: could not read the Parallel Run pairing"
+_UUID = "'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'"
+# The analysts' ticket, in the order a ticket that counts nowhere is named.
+_APART = ("open", "after_cutoff", "bulk", "approximate", "no_verdict")
+_SIDES = ("real", "not_real")
+
+# _CLOSURE_VERDICTS's selection rule (the newest investigate terminal with a
+# disposition on a run started on the Case, not deleted, Case not opened from a
+# re-check), for Cases open or closed after the window too, up to ``:bound``.
+_INVESTIGATION = text(f"""
+    SELECT c.case_id, t.disposition, t.ts
+    FROM cases c
+    JOIN LATERAL (
+        SELECT e.payload->>'disposition' AS disposition, e.ts
+        FROM workflow_runs r
+        JOIN agent_events e
+          ON e.run_id = CAST(substring(r.run_id FROM {_UUID}) AS uuid)
+        WHERE r.trigger_context->>'case_id' = c.case_id
+          AND r.deleted_at IS NULL
+          AND e.kind = 'terminal'
+          AND e.run_kind = 'investigate'
+          AND coalesce(e.payload->>'disposition', '') <> ''
+          AND e.ts <= (CAST(:bound AS timestamp) AT TIME ZONE 'UTC')
+        ORDER BY e.ts DESC, e.seq DESC
+        LIMIT 1
+    ) t ON true
+    WHERE c.case_id = ANY(:ids) AND c.recheck_mark IS NULL
+    """)
+
+
+def produce(window_end: datetime) -> dict[str, Any]:
+    """The body stored at ``evidence["proof.pairing"]``."""
+    try:
+        now = _naive(window_end)
+        with unit_of_work() as session:
+            rows = [
+                run
+                for run in (
+                    session.query(ParallelRun)
+                    .filter(ParallelRun.frozen_at.is_(None))
+                    .first(),
+                    session.query(ParallelRun)
+                    .filter(ParallelRun.frozen_at.isnot(None))
+                    .order_by(ParallelRun.started_at.desc())
+                    .first(),
+                )
+                if run is not None
+            ]
+            floors = _floors()
+            return {"runs": [_run(session, run, now, floors) for run in rows]}
+    except Exception as exc:  # noqa: BLE001 - the other modules still complete
+        logger.error("Proof Report could not pair a run: %s", type(exc).__name__)
+        return {"not_checked": f"{_READ_FAILED} ({type(exc).__name__})."}
+
+
+# --- the analysts' side -----------------------------------------------------
+
+
+def _keys(source: str, ref: str) -> set[str]:
+    """The stored ``external_id`` forms of a vendor alert id. Sentinel's is prefixed."""
+    keys = {fit_id("", ref, EXTERNAL_ID_MAX)}
+    if "sentinel" in source:
+        keys.add(fit_id("", f"sentinel-{ref}", EXTERNAL_ID_MAX))
+    return keys
+
+
+def _status(row: Any, limit: datetime) -> str:
+    """What one ticket says. Only ``real`` and ``not_real`` can agree or disagree."""
+    if row.closed_at is None:
+        return "open"
+    if row.closed_at > limit:
+        return "after_cutoff"
+    if row.bulk_closed:
+        return "bulk"
+    if row.closed_approximate:
+        return "approximate"
+    if row.category is None:
+        return "no_verdict"
+    # "benign" is the stored word an imported history writes; the closure
+    # vocabulary does not know it.
+    real = False if row.category == "benign" else closure_says_real(row.category)
+    return "no_verdict" if real is None else "real" if real else "not_real"
+
+
+def _side(statuses: Iterable[str]) -> str:
+    """One word for the tickets on an alert or Case: a side, ``differed``, or why none."""
+    held = set(statuses)
+    sides = held & set(_SIDES)
+    if len(sides) == 2:
+        return "differed"
+    if sides:
+        return sides.pop()
+    return next((s for s in _APART if s in held), "no_verdict")
+
+
+def _tickets(session: Session, run_id: str, limit: datetime) -> list[tuple]:
+    """``(source, alert ids, status, created_at)`` per ticket. No text, no closer."""
+    rows = session.query(
+        ParallelRunTicket.source,
+        ParallelRunTicket.alert_ids,
+        ParallelRunTicket.created_at,
+        ParallelRunTicket.closed_at,
+        ParallelRunTicket.closed_approximate,
+        ParallelRunTicket.category,
+        ParallelRunTicket.bulk_closed,
+    ).filter(ParallelRunTicket.run_id == run_id)
+    return [
+        (r.source, list(r.alert_ids or []), _status(r, limit), r.created_at)
+        for r in rows
+    ]
+
+
+# --- Vigil's side -------------------------------------------------------------
+
+
+def _vigil(word: Optional[str]) -> Optional[str]:
+    if not word:
+        return None
+    return "real" if word in _REAL else "not_real" if word in _NOT_REAL else "undetermined"
+
+
+def _alerts(session: Session, run: ParallelRun, bound: datetime) -> list[dict]:
+    """Every alert from the run's sources made in its window, with its triage verdict.
+
+    Placed by the vendor's creation time (``timestamp``), as a ticket is. A verdict
+    first recorded after the bound is not Vigil's side of this run.
+    """
+    verdict = Finding.ai_enrichment["ai_triage"]["result"]["verdict"].astext
+    rows = session.execute(
+        select(
+            Finding.finding_id,
+            Finding.data_source,
+            Finding.external_id,
+            Finding.timestamp,
+            Finding.first_verdict_at,
+            verdict,
+        ).where(
+            Finding.data_source.in_(run.sources or []),
+            Finding.timestamp >= run.started_at,
+            Finding.timestamp <= run.planned_end,
+        )
+    ).all()
+    out = []
+    for fid, source, ext, made, first, word in rows:
+        late = first is not None and first > bound
+        out.append(
+            {
+                "id": fid,
+                "source": source,
+                "ref": ext,
+                "made": made,
+                "first": None if late else first,
+                "triage": None if late else _vigil(word),
+            }
+        )
+    return out
+
+
+def _cases(session: Session, ids: list[str], bound: datetime) -> dict[str, tuple]:
+    """Per alert, the Case that holds Vigil's newest investigation verdict: ``(case, side, ts)``."""
+    cases: dict[str, set[str]] = defaultdict(set)
+    for at in range(0, len(ids), _CHUNK):
+        for fid, cid in session.execute(
+            select(case_findings.c.finding_id, case_findings.c.case_id).where(
+                case_findings.c.finding_id.in_(ids[at : at + _CHUNK])
+            )
+        ):
+            cases[fid].add(cid)
+    wanted = sorted({c for held in cases.values() for c in held})
+    verdicts: dict[str, tuple] = {}
+    for at in range(0, len(wanted), _CHUNK):
+        for cid, word, ts in session.execute(
+            _INVESTIGATION, {"ids": wanted[at : at + _CHUNK], "bound": bound}
+        ):
+            verdicts[cid] = (_vigil(word), ts)
+    out = {}
+    for fid, held in cases.items():
+        best = max(
+            (c for c in held if c in verdicts),
+            key=lambda c: verdicts[c][1],
+            default=None,
+        )
+        if best is not None:
+            out[fid] = (best, verdicts[best][0])
+    return out
+
+
+# --- one run ------------------------------------------------------------------
+
+
+def _run(
+    session: Session, run: ParallelRun, now: datetime, floors: dict[str, Any]
+) -> dict[str, Any]:
+    limit = cutoff(run.planned_end)
+    bound = min(limit, now)
+    frozen = run.frozen_at is not None
+    arrived = {a.source for a in run.arrivals}
+    alerts = _alerts(session, run, bound)
+    hidden = _restricted(session, [a["id"] for a in alerts])
+    left = {(a["source"], a["ref"]) for a in alerts if a["id"] in hidden}
+    alerts = [a for a in alerts if a["id"] not in hidden]
+    held = _cases(session, [a["id"] for a in alerts], bound)
+    for a in alerts:
+        a["case"], a["investigation"] = held.get(a["id"], (None, None))
+    seconds = [
+        (a["first"] - a["made"]).total_seconds()
+        for a in alerts
+        if a["first"] is not None and a["made"] is not None
+    ]
+    body: dict[str, Any] = {
+        "run_id": run.run_id,
+        "in_progress": not frozen,
+        "label": None if frozen else _IN_PROGRESS,
+        "window": {
+            "start": _iso(run.started_at),
+            "end": _iso(run.planned_end),
+            "cutoff": _iso(limit),
+        },
+        "frozen_at": _iso(run.frozen_at),
+        "freeze_reason": run.freeze_reason,
+        "sources": list(run.sources or []),
+        "restricted_left_out": len(hidden),
+        "vigil": {
+            "alerts": len(alerts),
+            "triage": dict(Counter(a["triage"] or "none" for a in alerts)),
+            "first_verdict": {
+                "n": len(seconds),
+                "median_seconds": round(median(seconds)) if seconds else None,
+            },
+        },
+    }
+    if not frozen or not arrived:
+        body["tickets"] = None
+        return body
+    rows = _tickets(session, run.run_id, limit)
+    body.update(_pair(session, run, alerts, left, rows, arrived, floors))
+    return body
+
+
+def _pair(
+    session: Session,
+    run: ParallelRun,
+    alerts: list[dict],
+    left: set[tuple],
+    rows: list[tuple],
+    arrived: set[str],
+    floors: dict[str, Any],
+) -> dict[str, Any]:
+    by_key: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for source, refs, status, _made in rows:
+        for ref in refs:
+            for key in _keys(source, ref):
+                by_key[(source, key)].append(status)
+    pairs, lone = [], []
+    for a in alerts:
+        statuses = by_key.get((a["source"], a["ref"]))
+        if statuses:
+            pairs.append({**a, "analysts": _side(statuses), "statuses": statuses})
+        else:
+            lone.append(a)
+    held = {(a["source"], a["ref"]) for a in alerts}
+    # Case by case: the analysts' words across all of the Case's paired alerts.
+    cases: dict[str, dict] = {}
+    for p in pairs:
+        if p["case"]:
+            c = cases.setdefault(p["case"], {"i": p["investigation"], "statuses": []})
+            c["statuses"] += p["statuses"]
+    for c in cases.values():
+        c["analysts"] = _side(c["statuses"])
+    unpaired = _unpaired_tickets(session, rows, held, left)
+    start, end = run.started_at, run.planned_end
+    shown = sorted(pairs, key=lambda p: _direction(p["triage"], p["analysts"]) == "agree")
+    return {
+        "tickets": {
+            "kept": len(rows),
+            "paired": len(rows) - sum(unpaired["reasons"].values()),
+            "unpaired": unpaired["reasons"],
+            "arrived": sorted(arrived),
+        },
+        "triage": _tally(
+            [(p["triage"], p["analysts"]) for p in pairs], "alert", start, end
+        ),
+        "investigation": _tally(
+            [(c["i"], c["analysts"]) for c in cases.values()], "Case", start, end
+        ),
+        # Paired, the analysts' ticket still open at the cut-off, a Vigil verdict already in.
+        "open_with_verdict": sum(
+            1
+            for p in pairs
+            if p["analysts"] in ("open", "after_cutoff")
+            and (p["triage"] or p["investigation"])
+        ),
+        "unpaired_alerts": {
+            "count": len(lone),
+            "no_triage_verdict": sum(1 for a in lone if a["triage"] is None),
+            "no_tickets_from_source": sum(1 for a in lone if a["source"] not in arrived),
+        },
+        "quiet": unpaired["gaps"],
+        "per_source": _per_source(run, alerts, pairs, lone, rows, arrived, floors),
+        "pairs": [
+            {
+                "source": p["source"],
+                "ref": p["ref"],
+                "triage": p["triage"],
+                "case": p["case"],
+                "investigation": p["investigation"],
+            }
+            for p in shown[:PAIR_CAP]
+        ],
+        "pairs_total": len(pairs),
+    }
+
+
+def _direction(vigil: Optional[str], analysts: Optional[str]) -> Optional[str]:
+    """How one pair stands. None when the analysts' side is not a side."""
+    if analysts == "differed":
+        return "differed"
+    if analysts not in _SIDES:
+        return None
+    if vigil not in _SIDES:
+        return "vigil_no_side"
+    if vigil == analysts:
+        return "agree"
+    return f"vigil_{vigil}_analysts_{analysts}"
+
+
+def _tally(items: list[tuple], unit: str, start: datetime, end: datetime) -> dict:
+    """Both directions of agreement, per ``unit``. Anything but a side is counted apart."""
+    n = Counter(_direction(v, a) or a for v, a in items)
+    both = Counter((v, a) for v, a in items if v in _SIDES and a in _SIDES)
+    ar, an = both[("real", "real")], both[("not_real", "not_real")]
+    vr_an, vn_ar = both[("real", "not_real")], both[("not_real", "real")]
+
+    def fig(label: str, k: int, total: int, said: str) -> dict:
+        return _figure(label, k, total, said, start, end)
+
+    return {
+        "unit": unit,
+        "pairs": len(items),
+        "agree": ar + an,
+        "vigil_real_analysts_not_real": vr_an,
+        "vigil_not_real_analysts_real": vn_ar,
+        "vigil_no_side": n["vigil_no_side"],
+        "differed": n["differed"],
+        "apart": {key: n[key] for key in _APART},
+        "figures": [
+            fig(
+                "Vigil said real where the analysts said real",
+                ar,
+                ar + vn_ar,
+                f"Of the {unit}s the analysts called real, those Vigil also called real.",
+            ),
+            fig(
+                "Vigil said not real where the analysts said not real",
+                an,
+                an + vr_an,
+                f"Of the {unit}s the analysts called not real, those Vigil also called not real.",
+            ),
+            fig(
+                "The analysts said real where Vigil said real",
+                ar,
+                ar + vr_an,
+                f"Of the {unit}s Vigil called real, those the analysts also called real.",
+            ),
+            fig(
+                "The analysts said not real where Vigil said not real",
+                an,
+                an + vn_ar,
+                f"Of the {unit}s Vigil called not real, those the analysts also called not real.",
+            ),
+        ],
+    }
+
+
+# --- unpaired tickets -----------------------------------------------------------
+
+
+def _unpaired_tickets(
+    session: Session, rows: list[tuple], held: set, left: set
+) -> dict[str, Any]:
+    """Tickets with no alert in the window, by the reason Vigil knows.
+
+    ``left`` is the alerts on a restricted Case: left out, so their tickets are
+    counted as that and no more.
+    """
+    lone = [
+        (source, refs, made)
+        for source, refs, _status, made in rows
+        if not any(
+            (source, key) in held for ref in refs for key in _keys(source, ref)
+        )
+    ]
+    where: dict[str, set[str]] = defaultdict(set)
+    wanted = {key for source, refs, _ in lone for ref in refs for key in _keys(source, ref)}
+    ordered = sorted(wanted)
+    for at in range(0, len(ordered), _CHUNK):
+        for ext, source in session.execute(
+            select(Finding.external_id, Finding.data_source).where(
+                Finding.external_id.in_(ordered[at : at + _CHUNK])
+            )
+        ):
+            where[ext].add(source)
+    reasons: Counter = Counter()
+    stretches: dict[tuple, int] = Counter()
+    times: dict[str, list] = {}
+    for source, refs, made in lone:
+        found = {s for ref in refs for k in _keys(source, ref) for s in where.get(k, ())}
+        if not refs:
+            reasons["no_alert_id"] += 1
+        elif any((source, k) in left for ref in refs for k in _keys(source, ref)):
+            reasons["restricted_case"] += 1
+        elif found - {source}:
+            reasons["second_instance"] += 1
+        elif source in found:
+            reasons["outside_window"] += 1
+        else:
+            if source not in times:
+                times[source] = [
+                    t
+                    for (t,) in session.execute(
+                        select(Finding.timestamp)
+                        .where(
+                            Finding.data_source == source,
+                            Finding.timestamp.isnot(None),
+                        )
+                        .order_by(Finding.timestamp)
+                    )
+                ]
+            seen = times[source]
+            at = bisect_right(seen, made)
+            if not seen or at == 0:
+                reasons["before_collection"] += 1
+            elif at < len(seen) and seen[at] - seen[at - 1] >= QUIET_GAP:
+                reasons["quiet_gap"] += 1
+                stretches[(source, seen[at - 1], seen[at])] += 1
+            else:
+                reasons["not_known"] += 1
+    gaps = [
+        {"source": s, "from": _iso(a), "to": _iso(b), "tickets": n}
+        for (s, a, b), n in sorted(stretches.items(), key=lambda kv: kv[0][1])
+    ]
+    return {"reasons": dict(reasons), "gaps": gaps}
+
+
+def _per_source(
+    run: ParallelRun,
+    alerts: list[dict],
+    pairs: list[dict],
+    lone: list[dict],
+    rows: list[tuple],
+    arrived: set[str],
+    floors: dict[str, Any],
+) -> list[dict]:
+    paired = Counter(p["source"] for p in pairs)
+    unpaired = Counter(a["source"] for a in lone)
+    stored = Counter(a["source"] for a in alerts)
+    tickets = Counter(r[0] for r in rows)
+    return [
+        {
+            "source": source,
+            "alerts": stored[source],
+            "paired_alerts": paired[source],
+            "unpaired_alerts": unpaired[source],
+            "tickets": tickets[source],
+            "tickets_arrived": source in arrived,
+            # A ticket under this floor was never stored; the export carries no severity.
+            "min_severity": floors.get(source),
+        }
+        for source in run.sources or []
+    ]
+
+
+# --- the reader -------------------------------------------------------------------
+
+
+def present(user_id: str, stored: Any) -> dict[str, Any]:
+    """The body for this reader.
+
+    Per-pair investigation verdicts need ``cases.read`` and leave out a Case this
+    reader may not read; the analysts' close and ticket text need
+    ``automation.read``. The counts are the frozen ones either way.
+    """
+    if not isinstance(stored, dict) or "runs" not in stored:
+        return stored if isinstance(stored, dict) else {"not_checked": _READ_FAILED}
+    with unit_of_work() as session:
+        cases_ok = missing_permission(user_id, "cases.read", session) is None
+        text_ok = missing_permission(user_id, "automation.read", session) is None
+        user = session.get(User, user_id)
+        reader = case_reader_for(user.principal_id, session) if user else None
+        runs = [
+            _present_run(session, run, cases_ok, text_ok, reader)
+            for run in stored["runs"]
+        ]
+    return {"runs": runs}
+
+
+def _present_run(
+    session: Session, run: dict, cases_ok: bool, text_ok: bool, reader: Any
+) -> dict[str, Any]:
+    shown = dict(run)
+    if not isinstance(run.get("pairs"), list):
+        return shown
+    limit = naive_utc(datetime.fromisoformat(run["window"]["cutoff"].rstrip("Z")))
+    live = _live(session, run, limit)
+    cases = _readable(session, run["pairs"], cases_ok, reader)
+    pairs = []
+    for pair in run["pairs"]:
+        out = {"source": pair["source"], "ref": pair["ref"], "triage": pair["triage"]}
+        if cases_ok:
+            allowed = pair["case"] is None or pair["case"] in cases
+            out["case"] = pair["case"] if allowed else None
+            out["investigation"] = pair["investigation"] if allowed else None
+        mine = live.get((pair["source"], pair["ref"]))
+        out["tickets"] = None
+        # The close is read from the table, so it is gated as the text is.
+        if mine is not None and text_ok:
+            out["analysts"] = _side(t["status"] for t in mine)
+            out["direction"] = _direction(pair["triage"], out["analysts"])
+            out["tickets"] = [
+                {k: t[k] for k in ("ticket_id", "title", "text")} for t in mine
+            ]
+        pairs.append(out)
+    shown["pairs"] = pairs
+    shown["tickets_present"] = bool(live)
+    if not cases_ok:
+        shown["investigation_note"] = _NEEDS_CASES
+    if not text_ok:
+        shown["text_note"] = _NEEDS_TEXT
+    return shown
+
+
+def _readable(
+    session: Session, pairs: list[dict], cases_ok: bool, reader: Any
+) -> set[str]:
+    """The Cases among the pairs this reader may read now. A deleted Case is none."""
+    wanted = {p["case"] for p in pairs if p.get("case")}
+    if not cases_ok or not wanted:
+        return set()
+    return {
+        c.case_id
+        for c in session.query(Case).filter(Case.case_id.in_(wanted))
+        if may_read_case(c, reader)
+    }
+
+
+def _live(session: Session, run: dict, limit: datetime) -> dict[tuple, list[dict]]:
+    """The run's tickets still stored, by the pair they belong to. Empty after a delete."""
+    wanted = {(p["source"], p["ref"]) for p in run["pairs"]}
+    rows = session.query(ParallelRunTicket).filter(
+        ParallelRunTicket.run_id == run["run_id"]
+    )
+    out: dict[tuple, list[dict]] = defaultdict(list)
+    for t in rows:
+        item = {
+            "status": _status(t, limit),
+            "ticket_id": t.ticket_id,
+            "title": t.title,
+            "text": t.ticket_text,
+        }
+        for ref in t.alert_ids or []:
+            for key in _keys(t.source, ref):
+                if (t.source, key) in wanted:
+                    out[(t.source, key)].append(item)
+    return out

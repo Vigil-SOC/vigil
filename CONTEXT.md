@@ -161,6 +161,16 @@ an Assist workflow reads "not enough closes to judge"; an Act workflow shows its
 stored floor and what keeps it there. The Parallel Run's agreement is not shown
 until a Parallel Run exists.
 
+**Ticket pairing**:
+A Proof Report module (`proof.pairing`, read with `findings.read`), in both editions and on demand. The analysts'
+tickets of the latest frozen Parallel Run (and Vigil's side to date of an open one, "in progress, not final") beside
+Vigil's alerts, paired by vendor alert id only. Triage is counted per alert and the investigation per Case, never
+pooled, with agreement in each direction ("k of n" under 20, a range from 20). A Case whose tickets split is
+"analysts differed"; bulk, no-verdict, close-time-unknown and still-open tickets are counted apart and never agree.
+The record keeps the counts and, per pair, only the vendor reference and Vigil's verdicts; the analysts' close and the
+ticket text are read from the run's tickets when the page opens (`automation.read`), so deleting them leaves the
+counts. Investigation verdicts need `cases.read`.
+
 **Business value**:
 A Proof Report module (`proof.value`, read with `findings.read`), in the + 30 edition and on-demand runs. Only figures
 Vigil measures, nothing typed in or projected: the alerts Vigil resolved with no person touching them (dismissed at
