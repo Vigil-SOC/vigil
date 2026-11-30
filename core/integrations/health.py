@@ -31,7 +31,6 @@ from core.storage.source_health import (  # noqa: F401 - the writers, re-exporte
     DROP_WINDOW,
     FEDERATION_INTEGRATION,
     LEGACY_POLLED,
-    polled_federation_id,
     read,
     read_all,
     record_collected,
@@ -67,6 +66,19 @@ LEGACY_REASON = "collected by the older polling path, which keeps no health"
 def health_id(federation_source_id: str) -> str:
     """The record key for a federation source: its integration id."""
     return FEDERATION_INTEGRATION.get(federation_source_id, federation_source_id)
+
+
+def polled_federation_id(integration_id: str) -> Optional[str]:
+    """The federation source id scheduled collection polls for this integration.
+
+    A base maps through ``LEGACY_POLLED``. An instance of a polled base is its
+    own federation source, so its id is its own. None when nothing polls it.
+    """
+    from core.integrations.integration_bridge_service import base_of
+
+    if fed_id := LEGACY_POLLED.get(integration_id):
+        return fed_id
+    return integration_id if base_of(integration_id) in LEGACY_POLLED else None
 
 
 def last_test(

@@ -278,26 +278,16 @@ def record_failed(
     _write(source_id, apply)
 
 
-def polled_federation_id(integration_id: str) -> Optional[str]:
-    """The federation source id scheduled collection polls for this integration.
+def _collection_polled(source_id: str, polled: Optional[bool]) -> bool:
+    """True when scheduled collection, not a lookup, owns this source's failure run.
 
-    A base maps through ``LEGACY_POLLED``. An instance of a polled base is its
-    own federation source, so its id is its own. None when nothing polls it.
+    The caller knows whether an instance of a polled base is one
+    (``core.integrations.health.polled_federation_id``); this tier cannot ask.
     """
-    if fed_id := LEGACY_POLLED.get(integration_id):
-        return fed_id
-    # Lazy: the storage tier imports no capability domain at module load.
-    from core.integrations.integration_bridge_service import base_of
-
-    return integration_id if base_of(integration_id) in LEGACY_POLLED else None
+    return source_id in LEGACY_POLLED if polled is None else polled
 
 
-def _collection_polled(source_id: str) -> bool:
-    """True when scheduled collection, not a lookup, owns this source's failure run."""
-    return polled_federation_id(source_id) is not None
-
-
-def record_lookup(source_id: str) -> None:
+def record_lookup(source_id: str, polled: Optional[bool] = None) -> None:
     """A real MCP read succeeded.
 
     Not a Test and not a collection, so ``last_check_*`` stays as it is.
@@ -305,7 +295,7 @@ def record_lookup(source_id: str) -> None:
     a collection failure run, and ``updated_at`` stays put. Every other
     integration ends that run and stamps last success.
     """
-    if _collection_polled(source_id):
+    if _collection_polled(source_id, polled):
         return
 
     def apply(row, now):
@@ -339,6 +329,7 @@ def record_recheck(
     success: bool,
     error: Optional[str],
     kind: Optional[str] = None,
+    polled: Optional[bool] = None,
 ) -> None:
     """A daily re-check. Both outcomes stamp ``last_check_*``.
 
@@ -347,7 +338,7 @@ def record_recheck(
     ``last_success_at`` stay as the last collection wrote them. A failed
     re-check still adds one. Every other integration's success ends the run.
     """
-    polled = _collection_polled(source_id)
+    polled = _collection_polled(source_id, polled)
 
     def apply(row, now):
         if not (polled and success):
