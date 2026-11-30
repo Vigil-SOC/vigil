@@ -1,7 +1,7 @@
 """Business value in the Proof Report, from figures Vigil measures.
 
 Stored at ``evidence["proof.value"]``. Nothing is typed in and nothing is
-projected. Two figures:
+projected. Four figures:
 
 - (a) work taken off the team: alerts Vigil resolved with no person touching
   them, as a count and a share of the alerts it received, triage and Cases
@@ -21,6 +21,7 @@ import logging
 from datetime import datetime
 from typing import Any, Optional
 
+from core.auth.permissions import missing_permission
 from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE
 from core.reporting import parallel_run
 from core.reporting.checks import NOT_IN_PRODUCTION
@@ -64,15 +65,27 @@ _FLOOR = (
     " not recorded. Hunts and chat are not alert work, so they stay in the Spend"
     " section's own totals."
 )
-_LATER = (
-    "Speed on the same alerts, and alerts the old process had not reached, appear"
-    " here once a Parallel Run has been paired."
+_NO_RUN = "No Parallel Run has been paired, so this is not measured."
+_SPEED_DEF = (
+    "Speed on the same alerts: the analysts' close over Vigil's close of the same"
+    " alert, from the Parallel Run's pairing. Only two closes are compared, never an"
+    " approximate one and never a first verdict."
+)
+_UNREACHED_DEF = (
+    "Alerts the old process had not reached: paired alerts whose analysts' ticket was"
+    " still open at the cut-off, or closed after it, and which Vigil had already given a verdict."
 )
 _READ_FAILED = "not checked: could not read this figure."
 
 
-def value(started_at: Optional[str], window_end: datetime) -> dict[str, Any]:
-    """The body stored at ``evidence["proof.value"]``."""
+def value(
+    started_at: Optional[str], window_end: datetime, pairing: Any = None
+) -> dict[str, Any]:
+    """The body stored at ``evidence["proof.value"]``.
+
+    ``pairing`` is the stored ``proof.pairing`` body of the same report: its two
+    lines are read from it, not worked out again.
+    """
     try:
         window = _window(started_at, window_end)
         if window is None:
@@ -91,13 +104,74 @@ def value(started_at: Optional[str], window_end: datetime) -> dict[str, Any]:
             },
             "taken_off": _guard(_taken_off, start, end, span),
             "cost": _guard(_cost, start, end, span),
-            "later": _LATER,
+            "paired": _paired(pairing),
         }
     except Exception as exc:  # noqa: BLE001 - the other modules still complete
         logger.error("Proof Report could not read value: %s", type(exc).__name__)
         return {
             "not_checked": f"not checked: could not read business value ({type(exc).__name__})."
         }
+
+
+def _paired(pairing: Any) -> dict[str, Any]:
+    """Speed on the same alerts, and the alerts the old process had not reached."""
+    runs = pairing.get("runs") if isinstance(pairing, dict) else None
+    if not isinstance(runs, list):
+        note = (
+            pairing.get("not_checked")
+            if isinstance(pairing, dict) and pairing.get("not_checked")
+            else _NO_RUN
+        )
+        return {"speed": {"none": note}, "unreached": {"none": note}}
+    run = next(
+        (
+            r
+            for r in runs
+            if isinstance(r, dict)
+            and r.get("frozen_at")
+            and isinstance(r.get("tickets"), dict)
+        ),
+        None,
+    )
+    if run is None:
+        return {"speed": {"none": _NO_RUN}, "unreached": {"none": _NO_RUN}}
+    time = run.get("time") if isinstance(run.get("time"), dict) else {}
+    speed = time.get("speed")
+    return {
+        "run_id": run.get("run_id"),
+        "window": run.get("window"),
+        "speed": (
+            {"definition": _SPEED_DEF, "pools": speed}
+            if isinstance(speed, dict)
+            else {"none": time.get("not_checked") or _READ_FAILED}
+        ),
+        "unreached": {
+            "definition": _UNREACHED_DEF,
+            "count": run.get("open_with_verdict") or 0,
+        },
+    }
+
+
+def present(user_id: str, stored: Any) -> Any:
+    """A reader without ``cases.read`` gets the speed line without the Case pool."""
+    pools = (
+        stored["paired"]["speed"].get("pools")
+        if isinstance(stored, dict)
+        and isinstance(stored.get("paired"), dict)
+        and isinstance(stored["paired"].get("speed"), dict)
+        else None
+    )
+    if not isinstance(pools, dict) or "cases" not in pools:
+        return stored
+    with unit_of_work() as session:
+        if missing_permission(user_id, "cases.read", session) is None:
+            return stored
+    speed = {
+        **stored["paired"]["speed"],
+        "pools": {k: v for k, v in pools.items() if k != "cases"},
+    }
+    speed["cases_note"] = "Cases closed by Vigil alone need cases.read."
+    return {**stored, "paired": {**stored["paired"], "speed": speed}}
 
 
 def _guard(figure: Any, *args: Any) -> dict[str, Any]:
