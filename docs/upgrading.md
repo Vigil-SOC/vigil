@@ -149,7 +149,7 @@ Saving Settings > Sessions again writes a policy the previous release can read, 
 
 Failed sign-ins before a lock accept 1–99 (default 3) and a timed lock length accepts 1–10080 minutes, a week (default 30). 99, not 100: failure 100 in a row locks until unlocked whatever the mode, so at 100 a timed lock would never apply. The timed length also sets a break-glass account's lock, which is always timed. Raising the threshold, turning timed locks on and shortening a timed lock are still loosenings. An install that never changed a setting still locks after 3 failures until unlocked. Nothing is migrated.
 
-The first lock since the last full sign-in, Unlock or reset link notifies the person and their managers. A timed re-lock in the same run notifies them again only if the person has had no lock notice in the last 24 hours. A lock until unlocked always notifies. The audit trail and the log still record every lock.
+The first lock since the last full sign-in, Unlock or reset link notifies the person and their managers. A timed re-lock in the same run notifies them again only if the person has had no notice of their own lock in the last 24 hours. A lock until unlocked always notifies. The audit trail and the log still record every lock.
 
 **Rolling back** to the previous release after saving a threshold outside 3–10 or a timed length outside 30–1440 makes the stored policy unreadable until an administrator saves Settings › Sessions again, with the costs listed under [Idle limits](#idle-limits-of-0-to-12-hours). Save values inside those ranges before rolling back.
 
