@@ -44,6 +44,7 @@ from core.integrations.mcp.runner import (
     runner_url,
 )
 from core.integrations.mcp.service import MCPService
+from core.integrations.netbox.descriptor import NETBOX, NETBOX_REQUIRED
 from core.integrations.opencti.descriptor import OPENCTI, OPENCTI_REQUIRED
 from core.integrations.opensearch.descriptor import OPENSEARCH, OPENSEARCH_REQUIRED
 from core.integrations.splunk.descriptor import SPLUNK, SPLUNK_SELFHOSTED_REQUIRED
@@ -62,6 +63,7 @@ _DESCRIPTOR_GATED = {
     "opensearch": (OPENSEARCH, OPENSEARCH_REQUIRED),
     "wazuh": (WAZUH, WAZUH_REQUIRED),
     "opencti": (OPENCTI, OPENCTI_REQUIRED),
+    "netbox": (NETBOX, NETBOX_REQUIRED),
 }
 
 

@@ -137,6 +137,16 @@
       }
     },
 
+    "netbox": {
+      "command": "uvx",
+      "args": ["netbox-mcp-server==1.3.1"],
+      "env": {
+        "NETBOX_URL": "${NETBOX_URL}",
+        "NETBOX_TOKEN": "${NETBOX_TOKEN}",
+        "_setup_note": "netboxlabs/netbox-mcp-server, Apache 2.0, read-only tools only. Give it a read-only NetBox API token. Entity facts reads netbox_get_objects (bindings.yaml); the other tools are reachable by name from chat."
+      }
+    },
+
     "jira": {
       "command": "npx",
       "args": ["-y", "mcp-remote@0.16.7", "https://mcp.atlassian.com/v1/mcp"],

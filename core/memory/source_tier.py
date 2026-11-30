@@ -216,6 +216,8 @@ _CATEGORY_TIERS: Dict[str, SourceTier] = {
     "Threat Intelligence": SourceTier.FEED,
     "Sandbox Analysis": SourceTier.FEED,
     "Communications": SourceTier.FEED,
+    # A CMDB states what the organisation recorded, not what was observed.
+    "Asset & CMDB": SourceTier.FEED,
     "Incident Management": SourceTier.NOT_EVIDENCE,
 }
 
