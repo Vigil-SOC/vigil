@@ -18,6 +18,7 @@ from core.auth.permissions import require_permission
 from core.deps import provide_process_health
 from core.integrations.readiness import evaluate
 from core.platform.process_health import ProcessHealth
+from core.reporting.day1 import read_gateway
 from core.reporting.day1_router import Day1Check
 from core.reporting.production import (
     PRODUCTION_ON_DEMAND,
@@ -105,8 +106,9 @@ async def run_production_report(
     except NotInProduction as exc:
         raise HTTPException(status_code=400, detail=exc.detail) from None
     try:
+        gateway = await read_gateway()
         record_id = await asyncio.to_thread(
-            finish, run_id, PRODUCTION_ON_DEMAND, user.principal_id, state
+            finish, run_id, PRODUCTION_ON_DEMAND, user.principal_id, state, gateway
         )
     except Exception:  # noqa: BLE001 - the start stays, Home shows it did not complete
         logger.exception("on-demand production start report did not complete")
