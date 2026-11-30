@@ -249,6 +249,13 @@ def with_dispute(
     return f"{message} {line}"
 
 
+def _uncounted_refusal(password: str) -> None:
+    """A refusal with no hash to check does a wrong password's work, the
+    derivation and the policy read, so its time does not tell a name apart."""
+    password_hash.verify_dummy(password)
+    session_policy.policy()
+
+
 class AuthService:
     """Service for user authentication and authorization."""
 
@@ -379,6 +386,7 @@ class AuthService:
                     else:
                         logger.warning("Login attempt for unknown identifier")
                         refusal["reason"] = "unknown"
+                    _uncounted_refusal(password)
                     return None
                 user = matches[0]
                 refusal["principal"] = user.principal_id
@@ -388,6 +396,15 @@ class AuthService:
                         "Login attempt for inactive account: %s", user.username
                     )
                     refusal["reason"] = "inactive"
+                    _uncounted_refusal(password)
+                    return None
+
+                # No password (made by SSO or directory sync, or token-only): an unknown
+                # name, before the lock. Counting it would let anyone lock the account.
+                if not user.password_hash:
+                    logger.warning("Password login for account with no password")
+                    refusal["reason"] = "no_password"
+                    _uncounted_refusal(password)
                     return None
 
                 # Reject while locked. Lockout is authoritative even over a
