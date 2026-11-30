@@ -555,56 +555,39 @@ def state_reads() -> Tuple[Dict[str, Any], ...]:
 # Parts of a label or path naming what entity facts never stores. Names, not
 # meanings: a field called "notes" holding a password passes.
 _NEVER_EXACT = frozenset(
-    "key keys pin pins seed seeds hr pay dob ssn otp totp hotp mfa 2fa"
-    " pwd pw".split()
+    "key keys pin pins seed seeds hr pay dob ssn otp totp hotp mfa 2fa pwd pw"
+    " secret secrets factor factors iban".split()
 )
 _NEVER_PREFIX = (
-    "password",
-    "passwd",
-    "passphrase",
-    "credential",
-    "secret",
-    "token",
-    "hash",
-    "apikey",
-    "privatekey",
-    "accesskey",
-    "factor",
-    "authenticat",
-    "recovery",
-    "salary",
-    "salaries",
-    "compensation",
-    "payroll",
-    "wage",
-    "bonus",
-    "benefit",
-    "health",
-    "medical",
-    "diagnos",
-    "disabilit",
-    "employee",
-    "hire",
-    "termination",
-    "birth",
-)
-_NEVER_COMPOUND = ("apikey", "privatekey", "accesskey", "passcode")
+    "password", "passwd", "passphrase", "passkey", "credential", "token", "hash",
+    "apikey", "privatekey", "accesskey", "authenticat", "authmethod", "recovery",
+    "salary", "salaries", "compensation", "payroll", "wage", "bonus", "benefit",
+    "health", "medical", "diagnos", "disabilit", "employee", "hire",
+    "termination", "birth",
+)  # fmt: skip
+# Checked against the words run together, so client_secret or api-key match too.
+_NEVER_COMPOUND = (
+    "apikey", "privatekey", "accesskey", "passcode", "clientsecret",
+    "socialsecurity", "nationalid", "bankaccount", "authmethod",
+)  # fmt: skip
 
 
 def _words(text: str) -> List[str]:
     import re
 
-    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)
+    # camelCase and an acronym before a word (MFAEnabled) split apart.
+    spaced = re.sub(r"([a-z0-9])([A-Z])|([A-Z])([A-Z][a-z])", r"\1\3 \2\4", text)
     return [w for w in re.split(r"[^A-Za-z0-9]+", spaced.lower()) if w]
 
 
 def never_stored(text: str) -> Optional[str]:
     """The word in ``text`` naming something entity facts never stores, or None."""
-    joined = "".join(_words(text))
-    for word in _words(text) + [c for c in _NEVER_COMPOUND if c in joined]:
+    words = _words(text)
+    for word in words:
         if word in _NEVER_EXACT or word.startswith(_NEVER_PREFIX):
             return word
-    return None
+    joined = "".join(words)
+    return next((c for c in _NEVER_COMPOUND if c in joined), None)
 
 
 def _paths(raw: Any, where: str) -> List[str]:
@@ -663,10 +646,18 @@ def _template(value: Any, where: str) -> None:
         for i, v in enumerate(value):
             _template(v, f"{where}[{i}]")
     elif isinstance(value, str):
+        import string
+
         try:
-            value.format(value="x")
-        except (KeyError, IndexError, ValueError) as exc:
-            raise InvalidBinding(f"{where} has a field besides {{value}}") from exc
+            parts = list(string.Formatter().parse(value))
+        except ValueError as exc:
+            raise InvalidBinding(f"{where} has an unmatched brace") from exc
+        # {value} alone: no other field, attribute, index, conversion or format.
+        if any(
+            f is not None and (f, spec, conv) != ("value", "", None)
+            for _, f, spec, conv in parts
+        ):
+            raise InvalidBinding(f"{where} has a field besides {{value}}")
     elif value is not None and not isinstance(value, (bool, int, float)):
         raise InvalidBinding(f"{where} is not an argument value")
 
@@ -687,6 +678,10 @@ def _fact_call(raw: Any, where: str) -> Dict[str, Any]:
     rows = raw.get("rows")
     if rows is not None and not _name(rows):
         raise InvalidBinding(f"{where}: rows must name the list the answer holds")
+    if rows and (word := never_stored(rows)):
+        raise InvalidBinding(
+            f"{where}: rows names {rows!r}, and entity facts never stores {word}"
+        )
     fields = raw.get("fields")
     if not isinstance(fields, dict) or not fields:
         raise InvalidBinding(f"{where} needs fields: label to dotted path")

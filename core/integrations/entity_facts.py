@@ -801,7 +801,6 @@ async def _read(
     started = time.monotonic()
     if not asked:
         return
-    result.keys = [k for k, _ in asked]  # until the limits say how many
     limits = DEFAULTS
     try:
         limits = await asyncio.wait_for(asyncio.to_thread(read_limits), 1.0)
