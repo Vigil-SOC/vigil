@@ -64,7 +64,7 @@ const FIELDS: FieldDef[] = [
   },
   {
     key: 'dormancy_days', title: 'Dormancy period', unit: 'days', optional: true, none: 'Off',
-    hint: 'Days without a sign-in or a personal MCP token’s use before an account is deactivated. Empty: off. An account no one uses stays open to anyone who learns its password. Longer periods, or off, leave such accounts open longer.',
+    hint: 'Days without a sign-in or a personal MCP token’s use before an account is deactivated. Empty: off. An account no one uses stays open to anyone who learns its password. Longer periods, or off, leave such accounts open longer. A shorter period warns sooner — one day ahead at 2 days — and the next hourly sweep warns accounts already idle past the new warning point.',
   },
   {
     key: 'password_min_length', title: 'Password length', unit: 'characters',
@@ -76,7 +76,7 @@ const FIELDS: FieldDef[] = [
   },
   {
     key: 'password_history', title: 'Password history', unit: 'passwords',
-    hint: 'How many previous passwords are kept. A new password cannot match any of them.',
+    hint: 'How many previous passwords are kept. A new password cannot match any of them. 0 keeps none. The current password is still refused.',
   },
   {
     key: 'password_max_age_days', title: 'Password maximum age', unit: 'days', optional: true, none: 'Off',
@@ -175,6 +175,19 @@ const shown = (f: FieldDef, v: number | null | undefined) =>
     ? lengthText(v)
     : v == null || (f.zeroIsOff && v === 0) ? (f.none ?? 'None') : `${v} ${f.unit}`
 
+const dayWord = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`
+
+/** Why a minimum age at or above the maximum cannot be saved, or the standing rule. */
+function minAgeNote(min: number | null | undefined, max: number | null | undefined): { text: string; blocked: boolean } {
+  if (typeof min === 'number' && typeof max === 'number' && min >= max) {
+    return {
+      text: `The minimum age (${dayWord(min)}) must be less than the maximum age (${dayWord(max)}).`,
+      blocked: true,
+    }
+  }
+  return { text: 'It must be less than the maximum age.', blocked: false }
+}
+
 // Validation messages arrive as a list; the server's own wording is what is shown.
 function failure(e: unknown, fallback: string) {
   const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
@@ -237,6 +250,8 @@ export default function SessionsSection({ notify }: SectionProps) {
     else if (/^\d+$/.test(raw)) parsed[f.key] = Number(raw)
     else valid = false
   }
+  const minAge = minAgeNote(parsed.password_min_age_days, parsed.password_max_age_days)
+  if (minAge.blocked) valid = false
   const lengthRange = saved.ranges.absolute_minutes
   const hoursOk = /^\d+$/.test(form.lengthHours.trim())
   const minsOk = /^\d+$/.test(form.lengthMinutes.trim())
@@ -352,7 +367,12 @@ export default function SessionsSection({ notify }: SectionProps) {
     <div className="lim-row" key={f.key}>
       <label className="lim-row-title" htmlFor={`sp-${f.key}`}>
         {f.title}
-        <span>{f.hint}</span>
+        <span>
+          {f.hint}
+          {f.key === 'password_min_age_days' && (
+            <> <span style={minAge.blocked ? { color: 'var(--poor)' } : undefined}>{minAge.text}</span></>
+          )}
+        </span>
       </label>
       <span className="lim-row-tag">Saved: {shown(f, saved[f.key])} · <span className="lim-row-range">allowed {range(f).min}–{range(f).max}</span></span>
       <span className="lim-row-ctl flex items-center gap-2">

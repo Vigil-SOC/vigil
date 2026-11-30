@@ -29,6 +29,10 @@ logger = logging.getLogger(__name__)
 
 KEY = "auth.session_policy"
 
+# The most days either token maximum may be set to. The mint and rotate request
+# models use this same ceiling (services/api/routers/tokens.py).
+TOKEN_MAX_DAYS = 3650
+
 # A role holding any of these is privileged: judged by permissions held, never
 # by the role's name.
 PRIVILEGED_PERMISSIONS = frozenset(
@@ -94,7 +98,12 @@ class SessionPolicy(BaseModel):
         ),
     )
     # Most open sign-ins one account may hold; None: no limit.
-    sign_in_limit: Optional[int] = Field(None, ge=1, le=10)
+    sign_in_limit: Optional[int] = Field(
+        None,
+        ge=1,
+        le=100,
+        description="Most open sign-ins one account may hold. 1 to 100. Empty is no limit.",
+    )
     # Characters (code points), from the shortest password up to the longest one
     # hashing will accept. A sign-in without MFA rechecks a password shorter
     # than the lower of 15 and this minimum.
@@ -103,13 +112,39 @@ class SessionPolicy(BaseModel):
     # Lowering it is a loosening. A save that leaves it out keeps the stored value.
     password_min_score: int = Field(3, ge=0, le=4)
     password_character_rules: Literal["none", "letters_digits", "four_classes"] = "none"
-    # Previous passwords kept, and refused on reuse.
-    password_history: int = Field(5, ge=4, le=24)
+    # Previous passwords kept, and refused on reuse. 0 keeps none; the current
+    # password is still refused.
+    password_history: int = Field(
+        5,
+        ge=0,
+        le=24,
+        description=(
+            "Previous passwords kept and refused on reuse. 0 to 24. "
+            "0 keeps none; the current password is still refused."
+        ),
+    )
     # Days a password lasts before its person must change it; None: no expiry.
     # Any change to it is a person's act.
-    password_max_age_days: Optional[int] = Field(None, ge=1, le=365)
+    password_max_age_days: Optional[int] = Field(
+        None,
+        ge=1,
+        le=3650,
+        description=(
+            "Days a password lasts before its person must change it. "
+            "1 to 3650. Empty is no expiry."
+        ),
+    )
     # Days after a change before a voluntary one is allowed; 0: off.
-    password_min_age_days: int = Field(0, ge=0, le=7)
+    # Must stay below the maximum age.
+    password_min_age_days: int = Field(
+        0,
+        ge=0,
+        le=365,
+        description=(
+            "Days after a change before a voluntary one is allowed. "
+            "0 to 365, and less than the maximum age. 0 is off."
+        ),
+    )
     # Failures in a row that lock an account, 1–99: at LOCK_UNTIL_UNLOCKED a
     # timed lock would never apply. Off, the lock holds until an administrator's
     # Unlock or the person's reset link; on, it ends after lockout_minutes (up to
@@ -120,7 +155,15 @@ class SessionPolicy(BaseModel):
     lockout_minutes: int = Field(30, ge=1, le=10080)
     # Days without a sign-in or a personal MCP token's use before an account is
     # deactivated; None: never. Any change to it is a person's act.
-    dormancy_days: Optional[int] = Field(35, ge=7, le=90)
+    dormancy_days: Optional[int] = Field(
+        35,
+        ge=2,
+        le=3650,
+        description=(
+            "Days without a sign-in or a personal token's use before an account "
+            "is deactivated. 2 to 3650. Empty is never."
+        ),
+    )
     # Whose sign-in needs MFA: nobody, accounts holding a privileged permission,
     # or every person. A service account is never covered.
     require_mfa: Literal["off", "privileged", "everyone"] = "privileged"
@@ -129,11 +172,33 @@ class SessionPolicy(BaseModel):
     require_phishing_resistant: Literal["nobody", "privileged", "everyone"] = "nobody"
     # The most days a token may live, by who holds it. Lowering one also shortens
     # the tokens already issued; raising one never lengthens them.
-    personal_token_max_days: int = Field(365, ge=1, le=365)
-    service_token_max_days: int = Field(365, ge=1, le=365)
+    personal_token_max_days: int = Field(
+        365,
+        ge=1,
+        le=TOKEN_MAX_DAYS,
+        description=(
+            f"The most days a personal API token may live. 1 to {TOKEN_MAX_DAYS}."
+        ),
+    )
+    service_token_max_days: int = Field(
+        365,
+        ge=1,
+        le=TOKEN_MAX_DAYS,
+        description=(
+            "The most days a service-account API token may live. "
+            f"1 to {TOKEN_MAX_DAYS}."
+        ),
+    )
     # Days a token may sit unused before it is revoked (reminded 7 days before);
     # None: never. A longer period, or off, is a loosening.
-    token_unused_days: Optional[int] = Field(45, ge=7, le=365)
+    token_unused_days: Optional[int] = Field(
+        45,
+        ge=7,
+        le=3650,
+        description=(
+            "Days a token may sit unused before it is revoked. 7 to 3650. Empty is never."
+        ),
+    )
 
     @model_validator(mode="after")
     def _min_age_before_max_age(self):
@@ -370,7 +435,7 @@ def _carried_values() -> dict:
             MIN_PASSWORD_LENGTH,
             MAX_PASSWORD_LENGTH,
         ),
-        ("AUTH_PASSWORD_HISTORY_LIMIT", "password_history", 5, 4, 24),
+        ("AUTH_PASSWORD_HISTORY_LIMIT", "password_history", 5, 0, 24),
     ):
         try:
             value = int(env.get(var) or old_default)

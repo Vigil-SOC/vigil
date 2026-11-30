@@ -145,6 +145,35 @@ A privileged idle of 0 does not turn off Confirm it's you. That window stays 10 
 
 Saving Settings > Sessions again writes a policy the previous release can read, and those stop.
 
+## Wider session-policy ranges
+
+These ranges are wider. Every default is unchanged, and a value already inside the previous ranges behaves the same. Nothing is migrated.
+
+| Setting | Range now | Default |
+|---|---|---|
+| Open sign-ins | 1–100, empty is no limit | no limit |
+| Password history | 0–24 (0 keeps none; the current password is still refused) | 5 |
+| Password maximum age | 1–3650 days, empty is off | off |
+| Password minimum age | 0–365 days, and less than the maximum | 0 (off) |
+| Dormancy | 2–3650 days, empty is off | 35 |
+| Personal token maximum | 1–3650 days | 365 |
+| Service-account token maximum | 1–3650 days | 365 |
+| Unused-token period | 7–3650 days, empty is off | 45 |
+
+`AUTH_PASSWORD_HISTORY_LIMIT`, where it still reaches an install with no saved policy, is carried once and clamped into 0–24. A value of exactly 5 counts as unset.
+
+**Rolling back** to the previous release after saving a value outside the old ranges has costs until an administrator saves Settings › Sessions again. The old ranges are open sign-ins 1–10, history 4–24, maximum age 1–365, minimum age 0–7, dormancy 7–90, both token maximums 1–365, and unused tokens 7–365. The previous release:
+
+- reads the policy as unreadable, enforces its own defaults and says so on Sessions;
+- refuses token mint and rotate, and stops the unused-token sweep;
+- shows "Could not read" on the Day 1 session checks;
+- runs its dormancy sweep at the default of 35 days, even where dormancy was off or longer. Accounts idle past 28 days are warned within the hour and deactivated 7 days later.
+
+**Tokens over 365 days.** A token minted for more than 365 days keeps its end after a rollback. The re-save that clears the unreadable state doesn't shorten it, because the old release compares against its own defaults.
+
+- The clean way out comes before rolling back: save a token maximum of 365 or less, which shortens longer tokens and tells their holders.
+- Afterwards, revoke such tokens, or save a maximum below 365.
+
 ## Sign-in length in minutes
 
 Sign-in length is set in minutes, from 5 to 1440 (5 minutes to 24 hours). The default stays 12 hours (720 minutes), and the ceiling stays 24 hours. A length already saved as a whole number of hours from 1 to 24 reads as that many hours (7 hours is 420 minutes). Nothing is migrated. The console shows the length in hours and minutes.

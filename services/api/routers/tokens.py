@@ -42,7 +42,13 @@ class MintRequest(BaseModel):
     user_id: Optional[str] = None
     # None is the default for the holder; the rule is tokens.lifetime.
     expires_in_days: Optional[int] = Field(
-        default=None, ge=1, le=tokens.PERSON_MAX_DAYS
+        default=None,
+        ge=1,
+        le=session_policy.TOKEN_MAX_DAYS,
+        description=(
+            "Days the token lasts. 1 to "
+            f"{session_policy.TOKEN_MAX_DAYS}, and no more than the holder's maximum."
+        ),
     )
 
 
@@ -50,7 +56,13 @@ class RotateRequest(BaseModel):
     # The old token ends now instead of in 24 hours.
     suspected_compromise: bool = False
     expires_in_days: Optional[int] = Field(
-        default=None, ge=1, le=tokens.PERSON_MAX_DAYS
+        default=None,
+        ge=1,
+        le=session_policy.TOKEN_MAX_DAYS,
+        description=(
+            "Days the replacement lasts. 1 to "
+            f"{session_policy.TOKEN_MAX_DAYS}, and no more than the holder's maximum."
+        ),
     )
 
 

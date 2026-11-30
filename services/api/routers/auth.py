@@ -364,13 +364,15 @@ def _apply_new_password(user: User, plaintext: str) -> dict:
     # The current hash and the history are checked together (PBKDF2 runs once
     # per distinct salt).
     if password_matches_any(plaintext, checked):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                f"Password matches your current password or one of your "
+        # History 0 still refuses the current password, and says so without a count.
+        if keep == 0:
+            detail = "Password matches your current password — choose a different one."
+        else:
+            detail = (
+                "Password matches your current password or one of your "
                 f"previous {keep} — choose a different one."
-            ),
-        )
+            )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
 
     new_hash = AuthService.hash_password(plaintext)
     previous = list(user.password_history or [])
