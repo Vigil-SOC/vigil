@@ -106,6 +106,9 @@ def propose(
 ) -> str | None:
     """Store a suggestion, replacing the live one for the same setting.
 
+    When the live one already proposes this same change it is kept, under its
+    id, with the new card and hold, so a page showing it can still act on it.
+
     ``medic_unread``: Medic could not be read, so nothing is known about its
     incidents. A held suggestion this replaces passes its hold on, rather than
     the new one coming in open.
@@ -135,6 +138,13 @@ def propose(
             card["check"] = _kept_check(session, key, from_value, to_value)
         if held_incident is None and medic_unread:
             held_incident = _kept_hold(session, key)
+        same = _live_same_change(session, key, from_value, to_value)
+        if same is not None:
+            same.fn, same.verb, same.card = fn, verb, card
+            same.widens_autonomy = widens_autonomy
+            same.state = "held" if held_incident else "open"
+            same.held_incident = held_incident
+            return same.suggestion_id
         session.execute(
             update(SupervisorySuggestion)
             .where(
@@ -159,6 +169,29 @@ def propose(
             )
         )
     return suggestion_id
+
+
+def _live_same_change(
+    session: Session, key: str, from_value: str, to_value: str
+) -> SupervisorySuggestion | None:
+    """The live suggestion for ``key`` when it already proposes this change."""
+    live = (
+        session.execute(
+            select(SupervisorySuggestion)
+            .where(
+                SupervisorySuggestion.setting_key == key,
+                SupervisorySuggestion.state.in_(LIVE),
+            )
+            .with_for_update()
+        )
+        .scalars()
+        .first()
+    )
+    if live is None or not (
+        same_value(live.from_value, from_value) and same_value(live.to_value, to_value)
+    ):
+        return None
+    return live
 
 
 def _kept_hold(session: Session, key: str) -> dict[str, Any] | None:
