@@ -30,6 +30,7 @@ import {
 } from './ProductionSections'
 import { SiteItems } from './SiteItems'
 import { TimeSection } from './TimeSection'
+import { TuningProgressSection } from './TuningProgressSection'
 import { reportStamp } from './stamp'
 import { residencyLabel, type ResidencyClass } from '../../shared/residency'
 import './report.css'
@@ -104,6 +105,7 @@ const MODULE_TITLE: Record<string, string> = {
   'production.spend': 'Spend since Production Start',
   'production.changes': 'What changed',
   'production.time': 'Time to first verdict and time to close',
+  'proof.tuning_progress': 'Tuning progress',
   'proof.delivery': 'Did each alert source deliver over the last 30 days',
 }
 
@@ -127,6 +129,7 @@ const MODULE_PERMISSION: Record<string, string> = {
   'production.spend': 'platform.read',
   'production.changes': 'platform.read',
   'production.time': 'findings.read',
+  'proof.tuning_progress': 'findings.read',
   'proof.delivery': 'findings.read',
 }
 
@@ -1683,6 +1686,10 @@ export default function ReportScreen() {
         )}
         {proof && withheld.includes('history.capped_recheck') && <Withheld id="history.capped_recheck" />}
         {proof && <CappedRecheckSection report={proof} />}
+        {proof && withheld.includes('proof.tuning_progress') && <Withheld id="proof.tuning_progress" />}
+        {proof && !withheld.includes('proof.tuning_progress') && (proof.modules ?? []).includes('proof.tuning_progress') && (
+          <TuningProgressSection evidence={proof.evidence?.['proof.tuning_progress']} />
+        )}
         {proof && withheld.includes('production.time') && <Withheld id="production.time" />}
         {proof && !withheld.includes('production.time') && (proof.modules ?? []).includes('production.time') && (
           <TimeSection

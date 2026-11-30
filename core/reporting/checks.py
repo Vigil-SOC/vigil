@@ -300,6 +300,8 @@ DELIVERY = ReportModule("proof.delivery", "findings.read")
 CHANGES = ReportModule("production.changes", "platform.read")
 # Figures only, no checks. Day 1's build does not call it.
 TIME = ReportModule("production.time", "findings.read")
+# Proof Report only, + 30 edition and on demand. Figures, no checks.
+TUNING_PROGRESS = ReportModule("proof.tuning_progress", "findings.read")
 
 # What a module that needs Production Start says when none is declared.
 NOT_IN_PRODUCTION = "Not in production yet"
@@ -857,13 +859,15 @@ MODULES = {
     SPEND.id: SPEND,
     CHANGES.id: CHANGES,
     TIME.id: TIME,
+    TUNING_PROGRESS.id: TUNING_PROGRESS,
     DELIVERY.id: DELIVERY,
 }
 
-# The Proof Report's own set: no new module ids, and no settings checks.
-PROOF_MODULES = (HISTORY_CAPPED.id, TIME.id, SPEND.id, DELIVERY.id)
+# The Proof Report's own set: no settings checks.
+# Tuning progress follows the capped re-check: it reads that body.
+PROOF_MODULES = (HISTORY_CAPPED.id, TUNING_PROGRESS.id, TIME.id, SPEND.id, DELIVERY.id)
 # Left out of the + 7 edition. On-demand runs, which have no edition, keep them.
-PROOF_30_ONLY = frozenset({DELIVERY.id})
+PROOF_30_ONLY = frozenset({TUNING_PROGRESS.id, DELIVERY.id})
 
 
 def spec_for(check_id: str) -> ReportCheck:
