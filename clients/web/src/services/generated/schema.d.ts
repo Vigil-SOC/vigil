@@ -8229,7 +8229,7 @@ export interface paths {
         };
         /**
          * Get Supervisory
-         * @description What the supervisory model has to learn from, its suggestions, the settings
+         * @description What the tuning advisor has to learn from, its suggestions, the settings
          *     it watches, and why agent runs stopped early.
          *
          *     The state and the check times come from the daemon's scheduled check
