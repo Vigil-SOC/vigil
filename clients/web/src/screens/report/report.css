@@ -336,3 +336,12 @@
 @container main (max-width: 699px) {
   .d1-layer-grid tr { padding: 6px 0; border-top: 1px solid var(--ln0); }
 }
+
+/* A ticket's text is data from an export: plain, wrapped, never markup. */
+.d1-ticket-text {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow: auto;
+}

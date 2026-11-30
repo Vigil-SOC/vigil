@@ -1,0 +1,349 @@
+import { InfoTip } from '../../shared/InfoTip'
+import { figureOf, share, type Figure } from './ProductionFigures'
+import { reportStamp } from './stamp'
+
+type Ticket = { ticketId: string; title: string; text: string }
+type Pair = {
+  source: string
+  ref: string
+  triage: string | null
+  investigation: string | null
+  analysts: string | null
+  direction: string | null
+  tickets: Ticket[] | null
+}
+type Tally = {
+  unit: string
+  pairs: number
+  agree: number
+  vigilRealAnalystsNotReal: number
+  vigilNotRealAnalystsReal: number
+  vigilNoSide: number
+  differed: number
+  apart: Record<string, number>
+  figures: Figure[]
+}
+type SourceRow = { source: string; alerts: number; paired: number; unpaired: number; tickets: number; arrived: boolean; floor: string | null }
+type Run = {
+  runId: string
+  inProgress: boolean
+  label: string | null
+  start: string
+  end: string
+  cutoff: string
+  frozenReason: string | null
+  alerts: number
+  triage: Record<string, number>
+  firstVerdict: { n: number; medianSeconds: number | null }
+  restricted: number
+  hasTickets: boolean
+  kept: number
+  paired: number
+  unpairedTickets: Record<string, number>
+  triageTally: Tally | null
+  caseTally: Tally | null
+  openWithVerdict: number
+  unpairedAlerts: { count: number; noVerdict: number; noTickets: number }
+  quiet: { source: string; from: string; to: string; tickets: number }[]
+  sources: SourceRow[]
+  pairs: Pair[]
+  pairsTotal: number
+  ticketsPresent: boolean
+  investigationNote: string | null
+  textNote: string | null
+}
+type Body = { notChecked: string | null; runs: Run[] }
+
+const TIP = {
+  source: "A Parallel Run's analyst tickets, paired with the alerts Vigil stored from the run's sources in the run's window",
+  calculation:
+    'A ticket and an alert are paired only when the ticket carries the vendor alert id, never by entity or time. Triage is counted per alert and the investigation per Case, never together. Under 20 a share is k of n, and a zero adds its upper bound. From 20 it is that count with a 95% range, estimated.',
+  limit:
+    "Tickets closed in bulk, with no verdict, with an approximate close time, still open, or closed after the cut-off are counted apart and never as agreement. Every pair is shown as independent. This compares decisions; it is not a score of any analyst, and no analyst is named. A finding about the analysts' past work is a candidate until a person confirms it.",
+}
+
+const DIRECTION: Record<string, string> = {
+  agree: 'Agree',
+  vigil_real_analysts_not_real: 'Vigil real, analysts not real',
+  vigil_not_real_analysts_real: 'Vigil not real, analysts real',
+  vigil_no_side: 'Vigil took no side',
+  differed: 'Analysts differed',
+}
+const SIDE: Record<string, string> = {
+  real: 'real',
+  not_real: 'not real',
+  undetermined: 'undetermined',
+  differed: 'analysts differed',
+  open: 'still open',
+  after_cutoff: 'closed after the cut-off',
+  bulk: 'closed in bulk',
+  approximate: 'close time unknown',
+  no_verdict: 'closed with no verdict',
+}
+const UNPAIRED: Record<string, string> = {
+  no_alert_id: 'carries no alert id',
+  second_instance: 'its alert is stored under a second instance',
+  restricted_case: 'its alert is on a Case that names its readers, left out',
+  outside_window: "its alert was made outside the run's window",
+  before_collection: "made before Vigil's first stored alert from the source",
+  quiet_gap: 'in a stretch where Vigil stored no alert (below)',
+  not_known: 'no reason Vigil knows',
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+const text = (value: unknown): string | null => (typeof value === 'string' && value ? value : null)
+const num = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null)
+const noun = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+
+function counts(value: unknown): Record<string, number> {
+  if (!isRecord(value)) return {}
+  return Object.fromEntries(Object.entries(value).flatMap(([k, v]) => (num(v) != null ? [[k, num(v) as number]] : [])))
+}
+
+function tallyOf(value: unknown): Tally | null {
+  if (!isRecord(value)) return null
+  return {
+    unit: text(value.unit) ?? 'alert',
+    pairs: num(value.pairs) ?? 0,
+    agree: num(value.agree) ?? 0,
+    vigilRealAnalystsNotReal: num(value.vigil_real_analysts_not_real) ?? 0,
+    vigilNotRealAnalystsReal: num(value.vigil_not_real_analysts_real) ?? 0,
+    vigilNoSide: num(value.vigil_no_side) ?? 0,
+    differed: num(value.differed) ?? 0,
+    apart: counts(value.apart),
+    figures: Array.isArray(value.figures) ? value.figures.flatMap((f) => figureOf(f) ?? []) : [],
+  }
+}
+
+function pairOf(value: unknown): Pair[] {
+  if (!isRecord(value) || typeof value.ref !== 'string') return []
+  const tickets = Array.isArray(value.tickets)
+    ? value.tickets.filter(isRecord).map((t) => ({ ticketId: text(t.ticket_id) ?? '', title: text(t.title) ?? '', text: text(t.text) ?? '' }))
+    : null
+  return [
+    {
+      source: text(value.source) ?? '',
+      ref: value.ref,
+      triage: text(value.triage),
+      investigation: text(value.investigation),
+      analysts: text(value.analysts),
+      direction: text(value.direction),
+      tickets,
+    },
+  ]
+}
+
+function runOf(value: unknown): Run[] {
+  if (!isRecord(value) || typeof value.run_id !== 'string') return []
+  const window = isRecord(value.window) ? value.window : {}
+  const vigil = isRecord(value.vigil) ? value.vigil : {}
+  const first = isRecord(vigil.first_verdict) ? vigil.first_verdict : {}
+  const tickets = isRecord(value.tickets) ? value.tickets : null
+  const lone = isRecord(value.unpaired_alerts) ? value.unpaired_alerts : {}
+  return [
+    {
+      runId: value.run_id,
+      inProgress: value.in_progress === true,
+      label: text(value.label),
+      start: text(window.start) ?? '',
+      end: text(window.end) ?? '',
+      cutoff: text(window.cutoff) ?? '',
+      frozenReason: text(value.freeze_reason),
+      alerts: num(vigil.alerts) ?? 0,
+      triage: counts(vigil.triage),
+      firstVerdict: { n: num(first.n) ?? 0, medianSeconds: num(first.median_seconds) },
+      restricted: num(value.restricted_left_out) ?? 0,
+      hasTickets: tickets != null,
+      kept: num(tickets?.kept) ?? 0,
+      paired: num(tickets?.paired) ?? 0,
+      unpairedTickets: counts(tickets?.unpaired),
+      triageTally: tallyOf(value.triage),
+      caseTally: tallyOf(value.investigation),
+      openWithVerdict: num(value.open_with_verdict) ?? 0,
+      unpairedAlerts: { count: num(lone.count) ?? 0, noVerdict: num(lone.no_triage_verdict) ?? 0, noTickets: num(lone.no_tickets_from_source) ?? 0 },
+      quiet: Array.isArray(value.quiet)
+        ? value.quiet.filter(isRecord).map((q) => ({ source: text(q.source) ?? '', from: text(q.from) ?? '', to: text(q.to) ?? '', tickets: num(q.tickets) ?? 0 }))
+        : [],
+      sources: Array.isArray(value.per_source)
+        ? value.per_source.filter(isRecord).map((s) => ({
+            source: text(s.source) ?? '',
+            alerts: num(s.alerts) ?? 0,
+            paired: num(s.paired_alerts) ?? 0,
+            unpaired: num(s.unpaired_alerts) ?? 0,
+            tickets: num(s.tickets) ?? 0,
+            arrived: s.tickets_arrived === true,
+            floor: text(s.min_severity),
+          }))
+        : [],
+      pairs: Array.isArray(value.pairs) ? value.pairs.flatMap(pairOf) : [],
+      pairsTotal: num(value.pairs_total) ?? 0,
+      ticketsPresent: value.tickets_present === true,
+      investigationNote: text(value.investigation_note),
+      textNote: text(value.text_note),
+    },
+  ]
+}
+
+function readBody(value: unknown): Body | null {
+  if (!isRecord(value)) return null
+  return { notChecked: text(value.not_checked), runs: Array.isArray(value.runs) ? value.runs.flatMap(runOf) : [] }
+}
+
+function seconds(total: number): string {
+  if (total >= 3600) return `${Math.floor(total / 3600)} h ${Math.floor((total % 3600) / 60)} min`
+  if (total >= 60) return `${Math.floor(total / 60)} min`
+  return `${total} s`
+}
+
+function TallyBlock({ tally, title }: { tally: Tally; title: string }) {
+  const apart = Object.entries(tally.apart).filter(([, n]) => n > 0)
+  return (
+    <>
+      <p className="d1-sub">{title}</p>
+      <p>
+        {noun(tally.pairs, tally.unit, `${tally.unit}s`)} paired. Agree {tally.agree}. Vigil real, analysts not real{' '}
+        {tally.vigilRealAnalystsNotReal}. Vigil not real, analysts real {tally.vigilNotRealAnalystsReal}. Vigil took no side{' '}
+        {tally.vigilNoSide}.
+      </p>
+      <div className="d1-rows">
+        {tally.figures.map((f) => (
+          <div className="d1-row" key={f.label}>
+            <p>
+              {f.label}: {share(f)}. {f.kind === 'estimated' ? 'Estimated' : 'Measured'}.
+            </p>
+            <p className="d1-facts">{f.definition}</p>
+          </div>
+        ))}
+      </div>
+      <p className="d1-facts">
+        Counted apart, never as agreement: analysts differed {tally.differed}
+        {apart.map(([key, n]) => `, ${SIDE[key] ?? key} ${n}`).join('')}.
+      </p>
+    </>
+  )
+}
+
+function PairRow({ pair, showCase }: { pair: Pair; showCase: boolean }) {
+  return (
+    <div className="d1-row">
+      <p>
+        <b>{pair.ref}</b> ({pair.source}). Triage: {pair.triage ? SIDE[pair.triage] : 'no triage verdict'}.
+        {showCase && <> Investigation: {pair.investigation ? SIDE[pair.investigation] : 'none'}.</>}
+        {pair.analysts && <> Analysts: {SIDE[pair.analysts] ?? pair.analysts}.</>}
+        {pair.direction && <> {DIRECTION[pair.direction] ?? pair.direction}.</>} Independent.
+      </p>
+      {pair.tickets?.map((t) => (
+        <details key={t.ticketId} className="d1-facts">
+          <summary>
+            {t.ticketId}: {t.title || 'no title'}
+          </summary>
+          {/* Untrusted text from the analysts' export: plain text only. */}
+          <p className="d1-ticket-text">{t.text || 'No text.'}</p>
+        </details>
+      ))}
+    </div>
+  )
+}
+
+function RunBlock({ run }: { run: Run }) {
+  const verdicts = ['real', 'not_real', 'undetermined', 'none']
+    .filter((k) => (run.triage[k] ?? 0) > 0)
+    .map((k) => `${run.triage[k]} ${k === 'none' ? 'no triage verdict' : SIDE[k]}`)
+  const unpaired = Object.entries(run.unpairedTickets).filter(([, n]) => n > 0)
+  return (
+    <>
+      <p className="d1-sub">
+        Parallel Run {reportStamp(run.start)} to {reportStamp(run.end)}
+        {run.inProgress ? `, ${run.label}` : ''}
+      </p>
+      <p>
+        Vigil stored {noun(run.alerts, 'alert', 'alerts')} from its sources in the window
+        {verdicts.length > 0 ? `: ${verdicts.join(', ')}` : ''}.
+        {run.firstVerdict.medianSeconds != null && (
+          <> Median time to first verdict {seconds(run.firstVerdict.medianSeconds)} over {run.firstVerdict.n}.</>
+        )}
+        {run.inProgress ? ` Vigil's side to date; the cut-off is ${reportStamp(run.cutoff)}.` : ''}
+      </p>
+      {run.restricted > 0 && <p className="d1-facts">Left out: {run.restricted} on a Case that names its readers.</p>}
+      {!run.inProgress && !run.hasTickets && (
+        <p className="d1-quiet">This run was frozen without the analysts' tickets, so nothing is paired.</p>
+      )}
+      {run.inProgress && <p className="d1-quiet">The analysts' tickets are paired once the run is frozen.</p>}
+      {run.hasTickets && (
+        <>
+          <p>
+            {noun(run.kept, 'ticket', 'tickets')} kept, {run.paired} paired with a Vigil alert, {run.kept - run.paired} unpaired
+            {unpaired.length > 0 && <>: {unpaired.map(([k, n]) => `${n} ${UNPAIRED[k] ?? k}`).join('; ')}</>}.
+          </p>
+          {run.triageTally && <TallyBlock tally={run.triageTally} title="Triage, per alert" />}
+          {run.caseTally && <TallyBlock tally={run.caseTally} title="Investigation, per Case" />}
+          <p>
+            Paired, still open at the cut-off, with a Vigil verdict already: {run.openWithVerdict}.
+          </p>
+          <p>
+            {noun(run.unpairedAlerts.count, 'alert', 'alerts')} with no ticket, {run.unpairedAlerts.noVerdict} of them with no triage
+            verdict
+            {run.unpairedAlerts.noTickets > 0 ? `; ${run.unpairedAlerts.noTickets} from a source whose tickets did not arrive` : ''}.
+          </p>
+          {run.quiet.map((q) => (
+            <p className="d1-facts" key={`${q.source}${q.from}`}>
+              Vigil stored no alert from {q.source} between {reportStamp(q.from)} and {reportStamp(q.to)}.{' '}
+              {noun(q.tickets, 'unpaired ticket was', 'unpaired tickets were')} made then.
+            </p>
+          ))}
+          <div className="d1-rows">
+            {run.sources.map((s) => (
+              <div className="d1-row" key={s.source}>
+                <p>
+                  <b>{s.source}</b>: {noun(s.alerts, 'alert', 'alerts')} ({s.paired} paired, {s.unpaired} without a ticket),{' '}
+                  {noun(s.tickets, 'ticket', 'tickets')}
+                  {s.arrived ? '' : ', tickets not received'}.
+                </p>
+                {s.floor && (
+                  <p className="d1-facts">
+                    Severity floor {s.floor}: an alert under it was never stored, and the export carries no severity to tell.
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+          {run.investigationNote && <p className="d1-facts">{run.investigationNote}</p>}
+          {run.textNote && <p className="d1-facts">{run.textNote}</p>}
+          {run.pairs.length > 0 && (
+            <>
+              <p className="d1-sub">
+                Pairs{run.pairsTotal > run.pairs.length ? ` (${run.pairs.length} of ${run.pairsTotal}, disagreements first)` : ''}
+              </p>
+              {!run.ticketsPresent && (
+                <p className="d1-quiet">The run's tickets were deleted: the counts above stay, and the analysts' close and text are gone.</p>
+              )}
+              <div className="d1-rows">
+                {run.pairs.map((p) => (
+                  <PairRow key={`${p.source}${p.ref}`} pair={p} showCase={!run.investigationNote} />
+                ))}
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </>
+  )
+}
+
+export function PairingSection({ evidence, title = "The analysts' tickets beside Vigil's alerts" }: { evidence: unknown; title?: string }) {
+  const body = readBody(evidence)
+  return (
+    <section className="d1-card" aria-label={title}>
+      <div className="d1-card-head">
+        <h2>{title}</h2>
+        <InfoTip label="How tickets and alerts are paired" align="start" {...TIP} />
+      </div>
+      {!body && <p className="d1-quiet">Nothing to report in this section.</p>}
+      {body?.notChecked && <p>{body.notChecked}</p>}
+      {body && !body.notChecked && body.runs.length === 0 && <p className="d1-quiet">No Parallel Run has been started.</p>}
+      {body?.runs.map((run) => <RunBlock key={run.runId} run={run} />)}
+    </section>
+  )
+}

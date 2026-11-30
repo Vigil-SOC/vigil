@@ -307,6 +307,9 @@ TUNING_PROGRESS = ReportModule("proof.tuning_progress", "findings.read")
 TRACK_RECORD = ReportModule("proof.track_record", "cases.read")
 # Proof Report only, on the + 30 edition and an on-demand run. Figures, no checks.
 VALUE = ReportModule("proof.value", "findings.read")
+# Proof Report only, in both editions and on demand. Figures, no checks. Per-pair
+# investigation verdicts need cases.read and the analysts' tickets automation.read.
+PAIRING = ReportModule("proof.pairing", "findings.read")
 
 # What a module that needs Production Start says when none is declared.
 NOT_IN_PRODUCTION = "Not in production yet"
@@ -868,6 +871,7 @@ MODULES = {
     DELIVERY.id: DELIVERY,
     TRACK_RECORD.id: TRACK_RECORD,
     VALUE.id: VALUE,
+    PAIRING.id: PAIRING,
 }
 
 # The Proof Report's own set: no settings checks.
@@ -879,6 +883,7 @@ PROOF_MODULES = (
     SPEND.id,
     DELIVERY.id,
     TRACK_RECORD.id,
+    PAIRING.id,
     VALUE.id,
 )
 # Left out of the + 7 edition. On-demand runs, which have no edition, keep them.

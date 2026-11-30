@@ -25,6 +25,7 @@ from core.reporting import parallel_run, production
 from core.reporting.checks import (
     DELIVERY,
     HISTORY_CAPPED,
+    PAIRING,
     PROOF_30_ONLY,
     PROOF_MODULES,
     SPEND,
@@ -53,6 +54,7 @@ from core.reporting.production import Kind
 from core.reporting.production_spend import spend as produce_spend
 from core.reporting.production_time import report as time_report
 from core.reporting.proof_delivery import delivery
+from core.reporting.proof_pairing import produce as produce_pairing
 from core.reporting.proof_track_record import track_record
 from core.reporting.proof_tuning import produce as produce_tuning_progress
 from core.reporting.proof_value import value
@@ -245,6 +247,9 @@ def build(facts: dict[str, Any], window_end: datetime) -> dict[str, Any]:
             evidence[module_id] = delivery(window_end)
         elif module_id == TRACK_RECORD.id:
             evidence[module_id] = track_record(window_end)
+        elif module_id == PAIRING.id:
+            # Its own windows: each Parallel Run's, not the report's.
+            evidence[module_id] = produce_pairing(window_end)
         elif module_id == VALUE.id:
             # Its own window: no start falls back to the latest frozen Parallel Run.
             evidence[module_id] = value(started_at, window_end)
