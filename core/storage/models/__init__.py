@@ -101,7 +101,11 @@ from core.storage.models.medic import (
     MedicLastSeen,
     MedicWatchState,
 )
-from core.storage.models.parallel_run import ParallelRun
+from core.storage.models.parallel_run import (
+    ParallelRun,
+    ParallelRunArrival,
+    ParallelRunTicket,
+)
 from core.storage.models.recheck_review import RecheckReview
 from core.storage.models.report import ReportRecord, ReportRun
 from core.storage.models.skill import SkillInstall, SkillRead, SkillScan
@@ -217,6 +221,8 @@ __all__ = [
     "MedicLastSeen",
     "MedicWatchState",
     "ParallelRun",
+    "ParallelRunArrival",
+    "ParallelRunTicket",
     "ReportRecord",
     "ReportRun",
     "Role",

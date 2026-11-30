@@ -44,7 +44,19 @@ function lengthProblem(text: string, length: Schema<'ParallelRunStatus'>['length
 const PARALLEL_STATE: Record<string, string> = {
   open: 'open',
   grace: 'in its grace period',
-  waiting_for_tickets: "waiting for the analysts' tickets",
+  waiting_for_tickets: "waiting for the analysts' export",
+}
+
+/** What an upload kept and set aside, in one sentence. */
+function arrivalLine(source: string, counts: Schema<'TicketCounts'>): string {
+  const parts = [
+    `${counts.open} open`,
+    `${counts.closed} closed`,
+    `${counts.closed_in_bulk} closed in bulk`,
+    `${counts.closed_no_verdict} closed with no verdict`,
+  ]
+  const aside = Object.entries(counts.set_aside).map(([why, n]) => `${n} ${why.replace(/_/g, ' ')}`)
+  return `Tickets for ${source}: kept ${counts.kept} (${parts.join(', ')})${aside.length ? `; set aside ${aside.join(', ')}` : ''}.`
 }
 
 function sameInstant(left: string | null | undefined, right: string | null | undefined): boolean {
@@ -66,6 +78,7 @@ function dateTimeLocal(iso: string | null): string {
 type ParallelRunBlockProps = {
   parallel: Schema<'ParallelRunStatus'>
   canWrite: boolean
+  canUpload: boolean
   form: 'start' | 'extend' | null
   days: string
   busy: boolean
@@ -76,11 +89,26 @@ type ParallelRunBlockProps = {
 }
 
 /** The Parallel Run in Home's Production start section: its record and its controls. */
-function ParallelRunBlock({ parallel, canWrite, form, days, busy, refusal, setDays, openForm, run }: ParallelRunBlockProps) {
+function ParallelRunBlock({ parallel, canWrite, canUpload, form, days, busy, refusal, setDays, openForm, run }: ParallelRunBlockProps) {
   const current = parallel.run
   // A run waiting for its tickets is shown to those who can freeze it, and to no one else.
   const shown = current && (current.state !== 'waiting_for_tickets' || canWrite) ? current : null
   const problem = form ? lengthProblem(days, parallel.length) : null
+  const [source, setSource] = useState('')
+  const [file, setFile] = useState<File | null>(null)
+  const [fileKey, setFileKey] = useState(0)
+  const [arrival, setArrival] = useState<string | null>(null)
+  const outstanding = shown ? shown.sources.filter((id) => !shown.arrived.includes(id)) : []
+  const chosen = outstanding.includes(source) ? source : outstanding.length === 1 ? outstanding[0] : ''
+  const upload = () => {
+    if (!shown || !chosen || !file) return
+    void run(async () => {
+      const { data } = await parallelRunApi.uploadTickets(shown.run_id, chosen, file)
+      setArrival(arrivalLine(chosen, data.counts))
+      setFile(null)
+      setFileKey((n) => n + 1)
+    })
+  }
   const submit = () => {
     if (!form || problem) return
     const length = Number(days)
@@ -110,6 +138,47 @@ function ParallelRunBlock({ parallel, canWrite, form, days, busy, refusal, setDa
           )}
         </p>
       )}
+      {shown?.state === 'waiting_for_tickets' && (
+        <p className="home-report-line">
+          {outstanding.length ? `Still waiting for the export from: ${outstanding.join(', ')}.` : 'Every source has had its tickets arrive.'}
+        </p>
+      )}
+      {canUpload && shown?.state === 'waiting_for_tickets' && outstanding.length > 0 && (
+        <form
+          className="home-production-form"
+          onSubmit={(event) => {
+            event.preventDefault()
+            upload()
+          }}
+        >
+          <label className="home-length">
+            Source
+            <select className="field-input home-upload-field" value={chosen} disabled={busy} onChange={(event) => setSource(event.target.value)}>
+              <option value="">Choose a source</option>
+              {outstanding.map((id) => (
+                <option key={id} value={id}>
+                  {id}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="home-length">
+            Export file
+            <input
+              key={fileKey}
+              type="file"
+              className="field-input home-upload-field"
+              accept=".json,.csv,.jsonl,.ndjson,.parquet"
+              disabled={busy}
+              onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+            />
+          </label>
+          <button type="submit" className="btn ghost" disabled={busy || !chosen || !file}>
+            Upload tickets
+          </button>
+        </form>
+      )}
+      {arrival && <p className="home-report-line">{arrival}</p>}
       {shown?.state === 'grace' && (
         <p className="home-report-line">Vigil's side is fixed at {reportStamp(shown.cutoff)}.</p>
       )}
@@ -392,6 +461,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   const { hasPermission } = useAuth()
   const canClose = hasPermission('cases.write')
   const canRunReport = hasPermission('platform.write')
+  const canUploadTickets = hasPermission('findings.write')
   const [reportLine, setReportLine] = useState<Schema<'Day1Status'> | null>(null)
   const [reportError, setReportError] = useState<string | null>(null)
   const [rerunning, setRerunning] = useState(false)
@@ -901,6 +971,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                   <ParallelRunBlock
                     parallel={parallel}
                     canWrite={canRunReport}
+                    canUpload={canUploadTickets}
                     form={parallelForm}
                     days={parallelDays}
                     busy={parallelBusy}

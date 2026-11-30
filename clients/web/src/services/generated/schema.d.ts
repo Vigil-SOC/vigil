@@ -7282,6 +7282,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/parallel-run/{run_id}/tickets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Tickets
+         * @description The analysts' tickets for one of the run's sources, once the run is past its cut-off.
+         *
+         *     Replaces that source's earlier upload. When the last source has arrived the run
+         *     freezes. Memory and the Day 1 history are not touched; the response is counts only.
+         */
+        post: operations["post_api_parallel-run_run_id_tickets"];
+        /**
+         * Delete Tickets
+         * @description Remove the run's ticket rows, and so every ticket's close and text. On an unfrozen
+         *     run the arrivals go too; a frozen run stays frozen and keeps only the arrival counts.
+         */
+        delete: operations["delete_api_parallel-run_run_id_tickets"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/processes": {
         parameters: {
             query?: never;
@@ -12053,6 +12081,16 @@ export interface components {
         Body_upload_skill_api_skills_upload_post: {
             /** File */
             file: string;
+        };
+        /** Body_upload_tickets_api_parallel_run__run_id__tickets_post */
+        Body_upload_tickets_api_parallel_run__run_id__tickets_post: {
+            /** File */
+            file: string;
+            /**
+             * Source
+             * @default
+             */
+            source: string;
         };
         /**
          * BootstrapRequest
@@ -17228,6 +17266,8 @@ export interface components {
         };
         /** ParallelRun */
         ParallelRun: {
+            /** Arrived */
+            arrived: string[];
             /** Cutoff */
             cutoff: string;
             /** Freeze Reason */
@@ -20150,6 +20190,23 @@ export interface components {
              */
             theme: string;
         };
+        /** TicketCounts */
+        TicketCounts: {
+            /** Closed */
+            closed: number;
+            /** Closed In Bulk */
+            closed_in_bulk: number;
+            /** Closed No Verdict */
+            closed_no_verdict: number;
+            /** Kept */
+            kept: number;
+            /** Open */
+            open: number;
+            /** Set Aside */
+            set_aside: {
+                [key: string]: number;
+            };
+        };
         /** TicketOut */
         TicketOut: {
             /** Alerts */
@@ -20205,6 +20262,17 @@ export interface components {
             title?: string | null;
             /** Vigil Verdict */
             vigil_verdict?: string | null;
+        };
+        /** TicketsArrived */
+        TicketsArrived: {
+            counts: components["schemas"]["TicketCounts"];
+            run: components["schemas"]["ParallelRun"];
+        };
+        /** TicketsDeleted */
+        TicketsDeleted: {
+            /** Removed */
+            removed: number;
+            run: components["schemas"]["ParallelRun"];
         };
         /**
          * TimelineEvent
@@ -33887,6 +33955,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ParallelRun"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_parallel-run_run_id_tickets": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_tickets_api_parallel_run__run_id__tickets_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketsArrived"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "delete_api_parallel-run_run_id_tickets": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketsDeleted"];
                 };
             };
             /** @description Validation Error */

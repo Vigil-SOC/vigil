@@ -433,6 +433,35 @@ def _alerts(
     return list(by_id.values()), dropped
 
 
+def bulk_closed_rows(
+    tickets: List[Mapping[str, Any]],
+) -> Tuple[List[Any], Set[int], List[Dict[str, Any]]]:
+    """Each ticket's closer (None when it names none), the indexes of those
+    closed in a burst, and the tickets with who held them removed. Shared with the
+    Parallel Run's import: nothing after this sees who closed a ticket."""
+    closers = [_first(t, CLOSER_KEYS) for t in tickets]
+    bulk = _bulk_closed(
+        [
+            (str(c) if c is not None else None, parse_time(t.get("closed_at")))
+            for c, t in zip(closers, tickets)
+        ]
+    )
+    rows = [{k: v for k, v in t.items() if k not in CLOSER_KEYS} for t in tickets]
+    return closers, bulk, rows
+
+
+def category_value(category: ClosureCategory, raw: str) -> str:
+    """The stored category for a mapped raw disposition; benign labels stay apart."""
+    if category is ClosureCategory.FALSE_POSITIVE and raw in BENIGN_LABELS:
+        return "benign"
+    return category.value
+
+
+def closed_approximate(ticket: Mapping[str, Any]) -> bool:
+    """Whether the file says the close time is an estimate."""
+    return _raw_key(ticket.get("closed_at_approximate")) in ("true", "1", "yes")
+
+
 def _tickets(
     tickets: List[Mapping[str, Any]],
     alerts_by_id: Mapping[str, Tuple[str, List[str]]],
@@ -442,16 +471,8 @@ def _tickets(
 ) -> List[Tuple[Dict[str, Any], Optional[Tuple[Dict[str, Any], List[Dict[str, str]]]]]]:
     """Each kept ticket's ``history_tickets`` row, with its Verdict and sources
     unless it was bulk-closed (those stay out of memory)."""
-    closers = [_first(t, CLOSER_KEYS) for t in tickets]
+    closers, bulk, rows = bulk_closed_rows(tickets)
     stats["tickets_bulk_not_tested"] = sum(1 for c in closers if c is None)
-    bulk = _bulk_closed(
-        [
-            (str(c) if c is not None else None, parse_time(t.get("closed_at")))
-            for c, t in zip(closers, tickets)
-        ]
-    )
-    # Nothing past this point sees who closed a ticket.
-    rows = [{k: v for k, v in t.items() if k not in CLOSER_KEYS} for t in tickets]
 
     seen_ids: Set[str] = set()
     seen_full: Set[str] = set()
@@ -506,11 +527,7 @@ def _tickets(
             "opened_at": opened,
             "closed_at": closed,
             "disposition_raw": str(ticket.get("disposition")).strip()[:200],
-            "category": (
-                "benign"
-                if category is ClosureCategory.FALSE_POSITIVE and raw in BENIGN_LABELS
-                else category.value
-            ),
+            "category": category_value(category, raw),
             "severity": severity,
             "rule_id": str(rule_id)[:500] if rule_id is not None else None,
             "entity_keys": subjects,
@@ -522,8 +539,7 @@ def _tickets(
             ),
             "notes_empty": not notes,
             "opened_missing": opened is None,
-            "closed_approximate": _raw_key(ticket.get("closed_at_approximate"))
-            in ("true", "1", "yes"),
+            "closed_approximate": closed_approximate(ticket),
             "bulk_closed": is_bulk,
         }
         if is_bulk:

@@ -10,8 +10,10 @@ analysts. Its row holds only times; ``state`` is worked out from them and
 - ``frozen``: ``frozen_at`` set.
 
 One run may be unfrozen at a time (a partial unique index backs the check).
-This module only freezes ``without_tickets``; ``tickets`` is set by the ticket
-import. It shares no code with ``core.detections.engagements``.
+A run freezes ``without_tickets`` on a control, or ``tickets`` when every one of
+its sources has had its tickets arrive (``record_arrival``, called by the file
+upload and by the connected pull). It shares no code with
+``core.detections.engagements``.
 """
 
 from __future__ import annotations
@@ -19,17 +21,18 @@ from __future__ import annotations
 import logging
 import math
 import uuid
-from datetime import datetime, timedelta
-from typing import Any, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Optional
 
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from core.integrations import health
 from core.integrations.readiness import _ALERT_KINDS
 from core.reporting.day1 import PASS, _iso
 from core.reporting.production import _service_check, _source_check, _triage_check
 from core.storage.config_service import get_config_service
-from core.storage.models import ParallelRun
+from core.storage.models import ParallelRun, ParallelRunArrival
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
 
@@ -78,6 +81,8 @@ def _view(row: ParallelRun, now: datetime) -> dict[str, Any]:
         "started_by": row.started_by,
         "frozen_at": _iso(row.frozen_at),
         "freeze_reason": row.freeze_reason,
+        # The sources whose tickets have arrived.
+        "arrived": sorted(a.source for a in row.arrivals),
     }
 
 
@@ -268,6 +273,128 @@ def freeze_without_tickets(run_id: str, user_id: str) -> dict[str, Any]:
         "Parallel Run frozen without the tickets",
     )
     return after
+
+
+def set_aside_reason(
+    started_at: datetime, planned_end: datetime, created: Optional[datetime]
+) -> Optional[str]:
+    """Why a ticket made at ``created`` (vendor time) is outside the run, or None.
+
+    The window is ``started_at`` to ``planned_end`` in UTC, ends included. Shared
+    with the pairing (#5469).
+    """
+    if created is None:
+        return "no_creation_time"
+    return None if started_at <= naive_utc(created) <= planned_end else "outside_window"
+
+
+def naive_utc(when: datetime) -> datetime:
+    """UTC without a zone, as this schema stores times; a naive time is taken as UTC."""
+    if when.tzinfo is None:
+        return when
+    return when.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def upload_refusal(view: Optional[dict[str, Any]], source: str) -> Optional[str]:
+    """Why tickets for ``source`` cannot arrive for this run now, or None."""
+    if view is None:
+        return "No such Parallel Run."
+    if view["state"] == FROZEN:
+        return (
+            "This Parallel Run is already frozen; its tickets are no longer accepted."
+        )
+    if view["state"] != WAITING:
+        return (
+            f"The analysts' tickets are accepted once the run is past its cut-off, "
+            f"{_say(view['cutoff'])}, when Vigil's side is fixed."
+        )
+    if source not in view["sources"]:
+        picks = ", ".join(view["sources"]) or "none"
+        return (
+            f"'{source}' is not one of this run's sources. Pick one of: {picks}."
+            if source
+            else f"Name the source these tickets came from. Pick one of: {picks}."
+        )
+    return None
+
+
+def record_arrival(
+    run_id: str,
+    source: str,
+    user_id: str,
+    store: Callable[[Session, ParallelRun], dict[str, Any]],
+) -> dict[str, Any]:  # {"run": the run's view, "counts": what store returned}
+    """Record that ``source``'s tickets arrived, and freeze if every source has.
+
+    ``store`` writes the source's rows (replacing any from an earlier arrival) in
+    this transaction and returns the counts to keep. The run row is locked, so two
+    arrivals cannot both miss the last source. Used by the file upload and, later,
+    the connected pull.
+    """
+    now = utcnow()
+    with unit_of_work() as session:
+        row = _locked(session, run_id)
+        before = _view(row, now)
+        refusal = upload_refusal(before, source)
+        if refusal:
+            raise Rejected(refusal)
+        counts = store(session, row)
+        arrival = session.get(ParallelRunArrival, (run_id, source))
+        if arrival is None:
+            session.add(
+                ParallelRunArrival(
+                    run_id=run_id, source=source, arrived_at=now, counts=counts
+                )
+            )
+        else:
+            arrival.arrived_at, arrival.counts = now, counts
+        session.flush()
+        session.expire(row, ["arrivals"])
+        if set(row.sources or []) <= {a.source for a in row.arrivals}:
+            row.frozen_at = now
+            row.freeze_reason = "tickets"
+        after = _view(row, now)
+    if after["state"] == FROZEN:
+        _audit(
+            user_id,
+            "update",
+            run_id,
+            before,
+            after,
+            "Parallel Run frozen with the tickets",
+        )
+    return {"run": after, "counts": counts}
+
+
+def delete_tickets(run_id: str, user_id: str) -> dict[str, Any]:
+    """Remove a run's ticket rows. Unfrozen, the arrivals go too, so the freeze needs
+    the upload again; frozen, only the arrival counts stay. Memory and history are not touched.
+    """
+    from core.storage.models import ParallelRunTicket
+
+    now = utcnow()
+    with unit_of_work() as session:
+        row = _locked(session, run_id)
+        removed = (
+            session.query(ParallelRunTicket)
+            .filter(ParallelRunTicket.run_id == run_id)
+            .delete(synchronize_session=False)
+        )
+        if row.frozen_at is None:
+            session.query(ParallelRunArrival).filter(
+                ParallelRunArrival.run_id == run_id
+            ).delete(synchronize_session=False)
+            session.expire(row, ["arrivals"])
+        view = _view(row, now)
+    _audit(
+        user_id,
+        "delete",
+        run_id,
+        None,
+        {"removed": removed},
+        "Parallel Run tickets deleted",
+    )
+    return {"removed": removed, "run": view}
 
 
 def _audit(
