@@ -30,6 +30,7 @@ import {
 } from './ProductionSections'
 import { SiteItems } from './SiteItems'
 import { TimeSection } from './TimeSection'
+import { TrackRecordSection } from './TrackRecordSection'
 import { TuningProgressSection } from './TuningProgressSection'
 import { reportStamp } from './stamp'
 import { residencyLabel, type ResidencyClass } from '../../shared/residency'
@@ -107,6 +108,7 @@ const MODULE_TITLE: Record<string, string> = {
   'production.time': 'Time to first verdict and time to close',
   'proof.tuning_progress': 'Tuning progress',
   'proof.delivery': 'Did each alert source deliver over the last 30 days',
+  'proof.track_record': 'Autonomy track record',
 }
 
 const MODULE_PERMISSION: Record<string, string> = {
@@ -131,6 +133,7 @@ const MODULE_PERMISSION: Record<string, string> = {
   'production.time': 'findings.read',
   'proof.tuning_progress': 'findings.read',
   'proof.delivery': 'findings.read',
+  'proof.track_record': 'cases.read',
 }
 
 // A report section has figures and no outcomes, so it stays out of the summary grid.
@@ -145,6 +148,7 @@ const REPORT_SECTIONS = new Set([
   'production.spend',
   'production.changes',
   'proof.delivery',
+  'proof.track_record',
 ])
 
 const SETTINGS_TIP = {
@@ -1707,6 +1711,10 @@ export default function ReportScreen() {
         {proof && withheld.includes('proof.delivery') && <Withheld id="proof.delivery" />}
         {proof && !withheld.includes('proof.delivery') && (proof.modules ?? []).includes('proof.delivery') && (
           <DeliverySection evidence={proof.evidence?.['proof.delivery']} />
+        )}
+        {proof && withheld.includes('proof.track_record') && <Withheld id="proof.track_record" />}
+        {proof && !withheld.includes('proof.track_record') && (proof.modules ?? []).includes('proof.track_record') && (
+          <TrackRecordSection evidence={proof.evidence?.['proof.track_record']} />
         )}
         {produced && withheld.includes('production.time') && <Withheld id="production.time" />}
         {produced && !withheld.includes('production.time') && (produced.modules ?? []).includes('production.time') && (

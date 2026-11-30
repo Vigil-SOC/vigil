@@ -743,6 +743,10 @@ def _agreement_tally() -> Dict[str, Any]:
         "agreed": 0,
         "disagreed": 0,
         "agreement_rate": None,
+        # 95% Wilson range on agreed / (agreed + disagreed). The wilson_* pair
+        # below is the false-close range; the two are not interchangeable.
+        "agreement_wilson_low": None,
+        "agreement_wilson_high": None,
         "abstained": 0,
         "closed_without_determination": 0,
         "closed_by_agent_alone": 0,
@@ -782,6 +786,9 @@ def _finish(tally: Dict[str, Any]) -> None:
     """Fill the rates and the Wilson bounds from the counts."""
     scored = tally["agreed"] + tally["disagreed"]
     tally["agreement_rate"] = round(tally["agreed"] / scored, 4) if scored else None
+    spread = _wilson(tally["agreed"], scored)
+    if spread is not None:
+        tally["agreement_wilson_low"], tally["agreement_wilson_high"] = spread
     answered = tally["answered"]
     if answered:
         tally["false_close_rate"] = round(tally["false_closes"] / answered, 4)

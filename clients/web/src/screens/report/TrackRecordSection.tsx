@@ -1,0 +1,178 @@
+import { Link } from 'react-router-dom'
+import { InfoTip } from '../../shared/InfoTip'
+import { figureOf, share, type Figure } from './ProductionFigures'
+import { reportStamp } from './stamp'
+
+type Workflow = {
+  id: string
+  name: string
+  tier: 'act' | 'assist'
+  followsFleet: boolean
+  managedBy: string | null
+  unattributed: number
+  figure: Figure
+  verdict: string | null
+  lowerEdge: number | null
+  floor: number | null
+  heldBy: 'live' | 'replay' | 'raise' | null
+  replayStartedAt: string | null
+}
+type Body = {
+  notChecked: string | null
+  windowStart: string
+  windowEnd: string
+  model: string | null
+  restrictedLeftOut: number
+  sets: { where: string; cases: string }[]
+  measure: string
+  parallelRun: string
+  workflows: Workflow[]
+}
+
+const TIP = {
+  source: 'Closures of the 30 days before the run, scored against the investigation, and the stored autonomy ceiling',
+  calculation:
+    'Agreement is the agreed count over agreed plus disagreed, for the investigation model in force now. Under 20 scored closes a share is k of n, and a zero adds its upper bound. At 20 or above it is that count with a 95% range.',
+  limit:
+    'A Case that names its readers is left out and counted. A close by Vigil alone is not scored. A Case marked for re-check is not counted. A person raises a workflow in Settings, never here.',
+}
+const SETTINGS = '/settings?section=autoinvestigate'
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function text(value: unknown): string | null {
+  return typeof value === 'string' ? value : null
+}
+
+function num(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function pct(value: number): string {
+  const shown = value * 100
+  const rounded = Math.round(shown)
+  return Math.abs(shown - rounded) < 0.05 ? `${rounded}%` : `${shown.toFixed(1)}%`
+}
+
+function workflowOf(value: unknown): Workflow | null {
+  if (!isRecord(value) || typeof value.workflow_id !== 'string') return null
+  const figure = figureOf(value.figure)
+  if (!figure || (value.tier !== 'act' && value.tier !== 'assist')) return null
+  const heldBy = value.held_by
+  return {
+    id: value.workflow_id,
+    name: text(value.name) ?? value.workflow_id,
+    tier: value.tier,
+    followsFleet: value.follows_fleet === true,
+    managedBy: text(value.managed_by),
+    unattributed: num(value.unattributed) ?? 0,
+    figure,
+    verdict: text(value.verdict),
+    lowerEdge: num(value.lower_edge),
+    floor: num(value.floor),
+    heldBy: heldBy === 'live' || heldBy === 'replay' || heldBy === 'raise' ? heldBy : null,
+    replayStartedAt: text(value.replay_started_at),
+  }
+}
+
+function readBody(value: unknown): Body | null {
+  if (!isRecord(value)) return null
+  const sets = Array.isArray(value.sets)
+    ? value.sets.filter(isRecord).flatMap((row) =>
+        typeof row.where === 'string' && typeof row.cases === 'string' ? [{ where: row.where, cases: row.cases }] : [],
+      )
+    : []
+  return {
+    notChecked: text(value.not_checked),
+    windowStart: text(value.window_start) ?? '',
+    windowEnd: text(value.window_end) ?? '',
+    model: text(value.model),
+    restrictedLeftOut: num(value.restricted_left_out) ?? 0,
+    sets,
+    measure: text(value.measure) ?? '',
+    parallelRun: text(value.parallel_run) ?? '',
+    workflows: Array.isArray(value.workflows)
+      ? value.workflows.flatMap((row) => {
+          const workflow = workflowOf(row)
+          return workflow ? [workflow] : []
+        })
+      : [],
+  }
+}
+
+function heldLine(w: Workflow): string {
+  const floor = w.floor != null ? `Floor ${w.floor}%.` : 'No floor stored.'
+  if (w.followsFleet) return `Acts because the fleet does. ${floor}`
+  switch (w.heldBy) {
+    case 'live':
+      return `${floor} Held by its live record.`
+    case 'replay':
+      return `${floor} Held by a replay${w.replayStartedAt ? ` started ${reportStamp(w.replayStartedAt)}` : ''}.`
+    default:
+      return `${floor} Held by the record at the raise.`
+  }
+}
+
+function WorkflowRow({ w, model }: { w: Workflow; model: string | null }) {
+  return (
+    <div className="d1-row">
+      <p>
+        {w.name} · {w.tier === 'act' ? 'Act' : 'Assist'}
+        {w.followsFleet ? ' · follows the fleet' : ''}
+      </p>
+      <p>Agreed: {share(w.figure)}.</p>
+      {w.tier === 'act' ? (
+        <p>{heldLine(w)}</p>
+      ) : (
+        <p>{w.verdict ?? (w.lowerEdge != null ? `Agreement at least ${pct(w.lowerEdge)}, the range's lower edge.` : '')}</p>
+      )}
+      {w.managedBy && <p className="d1-facts">Managed by {w.managedBy}. A local change may only narrow it.</p>}
+      {model && w.unattributed > 0 && (
+        <p className="d1-facts">{w.unattributed} closes ran under no single model, and are in no model's count.</p>
+      )}
+    </div>
+  )
+}
+
+export function TrackRecordSection({ evidence }: { evidence: unknown }) {
+  const body = readBody(evidence)
+  return (
+    <section className="d1-card" aria-label="Autonomy track record">
+      <div className="d1-card-head">
+        <h2>Autonomy track record</h2>
+        <InfoTip label="How the autonomy track record is judged" align="start" {...TIP} />
+      </div>
+      {!body && <p className="d1-quiet">Nothing to report in this section.</p>}
+      {body?.notChecked && <p>{body.notChecked}</p>}
+      {body && !body.notChecked && (
+        <>
+          <p>
+            Closes from {reportStamp(body.windowStart)} to {reportStamp(body.windowEnd)}
+            {body.model ? `, under ${body.model}` : ', every model together'}.
+          </p>
+          {body.workflows.length === 0 && <p className="d1-quiet">No investigate workflows.</p>}
+          {body.workflows.length > 0 && (
+            <div className="d1-rows">
+              {body.workflows.map((w) => (
+                <WorkflowRow key={w.id} w={w} model={body.model} />
+              ))}
+            </div>
+          )}
+          <p>{body.measure}</p>
+          {body.parallelRun && <p>{body.parallelRun}</p>}
+          <p className="d1-facts">Left out: {body.restrictedLeftOut} on a Case that names its readers.</p>
+          {body.sets.length > 0 && (
+            <p className="d1-facts">
+              Cases counted: {body.sets.map((set) => `${set.where}, ${set.cases}`).join('. ')}.
+            </p>
+          )}
+          <p className="d1-facts">
+            Raising a workflow is done in <Link to={SETTINGS}>Settings</Link>.
+          </p>
+        </>
+      )}
+    </section>
+  )
+}

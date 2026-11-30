@@ -28,6 +28,7 @@ from core.reporting.checks import (
     PROOF_MODULES,
     SPEND,
     TIME,
+    TRACK_RECORD,
     TUNING_PROGRESS,
 )
 from core.reporting.day1 import (
@@ -49,6 +50,7 @@ from core.reporting.production import Kind
 from core.reporting.production_spend import spend as produce_spend
 from core.reporting.production_time import report as time_report
 from core.reporting.proof_delivery import delivery
+from core.reporting.proof_track_record import track_record
 from core.reporting.proof_tuning import produce as produce_tuning_progress
 from core.storage.models import ReportRecord, ReportRun
 from core.storage.unit_of_work import unit_of_work
@@ -196,6 +198,8 @@ def build(facts: dict[str, Any], window_end: datetime) -> dict[str, Any]:
             evidence[module_id] = produce_spend(started_at, window_end)
         elif module_id == DELIVERY.id:
             evidence[module_id] = delivery(window_end)
+        elif module_id == TRACK_RECORD.id:
+            evidence[module_id] = track_record(window_end)
     return {
         "modules": modules,
         "checks": [],
