@@ -96,6 +96,9 @@ RECURRING = "recurring"
 # The Production Start Report uses the same tables. Day 1 readers ignore both.
 PRODUCTION = "production"
 PRODUCTION_ON_DEMAND = "production_on_demand"
+# So does the Proof Report (core/reporting/proof.py).
+PROOF = "proof"
+PROOF_ON_DEMAND = "proof_on_demand"
 DAY1_TRIGGERS = (READINESS, FALLBACK, ON_DEMAND, RECURRING)
 
 PASS = "pass"
@@ -684,13 +687,15 @@ def _present(
     ]
     hidden = set(withheld)
     # A production record stays off _compared. Its settings checks are read
-    # against the Day 1 anchor; nothing else on it is compared.
+    # against the Day 1 anchor; nothing else on it is compared. A Proof
+    # record has no settings checks, so it has no anchor either.
     production_run = record.trigger in (PRODUCTION, PRODUCTION_ON_DEMAND)
+    proof_run = record.trigger in (PROOF, PROOF_ON_DEMAND)
     anchor = None
     compared = None
     if production_run:
         anchor, _mode = day1_anchor(session, _production_started(record.evidence or {}))
-    else:
+    elif not proof_run:
         compared = _compared(session, record)
     prior_record = anchor if anchor is not None else compared
     prior = (
@@ -811,7 +816,7 @@ def _readable_evidence(
     for key, body in stored.items():
         if not isinstance(key, str):
             continue
-        if key == "production":
+        if key in ("production", "proof"):
             if missing_permission(user_id, "platform.read", session) is None:
                 shown[key] = body
             continue
@@ -1212,11 +1217,21 @@ def _clock_start(session: Session) -> Optional[datetime]:
 
 
 def _insert_start(
-    session: Session, trigger: str, actor_id: Optional[str], now: datetime
+    session: Session,
+    trigger: str,
+    actor_id: Optional[str],
+    now: datetime,
+    edition: Optional[int] = None,
 ) -> str:
     run_id = str(uuid.uuid4())
     session.add(
-        ReportRun(run_id=run_id, started_at=now, trigger=trigger, actor_id=actor_id)
+        ReportRun(
+            run_id=run_id,
+            started_at=now,
+            trigger=trigger,
+            actor_id=actor_id,
+            edition=edition,
+        )
     )
     session.flush()
     _mark(run_id)

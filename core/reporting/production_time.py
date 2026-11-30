@@ -18,6 +18,7 @@ from core.cases.case_status import CLOSED
 from core.cases.close_time import closed_at
 from core.detections.inventory.accurate import MIN_JUDGED
 from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE
+from core.reporting.checks import NOT_IN_PRODUCTION
 from core.reporting.day1 import DAY1_TRIGGERS, _iso, _parse
 from core.reporting.history_sections import _duration, _percentile
 from core.storage.models import (
@@ -56,6 +57,8 @@ def report(window: dict) -> dict[str, Any]:
     """The body stored at ``evidence["production.time"]``."""
     start = _parse(window.get("start"))
     end = _parse(window.get("end"))
+    if start is None:
+        return {"not_checked": NOT_IN_PRODUCTION}
     with unit_of_work() as session:
         sources = _sources(session, start, end) if _span(start, end) else []
         before = _before(session)
