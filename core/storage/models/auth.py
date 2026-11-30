@@ -96,7 +96,16 @@ class SignIn(Base):
     mfa_met: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     # Set when the end comes before started_at plus the absolute length: an SSO
     # sign-in whose MFA came from an earlier sign-in at the provider.
+    # Not the length cap: a password sign-in never has one (core/auth/sign_ins.py).
     ends_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # The absolute end under the length in force when the sign-in started, pulled
+    # earlier when the length is lowered. A later raise does not pass it. Null on
+    # a row from before it was recorded: that row still lengthens on a raise.
+    capped_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # When the length is counted from, set once at the start. A provider factor
+    # that counted is that sign-in; every other sign-in is its start. Not
+    # confirmed_at: a later confirm moves that.
+    counted_from: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     # The browser's user agent: the sign-in's tokens are honoured only from it.
     user_agent: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     device: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)

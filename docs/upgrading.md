@@ -145,6 +145,20 @@ A privileged idle of 0 does not turn off Confirm it's you. That window stays 10 
 
 Saving Settings > Sessions again writes a policy the previous release can read, and those stop.
 
+## Sign-in length in minutes
+
+Sign-in length is set in minutes, from 5 to 1440 (5 minutes to 24 hours). The default stays 12 hours (720 minutes), and the ceiling stays 24 hours. A length already saved as a whole number of hours from 1 to 24 reads as that many hours (7 hours is 420 minutes). Nothing is migrated. The console shows the length in hours and minutes.
+
+A longer length applies to sign-ins started after the save. It does not lengthen a sign-in that is already open. A shorter length ends an open sign-in that is already past the new end, at that sign-in's next request. A sign-in whose provider MFA counted is still measured from the provider sign-in.
+
+**Rolling back** to the previous release after saving a length under an hour, or one that is not a whole number of hours, makes the stored policy unreadable until an administrator saves Settings › Sessions again. Until then the previous release:
+
+- reads the policy as unreadable, enforces its own defaults and says so on Sessions;
+- refuses token mint and rotate, and stops the unused-token sweep;
+- shows "Could not read" on the Day 1 session checks.
+
+A whole-hour length from 1 to 24 stays readable. Saving Settings › Sessions again writes a policy the previous release can read.
+
 ## Lockout ranges and lock notices
 
 Failed sign-ins before a lock accept 1–99 (default 3) and a timed lock length accepts 1–10080 minutes, a week (default 30). 99, not 100: failure 100 in a row locks until unlocked whatever the mode, so at 100 a timed lock would never apply. The timed length also sets a break-glass account's lock, which is always timed. Raising the threshold, turning timed locks on and shortening a timed lock are still loosenings. An install that never changed a setting still locks after 3 failures until unlocked. Nothing is migrated.

@@ -76,11 +76,43 @@ def with_mfa(row: Optional[SignIn]) -> bool:
     return row is not None and (row.auth_method in WITH_MFA or row.mfa_met in MET)
 
 
+def _counted_from(row: SignIn) -> datetime:
+    """When this sign-in's length is counted from.
+
+    Set once at the start: the provider sign-in when that factor counted, and
+    the start otherwise. ``confirmed_at`` is not it. A later confirm moves that
+    column, and the length must not follow it."""
+    return row.counted_from or row.started_at
+
+
+def tighten_open(session: Session, absolute: timedelta) -> None:
+    """A shorter length ends an open sign-in at that end.
+
+    Record it on the row. A later raise does not give the time back, and a
+    row that had no cap gains one. A raise leaves these rows alone, so one
+    that still has no cap lengthens until a cap is recorded at its start.
+    """
+    rows = session.query(SignIn).filter(SignIn.ended_at.is_(None)).all()
+    for row in rows:
+        earlier = _counted_from(row) + absolute
+        if row.capped_at is None or earlier < row.capped_at:
+            row.capped_at = earlier
+
+
 def end_of(row: SignIn, absolute: timedelta) -> datetime:
-    """When the sign-in reaches its absolute end: its start plus the policy's
-    length, or sooner when its MFA came from an older provider sign-in."""
-    end = row.started_at + absolute
-    return min(end, row.ends_at) if row.ends_at else end
+    """When the sign-in reaches its absolute end.
+
+    The length in force is counted from ``_counted_from``. ``capped_at`` is the
+    earliest end recorded for the row: the length at the start, pulled earlier
+    when the length is lowered. A later raise does not pass it. A row with none
+    still lengthens on a raise. ``ends_at`` is an end sooner than the policy's,
+    when a provider factor was given earlier."""
+    end = _counted_from(row) + absolute
+    if row.capped_at is not None:
+        end = min(end, row.capped_at)
+    if row.ends_at is not None:
+        end = min(end, row.ends_at)
+    return end
 
 
 # Three failed confirmations in a row (core/auth/step_up.py).
@@ -265,10 +297,23 @@ def start(
     mfa_met: Optional[str] = None,
     confirmed_at: Optional[datetime] = None,
     ends_at: Optional[datetime] = None,
+    absolute: Optional[timedelta] = None,
 ) -> SignIn:
     """``confirmed_at``: when the factor that met MFA was given, where that is not
-    now (a provider's auth_time). ``ends_at``: an end sooner than the policy's."""
+    now (a provider's auth_time). ``ends_at``: an end sooner than the policy's.
+    ``absolute``: the length in force, recorded as ``capped_at`` so a later raise
+    does not lengthen this sign-in. Omit it and a raise still lengthens the row."""
     now = utcnow()
+    # The end under the length now. A provider factor's sooner end is that cap.
+    capped_at = None
+    if absolute is not None:
+        capped_at = ends_at if ends_at is not None else now + absolute
+    # Once. A provider factor is counted from that sign-in; everything else,
+    # including a recovery-code step-down, from this start. confirmed_at moves.
+    provider = mfa_met in (PROVIDER_MFA, PROVIDER_PHR) or (
+        mfa_met == STEP_DOWN and ends_at is not None
+    )
+    counted_from = confirmed_at if provider and confirmed_at is not None else now
     row = SignIn(
         sign_in_id=sign_in_id,
         principal_id=principal_id,
@@ -282,6 +327,8 @@ def start(
         refresh_generation=0,
         mfa_met=mfa_met,
         ends_at=ends_at,
+        capped_at=capped_at,
+        counted_from=counted_from,
         # Completing MFA at sign-in starts the confirmation window. A password
         # sign-in starts it only when the caller passes confirmed_at: Require
         # MFA is off and this person holds no second factor.

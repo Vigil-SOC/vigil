@@ -17354,9 +17354,15 @@ export interface components {
         PolicyOut: {
             /**
              * Absolute Hours
-             * @default 12
+             * @description The same length in whole hours when it divides evenly, from 1 to 24; empty when it does not. Omit it, or send the value last reported, to leave the saved length unchanged. Sending it with absolute_minutes when the two disagree is refused.
              */
-            absolute_hours: number;
+            absolute_hours?: number | null;
+            /**
+             * Absolute Minutes
+             * @description Minutes before a sign-in ends, however active it was. 5 to 1440 (24 hours). 720 is 12 hours.
+             * @default 720
+             */
+            absolute_minutes: number;
             /**
              * Dormancy Days
              * @default 35
@@ -18385,9 +18391,15 @@ export interface components {
         SessionPolicy: {
             /**
              * Absolute Hours
-             * @default 12
+             * @description The same length in whole hours when it divides evenly, from 1 to 24; empty when it does not. Omit it, or send the value last reported, to leave the saved length unchanged. Sending it with absolute_minutes when the two disagree is refused.
              */
-            absolute_hours: number;
+            absolute_hours?: number | null;
+            /**
+             * Absolute Minutes
+             * @description Minutes before a sign-in ends, however active it was. 5 to 1440 (24 hours). 720 is 12 hours.
+             * @default 720
+             */
+            absolute_minutes: number;
             /**
              * Dormancy Days
              * @default 35

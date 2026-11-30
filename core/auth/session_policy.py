@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from typing import Iterable, Literal, NamedTuple, Optional, Union
 
 from dotenv import dotenv_values
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError, model_validator
 from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -68,7 +68,31 @@ class SessionPolicy(BaseModel):
             "long a Confirm-it's-you lasts, up to 12 hours; at 0, 10 minutes."
         ),
     )
-    absolute_hours: int = Field(12, ge=1, le=24)
+    # The length. 720 is 12 hours, the default a saved whole-hour value carries
+    # over as. A row written before this field existed has absolute_hours only.
+    absolute_minutes: int = Field(
+        720,
+        ge=5,
+        le=1440,
+        description=(
+            "Minutes before a sign-in ends, however active it was. "
+            "5 to 1440 (24 hours). 720 is 12 hours."
+        ),
+    )
+    # Whole hours for a client that still speaks hours. Empty when the length
+    # is not a whole number of hours, so the previous release cannot read that
+    # row as a silent 12. Kept on every save: leaving it out is that default.
+    absolute_hours: Optional[int] = Field(
+        None,
+        ge=1,
+        le=24,
+        description=(
+            "The same length in whole hours when it divides evenly, from 1 to "
+            "24; empty when it does not. Omit it, or send the value last "
+            "reported, to leave the saved length unchanged. Sending it with "
+            "absolute_minutes when the two disagree is refused."
+        ),
+    )
     # Most open sign-ins one account may hold; None: no limit.
     sign_in_limit: Optional[int] = Field(None, ge=1, le=10)
     # Characters (code points), from the shortest password up to the longest one
@@ -133,6 +157,50 @@ class SessionPolicy(BaseModel):
                 f"cannot be above require_mfa ('{self.require_mfa}')"
             )
         return self
+
+    # Which of the two length fields the input actually carried, taken before
+    # the fill below. Assigning a field marks it set, which would hide an omit.
+    _length_sent: set = PrivateAttr(default_factory=set)
+
+    @model_validator(mode="after")
+    def _length_fields(self):
+        sent = set(self.model_fields_set)
+        self._length_sent = sent.intersection({"absolute_minutes", "absolute_hours"})
+        minutes_sent = "absolute_minutes" in sent
+        hours_sent = "absolute_hours" in sent
+        if minutes_sent and hours_sent:
+            if self.absolute_hours != hours_of(self.absolute_minutes):
+                raise ValueError(
+                    "absolute_hours "
+                    f"({_hours_word(self.absolute_hours)}) and absolute_minutes "
+                    f"({self.absolute_minutes}) disagree"
+                )
+            return self
+        if minutes_sent:
+            self.absolute_hours = hours_of(self.absolute_minutes)
+            return self
+        if hours_sent and self.absolute_hours is not None:
+            # A row, or a save, that still speaks whole hours.
+            self.absolute_minutes = self.absolute_hours * 60
+            return self
+        if not hours_sent:
+            self.absolute_hours = hours_of(self.absolute_minutes)
+        return self
+
+
+def hours_of(minutes: int) -> Optional[int]:
+    """The length in whole hours, or None when it is not a whole number of hours."""
+    if minutes % 60 == 0:
+        return minutes // 60
+    return None
+
+
+def _hours_word(hours: Optional[int]) -> str:
+    return "empty" if hours is None else str(hours)
+
+
+class LengthConflict(ValueError):
+    """An hours-only save named a length it was not given and did not set."""
 
 
 # Failures in a row that lock until unlocked, even in timed mode.
@@ -217,7 +285,7 @@ def is_loosening(old: SessionPolicy, new: SessionPolicy) -> bool:
         or new.password_min_age_days < old.password_min_age_days
         or _longer_idle(old.idle_standard_minutes, new.idle_standard_minutes)
         or _longer_idle(old.idle_privileged_minutes, new.idle_privileged_minutes)
-        or new.absolute_hours > old.absolute_hours
+        or new.absolute_minutes > old.absolute_minutes
         or more_sign_ins
         or new.password_min_length < old.password_min_length
         or new.password_min_score < old.password_min_score
@@ -232,17 +300,42 @@ def is_loosening(old: SessionPolicy, new: SessionPolicy) -> bool:
 
 
 def with_omitted_score(body: SessionPolicy, stored: SessionPolicy) -> SessionPolicy:
-    """A save that leaves the strength score out keeps the stored score.
+    """A save that leaves the strength score or the length out keeps the stored one.
 
-    Parsing has already filled the default, so an explicit value is told from
-    an omission by whether the field was present. The loosening check, the dry
-    run, the trail and the write all use this result.
+    Parsing has already filled the defaults, so an explicit value is told from
+    an omission by whether the field was present. Hours and minutes are
+    compared only when the save carries both (the model refuses a disagreement).
+    Hours alone keeps the saved length when it is the value last reported,
+    empty included, and any other whole-hours value sets that length. Neither
+    field keeps the saved length. The loosening check, the dry run, the trail
+    and the write all use this result.
     """
-    if "password_min_score" in body.model_fields_set:
+    update: dict = {}
+    if (
+        "password_min_score" not in body.model_fields_set
+        and body.password_min_score != stored.password_min_score
+    ):
+        update["password_min_score"] = stored.password_min_score
+
+    sent = body._length_sent
+    minutes_sent = "absolute_minutes" in sent
+    hours_sent = "absolute_hours" in sent
+    if not minutes_sent and not hours_sent:
+        update["absolute_minutes"] = stored.absolute_minutes
+        update["absolute_hours"] = hours_of(stored.absolute_minutes)
+    elif hours_sent and not minutes_sent:
+        given = hours_of(stored.absolute_minutes)
+        if body.absolute_hours == given:
+            update["absolute_minutes"] = stored.absolute_minutes
+            update["absolute_hours"] = given
+        elif body.absolute_hours is None:
+            raise LengthConflict(
+                "absolute_hours is empty and absolute_minutes was omitted, "
+                "but the saved length is a whole number of hours"
+            )
+    if not update:
         return body
-    if body.password_min_score == stored.password_min_score:
-        return body
-    return body.model_copy(update={"password_min_score": stored.password_min_score})
+    return body.model_copy(update=update)
 
 
 class Stored(NamedTuple):
@@ -399,7 +492,7 @@ def limits(
     ``current`` is the policy when the caller has read it already.
     """
     current = current or policy()
-    absolute = timedelta(hours=current.absolute_hours)
+    absolute = timedelta(minutes=current.absolute_minutes)
     if service_account:
         return Limits(None, absolute)
     privileged = not PRIVILEGED_PERMISSIONS.isdisjoint(permissions)
