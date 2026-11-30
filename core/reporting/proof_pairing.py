@@ -26,6 +26,7 @@ from typing import Any, Iterable, Optional
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from core.audit import trail
 from core.auth.permissions import case_reader_for, may_read_case, missing_permission
 from core.cases.closure import closure_says_real
 from core.integrations._base.ids import EXTERNAL_ID_MAX, fit_id
@@ -60,6 +61,34 @@ _UUID = (
 # The analysts' ticket, in the order a ticket that counts nowhere is named.
 _APART = ("open", "after_cutoff", "bulk", "approximate", "no_verdict")
 _SIDES = ("real", "not_real")
+# A Case whose analysts' side is a side, counted apart because the two sides may
+# have read each other (#5470). Named in the order they are tried: a Case that
+# meets both is counted under the first only, so none is counted twice.
+_INDEPENDENCE = ("stored_copy", "write_back")
+# The analysts' tool carries the incident status; Sentinel's is the only one Vigil
+# knows. Only the status is read from the stored copy, never its owner.
+_SENTINEL_STATUS = Finding.entity_context["source_evidence"]["records"][0][
+    "status"
+].astext
+# The first time Vigil itself recorded a status change on a Case: its close, or a
+# ``case.status`` entry where the trail is in use. Never ``cases.updated_at``,
+# which moves on any edit.
+_STATUS_TIMES = text("""
+    SELECT case_id, min(at) FROM (
+        SELECT case_id, closed_at AS at FROM case_closure_info
+        WHERE case_id = ANY(:ids)
+        UNION ALL
+        SELECT payload->>'case_id', occurred_at AT TIME ZONE 'UTC'
+        FROM audit_trail
+        WHERE payload->>'case_id' = ANY(:ids)
+          AND (payload->>'action' = 'case.close'
+               OR (payload->>'action' IN ('case.status', 'case.edit')
+                   AND payload->>'status' IS NOT NULL))
+    ) t GROUP BY case_id
+    """)
+_NO_TRAIL = text("""
+    SELECT case_id, closed_at FROM case_closure_info WHERE case_id = ANY(:ids)
+    """)
 
 # _CLOSURE_VERDICTS's selection rule (the newest investigate terminal with a
 # disposition on a run started on the Case, not deleted, Case not opened from a
@@ -151,7 +180,7 @@ def _side(statuses: Iterable[str]) -> str:
 
 
 def _tickets(session: Session, run_id: str, limit: datetime) -> list[tuple]:
-    """``(source, alert ids, status, created_at)`` per ticket. No text, no closer."""
+    """``(source, alert ids, status, created_at, closed_at)`` per ticket. No text, no closer."""
     rows = session.query(
         ParallelRunTicket.source,
         ParallelRunTicket.alert_ids,
@@ -162,7 +191,13 @@ def _tickets(session: Session, run_id: str, limit: datetime) -> list[tuple]:
         ParallelRunTicket.bulk_closed,
     ).filter(ParallelRunTicket.run_id == run_id)
     return [
-        (r.source, list(r.alert_ids or []), _status(r, limit), r.created_at)
+        (
+            r.source,
+            list(r.alert_ids or []),
+            _status(r, limit),
+            r.created_at,
+            r.closed_at,
+        )
         for r in rows
     ]
 
@@ -193,6 +228,8 @@ def _alerts(session: Session, run: ParallelRun, bound: datetime) -> list[dict]:
             Finding.timestamp,
             Finding.first_verdict_at,
             verdict,
+            Finding.created_at,
+            _SENTINEL_STATUS,
         ).where(
             Finding.data_source.in_(run.sources or []),
             Finding.timestamp >= run.started_at,
@@ -200,7 +237,7 @@ def _alerts(session: Session, run: ParallelRun, bound: datetime) -> list[dict]:
         )
     ).all()
     out = []
-    for fid, source, ext, made, first, word in rows:
+    for fid, source, ext, made, first, word, stored, status in rows:
         late = first is not None and first > bound
         out.append(
             {
@@ -210,6 +247,8 @@ def _alerts(session: Session, run: ParallelRun, bound: datetime) -> list[dict]:
                 "made": made,
                 "first": None if late else first,
                 "triage": None if late else _vigil(word),
+                "stored": stored,
+                "status": status,
             }
         )
     return out
@@ -306,15 +345,24 @@ def _pair(
     floors: dict[str, Any],
 ) -> dict[str, Any]:
     by_key: dict[tuple[str, str], list[str]] = defaultdict(list)
-    for source, refs, status, _made in rows:
+    for source, refs, status, _made, closed in rows:
         for ref in refs:
             for key in _keys(source, ref):
-                by_key[(source, key)].append(status)
+                by_key[(source, key)].append((status, closed))
     pairs, lone = [], []
     for a in alerts:
-        statuses = by_key.get((a["source"], a["ref"]))
-        if statuses:
-            pairs.append({**a, "analysts": _side(statuses), "statuses": statuses})
+        held = by_key.get((a["source"], a["ref"]))
+        if held:
+            statuses = [s for s, _ in held]
+            pairs.append(
+                {
+                    **a,
+                    "analysts": _side(statuses),
+                    "statuses": statuses,
+                    # When the analysts closed it, for the tickets that name a side.
+                    "closes": [c for s, c in held if s in _SIDES and c is not None],
+                }
+            )
         else:
             lone.append(a)
     held = {(a["source"], a["ref"]) for a in alerts}
@@ -322,10 +370,24 @@ def _pair(
     cases: dict[str, dict] = {}
     for p in pairs:
         if p["case"]:
-            c = cases.setdefault(p["case"], {"i": p["investigation"], "statuses": []})
+            c = cases.setdefault(
+                p["case"],
+                {"i": p["investigation"], "statuses": [], "copy": False, "elastic": []},
+            )
             c["statuses"] += p["statuses"]
+            c["copy"] = c["copy"] or _read_copy(p)
+            if p["source"] == "elastic":
+                c["elastic"] += p["closes"]
     for c in cases.values():
         c["analysts"] = _side(c["statuses"])
+    times = _status_times(
+        session,
+        [k for k, c in cases.items() if c["elastic"] and c["analysts"] in _SIDES],
+    )
+    no_time = 0
+    for k, c in cases.items():
+        c["group"] = _independence(c, times.get(k))
+        no_time += bool(c["elastic"] and c["analysts"] in _SIDES and k not in times)
     unpaired = _unpaired_tickets(session, rows, held, left)
     start, end = run.started_at, run.planned_end
     shown = sorted(
@@ -342,8 +404,13 @@ def _pair(
             [(p["triage"], p["analysts"]) for p in pairs], "alert", start, end
         ),
         "investigation": _tally(
-            [(c["i"], c["analysts"]) for c in cases.values()], "Case", start, end
+            [(c["i"], c["group"] or c["analysts"]) for c in cases.values()],
+            "Case",
+            start,
+            end,
         ),
+        # Elastic Cases whose status-change time Vigil has no record of.
+        "independence": {"elastic_cases_no_status_time": no_time},
         # Paired, the analysts' ticket still open at the cut-off, a Vigil verdict already in.
         "open_with_verdict": sum(
             1
@@ -367,11 +434,57 @@ def _pair(
                 "triage": p["triage"],
                 "case": p["case"],
                 "investigation": p["investigation"],
+                # The group its Case was counted apart in, if any.
+                "apart": cases[p["case"]]["group"] if p["case"] else None,
             }
             for p in shown[:PAIR_CAP]
         ],
         "pairs_total": len(pairs),
     }
+
+
+def _read_copy(pair: dict) -> bool:
+    """Whether Vigil's stored copy of this alert may carry the analysts' close.
+
+    Sentinel: the incident status as first fetched reads Closed; with no readable
+    status, as any other source: the alert was stored after the analysts closed it.
+    """
+    if "sentinel" in pair["source"] and pair["status"]:
+        return pair["status"].strip().lower() == "closed"
+    stored = pair["stored"]
+    return stored is not None and any(
+        naive_utc(stored) > naive_utc(c) for c in pair["closes"]
+    )
+
+
+def _status_times(session: Session, ids: list[str]) -> dict[str, datetime]:
+    """Per Case, when Vigil first recorded a status change. A Case with none is absent."""
+    if not ids:
+        return {}
+    out: dict[str, datetime] = {}
+    query = _STATUS_TIMES if trail.in_use(session) else _NO_TRAIL
+    for at in range(0, len(ids), _CHUNK):
+        for cid, when in session.execute(query, {"ids": ids[at : at + _CHUNK]}):
+            if when is not None and (cid not in out or when < out[cid]):
+                out[cid] = naive_utc(when)
+    return out
+
+
+def _independence(case: dict, changed: Optional[datetime]) -> Optional[str]:
+    """The group a Case with a side is counted apart in, or None when independent.
+
+    ``stored_copy``: Vigil may have read the analysts' answer. ``write_back``:
+    Vigil's status reached Elastic before the analysts closed, so they may have
+    seen it. Only the Case's investigation is touched; triage never reads the
+    stored copy. A Case counts when any of its paired alerts meets the rule.
+    """
+    if case["analysts"] not in _SIDES:
+        return None
+    if case["copy"]:
+        return "stored_copy"
+    if changed is not None and any(changed < naive_utc(c) for c in case["elastic"]):
+        return "write_back"
+    return None
 
 
 def _direction(vigil: Optional[str], analysts: Optional[str]) -> Optional[str]:
@@ -405,7 +518,7 @@ def _tally(items: list[tuple], unit: str, start: datetime, end: datetime) -> dic
         "vigil_not_real_analysts_real": vn_ar,
         "vigil_no_side": n["vigil_no_side"],
         "differed": n["differed"],
-        "apart": {key: n[key] for key in _APART},
+        "apart": {key: n[key] for key in (*_APART, *_INDEPENDENCE)},
         "figures": [
             fig(
                 "Vigil said real where the analysts said real",
@@ -448,7 +561,7 @@ def _unpaired_tickets(
     """
     lone = [
         (source, refs, made)
-        for source, refs, _status, made in rows
+        for source, refs, _status, made, _closed in rows
         if not any((source, key) in held for ref in refs for key in _keys(source, ref))
     ]
     where: dict[str, set[str]] = defaultdict(set)
@@ -574,6 +687,7 @@ def _present_run(
         if cases_ok:
             allowed = pair["case"] is None or pair["case"] in cases
             out["case"] = pair["case"] if allowed else None
+            out["apart"] = pair.get("apart") if allowed else None
             out["investigation"] = pair["investigation"] if allowed else None
         mine = live.get((pair["source"], pair["ref"]))
         out["tickets"] = None
