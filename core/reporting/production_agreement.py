@@ -284,7 +284,12 @@ def _copied_figure(figure: Any) -> Optional[dict[str, Any]]:
     low = figure.get("low") if isinstance(figure.get("low"), (int, float)) else None
     high = figure.get("high") if isinstance(figure.get("high"), (int, float)) else None
     # A copied zero under 20 gets its bound from the copied counts, not the stored one.
-    if low is None and high is None and figure["k"] == 0 and 0 < figure["n"] < MIN_JUDGED:
+    if (
+        low is None
+        and high is None
+        and figure["k"] == 0
+        and 0 < figure["n"] < MIN_JUDGED
+    ):
         span = _wilson(0, figure["n"])
         if span is not None:
             low, high = span
