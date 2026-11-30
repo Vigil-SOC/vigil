@@ -1,4 +1,4 @@
-"""Microsoft Defender for Endpoint federation adapter."""
+"""Microsoft Defender XDR (Graph alerts_v2) federation adapter."""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ from core.integrations.microsoft_defender.ingestion import MicrosoftDefenderInge
 
 
 def _alert_time(alert):
-    """Creation time of a raw Defender alert, before transform."""
-    return parse_alert_time(alert.get("alertCreationTime"))
+    """Creation time of a raw Graph alerts_v2 alert, before transform."""
+    return parse_alert_time(alert.get("createdDateTime"))
 
 
 def _factory(instance: Optional[str] = None) -> FederationAdapter:

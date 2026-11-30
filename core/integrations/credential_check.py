@@ -109,7 +109,9 @@ _BENIGN_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8
 CHECK_TIMEOUT = 10.0
 _REQUEST_TIMEOUT = 5.0
 
-# The host the Defender adapter reads alerts from, and its token audience.
+# Defender alerts come from Graph alerts_v2; machine reads and isolation stay
+# on the Defender for Endpoint API. Each host is also its token audience.
+_GRAPH = "https://graph.microsoft.com"
 _DEFENDER_API = "https://api.securitycenter.microsoft.com"
 
 _AADSTS = re.compile(r"AADSTS\d+")
@@ -444,46 +446,71 @@ async def _defender(iid: Optional[str] = None) -> Outcome:
     if absent:
         return _absent(absent)
 
-    def read() -> httpx.Response:
-        # The token the Defender server uses, then the adapter's alert list
-        # for one alert.
+    def probe(audience: str, path: str) -> httpx.Response:
         token = fetch_client_credentials_token(
             "Microsoft Defender",
             config["tenant_id"],
             config["client_id"],
             config["client_secret"],
-            f"{_DEFENDER_API}/.default",
+            f"{audience}/.default",
             timeout=_REQUEST_TIMEOUT,
         )
         return httpx.get(
-            f"{_DEFENDER_API}/api/alerts",
+            f"{audience}{path}",
             headers={"Authorization": f"Bearer {token}"},
             params={"$top": 1},
             timeout=_REQUEST_TIMEOUT,
             follow_redirects=True,
         )
 
-    try:
-        resp = await asyncio.to_thread(read)
-    except TokenError as exc:
-        return failed(str(exc), exc=exc)
-    except httpx.HTTPError as exc:
-        return failed(
-            f"Microsoft Defender API could not be reached ({type(exc).__name__})",
-            exc=exc,
-        )
-    if resp.status_code in (401, 403):
-        return failed(
-            f"Microsoft Defender API refused the token (HTTP {resp.status_code}); "
-            "the app needs the Alert.Read.All application permission",
-            status=resp.status_code,
-        )
-    if resp.status_code != 200:
-        return failed(
-            f"Microsoft Defender API answered HTTP {resp.status_code}",
-            status=resp.status_code,
-        )
-    return True, "Read Microsoft Defender alerts"
+    # (API, host, path, permission it needs): alert collection, then the
+    # machine reads containment and the estate counts use.
+    probes = (
+        (
+            "Microsoft Graph",
+            _GRAPH,
+            "/v1.0/security/alerts_v2",
+            "SecurityAlert.Read.All",
+        ),
+        ("Microsoft Defender API", _DEFENDER_API, "/api/machines", "Machine.Read.All"),
+    )
+    # Concurrently, so both fit inside CHECK_TIMEOUT.
+    answers = await asyncio.gather(
+        *(asyncio.to_thread(probe, host, path) for _, host, path, _ in probes),
+        return_exceptions=True,
+    )
+    failures: list = []
+    for (api, _, _, permission), resp in zip(probes, answers):
+        if isinstance(resp, TokenError):
+            # Per audience: a tenant without Defender for Endpoint can still
+            # get a Graph token.
+            failures.append(failed(f"{api}: {resp}", exc=resp))
+            continue
+        if isinstance(resp, httpx.HTTPError):
+            failures.append(
+                failed(f"{api} could not be reached ({type(resp).__name__})", exc=resp)
+            )
+            continue
+        if isinstance(resp, BaseException):
+            raise resp
+        if resp.status_code in (401, 403):
+            failures.append(
+                failed(
+                    f"{api} refused the token (HTTP {resp.status_code}); the app "
+                    f"needs the {permission} application permission, admin-consented",
+                    status=resp.status_code,
+                )
+            )
+        elif resp.status_code != 200:
+            failures.append(
+                failed(
+                    f"{api} answered HTTP {resp.status_code}", status=resp.status_code
+                )
+            )
+    if failures:
+        # Each failure named; the first one's kind classifies the check.
+        return False, "; ".join(f[1] for f in failures), failures[0][2]
+    return True, "Read Microsoft Defender alerts (Graph) and machines (Defender API)"
 
 
 async def _crowdstrike(iid: Optional[str] = None) -> Outcome:
