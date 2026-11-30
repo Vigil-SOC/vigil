@@ -69,6 +69,8 @@ type PendingSave =
   | { kind: 'bind'; name: string; capability: string | null; shippedAct?: string }
   // an act carrier entered in the declared form (docs/acts.md)
   | { kind: 'carrier'; name: string; act: string; body: ToolBindingBody }
+  // a capability binding's fact read (docs/entity-facts.md); null reads no facts
+  | { kind: 'facts'; name: string; capability: string; facts: Record<string, unknown> | null }
   | { kind: 'workflow'; workflow: InvestigateWorkflow }
 
 // Tighter last, as in core/response/ceiling.py; an unclassified tool loosens to anything
@@ -119,6 +121,59 @@ const bindingNote = (t: ToolClass) => {
   // set in Vigil: a person binds; a person or a machine may unbind
   return t.binding ? `${said(t.binding)}, bound here${was}` : `${shipped?.act ? 'Carries' : 'Answers'} nothing, unbound here${was}`
 }
+// A capability binding entity facts may read through (#5422); never a carrier or an emulator
+const readsFacts = (t: ToolClass) => Boolean(t.binding?.capability && !t.binding.emulation && !t.binding.act)
+type Facts = Record<string, unknown>
+const factsOf = (b: ToolClass['binding'] | undefined) => (b?.facts ?? null) as Facts | null
+// Whether the row reads facts, and whose fact read: the same one as shipped, or one bound here
+const factsNote = (t: ToolClass) => {
+  if (!readsFacts(t)) return null
+  const own = factsOf(t.binding)
+  const ship = factsOf(t.shipped_binding)
+  if (!own) return ship && t.binding_source === 'person' ? 'Reads no facts, its shipped fact read cleared here' : null
+  const whose = ship && sortedJson(own) === sortedJson(ship) ? 'the shipped fact read' : 'a fact read bound here'
+  return `Reads facts as ${String(own.label)}, by ${whose}`
+}
+// The server answers a fact read with every part filled; the editor shows the declared form
+const compactCall = (c: Facts) => {
+  const out: Facts = {}
+  for (const [k, v] of Object.entries(c)) {
+    if (v == null || v === false || (k === 'args' && !Object.keys(v as Facts).length)) continue
+    out[k] = k === 'fields' ? Object.fromEntries(Object.entries(v as Facts).map(([label, f]) => [label, compactField(f as Facts)])) : v
+  }
+  return out
+}
+const compactField = (f: Facts) => {
+  const path = f.path as string[] | undefined
+  const rest = Object.fromEntries(Object.entries(f).filter(([k, v]) => k !== 'path' && v != null))
+  // an empty path list stays, so a resave does not drop the field
+  const p = !path ? undefined : path.length === 1 ? path[0] : path
+  return Object.keys(rest).length ? { ...(p !== undefined ? { path: p } : {}), ...rest } : p
+}
+// The fact read editor's text: the row's own fact read, else the shipped one, else a template (docs/entity-facts.md)
+const factsText = (t: ToolClass) => {
+  const own = factsOf(t.binding) ?? factsOf(t.shipped_binding)
+  if (own) {
+    const kinds = Object.fromEntries(
+      Object.entries((own.kinds ?? {}) as Record<string, Facts[]>).map(([k, calls]) => [k, calls.map(compactCall)]),
+    )
+    return yamlText({ label: own.label, kinds })
+  }
+  const { server, tool } = splitTool(t.name)
+  return [
+    `# How entity facts reads ${tool} (docs/entity-facts.md). Its fields are all that is stored.`,
+    `# A call's tool, when named, is a bare tool of ${server || 'its server'}. Leave this empty to read no facts.`,
+    `label: ${server || tool}`,
+    'kinds:',
+    '  host:',
+    '    - args: {name: "{value}"}',
+    '      rows: results',
+    '      fields:',
+    '        role: role.name',
+    '        site: [site.name, site.slug]',
+    '',
+  ].join('\n')
+}
 
 // The carrier editor's text: the row's own carrier, else the shipped one, else a template (docs/acts.md)
 const UNDO_HINT = /release|unisolate|undo|lift|restore|enable|unblock/
@@ -158,14 +213,14 @@ const CARRIER_KEYS = new Set([
   'act', 'carrier', 'id_arg', 'note_arg', 'lookup', 'lookup_arg', 'address_arg', 'rows', 'id', 'name',
   'state', 'takes', 'act_state', 'state_read', 'read_state', 'undo', 'undo_from',
 ])
-// A 422's detail: the carrier check's sentence, or pydantic's list of wrong-typed fields
-const refusal = (err: unknown) => {
+// A 422's detail: the carrier or fact read check's sentence, or pydantic's list of wrong-typed fields
+const refusal = (err: unknown, what = 'carrier') => {
   const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
   if (Array.isArray(detail))
     return detail
-      .map((d: { loc?: unknown[]; msg?: string }) => `${(d.loc ?? []).slice(-1)[0] ?? 'carrier'}: ${d.msg ?? 'invalid'}`)
+      .map((d: { loc?: unknown[]; msg?: string }) => `${(d.loc ?? []).slice(-1)[0] ?? what}: ${d.msg ?? 'invalid'}`)
       .join('; ')
-  return errorText(err, 'Failed to save the carrier.')
+  return errorText(err, `Failed to save the ${what}.`)
 }
 // The tools an act binding names, by row name, with their role in it
 const roleMarks = (tools: ToolClass[]) => {
@@ -552,6 +607,16 @@ const pendingCopy = (pending: PendingSave): { title: string; body: string } => {
         }; ${close}. Below the floor, Vigil puts it back on Assist.`,
       }
     }
+    case 'facts':
+      return pending.facts
+        ? {
+            title: `Read facts from ${pending.name} as ${String(pending.facts.label)}?`,
+            body: `It answers ${pending.capability}, and entity facts calls it this way from its next read, storing only the fields named.`,
+          }
+        : {
+            title: `Read no facts from ${pending.name}?`,
+            body: `It keeps answering ${pending.capability}; entity facts stops asking it from its next read.`,
+          }
     case 'carrier':
       return {
         title: `Make ${pending.name} carry ${pending.act}?`,
@@ -650,10 +715,17 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
   const [advanced, setAdvanced] = useState(false)
   const [intentRevision, setIntentRevision] = useState(0)
   const [pending, setPending] = useState<PendingSave | null>(null)
-  // The one carrier being edited: its text, kept through a refusal, and the refusal
-  const [carrierEdit, setCarrierEdit] = useState<{ name: string; text: string; error: string | null } | null>(null)
+  // The one carrier or fact read being edited: its text, kept through a refusal, and the refusal
+  const [carrierEdit, setCarrierEdit] = useState<{
+    kind: 'carrier' | 'facts'
+    name: string
+    text: string
+    error: string | null
+  } | null>(null)
   const editing = useRef(carrierEdit)
   editing.current = carrierEdit
+  // a save's answer lands only on the editor that sent it, not the row's other one opened meanwhile
+  const mine = (e: typeof carrierEdit, name: string, kind: 'carrier' | 'facts') => e?.name === name && e.kind === kind
   // Live rules only Vigil runs: Stop halts their detection, so the Stop prompt names them
   const [overlayOnly, setOverlayOnly] = useState<OverlayOnlyRule[]>([])
   const [deploying, setDeploying] = useState<number[] | 'all' | null>(null)
@@ -941,6 +1013,9 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
       case 'carrier':
         saveCarrier(current.name, current.act, current.body)
         return
+      case 'facts':
+        saveFacts(current.name, current.capability, current.facts)
+        return
       case 'workflow':
         setWorkflow(current.workflow, 'act', floorValue)
         return
@@ -1082,15 +1157,47 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
   const saveCarrier = async (name: string, act: string, body: ToolBindingBody) => {
     try {
       await outsideTools.bind(name, body)
-      setCarrierEdit((e) => (e?.name === name ? null : e))
+      setCarrierEdit((e) => (mine(e, name, 'carrier') ? null : e))
       notify('ok', `${name} now carries ${act}.`)
     } catch (err) {
       const why = refusal(err)
       // inline under its own editor; a toast once that editor is closed or moved on
-      if (editing.current?.name === name) setCarrierEdit((e) => (e?.name === name ? { ...e, error: why } : e))
+      if (mine(editing.current, name, 'carrier')) setCarrierEdit((e) => (mine(e, name, 'carrier') ? { ...e!, error: why } : e))
       else notify('err', `${name}: ${why}`)
       ceiling.refresh()
     }
+  }
+
+  // As a carrier's: the server's sentence names the part or field refused, and nothing is stored.
+  const saveFacts = async (name: string, capability: string, facts: Facts | null) => {
+    try {
+      await outsideTools.bind(name, { capability, facts })
+      setCarrierEdit((e) => (mine(e, name, 'facts') ? null : e))
+      notify('ok', facts ? `${name} is read for facts as ${String(facts.label)}.` : `${name} reads no facts.`)
+    } catch (err) {
+      const why = refusal(err, 'fact read')
+      if (mine(editing.current, name, 'facts')) setCarrierEdit((e) => (mine(e, name, 'facts') ? { ...e!, error: why } : e))
+      else notify('err', `${name}: ${why}`)
+      ceiling.refresh()
+    }
+  }
+
+  // Empty text reads no facts; anything else must be a mapping, which the server judges once confirmed.
+  const submitFacts = (t: ToolClass) => {
+    if (!carrierEdit || !t.binding?.capability) return
+    let body: unknown
+    try {
+      body = parseYaml(carrierEdit.text)
+    } catch (err) {
+      setCarrierEdit({ ...carrierEdit, error: `Not YAML: ${(err as Error).message.split('\n')[0].replace(/:$/, '')}` })
+      return
+    }
+    if (body != null && (typeof body !== 'object' || Array.isArray(body))) {
+      setCarrierEdit({ ...carrierEdit, error: 'A fact read is a mapping of label and kinds, or empty to read no facts.' })
+      return
+    }
+    setCarrierEdit({ ...carrierEdit, error: null })
+    setPending({ kind: 'facts', name: t.name, capability: t.binding.capability, facts: (body as Facts) ?? null })
   }
 
   // Parsed in the field; the server judges the parts once confirmed.
@@ -1119,11 +1226,12 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
 
   const carrierEditor = (t: ToolClass, mayBind: boolean) => {
     if (carrierEdit?.name !== t.name) return null
-    const id = `lim-carrier-${t.name}`
+    const facts = carrierEdit.kind === 'facts'
+    const id = `lim-${carrierEdit.kind}-${t.name}`
     return (
       <div className="lim-carrier">
         <label className="field-label" htmlFor={id}>
-          Carrier for {t.name}, in the form docs/acts.md describes
+          {facts ? 'Fact read' : 'Carrier'} for {t.name}, in the form {facts ? 'docs/entity-facts.md' : 'docs/acts.md'} describes
         </label>
         <textarea
           id={id}
@@ -1141,16 +1249,22 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
           </span>
         ) : (
           <span className="field-hint" id={`${id}-why`}>
-            Tools are bare names of the act tool’s own server. A server carries one carrier per act kind.
+            {facts
+              ? 'Only the fields named are stored; a field naming credentials, tokens, secrets or HR, health or pay data is refused. Empty reads no facts.'
+              : 'Tools are bare names of the act tool’s own server. A server carries one carrier per act kind.'}
           </span>
         )}
         <div className="lim-carrier-ctl">
-          {!mayBind && <span className="lim-class-note">{machine ? 'A service account cannot bind a carrier.' : STOPPED_LOOSEN}</span>}
+          {!mayBind && (
+            <span className="lim-class-note">
+              {machine ? `A service account cannot bind a ${facts ? 'fact read' : 'carrier'}.` : STOPPED_LOOSEN}
+            </span>
+          )}
           <button type="button" className="btn ghost" onClick={() => setCarrierEdit(null)}>
             Cancel
           </button>
-          <button type="button" className="btn primary" disabled={!mayBind} onClick={submitCarrier}>
-            Save carrier
+          <button type="button" className="btn primary" disabled={!mayBind} onClick={() => (facts ? submitFacts(t) : submitCarrier())}>
+            {facts ? 'Save fact read' : 'Save carrier'}
           </button>
         </div>
       </div>
@@ -1177,8 +1291,8 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
       // the editor opens again on its own choice, to change the carrier in force
       if (value === BIND_ACT) {
         // an editor already open on this row keeps its text
-        if (mayBind && carrierEdit?.name !== t.name)
-          setCarrierEdit({ name: t.name, text: carrierText(t, outsideTools.tools ?? []), error: null })
+        if (mayBind && (carrierEdit?.name !== t.name || carrierEdit.kind !== 'carrier'))
+          setCarrierEdit({ kind: 'carrier', name: t.name, text: carrierText(t, outsideTools.tools ?? []), error: null })
         return
       }
       if (value === current) return
@@ -1186,10 +1300,22 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
       else setPending({ kind: 'bind', name: t.name, capability: value === BIND_SHIPPED ? null : value, shippedAct })
     }
     return (
-      <span className="lim-bind">
-        <span>{t.binding?.act ? 'Carries' : 'Answers'}</span>
-        <Select label={`Capability of ${t.name}`} value={current} options={options} onSelect={pick} />
-      </span>
+      <>
+        <span className="lim-bind">
+          <span>{t.binding?.act ? 'Carries' : 'Answers'}</span>
+          <Select label={`Capability of ${t.name}`} value={current} options={options} onSelect={pick} />
+        </span>
+        {/* a capability binding's fact read, edited as text; an editor already open keeps its text */}
+        {readsFacts(t) && canRaise && !machine && !(carrierEdit?.name === t.name && carrierEdit.kind === 'facts') && (
+          <button
+            type="button"
+            className="btn ghost"
+            onClick={() => setCarrierEdit({ kind: 'facts', name: t.name, text: factsText(t), error: null })}
+          >
+            {factsOf(t.binding) ? 'Edit fact read…' : 'Fact read…'}
+          </button>
+        )}
+      </>
     )
   }
 
@@ -1216,6 +1342,7 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
             <span className="lim-tool-pin">Classifying pins the definition shown; a change withdraws it</span>
           )}
           {bindingNote(t) && <span className="lim-tool-bound">{bindingNote(t)}</span>}
+          {factsNote(t) && <span className="lim-tool-bound">{factsNote(t)}</span>}
           {roles.map((r) => (
             <span className="lim-tool-role" key={r}>
               {r}
@@ -1988,7 +2115,7 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
             ? overlayOnly.length
               ? `Stop · ${overlayOnly.length === 1 ? '1 rule goes' : `${overlayOnly.length} rules go`} dark`
               : 'Stop'
-            : pending?.kind === 'tool' || pending?.kind === 'bind' || pending?.kind === 'carrier'
+            : pending?.kind === 'tool' || pending?.kind === 'bind' || pending?.kind === 'carrier' || pending?.kind === 'facts'
               ? 'Confirm'
               : 'Save'
         }
