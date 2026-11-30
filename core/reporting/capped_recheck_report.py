@@ -186,7 +186,8 @@ def _group(group: str, counts: dict[str, int]) -> dict[str, Any]:
     rows = []
     for direction in _DIRECTIONS:
         low, high = None, None
-        if total >= MIN_JUDGED:
+        # A zero keeps its upper bound at any total; other counts need MIN_JUDGED.
+        if total >= MIN_JUDGED or (total and not counts[direction]):
             span = _wilson(counts[direction], total)
             if span is not None:
                 low, high = span
