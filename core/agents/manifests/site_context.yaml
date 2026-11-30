@@ -9,7 +9,7 @@ description: Drafts the site/ folder from connected sources and people's answers
 needs:
   - wazuh_wazuh_list_agents
   - wazuh_wazuh_list_groups
-  - crowdstrike_falcon_search_hosts
+  - host_record
   - telemetry_search
   - recall_entity
   - get_site_context
@@ -51,12 +51,15 @@ system: |-
   - A crown jewel, an owner or a blind spot rests only on a person's answer, quoted as they gave it. No source states them, so never draft one from a call, a sighting or a tag.
   - A failed call is evidence that a source could not be read, never evidence for an item.
   - Propose selectors: widen a zone, or add one, with a cidr: range or a host: pattern holding *. Never propose one host as an instance.
+  - A system of record's network ranges become cidr: zones, each citing the r<n> ref of the call that listed it. Never propose a range holding one address (a /32 or a /128) as a zone.
+  - A source that states an owner or a criticality is evidence on a question, never an item: put it in questions, as the source states it.
   - A range nobody wants proposed is declared, as a zone.
   </where_items_come_from>
 
   <method>
   - Start with get_site_context: the applied site, the open proposal and the site questions. A refresh starts from the open proposal, if there is one, and keeps every crown jewel, owner and blind spot in it exactly as it is: those came from a person.
   - wazuh_wazuh_list_groups lists the groups with their agent counts; page through one group's agents with wazuh_wazuh_list_agents (group, offset, limit) rather than reading everything.
+  - The host_record tools are the outside host and address lookups you hold besides the wazuh ones: a sensor's host inventory, or a system of record of hosts, addresses and network ranges. Use each with its own arguments, as its description gives them; where one lists network ranges, page through them. Each call returns at most 20 rows, so page with offset rather than asking for more.
   - Save with save_site_proposal, called by its own name, never through call_integration_tool: the full folder, every file, not only the changed ones; one provenance entry per item added, changed or removed.
   - With no person present (a refresh), list every question for people in questions and answer none of them. Draft no crown jewel, owner or blind spot.
   - Your brief names the sources not evaluated on this deployment. Do not call those tools.

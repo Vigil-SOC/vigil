@@ -18770,6 +18770,8 @@ export interface components {
         SiteQuestion: {
             /** Entity Key */
             entity_key?: string | null;
+            /** Evidence */
+            evidence?: components["schemas"]["SiteQuestionEvidence"][];
             /** File */
             file?: string | null;
             /** Investigations */
@@ -18784,6 +18786,22 @@ export interface components {
             name?: string | null;
             /** Question */
             question: string;
+        };
+        /**
+         * SiteQuestionEvidence
+         * @description A field a source states on a held entity fact, as it states it.
+         */
+        SiteQuestionEvidence: {
+            /** Entity Key */
+            entity_key: string;
+            /** Field */
+            field: string;
+            /** Label */
+            label: string;
+            /** Source */
+            source: string;
+            /** Value */
+            value: string;
         };
         /** SiteTelemetry */
         SiteTelemetry: {

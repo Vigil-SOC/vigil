@@ -52,6 +52,8 @@ WINDOW_DAYS = 30
 QUESTION_FLOOR = 2
 # Lines per question kind, the most-touched first.
 MAX_QUESTIONS = 200
+# Stated owners shown on one unowned item.
+MAX_EVIDENCE = 10
 
 SAVE_ACTION = "site.proposal.save"
 DISCARD_ACTION = "site.proposal.discard"
@@ -537,20 +539,43 @@ def site_questions(view: Dict[str, Any], row: Dict[str, Any]) -> List[Dict[str, 
             """.format(offered=offered)),
             {"since": since, "floor": QUESTION_FLOOR, "own_case": None},
         ).all()
-        stated = (
-            session.execute(
-                text("""
-                SELECT DISTINCT entity_key FROM entity_facts
-                WHERE expires_at > :now AND entity_key LIKE 'host:%'
-                  AND case_id IS NULL
-                  AND lower(facts->>'criticality') = 'critical'
-                ORDER BY entity_key
+        # What each source states, as it states it: a stated critical, and any
+        # stated owner, kept as evidence on a question and never mapped (#5425).
+        held = session.execute(
+            text("""
+                SELECT entity_key, source, facts->>'criticality', facts->>'owner'
+                FROM entity_facts
+                WHERE expires_at > :now AND case_id IS NULL
+                  AND (
+                    (entity_key LIKE 'host:%'
+                     AND lower(facts->>'criticality') = 'critical')
+                    OR facts->>'owner' IS NOT NULL
+                  )
+                ORDER BY entity_key, source
             """),
-                {"now": utcnow()},
-            )
-            .scalars()
-            .all()
-        )
+            {"now": utcnow()},
+        ).all()
+        labels = _source_labels() if held else {}
+
+        def said(key: str, source: str, name: str, value: str) -> Dict[str, str]:
+            return {
+                "entity_key": key,
+                "source": source,
+                "label": labels.get(source, source),
+                "field": name,
+                "value": value,
+            }
+
+        critical: Dict[str, List[Dict[str, str]]] = {}
+        owned: Dict[str, List[Dict[str, str]]] = {}
+        for key, source, criticality, owner in held:
+            if key.startswith("host:") and (criticality or "").lower() == "critical":
+                critical.setdefault(key, []).append(
+                    said(key, source, "criticality", criticality)
+                )
+            if owner is not None:
+                owned.setdefault(key, []).append(said(key, source, "owner", owner))
+        stated = sorted(critical)
         counts = {}
         if stated:
             counts = {
@@ -584,25 +609,49 @@ def site_questions(view: Dict[str, Any], row: Dict[str, Any]) -> List[Dict[str, 
         if not any(m["kind"] == "zones" for m in match([key], row))
     ]
     out += unplaced[:MAX_QUESTIONS]
+    # A stated owner is evidence on an unowned item only where its key falls
+    # under one of that item's selectors.
+    covered: Dict[Tuple[str, Any], List[Dict[str, str]]] = {}
+    for m in match(list(owned), row) if owned else []:
+        covered.setdefault((m["kind"], m.get("name")), []).extend(
+            owned.get(m["key"], [])
+        )
     for kind, label in (("zones", "zone"), ("crown_jewels", "crown_jewel")):
         for item in view.get(kind) or []:
             if not any(o.get("resolved") for o in item.get("owners") or []):
-                out.append(
-                    {
-                        "question": "unowned",
-                        "kind": label,
-                        "name": item.get("name"),
-                        "file": item.get("file"),
-                        "line": item.get("line"),
-                    }
-                )
+                q = {
+                    "question": "unowned",
+                    "kind": label,
+                    "name": item.get("name"),
+                    "file": item.get("file"),
+                    "line": item.get("line"),
+                }
+                evidence = covered.get((kind, item.get("name")))
+                if evidence:
+                    q["evidence"] = evidence[:MAX_EVIDENCE]
+                out.append(q)
     contradicted = [
-        line("contradicted", key, *counts.get(key, (0, None)))
+        {
+            **line("contradicted", key, *counts.get(key, (0, None))),
+            "evidence": critical[key],
+        }
         for key in stated
         if not any(m["kind"] == "crown_jewels" for m in match([key], row))
     ]
     out += contradicted[:MAX_QUESTIONS]
     return out
+
+
+def _source_labels() -> Dict[str, str]:
+    """Each server's label from its bound fact read; a server bound to none now
+    reads as its id (D11)."""
+    from core.integrations.entity_facts import sources
+
+    try:
+        return {src.server: src.label for src in sources()}
+    except Exception:  # noqa: BLE001 - the ids still name the sources
+        logger.debug("fact read labels not read", exc_info=True)
+        return {}
 
 
 def archive_name(value: Dict[str, Any]) -> str:
@@ -684,6 +733,7 @@ def not_evaluated(registry=None) -> List[Dict[str, str]]:
     included: a server not connected, or a tool not classed read or
     read_unverified. Vigil's own tools are never listed.
     """
+    from core.integrations.bindings import tools_for
     from core.integrations.mcp.registry import MCPRegistry
     from core.response.ceiling import is_read, own_tool_names, tool_classes
     from core.workflows.playbook_resolver import (
@@ -694,13 +744,27 @@ def not_evaluated(registry=None) -> List[Dict[str, str]]:
     )
 
     needs = _site_needs()
-    bound = _bound_capabilities(needs, _tool_catalogue(registry or MCPRegistry()))
+    catalogue = _tool_catalogue(registry or MCPRegistry())
+    bound = _bound_capabilities(needs, catalogue)
     provided = {b["provides"] for b in bound}
     own = own_tool_names()
     out: List[Dict[str, str]] = []
     for need in needs:
         capability = NEED_ALIASES.get(need, need)
-        if capability in provided or need in own:
+        if need in own:
+            continue
+        if capability in provided:
+            # Another source answers it; each bound source of record (a tool
+            # with a fact read, as Falcon and NetBox on host_record) not
+            # connected still shows. A SIEM bound but not configured does not.
+            out += [
+                {
+                    "tool": b.tool,
+                    "reason": f"not connected: {b.server} is not connected",
+                }
+                for b in tools_for(capability)
+                if b.server and b.facts and b.tool not in catalogue
+            ]
             continue
         if capability in CAPABILITY_NAMES:
             reason = f"not connected: no connected source answers {capability}"
