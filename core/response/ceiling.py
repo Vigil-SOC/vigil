@@ -765,6 +765,8 @@ def _evidence(tally: Optional[dict], window_end: str) -> dict[str, Any]:
         "agreed": tally.get("agreed", 0),
         "disagreed": tally.get("disagreed", 0),
         "agreement_rate": tally.get("agreement_rate"),
+        "agreement_wilson_low": tally.get("agreement_wilson_low"),
+        "agreement_wilson_high": tally.get("agreement_wilson_high"),
         "window_end": window_end,
         "false_close_rate": tally.get("false_close_rate"),
         "answered": tally.get("answered", 0),
@@ -1154,11 +1156,19 @@ def _verdict(
     elif not part:
         why_replay = "replay holds no closes of this workflow"
     else:
+        from core.reporting.analytics_service import _wilson
+
+        spread = _wilson(
+            part.get("agreed") or 0,
+            (part.get("agreed") or 0) + (part.get("disagreed") or 0),
+        )
         # Replayed stands for answered, as _false_close_above reads the live sample.
         tally = {
             "agreed": part.get("agreed"),
             "disagreed": part.get("disagreed"),
             "agreement_rate": part.get("agreement_rate"),
+            "agreement_wilson_low": spread[0] if spread else None,
+            "agreement_wilson_high": spread[1] if spread else None,
             "false_close_rate": part.get("false_close_rate"),
             "answered": part.get("replayed"),
             "draws": part.get("total"),

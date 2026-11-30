@@ -15,11 +15,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from core.auth.permissions import require_permission
+from core.reporting.checks import TUNING_PROGRESS
 from core.reporting.day1 import PROOF_ON_DEMAND
 from core.reporting.day1_router import HistoryCappedRecheck
 from core.reporting.production import notify_finished, read_record
 from core.reporting.production_report_router import ProductionReportStatus
 from core.reporting.proof import KIND, begin_on_demand, finish, status
+from core.reporting.proof_tuning import present as present_tuning_progress
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
 
@@ -55,6 +57,10 @@ def _report(user_id: str, record_id: Optional[str]) -> ProofReport:
     body = read_record(user_id, record_id, KIND)
     if body is None:
         raise HTTPException(status_code=404, detail="No Proof Report yet.")
+    stored = (body.get("evidence") or {}).get(TUNING_PROGRESS.id)
+    if stored is not None:
+        # Title text on the section needs automation.read.
+        body["evidence"][TUNING_PROGRESS.id] = present_tuning_progress(user_id, stored)
     return ProofReport.model_validate(body)
 
 
