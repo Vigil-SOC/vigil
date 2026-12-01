@@ -49,7 +49,7 @@ from core.reporting.day1 import (
 from core.reporting.day1 import abandon as day1_abandon
 from core.reporting.day1 import producing_ids
 from core.reporting.enablement import disabled_module_ids
-from core.reporting.parallel_run_pull import pullable_sources
+from core.reporting.parallel_run_pull import SWEEP_SECONDS, UNFINISHED, pullable_sources
 from core.reporting.production import Kind
 from core.reporting.production_spend import spend as produce_spend
 from core.reporting.production_time import report as time_report
@@ -107,7 +107,9 @@ def automatic_due() -> bool:
 def _waits(session: Session, started: datetime, now: datetime) -> bool:
     """Whether the + 7 edition holds for a Parallel Run: an unfrozen run whose cut-off
     is by start + 8 days, until that cut-off has passed and every source that is pulled
-    has been tried once. A source that arrives by upload is never waited for."""
+    has been tried once. A pull still in flight (UNFINISHED and younger than one sweep
+    interval, perhaps on another replica) is not yet tried. A source that arrives by
+    upload is never waited for."""
     limit = started + timedelta(days=WAIT_DAYS)
     if now >= limit:
         return False
@@ -116,7 +118,12 @@ def _waits(session: Session, started: datetime, now: datetime) -> bool:
             continue
         if now < parallel_run.cutoff(run.planned_end):
             return True
-        tried = {p.source for p in run.pulls} | {a.source for a in run.arrivals}
+        in_flight = now - timedelta(seconds=SWEEP_SECONDS)
+        tried = {
+            p.source
+            for p in run.pulls
+            if not (p.failure == UNFINISHED and p.tried_at > in_flight)
+        } | {a.source for a in run.arrivals}
         if any(s not in tried for s in pullable_sources(list(run.sources or []))):
             return True
     return False
