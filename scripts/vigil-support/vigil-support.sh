@@ -618,14 +618,17 @@ survey_reason() { # failure_reason text
 # docker compose config, reduced to rows: svc, key, values... (tab separated).
 # Only the keys listed here are read; environment and secrets never are.
 SURVEY_ROWS='
-function val(s) { sub(/^[^:]*: */, "", s); gsub(/^["\047]|["\047]$/, "", s); return s }
-function flush() { if (vt != "") print svc "\tmount\t" vs "\t" vtg "\t" (vro == "true" ? "true" : "false") "\t" vt; vt = vs = vtg = vro = "" }
+function unq(s) { gsub("^[\"" sq "]|[\"" sq "]$", "", s); return s }
+function val(s) { sub(/^[^:]*: */, "", s); return unq(s) }
+function flush() { if (vt != "") print svc "\tmount\t" vs "\t" vtg "\t" (vro == "true" ? "true" : "false") "\t" vt; vt = vs = vtg = vro = ""; flushl() }
+function flushl() { if (lk != "") print svc "\t" lk "\t" unq(lv); lk = lv = "" }
 function prop(l) {
-    if (l ~ /^ +type:/) vt = val(l)
-    else if (l ~ /^ +source:/) vs = val(l)
-    else if (l ~ /^ +target:/) vtg = val(l)
-    else if (l ~ /^ +read_only:/) vro = val(l)
+    if (l ~ /^ +type:/) vt = val(l); else if (l ~ /^ +source:/) vs = val(l)
+    else if (l ~ /^ +target:/) vtg = val(l); else if (l ~ /^ +read_only:/) vro = val(l)
+    else return
+    cur = l; sub(/^ +/, "", cur); sub(/:.*/, "", cur)
 }
+BEGIN { sq = sprintf("%c", 39) }
 /^[A-Za-z]/ { flush(); top = $1; sub(/:.*/, "", top); svc = key = ""; if (top == "name") print "-\tname\t" val($0); next }
 top == "networks" && /^  [^ ]/ { net = $1; sub(/:$/, "", net); next }
 top == "networks" && /^    name:/ { print "-\tnetdef\t" net "\t" val($0); next }
@@ -636,9 +639,12 @@ top != "services" { next }
     if (key ~ /^(container_name|image|user|privileged|read_only|network_mode|pid|ipc)$/) print svc "\t" key "\t" val($0)
     next
 }
+# Compose folds a long plain value onto deeper-indented lines: join them back
+key == "volumes" && /^          [^ ]/ { l = $0; sub(/^ +/, "", l); if (cur == "source") vs = vs " " l; else if (cur == "target") vtg = vtg " " l; next }
+key ~ /^(cap_add|cap_drop|security_opt)$/ && /^        [^ ]/ { l = $0; sub(/^ +/, "", l); lv = lv " " l; next }
 key == "volumes" && /^      - / { flush(); l = $0; sub(/^      - /, "        ", l); prop(l); next }
 key == "volumes" && /^        [^ ]/ { prop($0); next }
-key ~ /^(cap_add|cap_drop|security_opt)$/ && /^      - / { l = $0; sub(/^      - /, "", l); gsub(/^["\047]|["\047]$/, "", l); print svc "\t" key "\t" l; next }
+key ~ /^(cap_add|cap_drop|security_opt)$/ && /^      - / { flushl(); l = $0; sub(/^      - /, "", l); lk = key; lv = l; next }
 key == "networks" && /^      [^ -]/ { n = $1; sub(/:$/, "", n); print svc "\tnetwork\t" n; next }
 END { flush() }'
 
@@ -700,7 +706,12 @@ BEGIN {
                 nets = nets (nets == "" ? "" : ", ") "{\"name\": " q(nn) ", \"internal\": " iv "}"
             }
             nmode = sc[s, "network_mode"]
-            dig = (img in dg && dg[img] != "") ? q(dg[img]) : "null"
+            ik = img # a pinned ref (repo:tag@sha256:...) is listed by docker as repo@sha256:...
+            if (ik ~ /@/) sub(/:[^:@\/]*@/, "@", ik)
+            if (!(img in have) && (ik in have)) { have[img] = 1; dg[img] = dg[ik]; iu[img] = iu[ik] }
+            dg1 = dg[img]
+            if (dg1 == "" && img ~ /@sha256:/) { dg1 = img; sub(/^[^@]*@/, "", dg1) }
+            dig = dg1 != "" ? q(dg1) : "null"
             printf "%s{\"workload\": %s, \"container\": %s, \"image\": %s, \"image_digest\": %s, \"user\": %s, \"run_as_non_root\": %s, ", sep, q(s), \
                 qn(sc[s, "container_name"] != "" ? sc[s, "container_name"] : nm[s]), qn(img), dig, q(sc[s, "user"]), nonroot(sc[s, "user"], img)
             printf "\"privileged\": %s, \"allow_privilege_escalation\": %s, \"caps_add\": %s, \"caps_drop\": %s, \"seccomp\": %s, \"read_only_root\": %s, ", \
@@ -750,7 +761,9 @@ survey() {
     # Declared settings. Compose resolves the files from the project's labels, else the checkout.
     find_compose_files
     if [ ! -s "$COMPOSE_FILES" ]; then
-        if [ "$P_STATE" != ok ]; then C_STATE=$P_STATE; else C_STATE=refused; fi
+        if [ "$P_STATE" != ok ]; then C_STATE=$P_STATE
+        elif [ -n "$SRC_CFG" ]; then C_STATE=needs_elevation # the labels name files this user cannot reach
+        else C_STATE=refused; fi
     else
         _main=$(sed -n 1p "$COMPOSE_FILES")
         _med=$(dirname "$_main")/medic/docker-compose.medic.yml
@@ -856,9 +869,9 @@ survey() {
 
     echo "Survey written: $OUT"
     echo "It lists how this install's containers are declared and which ports are bound, an attack-surface map: keep it as private as a credential. No environment value, secret or file content is in it. Nothing is uploaded."
-    if [ "$REFUSED" = 1 ] || [ "$C_STATE" = needs_elevation ]; then
-        echo "Docker refused this user: containers or ports are marked not_collected. Re-run with sudo: sudo sh $0 survey"
-    fi
+    case "$C_STATE $P_STATE $X_STATE" in
+    *needs_elevation*) echo "Docker refused this user: some lists are marked not_collected. Re-run with sudo: sudo sh $0 survey" ;;
+    esac
     return 0
 }
 
