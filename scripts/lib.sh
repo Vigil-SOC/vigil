@@ -90,6 +90,7 @@ dc() {
     # logs, backups and restores, which must not change a login.
     ensure_postgres_passwords >&2
     ensure_grafana_password >&2
+    ensure_elastic_passwords >&2
     local -a medic_files=() medic_env=()
     _dc_medic
     OLLAMA_URL="$(_container_ollama_url)" \
@@ -654,6 +655,13 @@ ensure_postgres_passwords() {
     done
 }
 
+# The bundled Elasticsearch's passwords (elastic profile), per install.
+# Fill-only: Elasticsearch stores ELASTIC_PASSWORD on first start; elastic-setup
+# re-applies KIBANA_SYSTEM_PASSWORD on every start.
+ensure_elastic_passwords() {
+    _fill_env_secret ELASTIC_PASSWORD "the bundled Elasticsearch's elastic password"
+    _fill_env_secret KIBANA_SYSTEM_PASSWORD "the bundled Kibana's kibana_system password"
+}
 # Grafana's admin password, per install. Grafana stores it on first start, so
 # env.example's old "admin" is replaced only before then; after, change it with
 # `grafana cli admin reset-admin-password`.

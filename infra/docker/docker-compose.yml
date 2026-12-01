@@ -1443,16 +1443,25 @@ services:
 
   # ─── Elastic Security (opt-in: --profile elastic) ────────────────────────
   # Single-node Elasticsearch + Kibana for SIEM testing, mirroring the Splunk
-  # profile. Security is disabled for local use, so the integration connects
-  # over plain HTTP with no credentials. Seed data via Kibana's built-in sample
-  # datasets (:5601 → Add data) or bulk-index to a logs-* index.
+  # profile. Seed data via Kibana's built-in sample datasets (:5601 → Add data)
+  # or bulk-index to a logs-* index.
+  # Security is on: Elasticsearch shares mcp-network with every MCP server the
+  # runner starts, and the elastic MCP server is the only one handed a
+  # credential. Over plain HTTP, user `elastic` with ELASTIC_PASSWORD from .env
+  # (dc() in scripts/lib.sh fills it); enter both under Settings › Integrations
+  # › Elastic Security with http://elasticsearch:9200. Elasticsearch stores the
+  # password on first start; later changes need elasticsearch-reset-password.
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.19.26
     container_name: deeptempo-elasticsearch
     hostname: elasticsearch
     environment:
       - discovery.type=single-node
-      - xpack.security.enabled=false
+      - xpack.security.enabled=true
+      - xpack.security.http.ssl.enabled=false
+      - xpack.security.transport.ssl.enabled=false
+      # Empty, the elastic user has no password and nothing can log in.
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:-}
       - ES_JAVA_OPTS=-Xms1g -Xmx1g
     ports:
       - "127.0.0.1:9200:9200"   # REST API
@@ -1463,10 +1472,33 @@ services:
       - deeptempo-network
       - mcp-network   # the elastic MCP server runs in mcp-runner, which is on mcp-network only
     healthcheck:
-      test: ["CMD-SHELL", "curl -fs http://localhost:9200/_cluster/health || exit 1"]
+      test: ["CMD-SHELL", "curl -fs -u \"elastic:$$ELASTIC_PASSWORD\" http://localhost:9200/_cluster/health || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 5
+    profiles:
+      - elastic
+
+  # Sets kibana_system's password (Kibana may not log in as the elastic
+  # superuser), then exits. Repeats on every start, so .env stays the source.
+  elastic-setup:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.0
+    container_name: deeptempo-elastic-setup
+    environment:
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:-}
+      - KIBANA_SYSTEM_PASSWORD=${KIBANA_SYSTEM_PASSWORD:-}
+    entrypoint:
+      - /bin/sh
+      - -c
+      # Retried for up to 5 min: Elasticsearch answers 503 here until its
+      # security index is up. 401 means .env's ELASTIC_PASSWORD isn't the one
+      # Elasticsearch stored on its first start.
+      - 'for i in $$(seq 60); do c=$$(curl -s -o /dev/null -w "%{http_code}" -u "elastic:$$ELASTIC_PASSWORD" -H "Content-Type: application/json" -X POST http://elasticsearch:9200/_security/user/kibana_system/_password -d "{\"password\":\"$$KIBANA_SYSTEM_PASSWORD\"}"); [ "$$c" = 200 ] && echo "kibana_system password set" && exit 0; [ "$$c" = 401 ] && echo "elastic-setup: Elasticsearch refused ELASTIC_PASSWORD from .env" >&2 && exit 1; sleep 5; done; echo "elastic-setup: Elasticsearch not ready after 5 min (last HTTP $$c)" >&2; exit 1'
+    depends_on:
+      - elasticsearch
+    restart: "no"
+    networks:
+      - deeptempo-network
     profiles:
       - elastic
 
@@ -1476,10 +1508,13 @@ services:
     hostname: kibana
     environment:
       - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      - ELASTICSEARCH_USERNAME=kibana_system
+      - ELASTICSEARCH_PASSWORD=${KIBANA_SYSTEM_PASSWORD:-}
     ports:
-      - "127.0.0.1:5601:5601"   # Web UI
+      - "127.0.0.1:5601:5601"   # Web UI; log in as elastic
     depends_on:
-      - elasticsearch
+      elastic-setup:
+        condition: service_completed_successfully
     restart: unless-stopped
     networks:
       - deeptempo-network
