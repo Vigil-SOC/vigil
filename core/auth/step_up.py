@@ -331,6 +331,7 @@ def confirm(
     settle: bool = True,
     method_change: bool = False,
     sso_proof: Optional[str] = None,
+    while_locked: bool = False,
 ) -> str:
     """Check it is still the person, or raise. Returns the factor that held.
 
@@ -348,6 +349,8 @@ def confirm(
     ``method_change``: adding or changing a sign-in method. For a person who signs
     in only through the provider, ``sso_proof`` from confirming there stands in for
     the password, and a password is never taken (#4756).
+    ``while_locked``: the account is locked and this checks the person to end their
+    own sign-ins: a correct code passes, and no window opens (it is still recorded).
     A sign-in a new password sign-in would now be refused ends first, before any
     of this, and counts nothing (#4841).
     """
@@ -379,7 +382,9 @@ def confirm(
             )
         except security_keys.KeyRefused as exc:
             problem = BAD_STRONG if strong else str(exc)
-    elif needs_code and not AuthService.verify_mfa_code(user.user_id, code, session):
+    elif needs_code and not AuthService.verify_mfa_code(
+        user.user_id, code, session, while_locked=while_locked
+    ):
         problem = BAD_STRONG if strong else BAD_CODE
 
     kind = _factor(via_proof=via_proof, assertion=assertion, needs_code=needs_code)
@@ -394,7 +399,7 @@ def confirm(
                 sign_in_id,
                 source,
                 strong=strong,
-                window=not provider_only(session, user),
+                window=not (while_locked or provider_only(session, user)),
                 factor=kind,
             )
         return kind
