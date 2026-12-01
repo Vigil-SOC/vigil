@@ -22,6 +22,7 @@ from core.integrations.health import polled_federation_id
 from core.integrations.readiness import NOT_READY, READY, evaluate
 from core.platform.process_health import ProcessHealth
 from core.reporting import capped_recheck, day1, parallel_run_pull, production, proof
+from core.reporting.parallel_run_pull import SWEEP_SECONDS
 from core.storage import source_health
 from core.storage.models import IntegrationConfig, SourceHealth
 from core.storage.unit_of_work import unit_of_work
@@ -29,7 +30,6 @@ from core.time import utcnow
 
 logger = logging.getLogger(__name__)
 
-SWEEP_SECONDS = 3600
 FIRST_SWEEP_SECONDS = 60
 RECHECK_AFTER = timedelta(hours=24)
 # Advisory lock key. Distinct from the dormancy sweep's.

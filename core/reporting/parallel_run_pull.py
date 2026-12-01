@@ -36,6 +36,8 @@ _VENDOR = {
 }
 _REASON_MAX = 300
 UNFINISHED = "The pull did not finish."
+# The readiness sweep's interval: an UNFINISHED row younger than this is still in flight.
+SWEEP_SECONDS = 3600
 
 
 def pullable(source: str) -> Optional[str]:
