@@ -1,6 +1,6 @@
 import { InfoTip } from '../../shared/InfoTip'
 import { figureOf, share, type Figure } from './ProductionFigures'
-import { PoolRow, poolOf, type Pool } from './PairingSection'
+import { PoolRow, poolOf, sinceLine, sinceOf, type Pool } from './PairingSection'
 import { reportStamp } from './stamp'
 
 type LeftOut = { key: string; label: string; count: number; definition: string }
@@ -33,7 +33,8 @@ type Cost = {
   windowName: string
   notChecked: string | null
 }
-type Paired = {
+type PairedRun = {
+  runId: string
   runStart: string
   runEnd: string
   speedNone: string | null
@@ -44,6 +45,8 @@ type Paired = {
   unreachedDefinition: string
   unreached: number
 }
+// One entry per frozen run with tickets, or a single line saying why there is none.
+type Paired = { none: string | null; runs: PairedRun[] }
 type Body = {
   notChecked: string | null
   windowName: string
@@ -135,55 +138,79 @@ function costOf(value: unknown): Cost | null {
   }
 }
 
-function pairedOf(value: unknown): Paired | null {
-  if (!isRecord(value)) return null
+function pairedRunOf(value: unknown): PairedRun[] {
+  if (!isRecord(value)) return []
   const window = isRecord(value.window) ? value.window : {}
   const speed = isRecord(value.speed) ? value.speed : {}
   const pools = isRecord(speed.pools) ? speed.pools : {}
   const unreached = isRecord(value.unreached) ? value.unreached : {}
-  return {
-    runStart: text(window.start) ?? '',
-    runEnd: text(window.end) ?? '',
-    speedNone: text(speed.none),
-    speedDefinition: text(speed.definition) ?? '',
-    pools: [pools.triage, pools.cases].flatMap(poolOf),
-    casesNote: text(speed.cases_note),
-    unreachedNone: text(unreached.none),
-    unreachedDefinition: text(unreached.definition) ?? '',
-    unreached: num(unreached.count) ?? 0,
-  }
+  return [
+    {
+      runId: text(value.run_id) ?? '',
+      runStart: text(window.start) ?? '',
+      runEnd: text(window.end) ?? '',
+      speedNone: text(speed.none),
+      speedDefinition: text(speed.definition) ?? '',
+      pools: [pools.triage, pools.cases].flatMap(poolOf),
+      casesNote: text(speed.cases_note),
+      unreachedNone: text(unreached.none),
+      unreachedDefinition: text(unreached.definition) ?? '',
+      unreached: num(unreached.count) ?? 0,
+    },
+  ]
+}
+
+function pairedOf(value: unknown): Paired | null {
+  if (!isRecord(value)) return null
+  const since = sinceOf(value.none_since)
+  // A record from before per-run lines holds one run's lines at the top.
+  const runs = Array.isArray(value.runs) ? value.runs.flatMap(pairedRunOf) : pairedRunOf(value)
+  return { none: since ? sinceLine(since) : text(value.none), runs }
+}
+
+function runName(run: PairedRun): string {
+  return run.runStart ? `the Parallel Run of ${reportStamp(run.runStart)} to ${reportStamp(run.runEnd)}` : 'the Parallel Run'
 }
 
 function PairedBlock({ body }: { body: Paired }) {
-  const run = body.runStart ? `the Parallel Run of ${reportStamp(body.runStart)} to ${reportStamp(body.runEnd)}` : ''
   return (
     <>
       <p className="d1-sub">Speed on the same alerts</p>
-      {body.speedNone ? (
-        <p className="d1-quiet">{body.speedNone}</p>
-      ) : (
-        <>
-          <div className="d1-rows">
-            {body.pools.map((pool) => (
-              <PoolRow key={pool.label} pool={pool} />
-            ))}
-          </div>
-          {body.casesNote && <p className="d1-facts">{body.casesNote}</p>}
-          <p className="d1-facts">
-            {body.speedDefinition} From {run}, which has its own window.
-          </p>
-        </>
-      )}
+      {body.none && <p className="d1-quiet">{body.none}</p>}
+      {body.runs.map((run) => (
+        <div key={run.runId}>
+          {run.speedNone ? (
+            <p className="d1-quiet">{run.speedNone}</p>
+          ) : (
+            <>
+              <div className="d1-rows">
+                {run.pools.map((pool) => (
+                  <PoolRow key={pool.label} pool={pool} />
+                ))}
+              </div>
+              {run.casesNote && <p className="d1-facts">{run.casesNote}</p>}
+              <p className="d1-facts">
+                {run.speedDefinition} From {runName(run)}, which has its own window.
+              </p>
+            </>
+          )}
+        </div>
+      ))}
       <p className="d1-sub">Alerts the old process had not reached</p>
-      {body.unreachedNone ? (
-        <p className="d1-quiet">{body.unreachedNone}</p>
-      ) : (
-        <>
-          <p>{noun(body.unreached, 'alert', 'alerts')}. Measured.</p>
-          <p className="d1-facts">
-            {body.unreachedDefinition} From {run}.
+      {body.none && <p className="d1-quiet">{body.none}</p>}
+      {body.runs.map((run) =>
+        run.unreachedNone ? (
+          <p key={run.runId} className="d1-quiet">
+            {run.unreachedNone}
           </p>
-        </>
+        ) : (
+          <div key={run.runId}>
+            <p>
+              {noun(run.unreached, 'alert', 'alerts')}, from {runName(run)}. Measured.
+            </p>
+            <p className="d1-facts">{run.unreachedDefinition}</p>
+          </div>
+        ),
       )}
     </>
   )
