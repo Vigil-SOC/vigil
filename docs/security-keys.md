@@ -26,7 +26,7 @@ The console's own services keep their own trust settings (`SSL_CERT_FILE`, `REQU
 
 A key is bound to the hostname it was registered at. If `VIGIL_CONSOLE_HOSTNAME` changes, the keys already enrolled no longer answer at the new hostname. They stay listed, and they cannot be used until the hostname is set back.
 
-Someone whose only method is a key signs in with their password and one recovery code until the hostname is set back (see *Require phishing-resistant MFA* below). Choose the hostname before people enrol keys, and keep it stable. After a change, people add their keys again at the new hostname.
+Someone whose only method is a key signs in with their password and one recovery code until the hostname is set back (see *Require phishing-resistant MFA* below). With Require MFA off, nobody except a break-glass account is asked at sign-in, so they sign in with the password alone; a lost key is then recovered through an admin's MFA reset. Choose the hostname before people enrol keys, and keep it stable. After a change, people add their keys again at the new hostname.
 
 ## What "keys unavailable" means
 
@@ -36,7 +36,7 @@ When keys are off, the console shows a "Sign-in methods" line in place of the ke
 - the value is not a bare hostname (it has a scheme, a port, a path, or is an IP address);
 - the hostname is not `localhost` and `VIGIL_COOKIE_SECURE` is `false`, so the console is not served over HTTPS.
 
-It is a setting of the whole install, not of one person. A person who has keys enrolled while they are unavailable signs in with their authenticator app or a recovery code, if they have the app. A person whose only method is a key signs in with their password and one recovery code (see below).
+It is a setting of the whole install, not of one person. A person who has keys enrolled while they are unavailable signs in with their authenticator app or a recovery code, if they have the app. A person whose only method is a key signs in with their password and one recovery code (see below). With Require MFA off, nobody except a break-glass account is asked at sign-in, and a lost factor is recovered through an admin's MFA reset.
 
 ## Require phishing-resistant MFA
 

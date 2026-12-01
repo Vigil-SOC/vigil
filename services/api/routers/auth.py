@@ -1190,14 +1190,18 @@ def login(
         service_account,
         session_policy.policy().require_phishing_resistant,
     )
-    # Whether the account had MFA when the password was given: a recovery below
-    # clears it, and the length rule must still be the one the account signed in under.
-    had_mfa = user.mfa_enabled
     reason = (payload.reason or "").strip()
-    # Check MFA if enabled (a method of any kind: app, recovery codes or a key).
-    # A break-glass account always reaches it, even with two-step turned off.
-    if user.mfa_enabled or marked:
-        if not payload.mfa_code and not payload.webauthn:
+    sent = bool(payload.mfa_code or payload.webauthn)
+    # Whether a second factor is checked: the account holds one and the setting asks
+    # for it (Require MFA off asks nobody, so then only a code sent unasked is
+    # checked), or the account is break-glass, which always reaches it. A recovery
+    # below clears the account's MFA, and the length rule must still be the one
+    # this sign-in got in under, so had_mfa is kept apart from user.mfa_enabled.
+    asked = session_policy.policy().require_mfa != "off"
+    checked = bool(user.mfa_enabled and (asked or sent)) or marked
+    had_mfa = bool(user.mfa_enabled) and checked
+    if checked:
+        if not sent:
             return _mfa_required(session, user, key_required, marked)
         if marked and not reason:
             # Before the code is checked, so nothing is spent or counted.
@@ -1286,7 +1290,9 @@ def login(
     # Past the account's sign-in limit, the oldest open sign-in ends (a service
     # account has none).
     evicted = sign_ins.make_room(session, user.principal_id, limit.sign_in_limit)
-    auth_method = "mfa" if user.mfa_enabled and not app_not_counted else "password"
+    auth_method = (
+        "mfa" if had_mfa and user.mfa_enabled and not app_not_counted else "password"
+    )
     if step_down:
         auth_method = (
             sign_ins.MFA_STEP_DOWN
@@ -1838,7 +1844,9 @@ def _sso_met(
 ) -> Optional[str]:
     """How the provider's word meets MFA for this person (``sign_ins`` value), or
     None: ask for their Vigil factor (epic #4751 decision 6). A person with no
-    factor goes on, and ``setup_needed`` holds them if they are covered."""
+    factor goes on, and ``setup_needed`` holds them if they are covered. Require
+    MFA off asks no one for a factor, so then it is never None."""
+    off = session_policy.policy().require_mfa == "off"
     if met == sign_ins.PROVIDER_PHR:
         return met
     if met == sign_ins.PROVIDER_MFA:
@@ -1848,8 +1856,11 @@ def _sso_met(
             return sign_ins.STEP_DOWN  # the provider's mfa stands in, as the app does
         # Keys required and working: a key holder is asked for it; anyone else
         # goes on and is held at "Add a security key".
-        return None if security_keys.has_keys(session, user.principal_id) else met
-    return None if user.mfa_enabled else sign_ins.NONE
+        # Require MFA off asks no one for a key.
+        if off or not security_keys.has_keys(session, user.principal_id):
+            return met
+        return None
+    return None if user.mfa_enabled and not off else sign_ins.NONE
 
 
 def _sso_arrive(
@@ -2125,32 +2136,41 @@ def sso_finish(
         raise _sso_refused(
             source, sso.Refused("account_deactivated", sso.DEACTIVATED, pid), email
         )
-    if _account_is_locked(user):
-        failed("locked")
-        raise AccountLockedError(user.locked_until)
     key_required = bool(held.get("key_required"))
-    if not payload.mfa_code and not payload.webauthn:
-        return _mfa_required(session, user, key_required)
-    factor = _second_factor(
-        session,
-        user,
-        payload.mfa_code,
-        payload.webauthn,
-        payload.webauthn_challenge,
-        key_required,
-        source,
-        failed,
-    )
-    clear_lock(user)
+    # Read now, not when the provider returned: under Require MFA off no factor is
+    # asked, the lock is no reason to refuse and is left as it is.
+    sent = bool(payload.mfa_code or payload.webauthn)
     met = held.get("met")
-    if factor.step_down:
-        how, provider_time = sign_ins.STEP_DOWN, None
-    elif user.mfa_enabled and not factor.app_not_counted:
-        how, provider_time = sign_ins.VIGIL_FACTOR, None
-    elif met:  # a recovery code took the methods; the provider's mfa still counts
-        how, provider_time = met, claims.get("auth_time")
+    if session_policy.policy().require_mfa == "off" and not sent:
+        factor = _Factor(None, False, False, None)
+        how, provider_time = (
+            (met, claims.get("auth_time")) if met else (sign_ins.NONE, None)
+        )
     else:
-        how, provider_time = sign_ins.NONE, None
+        if _account_is_locked(user):
+            failed("locked")
+            raise AccountLockedError(user.locked_until)
+        if not sent:
+            return _mfa_required(session, user, key_required)
+        factor = _second_factor(
+            session,
+            user,
+            payload.mfa_code,
+            payload.webauthn,
+            payload.webauthn_challenge,
+            key_required,
+            source,
+            failed,
+        )
+        clear_lock(user)
+        if factor.step_down:
+            how, provider_time = sign_ins.STEP_DOWN, None
+        elif user.mfa_enabled and not factor.app_not_counted:
+            how, provider_time = sign_ins.VIGIL_FACTOR, None
+        elif met:  # a recovery code took the methods; the provider's mfa still counts
+            how, provider_time = met, claims.get("auth_time")
+        else:
+            how, provider_time = sign_ins.NONE, None
     match = tuple(held["match"]) if held.get("match") else None
     notes: dict = {"groups": held["groups"]} if held.get("groups") else {}
     if factor.step_down:  # on the trail as login puts it

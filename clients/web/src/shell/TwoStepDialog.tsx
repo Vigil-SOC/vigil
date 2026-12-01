@@ -404,7 +404,7 @@ export default function TwoStepDialog({
                 : 'A 6-digit code from an authenticator app, '}
               {viaSso
                 ? `in addition to signing in at ${provider}. You confirm there first.`
-                : 'in addition to your password.'}
+                : 'in addition to your password. While Require MFA is off, it confirms privileged changes and is not asked at sign-in.'}
             </p>
             {keys && !keysOn && keys.available === false && <KeysUnavailable reason={keys.reason} />}
             {confirmed && passwordField}
@@ -441,8 +441,9 @@ export default function TwoStepDialog({
             />
             {keys && keys.available === false && <KeysUnavailable reason={keys.reason} />}
             <p className="m-0 text-sm text-tx-2 leading-relaxed">
-              If you lose your authenticator, a recovery code lets you sign in once. Regenerating makes
-              the old codes stop working.
+              Signing in asks for it unless Require MFA is off, when it confirms privileged changes and
+              is not asked at sign-in. If you lose your authenticator, a recovery code lets you sign in
+              once, or an administrator can reset it. Regenerating makes the old codes stop working.
             </p>
             <div className="flex flex-wrap justify-end gap-2.5">
               {keysOn && (
