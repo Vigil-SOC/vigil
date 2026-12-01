@@ -13,6 +13,7 @@ import time
 import weakref
 from contextlib import contextmanager
 from dataclasses import astuple, dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Generator, Optional
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
     from core.storage.db_proxy import ProxyConfig
 
 from core.config import get_settings
-from core.secrets import get_secret
+from core.secrets import get_secrets_manager
 
 # Import all models to register them with Base.metadata before create_all().
 # Unused by name, which is the point -- the import is the registration.
@@ -325,10 +326,67 @@ def _refuse_shipped_default(password: str) -> None:
         )
 
 
+# Where the last resolved password came from ("file", "env", ...); None until then.
+_password_source: Optional[str] = None
+_shadow_logged = False
+
+
+def _read_password_file(path: str) -> str:
+    """The password in ``path``, stripped; fatal in every mode if it has none."""
+    try:
+        value = Path(path).read_text().strip()
+    except OSError as exc:
+        value, why = "", f"it could not be read ({exc.strerror or exc})"
+    else:
+        why = "it is empty"
+    if not value:
+        raise MissingPostgresPasswordError(
+            f"POSTGRES_PASSWORD_FILE names {path}, but {why}. The value behind "
+            "it is unset or empty in .env; ./start.sh creates it."
+        )
+    return value
+
+
+def _log_shadowed_pointer(source: str) -> None:
+    """Say once that POSTGRES_PASSWORD_FILE is set but a higher source won."""
+    global _shadow_logged
+    path = os.environ.get("POSTGRES_PASSWORD_FILE")  # noqa: ENV001 - pointer
+    if path and source != "file" and not _shadow_logged:
+        _shadow_logged = True
+        logger.warning(
+            "POSTGRES_PASSWORD_FILE %s is not used: the Postgres password comes "
+            "from %s, which ranks above it.",
+            path,
+            source,
+        )
+
+
+def postgres_password_file() -> Optional[str]:
+    """The POSTGRES_PASSWORD_FILE this process's password came from, else None."""
+    if _password_source is None:
+        try:
+            resolve_postgres_password()
+        except Exception:  # noqa: BLE001 - no password: nothing to forward
+            return None
+    if _password_source != "file":
+        return None
+    return os.environ.get("POSTGRES_PASSWORD_FILE")  # noqa: ENV001 - pointer
+
+
 def resolve_postgres_password() -> str:
-    """The POSTGRES_PASSWORD to connect with; fails closed outside DEV_MODE."""
-    value = get_secret("POSTGRES_PASSWORD")
+    """The POSTGRES_PASSWORD to connect with; fails closed outside DEV_MODE.
+
+    Order: encrypted store, environment, POSTGRES_PASSWORD_FILE, the .env files.
+    """
+    global _password_source
+    path = os.environ.get("POSTGRES_PASSWORD_FILE")  # noqa: ENV001 - pointer
+    value, source = get_secrets_manager().lookup(
+        "POSTGRES_PASSWORD",
+        after_env=(lambda: _read_password_file(path)) if path else None,
+    )
     if value:
+        _password_source = source
+        _log_shadowed_pointer(source)
         _refuse_shipped_default(value)
         return value
     if get_settings().dev_mode:
@@ -336,6 +394,7 @@ def resolve_postgres_password() -> str:
             "POSTGRES_PASSWORD not set; using the published DEV_MODE default. "
             "Do not use this outside development."
         )
+        _password_source = "dev_default"
         return _DEV_MODE_PASSWORD
     raise MissingPostgresPasswordError(
         "POSTGRES_PASSWORD is required when DEV_MODE=false. Set it in the "
@@ -362,6 +421,7 @@ class DatabaseConfig:
             try:
                 self._from_dsn(parse_connection_string(dsn))
                 self.source = "connection_string"
+                _log_shadowed_pointer("POSTGRESQL_CONNECTION_STRING")
             except ValueError as e:
                 logger.error(
                     "Invalid POSTGRESQL_CONNECTION_STRING (%s); using POSTGRES_* env",

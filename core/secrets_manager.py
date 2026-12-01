@@ -20,7 +20,7 @@ import logging
 import os
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from core.config import REPO_ROOT, dotenv_allowed, vigil_path
 from core.exceptions import default_on_error
@@ -627,14 +627,42 @@ class SecretsManager:
         Returns:
             Secret value or default
         """
+        value, _ = self.lookup(key)
+        if value:
+            return value
+        logger.debug("Secret not found in any backend")
+        return default
+
+    def lookup(
+        self,
+        key: str,
+        after_env: Optional[Callable[[], Optional[str]]] = None,
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """``(value, source)`` for ``key``, in ``get``'s order.
+
+        ``after_env`` is a source that ranks just below the environment backend
+        (a ``*_FILE`` pointer); it is read only when nothing above it has the
+        value, and its source is named ``"file"``. Other sources are named by
+        their backend: ``encrypted``, ``env``, ``repo_dotenv``, ``dotenv``,
+        ``keyring``.
+        """
+        names = {
+            self.encrypted_backend: "encrypted",
+            self.env_backend: "env",
+            self.repo_dotenv_backend: "repo_dotenv",
+            self.dotenv_backend: "dotenv",
+            self.keyring_backend: "keyring",
+        }
         for backend in self.read_backends:
             if backend.is_available():
                 value = backend.get(key)
                 if value:
-                    return value
-
-        logger.debug("Secret not found in any backend")
-        return default
+                    return value, names[backend]
+            if backend is self.env_backend and after_env is not None:
+                value = after_env()
+                if value:
+                    return value, "file"
+        return None, None
 
     def set(self, key: str, value: str) -> bool:
         """
