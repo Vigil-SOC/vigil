@@ -6,6 +6,10 @@ subscores: timestamp intervals, connection sizes, hourly histogram shape,
 and duration of activity. The arithmetic mirrors the open-source RITA v5
 scoring engine so scores stay comparable across tools; only Zeek conn.log
 data is required.
+
+A pair that connects at or above the strobe threshold (default 86400, one
+connection per second over a day) is a strobe, not a beacon: it is reported
+with a fixed impact score instead of the four subscores.
 """
 
 from __future__ import annotations
@@ -32,6 +36,8 @@ class BeaconScoringConfig:
     bimodal_outlier_removal: int = 1
     bimodal_min_hours: int = 11
     beacon_time_span_hours: int = 24
+    strobe_threshold: int = 86400
+    strobe_score: float = 0.8
 
     def __post_init__(self) -> None:
         weights = (
@@ -78,12 +84,18 @@ class ConnectionRecord:
 
 @dataclass(frozen=True)
 class ScoredBeacon:
-    """A scored source/destination pair, ready to rank or persist."""
+    """A scored source/destination pair, ready to rank or persist.
+
+    When ``is_strobe`` is set the pair connected at or above the strobe
+    threshold; ``score.score`` holds the fixed impact score and the
+    subscores are zero.
+    """
 
     source: str
     destination: str
     connections: int
     score: BeaconScore
+    is_strobe: bool = False
 
 
 def _round3(value: float) -> float:
@@ -434,6 +446,23 @@ def parse_conn_log_tsv(path: Path | str) -> list[ConnectionRecord]:
     return records
 
 
+def _strobe_score(config: BeaconScoringConfig) -> BeaconScore:
+    """The fixed BeaconScore a strobe pair carries: impact score, no subscores."""
+    return BeaconScore(
+        score=config.strobe_score,
+        timestamp_score=0.0,
+        datasize_score=0.0,
+        histogram_score=0.0,
+        duration_score=0.0,
+        total_hours_seen=0,
+        longest_run_hours=0,
+        timestamp_mode=0,
+        timestamp_mode_count=0,
+        datasize_mode=0,
+        datasize_mode_count=0,
+    )
+
+
 def score_conn_log(
     records: Sequence[ConnectionRecord],
     config: BeaconScoringConfig = DEFAULT_CONFIG,
@@ -449,6 +478,17 @@ def score_conn_log(
 
     scored: list[ScoredBeacon] = []
     for (source, destination), group in grouped.items():
+        if len(group) >= config.strobe_threshold:
+            scored.append(
+                ScoredBeacon(
+                    source,
+                    destination,
+                    len(group),
+                    _strobe_score(config),
+                    is_strobe=True,
+                )
+            )
+            continue
         if len(group) < config.min_connections:
             continue
         try:
@@ -482,12 +522,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     print(f"{'source':<16} {'destination':<16} {'conns':>5} {'score':>5}  subscores")
     for beacon in scored[: args.top]:
-        subs = (
-            f"ts={beacon.score.timestamp_score:.2f} "
-            f"ds={beacon.score.datasize_score:.2f} "
-            f"dur={beacon.score.duration_score:.2f} "
-            f"hist={beacon.score.histogram_score:.2f}"
-        )
+        if beacon.is_strobe:
+            subs = "strobe"
+        else:
+            subs = (
+                f"ts={beacon.score.timestamp_score:.2f} "
+                f"ds={beacon.score.datasize_score:.2f} "
+                f"dur={beacon.score.duration_score:.2f} "
+                f"hist={beacon.score.histogram_score:.2f}"
+            )
         print(
             f"{beacon.source:<16} {beacon.destination:<16} "
             f"{beacon.connections:>5} {beacon.score.score:>5.3f}  {subs}"

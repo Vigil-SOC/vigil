@@ -10,6 +10,7 @@ import math
 import pytest
 
 from core.ingestion.beacon_scoring import (
+    DEFAULT_CONFIG,
     BeaconScoringConfig,
     ConnectionRecord,
     _bimodal_fit_score,
@@ -318,3 +319,51 @@ class TestScoreConnLog:
 
     def test_empty_input(self):
         assert score_conn_log([]) == []
+
+
+class TestStrobes:
+    def test_pair_at_threshold_is_a_strobe(self):
+        config = BeaconScoringConfig(strobe_threshold=5)
+        records = [
+            ConnectionRecord(BASE + i * 10, "10.0.0.1", "93.1.1.1", 100)
+            for i in range(5)
+        ]
+        scored = score_conn_log(records, config)
+        assert len(scored) == 1
+        assert scored[0].is_strobe
+        assert scored[0].score.score == 0.8
+        assert scored[0].score.timestamp_score == 0.0
+
+    def test_pair_below_threshold_is_scored_as_beacon(self):
+        config = BeaconScoringConfig(strobe_threshold=5)
+        records = [
+            ConnectionRecord(BASE + i * 3600, "10.0.0.1", "93.1.1.1", 1000)
+            for i in range(4)
+        ]
+        scored = score_conn_log(records, config)
+        assert len(scored) == 1
+        assert not scored[0].is_strobe
+        assert scored[0].score.timestamp_score == 1.0
+
+    def test_strobe_beats_beacon_in_ranking(self):
+        config = BeaconScoringConfig(strobe_threshold=6)
+        records = [
+            ConnectionRecord(BASE + i * 10, "10.0.0.1", "93.1.1.1", 100)
+            for i in range(6)
+        ]
+        jitter = [0, 41, 130, 7, 220]
+        records += [
+            ConnectionRecord(
+                BASE + i * 900 + jitter[i], "10.0.0.2", "93.2.2.2", 1000
+            )
+            for i in range(5)
+        ]
+        scored = score_conn_log(records, config)
+        assert scored[0].source == "10.0.0.1"
+        assert scored[0].is_strobe
+        assert not scored[1].is_strobe
+        assert scored[0].score.score > scored[1].score.score
+
+    def test_default_threshold_is_one_connection_per_second(self):
+        assert DEFAULT_CONFIG.strobe_threshold == 86400
+        assert DEFAULT_CONFIG.strobe_score == 0.8
