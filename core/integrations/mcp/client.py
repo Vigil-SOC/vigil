@@ -57,8 +57,9 @@ logger = logging.getLogger(__name__)
 
 # Servers whose tool.py reads its config through resolve(), so there is no
 # ${VAR} placeholder to gate on, or whose placeholders a Settings save fills
-# from the integration row rather than the secret store (gcp-secops). Not keyed off descriptor.mcp_server_names: the
-# official "splunk" server shares that descriptor but reads SPLUNK_MCP_URL.
+# from the integration row rather than the secret store (gcp-secops). Not
+# keyed off descriptor.mcp_server_names: the official "splunk" server shares
+# that descriptor but reads SPLUNK_MCP_URL.
 _DESCRIPTOR_GATED = {
     "splunk-selfhosted": (SPLUNK, SPLUNK_SELFHOSTED_REQUIRED),
     "elastic": (ELASTIC, ELASTIC_REQUIRED),
