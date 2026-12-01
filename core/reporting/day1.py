@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 
 from core.audit.retention import view as retention_view
 from core.auth import mfa_coverage, security_keys, session_policy
+from core.auth.csrf_policy import csrf_loosening
 from core.auth.permissions import holders, missing_permission
 from core.config import get_settings, is_demo_mode
 from core.integrations import health
@@ -395,8 +396,6 @@ def _survey_hardening_checks() -> list[dict[str, Any]]:
 
 def _hardening_checks() -> list[dict[str, Any]]:
     # The same test the backend refuses to start on, not a copy of it.
-    from services.api.middleware.csrf import csrf_loosening
-
     settings = get_settings()
     production = settings.environment.strip().lower() == "production"
     named = settings.environment.strip() or "empty"
