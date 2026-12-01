@@ -1,8 +1,12 @@
 import { Link } from 'react-router-dom'
 import { InfoTip } from '../../shared/InfoTip'
 import { figureOf, share, type Figure } from './ProductionFigures'
+import { sinceLine, sinceOf } from './PairingSection'
 import { reportStamp } from './stamp'
 
+// One Parallel Run's independent investigation agreement on a workflow's Cases.
+type RunAgreement = { cases: number; counted: number; apart: number; figures: Figure[] } | null
+type ParallelEntry = { runId: string; start: string; end: string; agreement: RunAgreement }
 type Workflow = {
   id: string
   name: string
@@ -16,6 +20,7 @@ type Workflow = {
   floor: number | null
   heldBy: 'live' | 'replay' | 'raise' | null
   replayStartedAt: string | null
+  parallel: ParallelEntry[]
 }
 type Body = {
   notChecked: string | null
@@ -25,7 +30,7 @@ type Body = {
   restrictedLeftOut: number
   sets: { where: string; cases: string }[]
   measure: string
-  parallelRun: string
+  parallelRun: string | null
   workflows: Workflow[]
 }
 
@@ -74,7 +79,35 @@ function workflowOf(value: unknown): Workflow | null {
     floor: num(value.floor),
     heldBy: heldBy === 'live' || heldBy === 'replay' || heldBy === 'raise' ? heldBy : null,
     replayStartedAt: text(value.replay_started_at),
+    parallel: Array.isArray(value.parallel_runs) ? value.parallel_runs.flatMap(parallelOf) : [],
   }
+}
+
+function parallelOf(value: unknown): ParallelEntry[] {
+  if (!isRecord(value) || typeof value.run_id !== 'string') return []
+  const window = isRecord(value.window) ? value.window : {}
+  const a = isRecord(value.agreement) ? value.agreement : null
+  return [
+    {
+      runId: value.run_id,
+      start: text(window.start) ?? '',
+      end: text(window.end) ?? '',
+      agreement: a && {
+        cases: num(a.pairs) ?? 0,
+        counted: (num(a.agree) ?? 0) + (num(a.vigil_real_analysts_not_real) ?? 0) + (num(a.vigil_not_real_analysts_real) ?? 0),
+        apart: num(a.counted_apart) ?? 0,
+        figures: Array.isArray(a.figures) ? a.figures.flatMap((f) => figureOf(f) ?? []) : [],
+      },
+    },
+  ]
+}
+
+// A string in a record from before per-workflow agreement; else none, or none since the last report.
+function parallelLine(value: unknown): string | null {
+  if (typeof value === 'string') return value || null
+  if (!isRecord(value)) return null
+  const since = sinceOf(value.none_since)
+  return since ? sinceLine(since) : text(value.none)
 }
 
 function readBody(value: unknown): Body | null {
@@ -92,7 +125,7 @@ function readBody(value: unknown): Body | null {
     restrictedLeftOut: num(value.restricted_left_out) ?? 0,
     sets,
     measure: text(value.measure) ?? '',
-    parallelRun: text(value.parallel_run) ?? '',
+    parallelRun: parallelLine(value.parallel_run),
     workflows: Array.isArray(value.workflows)
       ? value.workflows.flatMap((row) => {
           const workflow = workflowOf(row)
@@ -115,6 +148,26 @@ function heldLine(w: Workflow): string {
   }
 }
 
+function ParallelLine({ run }: { run: ParallelEntry }) {
+  const window = `Parallel Run ${reportStamp(run.start)} to ${reportStamp(run.end)}`
+  const a = run.agreement
+  if (!a) return <p className="d1-facts">{window}: no paired Cases. Not in the tally above.</p>
+  return (
+    <div className="d1-facts">
+      <p>
+        {window}, its own window, not in the tally above: {a.cases} paired {a.cases === 1 ? 'Case' : 'Cases'}, {a.counted} where
+        both took a side. Counted apart, where Vigil and the analysts may have read each other: {a.apart}.
+      </p>
+      {a.counted > 0 &&
+        a.figures.map((f) => (
+          <p key={f.label}>
+            {f.label}: {share(f)}. {f.kind === 'estimated' ? 'Estimated' : 'Measured'}.
+          </p>
+        ))}
+    </div>
+  )
+}
+
 function WorkflowRow({ w, model }: { w: Workflow; model: string | null }) {
   return (
     <div className="d1-row">
@@ -132,6 +185,9 @@ function WorkflowRow({ w, model }: { w: Workflow; model: string | null }) {
       {model && w.unattributed > 0 && (
         <p className="d1-facts">{w.unattributed} closes ran under no single model, and are in no model's count.</p>
       )}
+      {w.parallel.map((run) => (
+        <ParallelLine key={run.runId} run={run} />
+      ))}
     </div>
   )
 }

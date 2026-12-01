@@ -64,6 +64,7 @@ type Run = {
   end: string
   cutoff: string
   frozenReason: string | null
+  beforeStart: string | null
   alerts: number
   triage: Record<string, number>
   firstVerdict: { n: number; medianSeconds: number | null }
@@ -86,7 +87,9 @@ type Run = {
   investigationNote: string | null
   textNote: string | null
 }
-type Body = { notChecked: string | null; runs: Run[] }
+type Body = { notChecked: string | null; runs: Run[]; since: Since | null }
+/** The latest frozen run, when none froze since the last Proof Report, and the record that showed it. */
+export type Since = { runStart: string; runEnd: string; shownAt: string | null }
 
 const TIP = {
   source: "A Parallel Run's analyst tickets, paired with the alerts Vigil stored from the run's sources in the run's window",
@@ -238,6 +241,7 @@ function runOf(value: unknown): Run[] {
       end: text(window.end) ?? '',
       cutoff: text(window.cutoff) ?? '',
       frozenReason: text(value.freeze_reason),
+      beforeStart: text(value.before_start),
       alerts: num(vigil.alerts) ?? 0,
       triage: counts(vigil.triage),
       firstVerdict: { n: num(first.n) ?? 0, medianSeconds: num(first.median_seconds) },
@@ -278,7 +282,22 @@ function runOf(value: unknown): Run[] {
 
 function readBody(value: unknown): Body | null {
   if (!isRecord(value)) return null
-  return { notChecked: text(value.not_checked), runs: Array.isArray(value.runs) ? value.runs.flatMap(runOf) : [] }
+  return {
+    notChecked: text(value.not_checked),
+    runs: Array.isArray(value.runs) ? value.runs.flatMap(runOf) : [],
+    since: sinceOf(value.none_since),
+  }
+}
+
+export function sinceOf(value: unknown): Since | null {
+  if (!isRecord(value)) return null
+  const window = isRecord(value.window) ? value.window : {}
+  return { runStart: text(window.start) ?? '', runEnd: text(window.end) ?? '', shownAt: text(value.shown_at) }
+}
+
+export function sinceLine(s: Since): string {
+  const shown = s.shownAt ? `, shown in the Proof Report of ${reportStamp(s.shownAt)}` : ''
+  return `No Parallel Run froze since the last Proof Report. The latest is the run of ${reportStamp(s.runStart)} to ${reportStamp(s.runEnd)}${shown}; it is not paired again.`
 }
 
 export function seconds(total: number): string {
@@ -446,6 +465,7 @@ function RunBlock({ run }: { run: Run }) {
       <p className="d1-sub">
         Parallel Run {reportStamp(run.start)} to {reportStamp(run.end)}
         {run.inProgress ? `, ${run.label}` : ''}
+        {run.beforeStart ? `, began before Production Start ${reportStamp(run.beforeStart)}` : ''}
       </p>
       <p>
         Vigil stored {noun(run.alerts, 'alert', 'alerts')} from its sources in the window
@@ -543,7 +563,10 @@ export function PairingSection({ evidence, title = "The analysts' tickets beside
       </div>
       {!body && <p className="d1-quiet">Nothing to report in this section.</p>}
       {body?.notChecked && <p>{body.notChecked}</p>}
-      {body && !body.notChecked && body.runs.length === 0 && <p className="d1-quiet">No Parallel Run has been started.</p>}
+      {body?.since && <p className="d1-quiet">{sinceLine(body.since)}</p>}
+      {body && !body.notChecked && !body.since && body.runs.length === 0 && (
+        <p className="d1-quiet">No Parallel Run has been started.</p>
+      )}
       {body?.runs.map((run) => <RunBlock key={run.runId} run={run} />)}
       <p className="d1-facts">
         Outside a Parallel Run, Vigil's time to first verdict and to close, per source, is in the section "Time to first verdict and time

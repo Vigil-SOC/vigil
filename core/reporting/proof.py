@@ -219,14 +219,25 @@ def build(facts: dict[str, Any], window_end: datetime) -> dict[str, Any]:
     """The Proof set that is switched on. Each module covers the start in force to now."""
     started_at = facts["started_at"]
     end = _iso(window_end)
+    runs = parallel_runs(window_end)
     evidence: dict[str, Any] = {
         "proof": {
             **facts,
             "window": {"start": started_at, "end": end},
-            "parallel_runs": parallel_runs(window_end),
+            "parallel_runs": runs,
         }
     }
     disabled = disabled_module_ids()
+    # The one list of runs, paired once, before the track record and value read it.
+    pairing = None
+    if PAIRING.id not in disabled:
+        ids = [r["run_id"] for r in runs["frozen"]]
+        if runs["not_final"] is not None:
+            ids.append(runs["not_final"]["run_id"])
+        pairing = produce_pairing(
+            ids, window_end, None if runs["frozen"] else lambda: _last_shown(window_end)
+        )
+        _mark_before_start(pairing, started_at)
     modules: list[str] = []
     for module_id in PROOF_MODULES:
         if module_id in disabled:
@@ -246,21 +257,62 @@ def build(facts: dict[str, Any], window_end: datetime) -> dict[str, Any]:
         elif module_id == DELIVERY.id:
             evidence[module_id] = delivery(window_end)
         elif module_id == TRACK_RECORD.id:
-            evidence[module_id] = track_record(window_end)
+            evidence[module_id] = track_record(window_end, pairing)
         elif module_id == PAIRING.id:
             # Its own windows: each Parallel Run's, not the report's.
-            evidence[module_id] = produce_pairing(window_end)
+            evidence[module_id] = pairing
         elif module_id == VALUE.id:
             # Its own window: no start falls back to the latest frozen Parallel Run.
-            evidence[module_id] = value(
-                started_at, window_end, evidence.get(PAIRING.id)
-            )
+            evidence[module_id] = value(started_at, window_end, pairing)
     return {
         "modules": modules,
         "checks": [],
         "evidence": evidence,
         "preface": PREFACE if is_demo_mode() else None,
     }
+
+
+def _mark_before_start(pairing: Any, started_at: Optional[str]) -> None:
+    """Label each run that began before the start in force. Worked out per report, never stored on the run."""
+    start = _parse(started_at)
+    if start is None or not isinstance(pairing, dict):
+        return
+    for run in pairing.get("runs") or []:
+        began = _parse((run.get("window") or {}).get("start"))
+        if began is not None and began < start:
+            run["before_start"] = _iso(start)
+
+
+def _last_shown(window_end: datetime) -> Optional[dict[str, Any]]:
+    """With no run frozen since the previous Proof run: the latest frozen run and the
+    Proof record that first showed it. None when no run has frozen."""
+    with unit_of_work() as session:
+        run = (
+            session.query(ParallelRun)
+            .filter(
+                ParallelRun.frozen_at.isnot(None), ParallelRun.frozen_at <= window_end
+            )
+            .order_by(ParallelRun.frozen_at.desc(), ParallelRun.started_at.desc())
+            .first()
+        )
+        if run is None:
+            return None
+        shown = (
+            session.query(ReportRecord.recorded_at)
+            .join(ReportRun, ReportRecord.run_id == ReportRun.run_id)
+            .filter(
+                ReportRun.trigger.in_(KIND.triggers),
+                ReportRun.started_at >= run.frozen_at,
+                ReportRun.started_at < window_end,
+            )
+            .order_by(ReportRun.started_at)
+            .first()
+        )
+        return {
+            "run_id": run.run_id,
+            "window": {"start": _iso(run.started_at), "end": _iso(run.planned_end)},
+            "shown_at": _iso(shown[0]) if shown is not None else None,
+        }
 
 
 def _run_facts(run: ParallelRun) -> dict[str, Any]:

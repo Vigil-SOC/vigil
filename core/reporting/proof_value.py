@@ -114,7 +114,8 @@ def value(
 
 
 def _paired(pairing: Any) -> dict[str, Any]:
-    """Speed on the same alerts, and the alerts the old process had not reached."""
+    """Speed on the same alerts, and the alerts the old process had not reached: one
+    entry per frozen run with tickets, each with its own window, never pooled."""
     runs = pairing.get("runs") if isinstance(pairing, dict) else None
     if not isinstance(runs, list):
         note = (
@@ -122,19 +123,24 @@ def _paired(pairing: Any) -> dict[str, Any]:
             if isinstance(pairing, dict) and pairing.get("not_checked")
             else _NO_RUN
         )
-        return {"speed": {"none": note}, "unreached": {"none": note}}
-    run = next(
-        (
-            r
-            for r in runs
-            if isinstance(r, dict)
-            and r.get("frozen_at")
-            and isinstance(r.get("tickets"), dict)
-        ),
-        None,
-    )
-    if run is None:
-        return {"speed": {"none": _NO_RUN}, "unreached": {"none": _NO_RUN}}
+        return {"none": note, "runs": []}
+    entries = [
+        _entry(r)
+        for r in runs
+        if isinstance(r, dict)
+        and r.get("frozen_at")
+        and isinstance(r.get("tickets"), dict)
+    ]
+    out: dict[str, Any] = {"runs": entries}
+    if pairing.get("none_since"):
+        # No run froze since the last report: the pairing's own note, in both lines.
+        out["none_since"] = pairing["none_since"]
+    elif not entries:
+        out["none"] = _NO_RUN
+    return out
+
+
+def _entry(run: dict) -> dict[str, Any]:
     time = run.get("time") if isinstance(run.get("time"), dict) else {}
     speed = time.get("speed")
     return {
@@ -153,25 +159,39 @@ def _paired(pairing: Any) -> dict[str, Any]:
 
 
 def present(user_id: str, stored: Any) -> Any:
-    """A reader without ``cases.read`` gets the speed line without the Case pool."""
-    pools = (
-        stored["paired"]["speed"].get("pools")
-        if isinstance(stored, dict)
-        and isinstance(stored.get("paired"), dict)
-        and isinstance(stored["paired"].get("speed"), dict)
-        else None
-    )
-    if not isinstance(pools, dict) or "cases" not in pools:
+    """A reader without ``cases.read`` gets each run's speed line without the Case pool."""
+    paired = stored.get("paired") if isinstance(stored, dict) else None
+    if not isinstance(paired, dict):
+        return stored
+    # A record written before #5500 holds one run's lines at the top.
+    runs = paired.get("runs") if isinstance(paired.get("runs"), list) else [paired]
+    if not any(_has_cases(r) for r in runs):
         return stored
     with unit_of_work() as session:
         if missing_permission(user_id, "cases.read", session) is None:
             return stored
-    speed = {
-        **stored["paired"]["speed"],
-        "pools": {k: v for k, v in pools.items() if k != "cases"},
+    shown = [_without_cases(r) if _has_cases(r) else r for r in runs]
+    if isinstance(paired.get("runs"), list):
+        return {**stored, "paired": {**paired, "runs": shown}}
+    return {**stored, "paired": shown[0]}
+
+
+def _has_cases(entry: Any) -> bool:
+    speed = entry.get("speed") if isinstance(entry, dict) else None
+    pools = speed.get("pools") if isinstance(speed, dict) else None
+    return isinstance(pools, dict) and "cases" in pools
+
+
+def _without_cases(entry: dict) -> dict:
+    speed = entry["speed"]
+    return {
+        **entry,
+        "speed": {
+            **speed,
+            "pools": {k: v for k, v in speed["pools"].items() if k != "cases"},
+            "cases_note": "Cases closed by Vigil alone need cases.read.",
+        },
     }
-    speed["cases_note"] = "Cases closed by Vigil alone need cases.read."
-    return {**stored, "paired": {**stored["paired"], "speed": speed}}
 
 
 def _guard(figure: Any, *args: Any) -> dict[str, Any]:

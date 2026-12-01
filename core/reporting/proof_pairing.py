@@ -25,7 +25,7 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from statistics import median
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -134,10 +134,10 @@ _NO_TRAIL = text("""
 # disposition on a run started on the Case, not deleted, Case not opened from a
 # re-check), for Cases open or closed after the window too, up to ``:bound``.
 _INVESTIGATION = text(f"""
-    SELECT c.case_id, t.disposition, t.ts
+    SELECT c.case_id, t.disposition, t.ts, t.workflow_id
     FROM cases c
     JOIN LATERAL (
-        SELECT e.payload->>'disposition' AS disposition, e.ts
+        SELECT e.payload->>'disposition' AS disposition, e.ts, r.workflow_id
         FROM workflow_runs r
         JOIN agent_events e
           ON e.run_id = CAST(substring(r.run_id FROM {_UUID}) AS uuid)
@@ -195,26 +195,37 @@ def _family(source: str) -> Optional[str]:
     return next((f for f in _LIVE_FIELDS if f in source), None)
 
 
-def produce(window_end: datetime) -> dict[str, Any]:
-    """The body stored at ``evidence["proof.pairing"]``."""
+def produce(
+    run_ids: list[str],
+    window_end: datetime,
+    last_shown: Optional[Callable[[], Optional[dict]]] = None,
+) -> dict[str, Any]:
+    """The body stored at ``evidence["proof.pairing"]``.
+
+    ``run_ids`` are the report's own list: each run frozen since the previous Proof
+    run, then the one not final. Each is paired on its own, never pooled.
+    ``last_shown``, given when none froze since, reads the latest frozen run and
+    the record that showed it, so it is named and not paired again.
+    """
     try:
         now = _naive(window_end)
         with unit_of_work() as session:
-            rows = [
-                run
-                for run in (
-                    session.query(ParallelRun)
-                    .filter(ParallelRun.frozen_at.is_(None))
-                    .first(),
-                    session.query(ParallelRun)
-                    .filter(ParallelRun.frozen_at.isnot(None))
-                    .order_by(ParallelRun.started_at.desc())
-                    .first(),
+            found = {
+                r.run_id: r
+                for r in session.query(ParallelRun).filter(
+                    ParallelRun.run_id.in_(run_ids)
                 )
-                if run is not None
-            ]
+            }
             floors = _floors()
-            return {"runs": [_run(session, run, now, floors) for run in rows]}
+            body: dict[str, Any] = {
+                "runs": [
+                    _run(session, found[i], now, floors) for i in run_ids if i in found
+                ]
+            }
+            since = last_shown() if last_shown is not None else None
+            if since is not None:
+                body["none_since"] = since
+            return body
     except Exception as exc:  # noqa: BLE001 - the other modules still complete
         logger.error("Proof Report could not pair a run: %s", type(exc).__name__)
         return {"not_checked": f"{_READ_FAILED} ({type(exc).__name__})."}
@@ -338,7 +349,7 @@ def _alerts(session: Session, run: ParallelRun, bound: datetime) -> list[dict]:
 
 
 def _cases(session: Session, ids: list[str], bound: datetime) -> dict[str, tuple]:
-    """Per alert, the Case that holds Vigil's newest investigation verdict: ``(case, side, ts)``."""
+    """Per alert, the Case that holds Vigil's newest investigation verdict: ``(case, side, workflow)``."""
     cases: dict[str, set[str]] = defaultdict(set)
     for at in range(0, len(ids), _CHUNK):
         for fid, cid in session.execute(
@@ -350,10 +361,10 @@ def _cases(session: Session, ids: list[str], bound: datetime) -> dict[str, tuple
     wanted = sorted({c for held in cases.values() for c in held})
     verdicts: dict[str, tuple] = {}
     for at in range(0, len(wanted), _CHUNK):
-        for cid, word, ts in session.execute(
+        for cid, word, ts, workflow in session.execute(
             _INVESTIGATION, {"ids": wanted[at : at + _CHUNK], "bound": bound}
         ):
-            verdicts[cid] = (_vigil(word), ts)
+            verdicts[cid] = (_vigil(word), ts, workflow)
     out = {}
     for fid, held in cases.items():
         best = max(
@@ -362,7 +373,7 @@ def _cases(session: Session, ids: list[str], bound: datetime) -> dict[str, tuple
             default=None,
         )
         if best is not None:
-            out[fid] = (best, verdicts[best][0])
+            out[fid] = (best, verdicts[best][0], verdicts[best][2])
     return out
 
 
@@ -382,7 +393,9 @@ def _run(
     alerts = [a for a in alerts if a["id"] not in hidden]
     held = _cases(session, [a["id"] for a in alerts], bound)
     for a in alerts:
-        a["case"], a["investigation"] = held.get(a["id"], (None, None))
+        a["case"], a["investigation"], a["workflow"] = held.get(
+            a["id"], (None, None, None)
+        )
     seconds = [
         (a["first"] - a["made"]).total_seconds()
         for a in alerts
@@ -462,6 +475,7 @@ def _pair(
                 p["case"],
                 {
                     "i": p["investigation"],
+                    "workflow": p["workflow"],
                     "statuses": [],
                     "copy": False,
                     "elastic": [],
@@ -505,6 +519,8 @@ def _pair(
             start,
             end,
         ),
+        # Per investigate workflow, for the track record: counts only, no case id.
+        "by_workflow": _by_workflow(cases, start, end),
         # Elastic Cases whose status-change time Vigil has no record of.
         "independence": {
             "elastic_cases_no_status_time": no_time,
@@ -549,6 +565,27 @@ def _pair(
             for p in shown[:PAIR_CAP]
         ],
         "pairs_total": len(pairs),
+    }
+
+
+def _by_workflow(cases: dict[str, dict], start: datetime, end: datetime) -> dict:
+    """Each workflow's independent investigation agreement. A Case counted apart
+    in any group is left out of the figures and counted."""
+    held: dict[str, list[dict]] = defaultdict(list)
+    for c in cases.values():
+        if c["workflow"]:
+            held[c["workflow"]].append(c)
+    return {
+        wid: {
+            **_tally(
+                [(c["i"], c["analysts"]) for c in mine if not c["group"]],
+                "Case",
+                start,
+                end,
+            ),
+            "counted_apart": sum(1 for c in mine if c["group"]),
+        }
+        for wid, mine in held.items()
     }
 
 
@@ -1056,13 +1093,16 @@ def present(user_id: str, stored: Any) -> dict[str, Any]:
             _present_run(session, run, cases_ok, text_ok, reader)
             for run in stored["runs"]
         ]
-    return {"runs": runs}
+    return {**stored, "runs": runs}
 
 
 def _present_run(
     session: Session, run: dict, cases_ok: bool, text_ok: bool, reader: Any
 ) -> dict[str, Any]:
     shown = dict(run)
+    if not cases_ok:
+        # Per-workflow investigation agreement is the track record's, gated as it is.
+        shown.pop("by_workflow", None)
     speed = (run.get("time") or {}).get("speed")
     if not cases_ok and isinstance(speed, dict):
         # The Case pool is a Case close: the same reader gate as the Case verdicts.

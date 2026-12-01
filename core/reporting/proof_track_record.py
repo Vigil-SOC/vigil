@@ -45,7 +45,7 @@ _MEASURE = (
     f" from {MIN_JUDGED}. Under {MIN_JUDGED} scored closes nothing is judged."
     " A sampled false-close rate is not read here."
 )
-_PARALLEL = "Parallel Run agreement: not available yet"
+_NO_RUN = "No frozen Parallel Run was paired in this report."
 _SETS = (
     {"where": "This report", "cases": "Cases that name no readers"},
     {"where": "Settings", "cases": "Cases the person viewing may read"},
@@ -55,20 +55,45 @@ _SETS = (
 _LEFT_OUT = frozenset({"re-decision"})
 
 
-def track_record(window_end: datetime) -> dict[str, Any]:
-    """The body stored at ``evidence["proof.track_record"]``."""
+def track_record(window_end: datetime, pairing: Any = None) -> dict[str, Any]:
+    """The body stored at ``evidence["proof.track_record"]``.
+
+    ``pairing`` is the stored ``proof.pairing`` body of the same report: each
+    workflow's Parallel Run agreement is read from it, beside the tally, never in it.
+    """
     end = _parse(window_end)
     if end is None:
         return {"not_checked": _NO_WINDOW}
     try:
         with unit_of_work() as session:
-            return _record(session, end)
+            return _record(session, end, pairing)
     except Exception as exc:  # noqa: BLE001 - this module only; the report continues
         logger.error("proof track record could not be read: %s", type(exc).__name__)
         return {"not_checked": _READ_FAILED}
 
 
-def _record(session: Session, end: datetime) -> dict[str, Any]:
+def _paired_runs(pairing: Any) -> list[dict]:
+    """The report's frozen runs with tickets, each with its per-workflow agreement."""
+    runs = pairing.get("runs") if isinstance(pairing, dict) else None
+    return [
+        r
+        for r in runs or []
+        if isinstance(r, dict)
+        and r.get("frozen_at")
+        and isinstance(r.get("tickets"), dict)
+    ]
+
+
+def _parallel(pairing: Any) -> dict[str, Any]:
+    """When the report pairs no frozen run: the one line saying so."""
+    if isinstance(pairing, dict) and pairing.get("none_since"):
+        return {"none_since": pairing["none_since"]}
+    if isinstance(pairing, dict) and pairing.get("not_checked"):
+        return {"none": pairing["not_checked"]}
+    return {"none": _NO_RUN}
+
+
+def _record(session: Session, end: datetime, pairing: Any) -> dict[str, Any]:
     start = end - AGREEMENT_WINDOW
     rows = list(session.execute(_CLOSURE_VERDICTS, {"start": start, "end": end}))
     dropped = _restricted(session, {row.case_id for row in rows})
@@ -78,6 +103,7 @@ def _record(session: Session, end: datetime) -> dict[str, Any]:
     model = investigation_model()
     stored, _found = read_stored_ceiling()
     managed = _managed()
+    runs = _paired_runs(pairing)
     workflows = []
     for workflow in WorkflowsService().list_workflows():
         wid = workflow.get("id")
@@ -96,6 +122,8 @@ def _record(session: Session, end: datetime) -> dict[str, Any]:
                 end,
             )
         )
+        if runs:
+            workflows[-1]["parallel_runs"] = [_run_entry(run, wid) for run in runs]
     return {
         "window_start": _iso(start),
         "window_end": _iso(end),
@@ -103,8 +131,25 @@ def _record(session: Session, end: datetime) -> dict[str, Any]:
         "restricted_left_out": dropped,
         "sets": list(_SETS),
         "measure": _MEASURE,
-        "parallel_run": _PARALLEL,
+        # Kept apart from the 30-day tally; per workflow when a frozen run was paired.
+        "parallel_run": None if runs else _parallel(pairing),
         "workflows": workflows,
+    }
+
+
+def _run_entry(run: dict, wid: str) -> dict[str, Any]:
+    """One run's agreement on this workflow's Cases, with the run's own window."""
+    tally = (run.get("by_workflow") or {}).get(wid)
+    return {
+        "run_id": run.get("run_id"),
+        "window": run.get("window"),
+        # None: the workflow had no paired Case in this run.
+        "agreement": (
+            tally
+            if isinstance(tally, dict)
+            and (tally.get("pairs") or tally.get("counted_apart"))
+            else None
+        ),
     }
 
 
