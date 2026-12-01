@@ -69,7 +69,6 @@ _CATALOG_ONLY_SECRET_FIELDS: Mapping[str, tuple[str, ...]] = {
     "loglm": ("mint_secret", "mcp_token"),
     "gcp-threat-intel": ("api_key",),
     "firecrawl": ("api_key",),
-    "cribl-stream": ("password",),
 }
 
 
@@ -95,6 +94,15 @@ _ENV_VAR_OVERRIDES: Mapping[str, Mapping[str, str]] = {
     # env.example, the Helm chart and mcp-config.json spell the VStrike
     # endpoint VSTRIKE_BASE_URL, not the canonical VSTRIKE_URL.
     "vstrike": {"url": "VSTRIKE_BASE_URL"},
+    # @pebbletek/cribl-mcp reads CRIBL_*, not CRIBL_STREAM_*.
+    "cribl-stream": {
+        "server_url": "CRIBL_BASE_URL",
+        "auth_type": "CRIBL_AUTH_TYPE",
+        "username": "CRIBL_USERNAME",
+        "password": "CRIBL_PASSWORD",
+        "client_id": "CRIBL_CLIENT_ID",
+        "client_secret": "CRIBL_CLIENT_SECRET",
+    },
 }
 
 
@@ -192,6 +200,8 @@ ENV_CREDENTIAL_NAMES: frozenset[str] = frozenset(
         "CAPE_SANDBOX_API_KEY",
         "CLOUDFORCE_ONE_API_TOKEN",
         "CLOUDY_WEBHOOK_SECRET",
+        "CRIBL_CLIENT_ID",
+        "CRIBL_CLIENT_SECRET",
         "CRIBL_PASSWORD",
         "CRIBL_USERNAME",
         "CROWDSTRIKE_CLIENT_ID",
