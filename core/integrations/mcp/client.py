@@ -47,6 +47,7 @@ from core.integrations.mcp.service import MCPService
 from core.integrations.netbox.descriptor import NETBOX, NETBOX_REQUIRED
 from core.integrations.opencti.descriptor import OPENCTI, OPENCTI_REQUIRED
 from core.integrations.opensearch.descriptor import OPENSEARCH, OPENSEARCH_REQUIRED
+from core.integrations.sentinelone.descriptor import SENTINELONE, SENTINELONE_REQUIRED
 from core.integrations.splunk.descriptor import SPLUNK, SPLUNK_SELFHOSTED_REQUIRED
 from core.integrations.wazuh.descriptor import WAZUH, WAZUH_REQUIRED
 from core.secrets import get_secret
@@ -64,6 +65,7 @@ _DESCRIPTOR_GATED = {
     "wazuh": (WAZUH, WAZUH_REQUIRED),
     "opencti": (OPENCTI, OPENCTI_REQUIRED),
     "netbox": (NETBOX, NETBOX_REQUIRED),
+    "sentinelone": (SENTINELONE, SENTINELONE_REQUIRED),
 }
 
 

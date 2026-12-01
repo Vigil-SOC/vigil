@@ -6,6 +6,9 @@ from core.integrations._base.descriptor import (
     register_descriptor,
 )
 
+# The saved URL is not a secret, so the dormancy gate reads it off the integration.
+SENTINELONE_REQUIRED = ("api_url", "api_token")
+
 SENTINELONE = register_descriptor(
     IntegrationDescriptor(
         id="sentinelone",

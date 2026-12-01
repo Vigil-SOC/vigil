@@ -40,8 +40,15 @@ def valid_label(label: str) -> bool:
 
 
 MAX_TOOL_NAME = 64
-# falcon-mcp reads these names; the base launch's ${VAR}s include them.
-FALCON_ENV = {"client_id": "FALCON_CLIENT_ID", "base_url": "FALCON_BASE_URL"}
+# Field -> the name a launched server reads it under, where that is not the
+# saved <ID>_<FIELD> name (falcon-mcp, purple-mcp). Copied into its env at launch.
+LAUNCH_ENV = {
+    "crowdstrike": {"client_id": "FALCON_CLIENT_ID", "base_url": "FALCON_BASE_URL"},
+    "sentinelone": {
+        "api_url": "PURPLEMCP_CONSOLE_BASE_URL",
+        "api_token": "PURPLEMCP_CONSOLE_TOKEN",
+    },
+}
 # A ${VAR} or ${VAR:-default} name in an mcp-config.json value.
 VAR_NAME = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?=[}:])")
 # Placeholders that are path sentinels, not settings.
@@ -121,8 +128,7 @@ def launch_fields(base: str) -> Dict[str, str]:
     if descriptor is None:
         return {}
     out = {env_var_for(base, f.name): f.name for f in descriptor.fields}
-    if base == "crowdstrike":
-        out.update({var: field for field, var in FALCON_ENV.items()})
+    out.update({var: field for field, var in LAUNCH_ENV.get(base, {}).items()})
     return out
 
 
@@ -250,7 +256,8 @@ def instance_refusal(
     for other in other_instances:
         if other != instance_id:
             existing |= set(instance_keys(other).values())
-    existing |= set(FALCON_ENV.values())
+    for names in LAUNCH_ENV.values():
+        existing |= set(names.values())
     own = set(instance_keys(instance_id).values())
     # A name the deployment sets (e.g. WAZUH_SANDBOX_*) would hand the instance
     # a value it was never given. Not os.environ now: a save writes there too.
