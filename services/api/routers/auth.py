@@ -2251,6 +2251,8 @@ def _confirm_it_is_you(
     """
     sid = _session_sid(request)
     source = client_host(request)
+    # A lock keeps ending one's own sign-ins, but the check opens no window.
+    locked = _account_is_locked(user)
     if not trail_events.ready(session):
         step_up.confirm(
             user,
@@ -2261,6 +2263,7 @@ def _confirm_it_is_you(
             assertion=body.assertion,
             challenge=body.challenge,
             source=source,
+            while_locked=locked,
         )
         return
     factor = step_up.confirm(
@@ -2273,9 +2276,14 @@ def _confirm_it_is_you(
         challenge=body.challenge,
         source=source,
         settle=False,
+        while_locked=locked,
     )
     _settle_end_confirmation(
-        user, sid, source, not step_up.provider_only(session, user), factor
+        user,
+        sid,
+        source,
+        not (locked or step_up.provider_only(session, user)),
+        factor,
     )
 
 
@@ -2334,6 +2342,8 @@ def confirm_it_is_you(
 ):
     """Confirm it's you: opens the window the privileged changes read. A wrong
     answer is a 400; the third in a row ends the sign-in (401, never a lock)."""
+    # Refused while locked, before anything the person entered is checked.
+    raise_if_locked(current_user)
     sid = _session_sid(request)
     # Before the provider-only answer: a password sign-in left open when Require
     # single sign-on was turned on ends here, for a person with or without MFA.
@@ -2639,6 +2649,8 @@ def _apply_profile_update(
     changing_email = bool(email) and fold(email) != fold(user.email)
     old_email = user.email if changing_email else None
     if changing_email:
+        # Refused while locked, before the password or code is checked.
+        raise_if_locked(user)
         # Password reset is mailed to the address on the account, so a live
         # session is not enough to point that address somewhere else: the strong
         # check, every time, the confirmation window or not. Without MFA, the
@@ -2772,7 +2784,7 @@ async def update_current_user(
         logger.info(f"User profile updated: {current_user.username}")
         return payload
 
-    except HTTPException:
+    except (HTTPException, AccountLockedError):
         raise
     except Exception as e:
         logger.error(f"Profile update error: {e}")
