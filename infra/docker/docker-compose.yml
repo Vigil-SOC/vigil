@@ -1528,7 +1528,7 @@ services:
   # (Administration → Auth Keys), put it in .env as MISP_API_KEY, then enable
   # the `misp` MCP server. First boot takes several minutes to initialise.
   misp-db:
-    image: mariadb:11.4.14
+    image: mariadb:13.1.2
     container_name: deeptempo-misp-db
     environment:
       - MYSQL_USER=misp
