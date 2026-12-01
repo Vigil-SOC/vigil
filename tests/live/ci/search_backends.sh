@@ -20,9 +20,9 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIVE_ENV_FILE="${LIVE_ENV_FILE:-$HERE/.env.search_backends}"
 
-# Versions: Vigil's compose file runs Elasticsearch 8.15.0 and splunk/splunk;
+# Versions: Vigil's compose file runs Elasticsearch 8.19 and Splunk 10;
 # OpenSearch 2.x is the line its security-analytics findings API targets.
-ELASTIC_IMAGE="${ELASTIC_IMAGE:-docker.elastic.co/elasticsearch/elasticsearch:8.15.0}"
+ELASTIC_IMAGE="${ELASTIC_IMAGE:-docker.elastic.co/elasticsearch/elasticsearch:8.19.26}"
 OPENSEARCH_IMAGE="${OPENSEARCH_IMAGE:-opensearchproject/opensearch:2.17.1}"
 SPLUNK_IMAGE="${SPLUNK_IMAGE:-splunk/splunk:10.0.11}"
 

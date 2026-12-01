@@ -96,6 +96,16 @@ updates:
     labels:
       - "area:infrastructure"
 
+  # The third-party images of docker-compose.yml's optional profiles
+  # (observability, splunk, kafka, elastic, misp, wazuh-sandbox, dev).
+  - package-ecosystem: docker-compose
+    directory: /infra/docker
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    labels:
+      - "area:infrastructure"
+
   - package-ecosystem: npm
     directory: /infra/docker/mcp-packages
     schedule:
