@@ -226,6 +226,20 @@
 * **desktop:** Bifrost's runtime settings (provider keys, virtual keys, budgets, rate limits) now persist in a `bifrost_data` named volume, so they survive quitting the app ([#1452](https://github.com/Vigil-SOC/vigil/issues/1452)). Earlier versions kept them in an anonymous volume that every quit orphaned; those are not migrated, so re-enter any Bifrost settings made in its UI once. Providers seeded from environment variables come back on their own. Reclaim the orphaned volumes with `docker volume prune`.
 * **compose:** Bifrost's request log (`logs.db`) now lives in the `bifrost_data` volume, so gateway log history, cost time series and `recalculate-cost` survive a container recreate ([#1454](https://github.com/Vigil-SOC/vigil/issues/1454)). It was written to `/app/logs.db` in the container's writable layer. Applies to the server and desktop standalone stacks. The config store is untouched, so no volume reset is needed. History already in `/app/logs.db` is not migrated: the first recreate drops it, as every recreate did before. Snapshots still leave `logs.db` out, and a restore moves the live one aside into `.pre-restore-<stamp>` in the Bifrost data directory rather than restoring it.
 
+## 1.2.1 (2026-12-01)
+
+## What's Changed
+* Backport #5454: Fix Production Start Report failing to build with settings checks on by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/5456
+* Backport #5502: Confirm it's you and the email change apply the account lock by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/5503
+* Backport #5514: Release guard: fail a PR into release/** that adds conflict markers by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/5515
+* Backport #5504: Single sign-on: no Confirm it's you window while the account is locked by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/5517
+* Backport #5511: Bump cross-spawn to 7.1.2 in every lockfile that pins it by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/5544
+* Backport #5522: Kafka: stop a consumer whose start failed; keep the ingestor alive after cancelling a stuck consumer task by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/5528
+* Backport #5524: Daemon Splunk poller: search with the adapter's queries so search-time fields arrive by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/5545
+
+
+**Full Changelog**: https://github.com/Vigil-SOC/vigil/compare/v1.2.0...v1.2.1
+
 ## 1.2.0 (2026-11-27)
 
 ## What's Changed
