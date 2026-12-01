@@ -1,5 +1,6 @@
 import { InfoTip } from '../../shared/InfoTip'
 import { figureOf, share, type Figure } from './ProductionFigures'
+import { PoolRow, poolOf, type Pool } from './PairingSection'
 import { reportStamp } from './stamp'
 
 type LeftOut = { key: string; label: string; count: number; definition: string }
@@ -32,6 +33,17 @@ type Cost = {
   windowName: string
   notChecked: string | null
 }
+type Paired = {
+  runStart: string
+  runEnd: string
+  speedNone: string | null
+  speedDefinition: string
+  pools: Pool[]
+  casesNote: string | null
+  unreachedNone: string | null
+  unreachedDefinition: string
+  unreached: number
+}
 type Body = {
   notChecked: string | null
   windowName: string
@@ -40,7 +52,7 @@ type Body = {
   windowLength: string
   takenOff: TakenOff | null
   cost: Cost | null
-  later: string
+  paired: Paired | null
 }
 
 const TIP = {
@@ -48,7 +60,7 @@ const TIP = {
   calculation:
     'A share is of all alerts received. Under 20 it is k of n, and from 20 it is that count with a 95% range. Cost per alert is investigation spend over the alerts given a first verdict in the window.',
   limit:
-    'Nothing is typed in or projected. A person\'s dismissal is not counted as Vigil\'s. Triage spend is not recorded, so the cost is a floor. Alerts on restricted Cases are left out and counted.',
+    'Nothing is typed in or projected. A person\'s dismissal is not counted as Vigil\'s. Triage spend is not recorded, so the cost is a floor. Alerts on restricted Cases are left out and counted. Speed is a ratio only between two closes of the same alert, from a Parallel Run.',
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -123,6 +135,60 @@ function costOf(value: unknown): Cost | null {
   }
 }
 
+function pairedOf(value: unknown): Paired | null {
+  if (!isRecord(value)) return null
+  const window = isRecord(value.window) ? value.window : {}
+  const speed = isRecord(value.speed) ? value.speed : {}
+  const pools = isRecord(speed.pools) ? speed.pools : {}
+  const unreached = isRecord(value.unreached) ? value.unreached : {}
+  return {
+    runStart: text(window.start) ?? '',
+    runEnd: text(window.end) ?? '',
+    speedNone: text(speed.none),
+    speedDefinition: text(speed.definition) ?? '',
+    pools: [pools.triage, pools.cases].flatMap(poolOf),
+    casesNote: text(speed.cases_note),
+    unreachedNone: text(unreached.none),
+    unreachedDefinition: text(unreached.definition) ?? '',
+    unreached: num(unreached.count) ?? 0,
+  }
+}
+
+function PairedBlock({ body }: { body: Paired }) {
+  const run = body.runStart ? `the Parallel Run of ${reportStamp(body.runStart)} to ${reportStamp(body.runEnd)}` : ''
+  return (
+    <>
+      <p className="d1-sub">Speed on the same alerts</p>
+      {body.speedNone ? (
+        <p className="d1-quiet">{body.speedNone}</p>
+      ) : (
+        <>
+          <div className="d1-rows">
+            {body.pools.map((pool) => (
+              <PoolRow key={pool.label} pool={pool} />
+            ))}
+          </div>
+          {body.casesNote && <p className="d1-facts">{body.casesNote}</p>}
+          <p className="d1-facts">
+            {body.speedDefinition} From {run}, which has its own window.
+          </p>
+        </>
+      )}
+      <p className="d1-sub">Alerts the old process had not reached</p>
+      {body.unreachedNone ? (
+        <p className="d1-quiet">{body.unreachedNone}</p>
+      ) : (
+        <>
+          <p>{noun(body.unreached, 'alert', 'alerts')}. Measured.</p>
+          <p className="d1-facts">
+            {body.unreachedDefinition} From {run}.
+          </p>
+        </>
+      )}
+    </>
+  )
+}
+
 function readBody(value: unknown): Body | null {
   if (!isRecord(value)) return null
   const window = isRecord(value.window) ? value.window : {}
@@ -134,7 +200,7 @@ function readBody(value: unknown): Body | null {
     windowLength: text(window.length) ?? '',
     takenOff: takenOffOf(value.taken_off),
     cost: costOf(value.cost),
-    later: text(value.later) ?? '',
+    paired: pairedOf(value.paired),
   }
 }
 
@@ -235,7 +301,7 @@ export function ValueSection({ evidence, title = 'Business value' }: { evidence:
           <p>Covers {window}.</p>
           {body.takenOff && <TakenOffBlock body={body.takenOff} window={window} />}
           {body.cost && <CostBlock body={body.cost} />}
-          {body.later && <p className="d1-facts">{body.later}</p>}
+          {body.paired && <PairedBlock body={body.paired} />}
         </>
       )}
     </section>

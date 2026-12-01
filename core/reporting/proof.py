@@ -252,7 +252,9 @@ def build(facts: dict[str, Any], window_end: datetime) -> dict[str, Any]:
             evidence[module_id] = produce_pairing(window_end)
         elif module_id == VALUE.id:
             # Its own window: no start falls back to the latest frozen Parallel Run.
-            evidence[module_id] = value(started_at, window_end)
+            evidence[module_id] = value(
+                started_at, window_end, evidence.get(PAIRING.id)
+            )
     return {
         "modules": modules,
         "checks": [],

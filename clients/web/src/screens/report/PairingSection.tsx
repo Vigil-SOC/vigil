@@ -24,6 +24,26 @@ type Tally = {
   apart: Record<string, number>
   figures: Figure[]
 }
+export type Pool = {
+  label: string
+  definition: string
+  pairs: number
+  vigilCloses: number
+  closedFirst: number
+  vigilMedian: number | null
+  analystsMedian: number | null
+  ratio: number | null
+  figure: Figure | null
+  why: string | null
+}
+type Median = { definition: string; n: number; median: number | null }
+type Time = {
+  notChecked: string | null
+  analysts: Median & { approximate: Median; apart: Record<string, number> }
+  vigil: Median
+  pools: Pool[]
+  casesNote: string | null
+}
 type SourceRow = { source: string; alerts: number; paired: number; unpaired: number; tickets: number; arrived: boolean; floor: string | null }
 type Run = {
   runId: string
@@ -44,6 +64,7 @@ type Run = {
   triageTally: Tally | null
   caseTally: Tally | null
   openWithVerdict: number
+  time: Time | null
   unpairedAlerts: { count: number; noVerdict: number; noTickets: number }
   quiet: { source: string; from: string; to: string; tickets: number }[]
   sources: SourceRow[]
@@ -84,6 +105,12 @@ const SIDE: Record<string, string> = {
   stored_copy: "Vigil's stored copy may carry the analysts' close",
   write_back: "Vigil's status may have reached the analysts before their close",
 }
+const APART_TIME: Record<string, string> = {
+  open: 'still open',
+  after_cutoff: 'closed after the cut-off',
+  bulk: 'closed in bulk',
+  close_unknown: 'closed at an unknown time',
+}
 const UNPAIRED: Record<string, string> = {
   no_alert_id: 'carries no alert id',
   second_instance: 'its alert is stored under a second instance',
@@ -118,6 +145,42 @@ function tallyOf(value: unknown): Tally | null {
     differed: num(value.differed) ?? 0,
     apart: counts(value.apart),
     figures: Array.isArray(value.figures) ? value.figures.flatMap((f) => figureOf(f) ?? []) : [],
+  }
+}
+
+function medianOf(value: unknown): Median {
+  const v = isRecord(value) ? value : {}
+  return { definition: text(v.definition) ?? '', n: num(v.n) ?? 0, median: num(v.median_seconds) }
+}
+
+export function poolOf(value: unknown): Pool[] {
+  if (!isRecord(value)) return []
+  return [
+    {
+      label: text(value.label) ?? '',
+      definition: text(value.definition) ?? '',
+      pairs: num(value.pairs) ?? 0,
+      vigilCloses: num(value.vigil_closes) ?? 0,
+      closedFirst: num(value.vigil_closed_first) ?? 0,
+      vigilMedian: num(value.vigil_median_seconds),
+      analystsMedian: num(value.analysts_median_seconds),
+      ratio: num(value.ratio),
+      figure: figureOf(value.figure),
+      why: text(value.why),
+    },
+  ]
+}
+
+function timeOf(value: unknown, note?: unknown): Time | null {
+  if (!isRecord(value)) return null
+  const analysts = isRecord(value.analysts) ? value.analysts : {}
+  const speed = isRecord(value.speed) ? value.speed : {}
+  return {
+    notChecked: text(value.not_checked),
+    analysts: { ...medianOf(analysts), approximate: medianOf(analysts.approximate), apart: counts(analysts.apart) },
+    vigil: medianOf(value.vigil),
+    pools: [speed.triage, speed.cases].flatMap(poolOf),
+    casesNote: text(note),
   }
 }
 
@@ -167,6 +230,7 @@ function runOf(value: unknown): Run[] {
       triageTally: tallyOf(value.triage),
       caseTally: tallyOf(value.investigation),
       openWithVerdict: num(value.open_with_verdict) ?? 0,
+      time: timeOf(value.time, isRecord(value.time) ? value.time.cases_note : null),
       unpairedAlerts: { count: num(lone.count) ?? 0, noVerdict: num(lone.no_triage_verdict) ?? 0, noTickets: num(lone.no_tickets_from_source) ?? 0 },
       quiet: Array.isArray(value.quiet)
         ? value.quiet.filter(isRecord).map((q) => ({ source: text(q.source) ?? '', from: text(q.from) ?? '', to: text(q.to) ?? '', tickets: num(q.tickets) ?? 0 }))
@@ -197,10 +261,80 @@ function readBody(value: unknown): Body | null {
   return { notChecked: text(value.not_checked), runs: Array.isArray(value.runs) ? value.runs.flatMap(runOf) : [] }
 }
 
-function seconds(total: number): string {
+export function seconds(total: number): string {
   if (total >= 3600) return `${Math.floor(total / 3600)} h ${Math.floor((total % 3600) / 60)} min`
   if (total >= 60) return `${Math.floor(total / 60)} min`
   return `${total} s`
+}
+
+export function PoolRow({ pool }: { pool: Pool }) {
+  const f = pool.figure
+  return (
+    <div className="d1-row">
+      {pool.pairs === 0 || !f ? (
+        <p>
+          {pool.label}: no ratio. {pool.why}
+        </p>
+      ) : (
+        <p>
+          {pool.label}: Vigil closed first on {share(f)}. {f.kind === 'estimated' ? 'Estimated' : 'Measured'}. Median close: Vigil{' '}
+          {pool.vigilMedian != null ? seconds(pool.vigilMedian) : 'not recorded'}, analysts{' '}
+          {pool.analystsMedian != null ? seconds(pool.analystsMedian) : 'not recorded'}, over {noun(pool.pairs, 'pair', 'pairs')}.
+          {pool.ratio != null && <> The analysts took {pool.ratio}× as long, the median of each alert's two closes.</>}
+        </p>
+      )}
+      <p className="d1-facts">{pool.definition}</p>
+    </div>
+  )
+}
+
+function TimeBlock({ time }: { time: Time }) {
+  if (time.notChecked) return <p>{time.notChecked}</p>
+  const { analysts, vigil } = time
+  const apart = Object.entries(analysts.apart).filter(([, n]) => n > 0)
+  return (
+    <>
+      <p className="d1-sub">Time, side by side, on the paired alerts</p>
+      <div className="d1-rows">
+        <div className="d1-row">
+          <p>
+            The analysts' time to close: {analysts.median != null ? `median ${seconds(analysts.median)}` : 'none with a known time'}{' '}
+            over {noun(analysts.n, 'alert', 'alerts')}. Measured.
+          </p>
+          <p className="d1-facts">{analysts.definition}</p>
+          {apart.length > 0 && (
+            <p className="d1-facts">
+              Counted apart, not in that time: {apart.map(([k, n]) => `${APART_TIME[k] ?? k} ${n}`).join(', ')}.
+            </p>
+          )}
+        </div>
+        {analysts.approximate.n > 0 && (
+          <div className="d1-row">
+            <p>
+              The analysts' time to close, approximate: median{' '}
+              {analysts.approximate.median != null ? seconds(analysts.approximate.median) : 'not recorded'} over{' '}
+              {noun(analysts.approximate.n, 'alert', 'alerts')}. Close time approximate; in no ratio.
+            </p>
+            <p className="d1-facts">{analysts.approximate.definition}</p>
+          </div>
+        )}
+        <div className="d1-row">
+          <p>
+            Vigil's time to first verdict: {vigil.median != null ? `median ${seconds(vigil.median)}` : 'none recorded'} over{' '}
+            {noun(vigil.n, 'alert', 'alerts')}. Measured.
+          </p>
+          <p className="d1-facts">{vigil.definition}</p>
+        </div>
+      </div>
+      <p className="d1-sub">Close to close, the same alert</p>
+      <div className="d1-rows">
+        {time.pools.map((pool) => (
+          <PoolRow key={pool.label} pool={pool} />
+        ))}
+      </div>
+      {time.casesNote && <p className="d1-facts">{time.casesNote}</p>}
+    </>
+  )
 }
 
 function TallyBlock({ tally, title }: { tally: Tally; title: string }) {
@@ -295,6 +429,7 @@ function RunBlock({ run }: { run: Run }) {
             stays independent. {noun(run.noStatusTime, 'Elastic Case has', 'Elastic Cases have')} no recorded status-change time and
             {run.noStatusTime === 1 ? ' is' : ' are'} not counted by the write-back rule.
           </p>
+          {run.time && <TimeBlock time={run.time} />}
           <p>
             Paired, still open at the cut-off, with a Vigil verdict already: {run.openWithVerdict}.
           </p>
@@ -364,6 +499,10 @@ export function PairingSection({ evidence, title = "The analysts' tickets beside
       {body?.notChecked && <p>{body.notChecked}</p>}
       {body && !body.notChecked && body.runs.length === 0 && <p className="d1-quiet">No Parallel Run has been started.</p>}
       {body?.runs.map((run) => <RunBlock key={run.runId} run={run} />)}
+      <p className="d1-facts">
+        Outside a Parallel Run, Vigil's time to first verdict and to close, per source, is in the section "Time to first verdict and time
+        to close" (record production.time).
+      </p>
     </section>
   )
 }
