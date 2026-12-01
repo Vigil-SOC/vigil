@@ -22,7 +22,10 @@
 # digest or tag does not resolve.
 #
 # Env: VIGIL_REGISTRY (default ghcr.io/vigil-soc): where Vigil packages live.
-#      Its host is also passed to the chart as global.imageRegistry.
+#      If its host is not ghcr.io (a mirror), the host is passed to the chart as
+#      global.imageRegistry, which moves every image, third-party included, there.
+#      For ghcr.io it is left unset: the chart already names Vigil images on ghcr.io
+#      and third-party images stay on Docker Hub.
 #      COMMIT (default: git rev-parse HEAD).
 # Needs: helm, docker (compose + buildx), jq, python3 with PyYAML.
 
@@ -41,8 +44,10 @@ fail=0
 err() { echo "error: $*" >&2; fail=1; }
 
 # --- Chart: the image of every container in every rendered pod spec ----------
-helm template vigil "$chart" \
-  --set global.imageRegistry="${registry%%/*}" \
+host=${registry%%/*}
+set_registry=()
+[ "$host" = ghcr.io ] || set_registry=(--set global.imageRegistry="$host")
+helm template vigil "$chart" ${set_registry[@]+"${set_registry[@]}"} \
   --set secrets.postgresPassword=list-owner,secrets.vigilAppPassword=list-app \
   --set medic.enabled=true \
   --set medic.gateway.viewer.username=list-viewer \
@@ -118,7 +123,8 @@ while read -r pkg ref; do
   sources=$(awk -v p="$pkg" -v r="$ref" '$1 == p && $2 == r {print $3}' "$tmp/refs" | sort -u | jq -Rsc 'split("\n") | map(select(. != ""))')
   if [ "$pkg" = - ]; then
     m=$(inspect "$ref") || { err "could not resolve $ref"; continue; }
-    jq -c --arg ref "$ref" --argjson src "$sources" \
+    # Chart and Compose may already pin a digest; name the image without it.
+    jq -c --arg ref "${ref%%@*}" --argjson src "$sources" \
       '{ref: "\($ref)@\(.digest)", name: $ref, vigil: false, digest, platforms, sources: $src}' <<< "$m" >> "$tmp/images"
   else
     digest=$(jq -r --arg p "$pkg" '.[$p] // empty' "$digests")
