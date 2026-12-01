@@ -833,7 +833,9 @@ secrets:
   crowdstrikeClientSecret: ""
   elasticApiKey: ""
   elasticPassword: ""
+  # Cribl Stream: the password for CRIBL_AUTH_TYPE=local, the client secret for cloud.
   criblPassword: ""
+  criblClientSecret: ""
   darktraceWebhookSecret: ""
   vstrikeApiKey: ""
   vstrikeInboundApiKey: ""
@@ -1312,7 +1314,7 @@ splunk:
   enabled: false
   image:
     repository: splunk/splunk
-    tag: "latest"
+    tag: "10.6.2"
     pullPolicy: IfNotPresent
   auth:
     # Pre-created Secret with key SPLUNK_PASSWORD — overrides .password
@@ -1335,7 +1337,7 @@ pgadmin:
   enabled: false
   image:
     repository: dpage/pgadmin4
-    tag: "latest"
+    tag: "9.19.0"
     pullPolicy: IfNotPresent
   auth:
     email: "admin@vigil.local"

@@ -273,7 +273,7 @@ The default set runs the database, cache, gateway, backup, API, and agent layer:
 docker compose --env-file .env -f infra/docker/docker-compose.yml --profile daemon up -d
 ```
 
-**Change a database password.** Postgres keeps the owner password in its volume from the first start, so editing `.env` alone locks the owner out. Edit `POSTGRES_PASSWORD`, `POSTGRES_APP_PASSWORD` or `POSTGRES_AGENT_PASSWORD` in `.env` (keep them all different), then run `./start.sh`: it sets all three in the database from `.env` before anything logs in. Without `start.sh`, set them yourself first, then restart the stack:
+**Change a database password.** Postgres keeps the owner password in its volume from the first start, so editing `.env` alone locks the owner out. Edit `POSTGRES_PASSWORD`, `POSTGRES_APP_PASSWORD` or `POSTGRES_AGENT_PASSWORD` in `.env` (keep them all different), then run `./start.sh`: it sets all three in the database from `.env` before anything logs in. Without `start.sh`, set them yourself first, then bring the stack up on the new values:
 
 ```bash
 docker exec -i deeptempo-postgres psql -U deeptempo -d deeptempo_soc <<'SQL'
@@ -282,6 +282,14 @@ ALTER ROLE vigil_app PASSWORD '<new vigil_app password>';
 ALTER ROLE vigil_agent PASSWORD '<new vigil_agent password>';
 SQL
 ```
+
+The `vigil_app` and `vigil_agent` passwords reach `backend`, `agent-worker`, `agent-serve` (and `soc-daemon` and `llm-worker` with the `daemon` profile) as Compose secret files, so recreate those containers to pick up a change. `docker compose restart` doesn't, because Compose keeps a running container's secret file:
+
+```bash
+docker compose --env-file .env -f infra/docker/docker-compose.yml [--profile daemon] up -d --force-recreate backend agent-worker agent-serve [soc-daemon llm-worker]
+```
+
+This needs Docker Compose v2.6.1 or newer (the standalone `docker-compose` v1 can't build these secrets).
 
 On the host, `./start.sh -d` also runs the daemon (`services/daemon/main.py`), or run it alone against a running stack with `python services/daemon/main.py`.
 
@@ -318,7 +326,7 @@ Without Medic, leave out its `compose.env`, its Compose file and `--profile medi
 
 **On Compose, an image's integrity holds when it is loaded, not when it runs.** Compose starts whatever the tag points at when the container is created, and anyone with Docker on the host can retag it afterwards. Verify each image when you load it (`cosign verify`, see [SECURITY.md](SECURITY.md)), and name it by digest (`ghcr.io/vigil-soc/vigil-backend@sha256:…`) to make a retag visible.
 
-The optional profiles (`dev`, `observability`, `splunk`, `kafka`, `elastic`, `misp`, `wazuh-sandbox`) are not covered: their images keep their fixed references and are pulled from their registries.
+The optional profiles (`dev`, `observability`, `splunk`, `kafka`, `elastic`, `misp`, `wazuh-sandbox`) are not covered: their images are pinned to exact upstream releases, pulled from their registries, and kept current by Dependabot's `docker-compose` updates. After an upgrade, `docker compose pull` and recreate a profile's containers to move them to the new release.
 
 ### Install on Kubernetes
 

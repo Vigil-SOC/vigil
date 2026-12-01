@@ -1,4 +1,40 @@
+import { readFileSync } from "node:fs";
 import type { PoolConfig } from "pg";
+import { logger } from "./log.js";
+
+const log = logger("agent.db");
+
+// Names the source used and the file left unused, never a value.
+function shadowed(source: string): void {
+  const file = process.env["POSTGRES_PASSWORD_FILE"];
+  if (file) log.warn("POSTGRES_PASSWORD_FILE is not used: a higher source supplies the password", { file, source });
+}
+
+// Password order: DATABASE_URL, then a non-empty POSTGRES_PASSWORD, then the file
+// POSTGRES_PASSWORD_FILE names (Compose's secret), trimmed like the Python reader.
+// A missing or empty file is fatal; a pointer a higher source shadows is logged once.
+function postgresPassword(): string | undefined {
+  const value = process.env["POSTGRES_PASSWORD"];
+  if (value !== undefined && value !== "") {
+    shadowed("POSTGRES_PASSWORD");
+    return value;
+  }
+  const file = process.env["POSTGRES_PASSWORD_FILE"];
+  if (!file) return undefined;
+  let fromFile = "";
+  let why = "it is empty";
+  try {
+    fromFile = readFileSync(file, "utf8").trim();
+  } catch (err) {
+    why = `it could not be read (${(err as NodeJS.ErrnoException).code ?? err})`;
+  }
+  if (fromFile === "") {
+    throw new Error(
+      `POSTGRES_PASSWORD_FILE names ${file}, but ${why}. The value behind it is unset or empty in .env; ./start.sh creates it.`,
+    );
+  }
+  return fromFile;
+}
 
 // DATABASE_URL wins when it is set, but a deployed process has no DSN to pass:
 // the chart ships discrete POSTGRES_* vars because Kubernetes `$(VAR)`
@@ -11,7 +47,10 @@ import type { PoolConfig } from "pg";
 // Deployments since #635.
 export function poolConfig(): PoolConfig {
   const url = process.env["DATABASE_URL"];
-  if (url !== undefined && url !== "") return { connectionString: url };
+  if (url !== undefined && url !== "") {
+    shadowed("DATABASE_URL");
+    return { connectionString: url };
+  }
 
   const host = process.env["POSTGRES_HOST"];
   if (host === undefined || host === "") {
@@ -22,7 +61,7 @@ export function poolConfig(): PoolConfig {
     port: Number(process.env["POSTGRES_PORT"] ?? 5432),
     database: process.env["POSTGRES_DB"],
     user: process.env["POSTGRES_USER"],
-    password: process.env["POSTGRES_PASSWORD"],
+    password: postgresPassword(),
   };
 }
 
