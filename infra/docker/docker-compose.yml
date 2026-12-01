@@ -157,6 +157,7 @@ services:
       VIGIL_UPGRADE_ACK_REASON: ${VIGIL_UPGRADE_ACK_REASON:-}
       # On, a published database password is accepted (00_apply.sh, core.upgrade).
       DEV_MODE: ${DEV_MODE:-false}
+      ENVIRONMENT: ${ENVIRONMENT:-development}
     volumes:
       - ${VIGIL_UPGRADE_HOST_DIR:-upgrade_state}:/var/lib/vigil-upgrade
       - ./upgrade-oneshot.sh:/upgrade-oneshot.sh:ro
@@ -244,6 +245,12 @@ services:
       # Whole days, shorter than 12 months (365). Empty keeps 12 months.
       KEY_ROTATION_DAYS: ${KEY_ROTATION_DAYS:-}
       DEV_MODE: ${DEV_MODE:-false}
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      # CSRF and cookies are read by the API only. Defaults equal the code's.
+      VIGIL_COOKIE_SECURE: ${VIGIL_COOKIE_SECURE:-true}
+      VIGIL_CSRF_ENABLED: ${VIGIL_CSRF_ENABLED:-true}
+      VIGIL_CSRF_REPORT_ONLY: ${VIGIL_CSRF_REPORT_ONLY:-false}
+      VIGIL_CSRF_EXEMPT_PATHS: ${VIGIL_CSRF_EXEMPT_PATHS:-}
       # Investigate and compose runs whose start names no wall, in seconds.
       # 60–86400; outside that the API keeps 30 minutes and logs it. Not the
       # autonomous runtime, which stays on the intent anchor above.
@@ -377,6 +384,7 @@ services:
       VIGIL_UPGRADE_ACK_REASON: ${VIGIL_UPGRADE_ACK_REASON:-}
       # On, a published database password is accepted. Inherited by backup-pre-upgrade.
       DEV_MODE: ${DEV_MODE:-false}
+      ENVIRONMENT: ${ENVIRONMENT:-development}
     volumes:
       - ${VIGIL_BACKUP_STATE_DIR:-vigil_home}:/home/vigil/.vigil
       - ${VIGIL_BACKUP_INVESTIGATIONS_DIR:-vigil_investigations}:/app/data/investigations
@@ -465,6 +473,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is empty - run ./start.sh once, which sets it in .env}
       # On, a published database password is accepted, as in backend.
       DEV_MODE: ${DEV_MODE:-false}
+      ENVIRONMENT: ${ENVIRONMENT:-development}
       # Auth imports at start and fail closed without it, as in backend.
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
       # AI
@@ -623,6 +632,7 @@ services:
       - POSTGRES_PASSWORD=${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is empty - run ./start.sh once, which sets it in .env}
       # On, a published database password is accepted, as in backend.
       - DEV_MODE=${DEV_MODE:-false}
+      - ENVIRONMENT=${ENVIRONMENT:-development}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}

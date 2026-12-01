@@ -161,36 +161,45 @@ def _parse_exempt_paths(
     )
 
 
-def refuse_unsafe_csrf_in_production() -> None:
-    """Refuse start-up when ENVIRONMENT=production and a switch undoes CSRF protection.
+def csrf_loosening() -> Optional[str]:
+    """What the settings do to undo CSRF protection, or None when none does.
 
-    Same test and shape as DEV_MODE's refusal. Exempt paths are compared in their
-    normalized form, so a sub-path of an always-exempt prefix is not a loosening.
+    Exempt paths are compared in their normalized form, so a sub-path of an
+    always-exempt prefix is not a loosening. Whatever ENVIRONMENT says.
     """
     settings = get_settings()
-    if settings.environment.strip().lower() != "production":
-        return
     if not settings.vigil_csrf_enabled:
-        problem = "VIGIL_CSRF_ENABLED=false turns CSRF protection off. Set it to true"
-    elif settings.vigil_csrf_report_only:
-        problem = (
+        return "VIGIL_CSRF_ENABLED=false turns CSRF protection off. Set it to true"
+    if settings.vigil_csrf_report_only:
+        return (
             "VIGIL_CSRF_REPORT_ONLY=true logs CSRF violations but lets them "
             "through. Set it to false"
         )
-    else:
-        always = _parse_exempt_paths(None)
-        extra = [
-            p
-            for p in _parse_exempt_paths(settings.vigil_csrf_exempt_paths)
-            if not p.startswith(always)
-        ]
-        if not extra:
-            return
-        problem = (
-            f"VIGIL_CSRF_EXEMPT_PATHS exempts {', '.join(extra)} from CSRF "
-            "checks, which leaves cookie-authenticated routes unprotected. "
-            "Remove those entries"
-        )
+    always = _parse_exempt_paths(None)
+    extra = [
+        p
+        for p in _parse_exempt_paths(settings.vigil_csrf_exempt_paths)
+        if not p.startswith(always)
+    ]
+    if not extra:
+        return None
+    return (
+        f"VIGIL_CSRF_EXEMPT_PATHS exempts {', '.join(extra)} from CSRF "
+        "checks, which leaves cookie-authenticated routes unprotected. "
+        "Remove those entries"
+    )
+
+
+def refuse_unsafe_csrf_in_production() -> None:
+    """Refuse start-up when ENVIRONMENT=production and a switch undoes CSRF protection.
+
+    Same test and shape as DEV_MODE's refusal.
+    """
+    if get_settings().environment.strip().lower() != "production":
+        return
+    problem = csrf_loosening()
+    if problem is None:
+        return
     raise RuntimeError(
         f"{problem}, or unset ENVIRONMENT if this is not a production install "
         "(ENVIRONMENT=production refuses it)."
