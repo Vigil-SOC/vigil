@@ -106,6 +106,9 @@ def propose(
 ) -> str | None:
     """Store a suggestion, replacing the live one for the same setting.
 
+    When the live one already proposes this same change it is updated in
+    place and keeps its id; a different change supersedes it under a new id.
+
     ``medic_unread``: Medic could not be read, so nothing is known about its
     incidents. A held suggestion this replaces passes its hold on, rather than
     the new one coming in open.
@@ -135,6 +138,28 @@ def propose(
             card["check"] = _kept_check(session, key, from_value, to_value)
         if held_incident is None and medic_unread:
             held_incident = _kept_hold(session, key)
+        live = session.execute(
+            select(SupervisorySuggestion)
+            .where(
+                SupervisorySuggestion.setting_key == key,
+                SupervisorySuggestion.state.in_(LIVE),
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        # The same change again: refresh the live row and keep its id, so a page
+        # loaded before this check can still apply or dismiss it.
+        if (
+            live is not None
+            and same_value(live.from_value, from_value)
+            and same_value(live.to_value, to_value)
+        ):
+            live.card = card  # a new dict, so the JSONB column is written
+            live.verb = verb
+            live.fn = fn
+            live.widens_autonomy = widens_autonomy
+            live.state = "held" if held_incident else "open"
+            live.held_incident = held_incident
+            return live.suggestion_id
         session.execute(
             update(SupervisorySuggestion)
             .where(
