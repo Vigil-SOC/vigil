@@ -82,6 +82,7 @@ dc() {
     # Compose refuses to start without all three (`:?`). Fill-only: dc also wraps
     # logs, backups and restores, which must not change a login.
     ensure_postgres_passwords >&2
+    ensure_grafana_password >&2
     local -a medic_files=() medic_env=()
     _dc_medic
     OLLAMA_URL="$(_container_ollama_url)" \
@@ -644,6 +645,20 @@ ensure_postgres_passwords() {
         v="$(env_file_value "$key")"
         [ -z "$v" ] || export "$key=$v"
     done
+}
+
+# Grafana's admin password, per install. Grafana stores it on first start, so
+# env.example's old "admin" is replaced only before then; after, change it with
+# `grafana cli admin reset-admin-password`.
+ensure_grafana_password() {
+    local replace="admin" cur
+    cur="$(env_file_value GRAFANA_PASSWORD)"
+    [ -n "$cur" ] && [ "$cur" != "admin" ] && return 0
+    if ! docker info >/dev/null 2>&1 || docker inspect deeptempo-grafana >/dev/null 2>&1 \
+            || docker volume inspect "${COMPOSE_PROJECT_NAME:-docker}_grafana_data" >/dev/null 2>&1; then
+        replace=""
+    fi
+    _fill_env_secret GRAFANA_PASSWORD "Grafana's admin password" "$replace"
 }
 
 # True when Compose's postgres_data volume (or its container) exists, or
