@@ -978,14 +978,12 @@ class IngestionService:
             except json.JSONDecodeError:
                 logger.warning(f"Invalid entity_context format for {finding_id}")
         if entity_context is None:
+            # A blank cell is no value, so an FQDN-only row stores no dst_ip.
             entity_context = {
-                "src_ip": _first_present(flat, ENTITY_FIELD_ALIASES["src_ip"]),
-                "dst_ip": _first_present(flat, ENTITY_FIELD_ALIASES["dst_ip"]),
-                "src_port": _first_present(flat, ENTITY_FIELD_ALIASES["src_port"]),
-                "dst_port": _first_present(flat, ENTITY_FIELD_ALIASES["dst_port"]),
-                "proto": _first_present(flat, ENTITY_FIELD_ALIASES["proto"]),
-                "raw_features": flat,
+                field: _first_present(flat, ENTITY_FIELD_ALIASES[field]) or None
+                for field in ("src_ip", "dst_ip", "src_port", "dst_port", "proto")
             }
+            entity_context["raw_features"] = flat
 
         return {
             "finding_id": finding_id,
