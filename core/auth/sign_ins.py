@@ -265,9 +265,12 @@ def start(
     mfa_met: Optional[str] = None,
     confirmed_at: Optional[datetime] = None,
     ends_at: Optional[datetime] = None,
+    while_locked: bool = False,
 ) -> SignIn:
     """``confirmed_at``: when the factor that met MFA was given, where that is not
-    now (a provider's auth_time). ``ends_at``: an end sooner than the policy's."""
+    now (a provider's auth_time). ``while_locked``: the account is locked, so the
+    sign-in starts with no Confirm it's you window; ``confirmed_at`` still dates
+    a provider factor. ``ends_at``: an end sooner than the policy's."""
     now = utcnow()
     row = SignIn(
         sign_in_id=sign_in_id,
@@ -286,9 +289,13 @@ def start(
         # sign-in starts it only when the caller passes confirmed_at: Require
         # MFA is off and this person holds no second factor.
         confirmed_at=(
-            (confirmed_at or now)
-            if auth_method in WITH_MFA or mfa_met in MET
-            else confirmed_at if auth_method == "password" else None
+            None
+            if while_locked
+            else (
+                (confirmed_at or now)
+                if auth_method in WITH_MFA or mfa_met in MET
+                else confirmed_at if auth_method == "password" else None
+            )
         ),
     )
     session.add(row)
