@@ -122,10 +122,9 @@ class KafkaIngestor:
             except asyncio.TimeoutError:
                 logger.warning("Kafka consumer did not stop within 30s, cancelling")
                 self._task.cancel()
-                try:
-                    await self._task
-                except Exception:
-                    pass
+                # asyncio.wait doesn't re-raise the task's own cancellation,
+                # while our own cancellation still propagates.
+                await asyncio.wait({self._task})
             except Exception as e:
                 logger.warning("Kafka consumer stop error: %s", e)
         self._task = None
