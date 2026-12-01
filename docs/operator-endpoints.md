@@ -43,7 +43,7 @@ A script can still sign in with a password and use the bearer token the login re
 - Where an admin has set a sign-in limit, it counts toward that limit and a newer sign-in can end it. The limit is off by default.
 - It is bound to the `User-Agent` it signed in with. Send the same one on every call.
 - Every `POST` must pass the CSRF check, unless `VIGIL_CSRF_ENABLED=false` or `VIGIL_CSRF_REPORT_ONLY=true`. The check compares the `X-CSRF-Token` header with the `csrf_token` cookie, so a script can pick any value and send it as both. This applies to the login call too.
-- With two-step sign-in on, the login needs a current `mfa_code`.
+- With two-step sign-in on, the login needs a current `mfa_code`. With Require MFA off, the code is optional: a current one is still checked, a wrong one is refused (401), and a good one records the sign-in as MFA and opens the confirmation window. With no code, the password alone signs in (a break-glass account still needs its code and reason).
 - A privileged write such as `migrate-to-encrypted` asks it to confirm it's you. With Require MFA off, a person with no second factor confirms with their password, and a password sign-in by that person opens the confirmation window. Otherwise, with no two-step sign-in the call is refused until they set it up. With two-step sign-in, the call works only inside the confirmation window: the privileged idle limit, up to 12 hours, or 10 minutes when that limit is 0. After that it is refused until the person confirms again, and the refusal names that length in minutes.
 
 ## `GET /api/config/secrets/status`

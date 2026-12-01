@@ -86,6 +86,18 @@ def without_mfa(session: Session, level: str = "everyone") -> int:
     )
 
 
+def asked_nothing(session: Session) -> int:
+    """The bell's count under "off", which asks no one at sign-in but a break-glass
+    account: every active account, a factor or none, bar the break-glass ones. It
+    leaves ``without_mfa`` alone, which the trail and the Day 1 report keep reading."""
+    return _count(
+        session,
+        "everyone",
+        (sign_ins.PROVIDER_MFA, sign_ins.PROVIDER_PHR, sign_ins.STEP_DOWN),
+        User.break_glass_at.is_(None),
+    )
+
+
 def without_key(session: Session, level: str) -> int:
     """Active accounts ``level`` of require_phishing_resistant covers that hold no
     security key: they can't finish signing in until they add one."""
@@ -98,9 +110,10 @@ def without_key(session: Session, level: str) -> int:
 def _gap() -> int:
     """People without MFA the policy does not yet require it of; 0 at "everyone"."""
     with unit_of_work() as session:
-        if session_policy.policy().require_mfa == "everyone":
+        level = session_policy.policy().require_mfa
+        if level == "everyone":
             return 0
-        return without_mfa(session)
+        return asked_nothing(session) if level == "off" else without_mfa(session)
 
 
 def warning(user: User) -> list[dict[str, str]]:

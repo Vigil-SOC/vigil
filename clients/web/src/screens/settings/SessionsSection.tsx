@@ -68,7 +68,7 @@ const FIELDS: FieldDef[] = [
   },
   {
     key: 'password_min_length', title: 'Password length', unit: 'characters',
-    hint: 'The fewest characters a new password has. One that is "Vigil", the username or the email is still refused, and a higher strength score can need more characters than this. At sign-in a password is rechecked when the person has no MFA and it is shorter than the lower of 15 and this minimum, when it is on the breached list, or when it is past the maximum age. Raising this minimum sends a person without MFA whose password is under that length to a forced change.',
+    hint: 'The fewest characters a new password has. One that is "Vigil", the username or the email is still refused, and a higher strength score can need more characters than this. At sign-in a password is rechecked when the sign-in has no second factor (a person with no MFA, or any sign-in while Require MFA is off) and it is shorter than the lower of 15 and this minimum, when it is on the breached list, or when it is past the maximum age. Raising this minimum sends a person who signs in without a second factor, with a password under that length, to a forced change.',
   },
   {
     key: 'password_min_score', title: 'Password strength', unit: 'of 4',
@@ -111,7 +111,7 @@ const MFA: { value: Mfa; label: string; text: string }[] = [
   { value: 'everyone', label: 'Everyone', text: 'everyone' },
 ]
 const MFA_TITLE = 'Require MFA'
-const MFA_HINT = 'Whose sign-in needs two-step verification. Someone it covers who has none set up is held at setup until they do. Service accounts are never covered. A single sign-on sign-in meets this and phishing-resistant MFA through the provider.'
+const MFA_HINT = 'Whose sign-in needs two-step verification. Off asks nobody at sign-in except a break-glass account, even people who have set it up; their factor still confirms privileged changes. Someone it covers who has none set up is held at setup until they do. Service accounts are never covered. A single sign-on sign-in meets this and phishing-resistant MFA through the provider.'
 const mfaText = (v: string | null | undefined) => MFA.find((m) => m.value === v)?.text ?? String(v)
 const KEYS: { value: Keys; label: string; text: string }[] = [
   { value: 'nobody', label: 'Nobody', text: 'nobody' },
@@ -548,10 +548,13 @@ export default function SessionsSection({ notify }: SectionProps) {
               )}
             </ul>
             {confirm?.without_mfa != null && (
-              <p>{confirm.without_mfa} {confirm.without_mfa === 1 ? 'person' : 'people'} will be able to sign in without MFA.</p>
+              <p>{confirm.without_mfa} {confirm.without_mfa === 1 ? 'person has' : 'people have'} no MFA set up and will be able to sign in without it.</p>
             )}
             {next?.require_mfa === 'off' && saved.require_mfa !== 'off' && (
-              <p>People without MFA will confirm privileged changes and create tokens with their password.</p>
+              <>
+                <p>Nobody will be asked for a second factor at sign-in, except a break-glass account, including people who have set one up. Their password alone will sign them in, so whoever can reset a person’s password, including an administrator who issues a copied reset link, can sign in as them.</p>
+                <p>People without MFA will confirm privileged changes and create tokens with their password.</p>
+              </>
             )}
             {confirm?.without_key != null && <p>{noKeyText(confirm.without_key)}.</p>}
             {saved.unreadable && <p>The stored policy could not be read, so this save replaces whatever it held with the values above and the defaults for every other setting.</p>}
