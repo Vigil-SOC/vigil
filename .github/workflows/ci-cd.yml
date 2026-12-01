@@ -675,10 +675,14 @@ jobs:
             export "$v=placeholder"
           done
           export VIGIL_VERSION=ci
-          for f in infra/docker/docker-compose.yml clients/desktop/standalone/docker-compose.yml; do
-            docker compose -f "$f" config --format json \
-              > "$RUNNER_TEMP/compose-$(basename "$(dirname "$f")").json"
-          done
+          # Distinct values, so the check below can look for them in the render.
+          export POSTGRES_APP_PASSWORD=ci-app-pw POSTGRES_AGENT_PASSWORD=ci-agent-pw
+          # The daemon profile is on for the server file: soc-daemon and llm-worker
+          # are among the five services checked below.
+          docker compose -f infra/docker/docker-compose.yml --profile daemon config \
+            --format json > "$RUNNER_TEMP/compose-docker.json"
+          docker compose -f clients/desktop/standalone/docker-compose.yml config \
+            --format json > "$RUNNER_TEMP/compose-standalone.json"
           python - <<'PY'
           import json
           import os
@@ -744,6 +748,25 @@ jobs:
                   bad.append(f"{path.name}: the backend has no erasure list directory")
               elif not vols or vols[0].get("read_only"):
                   bad.append(f"{path.name}: {where} is not a writable volume on the backend")
+
+          # Compose: the five app services read their database password from a
+          # secret file, never from their environment.
+          server = json.loads((tmp / "compose-docker.json").read_text())
+          for name in ("backend", "soc-daemon", "llm-worker", "agent-worker", "agent-serve"):
+              svc = server["services"].get(name)
+              if svc is None:
+                  bad.append(f"compose: {name} is missing from the daemon-profile render")
+                  continue
+              env = svc.get("environment", {})
+              if "POSTGRES_PASSWORD" in env or any(
+                  w in str(v) for v in env.values() for w in ("ci-app-pw", "ci-agent-pw")
+              ):
+                  bad.append(f"compose: {name} carries a database password in its environment")
+              pointer = env.get("POSTGRES_PASSWORD_FILE", "")
+              secret = pointer.removeprefix("/run/secrets/")
+              used = {s["source"] for s in svc.get("secrets", [])}
+              if not pointer.startswith("/run/secrets/") or secret not in used or secret not in server.get("secrets", {}):
+                  bad.append(f"compose: {name}'s POSTGRES_PASSWORD_FILE ({pointer}) is not a declared secret it uses")
 
           for line in bad:
               print(f"::error::{line}")

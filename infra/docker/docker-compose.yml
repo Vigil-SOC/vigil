@@ -10,9 +10,10 @@ x-agent-env: &agent-env
   - POSTGRES_DB=deeptempo_soc
   # vigil_agent, not vigil_app: the agent tables and nothing else (0081_agent_role).
   - POSTGRES_USER=vigil_agent
-  # Empty, not `:?`: an unset value renders, and the upgrade one-shot
-  # (initdb/00_apply.sh) refuses it before anything logs in as vigil_agent.
-  - POSTGRES_PASSWORD=${POSTGRES_AGENT_PASSWORD:-}
+  # The password is the postgres_agent_password secret, not an environment value
+  # (agent-worker and agent-serve list it). Unset or empty, the upgrade one-shot
+  # (initdb/00_apply.sh) refuses before anything logs in as vigil_agent.
+  - POSTGRES_PASSWORD_FILE=/run/secrets/postgres_agent_password
   - REDIS_URL=redis://redis:6379/0
   # The agent reads REDIS_PASSWORD only beside REDIS_HOST, and the password is
   # never put in a URL, so the parts are named as the Helm chart names them.
@@ -219,7 +220,9 @@ services:
       POSTGRES_PORT: "5432"
       POSTGRES_DB: deeptempo_soc
       POSTGRES_USER: vigil_app
-      POSTGRES_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is empty - run ./start.sh once, which sets it in .env}
+      # A Compose secret, not an environment value: nothing in this container's
+      # environment holds the password. The file is built from POSTGRES_APP_PASSWORD.
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_app_password
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       # Pushed to Bifrost at startup (core/llm/bifrost/admin.py sync_env_provider_keys).
@@ -346,6 +349,8 @@ services:
         condition: service_completed_successfully
       upgrade:
         condition: service_completed_successfully
+    secrets:
+      - postgres_app_password
     restart: unless-stopped
     # Host Ollama: implicit on Docker Desktop, required on native Linux Docker.
     extra_hosts:
@@ -470,7 +475,9 @@ services:
       POSTGRES_PORT: "5432"
       POSTGRES_DB: deeptempo_soc
       POSTGRES_USER: vigil_app
-      POSTGRES_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is empty - run ./start.sh once, which sets it in .env}
+      # A Compose secret, not an environment value: nothing in this container's
+      # environment holds the password. The file is built from POSTGRES_APP_PASSWORD.
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_app_password
       # On, a published database password is accepted, as in backend.
       DEV_MODE: ${DEV_MODE:-false}
       ENVIRONMENT: ${ENVIRONMENT:-development}
@@ -593,6 +600,8 @@ services:
         condition: service_completed_successfully
       upgrade:
         condition: service_completed_successfully
+    secrets:
+      - postgres_app_password
     restart: unless-stopped
     # At least the daemon's SHUTDOWN_GRACE_SECONDS (45) so a restart can drain.
     stop_grace_period: 50s
@@ -629,7 +638,7 @@ services:
       - POSTGRES_PORT=5432
       - POSTGRES_DB=deeptempo_soc
       - POSTGRES_USER=vigil_app
-      - POSTGRES_PASSWORD=${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is empty - run ./start.sh once, which sets it in .env}
+      - POSTGRES_PASSWORD_FILE=/run/secrets/postgres_app_password
       # On, a published database password is accepted, as in backend.
       - DEV_MODE=${DEV_MODE:-false}
       - ENVIRONMENT=${ENVIRONMENT:-development}
@@ -670,6 +679,8 @@ services:
         condition: service_completed_successfully
       upgrade:
         condition: service_completed_successfully
+    secrets:
+      - postgres_app_password
     restart: unless-stopped
     # Host Ollama: implicit on Docker Desktop, required on native Linux Docker.
     extra_hosts:
@@ -713,6 +724,8 @@ services:
         condition: service_completed_successfully
       upgrade:
         condition: service_completed_successfully
+    secrets:
+      - postgres_agent_password
     restart: unless-stopped
     networks:
       - deeptempo-network
@@ -749,6 +762,8 @@ services:
         condition: service_completed_successfully
       upgrade:
         condition: service_completed_successfully
+    secrets:
+      - postgres_agent_password
     restart: unless-stopped
     networks:
       - deeptempo-network
@@ -1614,6 +1629,14 @@ volumes:
 # dc makes an empty placeholder for a missing one, which the gateway treats as
 # absent (a missing file would stop the container from starting).
 secrets:
+  # The database passwords of the five app services, built from .env's values.
+  # An unset POSTGRES_APP_PASSWORD still stops `up` at postgres's `:?` above.
+  # After a password changes, `up -d --force-recreate` them (README); `restart`
+  # keeps the old file.
+  postgres_app_password:
+    environment: POSTGRES_APP_PASSWORD
+  postgres_agent_password:
+    environment: POSTGRES_AGENT_PASSWORD
   medic_gateway_token:
     file: ${VIGIL_MEDIC_SECRETS_DIR:-${HOME:-}/.vigil-medic/secrets}/medic_gateway_token
   medic_viewer_password:
