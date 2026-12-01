@@ -7,6 +7,7 @@ import os
 import re
 from contextlib import contextmanager
 from typing import Any, Dict, Iterable, List, Optional, Union
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
@@ -1455,6 +1456,17 @@ def set_integrations_config(
                     "with 'custom-' and its field names use only a-z, 0-9 and _."
                 ),
             )
+        # The official Splunk MCP server is reached over https only; say so at
+        # save rather than as a connect failure on its row.
+        mcp_url = str((raw_config or {}).get("url") or "").strip()
+        if integration_id == "splunk-mcp" and mcp_url:
+            raw_config["url"] = mcp_url  # stored as checked, not with stray spaces
+            parts = urlsplit(mcp_url)
+            if parts.scheme != "https" or not parts.hostname:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Splunk (Official MCP): the URL must be https with a host.",
+                )
         stored = config_service.get_integration_config(integration_id) or {}
         missing = credentials_to_resupply(
             integration_id, stored.get("config") or {}, raw_config or {}
@@ -1826,6 +1838,30 @@ async def test_integration(
         for name in server_names
         if mcp_service is not None and mcp_service.is_server_enabled(name)
     ]
+    from core.integrations.mcp.reload import spawn_changed
+
+    # A remote session keeps the URL and headers it was opened with: after a
+    # save changes them (splunk-mcp's token), test what is saved, not that.
+    for name in enabled:
+        server = mcp_service.servers.get(name)
+        session = mcp_client.persistent_sessions.get(name)
+        try:
+            stale = bool(
+                server
+                and server.url
+                and session
+                and await run_in_threadpool(
+                    spawn_changed, mcp_service, server, server, session
+                )
+            )
+            if stale and await mcp_client.disconnect_from_server(name):
+                # Else connect_to_server short-circuits on the cached tools.
+                mcp_client.tools_cache.pop(name, None)
+            elif stale:
+                logger.warning("Test of %s reuses a stale session", name)
+        except Exception as exc:  # noqa: BLE001 - the probe still runs
+            logger.warning("Stale-session check for %s failed: %s", name, exc)
+
     # None enabled: probe every declared server without turning it on.
     temporary = not enabled
     targets = server_names if temporary else enabled

@@ -70,7 +70,7 @@
       "headers": {
         "Authorization": "Bearer ${SPLUNK_MCP_TOKEN}"
       },
-      "_setup_note": "Splunk Official MCP Server. Deploy via Azure Marketplace (Splunk-hosted) or self-managed, then set SPLUNK_MCP_URL (https) and SPLUNK_MCP_TOKEN, the bearer it accepts. Remote: the backend and daemon connect over streamable HTTP themselves, no process and no runner. See: https://www.splunk.com/en_us/blog/artificial-intelligence/unlocking-ai-driven-operations-with-splunk-mcp-server-on-azure-marketplace.html"
+      "_setup_note": "Splunk Official MCP Server. Deploy via Azure Marketplace (Splunk-hosted) or self-managed, then configure it in Settings on the Splunk (Official MCP) card: its URL (https) and the bearer it accepts, stored encrypted as SPLUNK_MCP_URL and SPLUNK_MCP_TOKEN and read at each connect, so no restart. Those environment variables still work as a fallback. Remote: the backend and daemon connect over streamable HTTP themselves, no process and no runner. See: https://www.splunk.com/en_us/blog/artificial-intelligence/unlocking-ai-driven-operations-with-splunk-mcp-server-on-azure-marketplace.html"
     },
 
     "splunk-selfhosted": {
