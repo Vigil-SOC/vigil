@@ -7,8 +7,8 @@
     "@burtthecoder/mcp-virustotal": "1.0.40",
     "@modelcontextprotocol/server-github": "2025.4.8",
     "@pebbletek/cribl-mcp": "0.1.12",
-    "firecrawl-mcp": "3.41.0",
-    "mcp-remote": "0.17.1",
+    "firecrawl-mcp": "3.42.0",
+    "mcp-remote": "0.17.2",
     "security-detections-mcp": "3.3.4"
   },
   "scripts": {
