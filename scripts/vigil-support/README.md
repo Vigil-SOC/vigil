@@ -8,6 +8,7 @@ format.
 ```
 sh scripts/vigil-support/vigil-support.sh [--mode native|compose|desktop|helm] [--state-dir DIR] [--since DAYS]
                                            [--release NAME] [--namespace NS] [--medic]
+sh scripts/vigil-support/vigil-support.sh survey [--mode compose]   # see "Deployment survey"
 ```
 
 | Option | Meaning |
@@ -290,11 +291,125 @@ Every item appears exactly once with a `state` and a free-text `reason`.
 - `install.api_version` is the `version` from `/api/health` when it answered
   (`VIGIL_API_URL`, default `http://localhost:6987`), else `null`.
 
+## Deployment survey
+
+```
+sh scripts/vigil-support/vigil-support.sh survey [--mode compose]
+```
+
+`survey` writes `vigil-survey-<UTC yyyymmddThhmmssZ>.json` to the current
+directory: how the containers of a Compose install are declared and which host
+ports are bound. The running app cannot see this (Medic's Docker proxy strips
+users, capabilities, privileges, mounts and ports from what it relays). It is
+Compose only for now: `--mode native|desktop|helm`, or an install that is not
+Compose, stops with a "not covered yet" message and writes nothing.
+
+The survey is not a support bundle and never goes into one. A bundle is for
+sharing with support; this file is a list of what an attacker would want to know
+(which container runs as root, holds the Docker socket, or listens on all
+interfaces), so **treat it as an attack-surface map**: keep it as private as a
+credential and do not attach it to a public report. It needs neither
+`redact.awk` nor `secret-names.txt` and creates no bundle, archive or temp file
+outside the private work directory that is removed on exit.
+
+**What is never read.** Facts only: settings, booleans, digests and names. No
+environment value, secret value or file content is read or written. The
+declared settings come from `docker compose config` (the project and files from
+the container labels, else the checkout, plus `infra/docker/medic/docker-compose.medic.yml`
+beside it) and only the keys below are taken from it; `environment` and
+`secrets` are not. Compose's output is kept in the private work directory only.
+Required variables that are unset (`POSTGRES_PASSWORD` and the like) get a
+placeholder, as `scripts/release-image-list.sh` does. Everything else is
+`docker ps`, `docker inspect --format` and `docker image inspect --format`,
+never a whole inspect dump. Nothing goes over the network.
+
+```json
+{
+  "format": "vigil-deployment-survey",
+  "format_version": 1,
+  "vigil_version": "1.2.0",
+  "mode": "compose",
+  "collected_utc": "2026-12-01T19:31:12Z",
+  "elevated": false,
+  "host": "vigil-host",
+  "wsl2": false,
+  "containers": [
+    {"workload": "medic-dockerproxy", "container": "deeptempo-medic-dockerproxy",
+     "image": "vigil-medic-dockerproxy:local", "image_digest": null, "user": "10003:10003",
+     "run_as_non_root": true, "privileged": false, "allow_privilege_escalation": false,
+     "caps_add": [], "caps_drop": ["ALL"], "seccomp": "default", "read_only_root": true,
+     "host_network": false, "host_pid": false, "host_ipc": false,
+     "host_mounts": [{"source": "/var/run/docker.sock", "read_only": true}],
+     "docker_socket_mount": true,
+     "networks": [{"name": "docker_medic-private", "internal": true}]}
+  ],
+  "ports": [{"owner": "backend", "port": 6987, "proto": "tcp", "bind": "0.0.0.0"}],
+  "excluded_containers": [{"container": "deeptempo-kafka", "state": "running"}]
+}
+```
+
+Format version 1 is a contract for the tools that read the file.
+
+- **Envelope.** `vigil_version` is this script's `VERSION`. `collected_utc` is
+  the run time. `elevated` is true when the script ran as root. `host` is the
+  host name when it is only letters, digits, `.`, `-` and `_`, else `unknown`.
+  `wsl2` is true inside WSL2 (`WSL_DISTRO_NAME` set, or "microsoft" in
+  `/proc/version`: the two probes of `is_wsl` in `scripts/lib.sh`, which is not in
+  the support tarball). Every string is stripped of control characters and escaped.
+- **`containers[]`** has one entry per service of the release's image set: the
+  default Compose set plus the `daemon` and `medic` profiles, one-shot services
+  included, read from the declared settings whether or not the service runs.
+  Lab and demo profiles are not in it.
+  - `workload` is the service name; `container` is its `container_name`, else the
+    name of the running container of that service, else `null`.
+  - `image` is the declared image; `image_digest` the local image's repo digest
+    (`sha256:...`), `null` when the image is not local or was built locally.
+  - `user` is the declared `user`; empty means the image's own. `run_as_non_root`
+    follows `user`, else the image's `USER`; it is `null`, never `false`, when that
+    cannot be told (the image is not local, or the user is a name, not a uid).
+  - `privileged`, `host_network` (`network_mode: host`), `host_pid` and `host_ipc`
+    (`pid`/`ipc: host`), `read_only_root` (`read_only`) are the declared booleans.
+    `allow_privilege_escalation` is false when `security_opt` has
+    `no-new-privileges`. `caps_add` and `caps_drop` are `cap_add` and `cap_drop`.
+    `seccomp` is the declared profile (`unconfined`, a path), else `default`.
+  - `host_mounts[]` lists the bind mounts as `{source, read_only}`.
+    `docker_socket_mount` is true when a bind source or target is a Docker or
+    Podman socket (so a `VIGIL_MEDIC_DOCKER_SOCKET` override counts); whether that
+    mount is read-only is on its `host_mounts` entry.
+  - `networks[]` lists the Docker networks as `{name, internal}`; `internal` is
+    `docker network inspect`'s `Internal`, `null` when the network cannot be read
+    (it does not exist, or Docker refused).
+- **`ports[]`** is every published port of the install's Compose project, optional
+  profiles and lab containers included, whoever started them, as bound at run
+  time: `owner` is the service (else container name), `port` the host port,
+  `proto` `tcp` or `udp`, `bind` the host address (`0.0.0.0`, `::`,
+  `127.0.0.1`, ...). A stopped container binds nothing; a project with nothing
+  running gives an empty list, not `not_collected`.
+- **`excluded_containers[]`** names the lab and demo containers left out of
+  `containers[]` (the `Detection` list above, `ollama` included) with their
+  running state, as the bundle does.
+- Any of the three lists may instead be `{"state": "not_collected", "reason": R}`.
+  `R` is `needs_elevation` (Docker refused this user: the survey prints
+  "re-run with sudo"), `timed_out`, `refused` (any other Docker or Compose error) or
+  `not_in_this_shape` (a list that does not apply).
+
+When Docker refuses the user, `ports` and `excluded_containers` are
+`needs_elevation`, and so are `containers` unless the Compose files were found
+through the checkout: they are then still read from `docker compose config`,
+which needs no daemon, with `image_digest` and the `networks[]` `internal` flags
+`null`. This is never reported as "no Vigil install found". Exit 0 means a file
+was written, `not_collected` lists included.
+Under `sudo` the file is handed to the invoking user (`SUDO_UID`:`SUDO_GID`),
+as the bundle is.
+
+The same limits as the bundle apply to each command (20 to 60 s). The survey
+refuses when more than one install is found, as the bundle does.
+
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| 0 | A bundle was written. Not-collected items are listed in the final output. |
+| 0 | A bundle (survey: a survey file) was written. Not-collected items are listed in the final output. |
 | 1 | No bundle was written: several installs found (several Helm releases too), not enough free space, a missing redaction filter, bad options, or a write failure. |
 
 ## `SUMMARY.txt`
