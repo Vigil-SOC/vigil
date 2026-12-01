@@ -30,6 +30,7 @@ from core.integrations.crowdstrike.adapter import (
     _alert_to_finding,
     endpoint_alert_filter,
 )
+from core.integrations.splunk.adapter import _QUERIES as _SPLUNK_QUERIES
 from core.integrations.splunk.adapter import _splunk_event_to_finding
 from core.storage.push_health import DAEMON_SOURCE, note_dropped, note_success
 from core.storage.service import _mitre_prediction_items
@@ -383,12 +384,8 @@ class DataPoller:
         lookback = self._splunk_state.lookback_minutes(self.config.splunk_interval)
         earliest_time = f"-{lookback}m"
 
-        # Query for notable events / security alerts
-        queries = [
-            "index=notable | head 100",
-            "index=security sourcetype=*:alert* | head 100",
-            "`notable` | head 100",
-        ]
+        # The adapter's queries, so `fields *` returns search-time fields (#5523)
+        queries = [q.format(limit=100) for q in _SPLUNK_QUERIES]
 
         # search() raises on any error, so a query failed if it raised. An empty
         # result ran and found nothing; it falls through, since on non-ES installs
