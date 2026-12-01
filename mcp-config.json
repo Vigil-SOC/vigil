@@ -235,8 +235,8 @@
         "_setup_note": "Cribl Stream MCP (community, MIT). See: https://docs.cribl.io/copilot/cribl-mcp-server/",
         "CRIBL_BASE_URL": "${CRIBL_BASE_URL}",
         "CRIBL_AUTH_TYPE": "${CRIBL_AUTH_TYPE:-cloud}",
-        "CRIBL_CLIENT_ID": "${CRIBL_CLIENT_ID}",
-        "CRIBL_CLIENT_SECRET": "${CRIBL_CLIENT_SECRET}",
+        "CRIBL_CLIENT_ID": "${CRIBL_CLIENT_ID:-}",
+        "CRIBL_CLIENT_SECRET": "${CRIBL_CLIENT_SECRET:-}",
         "CRIBL_USERNAME": "${CRIBL_USERNAME:-}",
         "CRIBL_PASSWORD": "${CRIBL_PASSWORD:-}"
       }

@@ -3,11 +3,8 @@
 # check. `up` starts it, waits until the API answers a login, and appends the
 # env the connector needs to $LIVE_ENV_FILE. `down` removes it.
 #
-# The mcp-config.json entry gates on CRIBL_BASE_URL / CRIBL_CLIENT_ID /
-# CRIBL_CLIENT_SECRET (the cloud auth shape). The package's `local` mode reads
-# CRIBL_USERNAME / CRIBL_PASSWORD instead, which the entry declares as optional
-# (`${VAR:-}`, so they do not gate it), so the client id/secret below are
-# placeholders that satisfy the gate and are never sent anywhere in local mode.
+# Local mode: the entry gates on CRIBL_BASE_URL plus CRIBL_USERNAME /
+# CRIBL_PASSWORD when CRIBL_AUTH_TYPE=local, client id/secret otherwise.
 set -euo pipefail
 
 NAME=vigil-live-cribl
@@ -37,8 +34,6 @@ case "${1:-}" in
           echo "CRIBL_AUTH_TYPE=local"
           echo "CRIBL_USERNAME=$USER_NAME"
           echo "CRIBL_PASSWORD=$PASSWORD"
-          echo "CRIBL_CLIENT_ID=local-auth-unused"
-          echo "CRIBL_CLIENT_SECRET=local-auth-unused"
         } >>"$ENV_FILE"
         exit 0
       fi

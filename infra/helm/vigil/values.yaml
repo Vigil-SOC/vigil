@@ -833,7 +833,9 @@ secrets:
   crowdstrikeClientSecret: ""
   elasticApiKey: ""
   elasticPassword: ""
+  # Cribl Stream: the password for CRIBL_AUTH_TYPE=local, the client secret for cloud.
   criblPassword: ""
+  criblClientSecret: ""
   darktraceWebhookSecret: ""
   vstrikeApiKey: ""
   vstrikeInboundApiKey: ""
