@@ -179,7 +179,7 @@ services:
 
   # Redis - Job queue backend for ARQ (LLM request queuing + session store)
   redis:
-    image: ${VIGIL_REDIS_IMAGE:-redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe}
+    image: ${VIGIL_REDIS_IMAGE:-redis:8-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483}
     container_name: deeptempo-redis
     ports:
       # Loopback-only, for the same reason as postgres above. It also requires
