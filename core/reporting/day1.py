@@ -780,7 +780,9 @@ def day1_anchor(
     return earliest, "before"
 
 
-def collect_settings() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def collect_settings(
+    gateway: Optional[tuple] = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Settings checks and the selection snapshot they were scored against."""
     view, problem = _read_selection()
     snapshot = _selection_snapshot(view, problem)
@@ -789,7 +791,7 @@ def collect_settings() -> tuple[list[dict[str, Any]], dict[str, Any]]:
             problem or "not checked: the selection could not be read."
         )
     else:
-        checks = _settings_checks(view)
+        checks = _settings_checks(view, gateway or (None, None))
     return checks, snapshot
 
 

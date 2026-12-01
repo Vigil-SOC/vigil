@@ -215,7 +215,13 @@ def abandon(run_id: str) -> None:
     day1_abandon(run_id)
 
 
-def finish(run_id: str, trigger: str, actor_id: Optional[str], state: dict) -> str:
+def finish(
+    run_id: str,
+    trigger: str,
+    actor_id: Optional[str],
+    state: dict,
+    gateway: Optional[tuple] = None,
+) -> str:
     """Build the record for a committed start and insert it."""
     try:
         started_at = _forget(run_id)
@@ -224,7 +230,7 @@ def finish(run_id: str, trigger: str, actor_id: Optional[str], state: dict) -> s
         with unit_of_work() as session:
             run = session.get(ReportRun, run_id)
             window_end = run.started_at if run is not None else utcnow()
-        built = build(state, started_at, window_end)
+        built = build(state, started_at, window_end, gateway)
         return _insert_record(run_id, trigger, actor_id, built)
     finally:
         _clear(run_id)
@@ -248,7 +254,10 @@ def notify_finished(trigger: str, actor_id: Optional[str], record_id: str) -> No
 
 
 def build(
-    state: dict, started_at: Optional[str], window_end: datetime
+    state: dict,
+    started_at: Optional[str],
+    window_end: datetime,
+    gateway: Optional[tuple] = None,
 ) -> dict[str, Any]:
     """Every built production module that is switched on.
 
@@ -282,7 +291,7 @@ def build(
     # The same settings checks Day 1 stores, under their existing ids.
     # ``settings`` is not a production module.
     if SETTINGS.id not in disabled:
-        setting_checks, selection = collect_settings()
+        setting_checks, selection = collect_settings(gateway)
         checks.extend(setting_checks)
         evidence["selection"] = selection
     return {
