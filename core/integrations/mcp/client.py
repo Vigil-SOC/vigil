@@ -35,6 +35,7 @@ from core.integrations._base.config import missing as missing_fields
 from core.integrations._base.config import resolve
 from core.integrations.crowdstrike.descriptor import CROWDSTRIKE
 from core.integrations.elastic.descriptor import ELASTIC, ELASTIC_REQUIRED
+from core.integrations.gcp_secops.descriptor import GCP_SECOPS, GCP_SECOPS_REQUIRED
 from core.integrations.integration_bridge_service import launched_server
 from core.integrations.mcp.child_env import ca_bundle_env, proxy_env, stdio_env
 from core.integrations.mcp.runner import (
@@ -55,7 +56,8 @@ from core.sources import TEMPLATE, credential_key
 logger = logging.getLogger(__name__)
 
 # Servers whose tool.py reads its config through resolve(), so there is no
-# ${VAR} placeholder to gate on. Not keyed off descriptor.mcp_server_names: the
+# ${VAR} placeholder to gate on, or whose placeholders a Settings save fills
+# from the integration row rather than the secret store (gcp-secops). Not keyed off descriptor.mcp_server_names: the
 # official "splunk" server shares that descriptor but reads SPLUNK_MCP_URL.
 _DESCRIPTOR_GATED = {
     "splunk-selfhosted": (SPLUNK, SPLUNK_SELFHOSTED_REQUIRED),
@@ -64,6 +66,7 @@ _DESCRIPTOR_GATED = {
     "wazuh": (WAZUH, WAZUH_REQUIRED),
     "opencti": (OPENCTI, OPENCTI_REQUIRED),
     "netbox": (NETBOX, NETBOX_REQUIRED),
+    "gcp-secops": (GCP_SECOPS, GCP_SECOPS_REQUIRED),
 }
 
 
