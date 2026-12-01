@@ -26,8 +26,9 @@ from sqlalchemy.orm import Session
 
 from core.audit.retention import view as retention_view
 from core.auth import mfa_coverage, security_keys, session_policy
+from core.auth.csrf_policy import csrf_loosening
 from core.auth.permissions import holders, missing_permission
-from core.config import is_demo_mode
+from core.config import get_settings, is_demo_mode
 from core.integrations import health
 from core.integrations.readiness import (
     DESKTOP_LINE,
@@ -44,6 +45,8 @@ from core.reporting.capped_recheck_report import produce as produce_capped
 from core.reporting.checks import (
     CHANGES,
     COVERAGE,
+    DEPLOYMENT,
+    DEPLOYMENT_SURVEY_IDS,
     ESTATE,
     FORECAST,
     HISTORY,
@@ -333,6 +336,9 @@ def build(
     if SITE.id not in disabled:
         modules.append(SITE.id)
         checks.extend(_site(sources, health_failed, evidence, listings))
+    if DEPLOYMENT.id not in disabled:
+        modules.append(DEPLOYMENT.id)
+        checks.extend(_deployment_checks(state))
     _append_history(modules, evidence, disabled)
     _append_capped(modules, evidence, disabled)
     if FORECAST.id not in disabled:
@@ -345,6 +351,118 @@ def build(
         "evidence": evidence,
         "preface": preface,
     }
+
+
+_DEPLOYMENT_IDS = (
+    "deployment.environment",
+    "deployment.dev_mode",
+    "deployment.csrf",
+    "deployment.cookie_secure",
+)
+_SHAPES = (
+    "Compose: set {key} in .env, then run docker compose up -d. Helm: set {key} "
+    "under config in values.yaml. start.sh: set {key} in .env, then run ./start.sh."
+)
+_ORDER = (
+    " Turn development mode off and CSRF on first: production refuses to start "
+    "otherwise."
+)
+
+
+def _deployment_checks(state: dict) -> list[dict[str, Any]]:
+    """Deployment Hardening from the API's own settings. A failed read, or the
+    desktop app, is not checked and never an exception."""
+    if state.get("state") == UNAVAILABLE:
+        skipped = "Not judged on the desktop app."
+        return [_check(i, NOT_CHECKED, skipped) for i in _DEPLOYMENT_IDS]
+    try:
+        return [*_hardening_checks(), *_survey_hardening_checks()]
+    except Exception as exc:  # noqa: BLE001 - the report still completes
+        logger.error(
+            "Day 1 Report could not read deployment settings: %s", type(exc).__name__
+        )
+        reason = "not checked: could not read the deployment settings."
+        return [_check(i, NOT_CHECKED, reason) for i in _DEPLOYMENT_IDS]
+
+
+def _survey_hardening_checks() -> list[dict[str, Any]]:
+    """The seam for survey-fed checks, added by a sibling change. With no survey
+    each reads "not checked: survey not run yet"; no ids are listed yet."""
+    return [
+        _check(i, NOT_CHECKED, "not checked: survey not run yet.")
+        for i in DEPLOYMENT_SURVEY_IDS
+    ]
+
+
+def _hardening_checks() -> list[dict[str, Any]]:
+    # The same test the backend refuses to start on, not a copy of it.
+    settings = get_settings()
+    production = settings.environment.strip().lower() == "production"
+    named = settings.environment.strip() or "empty"
+    checks = [
+        _check(
+            "deployment.environment",
+            PASS if production else FAIL,
+            (
+                "ENVIRONMENT is production."
+                if production
+                else f"ENVIRONMENT is {named}, not production."
+            ),
+            fix=(
+                None
+                if production
+                else _SHAPES.format(key="ENVIRONMENT=production") + _ORDER
+            ),
+        )
+    ]
+    if not production:
+        dev = settings.dev_mode
+        checks.append(
+            _check(
+                "deployment.dev_mode",
+                FAIL if dev else PASS,
+                (
+                    "Development mode is on: sign-in is bypassed."
+                    if dev
+                    else "Development mode is off."
+                ),
+                fix=_SHAPES.format(key="DEV_MODE=false") if dev else None,
+            )
+        )
+        loosening = csrf_loosening()
+        checks.append(
+            _check(
+                "deployment.csrf",
+                FAIL if loosening else PASS,
+                loosening or "CSRF protection is on and enforcing.",
+                fix=(
+                    "Set VIGIL_CSRF_ENABLED=true and VIGIL_CSRF_REPORT_ONLY=false, "
+                    "and remove any VIGIL_CSRF_EXEMPT_PATHS entry beyond the "
+                    "built-in set. " + _SHAPES.format(key="each one")
+                    if loosening
+                    else None
+                ),
+            )
+        )
+    secure = settings.vigil_cookie_secure
+    checks.append(
+        _check(
+            "deployment.cookie_secure",
+            PASS if secure else FAIL,
+            (
+                "Sign-in cookies are Secure."
+                if secure
+                else "Sign-in cookies are not marked Secure."
+            ),
+            fix=(
+                None
+                if secure
+                else "Put TLS in front of the console first, unless it is reached "
+                "on loopback only. " + _SHAPES.format(key="VIGIL_COOKIE_SECURE=true")
+            ),
+        )
+    )
+    return checks
 
 
 def _site(
