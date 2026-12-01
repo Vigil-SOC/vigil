@@ -5,8 +5,9 @@
 #   vigil-support.sh [--mode native|compose|desktop|helm] [--state-dir DIR] [--since DAYS]
 #                    [--release NAME] [--namespace NS]   (the last two: --mode helm only)
 #                    [--medic]
+#   vigil-support.sh survey [--mode compose]   (a deployment survey, no bundle)
 #
-# Exit 0: a bundle was written. Exit 1: none was.
+# Exit 0: a bundle (survey: a survey file) was written. Exit 1: none was.
 
 set -u
 umask 077
@@ -85,10 +86,16 @@ NS_ARG=
 SINCE=7
 SINCE_SET=0
 MEDIC=0
+SURVEY=0
 while [ $# -gt 0 ]; do
     case $1 in
+    survey)
+        SURVEY=1
+        shift
+        continue
+        ;;
     -h | --help)
-        sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
         exit 0
         ;;
     --medic)
@@ -137,20 +144,26 @@ if [ "$HELM_REQ" = 0 ] && { [ -n "$REL_ARG" ] || [ -n "$NS_ARG" ]; }; then
     die "--release and --namespace need --mode helm"
 fi
 [ "$HELM_REQ" = 1 ] && [ -n "$STATE_ARG" ] && die "--state-dir does not apply to --mode helm"
+if [ "$SURVEY" = 1 ]; then
+    { [ -n "$STATE_ARG" ] || [ "$SINCE_SET" = 1 ] || [ "$MEDIC" = 1 ]; } && die "survey takes --mode only"
+    case $MODE_ARG in '' | compose) ;; *) die "survey does not cover --mode $MODE_ARG yet (Compose only)" ;; esac
+fi
 
 OUTDIR=$(pwd -P)
 [ -w "$OUTDIR" ] || die "cannot write to $OUTDIR"
-[ -r "$REDACT" ] && [ -r "$NAMES" ] || die "redact.awk or secret-names.txt missing beside the script; refusing to collect without the redaction filter"
+[ "$SURVEY" = 1 ] || { [ -r "$REDACT" ] && [ -r "$NAMES" ]; } || die "redact.awk or secret-names.txt missing beside the script; refusing to collect without the redaction filter"
 for _t in awk mkfifo mktemp tar tee tail wc tr; do
+    [ "$SURVEY" = 1 ] && [ "$_t" = tar ] && continue
     has "$_t" || die "$_t not found; refusing to collect"
 done
 
-printf '%s\n\n' "$NOTICE"
+[ "$SURVEY" = 1 ] || printf '%s\n\n' "$NOTICE"
 
 # --- free space, before anything is created ----------------------------------
 
 TMP_PARENT=${TMPDIR:-/tmp}
 for _d in "$TMP_PARENT" "$OUTDIR"; do
+    [ "$SURVEY" = 1 ] && continue # a survey is a few KiB
     _kb=$(df -Pk "$_d" 2>/dev/null | awk 'NR == 2 { print $4 }')
     case $_kb in '' | *[!0-9]*) continue ;; esac
     [ "$_kb" -ge "$MIN_FREE_KB" ] ||
@@ -519,12 +532,14 @@ detect() {
     SRC_PROJECT=
     SRC_CFG=
     DESK_CFG=
+    PS_WHY= # why docker ps failed (a survey tells a refusal from "no install")
     if ! has docker; then
         echo "docker: not installed" >>"$LOOKED"
     else
         ITEM=$((ITEM + 1))
         run_limited 20 "$RAW/$ITEM" docker ps --format '{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.project.config_files"}}'
         if [ "$RC" != 0 ]; then
+            PS_WHY=$(failure_reason "$RAW/$ITEM" 1 20)
             printf "docker ps: failed (exit %s); containers not seen\n" "$RC" >>"$LOOKED"
         else
             while IFS='|' read -r _name _proj _cfg; do
@@ -559,7 +574,308 @@ detect() {
     fi
 }
 
-section 1/6 "detecting the install"
+# Compose project and files of this install, from the container labels read by
+# detect(), else the checkout's or the Desktop's own compose file.
+COMPOSE_PROJECT=
+COMPOSE_FILES=$WORK/compose-files.txt
+find_compose_files() {
+    : >"$COMPOSE_FILES"
+    if [ "$MODE" = desktop ]; then
+        COMPOSE_PROJECT=vigil
+        _cfg=$DESK_CFG
+        _def=$STATE_DIR/standalone/docker-compose.yml
+    else
+        COMPOSE_PROJECT=$SRC_PROJECT
+        _cfg=$SRC_CFG
+        _def=$CHECKOUT/infra/docker/docker-compose.yml
+    fi
+    _oifs=$IFS
+    IFS=,
+    for _f in $_cfg; do
+        case $_f in *.yml | *.yaml) [ -f "$_f" ] && echo "$_f" >>"$COMPOSE_FILES" ;; esac
+    done
+    IFS=$_oifs
+    [ -s "$COMPOSE_FILES" ] || { [ -f "$_def" ] && echo "$_def" >>"$COMPOSE_FILES"; }
+}
+
+# --- deployment survey -------------------------------------------------------
+
+# Read-only facts about how this Compose install's containers are declared and
+# which ports are bound, as one JSON file (README.md, "Deployment survey"). Never
+# an environment value, secret or file content: the declared settings are read
+# from `docker compose config` by key, the rest with `docker inspect --format`.
+# Self-contained: the other modes add their own collectors beside this one.
+
+# Why a docker run failed, as a survey reason.
+survey_reason() { # failure_reason text
+    case $1 in
+    "needs elevation"*) echo needs_elevation ;;
+    "timed out"*) echo timed_out ;;
+    *) echo refused ;;
+    esac
+}
+
+# docker compose config, reduced to rows: svc, key, values... (tab separated).
+# Only the keys listed here are read; environment and secrets never are.
+SURVEY_ROWS='
+function unq(s) { gsub("^[\"" sq "]|[\"" sq "]$", "", s); return s }
+function val(s) { sub(/^[^:]*: */, "", s); return unq(s) }
+function flush() { if (vt != "") print svc "\tmount\t" vs "\t" vtg "\t" (vro == "true" ? "true" : "false") "\t" vt; vt = vs = vtg = vro = ""; flushl() }
+function flushl() { if (lk != "") print svc "\t" lk "\t" unq(lv); lk = lv = "" }
+function prop(l) {
+    if (l ~ /^ +type:/) vt = val(l); else if (l ~ /^ +source:/) vs = val(l)
+    else if (l ~ /^ +target:/) vtg = val(l); else if (l ~ /^ +read_only:/) vro = val(l)
+    else return
+    cur = l; sub(/^ +/, "", cur); sub(/:.*/, "", cur)
+}
+BEGIN { sq = sprintf("%c", 39) }
+/^[A-Za-z]/ { flush(); top = $1; sub(/:.*/, "", top); svc = key = ""; if (top == "name") print "-\tname\t" val($0); next }
+top == "networks" && /^  [^ ]/ { net = $1; sub(/:$/, "", net); next }
+top == "networks" && /^    name:/ { print "-\tnetdef\t" net "\t" val($0); next }
+top != "services" { next }
+/^  [^ ]/ { flush(); svc = $1; sub(/:$/, "", svc); key = ""; print svc "\tservice"; next }
+/^    [^ ]/ {
+    flush(); key = $1; sub(/:$/, "", key)
+    if (key ~ /^(container_name|image|user|privileged|read_only|network_mode|pid|ipc)$/) print svc "\t" key "\t" val($0)
+    next
+}
+# Compose folds a long plain value onto deeper-indented lines: join them back
+key == "volumes" && /^          [^ ]/ { l = $0; sub(/^ +/, "", l); if (cur == "source") vs = vs " " l; else if (cur == "target") vtg = vtg " " l; next }
+key ~ /^(cap_add|cap_drop|security_opt)$/ && /^        [^ ]/ { l = $0; sub(/^ +/, "", l); lv = lv " " l; next }
+key == "volumes" && /^      - / { flush(); l = $0; sub(/^      - /, "        ", l); prop(l); next }
+key == "volumes" && /^        [^ ]/ { prop($0); next }
+key ~ /^(cap_add|cap_drop|security_opt)$/ && /^      - / { flushl(); l = $0; sub(/^      - /, "", l); lk = key; lv = l; next }
+key == "networks" && /^      [^ -]/ { n = $1; sub(/:$/, "", n); print svc "\tnetwork\t" n; next }
+END { flush() }'
+
+# The survey file from the rows and the runtime facts. Env: S_ROWS S_IMG S_NAMES
+# S_NETS S_PORTS S_EXCL (files), S_CSTATE S_PSTATE S_XSTATE (ok, or a reason).
+SURVEY_JSON='
+function q(s) { gsub(/[^ -~]/, "?", s); gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return "\"" s "\"" }
+function qn(s) { return s == "" ? "null" : q(s) }
+function tf(x) { return x ? "true" : "false" }
+function lst(s, k,   i, r) { r = ""; for (i = 1; i <= cnt[s, k]; i++) r = r (i > 1 ? ", " : "") q(it[s, k, i]); return "[" r "]" }
+function absent(st) { return "{\"state\": \"not_collected\", \"reason\": " q(st) "}" }
+function nonroot(u, img,   x) {
+    x = u
+    if (x == "") { if (!(img in have)) return "null"; x = iu[img] } # the image own USER
+    sub(/:.*/, "", x)
+    if (x ~ /^[0-9]+$/) return tf(x + 0 > 0)
+    if (x == "" || x == "root") return "false"
+    return "null" # a name: not resolved here
+}
+BEGIN {
+    FS = "\t"
+    while ((getline l < ENVIRON["S_IMG"]) > 0) { split(l, p, "\t"); have[p[1]] = 1; dg[p[1]] = p[2]; iu[p[1]] = p[3] }
+    while ((getline l < ENVIRON["S_NAMES"]) > 0) { split(l, p, "\t"); nm[p[1]] = p[2] }
+    while ((getline l < ENVIRON["S_NETS"]) > 0) { split(l, p, "\t"); ni[p[1]] = p[2] }
+    while ((getline l < ENVIRON["S_ROWS"]) > 0) {
+        n = split(l, f, "\t"); s = f[1]; k = f[2]
+        if (k == "service") { order[++ns] = s; continue }
+        if (k == "netdef") { real[f[3]] = f[4]; continue }
+        if (k ~ /^(cap_add|cap_drop|security_opt|network|mount)$/) {
+            i = ++cnt[s, k]; it[s, k, i] = f[3]
+            if (k == "mount") { mt[s, i] = f[4]; mro[s, i] = f[5]; mty[s, i] = f[6] }
+        } else sc[s, k] = f[3]
+    }
+    printf "{\n  \"format\": \"vigil-deployment-survey\",\n  \"format_version\": 1,\n  \"vigil_version\": %s,\n", q(ENVIRON["S_VERSION"])
+    printf "  \"mode\": \"compose\",\n  \"collected_utc\": %s,\n  \"elevated\": %s,\n  \"host\": %s,\n  \"wsl2\": %s,\n", q(ENVIRON["S_UTC"]), ENVIRON["S_ELEV"], q(ENVIRON["S_HOST"]), ENVIRON["S_WSL"]
+    printf "  \"containers\": "
+    if (ENVIRON["S_CSTATE"] != "ok") printf "%s", absent(ENVIRON["S_CSTATE"])
+    else {
+        sep = "[\n    "
+        for (j = 1; j <= ns; j++) {
+            s = order[j]; img = sc[s, "image"]
+            ape = "true"; sec = "default"
+            for (i = 1; i <= cnt[s, "security_opt"]; i++) {
+                o = it[s, "security_opt", i]
+                if (o ~ /^no-new-privileges([=:]true)?$/) ape = "false"
+                if (o ~ /^seccomp[=:]/) { sec = o; sub(/^seccomp[=:]/, "", sec) }
+            }
+            mounts = ""; sock = 0
+            for (i = 1; i <= cnt[s, "mount"]; i++) {
+                if (mty[s, i] != "bind") continue
+                src = it[s, "mount", i]
+                mounts = mounts (mounts == "" ? "" : ", ") "{\"source\": " q(src) ", \"read_only\": " mro[s, i] "}"
+                if (src ~ /(docker|podman)\.sock$/ || mt[s, i] ~ /(docker|podman)\.sock$/) sock = 1
+            }
+            nets = ""
+            for (i = 1; i <= cnt[s, "network"]; i++) {
+                k = it[s, "network", i]; nn = (k in real) ? real[k] : k
+                iv = (nn in ni) ? ni[nn] : "null"
+                nets = nets (nets == "" ? "" : ", ") "{\"name\": " q(nn) ", \"internal\": " iv "}"
+            }
+            nmode = sc[s, "network_mode"]
+            ik = img # a pinned ref (repo:tag@sha256:...) is listed by docker as repo@sha256:...
+            if (ik ~ /@/) sub(/:[^:@\/]*@/, "@", ik)
+            if (!(img in have) && (ik in have)) { have[img] = 1; dg[img] = dg[ik]; iu[img] = iu[ik] }
+            dg1 = dg[img]
+            if (dg1 == "" && img ~ /@sha256:/) { dg1 = img; sub(/^[^@]*@/, "", dg1) }
+            dig = dg1 != "" ? q(dg1) : "null"
+            printf "%s{\"workload\": %s, \"container\": %s, \"image\": %s, \"image_digest\": %s, \"user\": %s, \"run_as_non_root\": %s, ", sep, q(s), \
+                qn(sc[s, "container_name"] != "" ? sc[s, "container_name"] : nm[s]), qn(img), dig, q(sc[s, "user"]), nonroot(sc[s, "user"], img)
+            printf "\"privileged\": %s, \"allow_privilege_escalation\": %s, \"caps_add\": %s, \"caps_drop\": %s, \"seccomp\": %s, \"read_only_root\": %s, ", \
+                tf(sc[s, "privileged"] == "true"), ape, lst(s, "cap_add"), lst(s, "cap_drop"), q(sec), tf(sc[s, "read_only"] == "true")
+            printf "\"host_network\": %s, \"host_pid\": %s, \"host_ipc\": %s, \"host_mounts\": [%s], \"docker_socket_mount\": %s, \"networks\": [%s]}", \
+                tf(nmode == "host"), tf(sc[s, "pid"] == "host"), tf(sc[s, "ipc"] == "host"), mounts, tf(sock), nets
+            sep = ",\n    "
+        }
+        printf "%s", (ns ? "\n  ]" : "[]")
+    }
+    printf ",\n  \"ports\": "
+    if (ENVIRON["S_PSTATE"] != "ok") printf "%s", absent(ENVIRON["S_PSTATE"])
+    else {
+        sep = "[\n    "; c = 0
+        while ((getline l < ENVIRON["S_PORTS"]) > 0) {
+            split(l, p, "\t")
+            printf "%s{\"owner\": %s, \"port\": %d, \"proto\": %s, \"bind\": %s}", sep, q(p[1]), p[2], q(p[3]), q(p[4]); sep = ",\n    "; c++
+        }
+        printf "%s", (c ? "\n  ]" : "[]")
+    }
+    printf ",\n  \"excluded_containers\": "
+    if (ENVIRON["S_XSTATE"] != "ok") printf "%s", absent(ENVIRON["S_XSTATE"])
+    else {
+        sep = "[\n    "; c = 0
+        while ((getline l < ENVIRON["S_EXCL"]) > 0) { split(l, p, "\t"); printf "%s{\"container\": %s, \"state\": %s}", sep, q(p[1]), q(p[2]); sep = ",\n    "; c++ }
+        printf "%s", (c ? "\n  ]" : "[]")
+    }
+    printf "\n}\n"
+}'
+
+survey() {
+    has docker || die "docker is not installed; the survey reads Compose through it"
+    S=$WORK/survey
+    mkdir "$S"
+    : >"$S/img" && : >"$S/names" && : >"$S/nets" && : >"$S/ports" && : >"$S/excl" && : >"$S/rows"
+    MODE=compose
+    C_STATE=ok
+    P_STATE=ok
+    X_STATE=ok
+    REFUSED=0
+    if [ -n "$PS_WHY" ]; then # docker is there and said no: nothing below asks it again
+        REFUSED=1
+        P_STATE=$(survey_reason "$PS_WHY")
+        X_STATE=$P_STATE
+    fi
+
+    # Declared settings. Compose resolves the files from the project's labels, else the checkout.
+    find_compose_files
+    if [ ! -s "$COMPOSE_FILES" ]; then
+        if [ "$P_STATE" != ok ]; then C_STATE=$P_STATE
+        elif [ -n "$SRC_CFG" ]; then C_STATE=needs_elevation # the labels name files this user cannot reach
+        else C_STATE=refused; fi
+    else
+        _main=$(sed -n 1p "$COMPOSE_FILES")
+        _med=$(dirname "$_main")/medic/docker-compose.medic.yml
+        [ -f "$_med" ] && ! grep -qxF "$_med" "$COMPOSE_FILES" && echo "$_med" >>"$COMPOSE_FILES"
+        set --
+        [ -n "$COMPOSE_PROJECT" ] && set -- "$@" -p "$COMPOSE_PROJECT"
+        [ -n "$CHECKOUT" ] && [ -r "$CHECKOUT/.env" ] && set -- "$@" --env-file "$CHECKOUT/.env"
+        while IFS= read -r _f; do set -- "$@" -f "$_f"; done <"$COMPOSE_FILES"
+        # The release's image set: default plus daemon and medic. Required variables
+        # get a placeholder (as release-image-list.sh does) when unset: the survey
+        # reads settings, never values.
+        ITEM=$((ITEM + 1))
+        _stem=$RAW/$ITEM
+        run_limited "$SRC_SECS" "$_stem" env "POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-survey}" \
+            "POSTGRES_APP_PASSWORD=${POSTGRES_APP_PASSWORD:-survey}" "REDIS_PASSWORD=${REDIS_PASSWORD:-survey}" \
+            docker compose "$@" --profile daemon --profile medic config
+        _why=$(failure_reason "$_stem" 1 "$SRC_SECS")
+        if [ -n "$_why" ]; then
+            C_STATE=$(survey_reason "$_why")
+            echo "survey: docker compose config failed: $_why" >&2
+        else
+            awk "$SURVEY_ROWS" "$_stem.out" >"$S/rows"
+            [ -s "$S/rows" ] || C_STATE=refused
+        fi
+    fi
+
+    # The runtime side: skipped as a whole when docker refused this user.
+    if [ "$REFUSED" = 0 ]; then
+        _proj=$COMPOSE_PROJECT
+        [ -n "$_proj" ] || _proj=$(awk -F '\t' '$2 == "name" { print $3; exit }' "$S/rows")
+        ITEM=$((ITEM + 1))
+        _stem=$RAW/$ITEM
+        run_limited 20 "$_stem" docker ps -a --format '{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.State}}|{{.Label "com.docker.compose.service"}}'
+        _why=$(failure_reason "$_stem" 1 20)
+        if [ -n "$_why" ]; then
+            P_STATE=$(survey_reason "$_why")
+            X_STATE=$P_STATE
+        else
+            # Lab and demo containers are named, as in the bundle; they still count for ports.
+            : >"$S/pnames"
+            while IFS='|' read -r _name _p _state _svc; do
+                case $_name in '' | -* | *[!A-Za-z0-9_.-]*) continue ;; esac
+                case $_name in
+                deeptempo-splunk | deeptempo-kafka | deeptempo-elasticsearch | deeptempo-kibana | deeptempo-misp-* | deeptempo-pgadmin | *ollama*)
+                    printf '%s\t%s\n' "$_name" "${_state:-unknown}" >>"$S/excl"
+                    ;;
+                esac
+                [ -n "$_proj" ] && [ "$_p" = "$_proj" ] || continue
+                echo "$_name" >>"$S/pnames"
+                [ -n "$_svc" ] && printf '%s\t%s\n' "$_svc" "$_name" >>"$S/names"
+            done <"$_stem.out"
+            if [ -s "$S/pnames" ]; then
+                # What is bound, from the runtime: a stopped container binds nothing.
+                ITEM=$((ITEM + 1))
+                _stem=$RAW/$ITEM
+                # shellcheck disable=SC2046
+                run_limited 30 "$_stem" docker inspect --format '{{$s := index .Config.Labels "com.docker.compose.service"}}{{$n := .Name}}{{range $p, $bs := .NetworkSettings.Ports}}{{range $bs}}{{if $s}}{{$s}}{{else}}{{$n}}{{end}}{{"\t"}}{{$p}}{{"\t"}}{{.HostIp}}{{"\t"}}{{.HostPort}}{{"\n"}}{{end}}{{end}}' $(cat "$S/pnames")
+                _why=$(failure_reason "$_stem" 1 30)
+                if [ -n "$_why" ]; then
+                    P_STATE=$(survey_reason "$_why")
+                else
+                    awk -F '\t' '{ o = $1; sub(/^\//, "", o); pr = $2; sub(/^[^\/]*\//, "", pr) }
+                        $4 ~ /^[0-9]+$/ { print o "\t" $4 "\t" pr "\t" $3 }' "$_stem.out" >"$S/ports"
+                fi
+            fi
+        fi
+        # Image digests and USERs, and which declared networks are internal.
+        if [ "$C_STATE" = ok ]; then
+            _imgs=$(awk -F '\t' '$2 == "image" && $3 !~ /^-/ { print $3 }' "$S/rows" | sort -u)
+            if [ -n "$_imgs" ]; then
+                ITEM=$((ITEM + 1))
+                _stem=$RAW/$ITEM
+                # shellcheck disable=SC2086
+                run_limited 30 "$_stem" docker image inspect --format '{{$d := ""}}{{range .RepoDigests}}{{if not $d}}{{$d = .}}{{end}}{{end}}{{range .RepoTags}}{{.}}{{"\t"}}{{$d}}{{"\t"}}{{$.Config.User}}{{"\n"}}{{end}}{{range .RepoDigests}}{{.}}{{"\t"}}{{$d}}{{"\t"}}{{$.Config.User}}{{"\n"}}{{end}}' $_imgs
+                [ "$RC" = 124 ] || awk -F '\t' '{ d = $2; sub(/^[^@]*@/, "", d); print $1 "\t" d "\t" $3 }' "$_stem.out" >"$S/img"
+            fi
+            _nets=$(awk -F '\t' '$2 == "netdef" && $4 !~ /^-/ { print $4 }' "$S/rows" | sort -u)
+            if [ -n "$_nets" ]; then
+                ITEM=$((ITEM + 1))
+                _stem=$RAW/$ITEM
+                # shellcheck disable=SC2086
+                run_limited 20 "$_stem" docker network inspect --format '{{.Name}}{{"\t"}}{{.Internal}}' $_nets
+                [ "$RC" = 124 ] || cp "$_stem.out" "$S/nets"
+            fi
+        fi
+    fi
+
+    _host=$(uname -n 2>/dev/null)
+    case $_host in '' | *[!A-Za-z0-9._-]*) _host=unknown ;; esac
+    _elev=false
+    has id && [ "$(id -u 2>/dev/null)" = 0 ] && _elev=true
+    _wsl=false # the same two probes as is_wsl in scripts/lib.sh
+    { [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/version 2>/dev/null; } && _wsl=true
+    OUT=$OUTDIR/vigil-survey-$STAMP.json
+    [ -e "$OUT" ] && die "$OUT exists; nothing written"
+    S_VERSION=$VERSION S_UTC=$CREATED S_ELEV=$_elev S_HOST=$_host S_WSL=$_wsl \
+        S_ROWS=$S/rows S_IMG=$S/img S_NAMES=$S/names S_NETS=$S/nets S_PORTS=$S/ports S_EXCL=$S/excl \
+        S_CSTATE=$C_STATE S_PSTATE=$P_STATE S_XSTATE=$X_STATE \
+        awk "$SURVEY_JSON" </dev/null >"$S/out.json" || die "cannot build the survey"
+    cp "$S/out.json" "$OUT" || die "cannot write $OUT"
+    # under sudo the file goes to the invoking user, as the bundle does
+    [ -n "${SUDO_UID:-}" ] && [ -n "${SUDO_GID:-}" ] && { chown "$SUDO_UID:$SUDO_GID" "$OUT" 2>/dev/null || echo "survey: the file is root-owned; read it with sudo"; }
+
+    echo "Survey written: $OUT"
+    echo "It lists how this install's containers are declared and which ports are bound, an attack-surface map: keep it as private as a credential. No environment value, secret or file content is in it. Nothing is uploaded."
+    case "$C_STATE $P_STATE $X_STATE" in
+    *needs_elevation*) echo "Docker refused this user: some lists are marked not_collected. Re-run with sudo: sudo sh $0 survey" ;;
+    esac
+    return 0
+}
+
+[ "$SURVEY" = 1 ] || section 1/6 "detecting the install"
 if [ "$HELM_REQ" = 1 ]; then detect_helm; else detect; fi
 N_INSTALLS=$(wc -l <"$INSTALLS" | tr -d ' ')
 if [ "$N_INSTALLS" -gt 1 ]; then
@@ -572,6 +888,16 @@ if [ "$N_INSTALLS" -gt 1 ]; then
         echo "Pick one with --mode native|compose|desktop and run again."
     fi
     exit 1
+fi
+if [ "$SURVEY" = 1 ]; then
+    if [ "$N_INSTALLS" = 1 ]; then
+        IFS='	' read -r MODE _ <"$INSTALLS"
+        [ "$MODE" = compose ] || die "survey does not cover a $MODE install yet (Compose only; --mode compose forces it)"
+    elif [ -z "$PS_WHY" ] && { [ "$MODE_ARG" != compose ] || [ -z "$CHECKOUT" ]; }; then
+        die "no Vigil install found (docker is not installed, or no deeptempo-* containers and no --mode compose in a checkout)"
+    fi
+    survey
+    exit 0
 fi
 MODE=host
 INSTALL_NOTE="no Vigil install found"
@@ -751,30 +1077,6 @@ collect_state() {
         collect_cmd "$1" "$SRC_SECS" "docker cp $BACKEND:$STATE_MOUNT/$2" 0 \
             sh -c "$CP_MEMBER" _ "$BACKEND" "$STATE_MOUNT/$2" "$WORK/cp.tar"
     fi
-}
-
-# Compose project and files of this install, from the container labels read by
-# detect(), else the checkout's or the Desktop's own compose file.
-COMPOSE_PROJECT=
-COMPOSE_FILES=$WORK/compose-files.txt
-find_compose_files() {
-    : >"$COMPOSE_FILES"
-    if [ "$MODE" = desktop ]; then
-        COMPOSE_PROJECT=vigil
-        _cfg=$DESK_CFG
-        _def=$STATE_DIR/standalone/docker-compose.yml
-    else
-        COMPOSE_PROJECT=$SRC_PROJECT
-        _cfg=$SRC_CFG
-        _def=$CHECKOUT/infra/docker/docker-compose.yml
-    fi
-    _oifs=$IFS
-    IFS=,
-    for _f in $_cfg; do
-        case $_f in *.yml | *.yaml) [ -f "$_f" ] && echo "$_f" >>"$COMPOSE_FILES" ;; esac
-    done
-    IFS=$_oifs
-    [ -s "$COMPOSE_FILES" ] || { [ -f "$_def" ] && echo "$_def" >>"$COMPOSE_FILES"; }
 }
 
 collect_compose_config() {
