@@ -40,8 +40,19 @@ def valid_label(label: str) -> bool:
 
 
 MAX_TOOL_NAME = 64
-# falcon-mcp reads these names; the base launch's ${VAR}s include them.
-FALCON_ENV = {"client_id": "FALCON_CLIENT_ID", "base_url": "FALCON_BASE_URL"}
+# Integration -> field -> the name its upstream MCP server reads, where that is
+# not env_var_for's <ID>_<FIELD> (which stays, so Helm, Compose and env.example
+# still resolve). Only values saved on the card are copied there.
+UPSTREAM_ENV: Dict[str, Dict[str, str]] = {
+    # falcon-mcp; an empty base URL leaves the catalog's literal.
+    "crowdstrike": {"client_id": "FALCON_CLIENT_ID", "base_url": "FALCON_BASE_URL"},
+    # The AWS SDK in awslabs' well-architected-security server.
+    "aws-security-hub": {
+        "access_key_id": "AWS_ACCESS_KEY_ID",
+        "secret_access_key": "AWS_SECRET_ACCESS_KEY",
+        "region": "AWS_REGION",
+    },
+}
 # A ${VAR} or ${VAR:-default} name in an mcp-config.json value.
 VAR_NAME = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?=[}:])")
 # Placeholders that are path sentinels, not settings.
@@ -121,8 +132,7 @@ def launch_fields(base: str) -> Dict[str, str]:
     if descriptor is None:
         return {}
     out = {env_var_for(base, f.name): f.name for f in descriptor.fields}
-    if base == "crowdstrike":
-        out.update({var: field for field, var in FALCON_ENV.items()})
+    out.update({var: field for field, var in UPSTREAM_ENV.get(base, {}).items()})
     return out
 
 
@@ -250,7 +260,8 @@ def instance_refusal(
     for other in other_instances:
         if other != instance_id:
             existing |= set(instance_keys(other).values())
-    existing |= set(FALCON_ENV.values())
+    for names in UPSTREAM_ENV.values():
+        existing |= set(names.values())
     own = set(instance_keys(instance_id).values())
     # A name the deployment sets (e.g. WAZUH_SANDBOX_*) would hand the instance
     # a value it was never given. Not os.environ now: a save writes there too.

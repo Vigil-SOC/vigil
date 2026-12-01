@@ -222,9 +222,9 @@
       "command": "uvx",
       "args": ["awslabs.well-architected-security-mcp-server==0.2.0"],
       "env": {
-        "_setup_note": "AWS Well-Architected Security Assessment MCP. Covers GuardDuty, Security Hub, Inspector, IAM Access Analyzer. Requires AWS credentials. See: https://awslabs.github.io/mcp/servers/well-architected-security-mcp-server",
-        "AWS_REGION": "${AWS_REGION}",
-        "AWS_PROFILE": "${AWS_PROFILE}"
+        "_setup_note": "AWS Well-Architected Security Assessment MCP. Covers GuardDuty, Security Hub, Inspector, IAM Access Analyzer. Credentials: save an access key ID, secret access key and region on the AWS Security Hub card in Settings. They reach the server as AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_REGION, with AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE set to core/integrations/aws_security_hub/saved_keys.ini, a profile that hands them to the SDK: this server always opens a named profile (AWS_PROFILE, else default), and a named profile ignores AWS keys in the environment. AWS keys in the backend's own environment are never forwarded. With no keys saved, the server needs AWS_PROFILE naming a profile in a config the server can read: run as a stdio child, the backend's AWS_PROFILE, AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE are passed on; under the MCP runner each server has its own HOME, so ~/.aws is not read and only the keys saved on the card reach it. See: https://awslabs.github.io/mcp/servers/well-architected-security-mcp-server",
+        "AWS_REGION": "${AWS_REGION:-}",
+        "AWS_PROFILE": "${AWS_PROFILE:-}"
       }
     },
 
