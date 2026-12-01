@@ -1,9 +1,11 @@
 # Medic
 
 Medic is the ops-health watcher for a Vigil install (program name: System
-Watcher). It watches the install's own health, not security alerts. Phase 0 is
-observe-only: no fixes. Email goes only where the site has set up mail, and
-Medic itself never calls out.
+Watcher). It watches the install's own health, not security alerts. On Compose and Helm it
+can restart soc-daemon, from a `medic.admin` click or, on Compose, on its own at
+level L2; it changes nothing else (`docs/medic/enable.md`, "What Medic can
+change"). Email goes only where the site has set up mail, and Medic itself never
+calls out.
 
 It is **off by default**. `VIGIL_MEDIC_ENABLED=true` turns it on; anything else
 and `run` logs why and exits 0.
