@@ -41,7 +41,7 @@ const TIP = {
   limit:
     'A Case that names its readers is left out and counted. A close by Vigil alone is not scored. A Case marked for re-check is not counted. A person raises a workflow in Settings, never here.',
 }
-const SETTINGS = '/settings?section=autoinvestigate'
+export const SETTINGS = '/settings?section=autoinvestigate'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

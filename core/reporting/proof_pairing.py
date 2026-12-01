@@ -18,7 +18,9 @@ No closer is stored or read. A failed read is "not checked".
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
@@ -30,10 +32,12 @@ from sqlalchemy.orm import Session
 
 from core.audit import trail
 from core.auth.permissions import case_reader_for, may_read_case, missing_permission
+from core.cases.case_record import _BODY
 from core.cases.close_time import closed_at
 from core.cases.closure import closed_by_person, closure_says_real
 from core.detections.inventory.accurate import MIN_JUDGED
 from core.integrations._base.ids import EXTERNAL_ID_MAX, fit_id
+from core.integrations.bindings import merged
 from core.reporting.analytics_service import _NOT_REAL, _REAL
 from core.reporting.day1 import _iso
 from core.reporting.parallel_run import cutoff, naive_utc
@@ -100,7 +104,7 @@ _RATIO_DEF = (
 # A Case whose analysts' side is a side, counted apart because the two sides may
 # have read each other (#5470). Named in the order they are tried: a Case that
 # meets both is counted under the first only, so none is counted twice.
-_INDEPENDENCE = ("stored_copy", "write_back")
+_INDEPENDENCE = ("stored_copy", "live_search", "write_back")
 # The analysts' tool carries the incident status; Sentinel's is the only one Vigil
 # knows. Only the status is read from the stored copy, never its owner.
 _SENTINEL_STATUS = Finding.entity_context["source_evidence"]["records"][0][
@@ -148,6 +152,47 @@ _INVESTIGATION = text(f"""
     ) t ON true
     WHERE c.case_id = ANY(:ids) AND c.recheck_mark IS NULL
     """)
+
+
+# Every call an investigation on the Case made by the bound; the result only for
+# a live search, the rest are counted so a Case with no calls reads "not checked".
+_CALLS = text(f"""
+    SELECT r.trigger_context->>'case_id',
+           CASE WHEN e.payload->>'tool' = ANY(:tools) THEN e.payload->>'result' END
+    FROM workflow_runs r
+    JOIN agent_events e
+      ON e.run_id = CAST(substring(r.run_id FROM {_UUID}) AS uuid)
+    WHERE r.trigger_context->>'case_id' = ANY(:ids)
+      AND r.deleted_at IS NULL
+      AND e.kind = 'call'
+      AND e.run_kind = 'investigate'
+      AND e.ts <= (CAST(:bound AS timestamp) AT TIME ZONE 'UTC')
+    """)
+# A result cut at the cap (services/agent/core/call-view.ts, CUT): a prefix only.
+_ROWS_HEAD = re.compile(r"^\d+ rows?\b")
+_CUT = re.compile(r"^\d+ rows?\b[^\n]*, cut at [\d,]+ of [\d,]+ characters:")
+# Per source family, where a record carries the vendor alert id and its status,
+# and the statuses that read closed. A source with none is not checked.
+_LIVE_FIELDS = {
+    "elastic": (
+        ("_id",),
+        ("kibana.alert.workflow_status", "signal.status"),
+        {"closed"},
+    ),
+    # The REST incident, or a KQL SecurityIncident row.
+    "sentinel": (
+        ("name", "id", "IncidentName"),
+        ("status", "properties.status", "Status"),
+        {"closed"},
+    ),
+    "splunk": (("event_id", "_cd"), ("status_label", "status"), {"closed", "5"}),
+}
+
+
+def _family(source: str) -> Optional[str]:
+    if "sentinelone" in source:
+        return None  # not Microsoft Sentinel
+    return next((f for f in _LIVE_FIELDS if f in source), None)
 
 
 def produce(
@@ -434,9 +479,11 @@ def _pair(
                     "statuses": [],
                     "copy": False,
                     "elastic": [],
+                    "alerts": [],
                 },
             )
             c["statuses"] += p["statuses"]
+            c["alerts"].append((p["source"], p["ref"]))
             c["copy"] = c["copy"] or _read_copy(p)
             if p["source"] == "elastic":
                 c["elastic"] += p["closes"]
@@ -446,6 +493,7 @@ def _pair(
         session,
         [k for k, c in cases.items() if c["elastic"] and c["analysts"] in _SIDES],
     )
+    live = _live_search(session, cases, bound)
     no_time = 0
     for k, c in cases.items():
         c["group"] = _independence(c, times.get(k))
@@ -474,7 +522,19 @@ def _pair(
         # Per investigate workflow, for the track record: counts only, no case id.
         "by_workflow": _by_workflow(cases, start, end),
         # Elastic Cases whose status-change time Vigil has no record of.
-        "independence": {"elastic_cases_no_status_time": no_time},
+        "independence": {
+            "elastic_cases_no_status_time": no_time,
+            # Per source, where live searches were not checked or could not be read.
+            "live_search": [
+                {
+                    "source": s,
+                    "status_field": _family(s) is not None,
+                    "no_calls": live["no_calls"][s],
+                    "unreadable": live["unreadable"][s],
+                }
+                for s in run.sources or []
+            ],
+        },
         # Paired, the analysts' ticket still open at the cut-off, a Vigil verdict already in.
         "open_with_verdict": sum(
             1
@@ -559,7 +619,8 @@ def _status_times(session: Session, ids: list[str]) -> dict[str, datetime]:
 def _independence(case: dict, changed: Optional[datetime]) -> Optional[str]:
     """The group a Case with a side is counted apart in, or None when independent.
 
-    ``stored_copy``: Vigil may have read the analysts' answer. ``write_back``:
+    ``stored_copy``: Vigil may have read the analysts' answer. ``live_search``:
+    so may it, its own search results showing the alert closed. ``write_back``:
     Vigil's status reached Elastic before the analysts closed, so they may have
     seen it. Only the Case's investigation is touched; triage never reads the
     stored copy. A Case counts when any of its paired alerts meets the rule.
@@ -568,9 +629,110 @@ def _independence(case: dict, changed: Optional[datetime]) -> Optional[str]:
         return None
     if case["copy"]:
         return "stored_copy"
+    if case.get("live"):
+        return "live_search"
     if changed is not None and any(changed < naive_utc(c) for c in case["elastic"]):
         return "write_back"
     return None
+
+
+def _live_search(
+    session: Session, cases: dict[str, dict], bound: datetime
+) -> dict[str, Counter]:
+    """Mark each Case with a side whose own live search showed a paired alert closed.
+
+    A live search is a call on a tool bound to ``telemetry_search`` now. Returns,
+    per source, the Cases with no recorded call by the bound and those where the
+    alert's record was seen but its status could not be read; neither is apart.
+    """
+    out: dict[str, Counter] = {"no_calls": Counter(), "unreadable": Counter()}
+    wanted = sorted(
+        k
+        for k, c in cases.items()
+        if c["analysts"] in _SIDES and any(_family(s) for s, _ in c["alerts"])
+    )
+    if not wanted:
+        return out
+    tools = [b.tool for b in merged().values() if b.capability == "telemetry_search"]
+    calls: dict[str, list[str]] = defaultdict(list)
+    for at in range(0, len(wanted), _CHUNK):
+        for cid, result in session.execute(
+            _CALLS, {"ids": wanted[at : at + _CHUNK], "tools": tools, "bound": bound}
+        ):
+            calls[cid].append(result)
+    for k in wanted:
+        c = cases[k]
+        checked = [(s, r) for s, r in dict.fromkeys(c["alerts"]) if _family(s)]
+        if k not in calls:
+            for s in {s for s, _ in checked}:
+                out["no_calls"][s] += 1
+            continue
+        seen = {(s, r): _sighting(s, r, calls[k]) for s, r in checked}
+        c["live"] = "closed" in seen.values()
+        if not c["live"]:
+            for s in {s for (s, _), how in seen.items() if how == "unreadable"}:
+                out["unreadable"][s] += 1
+    return out
+
+
+def _sighting(source: str, ref: str, results: list[Optional[str]]) -> Optional[str]:
+    """How the alert showed in the live searches: ``closed``, ``unreadable``, or None."""
+    ids, statuses, closed = _LIVE_FIELDS[_family(source)]
+    # The id as the record carries it: Sentinel's stored id is prefixed.
+    raw = ref.removeprefix("sentinel-")
+    found = None
+    for result in results:
+        if not result or raw not in result:
+            continue
+        held = _BODY.match(result)
+        body = held.group(1) if held else result
+        head, _, rows = body.partition("\n")
+        if not _ROWS_HEAD.match(head):
+            continue  # a failed call: no rows
+        try:
+            parsed = None if _CUT.match(head) else json.loads(rows)
+        except ValueError:
+            parsed = None
+        if parsed is None:
+            found = "unreadable"
+            continue
+        for record in _records(parsed):
+            if not any(
+                ref in _keys(source, str(record[f]))
+                for f in ids
+                if isinstance(record.get(f), (str, int))
+            ):
+                continue
+            status = next(
+                (v for f in statuses if (v := _field(record, f)) is not None), None
+            )
+            if status is None:
+                found = "unreadable"
+            elif str(status).strip().lower() in closed:
+                return "closed"
+    return found
+
+
+def _records(value: Any) -> Iterable[dict]:
+    """Every object in a parsed result, however the tool wrapped its rows."""
+    if isinstance(value, dict):
+        yield value
+        value = list(value.values())
+    if isinstance(value, list):
+        for one in value:
+            yield from _records(one)
+
+
+def _field(record: dict, path: str) -> Any:
+    """A field by its dotted name, flattened or nested."""
+    if path in record:
+        return record[path]
+    here: Any = record
+    for part in path.split("."):
+        if not isinstance(here, dict) or part not in here:
+            return None
+        here = here[part]
+    return here
 
 
 # --- time ----------------------------------------------------------------------
