@@ -74,12 +74,18 @@ class BeaconScore:
 
 @dataclass(frozen=True)
 class ConnectionRecord:
-    """One Zeek conn.log row, narrowed to what beacon scoring reads."""
+    """One Zeek conn.log row, narrowed to what connection scoring reads.
+
+    ``duration`` is the Zeek ``duration`` column in seconds, 0 when unset;
+    pairing it with the timestamp lets long-connection scoring run over the
+    same parsed rows as beacon scoring.
+    """
 
     timestamp: float
     source: str
     destination: str
     total_bytes: int
+    duration: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -88,7 +94,9 @@ class ScoredBeacon:
 
     When ``is_strobe`` is set the pair connected at or above the strobe
     threshold; ``score.score`` holds the fixed impact score and the
-    subscores are zero.
+    subscores are zero. ``total_duration`` is the summed Zeek duration of
+    the pair's connections in seconds, the input long-connection scoring
+    needs.
     """
 
     source: str
@@ -96,6 +104,7 @@ class ScoredBeacon:
     connections: int
     score: BeaconScore
     is_strobe: bool = False
+    total_duration: float = 0.0
 
 
 def _round3(value: float) -> float:
@@ -435,12 +444,14 @@ def parse_conn_log_tsv(path: Path | str) -> list[ConnectionRecord]:
         total = _bytes_field(columns, "orig_bytes") + _bytes_field(
             columns, "resp_bytes"
         )
+        duration = columns.get("duration", "-")
         records.append(
             ConnectionRecord(
                 timestamp=float(columns["ts"]),
                 source=columns["id.orig_h"],
                 destination=columns["id.resp_h"],
                 total_bytes=total,
+                duration=0.0 if duration == "-" else float(duration),
             )
         )
     return records
@@ -478,6 +489,7 @@ def score_conn_log(
 
     scored: list[ScoredBeacon] = []
     for (source, destination), group in grouped.items():
+        pair_duration = sum(record.duration for record in group)
         if len(group) >= config.strobe_threshold:
             scored.append(
                 ScoredBeacon(
@@ -486,6 +498,7 @@ def score_conn_log(
                     len(group),
                     _strobe_score(config),
                     is_strobe=True,
+                    total_duration=pair_duration,
                 )
             )
             continue
@@ -501,7 +514,11 @@ def score_conn_log(
             )
         except ValueError:
             continue
-        scored.append(ScoredBeacon(source, destination, len(group), score))
+        scored.append(
+            ScoredBeacon(
+                source, destination, len(group), score, total_duration=pair_duration
+            )
+        )
     scored.sort(key=lambda beacon: (-beacon.score.score, beacon.destination))
     return scored
 

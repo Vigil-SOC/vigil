@@ -259,12 +259,12 @@ class TestConnLogParsing:
         [
             "#separator \\x09",
             "#set_separator\t,",
-            "#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\torig_bytes\tresp_bytes",
-            "#types\ttime\tstring\taddr\tport\taddr\tport\tcount\tcount",
-            f"{BASE}.0\tC1\t10.0.0.1\t1000\t93.1.1.1\t443\t100\t200",
-            f"{BASE + 60}.0\tC2\t10.0.0.1\t1001\t93.1.1.1\t443\t100\t-",
-            f"{BASE + 120}.0\tC3\t10.0.0.2\t1002\t93.1.1.1\t443\t-\t-",
-            f"{BASE + 180}.0\tC4\t10.0.0.1\t1003\t93.1.1.1\t443\t100\t200",
+            "#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\torig_bytes\tresp_bytes\tduration",
+            "#types\ttime\tstring\taddr\tport\taddr\tport\tcount\tcount\tinterval",
+            f"{BASE}.0\tC1\t10.0.0.1\t1000\t93.1.1.1\t443\t100\t200\t1.5",
+            f"{BASE + 60}.0\tC2\t10.0.0.1\t1001\t93.1.1.1\t443\t100\t-\t-",
+            f"{BASE + 120}.0\tC3\t10.0.0.2\t1002\t93.1.1.1\t443\t-\t-\t0.5",
+            f"{BASE + 180}.0\tC4\t10.0.0.1\t1003\t93.1.1.1\t443\t100\t200\t2.25",
         ]
     )
 
@@ -281,6 +281,27 @@ class TestConnLogParsing:
         records = parse_conn_log_tsv(path)
         assert records[0].total_bytes == 300
         assert records[1].total_bytes == 100
+
+    def test_duration_column_parsed(self, tmp_path):
+        path = tmp_path / "conn.log"
+        path.write_text(self.TSV)
+        records = parse_conn_log_tsv(path)
+        assert records[0].duration == 1.5
+        assert records[1].duration == 0.0  # '-' is unset
+        assert records[2].duration == 2.25
+
+    def test_missing_duration_column_defaults_to_zero(self, tmp_path):
+        tsv = "\n".join(
+            [
+                "#fields\tts\tid.orig_h\tid.resp_h\torig_bytes\tresp_bytes",
+                "#types\ttime\taddr\taddr\tcount\tcount",
+                f"{BASE}.0\t10.0.0.1\t93.1.1.1\t100\t200",
+            ]
+        )
+        path = tmp_path / "conn.log"
+        path.write_text(tsv)
+        records = parse_conn_log_tsv(path)
+        assert records[0].duration == 0.0
 
 
 class TestScoreConnLog:
@@ -319,6 +340,16 @@ class TestScoreConnLog:
 
     def test_empty_input(self):
         assert score_conn_log([]) == []
+
+    def test_pair_total_duration_is_summed(self):
+        records = [
+            ConnectionRecord(
+                BASE + i * 3600, "10.0.0.1", "93.1.1.1", 1000, duration=60.0
+            )
+            for i in range(24)
+        ]
+        scored = score_conn_log(records)
+        assert scored[0].total_duration == pytest.approx(24 * 60.0)
 
 
 class TestStrobes:
@@ -367,3 +398,14 @@ class TestStrobes:
     def test_default_threshold_is_one_connection_per_second(self):
         assert DEFAULT_CONFIG.strobe_threshold == 86400
         assert DEFAULT_CONFIG.strobe_score == 0.8
+
+    def test_strobe_pair_reports_total_duration(self):
+        config = BeaconScoringConfig(strobe_threshold=5)
+        records = [
+            ConnectionRecord(
+                BASE + i * 10, "10.0.0.1", "93.1.1.1", 100, duration=2.0
+            )
+            for i in range(5)
+        ]
+        scored = score_conn_log(records, config)
+        assert scored[0].total_duration == pytest.approx(10.0)
