@@ -35,15 +35,18 @@ CI (the CI/CD Pipeline, and the Helm chart check for chart changes) runs on push
 Add the `backport` label to a PR that merged into `main`, or label it before it merges: the copy starts when the PR is merged and labeled, whichever happens last. [`backport.yml`](../.github/workflows/backport.yml) then:
 
 - cherry-picks the PR's squash commit onto `release/X.Y.x` with `git cherry-pick -x` (the copy names the original commit, and keeps its title for the release changelog), and opens `Backport #N: <title>` into that branch with the release-please App token, so CI runs on it;
-- opens it as a **draft with the conflict markers committed** if the commit does not apply cleanly, and does nothing more. It fails CI by design until someone resolves the conflicts and marks it ready;
+- opens it as a **draft with the conflict markers committed** if the commit does not apply cleanly, and does nothing more. `release-guard.yml` fails it until someone resolves the conflicts and marks it ready;
 - comments on the PR and stops if no release branch exists yet, and stops if a `backport/N-*` branch already exists (the label was added twice).
 
 Only that one commit is copied. A fix that depends on earlier commits that are not on the release branch conflicts; resolve it by hand or leave it on `main`.
 
+The usual conflict is in `CHANGELOG.md`: `main`'s `## Upgrade notes (unreleased)` holds notes from fixes the release branch never got. Resolve it by keeping only this fix's own note under that heading, and drop the others.
+
 [`release-guard.yml`](../.github/workflows/release-guard.yml) runs on every PR into `release/**`, backports or not, and fails when the PR:
 
-- changes anything under `core/upgrade/versions/` or `core/upgrade/head_schema.json` (no migration or schema change in a fix release), or
-- changes more than 300 lines, added plus deleted (too big to be a fix).
+- changes anything under `core/upgrade/versions/` or `core/upgrade/head_schema.json` (no migration or schema change in a fix release),
+- changes more than 300 lines, added plus deleted (too big to be a fix), or
+- adds a line starting with a `<<<<<<<` or `>>>>>>>` conflict marker (a conflicted copy not yet resolved). A `=======` line alone passes, since a Markdown heading underline looks the same.
 
 A revision on `main` also writes its id, alone, into `core/upgrade/versions/HEAD`. Two revisions from the same head change that same line, so the second conflicts until it is rebased onto the new head or carries a merge revision.
 
