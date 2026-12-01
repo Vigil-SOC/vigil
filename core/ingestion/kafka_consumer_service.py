@@ -117,9 +117,11 @@ class KafkaConsumerService:
             self.config.bootstrap_servers,
         )
 
+        started = False
         try:
             self._consumer = await self._build_consumer()
             await self._consumer.start()
+            started = True
             self.stats["connected"] = True
             self._running = True
             logger.info("Kafka consumer connected")
@@ -130,6 +132,14 @@ class KafkaConsumerService:
             await self._health_fail(f"startup failed: {e}", e)
             logger.error("Kafka consumer failed to start: %s", e)
             return
+        finally:
+            # A failed or cancelled start still leaves a built consumer holding
+            # a task and broker connections; release them.
+            if not started and self._consumer is not None:
+                try:
+                    await self._consumer.stop()
+                except Exception as stop_err:
+                    logger.warning("Kafka consumer stop error: %s", stop_err)
 
         await self._health_ok()
         try:
