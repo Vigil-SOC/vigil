@@ -36,7 +36,7 @@ function wallText(ms: number): string {
   return min ? `${hours} h ${min} min` : `${hours} h`
 }
 
-function directionWord(direction: DirectionName): string {
+export function directionWord(direction: DirectionName): string {
   switch (direction) {
     case 'not_real_not_real':
       return 'Closed as not real, re-decided not real'
@@ -77,7 +77,7 @@ function definition(direction: DirectionName): string {
   }
 }
 
-function groupWord(group: GroupName): string {
+export function groupWord(group: GroupName): string {
   switch (group) {
     case 'top':
       return 'Top of the re-check list'

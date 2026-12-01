@@ -12,9 +12,9 @@ import { HistorySections } from './HistorySections'
 import { CoverageLayers, comparisonLine, layerNamer, layersBody, measureLines, nameMasker } from './CoverageLayers'
 import { ProductionFigures } from './ProductionFigures'
 import { DeliverySection } from './DeliverySection'
-import { PairingSection } from './PairingSection'
+import { PairingSection, SIDE } from './PairingSection'
 import { SpendSection } from './ProductionSpend'
-import { CappedRecheckSection } from './CappedRecheckSection'
+import { CappedRecheckSection, directionWord, groupWord } from './CappedRecheckSection'
 import {
   ALERTS_TIP,
   AlertsSection,
@@ -31,7 +31,7 @@ import {
 } from './ProductionSections'
 import { SiteItems } from './SiteItems'
 import { TimeSection } from './TimeSection'
-import { TrackRecordSection } from './TrackRecordSection'
+import { SETTINGS as RAISE_IN_SETTINGS, TrackRecordSection } from './TrackRecordSection'
 import { ValueSection } from './ValueSection'
 import { TuningProgressSection } from './TuningProgressSection'
 import { reportStamp } from './stamp'
@@ -65,14 +65,15 @@ function isDay1(report: Loaded): report is Report {
   return !isProduction(report) && !isProof(report)
 }
 
-type ProofRun = { start: string; end: string; label?: string; reason?: string | null }
+type ProofRun = { start: string; end: string; label?: string; reason?: string | null; sources: string[] }
 
 // A Parallel Run's own window, from evidence.proof.parallel_runs; a row without one is left out.
 function proofRun(row: unknown, label?: string): ProofRun[] {
-  const run = row as { window?: { start?: unknown; end?: unknown }; label?: unknown; freeze_reason?: unknown } | null
+  const run = row as { window?: { start?: unknown; end?: unknown }; label?: unknown; freeze_reason?: unknown; sources?: unknown } | null
   const { start, end } = run?.window ?? {}
   if (typeof start !== 'string' || typeof end !== 'string') return []
-  return [{ start, end, label: typeof run?.label === 'string' ? run.label : label, reason: typeof run?.freeze_reason === 'string' ? run.freeze_reason : null }]
+  const sources = Array.isArray(run?.sources) ? run.sources.filter((s): s is string => typeof s === 'string') : []
+  return [{ start, end, label: typeof run?.label === 'string' ? run.label : label, reason: typeof run?.freeze_reason === 'string' ? run.freeze_reason : null, sources }]
 }
 
 // evidence.proof: the start in force, the edition, any edition skipped, and the Parallel Runs it covers.
@@ -926,7 +927,7 @@ function productionAreas(report: ProductionReport): string[] {
   return areas
 }
 
-function moduleBody(report: ProductionReport, id: string): Record<string, unknown> | null {
+function moduleBody(report: ProductionReport | ProofReport, id: string): Record<string, unknown> | null {
   if (!(report.modules ?? []).includes(id) || (report.withheld ?? []).includes(id)) return null
   return recordOf(report.evidence?.[id])
 }
@@ -999,11 +1000,13 @@ function timeCountLine(source: Record<string, unknown>): string | null {
   )
 }
 
-function figureLine(row: Record<string, unknown>): string | null {
+// withKind adds the stored "measured" or "estimated" label.
+function figureLine(row: Record<string, unknown>, withKind = false): string | null {
   const k = finite(row.k)
   const n = finite(row.n)
   if (typeof row.label !== 'string' || k === null || n === null) return null
-  return `${row.label}: ${countShare(k, n, finite(row.low), finite(row.high))}.`
+  const kind = withKind && (row.kind === 'measured' || row.kind === 'estimated') ? ` ${row.kind === 'measured' ? 'Measured' : 'Estimated'}.` : ''
+  return `${row.label}: ${countShare(k, n, finite(row.low), finite(row.high))}.${kind}`
 }
 
 /** Counts and shares already stored. No hosts, titles, rule names, or earlier windows. */
@@ -1173,8 +1176,275 @@ function ProductionSummary({ report }: { report: ProductionReport }) {
   )
 }
 
+type ProofPrint = { compared: string[]; agreement: string[]; recheck: string[]; cost: string[]; decision: string[]; raise: boolean }
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+const dollars = (value: number) => `$${value.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')}`
+const kindWord = (row: Record<string, unknown>) => (row.kind === 'estimated' ? 'Estimated' : 'Measured')
+
+// A section this reader can't read is named as the screen names it, never shown.
+function withheldLine(report: ProofReport, id: string, lines: string[]): boolean {
+  if (!(report.modules ?? []).includes(id) || !(report.withheld ?? []).includes(id)) return false
+  lines.push(`${MODULE_TITLE[id] ?? id}: not included. This section needs ${MODULE_PERMISSION[id] ?? id}.`)
+  return true
+}
+
+/** A stored module body this reader may see, with its own not-checked words in place of figures. */
+function shownBody(report: ProofReport, id: string, lines: string[]): Record<string, unknown> | null {
+  if (withheldLine(report, id, lines)) return null
+  const body = moduleBody(report, id)
+  if (!body) return null
+  const note = noted(body)
+  if (note) {
+    lines.push(`${MODULE_TITLE[id] ?? id}: ${note}`)
+    return null
+  }
+  return body
+}
+
+function tallyLines(tally: Record<string, unknown>, title: string): string[] {
+  const unit = typeof tally.unit === 'string' ? tally.unit : 'alert'
+  const pairs = finite(tally.pairs) ?? 0
+  const lines = [`${title}: ${plural(pairs, unit, `${unit}s`)} paired, agree ${finite(tally.agree) ?? 0}.`]
+  for (const row of Array.isArray(tally.figures) ? tally.figures : []) {
+    const figure = recordOf(row)
+    const line = figure ? figureLine(figure, true) : null
+    if (line) lines.push(line)
+  }
+  // Every group counted apart, named, and their total. None of them is agreement.
+  const apart = recordOf(tally.apart) ?? {}
+  const groups = [['differed', finite(tally.differed) ?? 0] as const, ...Object.entries(apart).map(([k, v]) => [k, finite(v) ?? 0] as const)]
+    .filter(([, n]) => n > 0)
+  const total = groups.reduce((sum, [, n]) => sum + n, 0)
+  lines.push(
+    total > 0
+      ? `Counted apart, never as agreement: ${total} (${groups.map(([k, n]) => `${SIDE[k] ?? k} ${n}`).join(', ')}).`
+      : 'Counted apart, never as agreement: 0.',
+  )
+  return lines
+}
+
+/** The Proof summary's lines, from stored module bodies only. No owner, host, ticket text or Case title. */
+function proofPrintFigures(report: ProofReport): ProofPrint {
+  const facts = proofFacts(report)
+  const out: ProofPrint = { compared: [], agreement: [], recheck: [], cost: [], decision: [], raise: false }
+
+  // What was compared, and how.
+  // The edition's own window end, as built; the record time when it is not stored.
+  const end = recordOf(recordOf(report.evidence?.proof)?.window)?.end
+  out.compared.push(
+    facts.startedAt
+      ? `From Production Start, ${reportStamp(facts.startedAt)}, to ${reportStamp(typeof end === 'string' ? end : report.recorded_at)}.`
+      : 'Not in production yet: no Production Start is declared.',
+  )
+  for (const row of facts.skipped) out.compared.push(`Skipped the ${row.edition} day edition. ${row.reason}`)
+  for (const run of facts.frozenRuns) {
+    out.compared.push(
+      `Parallel Run ${reportStamp(run.start)} to ${reportStamp(run.end)}, frozen${run.reason === 'without_tickets' ? " without the analysts' tickets" : ''}` +
+        `${run.sources.length > 0 ? `. Sources: ${run.sources.join(', ')}` : ''}.`,
+    )
+  }
+  const pairing = shownBody(report, 'proof.pairing', out.compared)
+  const runs: Record<string, unknown>[] = []
+  for (const row of Array.isArray(pairing?.runs) ? pairing.runs : []) {
+    const run = recordOf(row)
+    if (run) runs.push(run)
+  }
+  // An open run's own line comes from the pairing section when this reader has it.
+  if (!runs.some((run) => run.in_progress === true)) {
+    for (const run of facts.notFinal) {
+      out.compared.push(`Parallel Run ${reportStamp(run.start)} to ${reportStamp(run.end)}: ${run.label}.`)
+    }
+  }
+  if (runs.length > 0) {
+    out.compared.push(
+      "An analyst's ticket and Vigil's alert are paired by the vendor alert id only. Triage is counted per alert and the investigation per Case, never together.",
+    )
+  }
+
+  // One block per Parallel Run, each in its own window. Never pooled.
+  for (const run of runs) {
+    const window = recordOf(run.window) ?? {}
+    const name = `Parallel Run ${reportStamp(String(window.start ?? ''))} to ${reportStamp(String(window.end ?? ''))}`
+    const tickets = recordOf(run.tickets)
+    const lone = recordOf(run.unpaired_alerts) ?? {}
+    if (run.in_progress === true) {
+      const vigil = recordOf(run.vigil) ?? {}
+      out.compared.push(`${name}: ${run.label}. Vigil's side to date: ${plural(finite(vigil.alerts) ?? 0, 'alert', 'alerts')}.`)
+      continue
+    }
+    if (!tickets) {
+      out.compared.push(`${name}: frozen without the analysts' tickets, so nothing is paired.`)
+      continue
+    }
+    const kept = finite(tickets.kept) ?? 0
+    const paired = finite(tickets.paired) ?? 0
+    out.compared.push(
+      `${name}: ${plural(kept, 'ticket', 'tickets')} kept, ${paired} paired, ${kept - paired} unpaired. ` +
+        `${plural(finite(lone.count) ?? 0, 'alert', 'alerts')} with no ticket.`,
+    )
+    out.agreement.push(`${name}.`)
+    const triage = recordOf(run.triage)
+    if (triage) out.agreement.push(...tallyLines(triage, 'Triage, per alert'))
+    // The server sets investigation_note for a reader without cases.read: no investigation verdict then.
+    const caseNote = typeof run.investigation_note === 'string' && run.investigation_note ? run.investigation_note : null
+    const investigation = recordOf(run.investigation)
+    if (caseNote) out.agreement.push(`Investigation: ${caseNote}`)
+    else if (investigation) out.agreement.push(...tallyLines(investigation, 'Investigation, per Case'))
+  }
+
+  // The capped re-check: the latest finished batch, top and control apart. A later stopped one is kept out.
+  // Presented per reader on its own field; the stored body is not sent.
+  const capped =
+    (report.modules ?? []).includes('history.capped_recheck') && !withheldLine(report, 'history.capped_recheck', out.recheck)
+      ? report.history_capped_recheck
+      : null
+  if (capped) {
+    const said = capped.not_checked ?? (capped.awaiting_list ? 'No Day 1 Report has a re-check list yet.' : null) ??
+      (capped.none_run ? 'No capped re-check has run.' : null) ?? (capped.open_only ? 'A capped re-check is open. This report does not freeze it.' : null)
+    if (said) out.recheck.push(said)
+    for (const group of capped.finished?.groups ?? []) {
+      const rows = (group.rows ?? []).filter((row) => row.k > 0)
+      out.recheck.push(
+        `${groupWord(group.group)}, ${plural(group.n, 'ticket', 'tickets')}` +
+          (rows.length > 0 ? `: ${rows.map((row) => `${directionWord(row.direction)} ${countShare(row.k, group.n, row.low ?? null, row.high ?? null)}`).join('; ')}.` : '.'),
+      )
+    }
+    if (capped.stopped) out.recheck.push(`A later batch, ${capped.stopped.status}, is not in these counts.`)
+  }
+
+  // What it cost: Production Start spend, then business value's per-alert floor and the work taken off the team.
+  const spend = shownBody(report, 'production.spend', out.cost)
+  if (spend) {
+    const totals = recordOf(spend.totals)
+    const cost = totals ? finite(totals.cost_usd) : null
+    const zero = spend.priced_at_zero === true ? (spend.local_model === true ? ' Priced at $0. Local model.' : ' Priced at $0.') : ''
+    if (cost != null) out.cost.push(`Spend: ${dollars(cost)} on wholly priced runs.${zero} Measured.`)
+    const unpriced = (Array.isArray(spend.unpriced) ? spend.unpriced.length : 0) + (Array.isArray(spend.partial) ? spend.partial.length : 0)
+    if (unpriced > 0) out.cost.push(`${plural(unpriced, 'run', 'runs')} unpriced, so without a dollar figure.`)
+  }
+  const value = shownBody(report, 'proof.value', out.cost)
+  const valueCost = value ? recordOf(value.cost) : null
+  if (valueCost && !noted(valueCost)) {
+    const alerts = finite(valueCost.alerts) ?? 0
+    const spent = finite(valueCost.dollars)
+    const priced = finite(valueCost.priced_runs) ?? 0
+    const unpriced = finite(valueCost.unpriced_runs) ?? 0
+    const money = spent == null
+      ? 'unpriced'
+      : valueCost.priced_at_zero === true
+        ? `priced at $0${valueCost.local_model === true ? ' (local model)' : ''}`
+        : `${dollars(spent / Math.max(alerts, 1))} per alert on ${plural(priced, 'priced run', 'priced runs')}`
+    // Its own window: with no Production Start it is the latest frozen Parallel Run's.
+    const span = recordOf(value?.window)
+    const covers =
+      !facts.startedAt && span && typeof span.start === 'string' && typeof span.end === 'string'
+        ? `, ${reportStamp(span.start)} to ${reportStamp(span.end)}`
+        : ''
+    out.cost.push(
+      alerts > 0
+        ? `Investigation spend per alert, a floor${covers}: ${money}, over ${plural(alerts, 'alert', 'alerts')} given a verdict. Measured.`
+        : 'No alert was given a verdict in the window, so there is no per-alert figure.',
+    )
+    if (alerts > 0 && unpriced > 0) out.cost.push(`${plural(unpriced, 'run', 'runs')} unpriced, so without a dollar figure.`)
+    if (typeof valueCost.floor === 'string' && valueCost.floor) out.cost.push(valueCost.floor)
+  }
+  const takenOff = value ? recordOf(value.taken_off) : null
+  if (takenOff && !noted(takenOff)) {
+    const total = recordOf(takenOff.total)
+    const line = total ? figureLine(total, true) : null
+    if (line) out.cost.push(`Work taken off the team. ${line}`)
+  }
+
+  // The decision. The + 7 edition has no track record; on demand and + 30 do. Vigil never raises a tier.
+  if (facts.edition === 7) {
+    for (const run of runs) {
+      const window = recordOf(run.window) ?? {}
+      const triage = recordOf(run.triage)
+      const investigation = run.investigation_note ? null : recordOf(run.investigation)
+      if (!triage && !investigation) continue
+      const parts = [
+        triage ? `triage agreed on ${finite(triage.agree) ?? 0} of ${finite(triage.pairs) ?? 0} paired alerts` : null,
+        investigation ? `the investigation on ${finite(investigation.agree) ?? 0} of ${finite(investigation.pairs) ?? 0} paired Cases` : null,
+      ].filter(Boolean)
+      out.decision.push(
+        `Parallel Run ${reportStamp(String(window.start ?? ''))} to ${reportStamp(String(window.end ?? ''))}, independent pairs: ${parts.join(', ')}.`,
+      )
+    }
+    out.decision.push('The autonomy track record arrives in the 30 day edition.')
+    return out
+  }
+  const track = shownBody(report, 'proof.track_record', out.decision)
+  for (const row of Array.isArray(track?.workflows) ? track.workflows : []) {
+    const w = recordOf(row)
+    const figure = w ? recordOf(w.figure) : null
+    if (!w || !figure) continue
+    const name = typeof w.name === 'string' ? w.name : String(w.workflow_id ?? '')
+    const k = finite(figure.k) ?? 0
+    const n = finite(figure.n) ?? 0
+    const agreed = countShare(k, n, finite(figure.low), finite(figure.high))
+    if (w.tier === 'assist') {
+      const lower = finite(w.lower_edge)
+      const words = typeof w.verdict === 'string' ? w.verdict : lower != null ? `Agreement at least ${pct(lower)}, the range's lower edge` : null
+      out.decision.push(`${name}, Assist: agreed ${agreed}. ${kindWord(figure)}.${words ? ` ${words.charAt(0).toUpperCase()}${words.slice(1)}.` : ''}`)
+    } else if (w.tier === 'act') {
+      const floor = finite(w.floor)
+      if (floor != null && n > 0 && (k / n) * 100 < floor) {
+        out.decision.push(`${name}, Act: agreed ${agreed}, below its stored floor of ${floor}%. ${kindWord(figure)}.`)
+      }
+    }
+  }
+  if (track) {
+    if (typeof track.measure === 'string' && track.measure) out.decision.push(track.measure)
+    out.raise = true
+  }
+  return out
+}
+
+function ProofSummary({ report }: { report: ProofReport }) {
+  const facts = proofFacts(report)
+  const lines = proofPrintFigures(report)
+  const blocks: [string, string[]][] = [
+    ['What was compared', lines.compared],
+    ['Agreement', lines.agreement],
+    ['What the re-check found', lines.recheck],
+    ['What it cost', lines.cost],
+    ['The decision in front of you', lines.decision],
+  ]
+  return (
+    <section className="d1-card d1-print" aria-label="Summary">
+      <h2 className="d1-print-title">Summary</h2>
+      {report.preface && <p className="d1-print-line">{report.preface}</p>}
+      <p className="d1-print-line">
+        Proof Report, {facts.edition ? `the ${facts.edition} day edition` : 'on demand'}, as of {reportStamp(report.recorded_at)}.
+      </p>
+      {blocks.map(([title, rows]) =>
+        rows.length === 0 && title !== 'The decision in front of you' ? null : (
+          <div className="d1-print-block" key={title}>
+            <h2>{title}</h2>
+            {rows.length > 0 ? (
+              <ul className="d1-gaps">
+                {rows.map((line, index) => (
+                  <li key={`${index}-${line}`}>{line}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="d1-quiet">None.</p>
+            )}
+            {title === 'The decision in front of you' && lines.raise && (
+              <p className="d1-print-line">
+                A person raises a workflow in <Link to={RAISE_IN_SETTINGS}>Settings</Link>. Vigil never raises a tier.
+              </p>
+            )}
+          </div>
+        ),
+      )}
+    </section>
+  )
+}
+
 function Summary({ report, hideNames }: { report: Loaded; hideNames: boolean }) {
-  if (isProof(report)) return null
+  if (isProof(report)) return <ProofSummary report={report} />
   if (isProduction(report)) return <ProductionSummary report={report} />
   const hidden = new Set(report.withheld ?? [])
   const modules = report.modules ?? []
@@ -1608,7 +1878,7 @@ export default function ReportScreen() {
                 Proof Report
               </Link>
             )}
-            {report && !proof && (
+            {report && (
               <button type="button" className="btn" onClick={() => window.print()}>
                 Print summary
               </button>
