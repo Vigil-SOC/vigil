@@ -750,6 +750,7 @@ class AuthService:
         *,
         count_failures: bool = False,
         source: Optional[str] = None,
+        while_locked: bool = False,
     ) -> Optional[str]:
         """Verify a TOTP code or a one-time recovery code.
 
@@ -761,6 +762,8 @@ class AuthService:
         already enabled and only validates the supplied code. Only the login
         step passes ``count_failures``: a wrong code at a confirmation
         (recovery codes, disabling MFA, a step-up) does not count toward a lock.
+        A locked account matches no code, except for ``while_locked``: the check
+        for ending one's own sign-ins, which a lock leaves available.
         """
         failed: Optional[tuple[str, str]] = None
         accepted: Optional[str] = None
@@ -770,7 +773,7 @@ class AuthService:
                 # Locked so two requests carrying the same code are serialised:
                 # the second sees the consumed recovery code / stored TOTP step.
                 user = AuthService._lock_user(session, user_id)
-                if not user or _account_is_locked(user):
+                if not user or (_account_is_locked(user) and not while_locked):
                     return None
                 keyed = security_keys.has_keys(session, user.principal_id)
                 # A break-glass account's codes are its sign-in factor.
