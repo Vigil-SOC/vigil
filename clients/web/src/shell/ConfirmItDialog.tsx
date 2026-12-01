@@ -62,9 +62,11 @@ export default function ConfirmItHost() {
     if (!ssoOutcome || told.current === location.key) return
     told.current = location.key
     if (ssoOutcome === STEP_UP_MFA_SETUP) setFactorFirst(true)
+    else if (ssoOutcome === 'locked') notify('err', params.get(SSO_MESSAGE) || 'Account locked.')
     else if (ssoOutcome === 'ok') notify('ok', "Confirmed. Make your change again; Vigil won't ask for a while.")
     else notify('err', "Vigil couldn't confirm it's you at your SSO provider. Try again, signing in as yourself.")
     params.delete(SSO_OUTCOME)
+    params.delete(SSO_MESSAGE)
     const rest = params.toString()
     navigate({ pathname: location.pathname, search: rest ? `?${rest}` : '', hash: location.hash }, { replace: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -94,6 +96,8 @@ export default function ConfirmItHost() {
 
 // The callback's query mark on the way back from the provider.
 const SSO_OUTCOME = 'sso_confirm'
+// with "locked": the lock's message, as the server words it
+const SSO_MESSAGE = 'sso_message'
 
 /** No password and no Vigil MFA: confirm by signing in again at the provider, then come back here (#4285). */
 function ConfirmAtProvider({ detail, onCancel }: { detail: StepUpDetail; onCancel: () => void }) {

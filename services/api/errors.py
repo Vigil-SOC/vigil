@@ -82,31 +82,35 @@ async def budget_exceeded_handler(
     return JSONResponse(status_code=402, content=body)
 
 
+def account_locked_detail(locked_until) -> str:
+    """The lock's message: a timed lock says when it ends; a lock until unlocked
+    says what ends it, and whether mail can carry a reset link."""
+    if locked_until:
+        return (
+            "Account locked after repeated failed sign-ins. It ends at "
+            f"{locked_until:%H:%M} UTC on {locked_until:%Y-%m-%d}."
+        )
+    return (
+        "Account locked after repeated failed sign-ins. Waiting will not end "
+        "it: an administrator's Unlock or a password reset link does. "
+        + (
+            "Use Forgot password to have a reset link mailed."
+            if mail_is_configured()
+            else "Mail is not set up on this server, so a reset link cannot be "
+            "mailed: ask an administrator."
+        )
+    )
+
+
 async def account_locked_handler(
     request: Request, exc: AccountLockedError
 ) -> JSONResponse:
-    """A timed lock says when it ends, with Retry-After. A lock until unlocked
-    has no end to wait for: it says what ends it, and whether mail can carry a
-    reset link."""
+    """A timed lock sends Retry-After; a lock until unlocked has no end to wait for."""
+    detail = account_locked_detail(exc.locked_until)
+    headers = {}
     if exc.locked_until:
         retry_after = max(1, int((exc.locked_until - utcnow()).total_seconds()))
-        detail = (
-            "Account locked after repeated failed sign-ins. It ends at "
-            f"{exc.locked_until:%H:%M} UTC on {exc.locked_until:%Y-%m-%d}."
-        )
         headers = {"Retry-After": str(retry_after)}
-    else:
-        detail = (
-            "Account locked after repeated failed sign-ins. Waiting will not end "
-            "it: an administrator's Unlock or a password reset link does. "
-            + (
-                "Use Forgot password to have a reset link mailed."
-                if mail_is_configured()
-                else "Mail is not set up on this server, so a reset link cannot be "
-                "mailed: ask an administrator."
-            )
-        )
-        headers = {}
     return JSONResponse(
         status_code=423,
         content={

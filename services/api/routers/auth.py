@@ -96,6 +96,7 @@ from core.storage.schemas.base import IsoDateTime, OptDateTime
 from core.storage.unit_of_work import unit_of_work
 from core.teams import join_default
 from core.time import utcnow
+from services.api.errors import account_locked_detail
 from services.api.middleware.auth import get_current_active_user
 from services.api.middleware.auth_rate_key import (
     bootstrap_rate_key,
@@ -1437,6 +1438,20 @@ def _confirming(request: Request, method: bool = False) -> Optional[dict]:
     }
 
 
+def _confirm_refused_locked(back: str, pid: str) -> Optional[RedirectResponse]:
+    """Confirm it's you at the provider is refused while the account is locked:
+    back to the page with the lock's message, nothing opened or counted."""
+    with unit_of_work() as session:
+        user = session.query(User).filter(User.principal_id == pid).first()
+        try:
+            if user is not None:
+                raise_if_locked(user)
+        except AccountLockedError as exc:
+            message = account_locked_detail(exc.locked_until)
+            return _sso_redirect(_with_outcome(back, "locked", sso_message=message))
+    return None
+
+
 @router.get("/sso/start", include_in_schema=False)
 @limiter.limit("10/minute", key_func=sso_rate_key)
 def sso_start(
@@ -1463,6 +1478,11 @@ def sso_start(
                 _with_outcome(_safe_return(confirm), "failed", changing)
             )
         held["return"] = _safe_return(confirm)
+        # Before the provider is asked for anything.
+        if not changing and (
+            locked := _confirm_refused_locked(held["return"], held["principal"])
+        ):
+            return locked
     try:
         # A normal sign-in asks the provider to repeat one older than the
         # sign-in length: a claim counts only with an auth_time inside it.
@@ -1608,6 +1628,9 @@ def _sso_confirm(held: dict, code, error, source: Optional[str]) -> RedirectResp
             return _sso_redirect(_with_outcome(back, "failed", True))
         proof = sso.issue_proof(sid, pid)
         return _sso_redirect(_with_outcome(back, "ok", True, sso_proof=proof))
+    # A lock that began while they were at the provider.
+    if locked := _confirm_refused_locked(back, pid):
+        return locked
     if (
         sso.judged(claims, _sso_absolute())[0] is None
         and session_policy.policy().require_mfa != "off"
@@ -2012,6 +2035,8 @@ def _sso_sign_in(
         mfa_met=mfa_met,
         confirmed_at=factor_at,
         ends_at=ends_at,
+        # The sign-in goes ahead; the window stays closed while locked.
+        while_locked=_account_is_locked(user),
     )
     if evicted:
         _tell_of_eviction(session, user, sid, ua, source)
