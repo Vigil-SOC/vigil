@@ -1192,7 +1192,7 @@ services:
 
   # PgAdmin for database management (optional, can be commented out in production)
   pgadmin:
-    image: dpage/pgadmin4:latest
+    image: dpage/pgadmin4:9.19.0
     container_name: deeptempo-pgadmin
     environment:
       PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@deeptempo.ai}
@@ -1223,7 +1223,7 @@ services:
 
   # OpenTelemetry Collector — receives OTLP spans/metrics, fans out to Jaeger + Prometheus
   otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.100.0
+    image: otel/opentelemetry-collector-contrib:0.166.0
     container_name: deeptempo-otel-collector
     command: ["--config=/etc/otel/otel-collector.yaml"]
     volumes:
@@ -1241,10 +1241,8 @@ services:
 
   # Jaeger — distributed trace UI
   jaeger:
-    image: jaegertracing/all-in-one:1.57
+    image: jaegertracing/jaeger:2.23.0  # v2: the v1 all-in-one line ended with 1.76
     container_name: deeptempo-jaeger
-    environment:
-      - COLLECTOR_OTLP_ENABLED=true
     ports:
       - "127.0.0.1:16686:16686"  # Jaeger UI
     networks:
@@ -1254,13 +1252,11 @@ services:
 
   # Prometheus — scrapes /metrics from daemon and backend
   prometheus:
-    image: prom/prometheus:v2.51.2
+    image: prom/prometheus:v3.16.0
     container_name: deeptempo-prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
-      - --web.console.libraries=/usr/share/prometheus/console_libraries
-      - --web.console.templates=/usr/share/prometheus/consoles
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
@@ -1278,7 +1274,7 @@ services:
 
   # Grafana — provisions the single Vigil SOC health dashboard
   grafana:
-    image: grafana/grafana:10.4.0
+    image: grafana/grafana:13.3.2
     container_name: deeptempo-grafana
     environment:
       # dc() in scripts/lib.sh fills an empty GRAFANA_PASSWORD in .env. Grafana
@@ -1287,6 +1283,9 @@ services:
       - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
       - GF_AUTH_ANONYMOUS_ENABLED=true
       - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
+      # Grafana ships with its Content Security Policy off; anonymous viewing
+      # makes any XSS reachable without an account, so turn it on.
+      - GF_SECURITY_CONTENT_SECURITY_POLICY=true
     volumes:
       - grafana_data:/var/lib/grafana
       - ./grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
@@ -1304,7 +1303,7 @@ services:
 
   # Splunk Enterprise for SIEM testing
   splunk:
-    image: splunk/splunk:latest
+    image: splunk/splunk:10.6.2
     platform: linux/amd64
     container_name: deeptempo-splunk
     hostname: splunk
@@ -1386,7 +1385,7 @@ services:
   # Single-broker KRaft-mode Kafka for local streaming ingestion. See the
   # "Kafka" tab in Settings to enable the consumer and configure topics.
   kafka:
-    image: apache/kafka:3.7.0
+    image: apache/kafka:4.4.0
     container_name: deeptempo-kafka
     hostname: kafka
     ports:
@@ -1423,7 +1422,7 @@ services:
   # over plain HTTP with no credentials. Seed data via Kibana's built-in sample
   # datasets (:5601 → Add data) or bulk-index to a logs-* index.
   elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.0
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.26
     container_name: deeptempo-elasticsearch
     hostname: elasticsearch
     environment:
@@ -1447,7 +1446,7 @@ services:
       - elastic
 
   kibana:
-    image: docker.elastic.co/kibana/kibana:8.15.0
+    image: docker.elastic.co/kibana/kibana:8.19.26
     container_name: deeptempo-kibana
     hostname: kibana
     environment:
@@ -1463,13 +1462,13 @@ services:
       - elastic
 
   # ─── MISP threat-intel (opt-in: --profile misp) ──────────────────────────
-  # Official MISP stack (core + modules + its own db/redis). Unlike Splunk/
+  # Official MISP stack (core + nginx + modules + its own db/redis). Unlike Splunk/
   # Elastic there is no credential-less mode: after first boot, log into
   # https://localhost:8443 (admin@admin.test / admin), generate an Auth Key
   # (Administration → Auth Keys), put it in .env as MISP_API_KEY, then enable
   # the `misp` MCP server. First boot takes several minutes to initialise.
   misp-db:
-    image: mariadb:11.4
+    image: mariadb:11.4.14
     container_name: deeptempo-misp-db
     environment:
       - MYSQL_USER=misp
@@ -1486,7 +1485,7 @@ services:
       - misp
 
   misp-redis:
-    image: valkey/valkey:7.2
+    image: valkey/valkey:7.2.16
     container_name: deeptempo-misp-redis
     # misp-core defaults to redis password "redispassword" (incl. the PHP
     # session save_path); require it here so sessions authenticate.
@@ -1498,7 +1497,7 @@ services:
       - misp
 
   misp-modules:
-    image: ghcr.io/misp/misp-docker/misp-modules:latest
+    image: ghcr.io/misp/misp-docker/misp-modules:v3.1.6
     container_name: deeptempo-misp-modules
     environment:
       - REDIS_BACKEND=misp-redis
@@ -1511,7 +1510,7 @@ services:
       - misp
 
   misp-core:
-    image: ghcr.io/misp/misp-docker/misp-core:latest
+    image: ghcr.io/misp/misp-docker/misp-core:v2.5.53
     container_name: deeptempo-misp-core
     environment:
       - BASE_URL=https://localhost:8443
@@ -1527,8 +1526,10 @@ services:
       - REDIS_PORT=6379
       - REDIS_PASSWORD=redispassword
       - DISABLE_IPV6=true
-    ports:
-      - "127.0.0.1:8443:443"   # Web UI + REST (self-signed TLS)
+      # Core runs PHP-FPM only (upstream split nginx out in July 2026);
+      # misp-nginx serves the UI.
+      - PHP_LISTEN_FPM=true
+      - FASTCGI_LISTEN_STATUS=misp-core:9003
     volumes:
       - misp_config:/var/www/MISP/app/Config
       - misp_files:/var/www/MISP/app/files
@@ -1537,6 +1538,49 @@ services:
       - misp-db
       - misp-redis
       - misp-modules
+    restart: unless-stopped
+    networks:
+      - deeptempo-network
+    profiles:
+      - misp
+
+  # misp-nginx serves HTTPS only with a certificate; mint a self-signed one
+  # once, readable by its nginx user (101).
+  misp-certs:
+    image: ghcr.io/misp/misp-docker/misp-core:v2.5.53
+    entrypoint:
+      - /bin/sh
+      - -c
+      - '[ -s /certs/cert.pem ] || openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=localhost -keyout /certs/key.pem -out /certs/cert.pem && chown 101:101 /certs/key.pem /certs/cert.pem && chmod 640 /certs/key.pem'
+    volumes:
+      - misp_certs:/certs
+    network_mode: none
+    profiles:
+      - misp
+
+  misp-nginx:
+    image: ghcr.io/misp/misp-docker/misp-nginx:v2.5.53
+    container_name: deeptempo-misp-nginx
+    user: nginx
+    read_only: true
+    tmpfs:
+      - /etc/nginx/conf.d:mode=0755,uid=101,gid=101
+      - /var/cache/nginx:mode=0755,uid=101,gid=101
+      - /tmp:mode=1777
+    environment:
+      - BASE_URL=https://localhost:8443
+      - DISABLE_IPV6=true
+      - FASTCGI_LISTEN=misp-core:9002
+      - FASTCGI_LISTEN_STATUS=misp-core:9003
+    ports:
+      - "127.0.0.1:8443:8443"   # Web UI + REST (self-signed TLS)
+    volumes:
+      - misp_certs:/etc/nginx/certs:ro
+    depends_on:
+      misp-certs:
+        condition: service_completed_successfully
+      misp-core:
+        condition: service_started
     restart: unless-stopped
     networks:
       - deeptempo-network
@@ -1592,6 +1636,8 @@ volumes:
   misp_files:
     driver: local
   misp_logs:
+    driver: local
+  misp_certs:
     driver: local
   # Medic's store (C4): SQLite + JSON Lines, owned by uid 10001, mode 0700.
   medic_data:
