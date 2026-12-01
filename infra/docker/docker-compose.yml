@@ -1228,9 +1228,12 @@ services:
     command: ["--config=/etc/otel/otel-collector.yaml"]
     volumes:
       - ./otel-collector.yaml:/etc/otel/otel-collector.yaml:ro
+    # Every port in this profile is loopback-only, like postgres and pgadmin:
+    # none of them authenticates, and Docker's published ports bypass host
+    # firewalls such as ufw. Widening one is a deployment decision.
     ports:
-      - "4317:4317"  # OTLP gRPC
-      - "4318:4318"  # OTLP HTTP
+      - "127.0.0.1:4317:4317"  # OTLP gRPC
+      - "127.0.0.1:4318:4318"  # OTLP HTTP
     networks:
       - deeptempo-network
     profiles:
@@ -1243,7 +1246,7 @@ services:
     environment:
       - COLLECTOR_OTLP_ENABLED=true
     ports:
-      - "16686:16686"  # Jaeger UI
+      - "127.0.0.1:16686:16686"  # Jaeger UI
     networks:
       - deeptempo-network
     profiles:
@@ -1267,7 +1270,7 @@ services:
       metrics-token:
         condition: service_completed_successfully
     ports:
-      - "9095:9090"  # Prometheus UI on host port 9095 (avoids conflict with daemon's 9090)
+      - "127.0.0.1:9095:9090"  # Prometheus UI on host port 9095 (avoids conflict with daemon's 9090)
     networks:
       - deeptempo-network
     profiles:
@@ -1278,6 +1281,9 @@ services:
     image: grafana/grafana:10.4.0
     container_name: deeptempo-grafana
     environment:
+      # dc() in scripts/lib.sh fills an empty GRAFANA_PASSWORD in .env. Grafana
+      # stores it on first start; later changes need `grafana cli admin
+      # reset-admin-password`.
       - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
       - GF_AUTH_ANONYMOUS_ENABLED=true
       - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
@@ -1286,7 +1292,7 @@ services:
       - ./grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
       - ./grafana/datasources:/etc/grafana/provisioning/datasources:ro
     ports:
-      - "3001:3000"  # Grafana UI
+      - "127.0.0.1:3001:3000"  # Grafana UI
     depends_on:
       - prometheus
     networks:
@@ -1384,7 +1390,9 @@ services:
     container_name: deeptempo-kafka
     hostname: kafka
     ports:
-      - "9092:9092"  # External listener (host)
+      # Loopback-only: the broker has no authentication, and anyone who reaches
+      # it can read, inject and skip what Vigil ingests.
+      - "127.0.0.1:9092:9092"  # External listener (host)
     environment:
       # KRaft single-broker controller/broker combined
       KAFKA_NODE_ID: 1
