@@ -269,6 +269,9 @@ FORECAST = ReportModule("history.forecast", "platform.read")
 # retention. Each check's own permission is applied when the record is read.
 SETTINGS = ReportModule("settings", "platform.read")
 COVERAGE = ReportModule("coverage", "detections.read")
+# How the install is set to run, from the API's own settings. Day 1 only: the
+# production and proof reports never pick it up.
+DEPLOYMENT = ReportModule("deployment", "platform.write")
 # Hosts CrowdStrike, Defender and Wazuh still list. Counts only.
 ESTATE = ReportModule("estate", "integrations.read")
 # The declared site against what a sensor lists. Counts and item states only.
@@ -313,6 +316,12 @@ PAIRING = ReportModule("proof.pairing", "findings.read")
 
 # What a module that needs Production Start says when none is declared.
 NOT_IN_PRODUCTION = "Not in production yet"
+
+# Survey-fed Deployment Hardening checks (a sibling child adds them). None yet.
+DEPLOYMENT_SURVEY_IDS: tuple[str, ...] = ()
+_DEPLOYMENT_RULE = (
+    "Vigil's own reading of NIST SP 800-53 Rev. 5 {clause}, checked 2026-12-01. {rule}"
+)
 
 # Ids are not prefixes of each other: spec_for also matches "id.".
 CHECKS: tuple[ReportCheck, ...] = (
@@ -822,6 +831,42 @@ CHECKS: tuple[ReportCheck, ...] = (
         "Every host a read source lists falls in some zone. A fail gives a count per source, never a host.",
     ),
     ReportCheck(
+        "deployment.environment",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _DEPLOYMENT_RULE.format(
+            clause="CM-6 (Configuration Settings)",
+            rule="The install declares itself production: ENVIRONMENT is production.",
+        ),
+    ),
+    ReportCheck(
+        "deployment.dev_mode",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _DEPLOYMENT_RULE.format(
+            clause="CM-7 (Least Functionality)",
+            rule="Development mode, which bypasses sign-in, is off. Not produced once ENVIRONMENT is production: the backend refuses to start with it on.",
+        ),
+    ),
+    ReportCheck(
+        "deployment.csrf",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _DEPLOYMENT_RULE.format(
+            clause="SI-11 (Error Handling) and CM-6",
+            rule="CSRF protection is on, enforcing, and exempts no path beyond the built-in set. Not produced once ENVIRONMENT is production: the backend refuses to start otherwise.",
+        ),
+    ),
+    ReportCheck(
+        "deployment.cookie_secure",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _DEPLOYMENT_RULE.format(
+            clause="CM-6",
+            rule="Sign-in cookies are marked Secure: VIGIL_COOKIE_SECURE is on.",
+        ),
+    ),
+    ReportCheck(
         "production.running.service",
         RUNNING.id,
         RUNNING.permission,
@@ -851,6 +896,7 @@ MODULES = {
     VISIBILITY.id: VISIBILITY,
     SETTINGS.id: SETTINGS,
     COVERAGE.id: COVERAGE,
+    DEPLOYMENT.id: DEPLOYMENT,
     ESTATE.id: ESTATE,
     SITE.id: SITE,
     HISTORY_BEFORE.id: HISTORY_BEFORE,
