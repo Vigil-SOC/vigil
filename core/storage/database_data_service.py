@@ -371,6 +371,7 @@ class DatabaseDataService:
                     anomaly_score=optional_float(finding_data.get("anomaly_score")),
                     timestamp=finding_data.get("timestamp") or None,
                     data_source=finding_data.get("data_source", "imported"),
+                    external_id=finding_data.get("external_id"),
                     title=finding_data.get("title"),
                     description=finding_data.get("description"),
                     entity_context=finding_data.get("entity_context"),

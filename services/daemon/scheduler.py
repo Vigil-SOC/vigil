@@ -13,6 +13,7 @@ from core.storage.connection import get_db_manager
 from core.time import utcnow
 from core.workflows.enablement import is_enabled
 from core.workflows.routing import DETECTION_GAPS_WORKFLOW, SCHEDULED_WORKFLOW
+from services.daemon.beacon_sweep import BeaconSweepConfig, run_beacon_sweep
 from services.daemon.probes import inject_probes, score_probes
 from services.daemon.threat_feed_poller import ThreatFeedPoller
 
@@ -87,6 +88,9 @@ class TaskScheduler:
             "threat_hunts": 0,
             "probes_injected": 0,
             "probes_scored": 0,
+            "beacon_pairs": 0,
+            "beacon_created": 0,
+            "beacon_updated": 0,
             "cleanups_run": 0,
             "errors": 0,
         }
@@ -138,6 +142,17 @@ class TaskScheduler:
                     name="probe_sweep",
                     func=self._run_probe_sweep,
                     interval=self.config.probe_interval,
+                )
+            )
+
+        # Beacon sweep: a Zeek conn.log scored into Findings. Ships dark;
+        # registration needs the flag, and the run also needs a conn.log path.
+        if self.config.beacon_sweep_enabled:
+            self._tasks.append(
+                ScheduledTask(
+                    name="beacon_sweep",
+                    func=self._run_beacon_sweep,
+                    interval=self.config.beacon_sweep_interval,
                 )
             )
 
@@ -453,6 +468,25 @@ class TaskScheduler:
         injected = await inject_probes(self._processor_queue, self._data_service)
         self.stats["probes_injected"] += injected
         return injected
+
+    async def _run_beacon_sweep(self):
+        """Score the configured Zeek conn.log into beacon Findings."""
+        if not self.config.beacon_conn_log_path:
+            return 0
+        if not self._data_service:
+            logger.warning("Beacon sweep skipped: database unavailable")
+            return 0
+        sweep_config = BeaconSweepConfig(
+            conn_log_path=self.config.beacon_conn_log_path,
+            min_score=self.config.beacon_min_score,
+        )
+        stats = await asyncio.to_thread(
+            run_beacon_sweep, self._data_service, sweep_config
+        )
+        self.stats["beacon_pairs"] += stats["pairs"]
+        self.stats["beacon_created"] += stats["created"]
+        self.stats["beacon_updated"] += stats["updated"]
+        return stats["pairs"]
 
     async def _run_sandbox_poll(self):
         """Advance pending sandbox submissions to completed reports."""

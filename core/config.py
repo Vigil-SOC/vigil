@@ -363,6 +363,12 @@ class Settings(BaseSettings):
     # and its hold on a dismissed or undone suggestion (#5262) land. Off: no check runs.
     daemon_supervisory_enabled: bool = False
     daemon_supervisory_interval: int = 3600
+    # Beacon sweep: score a Zeek conn.log into Findings. Off by default; it
+    # does nothing until a conn.log path is set as well as the flag.
+    daemon_beacon_sweep_enabled: bool = False
+    daemon_beacon_sweep_interval: int = 3600
+    daemon_beacon_conn_log_path: str = ""
+    daemon_beacon_min_score: float = 0.2
     daemon_cleanup_retention_days: int = 90
     # Separate from cleanup_retention_days on purpose: that only ages out the
     # episodic read log, while an unanswered containment proposal goes stale

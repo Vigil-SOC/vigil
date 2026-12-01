@@ -59,6 +59,11 @@ class SchedulerConfig:
     probe_interval: int = 3600  # hourly tick; the day-scoped id makes it daily
     supervisory_enabled: bool = False  # the supervisory model's scheduled check
     supervisory_interval: int = 3600
+    # Beacon sweep: a Zeek conn.log scored into Findings on a timer.
+    beacon_sweep_enabled: bool = False
+    beacon_sweep_interval: int = 3600
+    beacon_conn_log_path: str = ""
+    beacon_min_score: float = 0.2
     cleanup_interval: int = 86400  # Daily
     cleanup_retention_days: int = 90
     approval_expiry_days: int = 7
@@ -192,6 +197,10 @@ class DaemonConfig:
         config.scheduler.probe_interval = settings.daemon_probe_interval
         config.scheduler.supervisory_enabled = settings.daemon_supervisory_enabled
         config.scheduler.supervisory_interval = settings.daemon_supervisory_interval
+        config.scheduler.beacon_sweep_enabled = settings.daemon_beacon_sweep_enabled
+        config.scheduler.beacon_sweep_interval = settings.daemon_beacon_sweep_interval
+        config.scheduler.beacon_conn_log_path = settings.daemon_beacon_conn_log_path
+        config.scheduler.beacon_min_score = settings.daemon_beacon_min_score
         config.scheduler.cleanup_retention_days = settings.daemon_cleanup_retention_days
         config.scheduler.approval_expiry_days = settings.daemon_approval_expiry_days
 
