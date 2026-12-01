@@ -139,6 +139,16 @@ def _blank(value: Any) -> bool:
     return value is None or value == "" or value == {}
 
 
+def _flat_row_title(flat: Dict[str, Any]) -> Optional[str]:
+    """Title a row that names a source and destination pair, as the netflow
+    path titles its findings. None when the row names no pair."""
+    src = _first_present(flat, ENTITY_FIELD_ALIASES["src_ip"])
+    dst = _first_present(flat, ENTITY_FIELD_ALIASES["dst_ip"])
+    if not src or not dst:
+        return None
+    return f"{src} → {dst}"
+
+
 _NEWLINE = re.compile(rb"\r\n?")
 _LINE = re.compile(rb"[^\n]*\n|[^\n]+")
 
@@ -857,7 +867,10 @@ class IngestionService:
             self._ingest_finding_batch(pending)
 
     def ingest_csv_file(
-        self, file_path: Union[str, Path], data_type: str = "finding"
+        self,
+        file_path: Union[str, Path],
+        data_type: str = "finding",
+        data_source: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Ingest a CSV file: generic finding/case rows, or the Tempo alert format."""
         self.reset_stats()
@@ -868,21 +881,26 @@ class IngestionService:
             return self.stats
 
         try:
-            self._ingest_csv_rows(_utf8_lines(file_path), data_type)
+            self._ingest_csv_rows(_utf8_lines(file_path), data_type, data_source)
         except Exception as e:
             self._file_failed("CSV", e, data_type)
 
         logger.info(f"CSV ingestion complete: {self.stats}")
         return self.stats
 
-    def _ingest_csv_rows(self, text: Iterable[str], data_type: str) -> None:
+    def _ingest_csv_rows(
+        self,
+        text: Iterable[str],
+        data_type: str,
+        data_source: Optional[str] = None,
+    ) -> None:
         finding_batch, batch_bytes = [], 0
         try:
             for row_num, (row, size) in enumerate(_csv_rows(text), 1):
                 try:
                     if data_type == "finding":
                         self.stats["findings_total"] += 1
-                        finding_batch.append(self._csv_row_to_finding(row))
+                        finding_batch.append(self._csv_row_to_finding(row, data_source))
                         batch_bytes += size
                         if (
                             len(finding_batch) >= BATCH_ROWS
@@ -912,7 +930,9 @@ class IngestionService:
         tempo_cols = {"sequence_id", "mitre_tactic", "incident_confidence"}
         return bool(tempo_cols & set(row.keys()))
 
-    def _csv_row_to_finding(self, row: Dict[str, str]) -> Dict[str, Any]:
+    def _csv_row_to_finding(
+        self, row: Dict[str, str], data_source: Optional[str] = None
+    ) -> Dict[str, Any]:
         """
         Convert CSV row to finding dictionary.
         Handles both the generic finding CSV format and the Tempo alert CSV
@@ -920,6 +940,8 @@ class IngestionService:
 
         Args:
             row: CSV row as dictionary
+            data_source: source label from the upload (the job's source_system);
+                a data_source column in the file itself still wins
 
         Returns:
             Finding dictionary
@@ -927,34 +949,58 @@ class IngestionService:
         if self._is_tempo_csv(row):
             return self._tempo_csv_row_to_finding(row)
 
-        # Generate finding_id if not present
-        finding_id = row.get("finding_id")
+        # Exporters title their headers ("Source IP", "Beacon Score"); re-key
+        # so the alias table and the fixed column names below can find them.
+        flat = {
+            (key or "").strip().lower().replace(" ", "_"): value
+            for key, value in row.items()
+        }
+
+        timestamp = _first_present(flat, ENTITY_FIELD_ALIASES["timestamp"])
+        event_ts = self.parse_timestamp(timestamp) if timestamp is not None else None
+
+        # No id column: content identity, as the parquet path does, so a
+        # re-upload of the same file dedupes instead of duplicating.
+        finding_id = flat.get("finding_id")
         if not finding_id:
-            import uuid
+            finding_id = _content_finding_id(
+                row_identity_key(flat, tuple(sorted(flat))), event_ts
+            )
 
-            finding_id = f"f-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:8]}"
+        mitre_predictions = _parse_mitre_cell(flat.get("mitre_predictions"))
 
-        mitre_predictions = _parse_mitre_cell(row.get("mitre_predictions"))
-
-        # Parse entity context (JSON string)
+        # Parse entity context (JSON string); a flat export carries its entities
+        # in columns instead, read through the aliases the parquet path uses.
         entity_context = None
-        if "entity_context" in row and row["entity_context"]:
+        if flat.get("entity_context"):
             try:
-                entity_context = json.loads(row["entity_context"])
+                entity_context = json.loads(flat["entity_context"])
             except json.JSONDecodeError:
                 logger.warning(f"Invalid entity_context format for {finding_id}")
+        if entity_context is None:
+            entity_context = {
+                "src_ip": _first_present(flat, ENTITY_FIELD_ALIASES["src_ip"]),
+                "dst_ip": _first_present(flat, ENTITY_FIELD_ALIASES["dst_ip"]),
+                "src_port": _first_present(flat, ENTITY_FIELD_ALIASES["src_port"]),
+                "dst_port": _first_present(flat, ENTITY_FIELD_ALIASES["dst_port"]),
+                "proto": _first_present(flat, ENTITY_FIELD_ALIASES["proto"]),
+                "raw_features": flat,
+            }
 
         return {
             "finding_id": finding_id,
+            "title": flat.get("title") or _flat_row_title(flat),
             "mitre_predictions": mitre_predictions,
-            "anomaly_score": _optional_float(row.get("anomaly_score")),
-            "timestamp": row.get("timestamp") or None,
-            "data_source": row.get("data_source", "csv_import"),
+            "anomaly_score": _optional_float(
+                flat.get("anomaly_score") or flat.get("beacon_score")
+            ),
+            "timestamp": event_ts.isoformat() if event_ts is not None else None,
+            "data_source": flat.get("data_source") or data_source or "csv_import",
             "entity_context": entity_context,
             "evidence_links": None,
-            "cluster_id": row.get("cluster_id"),
-            "severity": row.get("severity") or None,
-            "status": row.get("status", "new"),
+            "cluster_id": flat.get("cluster_id"),
+            "severity": (flat.get("severity") or "").strip().lower() or None,
+            "status": flat.get("status", "new"),
         }
 
     def _tempo_csv_row_to_finding(self, row: Dict[str, str]) -> Dict[str, Any]:
@@ -1292,7 +1338,9 @@ class IngestionService:
         if fmt == "parquet":
             return self.ingest_parquet_file(file_path, data_source=data_source)
         elif fmt == "csv":
-            return self.ingest_csv_file(file_path, data_type=data_type)
+            return self.ingest_csv_file(
+                file_path, data_type=data_type, data_source=data_source
+            )
         elif fmt == "json":
             return self.ingest_json_file(file_path)
         elif fmt == "jsonl":
