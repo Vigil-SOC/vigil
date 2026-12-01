@@ -306,12 +306,18 @@ def _longer_idle(old: int, new: int) -> bool:
     return new > old
 
 
+def step_up_minutes(p: SessionPolicy) -> int:
+    """The Confirm-it's-you window: the privileged idle limit, or 10 at 0 (no limit)."""
+    return p.idle_privileged_minutes or 10
+
+
 def is_loosening(old: SessionPolicy, new: SessionPolicy) -> bool:
     """Whether ``new`` lets a sign-in last longer, an account hold more, a
     guesser have more tries or a shorter lock, an idle account stay longer, or a
     password be shorter, weaker, simpler, reused sooner, older or changed sooner,
-    a token live longer, or an unused token stay valid longer. An idle of 0 is
-    looser than any positive length; leaving 0, or lowering a nonzero idle, tightens."""
+    a token live longer, an unused token stay valid longer, or a Confirm-it's-you
+    last longer. An idle of 0 is looser than any positive length; lowering a
+    nonzero idle tightens, and so does leaving 0 unless the step-up window grows."""
     weaker_rules = (
         _RULE_STRENGTH[new.password_character_rules]
         < _RULE_STRENGTH[old.password_character_rules]
@@ -319,12 +325,9 @@ def is_loosening(old: SessionPolicy, new: SessionPolicy) -> bool:
     easier_lock = (
         new.lockout_threshold > old.lockout_threshold
         or (new.lockout_timed and not old.lockout_timed)
-        # A shorter timed lock is a weaker one.
-        or (
-            new.lockout_timed
-            and old.lockout_timed
-            and new.lockout_minutes < old.lockout_minutes
-        )
+        # A shorter lock is a weaker one, timed mode or not: a break-glass
+        # account's lock is always timed for lockout_minutes.
+        or new.lockout_minutes < old.lockout_minutes
     )
     more_sign_ins = old.sign_in_limit is not None and (
         new.sign_in_limit is None or new.sign_in_limit > old.sign_in_limit
@@ -350,6 +353,8 @@ def is_loosening(old: SessionPolicy, new: SessionPolicy) -> bool:
         or new.password_min_age_days < old.password_min_age_days
         or _longer_idle(old.idle_standard_minutes, new.idle_standard_minutes)
         or _longer_idle(old.idle_privileged_minutes, new.idle_privileged_minutes)
+        # The same field sets the step-up window, where 0 is 10 minutes, not the loosest.
+        or step_up_minutes(new) > step_up_minutes(old)
         or new.absolute_minutes > old.absolute_minutes
         or more_sign_ins
         or new.password_min_length < old.password_min_length
