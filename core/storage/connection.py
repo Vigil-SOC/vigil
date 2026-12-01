@@ -326,6 +326,8 @@ def _refuse_shipped_default(password: str) -> None:
         )
 
 
+# The variable that names the password file.
+_POINTER_VAR = "POSTGRES_PASSWORD_FILE"
 # Where the last resolved password came from ("file", "env", ...); None until then.
 _password_source: Optional[str] = None
 _shadow_logged = False
@@ -347,17 +349,30 @@ def _read_password_file(path: str) -> str:
     return value
 
 
+# What a shadowing source is called in the log: fixed words, never a value.
+_SOURCE_LABELS = {
+    "encrypted": "the encrypted store",
+    "env": "the environment",
+    "repo_dotenv": "the repo .env",
+    "dotenv": "the state-directory .env",
+    "keyring": "the keyring",
+    "POSTGRESQL_CONNECTION_STRING": "POSTGRESQL_CONNECTION_STRING",
+}
+
+
 def _log_shadowed_pointer(source: str) -> None:
-    """Say once that POSTGRES_PASSWORD_FILE is set but a higher source won."""
+    """Say once that the file pointer is set but a higher source won."""
     global _shadow_logged
-    path = os.environ.get("POSTGRES_PASSWORD_FILE")  # noqa: ENV001 - pointer
-    if path and source != "file" and not _shadow_logged:
+    pointer = os.environ.get(_POINTER_VAR)  # noqa: ENV001 - pointer
+    if pointer and source != "file" and not _shadow_logged:
         _shadow_logged = True
+        # Names the file and the source used, never the password.
         logger.warning(
-            "POSTGRES_PASSWORD_FILE %s is not used: the Postgres password comes "
-            "from %s, which ranks above it.",
-            path,
-            source,
+            "%s %s is not used: the Postgres password comes from %s, which ranks "
+            "above it.",
+            _POINTER_VAR,
+            pointer,
+            _SOURCE_LABELS.get(source, "a higher-ranked source"),
         )
 
 
@@ -370,7 +385,7 @@ def postgres_password_file() -> Optional[str]:
             return None
     if _password_source != "file":
         return None
-    return os.environ.get("POSTGRES_PASSWORD_FILE")  # noqa: ENV001 - pointer
+    return os.environ.get(_POINTER_VAR)  # noqa: ENV001 - pointer
 
 
 def resolve_postgres_password() -> str:
@@ -379,7 +394,7 @@ def resolve_postgres_password() -> str:
     Order: encrypted store, environment, POSTGRES_PASSWORD_FILE, the .env files.
     """
     global _password_source
-    path = os.environ.get("POSTGRES_PASSWORD_FILE")  # noqa: ENV001 - pointer
+    path = os.environ.get(_POINTER_VAR)  # noqa: ENV001 - pointer
     value, source = get_secrets_manager().lookup(
         "POSTGRES_PASSWORD",
         after_env=(lambda: _read_password_file(path)) if path else None,
