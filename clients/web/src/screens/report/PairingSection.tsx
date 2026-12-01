@@ -44,7 +44,18 @@ type Time = {
   pools: Pool[]
   casesNote: string | null
 }
-type SourceRow = { source: string; alerts: number; paired: number; unpaired: number; tickets: number; arrived: boolean; floor: string | null }
+type Live = { statusField: boolean; noCalls: number; unreadable: number }
+type SourceRow = {
+  source: string
+  alerts: number
+  paired: number
+  unpaired: number
+  tickets: number
+  arrived: boolean
+  floor: string | null
+  // Absent on a record made before live searches were checked.
+  live: Live | null
+}
 type Run = {
   runId: string
   inProgress: boolean
@@ -103,6 +114,7 @@ const SIDE: Record<string, string> = {
   approximate: 'close time unknown',
   no_verdict: 'closed with no verdict',
   stored_copy: "Vigil's stored copy may carry the analysts' close",
+  live_search: "Vigil's own search results showed the analysts' alert closed",
   write_back: "Vigil's status may have reached the analysts before their close",
 }
 const APART_TIME: Record<string, string> = {
@@ -210,6 +222,13 @@ function runOf(value: unknown): Run[] {
   const first = isRecord(vigil.first_verdict) ? vigil.first_verdict : {}
   const tickets = isRecord(value.tickets) ? value.tickets : null
   const lone = isRecord(value.unpaired_alerts) ? value.unpaired_alerts : {}
+  const independence = isRecord(value.independence) ? value.independence : {}
+  const live = new Map<string, Live>(
+    (Array.isArray(independence.live_search) ? independence.live_search.filter(isRecord) : []).map((l) => [
+      text(l.source) ?? '',
+      { statusField: l.status_field === true, noCalls: num(l.no_calls) ?? 0, unreadable: num(l.unreadable) ?? 0 },
+    ]),
+  )
   return [
     {
       runId: value.run_id,
@@ -244,11 +263,12 @@ function runOf(value: unknown): Run[] {
             tickets: num(s.tickets) ?? 0,
             arrived: s.tickets_arrived === true,
             floor: text(s.min_severity),
+            live: live.get(text(s.source) ?? '') ?? null,
           }))
         : [],
       pairs: Array.isArray(value.pairs) ? value.pairs.flatMap(pairOf) : [],
       pairsTotal: num(value.pairs_total) ?? 0,
-      noStatusTime: num((isRecord(value.independence) ? value.independence : {}).elastic_cases_no_status_time) ?? 0,
+      noStatusTime: num(independence.elastic_cases_no_status_time) ?? 0,
       ticketsPresent: value.tickets_present === true,
       investigationNote: text(value.investigation_note),
       textNote: text(value.text_note),
@@ -388,6 +408,34 @@ function PairRow({ pair, showCase }: { pair: Pair; showCase: boolean }) {
   )
 }
 
+function LiveLine({ source, live }: { source: string; live: Live | null }) {
+  const rest = "Otherwise it rests on the analysts not reading Vigil's console during the run, which Vigil cannot check."
+  if (!live || !live.statusField) {
+    const why = live ? ': Vigil does not know where its records carry a status' : ''
+    return (
+      <p className="d1-facts">
+        Independence from live telemetry searches is not checked on {source}
+        {why}. {rest}
+      </p>
+    )
+  }
+  return (
+    <p className="d1-facts">
+      Live telemetry searches are checked on {source}: a Case whose investigation's own search results showed the alert closed is
+      counted apart.
+      {live.noCalls > 0 && <> Not checked on {noun(live.noCalls, 'Case', 'Cases')} with no recorded call before the cut-off.</>}
+      {live.unreadable > 0 && (
+        <>
+          {' '}
+          {noun(live.unreadable, 'Case', 'Cases')}: the alert's record was in a search result, but its status could not be read (the
+          result was cut, for example), so {live.unreadable === 1 ? 'it is' : 'they are'} not counted apart.
+        </>
+      )}{' '}
+      {rest}
+    </p>
+  )
+}
+
 function RunBlock({ run }: { run: Run }) {
   const verdicts = ['real', 'not_real', 'undetermined', 'none']
     .filter((k) => (run.triage[k] ?? 0) > 0)
@@ -424,8 +472,9 @@ function RunBlock({ run }: { run: Run }) {
             Independence, investigation only (triage never reads the stored copy): a Case is counted apart, never as agreement, when
             Vigil's stored copy of one of its alerts may carry the analysts' close (a Sentinel incident stored as Closed; with no
             readable status, and on every other source, an alert stored after the analysts closed it), or when its status changed in
-            Vigil before the analysts closed it on Elastic, where Vigil writes the status back. A Case counts when any of its paired
-            alerts meets a rule, and one that meets both is counted under the stored copy only. A ticket the analysts closed first
+            Vigil before the analysts closed it on Elastic, where Vigil writes the status back, or when its investigation's own live
+            telemetry search results showed the alert closed. A Case counts when any of its paired alerts meets a rule, and one that
+            meets several is counted once: under the stored copy first, then the live search, then the write-back. A ticket the analysts closed first
             stays independent. {noun(run.noStatusTime, 'Elastic Case has', 'Elastic Cases have')} no recorded status-change time and
             {run.noStatusTime === 1 ? ' is' : ' are'} not counted by the write-back rule.
           </p>
@@ -452,10 +501,7 @@ function RunBlock({ run }: { run: Run }) {
                   {noun(s.tickets, 'ticket', 'tickets')}
                   {s.arrived ? '' : ', tickets not received'}.
                 </p>
-                <p className="d1-facts">
-                  Independence from live telemetry searches is not checked on {s.source}. Otherwise it rests on the analysts not reading
-                  Vigil's console during the run, which Vigil cannot check.
-                </p>
+                <LiveLine source={s.source} live={s.live} />
                 {s.floor && (
                   <p className="d1-facts">
                     Severity floor {s.floor}: an alert under it was never stored, and the export carries no severity to tell.
