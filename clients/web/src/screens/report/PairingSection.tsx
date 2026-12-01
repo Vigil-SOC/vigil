@@ -103,7 +103,7 @@ const DIRECTION: Record<string, string> = {
   vigil_no_side: 'Vigil took no side',
   differed: 'Analysts differed',
 }
-const SIDE: Record<string, string> = {
+export const SIDE: Record<string, string> = {
   real: 'real',
   not_real: 'not real',
   undetermined: 'undetermined',
