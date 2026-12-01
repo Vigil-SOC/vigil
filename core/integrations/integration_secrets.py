@@ -92,6 +92,9 @@ _ENV_VAR_OVERRIDES: Mapping[str, Mapping[str, str]] = {
     # env fallback for server_url keeps that name so an env-only deployment with
     # nothing saved in Settings still constructs the client.
     "splunk": {"server_url": "SPLUNK_URL"},
+    # mcp-config.json's official `splunk` entry reads these; pinned so renaming
+    # the card or its fields cannot move them off the names the catalog reads.
+    "splunk-mcp": {"url": "SPLUNK_MCP_URL", "token": "SPLUNK_MCP_TOKEN"},
     # env.example, the Helm chart and mcp-config.json spell the VStrike
     # endpoint VSTRIKE_BASE_URL, not the canonical VSTRIKE_URL.
     "vstrike": {"url": "VSTRIKE_BASE_URL"},
@@ -433,15 +436,27 @@ def credentials_to_resupply(
     ``new_config``; the names of those that are not are returned. Loosening
     TLS trust (see ``_trust_widened``) counts as a move.
     """
+    # A destination held as a secret (splunk-mcp's url) is compared with the
+    # stored value, so retyping the same one is not a move and a new one is.
+    secrets = secret_fields_for(integration_id)
+    stored = {
+        **stored_config,
+        **{
+            f: get_secret(env)
+            for f, env in secrets.items()
+            if _DESTINATION_KEY.search(f)
+        },
+    }
     moved = _trust_widened(stored_config, new_config) or any(
         _DESTINATION_KEY.search(key)
-        and not _same_destination(stored_config.get(key), value)
+        and (value or key not in secrets)  # a blank secret keeps the stored one
+        and not _same_destination(stored.get(key), value)
         for key, value in new_config.items()
     )
     if not moved:
         return []
     return [
         field
-        for field, env_key in secret_fields_for(integration_id).items()
+        for field, env_key in secrets.items()
         if get_secret(env_key) and not new_config.get(field)
     ]

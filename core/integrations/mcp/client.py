@@ -55,8 +55,8 @@ from core.sources import TEMPLATE, credential_key
 logger = logging.getLogger(__name__)
 
 # Servers whose tool.py reads its config through resolve(), so there is no
-# ${VAR} placeholder to gate on. Not keyed off descriptor.mcp_server_names: the
-# official "splunk" server shares that descriptor but reads SPLUNK_MCP_URL.
+# ${VAR} placeholder to gate on. Not keyed off descriptor.mcp_server_names: a
+# remote entry such as the official "splunk" gates on its ${VAR} placeholders.
 _DESCRIPTOR_GATED = {
     "splunk-selfhosted": (SPLUNK, SPLUNK_SELFHOSTED_REQUIRED),
     "elastic": (ELASTIC, ELASTIC_REQUIRED),

@@ -430,7 +430,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     functionality_type: 'Log Analysis & SIEM',
     has_ui: true,
     proxy_supported: true,
-    proxy_note: 'Applies to the self-hosted REST client only, not the official Splunk MCP server, which uses the deployment egress proxy.',
+    proxy_note: 'Applies to the self-hosted REST client only, not the Splunk (Official MCP) card, which uses the deployment egress proxy.',
     fields: [
       {
         name: 'server_url',
@@ -533,6 +533,33 @@ const INTEGRATIONS: IntegrationMetadata[] = [
       },
     ],
     docs_url: 'https://docs.splunk.com/Documentation/Splunk/latest/RESTREF/RESTprolog',
+  },
+  {
+    id: 'splunk-mcp',
+    name: 'Splunk (Official MCP)',
+    logo: splunkLogo,
+    category: 'SIEM',
+    description: 'Splunk\'s official MCP server, deployed separately from Splunk Enterprise. Vigil connects to it over HTTPS with a bearer token.',
+    functionality_type: 'Log Analysis & SIEM',
+    has_ui: true,
+    fields: [
+      {
+        name: 'url',
+        label: 'MCP Server URL',
+        type: 'url',
+        required: true,
+        placeholder: 'https://splunk-mcp.example.com/mcp',
+        helpText: 'The server\'s streamable-HTTP endpoint; https only. Stored encrypted with the token.',
+      },
+      {
+        name: 'token',
+        label: 'Bearer Token',
+        type: 'password',
+        required: true,
+        helpText: 'Sent as Authorization: Bearer <token>. Stored encrypted server-side; never sent to the browser.',
+      },
+    ],
+    docs_url: 'https://www.splunk.com/en_us/blog/artificial-intelligence/unlocking-ai-driven-operations-with-splunk-mcp-server-on-azure-marketplace.html',
   },
   {
     id: 'cribl-stream',

@@ -158,6 +158,10 @@ def instances_allowed(base: str) -> Tuple[bool, Optional[str]]:
     servers = [n for n in descriptor.mcp_server_names if n in entries]
     if not servers:
         return False, f"{base} has no catalogue server"
+    if base == "splunk":
+        # Its federation source (alert collection) takes no instance, so a
+        # second one would copy splunk-selfhosted and never collect.
+        return False, f"{base}'s alert collection takes no second instance"
     server = launched_server(base)
     if server is None:
         if all("url" in entries[n] for n in servers):
@@ -169,8 +173,6 @@ def instances_allowed(base: str) -> Tuple[bool, Optional[str]]:
             f"{base} launches more than one server, so an instance's is ambiguous"
         )
     if len(servers) > 1:
-        # Splunk: an instance would copy splunk-selfhosted only, and its
-        # federation source takes no instance.
         return False, (
             f"{base} is served by {', '.join(servers)}; an instance would copy "
             f"only {server}"
