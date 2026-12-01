@@ -1929,6 +1929,15 @@ def unlock_user(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="This account is not locked"
         )
+    # Ends first: this request's own trail append holds the trail's lock until
+    # it commits, and the ends' entries are appended on another connection.
+    _end_as_admin(
+        request,
+        session,
+        current_user,
+        sign_ins.open_ids(session, user.principal_id),
+        body.reason,
+    )
     clear_lock(user)
     trail_events.record(
         session,
@@ -1939,13 +1948,6 @@ def unlock_user(
         identity_confirmed_by=body.identity_confirmed_by,
         suspected_compromise=body.suspected_compromise or None,
         note=body.reason,
-    )
-    _end_as_admin(
-        request,
-        session,
-        current_user,
-        sign_ins.open_ids(session, user.principal_id),
-        body.reason,
     )
     if body.suspected_compromise:
         _revoke_tokens(session, current_user, user)
@@ -2036,6 +2038,14 @@ def issue_reset_link(
                     "reset link to an address that isn't confirmed yet"
                 ),
             )
+    # Ends before the link's trail entry: see unlock_user.
+    _end_as_admin(
+        request,
+        session,
+        current_user,
+        sign_ins.open_ids(session, user.principal_id),
+        body.reason,
+    )
     row, token = invites.issue_reset(
         session,
         user,
@@ -2044,13 +2054,6 @@ def issue_reset_link(
         identity_confirmed_by=body.identity_confirmed_by,
         suspected_compromise=body.suspected_compromise or None,
         note=body.reason,
-    )
-    _end_as_admin(
-        request,
-        session,
-        current_user,
-        sign_ins.open_ids(session, user.principal_id),
-        body.reason,
     )
     revoked = (
         _revoke_tokens(session, current_user, user) if body.suspected_compromise else 0
@@ -2156,6 +2159,15 @@ def reset_user_mfa(
             status_code=status.HTTP_409_CONFLICT,
             detail="They have no two-step sign-in to reset",
         )
+    # Ends before this request's own trail entry: see unlock_user.
+    ended = _end_as_admin(
+        request,
+        session,
+        current_user,
+        sign_ins.open_ids(session, user.principal_id),
+        body.reason,
+        sign_ins.MFA_RESET,
+    )
     AuthService.clear_mfa(user)
     keys = security_keys.remove_all(session, user.principal_id)
     trail_events.record(
@@ -2168,14 +2180,6 @@ def reset_user_mfa(
         security_keys=keys,
         suspected_compromise=body.suspected_compromise or None,
         note=body.reason,
-    )
-    ended = _end_as_admin(
-        request,
-        session,
-        current_user,
-        sign_ins.open_ids(session, user.principal_id),
-        body.reason,
-        sign_ins.MFA_RESET,
     )
     revoked = (
         _revoke_tokens(session, current_user, user) if body.suspected_compromise else 0
