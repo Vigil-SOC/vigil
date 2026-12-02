@@ -11,6 +11,8 @@ interface TrailRow {
   step: string
   observation: string
   bearsOn: string
+  /** "Joined to r7 on trace id …", one per join naming this row; empty when none does. */
+  joins: { text: string; cited: boolean }[]
   links: string[]
   source: string
   tier: string
@@ -47,6 +49,14 @@ function bearsOnLine(row: RunRecord['evidence'][number], record: RunRecord): str
     .join(' · ')
 }
 
+/** The joins that name a row, each said from this row's side: "Joined to r7 on trace id 4bf9…". */
+function joinsOf(id: string, record: RunRecord): TrailRow['joins'] {
+  return record.joins.flatMap((join) => {
+    const other = join.left_ref === id ? join.right_ref : join.right_ref === id ? join.left_ref : null
+    return other === null ? [] : [{ text: `Joined to ${other} on ${join.key.replace(/_/g, ' ')} ${join.value}`, cited: join.cited }]
+  })
+}
+
 function rowsOf(fold: RunFold): TrailRow[] {
   if (fold.kind === 'head') return [] // a root-cause chain is on Watch a run
   if (fold.kind === 'lead' && fold.record) {
@@ -60,6 +70,7 @@ function rowsOf(fold: RunFold): TrailRow[] {
         step: String(row.iteration),
         observation: row.summary || DASH,
         bearsOn: bearsOnLine(row, record),
+        joins: joinsOf(row.evidence_id, record),
         links: row.bears_on.map((link) => link.relation),
         source: evidenceSource(row) || DASH,
         tier: DASH,
@@ -76,6 +87,7 @@ function rowsOf(fold: RunFold): TrailRow[] {
       step: String(i + 1),
       observation: row.answer || DASH,
       bearsOn: '',
+      joins: [],
       links: [],
       source: row.agent_id || DASH,
       tier: DASH,
@@ -101,6 +113,7 @@ function rowsOf(fold: RunFold): TrailRow[] {
       step: String(row.iteration),
       observation: row.is_gap ? `${row.summary} (gap)` : row.summary || DASH,
       bearsOn: bearsOnLine(row, fold),
+      joins: [],
       links: row.bears_on.map((link) => link.relation),
       source: evidenceSource(row) || DASH,
       tier: (row.source_tier && TIER_WORD[row.source_tier]) || DASH,
@@ -189,6 +202,12 @@ function TrailCard({ title, note, rows, focusKey, focusRef, footer }: {
               <div role="cell" className="ev-obs">
                 <div className="ev-clamp" title={row.observation}>{row.observation}</div>
                 {row.bearsOn && <div className="ev-sub ev-line" title={row.bearsOn}>{row.bearsOn}</div>}
+                {row.joins.map((join) => (
+                  <div key={join.text} className="ev-sub ev-join" title={join.cited ? `${join.text} · cited by the verdict` : join.text}>
+                    <span className="ev-line">{join.text}</span>
+                    {join.cited && <span className="ev-cited">· cited</span>}
+                  </div>
+                ))}
                 {row.tag && <div className="ev-sub ev-line"><RunTag label={row.tag} /></div>}
               </div>
               <div role="cell" className="ev-src">

@@ -50,7 +50,26 @@ returns.
 The convention carries no acting identity. Who the agent acted as comes from the
 identity provider's sign-in logs or the MCP server's authentication logs --
 through the telemetry search, or the identity tools this run holds -- joined to
-the spans on client address, MCP session, service account or time.
+the spans on a key both records hold. Two records are one event only when they
+share one of these:
+- `trace_id`: the same traced request, end to end.
+- `mcp_session_id`: the same MCP session, between one client and one server.
+- `conversation_id`: the same agent session (`gen_ai.conversation.id`).
+- `tool_call_id`: the same tool call (`gen_ai.tool.call.id`).
+- `principal`: the same identity, user or client id. It shows who the action was
+  taken as, not which of several agents sharing that identity took it.
+- `client_address`: the same address and port. The weakest key: use it only
+  when the rows are seconds apart. Across NAT or a proxy it joins only records
+  that saw the same pair; the translation record is its own row, joined to each
+  side.
+
+Time alone joins nothing: several agents act as one account within the same
+second. Where the run holds `join_evidence`, file each join with it; it checks
+the value against both results and refuses one it cannot find. A pair you cannot
+join is an `open_question` naming both sides, why they could not be joined, and
+the telemetry or field that would join them -- never a join on proximity. The
+verdict cites the refs its joins rest on, names those joins in its summary, and
+lists the unjoined links in its gaps.
 
 ## Metadata only
 

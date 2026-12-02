@@ -53,6 +53,8 @@ export const RUN_EVENT_KINDS = [
   "hypothesis",
   "link",
   "question",
+  // Two results the run read stated to be one event, on a key both of them hold (#5563).
+  "join",
 ] as const;
 export type RunEventKind = (typeof RUN_EVENT_KINDS)[number];
 
@@ -414,6 +416,18 @@ export interface QuestionPayload {
   closed_reason?: string | null;
 }
 
+// Two call refs joined on a key the result text of both holds, checked when filed.
+// A client address is held as "address:port" ("[v6]:port"): it joins nothing without its port.
+export const JOIN_KEYS = ["trace_id", "mcp_session_id", "conversation_id", "tool_call_id", "principal", "client_address"] as const;
+export type JoinKey = (typeof JOIN_KEYS)[number];
+
+export interface JoinPayload {
+  left_ref: string;
+  right_ref: string;
+  key: JoinKey;
+  value: string;
+}
+
 export interface RunEventPayloads {
   run: RunPayload;
   spend: SpendPayload;
@@ -440,6 +454,7 @@ export interface RunEventPayloads {
   hypothesis: HypothesisPayload;
   link: LinkPayload;
   question: QuestionPayload;
+  join: JoinPayload;
 }
 
 // snapshot holds the digest presented to the lead. Selected only by replay and

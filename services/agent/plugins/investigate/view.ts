@@ -1,5 +1,5 @@
 import { agentProjection, agentReplay, dispositionOf, heldOf, modelMs, type AgentProjection, type AgentReplay, type Held } from "../../core/agent-view.js";
-import type { CallPayload } from "../../contracts/events.js";
+import type { CallPayload, JoinKey } from "../../contracts/events.js";
 import { classOf, recordOf, recordRows, type RecordQuestion, type RecordStanding } from "../../core/record.js";
 import { callViews } from "../../core/call-view.js";
 import type { EvidenceView } from "../hunt/projection.js";
@@ -20,11 +20,21 @@ interface Envelope {
 // The record in the hunt projection's row shapes, so the console reads both with one reader.
 type RecordEvidence = Pick<EvidenceView, "evidence_id" | "iteration" | "source_system" | "summary" | "is_gap" | "gap_detail" | "captured_at" | "bears_on">;
 
+// Two results the run joined on a shared key; cited when the conclusion cites both.
+export interface RecordJoin {
+  left_ref: string;
+  right_ref: string;
+  key: JoinKey;
+  value: string;
+  cited: boolean;
+}
+
 export interface InvestigateRecord {
   hypotheses: RecordStanding[];
   evidence: RecordEvidence[];
   evidence_count: number;
   open_questions: RecordQuestion[];
+  joins: RecordJoin[];
   held: Held | null;
 }
 
@@ -81,18 +91,18 @@ export function investigateView(runId: string, events: readonly Envelope[]): Lea
       .map((one) => ({ dispatch_id: one.ref, agent_id: "agent", failure_reason: one.failure, query_intent: one.thought ?? "" })),
     unbound: kernel.unbound,
     recall: kernel.recall,
-    ...recordView(events, kernel.calls),
+    ...recordView(events, kernel.calls, citationsOf(kernel)),
     held,
     engine: "plugin",
     kernel,
   };
 }
 
-// Evidence is every call some link names, newest first as a hunt's is; neither counts
-// the linked rows that take no stance on a hypothesis.
-function recordView(events: readonly Envelope[], calls: readonly CallPayload[]): Omit<InvestigateRecord, "held"> {
+// Evidence is every call some link or join names, newest first as a hunt's is; neither
+// counts the linked rows that take no stance on a hypothesis.
+function recordView(events: readonly Envelope[], calls: readonly CallPayload[], cited: readonly string[]): Omit<InvestigateRecord, "held"> {
   const record = recordOf(events);
-  const linked = new Set(record.links.map((link) => link.evidence_id));
+  const linked = new Set([...record.links.map((link) => link.evidence_id), ...record.joins.flatMap((join) => [join.left_ref, join.right_ref])]);
   const shown = calls.filter((call) => linked.has(call.ref)).reverse();
   const { hypotheses, bears_on, open_questions } = recordRows(record, shown.map((call) => call.ref));
   const at = new Map(events.filter((one) => one.kind === "call").map((one) => [(one.payload as CallPayload).ref, one.ts]));
@@ -106,7 +116,15 @@ function recordView(events: readonly Envelope[], calls: readonly CallPayload[]):
     captured_at: at.get(call.ref) ?? "",
     bears_on: bears_on.get(call.ref) ?? [],
   }));
-  return { hypotheses, evidence, evidence_count: evidence.length, open_questions };
+  const citing = new Set(cited);
+  const joins = record.joins.map((join) => ({ ...join, cited: citing.has(join.left_ref) && citing.has(join.right_ref) }));
+  return { hypotheses, evidence, evidence_count: evidence.length, open_questions, joins };
+}
+
+// The refs the answer cites (plugin.yaml citations_field: citations).
+function citationsOf(kernel: AgentProjection): string[] {
+  const cited = kernel.conclusion?.value["citations"];
+  return Array.isArray(cited) ? cited.filter((one): one is string => typeof one === "string").map((one) => one.trim()) : [];
 }
 
 // The result as a line: the wrapper dropped, whitespace collapsed, cut short.

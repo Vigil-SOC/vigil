@@ -137,6 +137,7 @@ _SHOWN_ELSEWHERE = frozenset(
         "record_evidence",
         "propose_hypothesis",
         "link_evidence",
+        "join_evidence",
         "open_question",
         "close_question",
         "ask_operator",
@@ -506,6 +507,13 @@ def _event_text(kind: str, payload: Any, known: RecordContext) -> Optional[str]:
         )
         return _join(
             f"{word} {_quoted(known.statement(body.get('hypothesis_id')))}", evidence
+        )
+    if kind == "join":
+        # Two results the run joined on a key both hold (#5563).
+        key = str(body.get("key") or "").replace("_", " ")
+        return _join(
+            f"Joined {body.get('left_ref')} to {body.get('right_ref')} on {key}",
+            body.get("value"),
         )
     if kind == "question":
         if body.get("status") in ("closed", "parked"):
