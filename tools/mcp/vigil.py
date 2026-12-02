@@ -293,14 +293,18 @@ def list_cases(
     severity: Optional[str] = None,
     priority: Optional[str] = None,
     limit: int = 50,
+    offset: int = 0,
 ) -> str:
-    """List cases. Filters apply to the full case list."""
+    """List cases, a page of compact rows; filters apply to the full case list.
+    ``limit`` is at most 100, and a page can stop short to stay small: page on
+    ``next_offset`` while ``has_more``. get_case returns one case in full."""
     return _call(
         tool_registry.list_cases,
         status=status,
         severity=severity,
         priority=priority,
         limit=limit,
+        offset=offset,
     )
 
 

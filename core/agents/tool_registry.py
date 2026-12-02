@@ -526,19 +526,66 @@ def dismiss_finding(
         }
 
 
+# The case fields a list row carries; the full record stays behind get_case.
+CASE_ROW_FIELDS = (
+    "case_id",
+    "title",
+    "status",
+    "priority",
+    "assignee",
+    "owner_state",
+    "team",
+    "tags",
+    "created_at",
+    "updated_at",
+    "restricted",
+)
+CASE_PAGE_LIMIT = 100
+
+
 def list_cases(
     *,
     status: Optional[str] = None,
     severity: Optional[str] = None,
     priority: Optional[str] = None,
     limit: int = 50,
-) -> Any:
+    offset: int = 0,
+) -> Args:
+    try:
+        limit = min(max(int(limit), 1), CASE_PAGE_LIMIT)
+    except (TypeError, ValueError):
+        limit = 50
+    offset = max(int(offset or 0), 0)
     # Cases have no severity column: severity names a priority, so both
     # filters, and the cap, run in SQL. Two different priorities match nothing.
     if severity and priority and severity != priority:
-        return []
-    cases = _data().get_cases(limit=limit, status=status, priority=priority or severity)
-    return _with_owner_state([dict(case) for case in cases])
+        cases = []
+    else:
+        # One row past the page says whether another page exists.
+        cases = _data().get_cases(
+            limit=limit + 1,
+            offset=offset,
+            status=status,
+            priority=priority or severity,
+        )
+    rows, used = [], 0
+    for case in _with_owner_state([dict(c) for c in cases[:limit]]):
+        row = {k: case.get(k) for k in CASE_ROW_FIELDS}
+        row["finding_count"] = len(case.get("finding_ids") or [])
+        used += len(_compact_json(row)) + 1
+        if rows and used > PAGE_CHARS:
+            break
+        rows.append(row)
+    end = offset + len(rows)
+    more = len(rows) < len(cases)
+    return {
+        "offset": offset,
+        "limit": limit,
+        "returned": len(rows),
+        "has_more": more,
+        **({"next_offset": end} if more else {}),
+        "cases": rows,
+    }
 
 
 def get_case(*, case_id: str) -> Any:
