@@ -33,6 +33,7 @@ except ImportError:
 
 from core.integrations._base.config import missing as missing_fields
 from core.integrations._base.config import resolve
+from core.integrations.cribl_stream.descriptor import CRIBL_STREAM, cribl_missing
 from core.integrations.crowdstrike.descriptor import CROWDSTRIKE
 from core.integrations.elastic.descriptor import ELASTIC, ELASTIC_REQUIRED
 from core.integrations.integration_bridge_service import launched_server
@@ -56,8 +57,8 @@ from core.sources import TEMPLATE, credential_key
 logger = logging.getLogger(__name__)
 
 # Servers whose tool.py reads its config through resolve(), so there is no
-# ${VAR} placeholder to gate on. Not keyed off descriptor.mcp_server_names: the
-# official "splunk" server shares that descriptor but reads SPLUNK_MCP_URL.
+# ${VAR} placeholder to gate on. Not keyed off descriptor.mcp_server_names: a
+# remote entry such as the official "splunk" gates on its ${VAR} placeholders.
 _DESCRIPTOR_GATED = {
     "splunk-selfhosted": (SPLUNK, SPLUNK_SELFHOSTED_REQUIRED),
     "elastic": (ELASTIC, ELASTIC_REQUIRED),
@@ -88,6 +89,23 @@ def _missing_crowdstrike() -> List[str]:
     if not (fields.get("client_secret") or get_secret("FALCON_CLIENT_SECRET")):
         missing.append("FALCON_CLIENT_SECRET")
     return missing
+
+
+def _missing_cribl() -> List[str]:
+    """Cribl's credentials for the auth mode it will launch in, by ``CRIBL_*`` name.
+
+    Either/or, so not a ``_DESCRIPTOR_GATED`` tuple: a base URL plus
+    username/password for ``local``, client id/secret otherwise (the launch's
+    ``cloud`` default).
+    """
+    from core.integrations.integration_secrets import env_var_for
+
+    fields: Dict[str, Any] = {}
+    try:
+        fields = resolve(CRIBL_STREAM)
+    except Exception as exc:  # noqa: BLE001 - a lookup failure is not configured
+        logger.warning("Config lookup for cribl-stream failed: %s", type(exc).__name__)
+    return [env_var_for(CRIBL_STREAM.id, f) for f in cribl_missing(fields)]
 
 
 # The last HTTP error status a remote server answered, by server name: the SDK
@@ -663,6 +681,8 @@ class MCPClient:
             return self._missing_instance_credentials(server)
         if getattr(server, "name", None) == CROWDSTRIKE.id:
             return _missing_crowdstrike()
+        if getattr(server, "name", None) == CRIBL_STREAM.id:
+            return _missing_cribl()
         gated = _DESCRIPTOR_GATED.get(getattr(server, "name", None))
         if gated:
             descriptor, required = gated
@@ -690,6 +710,8 @@ class MCPClient:
         except Exception as exc:  # noqa: BLE001 - a lookup failure is not configured
             logger.warning("Config lookup for %s failed: %s", name, type(exc).__name__)
             fields = {}
+        if base == CRIBL_STREAM.id:
+            return [own.get(f, f) for f in cribl_missing(fields)]
         gated = _DESCRIPTOR_GATED.get(launched_server(base) or "")
         if gated:
             return [own.get(f, f) for f in missing_fields(fields, *gated[1])]

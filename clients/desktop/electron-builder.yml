@@ -20,6 +20,9 @@ extraResources:
 # macOS can't identify the app, and TCC denies protected folders (Documents,
 # Desktop, …) silently — no permission prompt is ever shown.
 afterPack: scripts/sign.js
+# No runtime dependencies, so no native modules to rebuild. Skipping the rebuild
+# also keeps node-gyp (incompatible with the tar 8 override) out of the build.
+npmRebuild: false
 mac:
   target:
     - dmg

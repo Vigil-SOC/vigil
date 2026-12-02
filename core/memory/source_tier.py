@@ -193,7 +193,6 @@ _UNDECLARED_SERVERS: Dict[str, SourceTier] = {
     "approval": SourceTier.NOT_EVIDENCE,
     "gcp-secops": SourceTier.TELEMETRY,
     "gcp-scc": SourceTier.TELEMETRY,
-    "cribl-stream": SourceTier.TELEMETRY,
     "gcp-threat-intel": SourceTier.FEED,
     "github": SourceTier.NOT_EVIDENCE,
 }
@@ -213,6 +212,8 @@ _CATEGORY_TIERS: Dict[str, SourceTier] = {
     "Cloud Security": SourceTier.TELEMETRY,
     "Identity & Access": SourceTier.TELEMETRY,
     "Network Security": SourceTier.TELEMETRY,
+    # A pipeline (Cribl Stream) carries the estate's own logs.
+    "Data Pipeline": SourceTier.TELEMETRY,
     "Threat Intelligence": SourceTier.FEED,
     "Sandbox Analysis": SourceTier.FEED,
     "Communications": SourceTier.FEED,

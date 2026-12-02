@@ -1,6 +1,6 @@
 # Turning Medic on
 
-Medic (the System Watcher) watches this install's own health. It changes nothing in Vigil, and it sends nothing off the machine. It is **off by default** on every install shape.
+Medic (the System Watcher) watches this install's own health. On Compose and Helm it can restart soc-daemon: when a `medic.admin` clicks Run fix, or, on Compose, on its own once a `medic.admin` has raised the dead-daemon fix type to L2. It changes nothing else in Vigil (see [What Medic can change](#what-medic-can-change)). Medic itself connects to nothing outside the install; Vigil's backend emails Medic's notices to `medic.admin` holders where the site has set up mail. It is **off by default** on every install shape.
 
 `VIGIL_MEDIC_ENABLED` is the master switch everywhere (Helm: `medic.enabled`). Medic exits at start when the switch is false. The backend reads the same switch, so the console shows a Medic you turned off as **Off**, not **Down**. Only `true`, `1`, `yes` or `on` turn it on. Anything else counts as off.
 
@@ -16,6 +16,41 @@ On Compose and Helm, Medic reads the backend only through its own read-only gate
 On Compose and Helm the account is created by `token` (below). The older password form, `python -m core.auth.service_account ensure <name>`, refuses (exit 77) once the account has a token. It runs in the backend's environment and reads the password from stdin. Running it again with the same password changes nothing. Running it with a new password rotates the password and clears any failed-login count. Any other active Medic service account is deleted (its principal is marked deleted and the audit trail records each one), so an old name can't keep working. The command never reactivates an account: if Medic's account was deactivated, say during an incident, it refuses with exit code 77 (`<name> is deactivated; reactivate it on Team & access`) and changes nothing, and it never acts on a deleted one. A different name is refused the same way while the newest Medic account is deactivated and not deleted: exit 77, nothing created or retired, `Medic's account <name> was deactivated on Team & access; reactivate it there to turn Medic back on`. An older inactive Medic account never blocks a new name, and a current account that was deleted does not either. It refuses to convert an existing account that belongs to a person.
 
 `python -m core.auth.service_account token <name>` is the token-only form. It creates the account with no password if it is missing, refuses on the same grounds as `ensure`, rotates the account's token (the old one keeps working for 24 hours) or mints one, and prints only the token on stdout. A password the account still has stops working the first time the backend accepts the token, and `ensure` refuses an account that has ever had a token.
+
+## What Medic can change
+
+Medic is not read-only while it is on. Enabling it on Compose or Helm also sets up a write right that can restart soc-daemon, and nothing else.
+
+**What it can fix.** Each fix runs the runbook `restart-soc-daemon`, from an open incident of one of two rules:
+
+| Shape | Incident | Fix |
+|---|---|---|
+| Compose | A soc-daemon component has stopped (`pipeline.daemon-component-failed-compose`) | Restart the soc-daemon container |
+| Compose | A component reports running but does no work (`pipeline.daemon-component-hung-compose`) | The same restart |
+| Helm | A component reports running but does no work (`pipeline.daemon-component-hung-compose`) | Delete the soc-daemon pod, so the StatefulSet recreates it. A dead component stays with the pod's liveness probe |
+| Host-native | | Nothing: Medic has no write rights, and a click is refused |
+
+A restart has a cost, which the console states next to the Run fix button: ingestion stops, and findings accepted but not yet stored are dropped. Polled and webhook sources do not resend them, and Kafka is re-read.
+
+**Who triggers it.** A click on Run fix needs `medic.admin` (only Admin holds it by default), and a person's clicks are not capped. Medic runs a fix by itself only for the dead-daemon restart on Compose, and only at L2 (below).
+
+**Levels.** A level applies only to the dead-daemon restart on Compose (`FIX_TYPES` in `services/medic/levels.py`):
+
+- **L0 (observe):** a click is refused and nothing runs.
+- **L1 (one click):** the default. A `medic.admin` clicks Run fix.
+- **L2 (on its own):** Medic runs the same restart when the incident is routed, at most 3 times in 24 hours.
+
+A `medic.admin` raises a level one step at a time, with a reason, and can lower it any number of steps. L2 also needs Medic's persistence on. Medic only ever lowers a level, from L2 to L1: after two failed restarts in 21 minutes, when the container does not come back, at the third restart in 24 hours, when the rule or its pack changes, or when the decision store is reset.
+
+The hang clear has no level on either shape: it is always one click, never runs on its own, and L0 does not refuse it. Helm shows no levels at all.
+
+**Write rights.** Each is created by enabling Medic and is granted by this file:
+
+- **Compose:** `medic-dockerproxy` mounts the Docker socket (`infra/docker/docker-compose.yml`). Its only write route is `POST /containers/{id}/restart`, with a wait of 50 to 120 seconds, on a container labelled `soc-daemon` in Medic's own Compose project (`services/medic_dockerproxy/policy.py`, `services/medic_dockerproxy/server.py`). It allows no writes while `VIGIL_MEDIC_ENABLED` is off.
+- **Helm:** the ServiceAccount `<release>-medic-restart` can `delete` only the pod `<daemon>-0` (`infra/helm/vigil/templates/medic.yaml`). It exists whenever the daemon is enabled, and no value turns it off. Medic's own ServiceAccount stays read-only.
+- **Host-native:** none.
+
+**No observe-only switch.** While Medic is on, no switch keeps it fully observe-only. On Compose an admin can set the dead-daemon fix type to L0, but the hang clear stays one click. On Helm there is no level to lower. What limits who can restart soc-daemon is who holds `medic.admin`.
 
 ## Docker Compose
 

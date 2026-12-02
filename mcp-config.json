@@ -58,10 +58,10 @@
 
     "azure-sentinel": {
       "command": "npx",
-      "args": ["-y", "mcp-remote@0.17.1", "https://sentinelmcp.microsoft.com/v1/mcp"],
+      "args": ["-y", "mcp-remote@0.17.2", "https://sentinelmcp.microsoft.com/v1/mcp"],
       "env": {
         "_setup_note": "Microsoft Sentinel MCP (GA Nov 2025). Requires: (1) Onboarding to Microsoft Sentinel data lake, (2) Microsoft Entra OAuth. See: https://learn.microsoft.com/en-us/azure/sentinel/datalake/sentinel-mcp-get-started",
-        "_security_note": "mcp-remote pinned to exactly 0.17.1. CVE-2025-6514 (GHSA-6xpm-ggf7-wc3p, affects >=0.0.5 <0.1.16) is fixed in 0.1.16; keep an exact pin at or above it."
+        "_security_note": "mcp-remote pinned to exactly 0.17.2. CVE-2025-6514 (GHSA-6xpm-ggf7-wc3p, affects >=0.0.5 <0.1.16) is fixed in 0.1.16; keep an exact pin at or above it."
       }
     },
 
@@ -70,7 +70,7 @@
       "headers": {
         "Authorization": "Bearer ${SPLUNK_MCP_TOKEN}"
       },
-      "_setup_note": "Splunk Official MCP Server. Deploy via Azure Marketplace (Splunk-hosted) or self-managed, then set SPLUNK_MCP_URL (https) and SPLUNK_MCP_TOKEN, the bearer it accepts. Remote: the backend and daemon connect over streamable HTTP themselves, no process and no runner. See: https://www.splunk.com/en_us/blog/artificial-intelligence/unlocking-ai-driven-operations-with-splunk-mcp-server-on-azure-marketplace.html"
+      "_setup_note": "Splunk Official MCP Server. Deploy via Azure Marketplace (Splunk-hosted) or self-managed, then configure it in Settings on the Splunk (Official MCP) card: its URL (https) and the bearer it accepts, stored encrypted as SPLUNK_MCP_URL and SPLUNK_MCP_TOKEN and read at each connect, so no restart. Those environment variables still work as a fallback. Remote: the backend and daemon connect over streamable HTTP themselves, no process and no runner. See: https://www.splunk.com/en_us/blog/artificial-intelligence/unlocking-ai-driven-operations-with-splunk-mcp-server-on-azure-marketplace.html"
     },
 
     "splunk-selfhosted": {
@@ -149,10 +149,10 @@
 
     "jira": {
       "command": "npx",
-      "args": ["-y", "mcp-remote@0.17.1", "https://mcp.atlassian.com/v1/mcp"],
+      "args": ["-y", "mcp-remote@0.17.2", "https://mcp.atlassian.com/v1/mcp"],
       "env": {
         "_setup_note": "Atlassian Rovo MCP Server (official). Covers Jira + Confluence + Compass. Uses OAuth 2.1 via browser flow. See: https://github.com/atlassian/atlassian-mcp-server",
-        "_security_note": "mcp-remote pinned to exactly 0.17.1. CVE-2025-6514 (GHSA-6xpm-ggf7-wc3p, affects >=0.0.5 <0.1.16) is fixed in 0.1.16; keep an exact pin at or above it."
+        "_security_note": "mcp-remote pinned to exactly 0.17.2. CVE-2025-6514 (GHSA-6xpm-ggf7-wc3p, affects >=0.0.5 <0.1.16) is fixed in 0.1.16; keep an exact pin at or above it."
       }
     },
 
@@ -185,7 +185,7 @@
     },
     "firecrawl": {
       "command": "npx",
-      "args": ["-y", "firecrawl-mcp@3.41.0"],
+      "args": ["-y", "firecrawl-mcp@3.42.0"],
       "env": {
         "FIRECRAWL_API_KEY": "${FIRECRAWL_API_KEY}"
       }
@@ -222,9 +222,9 @@
       "command": "uvx",
       "args": ["awslabs.well-architected-security-mcp-server==0.2.0"],
       "env": {
-        "_setup_note": "AWS Well-Architected Security Assessment MCP. Covers GuardDuty, Security Hub, Inspector, IAM Access Analyzer. Requires AWS credentials. See: https://awslabs.github.io/mcp/servers/well-architected-security-mcp-server",
-        "AWS_REGION": "${AWS_REGION}",
-        "AWS_PROFILE": "${AWS_PROFILE}"
+        "_setup_note": "AWS Well-Architected Security Assessment MCP. Covers GuardDuty, Security Hub, Inspector, IAM Access Analyzer. Credentials: save an access key ID, secret access key and region on the AWS Security Hub card in Settings. They reach the server as AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_REGION, with AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE set to core/integrations/aws_security_hub/saved_keys.ini, a profile that hands them to the SDK: this server always opens a named profile (AWS_PROFILE, else default), and a named profile ignores AWS keys in the environment. AWS keys in the backend's own environment are never forwarded. With no keys saved, the server needs AWS_PROFILE naming a profile in a config the server can read: run as a stdio child, the backend's AWS_PROFILE, AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE are passed on; under the MCP runner each server has its own HOME, so ~/.aws is not read and only the keys saved on the card reach it. See: https://awslabs.github.io/mcp/servers/well-architected-security-mcp-server",
+        "AWS_REGION": "${AWS_REGION:-}",
+        "AWS_PROFILE": "${AWS_PROFILE:-}"
       }
     },
 
@@ -235,8 +235,8 @@
         "_setup_note": "Cribl Stream MCP (community, MIT). See: https://docs.cribl.io/copilot/cribl-mcp-server/",
         "CRIBL_BASE_URL": "${CRIBL_BASE_URL}",
         "CRIBL_AUTH_TYPE": "${CRIBL_AUTH_TYPE:-cloud}",
-        "CRIBL_CLIENT_ID": "${CRIBL_CLIENT_ID}",
-        "CRIBL_CLIENT_SECRET": "${CRIBL_CLIENT_SECRET}",
+        "CRIBL_CLIENT_ID": "${CRIBL_CLIENT_ID:-}",
+        "CRIBL_CLIENT_SECRET": "${CRIBL_CLIENT_SECRET:-}",
         "CRIBL_USERNAME": "${CRIBL_USERNAME:-}",
         "CRIBL_PASSWORD": "${CRIBL_PASSWORD:-}"
       }

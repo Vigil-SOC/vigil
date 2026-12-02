@@ -40,10 +40,19 @@ def valid_label(label: str) -> bool:
 
 
 MAX_TOOL_NAME = 64
-# Field -> the name a launched server reads it under, where that is not the
-# saved <ID>_<FIELD> name (falcon-mcp, purple-mcp). Copied into its env at launch.
-LAUNCH_ENV = {
+# Integration -> field -> the name its upstream MCP server reads, where that is
+# not env_var_for's <ID>_<FIELD> (which stays, so Helm, Compose and env.example
+# still resolve). Only values saved on the card are copied there.
+UPSTREAM_ENV: Dict[str, Dict[str, str]] = {
+    # falcon-mcp; an empty base URL leaves the catalog's literal.
     "crowdstrike": {"client_id": "FALCON_CLIENT_ID", "base_url": "FALCON_BASE_URL"},
+    # The AWS SDK in awslabs' well-architected-security server.
+    "aws-security-hub": {
+        "access_key_id": "AWS_ACCESS_KEY_ID",
+        "secret_access_key": "AWS_SECRET_ACCESS_KEY",
+        "region": "AWS_REGION",
+    },
+    # purple-mcp.
     "sentinelone": {
         "api_url": "PURPLEMCP_CONSOLE_BASE_URL",
         "api_token": "PURPLEMCP_CONSOLE_TOKEN",
@@ -128,7 +137,7 @@ def launch_fields(base: str) -> Dict[str, str]:
     if descriptor is None:
         return {}
     out = {env_var_for(base, f.name): f.name for f in descriptor.fields}
-    out.update({var: field for field, var in LAUNCH_ENV.get(base, {}).items()})
+    out.update({var: field for field, var in UPSTREAM_ENV.get(base, {}).items()})
     return out
 
 
@@ -164,6 +173,10 @@ def instances_allowed(base: str) -> Tuple[bool, Optional[str]]:
     servers = [n for n in descriptor.mcp_server_names if n in entries]
     if not servers:
         return False, f"{base} has no catalogue server"
+    if base == "splunk":
+        # Its federation source (alert collection) takes no instance, so a
+        # second one would copy splunk-selfhosted and never collect.
+        return False, f"{base}'s alert collection takes no second instance"
     server = launched_server(base)
     if server is None:
         if all("url" in entries[n] for n in servers):
@@ -175,8 +188,6 @@ def instances_allowed(base: str) -> Tuple[bool, Optional[str]]:
             f"{base} launches more than one server, so an instance's is ambiguous"
         )
     if len(servers) > 1:
-        # Splunk: an instance would copy splunk-selfhosted only, and its
-        # federation source takes no instance.
         return False, (
             f"{base} is served by {', '.join(servers)}; an instance would copy "
             f"only {server}"
@@ -256,7 +267,7 @@ def instance_refusal(
     for other in other_instances:
         if other != instance_id:
             existing |= set(instance_keys(other).values())
-    for names in LAUNCH_ENV.values():
+    for names in UPSTREAM_ENV.values():
         existing |= set(names.values())
     own = set(instance_keys(instance_id).values())
     # A name the deployment sets (e.g. WAZUH_SANDBOX_*) would hand the instance

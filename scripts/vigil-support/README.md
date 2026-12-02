@@ -8,6 +8,7 @@ format.
 ```
 sh scripts/vigil-support/vigil-support.sh [--mode native|compose|desktop|helm] [--state-dir DIR] [--since DAYS]
                                            [--release NAME] [--namespace NS] [--medic]
+sh scripts/vigil-support/vigil-support.sh survey [--mode compose|helm]   # see "Deployment survey"
 ```
 
 | Option | Meaning |
@@ -290,12 +291,233 @@ Every item appears exactly once with a `state` and a free-text `reason`.
 - `install.api_version` is the `version` from `/api/health` when it answered
   (`VIGIL_API_URL`, default `http://localhost:6987`), else `null`.
 
+## Deployment survey
+
+```
+sh scripts/vigil-support/vigil-support.sh survey [--mode compose]
+sh scripts/vigil-support/vigil-support.sh survey --mode helm [--release NAME --namespace NS]
+```
+
+`survey` writes `vigil-survey-<UTC yyyymmddThhmmssZ>.json` to the current
+directory: how the containers of a Compose install or a Helm release are declared
+and which ports are reachable. The running app cannot see this (Medic's Docker
+proxy strips users, capabilities, privileges, mounts and ports from what it
+relays). It covers Compose and Helm for now: `--mode native|desktop`, or an
+install that is not one of those, stops with a "not covered yet" message and
+writes nothing. Helm is chosen with `--mode helm` only, never probed (a stray
+kubeconfig on a Docker host would be contacted), and is described in "Helm
+survey" below; the rest of this section is the shared format and the Compose side.
+
+The survey is not a support bundle and never goes into one. A bundle is for
+sharing with support; this file is a list of what an attacker would want to know
+(which container runs as root, holds the Docker socket, or listens on all
+interfaces), so **treat it as an attack-surface map**: keep it as private as a
+credential and do not attach it to a public report. It needs neither
+`redact.awk` nor `secret-names.txt` and creates no bundle, archive or temp file
+outside the private work directory that is removed on exit.
+
+**What is never read.** Facts only: settings, booleans, digests and names. No
+environment value, secret value or file content is read or written. The
+declared settings come from `docker compose config` (the project and files from
+the container labels, else the checkout, plus `infra/docker/medic/docker-compose.medic.yml`
+beside it) and only the keys below are taken from it; `environment` and
+`secrets` are not. Compose's output is kept in the private work directory only.
+Required variables that are unset (`POSTGRES_PASSWORD` and the like) get a
+placeholder, as `scripts/release-image-list.sh` does. Everything else is
+`docker ps`, `docker inspect --format` and `docker image inspect --format`,
+never a whole inspect dump. Nothing goes over the network.
+
+```json
+{
+  "format": "vigil-deployment-survey",
+  "format_version": 1,
+  "vigil_version": "1.2.0",
+  "mode": "compose",
+  "collected_utc": "2026-12-01T19:31:12Z",
+  "elevated": false,
+  "host": "vigil-host",
+  "wsl2": false,
+  "containers": [
+    {"workload": "medic-dockerproxy", "container": "deeptempo-medic-dockerproxy",
+     "image": "vigil-medic-dockerproxy:local", "image_digest": null, "user": "10003:10003",
+     "run_as_non_root": true, "privileged": false, "allow_privilege_escalation": false,
+     "caps_add": [], "caps_drop": ["ALL"], "seccomp": "default", "read_only_root": true,
+     "host_network": false, "host_pid": false, "host_ipc": false,
+     "host_mounts": [{"source": "/var/run/docker.sock", "read_only": true}],
+     "docker_socket_mount": true,
+     "networks": [{"name": "docker_medic-private", "internal": true}]}
+  ],
+  "ports": [{"owner": "backend", "port": 6987, "proto": "tcp", "bind": "0.0.0.0"}],
+  "excluded_containers": [{"container": "deeptempo-kafka", "state": "running"}]
+}
+```
+
+Format version 1 is a contract for the tools that read the file.
+
+- **Envelope.** `vigil_version` is this script's `VERSION`. `collected_utc` is
+  the run time. `elevated` is true when the script ran as root. `host` is the
+  host name when it is only letters, digits, `.`, `-` and `_`, else `unknown`.
+  `wsl2` is true inside WSL2 (`WSL_DISTRO_NAME` set, or "microsoft" in
+  `/proc/version`: the two probes of `is_wsl` in `scripts/lib.sh`, which is not in
+  the support tarball). Every string is stripped of control characters and escaped.
+- **`containers[]`** has one entry per service of the release's image set: the
+  default Compose set plus the `daemon` and `medic` profiles, one-shot services
+  included, read from the declared settings whether or not the service runs.
+  Lab and demo profiles are not in it.
+  - `workload` is the service name; `container` is its `container_name`, else the
+    name of the running container of that service, else `null`.
+  - `image` is the declared image; `image_digest` the local image's repo digest
+    (`sha256:...`), `null` when the image is not local or was built locally.
+  - `user` is the declared `user`; empty means the image's own. `run_as_non_root`
+    follows `user`, else the image's `USER`; it is `null`, never `false`, when that
+    cannot be told (the image is not local, or the user is a name, not a uid).
+  - `privileged`, `host_network` (`network_mode: host`), `host_pid` and `host_ipc`
+    (`pid`/`ipc: host`), `read_only_root` (`read_only`) are the declared booleans.
+    `allow_privilege_escalation` is false when `security_opt` has
+    `no-new-privileges`. `caps_add` and `caps_drop` are `cap_add` and `cap_drop`.
+    `seccomp` is the declared profile (`unconfined`, a path), else `default`.
+  - `host_mounts[]` lists the bind mounts as `{source, read_only}`.
+    `docker_socket_mount` is true when a bind source or target is a Docker or
+    Podman socket (so a `VIGIL_MEDIC_DOCKER_SOCKET` override counts); whether that
+    mount is read-only is on its `host_mounts` entry.
+  - `networks[]` lists the Docker networks as `{name, internal}`; `internal` is
+    `docker network inspect`'s `Internal`, `null` when the network cannot be read
+    (it does not exist, or Docker refused).
+- **`ports[]`** is every published port of the install's Compose project, optional
+  profiles and lab containers included, whoever started them, as bound at run
+  time: `owner` is the service (else container name), `port` the host port,
+  `proto` `tcp` or `udp`, `bind` the host address (`0.0.0.0`, `::`,
+  `127.0.0.1`, ...). A stopped container binds nothing; a project with nothing
+  running gives an empty list, not `not_collected`.
+- **`excluded_containers[]`** names the lab and demo containers left out of
+  `containers[]` (the `Detection` list above, `ollama` included) with their
+  running state, as the bundle does.
+- Any of the three lists may instead be `{"state": "not_collected", "reason": R}`.
+  `R` is `needs_elevation` (Docker refused this user: the survey prints
+  "re-run with sudo"), `timed_out`, `refused` (any other Docker or Compose error) or
+  `not_in_this_shape` (a list that does not apply).
+
+When Docker refuses the user, `ports` and `excluded_containers` are
+`needs_elevation`, and so are `containers` unless the Compose files were found
+through the checkout: they are then still read from `docker compose config`,
+which needs no daemon, with `image_digest` and the `networks[]` `internal` flags
+`null`. This is never reported as "no Vigil install found". Exit 0 means a file
+was written, `not_collected` lists included.
+Under `sudo` the file is handed to the invoking user (`SUDO_UID`:`SUDO_GID`),
+as the bundle is.
+
+The same limits as the bundle apply to each command (20 to 60 s). The survey
+refuses when more than one install is found, as the bundle does.
+
+### Helm survey
+
+```
+sh scripts/vigil-support/vigil-support.sh survey --mode helm [--release NAME] [--namespace NS]
+```
+
+The same file (`format_version` stays 1), read with your own `kubectl` and `helm`
+from the release `helm list` finds (`--release`/`--namespace` narrow the search,
+more than one release stops the run, as the bundle does). It is a separate
+collector from the Compose one; neither needs the other's tool.
+
+**What is never read.** The workload, Service, NetworkPolicy, RoleBinding and
+namespace reads are `kubectl get -o go-template` with templates that name only the
+fields below, so an env value, a Secret or ConfigMap name, and the `env`,
+`envFrom` and non-hostPath `volumes` of a pod never reach the script. It never
+runs `kubectl get secrets`, `helm get values` or `helm get manifest` (the
+manifest holds rendered Secret contents). No image is pulled.
+
+```json
+{
+  "format": "vigil-deployment-survey", "format_version": 1, "vigil_version": "1.2.0",
+  "mode": "helm", "collected_utc": "2026-12-01T19:31:12Z", "elevated": false,
+  "cluster": "kind-vigil", "namespace": "vigil",
+  "containers": [
+    {"workload": "vigil-backend", "container": "backend",
+     "image": "ghcr.io/vigil-soc/vigil-backend:1.2.0", "image_digest": null, "user": "1000",
+     "run_as_non_root": true, "privileged": false, "allow_privilege_escalation": false,
+     "caps_add": [], "caps_drop": ["ALL"], "seccomp": "default", "read_only_root": false,
+     "host_network": false, "host_pid": false, "host_ipc": false,
+     "host_mounts": [], "docker_socket_mount": false, "networks": null,
+     "labels": {"app.kubernetes.io/component": "backend", "app.kubernetes.io/instance": "vigil"}}
+  ],
+  "services": [{"name": "vigil-backend", "type": "ClusterIP"}],
+  "ports": [{"owner": "vigil-ui", "port": 30080, "proto": "tcp", "bind": "0.0.0.0"}],
+  "excluded_containers": [{"container": "vigil-pgadmin", "state": "running"}],
+  "netpols": [{"name": "vigil-deny-all", "policy_types": ["Ingress", "Egress"],
+    "pod_selector": {"match_labels": {"app.kubernetes.io/instance": "vigil"},
+      "match_expressions": [{"key": "app.kubernetes.io/component", "operator": "NotIn", "values": ["agent-shell"]}]}}],
+  "roles": [{"binding": "vigil-upgrade", "binding_kind": "RoleBinding", "role": "vigil-upgrade",
+    "role_kind": "Role", "service_account": "vigil-upgrade", "scope": "namespace"}],
+  "ns_labels": {"pod-security.kubernetes.io/enforce": "baseline"}
+}
+```
+
+- **Envelope.** As for Compose, without `host` and `wsl2` (the script records
+  nothing about the machine it runs on). `elevated` is always false: Helm access
+  is not machine elevation. `cluster` is `kubectl config current-context`: a
+  context name, not a Kubernetes object name (EKS contexts are ARNs, GKE's are
+  `gke_proj_zone_name`), so it may hold letters, digits and `. - _ : / @`, up to
+  253 characters. Anything else writes no file and says to rename it with
+  `kubectl config rename-context`. **The upload child must accept exactly this
+  charset.** `namespace` is the release's namespace.
+- **`containers[]`** is read from the pod templates of the release's Deployments,
+  StatefulSets, Jobs and CronJobs, declared settings whether or not a pod runs
+  (a workload scaled to 0 is in it), init containers and the chart's hook Jobs
+  included. Same fields as Compose, from the container's `securityContext` over
+  the pod's. `workload` is the workload name. `image_digest` is the `@sha256:`
+  pinned in the image reference, else `null`. `user` is the effective
+  `runAsUser` (empty when unset). `run_as_non_root` is true for `runAsNonRoot`
+  true or a `runAsUser` above 0, false for 0, and `null` when neither is
+  declared (never false for "unknown"). `privileged` and `read_only_root` are false
+  unless declared; `allow_privilege_escalation` is true unless declared false (the
+  Kubernetes default). `host_network`, `host_pid` and `host_ipc` come from the pod
+  spec. `host_mounts[]` is the container's volume mounts of `hostPath` volumes,
+  `{source, read_only}` with the host path as `source`; `docker_socket_mount` is
+  true when one is a `docker.sock` or `podman.sock`. `networks` is `null`.
+  - **Additive:** `labels`, the pod template's labels, a string map: a later
+    scorer matches NetworkPolicy selectors against it.
+  - **Additive:** `seccomp` is `default` for `RuntimeDefault`, `unconfined`, the
+    profile path for `Localhost`, and `unset` when neither the container nor the
+    pod declares one. `unset` is not the runtime default on Kubernetes.
+- **`excluded_containers[]`** names the lab workloads (`pgadmin`, `splunk`) left
+  out of `containers[]`, with the phase of their pod (`no pods` when none, `unknown`
+  when pods could not be read). Their Services still count below.
+- **`services[]`** (additive) is `{name, type}` for every Service of the release.
+- **`ports[]`** is `{owner, port, proto, bind}` for NodePort and LoadBalancer
+  Services only: `owner` is the Service, `port` the node port (NodePort) or the
+  Service port (LoadBalancer), `bind` is always `0.0.0.0` (reachable beyond the pod
+  network). `loadBalancerSourceRanges` is not read. A release with none gives `[]`.
+- **`netpols[]`** (additive) is every NetworkPolicy of the namespace, the chart's
+  and anyone else's, as data: `name`, `policy_types` (empty when the policy sets
+  none) and `pod_selector` with the raw `match_labels` map and `match_expressions`
+  list. No selector is evaluated here.
+- **`roles[]`** (additive) has one entry per RoleBinding (of the namespace) or
+  ClusterRoleBinding with a ServiceAccount subject that is the account of a pod of
+  the release (a pod with no `serviceAccountName` uses `default`):
+  `{binding, binding_kind, role, role_kind, service_account, scope}`. `scope` is
+  `cluster` for a ClusterRoleBinding only; a RoleBinding to a ClusterRole is
+  `namespace`. Rules are not copied. It is all or nothing: if either kind cannot
+  be read the whole list is `{"state": "not_collected", "reason": "refused"}`.
+- **`ns_labels`** (additive) is the namespace's `pod-security.kubernetes.io/*`
+  labels only, as a string map (`{}` when none), else not collected.
+
+**Refusals.** `kubectl` saying "forbidden" is `refused`, never `needs_elevation`
+(sudo does not help); `timed_out` is a command that hit its limit; any other
+`kubectl` error is `refused`. A refused or timed-out list never stops the survey:
+exit 0, the list marked, and the final output says some reads were refused. When
+`helm list` itself is forbidden but both `--release` and `--namespace` are given,
+the survey carries on from those names and the label
+`app.kubernetes.io/instance=<release>`; if it then finds nothing of the release it
+stops with a message and writes nothing. With no release found, no `kubectl` or
+`helm`, or a context name outside the charset, it exits 1 with no file.
+
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| 0 | A bundle was written. Not-collected items are listed in the final output. |
-| 1 | No bundle was written: several installs found (several Helm releases too), not enough free space, a missing redaction filter, bad options, or a write failure. |
+| 0 | A bundle (survey: a survey file) was written. Not-collected items are listed in the final output. |
+| 1 | No bundle was written: several installs found (several Helm releases too), not enough free space, a missing redaction filter, bad options, or a write failure. A survey: no release found or not covered, or a kube context name outside the allowed charset. |
 
 ## `SUMMARY.txt`
 

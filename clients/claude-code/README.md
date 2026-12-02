@@ -62,7 +62,7 @@ Claude Code then asks for two values: your Vigil's address (for example `http://
 
 ## Sign in with OAuth instead of a token
 
-If your Vigil has OAuth turned on for the surface ([OAuth on the MCP surface](../../docs/mcp-oauth.md)), Claude Code can connect from the URL alone: it registers, opens Vigil's consent page in your browser, and keeps the tokens it is given. There is no credential to mint or paste.
+If your Vigil has OAuth turned on for the surface ([OAuth on the MCP surface](../../docs/mcp-oauth.md)), Claude Code can connect from the URL alone: it identifies itself to Vigil (by its client ID metadata document, or by registering), opens Vigil's consent page in your browser, and keeps the tokens it is given. There is no credential to mint or paste.
 
 The plugin's entry always sends the credential as an `Authorization` header, and Claude Code does not attempt OAuth for a server whose `Authorization` header is set, even to an empty value. So for OAuth:
 

@@ -35,6 +35,11 @@ SIGN_IN_SETTING = "mcp.oauth_enabled"
 # Redirect URIs a registering client may name beyond loopback (#4787). Stored as
 # {"uris": [...]}; empty, and so loopback only, until an operator adds one.
 REDIRECT_ALLOWLIST_SETTING = "mcp.oauth_redirect_allowlist"
+# Client ID metadata document URLs whose https redirect URIs are trusted as the
+# document lists them. Stored as {"client_ids": [...]}; empty by default.
+CLIENT_ID_ALLOWLIST_SETTING = "mcp.oauth_client_id_allowlist"
+# Whether /register is offered (RFC 7591), deprecated by MCP 2026-07-28.
+DYNAMIC_REGISTRATION_SETTING = "mcp.oauth_dynamic_registration"
 
 # Hosts allowed over plain http: the set the MCP SDK's validate_issuer_url takes.
 _LOOPBACK = {"localhost", "127.0.0.1", "::1"}
@@ -189,6 +194,49 @@ def set_oauth_redirect_allowlist(uris: list[str], updated_by: str) -> bool:
         get_config_service(user_id=updated_by).set_system_config(
             key=REDIRECT_ALLOWLIST_SETTING,
             value={"uris": [str(u) for u in uris]},
+            config_type="mcp",
+        )
+    )
+
+
+def dynamic_registration_enabled() -> bool:
+    """Whether ``/register`` is offered: the stored toggle, else the environment's."""
+    from core.config import get_settings
+
+    return _stored_flag(
+        DYNAMIC_REGISTRATION_SETTING,
+        get_settings().vigil_mcp_oauth_dynamic_registration,
+    )
+
+
+def set_dynamic_registration(enabled: bool, updated_by: str) -> bool:
+    """Record the operator's choice. Returns whether it was written."""
+    return _write_flag(DYNAMIC_REGISTRATION_SETTING, enabled, updated_by)
+
+
+def oauth_client_id_allowlist() -> list[str]:
+    """Trusted client ID metadata document URLs, matched exactly. Empty when unread."""
+    try:
+        from core.storage.config_service import get_config_service
+
+        stored = get_config_service().get_system_config(CLIENT_ID_ALLOWLIST_SETTING)
+    except Exception:  # noqa: BLE001 - an unreadable list trusts nothing extra
+        logger.warning(
+            "Could not read %s; trusting no client IDs", CLIENT_ID_ALLOWLIST_SETTING
+        )
+        return []
+    ids = (stored or {}).get("client_ids") or []
+    return [i for i in ids if isinstance(i, str)]
+
+
+def set_oauth_client_id_allowlist(client_ids: list[str], updated_by: str) -> bool:
+    """Replace the trusted client IDs. Returns whether it was written."""
+    from core.storage.config_service import get_config_service
+
+    return bool(
+        get_config_service(user_id=updated_by).set_system_config(
+            key=CLIENT_ID_ALLOWLIST_SETTING,
+            value={"client_ids": [str(i) for i in client_ids]},
             config_type="mcp",
         )
     )

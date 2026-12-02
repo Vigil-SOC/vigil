@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import AsyncIterator, Callable, Dict, Optional
 
 from core.integrations.integration_bridge_service import (
-    LAUNCH_ENV,
+    UPSTREAM_ENV,
     base_of,
     launched_server,
 )
@@ -91,7 +91,7 @@ def runner_env(server) -> Dict[str, str]:
     base = getattr(server, "instance_of", None)
     if base:
         _instance_env(server.name, base, env)
-        return env
+        return _saved_aws_keys(env)
     for descriptor in iter_descriptors():
         if server.name not in descriptor.mcp_server_names:
             continue
@@ -107,13 +107,29 @@ def runner_env(server) -> Dict[str, str]:
         for field, value in fields.items():
             if value is not None and value != "":
                 env[env_var_for(descriptor.id, field)] = _env_value(value)
-        # Again under the names the server reads (FALCON_*, PURPLEMCP_*).
-        # env_var_for stays <ID>_* so Helm, Compose and env.example resolve;
-        # an empty CrowdStrike base URL leaves the catalog's US-1 literal.
-        for field, target in LAUNCH_ENV.get(descriptor.id, {}).items():
+        # Again under the names the upstream server reads (UPSTREAM_ENV).
+        for field, target in UPSTREAM_ENV.get(descriptor.id, {}).items():
             value = fields.get(field)
             if value is not None and value != "":
                 env[target] = _env_value(value)
+    return _saved_aws_keys(env)
+
+
+# Relative to the server's cwd, the repo root under the runner and as a stdio child.
+_SAVED_KEYS_PROFILE = "core/integrations/aws_security_hub/saved_keys.ini"
+
+
+def _saved_aws_keys(env: Dict[str, str]) -> Dict[str, str]:
+    """Keys only a card puts here (the backend's own are never forwarded) also get
+    a profile serving them: awslabs' server always names one, which the SDK
+    reads instead of AWS_ACCESS_KEY_ID. They win over a host profile, as in the SDK:
+    the credentials file is read first, so it is pointed at the key-free profile too."""
+    if env.get("AWS_ACCESS_KEY_ID") and env.get("AWS_SECRET_ACCESS_KEY"):
+        env.update(
+            AWS_CONFIG_FILE=_SAVED_KEYS_PROFILE,
+            AWS_SHARED_CREDENTIALS_FILE=_SAVED_KEYS_PROFILE,
+            AWS_PROFILE="default",
+        )
     return env
 
 

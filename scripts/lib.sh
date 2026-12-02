@@ -5,15 +5,21 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # --- Docker Compose wrapper ---
-# Prefer Compose v2 (`docker compose`); fall back to v1 (`docker-compose`)
-# for hosts that only ship the standalone binary.
-if docker compose version &>/dev/null; then
-    _DC_CMD=(docker compose)
-elif command -v docker-compose &>/dev/null; then
-    _DC_CMD=(docker-compose)
-else
-    _DC_CMD=(docker compose)  # last resort; surfaces a clear error on use
-fi
+# Compose v2 only (`docker compose`), 2.6.1 or newer: the app services' database
+# passwords are secrets built from an environment value, which v1
+# (`docker-compose`, end of life) and older v2 releases can't do. The check runs
+# when `dc` is used, so scripts that only source this file still load.
+_DC_CMD=(docker compose)
+_dc_check() {
+    local v
+    v="$(docker compose version --short 2>/dev/null)" || v=""
+    v="${v#v}"
+    if [ -z "$v" ] || [ "$(printf '%s\n2.6.1\n' "$v" | sort -V | head -n1)" != "2.6.1" ]; then
+        echo "Docker Compose v2.6.1 or newer is required (found: ${v:-none}). Install the" \
+             "Docker Compose v2 plugin; the standalone docker-compose v1 can't be used." >&2
+        return 1
+    fi
+}
 # --- WSL2 ---
 # True inside Windows Subsystem for Linux. Both probes are Linux-only and fail
 # quietly elsewhere (macOS has neither the variable nor /proc/version).
@@ -72,6 +78,7 @@ _container_ollama_url() {
 # settings, so a start or restart through these scripts can't drop the agents
 # off medic-net (Medic blind). Without that file nothing is added.
 dc() {
+    _dc_check || return 1
     # Fill it here so every caller (backup, app_up, start.sh) interpolates a
     # real password. An empty one does not open the API, but nothing in Vigil
     # could call it.
@@ -83,6 +90,7 @@ dc() {
     # logs, backups and restores, which must not change a login.
     ensure_postgres_passwords >&2
     ensure_grafana_password >&2
+    ensure_elastic_passwords >&2
     local -a medic_files=() medic_env=()
     _dc_medic
     OLLAMA_URL="$(_container_ollama_url)" \
@@ -647,6 +655,13 @@ ensure_postgres_passwords() {
     done
 }
 
+# The bundled Elasticsearch's passwords (elastic profile), per install.
+# Fill-only: Elasticsearch stores ELASTIC_PASSWORD on first start; elastic-setup
+# re-applies KIBANA_SYSTEM_PASSWORD on every start.
+ensure_elastic_passwords() {
+    _fill_env_secret ELASTIC_PASSWORD "the bundled Elasticsearch's elastic password"
+    _fill_env_secret KIBANA_SYSTEM_PASSWORD "the bundled Kibana's kibana_system password"
+}
 # Grafana's admin password, per install. Grafana stores it on first start, so
 # env.example's old "admin" is replaced only before then; after, change it with
 # `grafana cli admin reset-admin-password`.

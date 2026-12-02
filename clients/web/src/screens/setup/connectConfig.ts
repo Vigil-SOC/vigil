@@ -6,7 +6,7 @@ export const fieldsOf = fieldsWithProxy
 
 /**
  * Required fields still empty. A stored secret satisfies its check (it comes back
- * redacted and is kept when left blank), so password fields key off `secretsSet`.
+ * redacted and is kept when left blank), so secret fields key off `secretsSet`.
  */
 export function missingFields(
   i: IntegrationMetadata,
@@ -16,6 +16,6 @@ export function missingFields(
   return fieldsOf(i).filter((f) => {
     if (!f.required) return false
     const v = config[f.name] ?? f.default
-    return (v === undefined || v === '') && !(f.type === 'password' && secretsSet[f.name] === true)
+    return (v === undefined || v === '') && secretsSet[f.name] !== true
   })
 }

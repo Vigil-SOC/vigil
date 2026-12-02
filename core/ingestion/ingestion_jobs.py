@@ -332,7 +332,13 @@ def run_job(job: IngestionJob, source_path: Path) -> None:
             )
         else:
             stats = service._ingest_file_by_format(
-                source_path, job.format, data_type=job.data_type
+                source_path,
+                job.format,
+                # CSV only: a parquet file's label (loglm/flow) marks its schema.
+                data_source=(
+                    (job.source_system.strip() or None) if job.format == "csv" else None
+                ),
+                data_type=job.data_type,
             )
             signal_new_findings(service.stored_ids)
         success, message = summarize_stats(

@@ -102,7 +102,6 @@ _IN_REPO_VARS = (
     "POSTGRES_PORT",
     "POSTGRES_DB",
     "POSTGRES_USER",
-    "POSTGRES_PASSWORD",
     "POSTGRES_SSL_MODE",
     "DEV_MODE",
     "SECRETS_BACKEND",
@@ -196,6 +195,15 @@ def stdio_env(server, project_root: str) -> Dict[str, str]:
     for name in extra:
         if value := os.environ.get(name):  # noqa: ENV001 - MCP child process env
             env.setdefault(name, value)
+    if any(_IN_REPO_ARG.fullmatch(arg) for arg in server.args):
+        # The child reads the password the way this process does: the file's
+        # pointer when it came from there, never the value.
+        from core.storage.connection import postgres_password_file
+
+        if pointer := postgres_password_file():
+            env.setdefault("POSTGRES_PASSWORD_FILE", pointer)
+        elif value := os.environ.get("POSTGRES_PASSWORD"):  # noqa: ENV001 - MCP child
+            env.setdefault("POSTGRES_PASSWORD", value)
     for name, value in aws_pointer_env(launched).items():
         env.setdefault(name, value)
     return env
