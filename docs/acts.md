@@ -85,6 +85,26 @@ on it, `failed` when it refused, or the act's own words below.
 `quarantine_file` ships with no carrier: until one is bound, a proposed
 quarantine stays a proposal for a person.
 
+## When an act is done
+
+A carrier's `act_state` reads the act's answer. Only an answer of `requested`
+is read again: once just after the act, then whenever the row is read, at most
+every ten seconds, until it reads something else. How it is read again depends
+on the carrier:
+
+- **With `state_read`**, that tool is called with its `arg` set to the act
+  answer's field of the same name, and `read_state` reads its answer. Defender
+  ships one: it reads the machine action's status again with
+  `mde_get_machine_action` on the act's `action_id`.
+- **With no `state_read` but a `lookup`**, the lookup is called for the target
+  and the record with the act's vendor ID is read with `state` until it reads
+  the act's done word (for an undo, the lookup's word once undone). Carbon
+  Black and Entra ID ship this way; both acts always answer `requested`, so
+  the lookup alone says when they hold.
+- **With neither**, the act's own answer is final and nothing reads it again.
+  Cloudflare WAF, Gateway and Access, and Palo Alto ship this way: their
+  readings answer only done or `failed`.
+
 ## Already in force
 
 Before a run's proposal is filed, each connected lookup that reads the act's

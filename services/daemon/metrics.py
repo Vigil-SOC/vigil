@@ -10,6 +10,7 @@ not an OTLP endpoint is set.
 """
 
 import asyncio
+import copy
 import functools
 import logging
 import time
@@ -314,7 +315,8 @@ class MetricsServer:
         metrics["processor"] = processor_stats
 
         if self.scheduler:
-            metrics["scheduler"] = self.scheduler.stats.copy()
+            # Deep: the per-task mapping is nested and the scheduler keeps writing it.
+            metrics["scheduler"] = copy.deepcopy(self.scheduler.stats)
 
         if self.orchestrator:
             orch_stats = self.orchestrator.stats.copy()

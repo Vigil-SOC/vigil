@@ -33,7 +33,8 @@ act:
   reversible: false
   # Unattended irreversible outside action. Same floor. Not a grant.
   irreversible: false
-  # Two-person rule. Stored on the ceiling and not enforced.
+  # Two-person rule. On, nobody may approve an act proposed by their own account
+  # or by a run acting for them. (#2932)
   four_eyes: false
   # Hold a model's act on a declared crown jewel for a person. On is tighter; no
   # env setting moves it, and a declared false waits for a person's accept.
