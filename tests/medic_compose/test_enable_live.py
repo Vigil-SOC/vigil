@@ -402,4 +402,5 @@ def test_first_admin_bootstrap_is_still_open(stack, enabled) -> None:
         "print(urllib.request.urlopen("
         "'http://localhost:6987/api/auth/bootstrap', timeout=20).read().decode())"
     )
-    assert json.loads(stack.py("backend", code)) == {"required": True}
+    # The answer also carries the SSO fields; only whether the install can be claimed matters.
+    assert json.loads(stack.py("backend", code))["required"] is True

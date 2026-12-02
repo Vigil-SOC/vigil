@@ -32,7 +32,7 @@ def p1c_inject(s: HelmStack) -> None:
 
 
 def p1c_revert(s: HelmStack) -> None:
-    s.set_agent_token(None)  # the override goes; the chart Secret's token shows again
+    s.set_agent_token(None)  # the chart's secretKeyRef entry for the token goes back
 
 
 RESTART = "kubectl rollout restart statefulset/<release>-vigil-daemon"
@@ -59,7 +59,7 @@ CELLS = (
         inject=p1c_inject,
         revert=p1c_revert,
         actions=("kubectl set env deployment/<release>-vigil-agent-serve deployment/<release>-vigil-agent-worker AGENT_INTERNAL_TOKEN=",),
-        undo=("kubectl set env deployment/<release>-vigil-agent-serve deployment/<release>-vigil-agent-worker AGENT_INTERNAL_TOKEN-",),
+        undo=("kubectl set env deployment/<release>-vigil-agent-serve deployment/<release>-vigil-agent-worker --from=secret/<release>-vigil-secrets --keys=AGENT_INTERNAL_TOKEN",),
     ),
     _by["L-1.c"],
     replace(
