@@ -20,6 +20,7 @@ from mcp.server.models import InitializationOptions
 
 from core.integrations._base.config import resolve
 from core.integrations._base.tool_result import run_tool
+from core.integrations.hybrid_analysis import API
 from core.integrations.hybrid_analysis.descriptor import HYBRID_ANALYSIS
 
 logger = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ async def handle_list_tools():
         ),
         types.Tool(
             name="ha_get_report",
-            description="Get analysis report",
+            description="Get a sandbox report by the id ha_search_hash returns",
             inputSchema={
                 "type": "object",
                 "properties": {"job_id": {"type": "string"}},
@@ -66,22 +67,23 @@ async def handle_call_tool(name: str, arguments: dict | None):
             h = args.get("hash")
             if not h:
                 return result({"error": "hash required"})
-            resp = httpx.post(
-                "https://www.hybrid-analysis.com/api/v2/search/hash",
+            # GET: keys issued since API v2.35.0 get 410 from the old POST.
+            resp = httpx.get(
+                f"{API}/search/hash",
                 headers=headers,
-                data={"hash": h},
+                params={"hash": h},
                 timeout=30,
             )
             resp.raise_for_status()
-            data = resp.json()
-            return result({"hash": h, "found": len(data) > 0, "results": data[:5]})
+            reports = resp.json().get("reports") or []
+            return result({"hash": h, "found": bool(reports), "results": reports[:5]})
 
         elif name == "ha_get_report":
             jid = args.get("job_id")
             if not jid:
                 return result({"error": "job_id required"})
             resp = httpx.get(
-                f"https://www.hybrid-analysis.com/api/v2/report/{jid}/summary",
+                f"{API}/report/{jid}/summary",
                 headers=headers,
                 timeout=30,
             )

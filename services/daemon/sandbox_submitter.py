@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from core.config import get_integration_config, get_settings
+from core.integrations.hybrid_analysis import API as HYBRID_API
 from core.secrets import get_secret
 from core.time import utcnow
 from services.daemon.vendor_errors import (
@@ -222,20 +223,24 @@ class SandboxSubmitter:
             return dict(_RATE_LIMITED)
         try:
             resp = await asyncio.to_thread(
-                httpx.post,
-                "https://www.hybrid-analysis.com/api/v2/search/hash",
+                httpx.get,
+                f"{HYBRID_API}/search/hash",
                 headers={"api-key": api_key, "User-Agent": "Falcon Sandbox"},
-                data={"hash": hash_val},
+                params={"hash": hash_val},
                 timeout=15,
                 follow_redirects=True,
             )
             if note_response("hybrid_analysis", resp):
                 return {"status": "error", "error": f"http_{resp.status_code}"}
             if resp.status_code == 200:
-                data = resp.json()
-                if data:
-                    jid = data[0].get("job_id") if isinstance(data[0], dict) else None
-                    return {"status": "cached", "task_id": jid}
+                reports = resp.json().get("reports") or []
+                # A finished report, else the first: the poller waits for SUCCESS.
+                done = [r for r in reports if r.get("state") == "SUCCESS"]
+                if reports:
+                    return {
+                        "status": "cached",
+                        "task_id": (done or reports)[0].get("id"),
+                    }
         except Exception as e:
             record_vendor_error("hybrid_analysis", "error", detail=str(e))
             return {"status": "error", "error": str(e)}
