@@ -102,6 +102,7 @@ export const ENTITY_TYPES = [
   "aws_key",
   "user",
   "process",
+  "agent",
 ] as const;
 
 export type EntityType = (typeof ENTITY_TYPES)[number];

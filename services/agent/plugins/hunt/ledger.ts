@@ -168,6 +168,8 @@ export function fold(events: readonly HuntEvent[]): Projection {
       case "child":
       case "finalize":
       case "narrative":
+      // join_evidence is offered only with the kernel's own record, never the hunt's.
+      case "join":
       // Recall is an input to the run's decisions and never a belief of the hunt's:
       // a fold that read episodic rows would make this projection depend on what
       // other runs concluded, and the fold is one run's own account of itself.

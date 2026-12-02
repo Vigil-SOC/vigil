@@ -54,12 +54,12 @@ function StatusCard({ status, openMedic, refreshFailed, retry }: {
   const [word, level] = STATE_WORD[status.state]
   const failed = status.failed ?? []
   return (
-    <section className="spv-card spv-status" aria-label="Tuning advisor status">
+    <section className="spv-card spv-status" aria-label="Proposed calibrations status">
       <div className="spv-status-head">
         {level ? <LevelBadge level={level} variant="pill" label={word} /> : <span className="spv-off">{word}</span>}
         <InfoTip
           label="How status is worked out"
-          source="The tuning advisor runs as a scheduled job, about once an hour."
+          source="The check behind Proposed calibrations runs as a scheduled job, about once an hour."
           calculation="Running while checks happen on schedule; On hold while a related Medic incident is open, when it suggests nothing; Off when it is not switched on; Not on schedule when no check has run yet, or the last one is more than two intervals old. The last check line names any part of that check that failed; the rest still ran."
           limit="It reads Medic's incidents; it runs no health checks of its own."
           align="start"
@@ -178,8 +178,8 @@ export default function SupervisoryScreen({ go, openCase }: ConsoleScreenProps) 
     return (
       <div className="spv-page">
         {error
-          ? <EmptyState error icon="alert" title="Couldn't load the tuning advisor" body="Vigil could not read its suggestions. Try again in a moment." primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} />
-          : <EmptyState loading icon="clock" title="Loading the tuning advisor…" />}
+          ? <EmptyState error icon="alert" title="Couldn't load Proposed calibrations" body="Vigil could not read its suggestions. Try again in a moment." primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} />
+          : <EmptyState loading icon="clock" title="Loading Proposed calibrations…" />}
       </div>
     )
   }

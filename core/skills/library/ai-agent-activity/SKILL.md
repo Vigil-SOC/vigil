@@ -43,7 +43,11 @@ returns.
   `mcp.resource.uri`, `server.address` / `server.port` on the client side,
   `client.address` on the server side, `network.transport`. A `tools/call` span
   carries `gen_ai.tool.name`. Vigil's own MCP client spans (`mcp.call_tool`)
-  name the server in `mcp.server.name` and the transport in `mcp.transport`.
+  name the server in `mcp.server.name` and the transport in `mcp.transport`,
+  carry `mcp.method.name`, `gen_ai.tool.name`, and over HTTP `server.address` /
+  `server.port` and `mcp.session.id`, and their trace reaches the server as
+  `traceparent` in `params._meta`: join them to the server's or gateway's record by session id
+  or trace id.
 - On every span: start, duration, trace and parent ids, status. `error.type` is
   set only when the call failed.
 
@@ -51,7 +55,26 @@ The convention carries no acting identity. Who the agent acted as comes from the
 identity provider's sign-in logs or the MCP server's authentication logs --
 through the telemetry search, or the identity tools this run holds, whose lookup
 reads an app identity (service principal) as it reads a person -- joined to
-the spans on client address, MCP session, service account or time.
+the spans on a key both records hold. Two records are one event only when they
+share one of these:
+- `trace_id`: the same traced request, end to end.
+- `mcp_session_id`: the same MCP session, between one client and one server.
+- `conversation_id`: the same agent session (`gen_ai.conversation.id`).
+- `tool_call_id`: the same tool call (`gen_ai.tool.call.id`).
+- `principal`: the same identity, user or client id. It shows who the action was
+  taken as, not which of several agents sharing that identity took it.
+- `client_address`: the same address and port. The weakest key: use it only
+  when the rows are seconds apart. Across NAT or a proxy it joins only records
+  that saw the same pair; the translation record is its own row, joined to each
+  side.
+
+Time alone joins nothing: several agents act as one account within the same
+second. Where the run holds `join_evidence`, file each join with it; it checks
+the value against both results and refuses one it cannot find. A pair you cannot
+join is an `open_question` naming both sides, why they could not be joined, and
+the telemetry or field that would join them -- never a join on proximity. The
+verdict cites the refs its joins rest on, names those joins in its summary, and
+lists the unjoined links in its gaps.
 
 ## Metadata only
 
@@ -117,8 +140,25 @@ A span goes under the service that emitted it: a span a gateway emitted is
 `llm_gateway`, one a sandbox emitted is `agent_sandbox`, never `agent_spans`
 as well. One system never corroborates itself under two names.
 
-The identity an agent acts as is a `user:` entity. An MCP server is a `url:`
-entity when its endpoint is known, otherwise `host:`. The agent itself has no
-entity type: name it, with its id, in the evidence summary. An attribute name
-is never an entity. When a pattern deserves a standing detection, say so in
-your conclusion.
+The agent itself is an `agent:` entity, keyed
+`agent:<service.name>/<gen_ai.agent.name>`, or `agent:<service.name>` when the
+spans carry no agent name. The key is minted from a record's payload only when
+one row or bucket in it holds `service.name` beside a `gen_ai.*` field, under
+the names the SIEM returned. So record each row or bucket about an agent as
+returned, with `service.name` and `gen_ai.agent.name` side by side: renamed
+fields, or rows regrouped under the agent's name, mint no key. A record's
+payload about one agent looks like this: one object per agent, never a count
+keyed by `service|agent`, and `service.name` in every object, a single span's
+included. Without it, `gen_ai.agent.name` alone mints nothing:
+
+```json
+{"service.name": "crewai-research", "gen_ai.agent.name": "Researcher",
+ "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "web_fetch",
+ "user.name": "svc-crewai", "count": 9}
+```
+
+Call `recall_entity` on the agent's key before judging it. The identity an
+agent acts as stays a `user:` entity, and an MCP server stays a `url:` entity
+when its endpoint is known, otherwise `host:`. An attribute name is never an
+entity. When a pattern deserves a standing detection, say so in your
+conclusion.

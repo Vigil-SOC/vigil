@@ -1114,6 +1114,11 @@
 
 .case-page .ev-sub { margin-top: 2px; color: var(--tx3); font-size: 11.5px; }
 
+/* A join line (#5563): the text is cut, never the cited marker, which takes the accent as a citation does. */
+.case-page .ev-join { display: flex; gap: 4px; min-width: 0; }
+.case-page .ev-join .ev-line { min-width: 0; }
+.case-page .ev-cited { flex: none; color: var(--ac); font-weight: 650; }
+
 .case-page .ev-stance { font-size: 12px; font-weight: 650; color: var(--tx2); }
 .case-page .ev-stance.supports { color: var(--good); }
 .case-page .ev-stance.weakens { color: var(--poor); }

@@ -16,7 +16,7 @@ import {
 } from "./provider.js";
 import type { Effort } from "./spec.js";
 import { logger } from "./log.js";
-import { capture, traced } from "./tracing.js";
+import { capture, traced, traceHeaders } from "./tracing.js";
 import { noVirtualKey, type VirtualKey } from "./vk.js";
 
 // Unset, the gateway's own default cuts a long emission off mid-JSON, which
@@ -523,7 +523,8 @@ class OpenAiSurface implements Provider {
         const vk = await this.vk();
         const stream = await this.client.chat.completions.create(
           { ...limit, ...body, ...effortFields(this.provider_type, this.effort), stream: true, stream_options: { include_usage: true } },
-          { ...(signal ? { signal } : {}), ...(vk === null ? {} : { headers: { "x-bf-vk": vk } }) },
+          // traceparent from this chat span, so the gateway can join its record to it; {} untraced.
+          { ...(signal ? { signal } : {}), headers: { ...traceHeaders(), ...(vk === null ? {} : { "x-bf-vk": vk }) } },
         );
         if (!(Symbol.asyncIterator in stream)) {
           throw new ProviderError("the gateway answered a stream request with a whole completion");
