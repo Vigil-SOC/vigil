@@ -490,7 +490,7 @@ class McpCredential(Base):
     # end, and SHA-256s of the current and previous refresh tokens. All null on
     # a personal API token.
     oauth_client_id: Mapped[Optional[str]] = mapped_column(
-        String(50), ForeignKey("oauth_clients.client_id"), nullable=True
+        String(2000), ForeignKey("oauth_clients.client_id"), nullable=True
     )
     access_expires_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime, nullable=True
@@ -543,13 +543,15 @@ class OAuthClient(Base):
     """A client that registered itself with the authorization server (#4787).
 
     Public only: no secret is issued or stored. ``source`` is how it came to
-    exist (``dynamic`` registration today). Built by
-    ``core/upgrade/versions/0098_oauth_clients.sql``.
+    exist: ``dynamic`` registration (RFC 7591, deprecated by MCP 2026-07-28) or
+    ``metadata_document``, where the id is the https URL of the client's
+    metadata document and the row caches it (``core/auth/oauth_cimd.py``). Built
+    by ``0098_oauth_clients.sql`` and ``0145_oauth_client_documents.sql``.
     """
 
     __tablename__ = "oauth_clients"
 
-    client_id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    client_id: Mapped[str] = mapped_column(String(2000), primary_key=True)
     name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     redirect_uris: Mapped[list] = mapped_column(JSONB, nullable=False)
     auth_method: Mapped[str] = mapped_column(String(40), nullable=False)
@@ -560,6 +562,13 @@ class OAuthClient(Base):
         DateTime, nullable=False, default=utcnow, server_default=text("now()")
     )
     last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # A metadata document client only: the validated document, when it was
+    # fetched, when it must be fetched again, and the validators for that fetch.
+    document: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    fetched_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    etag: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    last_modified: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
 
 class OAuthPending(Base):
@@ -572,7 +581,7 @@ class OAuthPending(Base):
 
     request_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     client_id: Mapped[str] = mapped_column(
-        String(50),
+        String(2000),
         ForeignKey("oauth_clients.client_id", ondelete="CASCADE"),
         nullable=False,
     )

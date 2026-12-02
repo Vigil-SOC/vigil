@@ -19,6 +19,7 @@ anthropic==1.0.0
 anyio==4.14.2
     # via
     #   anthropic
+    #   fastapi
     #   httpx
     #   httpx2
     #   mcp
@@ -88,7 +89,7 @@ docstring-parser==0.18.0
     # via anthropic
 email-validator==2.4.0
     # via -r requirements.txt
-fastapi==0.162.2
+fastapi==0.165.0
     # via
     #   -r requirements.txt
     #   fastapi-offline
@@ -117,7 +118,7 @@ httpcore2==2.12.0 ; sys_platform != 'emscripten'
     # via httpx2
 httptools==0.8.0
     # via uvicorn
-httpx==0.28.1
+httpx==0.29.0
     # via -r requirements.txt
 httpx2==2.12.0
     # via
@@ -193,19 +194,19 @@ opentelemetry-api==1.45.2
     #   opentelemetry-instrumentation-sqlalchemy
     #   opentelemetry-sdk
     #   opentelemetry-semantic-conventions
-opentelemetry-exporter-http-transport==0.66b1
+opentelemetry-exporter-http-transport==0.66b2
     # via opentelemetry-exporter-otlp-proto-http
-opentelemetry-exporter-otlp-common==0.66b1
+opentelemetry-exporter-otlp-common==0.66b2
     # via
     #   opentelemetry-exporter-otlp-proto-grpc
     #   opentelemetry-exporter-otlp-proto-http
-opentelemetry-exporter-otlp-proto-common==1.45.1
+opentelemetry-exporter-otlp-proto-common==1.45.2
     # via
     #   opentelemetry-exporter-otlp-proto-grpc
     #   opentelemetry-exporter-otlp-proto-http
-opentelemetry-exporter-otlp-proto-grpc==1.45.1
+opentelemetry-exporter-otlp-proto-grpc==1.45.2
     # via -r requirements.txt
-opentelemetry-exporter-otlp-proto-http==1.45.1
+opentelemetry-exporter-otlp-proto-http==1.45.2
     # via -r requirements.txt
 opentelemetry-exporter-prometheus==0.66b1
     # via -r requirements.txt
@@ -226,7 +227,7 @@ opentelemetry-instrumentation-redis==0.66b2
     # via -r requirements.txt
 opentelemetry-instrumentation-sqlalchemy==0.66b2
     # via -r requirements.txt
-opentelemetry-proto==1.45.1
+opentelemetry-proto==1.45.2
     # via
     #   opentelemetry-exporter-otlp-proto-common
     #   opentelemetry-exporter-otlp-proto-grpc
@@ -335,7 +336,7 @@ python-dotenv==1.2.3
     # via
     #   pydantic-settings
     #   uvicorn
-python-multipart==0.0.32
+python-multipart==0.0.34
     # via
     #   -r requirements.txt
     #   mcp

@@ -13,8 +13,8 @@ SPLUNK = register_descriptor(
     IntegrationDescriptor(
         id="splunk",
         category="SIEM",
-        # Two servers: the official one and the self-hosted one Vigil ships.
-        mcp_server_names=("splunk", "splunk-selfhosted"),
+        # The self-hosted REST server Vigil ships; the official one is SPLUNK_MCP.
+        mcp_server_names=("splunk-selfhosted",),
         fields=(
             IntegrationField("server_url"),
             IntegrationField("username"),
@@ -31,6 +31,23 @@ SPLUNK = register_descriptor(
             IntegrationField("noisy_multiple", value_type="int", default=10),
             IntegrationField("silent_days", value_type="int", default=7),
             IntegrationField("silent_min_active_days", value_type="int", default=5),
+        ),
+    )
+)
+
+
+# Splunk's official MCP server: a remote entry whose ${SPLUNK_MCP_URL} and
+# ${SPLUNK_MCP_TOKEN} remote_target reads through get_secret at each connect. Both
+# are secret so a save lands them in the store under those names (the default
+# <ID>_<FIELD>), and a token saved in Settings is sent with no restart.
+SPLUNK_MCP = register_descriptor(
+    IntegrationDescriptor(
+        id="splunk-mcp",
+        category="SIEM",
+        mcp_server_names=("splunk",),
+        fields=(
+            IntegrationField("url", secret=True),
+            IntegrationField("token", secret=True),
         ),
     )
 )

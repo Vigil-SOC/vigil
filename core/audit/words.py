@@ -460,6 +460,12 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     + (f" ({p['client_name']})" if p.get("client_name") else ""),
     "oauth.client_registration_refused": lambda p: "Refused an OAuth client's "
     + f"redirect URI {p.get('redirect_uri')}; allow it in {p.get('allow_in')}",
+    "oauth.client_metadata_fetched": lambda p: "Fetched an OAuth client's "
+    + "metadata document"
+    + (f" ({p['client_name']})" if p.get("client_name") else ""),
+    "oauth.client_metadata_refused": lambda p: "Refused an OAuth client's "
+    + "metadata document"
+    + (f": {p['reason']}" if p.get("reason") else ""),
     "oauth.consent_granted": "Approved an app's request to connect",
     "oauth.consent_denied": "Denied an app's request to connect",
     "oauth.grant_issued": "Connected an app",

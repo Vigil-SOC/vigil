@@ -111,6 +111,14 @@ export default function ConsentScreen() {
             <dl className="consent-facts">
               <dt>App</dt>
               <dd>{name}</dd>
+              {r.client_id_host && (
+                <>
+                  <dt>Identity</dt>
+                  <dd>
+                    Published by <span className="mono">{r.client_id_host}</span>
+                  </dd>
+                </>
+              )}
               <dt>Returns to</dt>
               <dd className="mono">{r.redirect_host}</dd>
               <dt>Resource</dt>
@@ -121,6 +129,12 @@ export default function ConsentScreen() {
                 {role && <span className="consent-role">{role} role</span>}
               </dd>
             </dl>
+            {r.loopback_only && (
+              <div className="consent-warn" role="note">
+                <Icon name="alert" size={15} />
+                <span>This app runs on your computer. Approve only if you started it just now.</span>
+              </div>
+            )}
             <p className="consent-note">
               It can do whatever your role lets you do through these tools, recorded against your name, until it
               expires or you end it. It shows as a connected app under Settings › Users › API tokens; revoke it

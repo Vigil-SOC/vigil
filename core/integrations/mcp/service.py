@@ -334,22 +334,32 @@ class MCPService:
         A declared source's URL is literal, and its headers fill ``{{field}}``
         from its own credentials (``SOURCE_<NAME>_<FIELD>``) the same way.
         """
+
+        def clean(value: str, what: str) -> str:
+            value = value.strip()
+            # Never into a header or URL (h11 would echo it in its error). The
+            # message names only the field, never the value.
+            if any(ord(c) < 32 or ord(c) == 127 for c in value):
+                raise ValueError(f"{what} holds control characters")
+            return value
+
         if server.source:
             from core.sources import TEMPLATE, credential_key
 
             def credential(field: str) -> str:
-                value = (get_secret(credential_key(server.name, field)) or "").strip()
-                # Never into a header (h11 would echo it in its error).
-                if any(ord(c) < 32 or ord(c) == 127 for c in value):
-                    raise ValueError(f"credential {field} holds control characters")
-                return value
+                value = get_secret(credential_key(server.name, field)) or ""
+                return clean(value, f"credential {field}")
 
             def fill(value: str) -> str:
                 return TEMPLATE.sub(lambda m: credential(m.group(1)), value)
 
             return server.url or "", {k: fill(v) for k, v in server.headers.items()}
-        return self._substitute_env_vars(server.url or "", {}), {
-            k: self._substitute_env_vars(v, {}) for k, v in server.headers.items()
+        # A catalog entry's ${VAR} values (a token saved in Settings, or an
+        # environment variable with a trailing newline) get the same check.
+        url = clean(self._substitute_env_vars(server.url or "", {}), "url")
+        return url, {
+            k: clean(self._substitute_env_vars(v, {}), f"header {k}")
+            for k, v in server.headers.items()
         }
 
     def reload_server_configs(self) -> None:
