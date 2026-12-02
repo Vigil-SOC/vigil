@@ -284,6 +284,7 @@ ENTITY_KEY_TYPES: Tuple[str, ...] = (
     "aws_key",
     "user",
     "process",
+    "agent",
 )
 
 # How many subjects one Verdict may name. ADR 0016 puts a Hypothesis at

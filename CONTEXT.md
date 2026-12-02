@@ -471,10 +471,16 @@ _Avoid_: not given, reason, disposition
 
 **Entity Key**:
 The `type:value` string an **Episodic Memory** row is written and queried on --
-`ip:10.0.0.5`, `host:dc01`. Minted by one rule, defang then case-fold, so a stored
+`ip:10.0.0.5`, `host:dc01`. The types are `ENTITY_KEY_TYPES`: `ip`, `domain`,
+`host`, `url`, `email`, `hash`, `arn`, `aws_key`, `user`, `process` and `agent`.
+An AI agent is spelled `agent:<service.name>[/<gen_ai.agent.name>]`, minted by
+the hunt from a row carrying a `gen_ai.*` field, never from ECS `agent.*` (the
+log shipper) or `gen_ai.agent.id`; the identity it acts as stays `user:`.
+Minted by one rule, defang then case-fold, so a stored
 key and a queried key cannot be normalised two ways. `arn` and `aws_key` keep
 case whole. `process` keeps it for an absolute POSIX path, and `url` keeps it
-in its path, query and fragment. `user` and `email` are case-folded by design,
+in its path, query and fragment. `agent` folds whole, its `/` included. `user`
+and `email` are case-folded by design,
 on every path a key enters by, including keys a person types.
 
 Whether two spellings are one account depends on the system that owns it, and
