@@ -52,7 +52,7 @@
       "args": ["--from", "git+https://github.com/Sentinel-One/purple-mcp.git@v0.7.0", "purple-mcp", "--mode", "stdio"],
       "env": {
         "PURPLEMCP_CONSOLE_TOKEN": "${SENTINELONE_API_TOKEN}",
-        "PURPLEMCP_CONSOLE_BASE_URL": "${SENTINELONE_CONSOLE_URL}"
+        "PURPLEMCP_CONSOLE_BASE_URL": "${SENTINELONE_API_URL}"
       }
     },
 
