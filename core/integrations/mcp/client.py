@@ -106,6 +106,17 @@ def _missing_cribl() -> List[str]:
     return [env_var_for(CRIBL_STREAM.id, f) for f in cribl_missing(fields)]
 
 
+def _missing_gcp_threat_intel() -> List[str]:
+    """GTI takes its card's key, else the VirusTotal key the launch falls back to.
+
+    Either/or, so not the placeholder rule: that reads only the nested
+    ``VIRUSTOTAL_API_KEY`` and would call a card-only install not set up.
+    """
+    if get_secret("GCP_THREAT_INTEL_API_KEY") or get_secret("VIRUSTOTAL_API_KEY"):
+        return []
+    return ["GCP_THREAT_INTEL_API_KEY"]
+
+
 # The last HTTP error status a remote server answered, by server name: the SDK
 # reports any non-2xx as "Server returned an error response", which hides a 401.
 _remote_refusals: Dict[str, int] = {}
@@ -681,6 +692,8 @@ class MCPClient:
             return _missing_crowdstrike()
         if getattr(server, "name", None) == CRIBL_STREAM.id:
             return _missing_cribl()
+        if getattr(server, "name", None) == "gcp-threat-intel":
+            return _missing_gcp_threat_intel()
         gated = _DESCRIPTOR_GATED.get(getattr(server, "name", None))
         if gated:
             descriptor, required = gated

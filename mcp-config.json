@@ -207,7 +207,7 @@
       "_comment": "Pin mcp 1.x: this server uses the v1 mcp.server.fastmcp API, which mcp 2.x removed.",
       "args": ["--with", "mcp==1.29.1", "--from", "gti-mcp==0.1.3", "gti_mcp"],
       "env": {
-        "VT_APIKEY": "${VIRUSTOTAL_API_KEY}"
+        "VT_APIKEY": "${GCP_THREAT_INTEL_API_KEY:-${VIRUSTOTAL_API_KEY}}"
       }
     },
 
