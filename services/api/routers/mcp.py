@@ -592,7 +592,9 @@ class TrustedClientIds(BaseModel):
 
 
 def _recently_refused_clients(trusted: list[str]) -> list[dict]:
-    """Refused document clients from the trail, newest first, one per id, not yet trusted."""
+    """Document clients refused for a redirect URI, newest first, one per id, not
+    yet trusted. Only that refusal is one trusting the client lifts: a document
+    that would not fetch or validate is refused whatever the list says."""
     seen: dict[str, dict] = {}
     for e in reversed(_refusals()):
         p = e["payload"] if isinstance(e["payload"], dict) else {}
@@ -600,6 +602,7 @@ def _recently_refused_clients(trusted: list[str]) -> list[dict]:
         if (
             p.get("action") == _DOCUMENT_REFUSED_EVENT
             and isinstance(client_id, str)
+            and p.get("redirect_uri")
             and client_id not in trusted
             and client_id not in seen
         ):

@@ -158,7 +158,7 @@ When a document's `client_id` is on the list, Vigil accepts its `https` redirect
 
 Taking a client ID off the list takes effect on the next request. The stored document stays, but its `https` redirect URIs that are not on the redirect allowlist stop counting, so the client can no longer start a new authorization with them. Grants it already holds keep working until you revoke them.
 
-The panel lists recently refused client IDs with an **Allow** button, as it does for redirect URIs. Before you allow one, open the URL and check that the document belongs to the client you mean to trust. Trusting a client ID trusts whoever controls that URL, and any redirect URI they later add to it.
+The panel lists client IDs recently refused for a redirect URI with a **Trust** button, as it does for redirect URIs. A document refused for any other reason (it would not fetch, or failed a check) is left out, since trusting it would change nothing. Before you trust one, open the URL and check that the document belongs to the client you mean to trust. Trusting a client ID trusts whoever controls that URL, and any redirect URI they later add to it.
 
 ## Connecting a client
 
