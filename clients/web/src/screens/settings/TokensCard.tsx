@@ -75,7 +75,12 @@ function Label({ t }: { t: ApiToken }) {
     <td style={{ whiteSpace: 'normal' }}>
       <div className="flex flex-col items-start gap-1">
         <span className="line-clamp-2 break-words" title={name}>{name}</span>
-        {t.connected_app && <span className="text-xs text-tx-3">Connected app</span>}
+        {t.connected_app && (
+          <span className="text-xs text-tx-3">
+            Connected app
+            {t.client_id_host && <span className="font-mono" title="Publishes the app’s identity"> · {t.client_id_host}</span>}
+          </span>
+        )}
       </div>
     </td>
   )

@@ -6441,6 +6441,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mcp/surface/oauth/clients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trusted Client Ids
+         * @description The client ID metadata document URLs whose https redirect URIs are trusted,
+         *     and recently refused document clients.
+         */
+        get: operations["get_api_mcp_surface_oauth_clients"];
+        /**
+         * Set Trusted Client Ids
+         * @description Replace the trusted client IDs. Each is a client ID metadata document URL
+         *     Vigil would fetch: https, a host name, a path, no query or fragment.
+         */
+        put: operations["put_api_mcp_surface_oauth_clients"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp/surface/oauth/dynamic-registration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Dynamic Registration
+         * @description Offer ``/register`` (RFC 7591) or not. MCP 2026-07-28 deprecated it in
+         *     favour of client ID metadata documents. Off stops new registrations;
+         *     clients already registered and their grants keep working.
+         */
+        put: operations["put_api_mcp_surface_oauth_dynamic-registration"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mcp/surface/oauth/redirects": {
         parameters: {
             query?: never;
@@ -20489,6 +20537,11 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** TrustedClientIds */
+        TrustedClientIds: {
+            /** Client Ids */
+            client_ids: string[];
+        };
         /** TuneRequest */
         TuneRequest: {
             /** Field */
@@ -32497,6 +32550,107 @@ export interface operations {
         };
     };
     put_api_mcp_surface_oauth: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SurfaceToggle"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_mcp_surface_oauth_clients: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_api_mcp_surface_oauth_clients: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrustedClientIds"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_mcp_surface_oauth_dynamic-registration": {
         parameters: {
             query?: never;
             header?: {

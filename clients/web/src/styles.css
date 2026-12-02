@@ -4518,6 +4518,15 @@
    .mcp-allow-list .btn,
    .mcp-allow-when { flex: none; }
 
+   .mcp-allow-what {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      overflow-wrap: anywhere;
+   }
+
    .mcp-allow-add {
       display: flex;
       gap: 8px;
@@ -8829,6 +8838,26 @@
    margin-left: 8px;
    color: var(--tx-3);
    text-transform: capitalize;
+}
+
+.auth .consent-warn {
+   display: flex;
+   align-items: flex-start;
+   gap: 8px;
+   margin: 0 0 18px;
+   padding: 9px 12px;
+   border-radius: var(--r-sm);
+   font-size: 13px;
+   line-height: 1.45;
+   color: var(--tx);
+   background: var(--high-dim);
+   border: 1px solid var(--high);
+}
+
+.auth .consent-warn svg {
+   flex: 0 0 auto;
+   margin-top: 2px;
+   color: var(--high);
 }
 
 .auth .consent-note {

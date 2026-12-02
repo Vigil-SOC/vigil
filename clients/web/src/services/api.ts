@@ -602,12 +602,24 @@ export const mcpApi = {
   // Redirect URIs registration allows beyond loopback, and ones it refused lately (#4789).
   getRedirectAllowlist: () => api.get<RedirectAllowlist>('/mcp/surface/oauth/redirects'),
   setRedirectAllowlist: (uris: string[]) => api.put<RedirectAllowlist>('/mcp/surface/oauth/redirects', { uris }),
+
+  setDynamicRegistration: (enabled: boolean) =>
+    api.put<{ enabled: boolean }>('/mcp/surface/oauth/dynamic-registration', { enabled }),
+
+  getTrustedClientIds: () => api.get<TrustedClientIds>('/mcp/surface/oauth/clients'),
+  setTrustedClientIds: (clientIds: string[]) =>
+    api.put<TrustedClientIds>('/mcp/surface/oauth/clients', { client_ids: clientIds }),
 }
 
 export interface RedirectAllowlist {
   uris: string[]
   // from the trail, newest first, not yet allowed; `at` is ISO with its zone
   refused: { uri: string; at: string }[]
+}
+
+export interface TrustedClientIds {
+  client_ids: string[]
+  refused: { client_id: string; reason: string; at: string }[]
 }
 
 export interface ApiTokenHolder {
@@ -630,6 +642,7 @@ export interface ApiToken {
   // An OAuth grant: an app connected through the consent page. Revoked, never rotated.
   connected_app: boolean
   client_name: string | null
+  client_id_host: string | null
   holder: ApiTokenHolder
 }
 
@@ -3161,6 +3174,8 @@ export interface OAuthRequest {
   client_id: string
   client_name: string | null
   redirect_host: string
+  client_id_host: string | null
+  loopback_only: boolean
   resource: string
   expires_at: string
 }
