@@ -82,6 +82,7 @@ class HelmStack(Stack):
         self.ns = namespace
         fn = f"{release}-vigil"
         self.backend_host = f"{fn}-backend"
+        self.secret = f"{fn}-secrets"  # the chart's app Secret
         self.hosts = {"backend": self.backend_host, "soc-daemon": f"{fn}-daemon"}
         self.medic_workload = f"deploy/{fn}-medic"
         self.workloads = {
@@ -95,6 +96,8 @@ class HelmStack(Stack):
         self.admin_password = "Ev" + secrets.token_urlsafe(24) + "!9"
         self.csrf = secrets.token_urlsafe(32)
         self.bearer = ""
+        self.totp_secret = ""  # see Stack
+        self.totp_step = 0
         self.good_webhook_token = "EVALHOOK" + secrets.token_hex(12)
         self.agent_token = ""  # the chart Secret's, read at start
         self.pusher_token = self.good_webhook_token
@@ -248,8 +251,19 @@ class HelmStack(Stack):
         self.wait_daemon()
 
     def set_agent_token(self, token: str | None) -> None:
-        """Blank (""), or removed (None) to fall back to the chart Secret's, on agent-serve and agent-worker only."""
-        self.set_env(("agent-serve", "agent-worker"), "AGENT_INTERNAL_TOKEN", token)
+        """Blank (""), or back to the chart's own entry (None), on agent-serve and agent-worker only.
+
+        The chart gives the token to these pods only as a secretKeyRef entry named AGENT_INTERNAL_TOKEN
+        (_env.tpl); deleting the override would leave them with none, so the revert puts that entry back.
+        """
+        if token is not None:
+            return self.set_env(("agent-serve", "agent-worker"), "AGENT_INTERNAL_TOKEN", token)
+        for s in ("agent-serve", "agent-worker"):
+            self.kubectl(
+                "set", "env", self.workloads[s],
+                f"--from=secret/{self.secret}", "--keys=AGENT_INTERNAL_TOKEN",
+            )
+        self.rollout(*(self.workloads[s] for s in ("agent-serve", "agent-worker")))
 
     # ---- bring-up ---------------------------------------------------------------
 

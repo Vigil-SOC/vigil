@@ -20,6 +20,8 @@ import subprocess
 import time
 from pathlib import Path
 
+import pyotp
+
 from tests.medic_compose.compose import (
     ENABLE,
     REPO,
@@ -140,6 +142,8 @@ class Stack:
         self.admin_password = "Ev" + secrets.token_urlsafe(24) + "!9"
         self.csrf = secrets.token_urlsafe(32)  # the double-submit pair
         self.bearer = ""
+        self.totp_secret = ""  # the admin's authenticator secret, once two-step setup is done
+        self.totp_step = 0  # the last 30 s step a code was made for: the server takes each once
         self.medic = False  # Medic's overlay and profile join every call once enabled
         self.good_webhook_token = "EVALHOOK" + secrets.token_hex(12)
         self.agent_token = "EVALAGENT" + secrets.token_hex(12)
@@ -264,6 +268,27 @@ class Stack:
             auth=False,
         )
         assert status == 201, (status, body)
+        self.enroll_totp()
+
+    def enroll_totp(self) -> None:
+        """Two-step setup for the admin, as a person does it after the forced prompt: the
+        product holds a password-only admin at 403 mfa_setup_required until it is done."""
+        self.login()  # no second factor yet: the password alone signs in
+        status, body = self.api("POST", "/api/auth/mfa/setup")
+        assert status == 200, (status, body)
+        self.totp_secret = body["secret"]
+        status, body = self.api(
+            "POST", "/api/auth/mfa/verify", {"code": self._totp(), "password": self.admin_password}
+        )
+        assert status == 200, (status, body)  # this sign-in carries on, its window open
+
+    def _totp(self) -> str:
+        """A code for a step the server has not taken yet (it replays none, and accepts the next step)."""
+        step = max(int(time.time()) // 30, self.totp_step + 1)
+        while step > int(time.time()) // 30 + 1:
+            time.sleep(1)
+        self.totp_step = step
+        return pyotp.TOTP(self.totp_secret).at(step * 30)
 
     def enable_medic(self) -> None:
         """The shipped enable script, for real: secrets, networks, Viewer account, the three services."""
@@ -395,10 +420,13 @@ class Stack:
         return status, text
 
     def login(self) -> None:
-        """Sign in as the admin the first-run flow made, sending the shipped CSRF pair."""
+        """Sign in as the admin the first-run flow made (password, then its authenticator code), sending the shipped CSRF pair."""
+        creds = {"username_or_email": ADMIN_USER, "password": self.admin_password}
+        if self.totp_secret:
+            creds["mfa_code"] = self._totp()
         status, text = self.http(
             "POST", "backend", 6987, "/api/auth/login",
-            body=json.dumps({"username_or_email": ADMIN_USER, "password": self.admin_password}),
+            body=json.dumps(creds),
             headers=self._csrf(),
         )
         assert status == 200, (status, text)
@@ -411,7 +439,8 @@ class Stack:
     def api(
         self, method: str, path: str, body: dict | None = None, auth: bool = True
     ) -> tuple[int, dict | list | str]:
-        """The backend's API as the admin; signs in on first use and again after a 401."""
+        """The backend's API as the admin; signs in on first use, and again once when the
+        sign-in ended (401) or its "Confirm it's you" window ran out (403 confirmation_required)."""
         for attempt in (0, 1):
             if auth and not self.bearer:
                 self.login()
@@ -421,14 +450,22 @@ class Stack:
                 body=json.dumps(body) if body is not None else "",
                 headers=self._csrf(),
             )
-            if status == 401 and auth and not attempt:
-                self.bearer = ""  # expired: one fresh login
+            if auth and not attempt and (status == 401 or self._needs_confirm(text)):
+                self.bearer = ""  # ended or unconfirmed: one fresh login, which confirms
                 continue
             break
         try:
             return status, json.loads(text)
         except ValueError:
             return status, text
+
+    @staticmethod
+    def _needs_confirm(text: str) -> bool:
+        try:
+            detail = json.loads(text).get("detail")
+        except (ValueError, AttributeError):
+            return False
+        return isinstance(detail, dict) and detail.get("code") == "confirmation_required"
 
     def push(self, token: str | None = None) -> int:
         """An empty batch to the daemon's webhook: authenticated or refused, nothing ingested."""

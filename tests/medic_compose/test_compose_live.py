@@ -453,7 +453,9 @@ def test_check10_client_auth_headers_are_stripped(probe, healthy) -> None:
 
 def test_check4_docker_proxy(probe) -> None:
     p = probe["proxy"]
-    assert p["restart"] == 405 and p["exec"] == 405
+    # Exec is refused for every container (405: no such route); a restart only
+    # for this project's soc-daemon, so agent-worker's gets 403.
+    assert p["restart"] == 403 and p["exec"] == 405
     assert p["archive"] == 403 and p["export"] == 403 and p["attach_ws"] == 403
     assert p["list"] == 200 and p["inspect"] == 200
     assert "Env" not in p["inspect_config_keys"]
