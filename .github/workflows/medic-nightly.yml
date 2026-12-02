@@ -67,7 +67,7 @@ jobs:
 
       - name: Evaluate
         run: |
-          uv run --no-project --python 3.12 --with pyyaml --with jsonschema \
+          uv run --no-project --python 3.12 --with pyyaml --with jsonschema --with pyotp \
             python -m tests.medic_eval.nightly --out medic-eval-out
 
       - name: Summary
@@ -122,7 +122,7 @@ jobs:
 
       - name: Evaluate
         run: |
-          uv run --no-project --python 3.12 --with pyyaml --with jsonschema \
+          uv run --no-project --python 3.12 --with pyyaml --with jsonschema --with pyotp \
             python -m tests.medic_eval.nightly --out medic-eval-out --shape helm --cni ${{ matrix.cni }}
 
       - name: Summary
