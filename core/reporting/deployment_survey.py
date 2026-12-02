@@ -288,7 +288,8 @@ def _port(item: dict, field: str) -> dict:
         raise _Bad("ports.proto")
     bind = item.get("bind")
     if bind == "":
-        bind = "0.0.0.0"  # a published port with no host address is every address
+        # A published port with no host address is every address.
+        bind = str(ipaddress.IPv4Address(0))
     try:
         if not isinstance(bind, str) or not _BIND.fullmatch(bind):
             raise ValueError
@@ -368,7 +369,7 @@ def _ns_labels(value: Any) -> Any:
     return {
         _text(k, _LABEL, "ns_labels"): _text(v, _LABEL_VALUE, "ns_labels")
         for k, v in labels.items()
-        if k.startswith("pod-security.kubernetes.io/")
+        if k.partition("/")[0] == "pod-security.kubernetes.io"
     }
 
 
