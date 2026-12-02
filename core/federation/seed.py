@@ -1,8 +1,8 @@
 """Auto-seed ``federation_sources`` rows on daemon boot.
 
 For every adapter whose underlying integration is configured, ensure a row
-exists with sensible defaults (default disabled — opt-in feature). Rows
-already present are left untouched, so user edits in the Federation UI
+exists with sensible defaults, enabled (the integration is switched on).
+Rows already present are left untouched, so user edits in the Federation UI
 survive restarts.
 """
 
@@ -33,7 +33,11 @@ def seed_federation_sources(
             if not adapter.is_configured():
                 continue
             row = upsert_source(
-                adapter.name, {"interval_seconds": adapter.default_interval()}
+                adapter.name,
+                {
+                    "enabled": True,  # is_configured: its integration is on
+                    "interval_seconds": adapter.default_interval(),
+                },
             )
             if row:
                 seeded.append(adapter.name)

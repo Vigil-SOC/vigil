@@ -83,8 +83,9 @@ def i5b_verify(s: Stack, faulted: bool) -> None:
 
 
 # ---- I-1.b: Elastic enabled, no URL -----------------------------------------
-# The daemon builds its Elastic poller at start, so the integration is enabled
-# and the daemon restarted, as an operator has to.
+# The federation runner seeds Elastic's row at daemon start, so the integration
+# is enabled and the daemon restarted, as an operator has to. The row is seeded
+# enabled while federation is on; an earlier cell's row is dropped first.
 
 
 def _elastic_state(s: Stack) -> str:
@@ -94,9 +95,17 @@ def _elastic_state(s: Stack) -> str:
     )
 
 
+def _federation_on(s: Stack) -> None:
+    """Alert collection on and no Elastic row, so the next daemon start seeds one enabled."""
+    status, body = s.api("PUT", "/api/federation/settings", {"enabled": True})
+    assert status == 200, (status, body)
+    s.sql("DELETE FROM federation_sources WHERE source_id = 'elastic'")
+
+
 def i1b_inject(s: Stack) -> None:
     if _elastic_state(s) == "true|":
         return
+    _federation_on(s)
     s.set_integration(ELASTIC, {}, True)
     s.recreate("soc-daemon")  # a fresh container, so its log starts empty
     s.wait_daemon()
@@ -114,15 +123,16 @@ def i1b_verify(s: Stack, faulted: bool) -> None:
     if faulted:
         s.wait(lambda: s.logs("soc-daemon"), lambda out: GAP in out, timeout=90)
     else:
-        # wait_daemon has seen the poller start; one poll interval for a gap to show.
+        # wait_daemon has seen the poller start; a few seconds for a gap to show.
         time.sleep(POLL_S + 5)
         assert GAP not in s.logs("soc-daemon"), "the gap is still logged"
 
 
 # ---- I-4.b: integration enabled after the daemon started --------------------
-# The daemon builds its poll loops once, at start. Enabling the integration
-# then changes the database and nothing else: no poll until the next restart,
-# which is the revert. The stub counts the polls that reach it.
+# The runner seeds a base source's row once, at start. Enabling the integration
+# then changes the database and nothing else: the source has no enabled row, so
+# no poll until the next restart, which is the revert. The stub counts the polls
+# that reach it.
 
 
 def _polls(s: Stack) -> int:
@@ -142,6 +152,7 @@ def i4b_inject(s: Stack) -> None:
         s.set_integration(ELASTIC, {}, False)
         s.recreate("soc-daemon")
         s.wait_daemon()
+    _federation_on(s)  # the daemon is running: it has no row to poll from
     s.marks["I-4.b"] = _polls(s)
     s.set_integration(ELASTIC, {"elasticsearch_url": ELASTIC_STUB}, True)
     s.active.add("I-4.b")
@@ -159,9 +170,15 @@ def i4b_verify(s: Stack, faulted: bool) -> None:
     if faulted:
         _expect(_elastic_state(s), f"true|{ELASTIC_STUB}", "integration row")
         _expect(s.push(s.good_webhook_token), 200, "the daemon is up")
-        time.sleep(2 * POLL_S + 5)  # two intervals a loop would have used
+        time.sleep(2 * POLL_S + 5)  # long enough for a poll to show if one were due
         _expect(_polls(s), s.marks["I-4.b"], "searches that reached the stub")
-        assert "Elastic Security polling loop started" not in s.logs("soc-daemon")
+        _expect(
+            s.sql(
+                "SELECT count(*) FROM federation_sources WHERE source_id = 'elastic'"
+            ),
+            "0",
+            "elastic rows seeded",
+        )
     else:
         s.wait(
             lambda: _polls(s), lambda n: n > s.marks["I-4.b"], timeout=2 * POLL_S + 60

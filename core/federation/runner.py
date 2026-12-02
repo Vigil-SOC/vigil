@@ -176,22 +176,6 @@ class FederationRunner:
         if self.note_pass is not None:
             self.note_pass()
 
-    def is_active_for(self, source_id: str) -> bool:
-        """True if federation owns polling for ``source_id`` right now.
-
-        Used by the legacy per-source loops in :mod:`daemon.poller` to decide
-        whether to skip — when federation is on for a source, the legacy loop
-        must back off so we don't double-pull. A source with no registered
-        adapter (e.g. its import failed) is never ours, so the legacy loop
-        keeps polling it. A store read error also reads as False.
-        """
-        if not registry.is_registered(source_id):
-            return False
-        if not store.is_globally_enabled():
-            return False
-        row = store.get_source(source_id)
-        return bool(row and row.get("enabled"))
-
     # ------------------------------------------------------------------
     # Per-adapter loop
     # ------------------------------------------------------------------
@@ -218,7 +202,7 @@ class FederationRunner:
             # Re-read DB state on every tick. Cheap enough at MVP cadence.
             try:
                 row = store.read_source(source_id) or {}
-                global_on = bool(store.read_global_settings().get("enabled", False))
+                global_on = bool(store.read_global_settings().get("enabled", True))
             except Exception as e:
                 # Idle like "disabled", but say why — once per outage, not per tick.
                 if store_ok:

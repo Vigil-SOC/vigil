@@ -326,8 +326,6 @@ class Settings(BaseSettings):
 
     # Daemon
     daemon_log_level: str = "INFO"
-    daemon_splunk_poll_interval: int = 300
-    daemon_crowdstrike_poll_interval: int = 60
     daemon_webhook_enabled: bool = True
     daemon_webhook_port: int = 8081
     daemon_auto_triage: bool = True

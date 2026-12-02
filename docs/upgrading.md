@@ -360,6 +360,16 @@ From this release the Microsoft Defender integration reads alerts from Microsoft
 - **More alerts arrive.** `alerts_v2` carries the whole Defender XDR stream: Defender for Identity, for Office 365 and for Cloud Apps, Entra ID Protection and the rest, not only Defender for Endpoint. Sentinel alerts are left out; the Sentinel integration owns them.
 - **Nothing else changes.** Alert ids keep the same form, so stored findings, portal links and dedup are unaffected. Graph's classification values (`truePositive`, `falsePositive`, `informationalExpectedActivity`) fold to the same labels as before. No migration.
 
+## Alert collection is on, and it is the only way Vigil polls a source
+
+From this release the federation runner is the only thing that polls a source (#5638). The daemon's own per-source loops for Splunk, CrowdStrike, Azure Sentinel, AWS Security Hub, Microsoft Defender, Elastic and OpenSearch are gone, and **Alert collection** is on by default. Revision `0146_federation_default_on` turns it on for an existing install and enables the row of every source whose integration is switched on, creating a missing row. A row that was already on keeps its settings and its cursor.
+
+- **Collection resumes from the newest stored finding.** Each row the revision switches on starts from the newest finding stored from that source, no more than an hour back, so the time the daemon was down is read. With none stored it starts from now. Alerts already stored are not stored twice.
+- **Turning "Alert collection" off now stops all polling.** Before, off meant the older loops took over. The revision turns it on even where it was saved off, since nobody could have chosen "collect nothing" before. `POST /ingest` still accepts pushes while it is off. With no processing queue the webhook answers 503 instead of storing a finding directly, so the sender retries.
+- **A source's severity floor and cap now apply to every source**, as do its interval and instances. A row the revision creates has no floor.
+- **`DAEMON_SPLUNK_POLL_INTERVAL` and `DAEMON_CROWDSTRIKE_POLL_INTERVAL` are removed.** Nothing reads them. If you had changed either, set the interval on that source in Settings › Alert collection; the defaults, 300 and 60 seconds, are what each source starts with.
+- **`/status` is unchanged for federation** (`federation.polls`, `findings`, `errors`, `dropped`, `loops`), but `poller` no longer carries the per-source `*_polls`, `*_findings`, `errors`, `dropped` and `sources` keys; it keeps `webhook_findings` and `webhook_rejections`.
+
 ## One image registry for the Helm chart
 
 From this release `global.imageRegistry` moves every image the chart renders, not only Vigil's own: Postgres, Redis, Bifrost, pgAdmin, Splunk, the `helm test` pod, and the Bitnami and OpenTelemetry subcharts. Its default is now empty. Unset, Vigil's images still come from `ghcr.io/vigil-soc/vigil-<component>` and the others from Docker Hub.

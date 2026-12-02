@@ -3,8 +3,8 @@
 --
 -- Each row represents one data source (Splunk, CrowdStrike, etc.) that the
 -- daemon's federation poller pulls from on a configurable cadence. Rows are
--- auto-seeded on daemon boot from configured integrations (default disabled);
--- the global on/off lives in `system_config` under key `federation.settings`.
+-- auto-seeded on daemon boot from configured integrations (enabled when the
+-- integration is switched on); the global on/off lives in `system_config` under key `federation.settings`.
 
 CREATE TABLE IF NOT EXISTS federation_sources (
     source_id           VARCHAR(64)  PRIMARY KEY,
@@ -38,11 +38,11 @@ CREATE INDEX IF NOT EXISTS idx_federation_sources_enabled
 -- — leaving the federation feature silently unconfigured on every fresh
 -- docker-compose stack.
 
--- Seed the global federation toggle (off by default — opt-in feature).
+-- Seed the global federation toggle (on by default; off stops all alert collection).
 INSERT INTO system_config (key, value, description, config_type)
 VALUES (
     'federation.settings',
-    '{"enabled": false}'::jsonb,
+    '{"enabled": true}'::jsonb,
     'Federated monitoring global on/off (per-source toggles live in federation_sources)',
     'federation'
 )

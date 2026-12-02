@@ -195,14 +195,12 @@ if [[ $REAL == 1 ]]; then
     --set secrets.vigilAgentPassword="$(head -c 18 /dev/urandom | base64 | tr -dc A-Za-z0-9)"
     --set secrets.jwtSecretKey="$(head -c 32 /dev/urandom | base64 | tr -dc A-Za-z0-9)")
   if [[ $MODE == full ]]; then
-    # A real token, so P-1.c has one to clear; the poll interval is the one the
-    # Compose cells run at. Images are the ones loaded above (llm-worker shares the
-    # backend's). DEV_MODE stays unset: chart default false, auth on (G4).
+    # A real token, so P-1.c has one to clear. Images are the ones loaded above
+    # (llm-worker shares the backend's). DEV_MODE stays unset: chart default false, auth on (G4).
     workloads=(--set agentWorker.replicaCount=1 --set llmWorker.replicaCount=1 --set agentServe.replicaCount=1
       --set daemon.image.repository=vigil-daemon --set daemon.image.tag="$TAG" --set daemon.image.pullPolicy=Never
       --set agentWorker.image.repository=vigil-agent --set agentWorker.image.tag="$TAG" --set agentWorker.image.pullPolicy=Never
       --set agentServe.image.repository=vigil-agent --set agentServe.image.tag="$TAG" --set agentServe.image.pullPolicy=Never
-      --set config.DAEMON_SPLUNK_POLL_INTERVAL=15
       --set secrets.agentInternalToken="$(head -c 24 /dev/urandom | base64 | tr -dc A-Za-z0-9)")
   fi
 else

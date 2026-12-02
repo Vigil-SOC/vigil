@@ -505,9 +505,6 @@ services:
       MCP_RUNNER_URL: http://mcp-runner:6991
       MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:-}
       MCP_RUNNER_TOKEN_FILE: /run/vigil/mcp-runner/token
-      # Polling intervals (seconds)
-      DAEMON_SPLUNK_POLL_INTERVAL: ${DAEMON_SPLUNK_POLL_INTERVAL:-300}
-      DAEMON_CROWDSTRIKE_POLL_INTERVAL: ${DAEMON_CROWDSTRIKE_POLL_INTERVAL:-60}
       # Response
       DAEMON_DRY_RUN: ${DAEMON_DRY_RUN:-false}
       # Notifications
