@@ -1,0 +1,429 @@
+"""The Deployment Survey an operator uploads, and the one row that keeps it.
+
+The collectors are ``scripts/vigil-support/vigil-support.sh survey`` (format in
+``scripts/vigil-support/README.md``, "Deployment survey"). The file is read as
+data and rebuilt field by field: only known fields survive, every name is held to
+the collectors' charsets, and the stored copy is never the uploaded bytes.
+
+The row is written directly, never through the config service: that would copy
+the survey into the config audit trail (``audit.read``, audit forwarding). The
+trail carries the file's SHA-256, size and mode only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import json
+import os
+import re
+from datetime import datetime
+from typing import Any, Optional
+
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from core.config import get_settings
+from core.storage.models import SystemConfig
+from core.time import utcnow
+from core.version import __version__
+
+KEY = "deployment.survey"
+FORMAT = "vigil-deployment-survey"
+MAX_BYTES = 1024 * 1024  # a survey of a large release is tens of KB
+MODES = ("compose", "helm")
+NOT_COLLECTED = "not_collected"
+REASONS = ("needs_elevation", "timed_out", "refused", "not_in_this_shape")
+
+# Compose host, from the collector: letters, digits, . - _ or "unknown".
+_HOST = re.compile(r"^[A-Za-z0-9._-]{1,253}$")
+# A kube context name: letters, digits and . - _ : / @, up to 253 characters.
+_CLUSTER = re.compile(r"^[A-Za-z0-9._:/@-]{1,253}$")
+# A DNS-1123 label, which is what a namespace is.
+_NAMESPACE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+# Service, container, workload, policy, binding and role names.
+_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$")
+# RBAC names also carry colons (system:auth-delegator).
+_RBAC = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$")
+_BIND = re.compile(r"^[0-9A-Fa-f:.]{2,45}$")  # an IP literal, no scope id
+_CAP = re.compile(r"^[A-Za-z_]{1,40}$")
+_COLLECTED = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+_SEC = {"default", "unconfined", "unset"}  # else a profile path, which is capped
+_LABEL = re.compile(r"^[A-Za-z0-9._/-]{1,253}$")
+_LABEL_VALUE = re.compile(r"^[A-Za-z0-9._-]{0,63}$")
+_OPERATORS = ("In", "NotIn", "Exists", "DoesNotExist")
+_CAP_ITEMS = 500  # no list of a real release comes near this
+
+
+class Refused(Exception):
+    """An upload that is not stored. ``str(exc)`` is one of the fixed reasons."""
+
+
+def _refuse(reason: str) -> Refused:
+    return Refused(reason)
+
+
+def in_kubernetes() -> bool:
+    """Whether this API runs in a Kubernetes pod (the smallest test there is)."""
+    return bool(os.environ.get("KUBERNETES_SERVICE_HOST"))
+
+
+def parse(raw: bytes) -> dict[str, Any]:
+    """The survey rebuilt from ``raw``, or :class:`Refused` with the reason."""
+    if len(raw) > MAX_BYTES:
+        raise _refuse(f"The file is over {MAX_BYTES // 1024} KB.")
+    try:
+        doc = json.loads(
+            raw.decode("utf-8"),
+            parse_constant=lambda _c: (_ for _ in ()).throw(ValueError()),
+        )
+    except (ValueError, RecursionError):
+        raise _refuse("Not a Deployment Survey: the file is not JSON.") from None
+    if not isinstance(doc, dict) or doc.get("format") != FORMAT:
+        raise _refuse("Not a Deployment Survey: run vigil-support.sh survey.")
+    version = doc.get("format_version")
+    if type(version) is not int or version != 1:
+        raise _refuse("Not a Deployment Survey of format version 1; re-run the survey.")
+    if doc.get("vigil_version") != __version__:
+        raise _refuse(
+            "The survey is from a different Vigil version; re-run the survey."
+        )
+    mode = doc.get("mode")
+    if mode not in MODES:
+        raise _refuse("The survey is for an install shape Vigil does not cover yet.")
+    if get_settings().vigil_desktop_app:
+        raise _refuse("This is the desktop app: a survey does not describe it.")
+    if mode == "helm" and not in_kubernetes():
+        raise _refuse("A Helm survey, but this Vigil is not running in Kubernetes.")
+    if mode == "compose" and in_kubernetes():
+        raise _refuse("A Compose survey, but this Vigil is running in Kubernetes.")
+    try:
+        return _rebuild(doc, mode)
+    except _Bad as exc:
+        raise _refuse(f"The survey is malformed: {exc.args[0]}.") from None
+
+
+class _Bad(Exception):
+    pass
+
+
+def _text(value: Any, pattern: re.Pattern, field: str) -> str:
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        raise _Bad(field)
+    return value
+
+
+def _bool(value: Any, field: str, nullable: bool = False) -> Optional[bool]:
+    if value is None and nullable:
+        return None
+    if not isinstance(value, bool):
+        raise _Bad(field)
+    return value
+
+
+def _dict(value: Any, field: str) -> dict:
+    if not isinstance(value, dict):
+        raise _Bad(field)
+    return value
+
+
+def _items(value: Any, field: str) -> list:
+    if not isinstance(value, list) or len(value) > _CAP_ITEMS:
+        raise _Bad(field)
+    return value
+
+
+def _rebuild(doc: dict, mode: str) -> dict[str, Any]:
+    collected = doc.get("collected_utc")
+    if not isinstance(collected, str) or not _COLLECTED.fullmatch(collected):
+        raise _Bad("collected_utc")
+    try:
+        datetime.strptime(collected, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        raise _Bad("collected_utc") from None
+    out: dict[str, Any] = {
+        "format": FORMAT,
+        "format_version": 1,
+        "vigil_version": __version__,
+        "mode": mode,
+        "collected_utc": collected,
+        "elevated": _bool(doc.get("elevated"), "elevated"),
+        "wsl2": False,
+    }
+    if mode == "compose":
+        out["host"] = (
+            _text(doc.get("host"), _HOST, "host") if doc.get("host") else "unknown"
+        )
+        out["wsl2"] = _bool(doc.get("wsl2", False), "wsl2")
+    else:
+        out["cluster"] = _text(doc.get("cluster"), _CLUSTER, "cluster")
+        out["namespace"] = _text(doc.get("namespace"), _NAMESPACE, "namespace")
+    # A list is real data or {"state": "not_collected", "reason": R}; a missing
+    # key stays missing, which the scorer reads as "not in the survey".
+    for key, build in _LISTS.items():
+        if key not in doc:
+            continue
+        out[key] = _list(doc[key], key, build)
+    if "ns_labels" in doc:
+        out["ns_labels"] = _ns_labels(doc["ns_labels"])
+    return out
+
+
+def _not_collected(value: Any, field: str) -> Optional[dict]:
+    if not isinstance(value, dict) or (field == "ns_labels" and "state" not in value):
+        return None  # ns_labels is itself a map; a list that is a map is refused later
+    if value.get("state") != NOT_COLLECTED or value.get("reason") not in REASONS:
+        raise _Bad(field)
+    return {"state": NOT_COLLECTED, "reason": value["reason"]}
+
+
+def _list(value: Any, field: str, build) -> Any:
+    marker = _not_collected(value, field)
+    if marker is not None:
+        return marker
+    return [build(_dict(item, field), field) for item in _items(value, field)]
+
+
+def _container(item: dict, field: str) -> dict:
+    out: dict[str, Any] = {
+        "workload": _text(item.get("workload"), _NAME, "containers.workload"),
+        "container": (
+            _text(item["container"], _NAME, "containers.container")
+            if item.get("container")
+            else None
+        ),
+    }
+    # Only whether "user" names root is kept, never the string.
+    user = item.get("user")
+    out["user_root"] = isinstance(user, str) and user.split(":")[0].strip() in (
+        "0",
+        "root",
+    )
+    for key in (
+        "privileged",
+        "host_network",
+        "host_pid",
+        "host_ipc",
+        "docker_socket_mount",
+        "read_only_root",
+    ):
+        out[key] = _bool(item.get(key), f"containers.{key}", nullable=True)
+    for key in ("run_as_non_root", "allow_privilege_escalation"):
+        out[key] = _bool(item.get(key), f"containers.{key}", nullable=True)
+    seccomp = item.get("seccomp")
+    if seccomp is not None and not isinstance(seccomp, str):
+        raise _Bad("containers.seccomp")
+    out["seccomp"] = (
+        None if seccomp is None else (seccomp if seccomp in _SEC else "profile")
+    )
+    for key in ("caps_add", "caps_drop"):
+        caps = item.get(key)
+        out[key] = (
+            None
+            if caps is None
+            else [
+                _text(c, _CAP, f"containers.{key}").upper().removeprefix("CAP_")
+                for c in _items(caps, f"containers.{key}")
+            ]
+        )
+    mounts = item.get("host_mounts")
+    out["host_mounts"] = (
+        None
+        if mounts is None
+        else [
+            _mount(_dict(m, "containers.host_mounts"))
+            for m in _items(mounts, "containers.host_mounts")
+        ]
+    )
+    nets = item.get("networks")
+    out["networks"] = (
+        None
+        if nets is None
+        else [
+            _network(_dict(n, "containers.networks"))
+            for n in _items(nets, "containers.networks")
+        ]
+    )
+    labels = item.get("labels")
+    if labels is not None:
+        out["labels"] = _labels(labels, "containers.labels")
+    return out
+
+
+def _mount(item: dict) -> dict:
+    source = item.get("source")
+    if not isinstance(source, str):
+        raise _Bad("containers.host_mounts")
+    # The path is not kept: only whether it is a container-runtime socket.
+    return {
+        # The runtimes' own sockets; another .sock is an ordinary host mount.
+        "socket": source.rsplit("/", 1)[-1] in ("docker.sock", "podman.sock"),
+        "read_only": _bool(item.get("read_only"), "containers.host_mounts", True),
+    }
+
+
+def _network(item: dict) -> dict:
+    return {
+        "name": _text(item.get("name"), _NAME, "containers.networks"),
+        "internal": _bool(item.get("internal"), "containers.networks", True),
+    }
+
+
+def _labels(value: Any, field: str) -> dict[str, str]:
+    labels = _dict(value, field)
+    if len(labels) > _CAP_ITEMS:
+        raise _Bad(field)
+    return {
+        _text(k, _LABEL, field): _text(v, _LABEL_VALUE, field)
+        for k, v in labels.items()
+    }
+
+
+def _port(item: dict, field: str) -> dict:
+    port = item.get("port")
+    if type(port) is not int or not 0 < port < 65536:
+        raise _Bad("ports.port")
+    proto = item.get("proto")
+    if proto not in ("tcp", "udp", "sctp"):
+        raise _Bad("ports.proto")
+    bind = item.get("bind")
+    if bind == "":
+        # A published port with no host address is every address.
+        bind = str(ipaddress.IPv4Address(0))
+    try:
+        if not isinstance(bind, str) or not _BIND.fullmatch(bind):
+            raise ValueError
+        ipaddress.ip_address(bind)
+    except ValueError:
+        raise _Bad("ports.bind") from None
+    return {
+        "owner": _text(item.get("owner"), _NAME, "ports.owner"),
+        "port": port,
+        "proto": proto,
+        "bind": bind,
+    }
+
+
+def _excluded(item: dict, field: str) -> dict:
+    return {"container": _text(item.get("container"), _NAME, field)}
+
+
+def _service(item: dict, field: str) -> dict:
+    return {
+        "name": _text(item.get("name"), _NAME, "services.name"),
+        "type": _text(item.get("type"), _NAME, "services.type"),
+    }
+
+
+def _netpol(item: dict, field: str) -> dict:
+    sel = _dict(item.get("pod_selector"), "netpols.pod_selector")
+    exprs = []
+    for e in _items(sel.get("match_expressions") or [], "netpols.pod_selector"):
+        e = _dict(e, "netpols.pod_selector")
+        if e.get("operator") not in _OPERATORS:
+            raise _Bad("netpols.pod_selector")
+        values = _items(e.get("values") or [], "netpols.pod_selector")
+        exprs.append(
+            {
+                "key": _text(e.get("key"), _LABEL, "netpols.pod_selector"),
+                "operator": e["operator"],
+                "values": [
+                    _text(v, _LABEL_VALUE, "netpols.pod_selector") for v in values
+                ],
+            }
+        )
+    return {
+        "name": _text(item.get("name"), _NAME, "netpols.name"),
+        "pod_selector": {
+            "match_labels": _labels(
+                sel.get("match_labels") or {}, "netpols.pod_selector"
+            ),
+            "match_expressions": exprs,
+        },
+    }
+
+
+def _role(item: dict, field: str) -> dict:
+    scope = item.get("scope")
+    if scope not in ("namespace", "cluster"):
+        raise _Bad("roles.scope")
+    return {
+        "binding": _text(item.get("binding"), _RBAC, "roles.binding"),
+        "role": _text(item.get("role"), _RBAC, "roles.role"),
+        "role_kind": _text(item.get("role_kind"), _NAME, "roles.role_kind"),
+        "service_account": _text(
+            item.get("service_account"), _NAME, "roles.service_account"
+        ),
+        "scope": scope,
+    }
+
+
+def _ns_labels(value: Any) -> Any:
+    marker = _not_collected(value, "ns_labels")
+    if marker is not None:
+        return marker
+    labels = _dict(value, "ns_labels")
+    if len(labels) > _CAP_ITEMS:
+        raise _Bad("ns_labels")
+    # Only the Pod Security labels, the only ones the collector reads.
+    return {
+        _text(k, _LABEL, "ns_labels"): _text(v, _LABEL_VALUE, "ns_labels")
+        for k, v in labels.items()
+        if k.partition("/")[0] == "pod-security.kubernetes.io"
+    }
+
+
+_LISTS = {
+    "containers": _container,
+    "ports": _port,
+    "excluded_containers": _excluded,
+    "services": _service,
+    "netpols": _netpol,
+    "roles": _role,
+}
+
+
+def sha256(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def store(session: Session, survey: dict, digest: str) -> None:
+    """Replace the one row. Written directly, as the breached-list import is."""
+    value = {"survey": survey, "sha256": digest, "uploaded_at": utcnow().isoformat()}
+    session.execute(
+        insert(SystemConfig)
+        .values(
+            key=KEY,
+            value=value,
+            description="Deployment Survey: the latest upload",
+            config_type="reporting",
+        )
+        .on_conflict_do_update(index_elements=["key"], set_={"value": value})
+    )
+
+
+def stored(session: Session) -> Optional[dict]:
+    row = session.get(SystemConfig, KEY)
+    value = dict(row.value or {}) if row else {}
+    return value if isinstance(value.get("survey"), dict) else None
+
+
+def summary(row: Optional[dict]) -> dict[str, Any]:
+    """Where the stored survey is from, for the read endpoint."""
+    if row is None:
+        return {"present": False}
+    survey = row["survey"]
+    return {
+        "present": True,
+        "collected_utc": survey.get("collected_utc"),
+        "uploaded_at": row.get("uploaded_at"),
+        "mode": survey.get("mode"),
+        "host": survey.get("host"),
+        "cluster": survey.get("cluster"),
+        "namespace": survey.get("namespace"),
+        "vigil_version": survey.get("vigil_version"),
+        "elevated": survey.get("elevated"),
+        "wsl2": survey.get("wsl2"),
+        "stale": survey.get("vigil_version") != __version__,
+        "sha256": row.get("sha256"),
+    }

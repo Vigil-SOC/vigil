@@ -4401,6 +4401,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/deployment-survey": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Survey
+         * @description When the stored survey was collected, and where it is from.
+         */
+        get: operations["get_api_deployment-survey"];
+        put?: never;
+        /**
+         * Upload Survey
+         * @description Replace the stored survey with ``file``, after every check passes.
+         *
+         *     The reply is the refusal reason, a fixed sentence, on a 4xx.
+         */
+        post: operations["post_api_deployment-survey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/detection-engineering/hunts/{run_id}": {
         parameters: {
             query?: never;
@@ -12174,6 +12200,11 @@ export interface components {
             /** File */
             file: string;
         };
+        /** Body_upload_survey_api_deployment_survey_post */
+        Body_upload_survey_api_deployment_survey_post: {
+            /** File */
+            file: string;
+        };
         /** Body_upload_tickets_api_parallel_run__run_id__tickets_post */
         Body_upload_tickets_api_parallel_run__run_id__tickets_post: {
             /** File */
@@ -14335,6 +14366,8 @@ export interface components {
         };
         /** Day1Evidence */
         Day1Evidence: {
+            /** Also Applies */
+            also_applies?: string[];
             /** Brings */
             brings?: string | null;
             /** Checked */
@@ -14345,12 +14378,16 @@ export interface components {
             comparison?: string | null;
             /** Counsel */
             counsel?: string | null;
+            /** Count */
+            count?: number | null;
             /** Coverage */
             coverage?: string | null;
             /** Days 7 To 30 */
             days_7_to_30?: number | null;
             /** Degraded */
             degraded?: number | null;
+            /** Exception */
+            exception?: string | null;
             /** Fix */
             fix?: string | null;
             /** Labels */
@@ -14385,6 +14422,8 @@ export interface components {
             unowned?: number | null;
             /** Unseen */
             unseen?: number | null;
+            /** Workload */
+            workload?: string | null;
         };
         /** Day1Forecast */
         Day1Forecast: {
@@ -19977,6 +20016,36 @@ export interface components {
         SurfaceToggle: {
             /** Enabled */
             enabled: boolean;
+        };
+        /** SurveyStatus */
+        SurveyStatus: {
+            /** Cluster */
+            cluster?: string | null;
+            /** Collected Utc */
+            collected_utc?: string | null;
+            /** Elevated */
+            elevated?: boolean | null;
+            /** Host */
+            host?: string | null;
+            /** Mode */
+            mode?: string | null;
+            /** Namespace */
+            namespace?: string | null;
+            /** Present */
+            present: boolean;
+            /** Sha256 */
+            sha256?: string | null;
+            /**
+             * Stale
+             * @default false
+             */
+            stale: boolean;
+            /** Uploaded At */
+            uploaded_at?: string | null;
+            /** Vigil Version */
+            vigil_version?: string | null;
+            /** Wsl2 */
+            wsl2?: boolean | null;
         };
         /** SyncIn */
         SyncIn: {
@@ -28941,6 +29010,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Day1Status"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_deployment-survey": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_deployment-survey": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_survey_api_deployment_survey_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyStatus"];
                 };
             };
             /** @description Validation Error */

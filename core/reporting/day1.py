@@ -40,6 +40,7 @@ from core.integrations.readiness import (
 from core.llm import residency, statements
 from core.platform import notices
 from core.platform.process_health import ProcessHealth
+from core.reporting import deployment_score, deployment_survey
 from core.reporting.capped_recheck_report import present as present_capped
 from core.reporting.capped_recheck_report import produce as produce_capped
 from core.reporting.checks import (
@@ -338,7 +339,7 @@ def build(
         checks.extend(_site(sources, health_failed, evidence, listings))
     if DEPLOYMENT.id not in disabled:
         modules.append(DEPLOYMENT.id)
-        checks.extend(_deployment_checks(state))
+        checks.extend(_deployment_checks(state, view, evidence))
     _append_history(modules, evidence, disabled)
     _append_capped(modules, evidence, disabled)
     if FORECAST.id not in disabled:
@@ -369,29 +370,109 @@ _ORDER = (
 )
 
 
-def _deployment_checks(state: dict) -> list[dict[str, Any]]:
-    """Deployment Hardening from the API's own settings. A failed read, or the
-    desktop app, is not checked and never an exception."""
+def _deployment_checks(
+    state: dict, view: Optional[SelectionView], evidence: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Deployment Hardening from the API's own settings, then the uploaded
+    survey. A failed read, or the desktop app, is not checked and never an
+    exception."""
+    ids = (*_DEPLOYMENT_IDS, *DEPLOYMENT_SURVEY_IDS)
     if state.get("state") == UNAVAILABLE:
         skipped = "Not judged on the desktop app."
-        return [_check(i, NOT_CHECKED, skipped) for i in _DEPLOYMENT_IDS]
+        return [_check(i, NOT_CHECKED, skipped) for i in ids]
     try:
-        return [*_hardening_checks(), *_survey_hardening_checks()]
+        hardening = _hardening_checks()
     except Exception as exc:  # noqa: BLE001 - the report still completes
         logger.error(
             "Day 1 Report could not read deployment settings: %s", type(exc).__name__
         )
         reason = "not checked: could not read the deployment settings."
-        return [_check(i, NOT_CHECKED, reason) for i in _DEPLOYMENT_IDS]
+        hardening = [_check(i, NOT_CHECKED, reason) for i in _DEPLOYMENT_IDS]
+    return [*hardening, *_survey_hardening_checks(view, evidence)]
 
 
-def _survey_hardening_checks() -> list[dict[str, Any]]:
-    """The seam for survey-fed checks, added by a sibling change. With no survey
-    each reads "not checked: survey not run yet"; no ids are listed yet."""
-    return [
-        _check(i, NOT_CHECKED, "not checked: survey not run yet.")
-        for i in DEPLOYMENT_SURVEY_IDS
-    ]
+_SURVEY_NOTICE = (
+    "Vigil cannot see its own host or cluster. Check that this survey is the right "
+    "one. Lab and demo containers are left out of it."
+)
+
+
+def _survey_hardening_checks(
+    view: Optional[SelectionView], evidence: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Survey-fed checks from the one stored Deployment Survey. No survey, an
+    old one, or a shape not covered is not checked on every id. The header
+    freezes outcomes, counts, validated names, versions and the collected date."""
+    row = None
+    try:
+        with unit_of_work() as session:
+            row = deployment_survey.stored(session)
+        scored = _scored_survey(row)
+    except Exception as exc:  # noqa: BLE001 - the report still completes
+        logger.error("Day 1 Report could not read the survey: %s", type(exc).__name__)
+        scored = deployment_score.unscored("not checked: could not read the survey.")
+    survey = (row or {}).get("survey") or {}
+    if survey:
+        evidence[DEPLOYMENT.id] = {"survey": _survey_header(survey)}
+    else:
+        evidence[DEPLOYMENT.id] = {
+            "survey": {"state": "not_run", "command": deployment_score.RUN_SURVEY}
+        }
+    kinds = list(view.kinds) if view else []
+    jurisdictions = list(view.jurisdictions) if view else []
+    checks = []
+    for item in scored:
+        extra = dict(item["extra"])
+        if values := applicable(item["id"], jurisdictions, kinds):
+            extra["also_applies"] = [
+                f"{v.source_id}, {v.clause}, checked {v.date_checked}: {v.cited_value}."
+                for v in values
+            ]
+        checks.append(
+            _check(
+                item["id"],
+                item["outcome"],
+                item["reason"],
+                fix=item["fix"],
+                extra=extra,
+            )
+        )
+    return checks
+
+
+def _scored_survey(row: Optional[dict]) -> list[dict[str, Any]]:
+    if row is None:
+        return deployment_score.unscored(deployment_score.NOT_RUN)
+    survey = row["survey"]
+    shape = survey.get("mode")
+    if survey.get("vigil_version") != __version__:
+        version = str(survey.get("vigil_version"))[:40]
+        return deployment_score.unscored(
+            f"not checked: survey from Vigil {version}; re-run the survey.", shape
+        )
+    if survey.get("wsl2") or shape not in deployment_survey.MODES:
+        return deployment_score.unscored(deployment_score.NOT_COVERED, shape)
+    return deployment_score.score(survey)
+
+
+def _survey_header(survey: dict) -> dict[str, Any]:
+    def count(key: str) -> Optional[int]:
+        value = survey.get(key)
+        return len(value) if isinstance(value, list) else None
+
+    return {
+        "install_shape": survey.get("mode"),
+        "host": survey.get("host"),
+        "cluster": survey.get("cluster"),
+        "namespace": survey.get("namespace"),
+        "collected_utc": survey.get("collected_utc"),
+        "survey_vigil_version": survey.get("vigil_version"),
+        "elevated": survey.get("elevated"),
+        "containers": count("containers"),
+        "ports": count("ports"),
+        "excluded_containers": count("excluded_containers"),
+        "notice": _SURVEY_NOTICE,
+    }
 
 
 def _hardening_checks() -> list[dict[str, Any]]:
