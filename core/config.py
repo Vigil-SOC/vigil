@@ -244,6 +244,10 @@ class Settings(BaseSettings):
     # OAuth on that surface (#4763), the floor for the Settings toggle. Only takes
     # effect with the surface open and an https or loopback VIGIL_FRONTEND_URL.
     vigil_mcp_oauth_enabled: bool = False
+    # Dynamic client registration (RFC 7591) beside client ID metadata documents.
+    # MCP 2026-07-28 deprecated it; on until real clients are seen to use
+    # documents. The floor for the Settings toggle.
+    vigil_mcp_oauth_dynamic_registration: bool = True
     # Medic's master switch (C8), read by Medic and by the backend so Off never
     # shows as Down. A string, parsed by core/platform/medic_status.py exactly as
     # Medic parses it: a bool here would accept spellings Medic reads as off and

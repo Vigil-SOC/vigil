@@ -4089,7 +4089,7 @@
  "column mcp_credentials.oauth_client_id": {
   "default": null,
   "nullable": true,
-  "type": "character varying(50)"
+  "type": "character varying(2000)"
  },
  "column mcp_credentials.previous_refresh_hash": {
   "default": null,
@@ -4239,12 +4239,37 @@
  "column oauth_clients.client_id": {
   "default": null,
   "nullable": false,
-  "type": "character varying(50)"
+  "type": "character varying(2000)"
  },
  "column oauth_clients.created_at": {
   "default": "(now() AT TIME ZONE 'utc'::text)",
   "nullable": false,
   "type": "timestamp without time zone"
+ },
+ "column oauth_clients.document": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
+ "column oauth_clients.etag": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column oauth_clients.expires_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
+ "column oauth_clients.fetched_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
+ "column oauth_clients.last_modified": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
  },
  "column oauth_clients.last_used_at": {
   "default": null,
@@ -4269,7 +4294,7 @@
  "column oauth_pending.client_id": {
   "default": null,
   "nullable": false,
-  "type": "character varying(50)"
+  "type": "character varying(2000)"
  },
  "column oauth_pending.code_challenge": {
   "default": null,

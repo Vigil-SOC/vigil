@@ -10,6 +10,12 @@ routes: the context path prefixes every router, and the SPA fallback turns a
 GET 404 into the app shell. ``mcp.oauth_enabled`` flips at runtime, so the SDK
 routes are built once and every request asks ``is_oauth_enabled()``; off, every
 OAuth path is a 404.
+
+Clients identify themselves by a client ID metadata document (advertised with
+``client_id_metadata_document_supported``) or, while
+``mcp.oauth_dynamic_registration`` is on, by ``/register``. That switch also
+flips at runtime: off, ``/register`` is a 404 and the server metadata leaves out
+``registration_endpoint``.
 """
 
 from __future__ import annotations
@@ -48,8 +54,17 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, Router, request_response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from core.auth.oauth_server import SCOPE, VigilOAuthProvider, request_address
-from core.integrations.mcp.surface import is_oauth_enabled, oauth_urls
+from core.auth.oauth_server import (
+    SCOPE,
+    VigilOAuthProvider,
+    request_address,
+    request_path,
+)
+from core.integrations.mcp.surface import (
+    dynamic_registration_enabled,
+    is_oauth_enabled,
+    oauth_urls,
+)
 from services.api.middleware.client_address import client_host
 from services.api.middleware.rate_limit import limiter
 
@@ -57,7 +72,8 @@ logger = logging.getLogger(__name__)
 
 AS_METADATA = "/.well-known/oauth-authorization-server"
 PRM_PREFIX = "/.well-known/oauth-protected-resource"
-ENDPOINTS = ("/authorize", "/token", "/register", "/revoke")
+REGISTRATION_PATH = "/register"
+ENDPOINTS = ("/authorize", "/token", REGISTRATION_PATH, "/revoke")
 # Also listed, unprefixed, as backend-served for the SPA fallback (main.py).
 ROOT_PREFIXES = (AS_METADATA, PRM_PREFIX) + ENDPOINTS
 
@@ -71,6 +87,9 @@ _LIMITS = {
 
 _REGISTRATION = ClientRegistrationOptions(
     enabled=True, valid_scopes=[SCOPE], default_scopes=[SCOPE]
+)
+_NO_REGISTRATION = ClientRegistrationOptions(
+    enabled=False, valid_scopes=[SCOPE], default_scopes=[SCOPE]
 )
 _REVOCATION = RevocationOptions(enabled=True)
 
@@ -88,6 +107,44 @@ def _metadata_route(path: str, handler) -> Route:
     return Route(
         path,
         endpoint=cors_middleware(handler.handle, ["GET", "OPTIONS"]),
+        methods=["GET", "OPTIONS"],
+    )
+
+
+def _server_metadata(
+    issuer: str, registration: ClientRegistrationOptions
+) -> OAuthMetadata:
+    """RFC 8414 metadata, with ``registration_endpoint`` only when it is offered.
+
+    The SDK's own document carries the issuer as a pydantic URL, which gains a
+    trailing slash the issuer does not have (RFC 8414 compares it exactly), and
+    advertises only the secret-based client auth Vigil never issues.
+    """
+    document = build_metadata(
+        AnyHttpUrl(issuer), None, registration, _REVOCATION
+    ).model_dump(mode="json", exclude_none=True)
+    document.update(
+        issuer=issuer,
+        token_endpoint_auth_methods_supported=["none"],
+        revocation_endpoint_auth_methods_supported=["none"],
+        authorization_response_iss_parameter_supported=True,
+        client_id_metadata_document_supported=True,
+    )
+    return OAuthMetadata.model_validate(document)
+
+
+def _server_metadata_route(issuer: str) -> Route:
+    """The metadata document, chosen per request by the registration switch."""
+    offered = MetadataHandler(_server_metadata(issuer, _REGISTRATION))
+    withheld = MetadataHandler(_server_metadata(issuer, _NO_REGISTRATION))
+
+    async def handle(request: Request) -> Response:
+        handler = offered if dynamic_registration_enabled() else withheld
+        return await handler.handle(request)
+
+    return Route(
+        AS_METADATA,
+        endpoint=cors_middleware(handle, ["GET", "OPTIONS"]),
         methods=["GET", "OPTIONS"],
     )
 
@@ -143,12 +200,9 @@ def _revoke_route(provider: VigilOAuthProvider) -> Route:
 
 
 def build_routes() -> list[Route]:
-    """The SDK's routes, with both documents restated from ``oauth_urls``.
-
-    The SDK's own documents carry the issuer as a pydantic URL, which gains a
-    trailing slash the issuer does not have (RFC 8414 compares it exactly), and
-    advertise only the secret-based client auth Vigil never issues. ``/revoke``
-    is replaced so a public client need not send ``client_secret``.
+    """The SDK's routes, with both documents restated from ``oauth_urls``
+    (see ``_server_metadata``). ``/revoke`` is replaced so a public client need
+    not send ``client_secret``.
     """
     urls = oauth_urls()
     issuer, resource = urls["issuer"], urls["resource"]
@@ -159,18 +213,8 @@ def build_routes() -> list[Route]:
         client_registration_options=_REGISTRATION,
         revocation_options=_REVOCATION,
     )
-    document = build_metadata(
-        AnyHttpUrl(issuer), None, _REGISTRATION, _REVOCATION
-    ).model_dump(mode="json", exclude_none=True)
-    document.update(
-        issuer=issuer,
-        token_endpoint_auth_methods_supported=["none"],
-        revocation_endpoint_auth_methods_supported=["none"],
-        authorization_response_iss_parameter_supported=True,
-    )
-    metadata = OAuthMetadata.model_validate(document)
     routes = [r for r in routes if r.path not in (AS_METADATA, REVOCATION_PATH)]
-    routes.append(_metadata_route(AS_METADATA, MetadataHandler(metadata)))
+    routes.append(_server_metadata_route(issuer))
     routes.append(_revoke_route(provider))
 
     (prm_route,) = create_protected_resource_routes(
@@ -236,6 +280,9 @@ class OAuthSurface:
             return
 
         path = scope["path"]
+        if path == REGISTRATION_PATH and not dynamic_registration_enabled():
+            await _json(404, {"detail": "Not Found"})(scope, receive, send)
+            return
         address = client_host(Request(scope))
         rate = _LIMITS.get(path)
         if rate is not None and scope.get("method") != "OPTIONS":
@@ -248,7 +295,9 @@ class OAuthSurface:
                 return
 
         bound = request_address.set(address)
+        bound_path = request_path.set(path)
         try:
             await self._routes()(scope, receive, send)
         finally:
+            request_path.reset(bound_path)
             request_address.reset(bound)

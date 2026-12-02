@@ -25,6 +25,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from core.auth.mcp_credential_service import authenticate
+from core.auth.oauth_server import SCOPE as OAUTH_SCOPE
 from core.auth.service_account import is_medic
 from core.cases.agent_closure import bound_credential
 from core.integrations.mcp.surface import (
@@ -102,12 +103,13 @@ def serve_at(app, gate: ASGIApp) -> None:
 
 def _challenge() -> str:
     """``Bearer``, naming the protected-resource document when OAuth is on so a
-    client can discover the authorization server (RFC 9728 §5.1). Built from the
-    configured base URL, never the request's Host."""
+    client can discover the authorization server (RFC 9728 §5.1), and the scope
+    to ask for (MCP 2026-07-28 scope selection). Built from the configured base
+    URL, never the request's Host."""
     if is_oauth_enabled():
         metadata = oauth_urls()["protected_resource_metadata"]
         if metadata:
-            return f'Bearer resource_metadata="{metadata}"'
+            return f'Bearer resource_metadata="{metadata}", scope="{OAUTH_SCOPE}"'
     return "Bearer"
 
 

@@ -3,7 +3,7 @@
 Vigil's own MCP server answers at `/mcp`. A client reaches it in one of two ways, and both stay supported:
 
 - **A personal API token** (`vgl_api_`, or an older `vgl_mcp_`). You mint it in Settings or with `python -m core.auth.mcp_token <username>`, and the client sends it as a bearer header. Use this for headless and CLI callers: scripts, CI, the Claude Code plugin's own server entry, and anything with no browser.
-- **OAuth.** The client starts from the URL alone. It discovers Vigil's authorization server, registers itself, and sends a person to Vigil's consent page. When the person approves, the client receives tokens. Use this for hosted connectors, which cannot hold a pasted token, and for interactive clients that would rather sign in.
+- **OAuth.** The client starts from the URL alone. It discovers Vigil's authorization server, identifies itself (see [How clients register](#how-clients-register)), and sends a person to Vigil's consent page. When the person approves, the client receives tokens. Use this for hosted connectors, which cannot hold a pasted token, and for interactive clients that would rather sign in.
 
 OAuth is off by default, and it stays off until an operator turns it on.
 
@@ -14,6 +14,8 @@ OAuth goes on only when all three of these hold. Vigil checks them each time a r
 1. **The MCP surface is open.** Settings → Integrations → Vigil MCP server, or `VIGIL_MCP_ENABLED`.
 2. **The public base URL is https or loopback.** That URL is `VIGIL_FRONTEND_URL`; unset, it falls back to the console on `localhost`, which counts as loopback. Under a sub-path deploy it carries the same prefix as `VIGIL_CONTEXT_PATH`, and it has no query or fragment. Plain `http` is accepted only for `localhost`, `127.0.0.1` and `::1`.
 3. **`mcp.oauth_enabled` is on.** Use the **OAuth for MCP clients** switch on the same panel. `VIGIL_MCP_OAUTH_ENABLED` sets the value an install boots with, and a value saved from Settings wins over it.
+
+**Allow dynamic client registration (deprecated)** on the same panel sets `mcp.oauth_dynamic_registration`. `VIGIL_MCP_OAUTH_DYNAMIC_REGISTRATION` sets the value an install boots with, and it defaults to true. Leave it on while any client you use still registers at `/register`. See [How clients register](#how-clients-register) for when to turn it off.
 
 If you switch it on while (1) or (2) does not hold, Vigil refuses and gives the reason. A value that was already stored, or set by the environment, has no effect until both hold. The panel then reads "OAuth is switched on but not in effect" and gives the reason.
 
@@ -28,7 +30,7 @@ Every URL comes from `VIGIL_FRONTEND_URL`, never from a request's `Host` header.
 | Server metadata | `{issuer}/.well-known/oauth-authorization-server` |
 | Resource metadata | `{issuer}/.well-known/oauth-protected-resource{context path}/mcp` |
 
-While OAuth is off, every OAuth path returns 404. A refused `/mcp` request then gets a bare `WWW-Authenticate: Bearer` header. While OAuth is on, that header also carries `resource_metadata="…"`, which is where a client begins discovery.
+While OAuth is off, every OAuth path returns 404. A refused `/mcp` request then gets a bare `WWW-Authenticate: Bearer` header. While OAuth is on, that header also carries `resource_metadata="…"`, which is where a client begins discovery, and `scope="mcp"`.
 
 ## The reverse-proxy rule
 
@@ -59,19 +61,83 @@ As a Caddy example with no context path, for `./start.sh`: there the console run
 
 Under a context path, `/mcp` and `/api` move under it (`/vigil/mcp`, `/vigil/api/*`) and the six OAuth paths stay at the root.
 
+Keep the `/register` route even with dynamic registration off. Vigil then answers it with a 404, and a client gets that rather than the console's HTML.
+
+## How clients register
+
+A client needs a `client_id` before it can send a person to `/authorize`. The MCP specification (revision 2026-07-28) gives clients this order, and they follow it:
+
+1. **A pre-registered `client_id`**, if the client was configured with one for this server. Vigil has no way to pre-register a client, so this step does not apply.
+2. **A client ID metadata document.** The `client_id` is an `https` URL, and the client publishes a JSON document about itself at that URL. Vigil fetches the document and treats it as the client's registration. Vigil advertises this with `"client_id_metadata_document_supported": true` in its server metadata. See [Client ID metadata documents](#client-id-metadata-documents).
+3. **Dynamic client registration** (RFC 7591). The client posts its name and redirect URIs to `/register` and receives a `client_id`. A client uses this only when the server does not advertise metadata documents.
+
+Metadata documents are the path the specification recommends. Dynamic registration is deprecated as of 2026-07-28. It stays in the specification for at least 12 months, so it can be removed no earlier than 2027-07-28.
+
+Vigil supports both. While **Allow dynamic client registration (deprecated)** is on, the server metadata carries `registration_endpoint` and `/register` works. Turn it off and `registration_endpoint` leaves the metadata and `/register` answers 404. Clients that already registered keep working, and so do their grants. Turn it off when every client you use connects with a metadata document; the `client_id` on its `oauth.grant_issued` entry is then an `https` URL. Keep it on for an install that cannot reach the internet (see below).
+
+Vigil plans to turn dynamic registration off by default for new installs once the common clients are confirmed to use metadata documents, and to remove it no earlier than 2027-07-28. An install's saved value is kept until then.
+
+## Client ID metadata documents
+
+A `client_id` that is an `https` URL is read as the address of a metadata document. Any other `client_id` is looked up among the dynamically registered clients, as before.
+
+Vigil fetches only a URL that:
+
+- uses `https`, on the default port;
+- has a path, and no fragment, query or user information;
+- names a host, not an IP address;
+- is at most 2,000 characters.
+
+### The fetch
+
+The Vigil backend fetches the document itself, over HTTPS:
+
+- It waits at most 5 seconds and reads at most 5 KB.
+- It does not follow redirects. A 3xx response refuses the client.
+- It refuses a host that resolves to a loopback, private, link-local, cloud-metadata or reserved address. It then connects to the address it checked, so a second DNS answer cannot change the target.
+
+The backend therefore needs outbound access on port 443 to each client's host, for example `claude.ai` for Claude. An air-gapped install cannot fetch documents. There, keep dynamic registration on, or use personal API tokens.
+
+### The cache
+
+Vigil keeps the document it fetched. How long a copy counts as fresh comes from the response's `Cache-Control: max-age` or `Expires`, held between 5 minutes and 24 hours. `no-store` or `no-cache` counts as 5 minutes, and a response with neither header stays fresh for 1 hour. When it refetches, Vigil sends the stored `ETag` or `Last-Modified`, so an unchanged document costs one 304.
+
+Only `/authorize` refetches, and only when its copy is stale. `/token`, refresh and `/revoke` use the stored copy, so a client's host being down stops new connections but not existing ones. After a fetch or a check fails, Vigil does not try that URL again for 60 seconds, unless you change the redirect allowlist or the trusted client IDs in the meantime: then the next try goes through at once.
+
+The first successful fetch writes `oauth.client_metadata_fetched` on the trail. A later fetch that changes the client's name or redirect URIs writes it again.
+
+### What the document must hold
+
+Vigil refuses the client if the document fails any of these checks:
+
+- It is a JSON object.
+- Its `client_id` equals the URL it was fetched from, byte for byte. A trailing slash, a change of case or a different percent-encoding is a mismatch.
+- It has `client_name` and `redirect_uris`.
+- It lists at most 10 redirect URIs, each at most 2,000 characters, none with a fragment, and each loopback or `https`.
+- `token_endpoint_auth_method` is absent or `none`. Every client is public and uses PKCE (S256), so a document that asks for `private_key_jwt` or a client secret is refused.
+- `grant_types`, if present, includes `authorization_code`, and `response_types`, if present, includes `code`.
+- `scope`, if present, includes `mcp`.
+- Its redirect URIs pass the trust rule below.
+
+A refusal writes `oauth.client_metadata_refused` on the trail with the reason, and the client gets no consent page.
+
+The `redirect_uri` in each request must be one the document lists. A loopback URI matches on any port, as it does for a registered client.
+
 ## Redirect URIs: the allowlist
 
-A client registers the redirect URIs it will use, and Vigil accepts only two kinds:
+A client names the redirect URIs it will use, in its metadata document or when it registers. Vigil accepts only two kinds:
 
 - **Loopback**: `http` or `https` on `localhost`, `127.0.0.1` or `::1`, on any port. Desktop and CLI clients use these, and they need no setup.
 - **The URIs an operator allows**, matched exactly. The list is `mcp.oauth_redirect_allowlist`, under **Redirect URIs allowed** on the Vigil MCP server panel. It starts empty, and no vendor's callback is built in. Each entry must be an absolute `https` URI with no fragment, and the list holds up to 50.
 
-A URI with a fragment is refused even on loopback. Vigil refuses any other registration with `invalid_client_metadata`. The refusal goes on the audit trail as `oauth.client_registration_refused`, with the `redirect_uri` as Vigil parsed it (host lowercased), which is the string to allow. To let that client in:
+The same rule applies to both kinds of client. A metadata document passes only if every redirect URI it lists is loopback or allowed, unless its `client_id` is a trusted client ID (below).
+
+A URI with a fragment is refused even on loopback. Vigil refuses a registration that names any other URI with `invalid_client_metadata`, and refuses a metadata document that lists one. The refusal goes on the audit trail as `oauth.client_registration_refused` or `oauth.client_metadata_refused`, with the `redirect_uri` as Vigil parsed it (host lowercased), which is the string to allow. To let that client in:
 
 1. Find the refusal. The panel lists up to 10 recently refused URIs (newest first, from the last 30 days, leaving out any already allowed) under the allowlist field, and Settings › Audit shows each entry ("Refused an OAuth client's redirect URI … allow it in mcp.oauth_redirect_allowlist").
 2. Check that the URI belongs to the client you mean to allow.
 3. Click **Allow** next to it, or paste it into the field.
-4. Have the client connect again. Its next registration succeeds.
+4. Have the client connect again. Its next registration, or its next metadata document check, succeeds.
 
 If you later remove a URI from the list, a client already registered with it can no longer use it.
 
@@ -84,11 +150,23 @@ The published callbacks of common hosted clients are listed below as equals, so 
 
 Claude Code, MCP Inspector, the MCP SDKs and other local clients use loopback, so they need no entry.
 
+### Trusted client IDs
+
+For a hosted client that publishes a metadata document, you can trust the client instead of each callback. The list is `mcp.oauth_client_id_allowlist`, under **Trusted client IDs** on the same panel. Each entry is a `client_id` URL, matched exactly, and must be an absolute `https` URL. The list starts empty and holds up to 50.
+
+When a document's `client_id` is on the list, Vigil accepts its `https` redirect URIs without listing each one. The document's other checks still apply, and so does the request's own `redirect_uri` check. A trusted client ID covers only that document; a client that registers at `/register` still needs its redirect URIs allowed.
+
+Taking a client ID off the list takes effect on the next request. The stored document stays, but its `https` redirect URIs that are not on the redirect allowlist stop counting, so the client can no longer start a new authorization with them. Grants it already holds keep working until you revoke them.
+
+The panel lists recently refused client IDs with an **Allow** button, as it does for redirect URIs. Before you allow one, open the URL and check that the document belongs to the client you mean to trust. Trusting a client ID trusts whoever controls that URL, and any redirect URI they later add to it.
+
 ## Connecting a client
 
 1. The client calls `/mcp` and receives a 401 whose header names the protected-resource document. That document names the issuer, and the issuer's metadata names the endpoints.
-2. The client registers at `/register`. Every client is public: Vigil issues no client secret and requires PKCE (S256). Vigil holds at most 1,000 clients, and each client may register at most 10 redirect URIs.
+2. The client identifies itself. A client that supports metadata documents sends its document's URL as the `client_id`, and Vigil fetches and checks the document at `/authorize` (see [Client ID metadata documents](#client-id-metadata-documents)). Any other client registers at `/register` first, if dynamic registration is on. Every client is public: Vigil issues no client secret and requires PKCE (S256). Each client may name at most 10 redirect URIs.
 3. The client sends the person's browser to `/authorize`, which forwards it to the console's consent page. The person signs in if they need to, then sees the client's name and where it returns to, and approves or denies.
+   - For a metadata-document client, the page also reads "Identity published by" and the `client_id` host. Check that the host is the client you expect.
+   - When every redirect URI the client names is loopback, the page warns: "This app runs on your computer. Approve only if you started it just now." Any program on a computer can claim to be a local client, so approve only a sign-in you started.
    - Approving is minting a credential for yourself, so the token-minting rules apply. A service account cannot approve. A person outside their confirmation window is asked to confirm it's them first.
    - Denying returns `error=access_denied` to the client.
 4. The client exchanges the code at `/token`. It receives a `vgl_oat_` access token and a `vgl_ort_` refresh token, and calls `/mcp` as the person who approved, with that person's role.
@@ -109,7 +187,11 @@ claude mcp login vigil
 | Access token (`vgl_oat_`) | 1 hour, and never past the grant |
 | Grant | the holder's token lifetime under the token policy, at most 90 days |
 | Each refresh | rotates both tokens |
-| Registered client with no grant and no pending request | deleted after 30 days unused |
+| Metadata document copy | fresh for its `max-age` or `Expires`, held between 5 minutes and 24 hours (1 hour with no cache headers); refetched only at `/authorize` |
+| Failed or refused document | not tried again for 60 seconds, or until an allow list changes |
+| Client (registered, or from a document) with no grant and no pending request | deleted after 30 days unused |
+
+Vigil holds at most 1,000 dynamically registered clients and, separately, at most 1,000 clients from metadata documents.
 
 The limits below apply per client address:
 
@@ -120,11 +202,11 @@ The limits below apply per client address:
 | `/revoke` | 30 per minute |
 | `/authorize` | 60 per minute |
 
-When a client goes over a limit, Vigil answers 429 with `Retry-After: 60`.
+When a client goes over a limit, Vigil answers 429 with `Retry-After: 60`. Document fetches have no limit of their own: they happen only at `/authorize`, within its limit.
 
 ## A grant is a token
 
-A grant is a row in the same table as personal API tokens. It appears in Settings › Team & access under **API tokens** (and **All API tokens** for a `users.write` holder), labelled with the client's name and marked **Connected app**. It can be revoked but not rotated.
+A grant is a row in the same table as personal API tokens. It appears in Settings › Team & access under **API tokens** (and **All API tokens** for a `users.write` holder), labelled with the client's name and marked **Connected app**. For a metadata-document client, the `client_id` host appears next to the name. It can be revoked but not rotated.
 
 A grant ends when any of the following happens:
 
@@ -139,4 +221,4 @@ After a grant ends, its access token gets a 401 at `/mcp` and its refresh token 
 
 ## On the audit trail
 
-Registration, consent, the grant and refresh reuse each write an entry. [The audit trail page](audit-trail.md#oauth-on-the-mcp-surface) lists them. A tool call through a grant acts as the person who approved it, and the trail names that person; case handoff and closure entries also carry the grant's `credential_id`.
+Registration, a metadata document's fetch or refusal, consent, the grant and refresh reuse each write an entry. [The audit trail page](audit-trail.md#oauth-on-the-mcp-surface) lists them. A tool call through a grant acts as the person who approved it, and the trail names that person; case handoff and closure entries also carry the grant's `credential_id`.
