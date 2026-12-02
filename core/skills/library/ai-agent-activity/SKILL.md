@@ -49,7 +49,8 @@ returns.
 
 The convention carries no acting identity. Who the agent acted as comes from the
 identity provider's sign-in logs or the MCP server's authentication logs --
-through the telemetry search, or the identity tools this run holds -- joined to
+through the telemetry search, or the identity tools this run holds, whose lookup
+reads an app identity (service principal) as it reads a person -- joined to
 the spans on client address, MCP session, service account or time.
 
 ## Metadata only
