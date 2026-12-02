@@ -87,7 +87,7 @@ function wellFormed(type: EntityType, value: string): boolean {
 // The inverse of `key`: what an operator hands the run modal, and the only shape
 // a subject arrives in. Split on the first colon rather than every one, because a
 // url value carries its own. An unknown type is refused instead of coerced -- the
-// closed set is what stops a typo minting an eleventh kind of entity.
+// closed set is what stops a typo minting a twelfth kind of entity.
 export function parseKey(raw: string): Entity | undefined {
   const at = raw.indexOf(":");
   if (at < 1) return undefined;
@@ -144,10 +144,44 @@ function typeForKey(name: string): EntityType | undefined {
   return KEYS.find(([, pattern]) => pattern.test(name))?.[0];
 }
 
+// An AI agent is named by two fields of one row or bucket, and the walk below
+// keeps only the last field name, so it is minted here, before descending. Paths
+// are matched whole, with or without the prefix a SIEM adds: ECS `agent.*` (the
+// log shipper), `gen_ai.agent.id` (a per-run id in some frameworks) and
+// `user_agent` never match. Only a row carrying a `gen_ai.*` field mints, or every
+// APM document with a `service.name` would be an agent.
+const SERVICE_NAME = /^(?:resource\.)?(?:attributes\.)?service\.name$/;
+const AGENT_NAME = /^(?:span\.)?(?:attributes\.)?gen_ai\.agent\.name$/;
+const GEN_AI = /(?:^|\.)gen_ai\./;
+const AGENT_DEPTH = 4; // deep enough for resource.attributes.service.name nested
+
+function scalars(obj: object, prefix = "", depth = 0, out = new Map<string, string>()): Map<string, string> {
+  for (const [field, value] of Object.entries(obj)) {
+    const path = prefix + field;
+    if (typeof value === "string" || typeof value === "number") out.set(path, trimEdges(String(value)));
+    else if (value !== null && typeof value === "object" && !Array.isArray(value) && depth < AGENT_DEPTH) {
+      scalars(value, `${path}.`, depth + 1, out);
+    }
+  }
+  return out;
+}
+
+function agentOf(obj: object): Entity[] {
+  const fields = scalars(obj);
+  const paths = [...fields.keys()];
+  if (!paths.some((path) => GEN_AI.test(path))) return [];
+  const pick = (pattern: RegExp): string =>
+    fields.get(paths.find((path) => pattern.test(path) && wellFormed("agent", fields.get(path)!)) ?? "") ?? "";
+  const service = pick(SERVICE_NAME);
+  if (service === "") return [];
+  const agent = pick(AGENT_NAME);
+  return [{ type: "agent", value: normalize("agent", agent === "" ? service : `${service}/${agent}`) }];
+}
+
 export function fromPayload(payload: unknown, name = ""): Entity[] {
   if (Array.isArray(payload)) return payload.flatMap((item) => fromPayload(item, name));
   if (payload !== null && typeof payload === "object") {
-    return Object.entries(payload).flatMap(([field, value]) => fromPayload(value, field));
+    return [...agentOf(payload), ...Object.entries(payload).flatMap(([field, value]) => fromPayload(value, field))];
   }
   if (typeof payload !== "string" && typeof payload !== "number") return [];
 
