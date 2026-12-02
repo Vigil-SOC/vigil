@@ -5,7 +5,8 @@
 #   vigil-support.sh [--mode native|compose|desktop|helm] [--state-dir DIR] [--since DAYS]
 #                    [--release NAME] [--namespace NS]   (the last two: --mode helm only)
 #                    [--medic]
-#   vigil-support.sh survey [--mode compose]   (a deployment survey, no bundle)
+#   vigil-support.sh survey [--mode compose|helm] [--release NAME --namespace NS]
+#                                               (a deployment survey, no bundle)
 #
 # Exit 0: a bundle (survey: a survey file) was written. Exit 1: none was.
 
@@ -95,7 +96,7 @@ while [ $# -gt 0 ]; do
         continue
         ;;
     -h | --help)
-        sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
         exit 0
         ;;
     --medic)
@@ -146,7 +147,7 @@ fi
 [ "$HELM_REQ" = 1 ] && [ -n "$STATE_ARG" ] && die "--state-dir does not apply to --mode helm"
 if [ "$SURVEY" = 1 ]; then
     { [ -n "$STATE_ARG" ] || [ "$SINCE_SET" = 1 ] || [ "$MEDIC" = 1 ]; } && die "survey takes --mode only"
-    case $MODE_ARG in '' | compose) ;; *) die "survey does not cover --mode $MODE_ARG yet (Compose only)" ;; esac
+    case $MODE_ARG in '' | compose | helm) ;; *) die "survey does not cover --mode $MODE_ARG yet (Compose and Helm only)" ;; esac
 fi
 
 OUTDIR=$(pwd -P)
@@ -477,6 +478,7 @@ find_checkout() {
 # Helm is chosen with --mode helm only, never probed: a stray kubeconfig on a
 # Docker host would otherwise be contacted. HELM_RELS lists the Vigil releases as
 # name, namespace, chart and app version, tab separated.
+HELM_LAB='pgadmin|splunk' # the lab components: named, never read for privileges
 HELM_RELS=$WORK/helm-releases.txt
 HELM_WHY=
 HELM_TOOL_WHY=
@@ -650,12 +652,16 @@ END { flush() }'
 
 # The survey file from the rows and the runtime facts. Env: S_ROWS S_IMG S_NAMES
 # S_NETS S_PORTS S_EXCL (files), S_CSTATE S_PSTATE S_XSTATE (ok, or a reason).
-SURVEY_JSON='
+# awk helpers both survey builders share: JSON strings, booleans, an unread list.
+SURVEY_FNS='
 function q(s) { gsub(/[^ -~]/, "?", s); gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return "\"" s "\"" }
 function qn(s) { return s == "" ? "null" : q(s) }
 function tf(x) { return x ? "true" : "false" }
-function lst(s, k,   i, r) { r = ""; for (i = 1; i <= cnt[s, k]; i++) r = r (i > 1 ? ", " : "") q(it[s, k, i]); return "[" r "]" }
 function absent(st) { return "{\"state\": \"not_collected\", \"reason\": " q(st) "}" }
+'
+
+SURVEY_JSON='
+function lst(s, k,   i, r) { r = ""; for (i = 1; i <= cnt[s, k]; i++) r = r (i > 1 ? ", " : "") q(it[s, k, i]); return "[" r "]" }
 function nonroot(u, img,   x) {
     x = u
     if (x == "") { if (!(img in have)) return "null"; x = iu[img] } # the image own USER
@@ -862,7 +868,7 @@ survey() {
     S_VERSION=$VERSION S_UTC=$CREATED S_ELEV=$_elev S_HOST=$_host S_WSL=$_wsl \
         S_ROWS=$S/rows S_IMG=$S/img S_NAMES=$S/names S_NETS=$S/nets S_PORTS=$S/ports S_EXCL=$S/excl \
         S_CSTATE=$C_STATE S_PSTATE=$P_STATE S_XSTATE=$X_STATE \
-        awk "$SURVEY_JSON" </dev/null >"$S/out.json" || die "cannot build the survey"
+        awk "$SURVEY_FNS$SURVEY_JSON" </dev/null >"$S/out.json" || die "cannot build the survey"
     cp "$S/out.json" "$OUT" || die "cannot write $OUT"
     # under sudo the file goes to the invoking user, as the bundle does
     [ -n "${SUDO_UID:-}" ] && [ -n "${SUDO_GID:-}" ] && { chown "$SUDO_UID:$SUDO_GID" "$OUT" 2>/dev/null || echo "survey: the file is root-owned; read it with sudo"; }
@@ -871,6 +877,251 @@ survey() {
     echo "It lists how this install's containers are declared and which ports are bound, an attack-surface map: keep it as private as a credential. No environment value, secret or file content is in it. Nothing is uploaded."
     case "$C_STATE $P_STATE $X_STATE" in
     *needs_elevation*) echo "Docker refused this user: some lists are marked not_collected. Re-run with sudo: sudo sh $0 survey" ;;
+    esac
+    return 0
+}
+
+# --- deployment survey, Helm -------------------------------------------------
+
+# The same file for a Helm release (README.md, "Deployment survey"), read from the
+# cluster by name: workloads, Services, NetworkPolicies, RoleBindings and the
+# namespace's labels. Only the fields the go-templates below name are ever
+# printed, so no env value, Secret or ConfigMap name reaches this script. Never
+# run here: `kubectl get secrets`, `helm get values`, `helm get manifest`.
+
+# Pod, container and volume facts of one workload list: P (workload and pod
+# level), V (a hostPath volume), C/I (container, init container). "~~" is a tab.
+HELM_TPL_WORKLOADS='
+{{define "c"}}{{.name}}~~{{.image}}~~
+{{with .securityContext}}{{.runAsUser}}{{end}}~~{{with .securityContext}}{{.runAsNonRoot}}{{end}}~~
+{{with .securityContext}}{{.privileged}}{{end}}~~{{with .securityContext}}{{.allowPrivilegeEscalation}}{{end}}~~
+{{with .securityContext}}{{.readOnlyRootFilesystem}}{{end}}~~
+{{with .securityContext}}{{with .capabilities}}{{range $i, $c := .add}}{{if $i}},{{end}}{{$c}}{{end}}{{end}}{{end}}~~
+{{with .securityContext}}{{with .capabilities}}{{range $i, $c := .drop}}{{if $i}},{{end}}{{$c}}{{end}}{{end}}{{end}}~~
+{{with .securityContext}}{{with .seccompProfile}}{{.type}}{{end}}{{end}}~~
+{{with .securityContext}}{{with .seccompProfile}}{{.localhostProfile}}{{end}}{{end}}~~
+{{range $i, $m := .volumeMounts}}{{if $i}},{{end}}{{$m.name}}={{$m.readOnly}}{{end}}{{"\n"}}{{end}}
+{{range .items}}{{$t := .spec.template}}{{if .spec.jobTemplate}}{{$t = .spec.jobTemplate.spec.template}}{{end}}{{$p := $t.spec}}
+P~~{{.metadata.name}}~~{{$p.serviceAccountName}}~~{{$p.hostNetwork}}~~{{$p.hostPID}}~~{{$p.hostIPC}}~~
+{{with $p.securityContext}}{{.runAsUser}}{{end}}~~{{with $p.securityContext}}{{.runAsNonRoot}}{{end}}~~
+{{with $p.securityContext}}{{with .seccompProfile}}{{.type}}{{end}}{{end}}~~
+{{with $p.securityContext}}{{with .seccompProfile}}{{.localhostProfile}}{{end}}{{end}}~~
+{{with $t.metadata}}{{range $k, $v := .labels}}{{$k}}={{$v}} {{end}}{{end}}{{"\n"}}
+{{range $p.volumes}}{{$vn := .name}}{{with .hostPath}}V~~{{$vn}}~~{{.path}}{{"\n"}}{{end}}{{end}}
+{{range $p.initContainers}}I~~{{template "c" .}}{{end}}{{range $p.containers}}C~~{{template "c" .}}{{end}}{{end}}'
+
+# T a Service, S one of its ports.
+HELM_TPL_SERVICES='
+{{range .items}}{{$n := .metadata.name}}{{$ty := .spec.type}}T~~{{$n}}~~{{$ty}}{{"\n"}}
+{{range .spec.ports}}S~~{{$n}}~~{{$ty}}~~{{.port}}~~{{.nodePort}}~~{{.protocol}}{{"\n"}}{{end}}{{end}}'
+
+# N a policy, L a matchLabels pair, E a matchExpressions entry: the selector as data.
+HELM_TPL_NETPOLS='
+{{range .items}}{{$n := .metadata.name}}N~~{{$n}}~~{{range $i, $t := .spec.policyTypes}}{{if $i}},{{end}}{{$t}}{{end}}{{"\n"}}
+{{with .spec.podSelector}}{{range $k, $v := .matchLabels}}L~~{{$n}}~~{{$k}}~~{{$v}}{{"\n"}}{{end}}
+{{range .matchExpressions}}E~~{{$n}}~~{{.key}}~~{{.operator}}~~{{range $i, $v := .values}}{{if $i}},{{end}}{{$v}}{{end}}{{"\n"}}{{end}}{{end}}{{end}}'
+
+# B a binding's ServiceAccount subject.
+HELM_TPL_BINDINGS='
+{{range .items}}{{$b := .metadata.name}}{{$bn := .metadata.namespace}}{{$rk := .roleRef.kind}}{{$rn := .roleRef.name}}
+{{range .subjects}}{{if eq .kind "ServiceAccount"}}B~~{{$b}}~~{{$rk}}~~{{$rn}}~~{{.name}}~~{{.namespace}}~~{{$bn}}{{"\n"}}{{end}}{{end}}{{end}}'
+
+HELM_TPL_PODS='{{range .items}}O~~{{index .metadata.labels "app.kubernetes.io/component"}}~~{{.status.phase}}{{"\n"}}{{end}}'
+HELM_TPL_NS='{{range $k, $v := .metadata.labels}}{{$k}}~~{{$v}}{{"\n"}}{{end}}'
+
+# kget NAME TEMPLATE kubectl-args...   Runs `kubectl get ... -o go-template-file` into
+# $S/NAME. K_STATE: ok, or why not (timed_out is 124 only; a forbidden answer is
+# refused, as sudo would not help).
+kget() {
+    _kn=$1
+    _kt=$2
+    shift 2
+    printf '%s' "$_kt" | tr -d '\n' | sed "s/~~/$(printf '\t')/g" >"$S/$_kn.tpl"
+    ITEM=$((ITEM + 1))
+    run_limited 30 "$RAW/$ITEM" kubectl "$@" -o "go-template-file=$S/$_kn.tpl"
+    if [ "$RC" = 0 ]; then
+        K_STATE=ok
+        sed 's/<no value>//g' "$RAW/$ITEM.out" >"$S/$_kn"
+    else
+        K_STATE=refused
+        [ "$RC" = 124 ] && K_STATE=timed_out
+        _e=$(err_line "$RAW/$ITEM")
+        echo "survey: kubectl get ($_kn) failed: ${_e:-exit $RC}" >&2
+    fi
+}
+
+SURVEY_HELM_JSON='
+function gl(s,   n, a, i, r) { n = split(s, a, ","); r = ""; for (i = 1; i <= n; i++) if (a[i] != "") r = r (r == "" ? "" : ", ") q(a[i]); return "[" r "]" }
+function lmap(s,   n, a, i, r, k, v) { n = split(s, a, " "); r = ""; for (i = 1; i <= n; i++) { k = a[i]; v = k; sub(/=.*/, "", k); sub(/^[^=]*=/, "", v); r = r (r == "" ? "" : ", ") q(k) ": " q(v) } return "{" r "}" }
+function list(st, c, body) { if (st != "ok") return absent(st); return c ? "[\n    " body "\n  ]" : "[]" }
+function seccomp(t, l) { return t == "RuntimeDefault" ? "default" : t == "Unconfined" ? "unconfined" : t == "Localhost" ? (l != "" ? l : "localhost") : "unset" }
+BEGIN {
+    FS = "\t"; sep = ",\n    "
+    ns = ENVIRON["S_NS"]
+    # containers: P sets the workload, V its hostPath volumes, C/I follow it
+    while ((getline l < ENVIRON["S_WORK"]) > 0) {
+        n = split(l, f, "\t")
+        if (f[1] == "P") {
+            w = f[2]; worder[++nw] = w; sa[w] = f[3] != "" ? f[3] : "default"; hn[w] = f[4]; hp[w] = f[5]; hi[w] = f[6]
+            pu[w] = f[7]; pn[w] = f[8]; ps[w] = f[9]; pl[w] = f[10]; lab[w] = f[11]; sub(/ +$/, "", lab[w]); sas[sa[w]] = 1
+            comp[w] = ""; m = split(lab[w], la, " ")
+            for (i = 1; i <= m; i++) if (la[i] ~ /^app\.kubernetes\.io\/component=/) { comp[w] = la[i]; sub(/^[^=]*=/, "", comp[w]) }
+        } else if (f[1] == "V") hv[w, f[2]] = f[3]
+        else if (f[1] == "C" || f[1] == "I") {
+            k = ++nc[w]; cf[w, k] = l
+        }
+    }
+    nlab = split(ENVIRON["S_LAB"], lab_ex, "|")
+    for (i = 1; i <= nlab; i++) lab_ok[lab_ex[i]] = 1
+    # pod phases of the lab components
+    while ((getline l < ENVIRON["S_PODS"]) > 0) { split(l, f, "\t"); if (f[1] == "O") { if (!(f[2] in ph) || f[3] == "Running") ph[f[2]] = f[3] } }
+    printf "{\n  \"format\": \"vigil-deployment-survey\",\n  \"format_version\": 1,\n  \"vigil_version\": %s,\n", q(ENVIRON["S_VERSION"])
+    printf "  \"mode\": \"helm\",\n  \"collected_utc\": %s,\n  \"elevated\": false,\n  \"cluster\": %s,\n  \"namespace\": %s,\n", q(ENVIRON["S_UTC"]), q(ENVIRON["S_CLUSTER"]), q(ns)
+    body = ""; c = 0; xb = ""; xc = 0
+    for (j = 1; j <= nw; j++) {
+        w = worder[j]
+        if (comp[w] in lab_ok) {
+            st = ENVIRON["S_PSTATE"] != "ok" ? "unknown" : (comp[w] in ph) ? tolower(ph[comp[w]]) : "no pods"
+            xb = xb (xc++ ? sep : "") "{\"container\": " q(w) ", \"state\": " q(st) "}"
+            continue
+        }
+        for (k = 1; k <= nc[w]; k++) {
+            split(cf[w, k], f, "\t")
+            # f: kind name image user nonroot priv ape ro add drop sectype seclocal mounts
+            u = f[4] != "" ? f[4] : pu[w]; nr = f[5] != "" ? f[5] : pn[w]
+            if (u ~ /^[0-9]+$/) rn = tf(u + 0 > 0); else if (nr == "true") rn = "true"; else rn = "null"
+            stp = f[11] != "" ? f[11] : ps[w]; stl = f[11] != "" ? f[12] : pl[w]
+            mounts = ""; sock = 0; m = split(f[13], mo, ",")
+            for (i = 1; i <= m; i++) {
+                vn = mo[i]; sub(/=.*/, "", vn)
+                if (!((w, vn) in hv)) continue
+                src = hv[w, vn]; ro = mo[i] ~ /=true$/
+                mounts = mounts (mounts == "" ? "" : ", ") "{\"source\": " q(src) ", \"read_only\": " tf(ro) "}"
+                if (src ~ /(docker|podman)\.sock$/) sock = 1
+            }
+            dg = f[3] ~ /@sha256:[0-9a-f]+/ ? f[3] : ""; if (dg != "") { sub(/^[^@]*@/, "", dg); sub(/[^0-9a-f:].*$/, "", dg) }
+            body = body (c++ ? sep : "") "{\"workload\": " q(w) ", \"container\": " q(f[2]) ", \"image\": " qn(f[3]) ", \"image_digest\": " qn(dg) ", \"user\": " q(u) ", \"run_as_non_root\": " rn ", "
+            body = body "\"privileged\": " tf(f[6] == "true") ", \"allow_privilege_escalation\": " tf(f[7] != "false") ", \"caps_add\": " gl(f[9]) ", \"caps_drop\": " gl(f[10]) ", \"seccomp\": " q(seccomp(stp, stl)) ", \"read_only_root\": " tf(f[8] == "true") ", "
+            body = body "\"host_network\": " tf(hn[w] == "true") ", \"host_pid\": " tf(hp[w] == "true") ", \"host_ipc\": " tf(hi[w] == "true") ", \"host_mounts\": [" mounts "], \"docker_socket_mount\": " tf(sock) ", \"networks\": null, \"labels\": " lmap(lab[w]) "}"
+        }
+    }
+    printf "  \"containers\": %s", list(ENVIRON["S_CSTATE"], c, body)
+    sb = ""; sc = 0; pb = ""; pc = 0
+    while ((getline l < ENVIRON["S_SVC"]) > 0) {
+        split(l, f, "\t")
+        if (f[1] == "T") { sb = sb (sc++ ? sep : "") "{\"name\": " q(f[2]) ", \"type\": " q(f[3]) "}"; continue }
+        if (f[1] != "S" || (f[3] != "NodePort" && f[3] != "LoadBalancer")) continue
+        p = f[3] == "NodePort" ? f[5] : f[4]
+        if (p !~ /^[0-9]+$/) continue
+        pb = pb (pc++ ? sep : "") "{\"owner\": " q(f[2]) ", \"port\": " (p + 0) ", \"proto\": " q(tolower(f[6])) ", \"bind\": \"0.0.0.0\"}"
+    }
+    printf ",\n  \"services\": %s,\n  \"ports\": %s", list(ENVIRON["S_SSTATE"], sc, sb), list(ENVIRON["S_SSTATE"], pc, pb)
+    printf ",\n  \"excluded_containers\": %s", list(ENVIRON["S_CSTATE"], xc, xb)
+    # netpols: one entry per policy, its selector as recorded
+    while ((getline l < ENVIRON["S_NP"]) > 0) {
+        split(l, f, "\t"); t = f[1]; nm = f[2]
+        if (t == "N") { norder[++nn] = nm; npt[nm] = f[3] }
+        else if (t == "L") { nl[nm] = nl[nm] (nl[nm] == "" ? "" : ", ") q(f[3]) ": " q(f[4]) }
+        else if (t == "E") { ne[nm] = ne[nm] (ne[nm] == "" ? "" : ", ") "{\"key\": " q(f[3]) ", \"operator\": " q(f[4]) ", \"values\": " gl(f[5]) "}" }
+    }
+    body = ""
+    for (j = 1; j <= nn; j++) {
+        nm = norder[j]
+        body = body (j > 1 ? sep : "") "{\"name\": " q(nm) ", \"policy_types\": " gl(npt[nm]) ", \"pod_selector\": {\"match_labels\": {" nl[nm] "}, \"match_expressions\": [" ne[nm] "]}}"
+    }
+    printf ",\n  \"netpols\": %s", list(ENVIRON["S_NSTATE"], nn, body)
+    # roles: bindings of a ServiceAccount some pod of the release runs as
+    body = ""; c = 0
+    for (kk = 1; kk <= 2; kk++) {
+        bk = kk == 1 ? "RoleBinding" : "ClusterRoleBinding"
+        while ((getline l < ENVIRON[kk == 1 ? "S_RB" : "S_CRB"]) > 0) {
+            split(l, f, "\t")
+            if (f[1] != "B") continue
+            sn = f[6] != "" ? f[6] : f[8]
+            if (sn != ns || !(f[5] in sas)) continue
+            body = body (c++ ? sep : "") "{\"binding\": " q(f[2]) ", \"binding_kind\": " q(bk) ", \"role\": " q(f[4]) ", \"role_kind\": " q(f[3]) ", \"service_account\": " q(f[5]) ", \"scope\": " q(kk == 2 ? "cluster" : "namespace") "}"
+        }
+    }
+    printf ",\n  \"roles\": %s", list(ENVIRON["S_RSTATE"], c, body)
+    if (ENVIRON["S_LSTATE"] != "ok") printf ",\n  \"ns_labels\": %s", absent(ENVIRON["S_LSTATE"])
+    else {
+        body = ""
+        while ((getline l < ENVIRON["S_NSL"]) > 0) {
+            split(l, f, "\t")
+            if (f[1] ~ /^pod-security\.kubernetes\.io\//) body = body (body == "" ? "" : ", ") q(f[1]) ": " q(f[2])
+        }
+        printf ",\n  \"ns_labels\": {%s}", body
+    }
+    printf "\n}\n"
+}'
+
+survey_helm() {
+    S=$WORK/survey
+    mkdir "$S"
+    # The release: helm list found it, else (list forbidden) the names the user gave.
+    FALLBACK=0
+    if [ "$N_INSTALLS" = 1 ]; then
+        IFS='	' read -r HELM_REL HELM_NS _ <"$HELM_RELS"
+    elif [ -n "$REL_ARG" ] && [ -n "$NS_ARG" ] && [ "${HELM_WHY#needs elevation}" != "$HELM_WHY" ]; then
+        HELM_REL=$REL_ARG
+        HELM_NS=$NS_ARG
+        FALLBACK=1
+        echo "survey: helm list is forbidden; reading release $HELM_REL in namespace $HELM_NS by its labels" >&2
+    else
+        die "no Vigil release found (${HELM_WHY:-no vigil-* chart among the releases listed}; --release NAME --namespace NS name one by hand)"
+    fi
+    [ "${#HELM_NS}" -le 253 ] || die "namespace name longer than 253 characters"
+    # The kube context names the cluster; EKS and GKE contexts hold : / @ and _.
+    _ctx=$(kubectl config current-context 2>/dev/null)
+    case $_ctx in
+    '' | *[!A-Za-z0-9._:/@-]*) die "the kubectl context name must be letters, digits and . - _ : / @ (and set); rename it with: kubectl config rename-context OLD NEW" ;;
+    esac
+    [ "${#_ctx}" -le 253 ] || die "the kubectl context name is longer than 253 characters; rename it with: kubectl config rename-context OLD NEW"
+
+    _sel="app.kubernetes.io/instance=$HELM_REL"
+    _lab=$(echo "$HELM_LAB" | tr '|' ',')
+    : >"$S/work" && : >"$S/svc" && : >"$S/np" && : >"$S/pods" && : >"$S/rb" && : >"$S/crb" && : >"$S/nsl"
+    # Declared settings: a failed kind marks the whole list, never a partial one.
+    C_STATE=ok
+    for _k in deployments statefulsets jobs cronjobs; do
+        kget "w-$_k" "$HELM_TPL_WORKLOADS" -n "$HELM_NS" get "$_k" -l "$_sel"
+        if [ "$K_STATE" = ok ]; then cat "$S/w-$_k" >>"$S/work"; elif [ "$C_STATE" = ok ]; then C_STATE=$K_STATE; fi
+    done
+    kget svc "$HELM_TPL_SERVICES" -n "$HELM_NS" get services -l "$_sel"
+    S_STATE=$K_STATE
+    kget np "$HELM_TPL_NETPOLS" -n "$HELM_NS" get networkpolicies
+    N_STATE=$K_STATE
+    # Lab pods only name the state of the excluded workloads.
+    kget pods "$HELM_TPL_PODS" -n "$HELM_NS" get pods -l "$_sel,app.kubernetes.io/component in ($_lab)"
+    P_STATE=$K_STATE
+    # Bindings: both kinds or neither.
+    R_STATE=ok
+    kget rb "$HELM_TPL_BINDINGS" -n "$HELM_NS" get rolebindings
+    [ "$K_STATE" = ok ] || R_STATE=$K_STATE
+    kget crb "$HELM_TPL_BINDINGS" get clusterrolebindings
+    [ "$K_STATE" = ok ] || R_STATE=$K_STATE
+    [ "$C_STATE" = ok ] || R_STATE=$C_STATE # no pods read, no service accounts to match
+    [ "$R_STATE" = ok ] || R_STATE=$([ "$R_STATE" = timed_out ] && echo timed_out || echo refused)
+    kget nsl "$HELM_TPL_NS" get namespace "$HELM_NS"
+    L_STATE=$K_STATE
+
+    if [ "$FALLBACK" = 1 ] && ! grep -q '^[PT]' "$S/work" "$S/svc" 2>/dev/null; then
+        die "nothing of release $HELM_REL found in namespace $HELM_NS (check the names, and that this user may read them)"
+    fi
+
+    OUT=$OUTDIR/vigil-survey-$STAMP.json
+    [ -e "$OUT" ] && die "$OUT exists; nothing written"
+    S_VERSION=$VERSION S_UTC=$CREATED S_CLUSTER=$_ctx S_NS=$HELM_NS S_LAB=$HELM_LAB \
+        S_WORK=$S/work S_SVC=$S/svc S_NP=$S/np S_PODS=$S/pods S_RB=$S/rb S_CRB=$S/crb S_NSL=$S/nsl \
+        S_CSTATE=$C_STATE S_SSTATE=$S_STATE S_NSTATE=$N_STATE S_PSTATE=$P_STATE S_RSTATE=$R_STATE S_LSTATE=$L_STATE \
+        awk "$SURVEY_FNS$SURVEY_HELM_JSON" </dev/null >"$S/out.json" || die "cannot build the survey"
+    cp "$S/out.json" "$OUT" || die "cannot write $OUT"
+    [ -n "${SUDO_UID:-}" ] && [ -n "${SUDO_GID:-}" ] && { chown "$SUDO_UID:$SUDO_GID" "$OUT" 2>/dev/null || echo "survey: the file is root-owned; read it with sudo"; }
+
+    echo "Survey written: $OUT"
+    echo "It lists how this release's pods are declared and which Services are reachable, an attack-surface map: keep it as private as a credential. No environment value, secret or ConfigMap content is in it. Nothing is uploaded."
+    case "$C_STATE $S_STATE $N_STATE $R_STATE $L_STATE" in
+    *refused* | *timed_out*) echo "The cluster refused this user some reads: those lists are marked not_collected. Sudo does not help; a cluster role that can read them does." ;;
     esac
     return 0
 }
@@ -890,9 +1141,13 @@ if [ "$N_INSTALLS" -gt 1 ]; then
     exit 1
 fi
 if [ "$SURVEY" = 1 ]; then
+    if [ "$HELM_REQ" = 1 ]; then
+        survey_helm
+        exit 0
+    fi
     if [ "$N_INSTALLS" = 1 ]; then
         IFS='	' read -r MODE _ <"$INSTALLS"
-        [ "$MODE" = compose ] || die "survey does not cover a $MODE install yet (Compose only; --mode compose forces it)"
+        [ "$MODE" = compose ] || die "survey does not cover a $MODE install yet (only Compose is found by itself; --mode compose forces it, --mode helm reads a release)"
     elif [ -z "$PS_WHY" ] && { [ "$MODE_ARG" != compose ] || [ -z "$CHECKOUT" ]; }; then
         die "no Vigil install found (docker is not installed, or no deeptempo-* containers and no --mode compose in a checkout)"
     fi
@@ -1238,7 +1493,6 @@ collect_logs() {
 # Everything is read with the administrator's own kubectl and helm, from the
 # release's namespace. Nothing runs inside the cluster beyond a port-forward.
 HELM_HOST_WHY="Helm: the host is not the install"
-HELM_LAB='pgadmin|splunk'
 
 # kube_list DEST SOURCE cmd...   cmd prints names; LIST is its output. On failure
 # DEST is recorded as not collected and the status is 1.
