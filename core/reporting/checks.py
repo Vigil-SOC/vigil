@@ -317,11 +317,45 @@ PAIRING = ReportModule("proof.pairing", "findings.read")
 # What a module that needs Production Start says when none is declared.
 NOT_IN_PRODUCTION = "Not in production yet"
 
-# Survey-fed Deployment Hardening checks (a sibling child adds them). None yet.
-DEPLOYMENT_SURVEY_IDS: tuple[str, ...] = ()
+# Survey-fed Deployment Hardening checks, from the uploaded Deployment Survey
+# (core/reporting/deployment_score.py). One per-item id may extend these with
+# ".<name>"; the list below is what a report with no usable survey shows.
+DEPLOYMENT_SURVEY_IDS: tuple[str, ...] = (
+    "deployment.privileges",
+    "deployment.docker_socket",
+    "deployment.exposure",
+    "deployment.netpol",
+    "deployment.netpol_enforced",
+    "deployment.roles",
+    "deployment.namespace_pss",
+    "deployment.ingress_tls",
+    "deployment.sa_token",
+)
 _DEPLOYMENT_RULE = (
     "Vigil's own reading of NIST SP 800-53 Rev. 5 {clause}, checked 2026-12-01. {rule}"
 )
+_SURVEY_RULE = "Vigil's own reading of {sources}, checked 2026-12-02. {rule}"
+_PSS = "Kubernetes Pod Security Standards, Restricted profile"
+_SP190 = "NIST SP 800-190 (Application Container Security Guide)"
+_DISA = (
+    "https://www.stigviewer.com/stigs/container_platform_security_requirements_guide/"
+    "2025-09-10/finding/V-233127"
+)
+# DISA Container Platform SRG applies to installs that declare themselves DoD IT.
+_DISA_VALUE = _cited(
+    "dod_it",
+    direction="statement",
+    bound="restricted",
+    cited_value=(
+        "A container must be denied privileged system resources (host namespaces, "
+        "sensitive host directories) unless approved"
+    ),
+    source_id="DISA Container Platform SRG (2025-09-10)",
+    clause="SRG-APP-000243-CTR-000595 (V-233127)",
+    link=_DISA,
+    date_checked="2026-12-02",
+)
+_NOT_ENFORCED = "Reads the survey, not the cluster."
 
 # Ids are not prefixes of each other: spec_for also matches "id.".
 CHECKS: tuple[ReportCheck, ...] = (
@@ -864,6 +898,90 @@ CHECKS: tuple[ReportCheck, ...] = (
         _DEPLOYMENT_RULE.format(
             clause="CM-6",
             rule="Sign-in cookies are marked Secure: VIGIL_COOKIE_SECURE is on.",
+        ),
+    ),
+    ReportCheck(
+        "deployment.privileges",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE.format(
+            sources=f"the {_PSS}, NIST SP 800-53 Rev. 5 AC-6 (Least Privilege) and CM-7, and {_SP190} 3.4.3",
+            rule="Each container of the survey meets the restricted profile: not root, all capabilities dropped (only NET_BIND_SERVICE may be added), no privilege escalation, the default seccomp profile, not privileged, no host namespaces and no host mounts. The MCP runner and agent shell are named exceptions: root with exactly SETUID, SETGID and KILL, to drop each call to its own uid. A fact the survey could not read is not checked.",
+        ),
+        (_DISA_VALUE,),
+    ),
+    ReportCheck(
+        "deployment.docker_socket",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE.format(
+            sources=f"NIST SP 800-53 Rev. 5 AC-6 and CM-7, and {_SP190} 3.4.3",
+            rule="No container mounts a Docker or Podman socket. The one exception is Medic's filtering proxy (medic-dockerproxy) on Compose, for which only its read-only socket mount, read-only root and internal-only networks are checked.",
+        ),
+        (_DISA_VALUE,),
+    ),
+    ReportCheck(
+        "deployment.exposure",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE.format(
+            sources=f"NIST SP 800-53 Rev. 5 SC-7 (Boundary Protection) and CM-7, and {_SP190} 3.4.2",
+            rule="Only the console port (6987) and the daemon webhook (8081, where the daemon runs) listen beyond loopback. On Helm that is the Service type: only the console and webhook Services may be NodePort or LoadBalancer.",
+        ),
+    ),
+    ReportCheck(
+        "deployment.netpol",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE.format(
+            sources=f"NIST SP 800-53 Rev. 5 SC-7 and the Kubernetes NetworkPolicy documentation, and {_SP190} 3.3.3",
+            rule="Helm only. A NetworkPolicy selects every Vigil pod: the policy selectors the survey recorded are matched against each workload's pod labels, and an empty selector selects every pod. "
+            + _NOT_ENFORCED,
+        ),
+    ),
+    ReportCheck(
+        "deployment.netpol_enforced",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE.format(
+            sources="the Kubernetes NetworkPolicy documentation (the cluster's network plugin must enforce policies)",
+            rule="Helm only. Whether the cluster's network plugin enforces NetworkPolicy needs a person: the survey cannot show it.",
+        ),
+    ),
+    ReportCheck(
+        "deployment.roles",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE.format(
+            sources=f"NIST SP 800-53 Rev. 5 AC-6 and {_SP190} 3.3.1",
+            rule="Helm only. The release's service accounts hold namespace-scoped roles only. A ClusterRoleBinding is named with its reason; a RoleBinding to a ClusterRole is still namespace scope.",
+        ),
+    ),
+    ReportCheck(
+        "deployment.namespace_pss",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE.format(
+            sources="the Kubernetes Pod Security Admission documentation and the Pod Security Standards",
+            rule="Helm only. The namespace's Pod Security enforce label is baseline or restricted. Below baseline fails; no label needs a person.",
+        ),
+    ),
+    ReportCheck(
+        "deployment.ingress_tls",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE.format(
+            sources="NIST SP 800-53 Rev. 5 SC-8 (Transmission Confidentiality)",
+            rule="Helm only. Ingress carries TLS. Not collected yet: neither collector records ingress, so this is not checked.",
+        ),
+    ),
+    ReportCheck(
+        "deployment.sa_token",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE.format(
+            sources=f"NIST SP 800-53 Rev. 5 AC-6 and the {_PSS} notes on service-account tokens",
+            rule="Helm only. Service-account tokens are mounted only where the chart documents. Not collected yet: neither collector records them, so this is not checked.",
         ),
     ),
     ReportCheck(

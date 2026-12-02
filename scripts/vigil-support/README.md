@@ -409,6 +409,16 @@ as the bundle is.
 The same limits as the bundle apply to each command (20 to 60 s). The survey
 refuses when more than one install is found, as the bundle does.
 
+**Uploading it.** `POST /api/deployment-survey` (form field `file`, `platform.write`,
+up to 1 MB) stores the latest survey for the Day 1 Report's Deployment Hardening
+module; `GET /api/deployment-survey` says when and where it was collected. The
+upload is refused with its reason when the file is not `format: "vigil-deployment-survey"`
+version 1, is from another Vigil version (re-run the survey), contradicts the
+install (the desktop app; `mode: helm` when the API is not in Kubernetes;
+`mode: compose` when it is) or has a host, cluster, namespace or other name
+outside the charsets above. The survey is read, never trusted: only known fields
+are kept, and the trail records the file's SHA-256, size and mode.
+
 ### Helm survey
 
 ```

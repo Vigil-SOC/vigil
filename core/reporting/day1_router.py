@@ -91,6 +91,13 @@ class Day1Evidence(BaseModel):
     # sensor listed, and with nothing to match on. Unset when not checked.
     unmatched: Optional[int] = None
     nothing_to_match: Optional[int] = None
+    # Deployment Hardening, from the survey (#5533): the workload a check is
+    # about, the documented exception it passed under, how many items failed,
+    # and a source that applies to this install's declared kind (DISA).
+    workload: Optional[str] = None
+    exception: Optional[str] = None
+    count: Optional[int] = None
+    also_applies: List[str] = Field(default_factory=list)
 
 
 class Day1Comparison(BaseModel):
