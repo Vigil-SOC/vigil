@@ -366,22 +366,27 @@ function joinTool(join: NonNullable<RecordBackend["join"]>): RegisteredTool {
 
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}|$)/;
 const WORD = /[A-Za-z0-9]/;
-const JOINER = /[.:_\-]/;
+// What continues a value when a word character follows it: alice is not alice@corp.example nor CORP\alice.
+const JOINER = /[.:_\-@\\/]/;
 
-// The records a result holds, as the model read it: its JSON rows, else its lines. The <vigil:tool_result> wrapper and the row count line are not
-// the estate's text, so they can supply no match.
+// The records a result holds, as the model read it: its JSON rows, else its lines. The
+// <vigil:tool_result> wrapper and the row count line are not the estate's text, so they can
+// supply no match. A record that cannot be told apart from its neighbours is split finer, never
+// merged: a cut result's rows are one line of JSON, so it is split where one object ends.
 function recordsIn(result: string): string[] {
   const body = result.replace(/^<vigil:tool_result[^>]*>\n?/, "").replace(/\n?<\/vigil:tool_result>$/, "");
   const rows = body.replace(/^\d+ rows?\b[^\n]*\n?/, "");
   try {
     const parsed: unknown = JSON.parse(rows);
     const list: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
-    // A tool that wraps its answer ({total, results: [...]}) holds its records in results, as rowsIn reads it.
-    const only = list.length === 1 ? (list[0] as Record<string, unknown> | null) : null;
-    const records = only !== null && typeof only === "object" && Array.isArray(only["results"]) ? (only["results"] as unknown[]) : list;
-    return records.map((one) => leaves(one).join("\n"));
+    // A tool that wraps its answer holds its records inside: rows in an array ({total, results: [...]}),
+    // or text ([{output}]), as rowsIn reads them.
+    const only = list.length === 1 && list[0] !== null && typeof list[0] === "object" ? (list[0] as Record<string, unknown>) : null;
+    if (only !== null && typeof only["output"] === "string") return only["output"].split("\n");
+    const inner = only === null ? undefined : Object.values(only).find((one) => Array.isArray(one) && one.some((item) => item !== null && typeof item === "object"));
+    return (Array.isArray(inner) ? inner : list).map((one) => leaves(one).join("\n"));
   } catch {
-    return rows.split("\n");
+    return rows.split("\n").flatMap((line) => line.split(/\}\s*,\s*\{/));
   }
 }
 
@@ -392,7 +397,7 @@ function leaves(value: unknown): string[] {
   return (Array.isArray(value) ? value : Object.values(value)).flatMap(leaves);
 }
 
-// The value as a whole token: no character either side continues an id or address, so
+// The value as a whole token: no character either side continues an id, address or name, so
 // 10.0.0.1 is not found in 10.0.0.12 nor in 10.0.0.1.5. Hex ids match in any case.
 export function holdsToken(text: string, value: string): boolean {
   const fold = /^[0-9a-f-]+$/i.test(value);
