@@ -68,8 +68,8 @@ class HistoryEntryResponse(BaseModel):
 # Plain def: the read is synchronous, so FastAPI runs it in its threadpool.
 @router.get("/supervisory")
 def get_supervisory():
-    """What the tuning advisor has to learn from, its suggestions, the settings
-    it watches, and why agent runs stopped early.
+    """What Proposed calibrations has to learn from, its suggestions, the
+    settings it watches, and why agent runs stopped early.
 
     The state and the check times come from the daemon's scheduled check
     (``core.supervisory.worker``).

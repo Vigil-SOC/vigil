@@ -65,7 +65,7 @@ import {
 } from './statusLine'
 
 // what a collapsed vertical tile shows under its icon, where the full label would not fit
-const TILE_LABELS: Record<string, string> = { triage: 'Triage', metrics: 'Metrics', workflows: 'Agents' }
+const TILE_LABELS: Record<string, string> = { triage: 'Triage', metrics: 'Metrics', workflows: 'Agents', supervisory: 'Calibrate' }
 
 const AUTONOMY_ACT = 'Act · reversible changes on its own'
 const AUTONOMY_ASSIST = 'Assist · asks before changes'
