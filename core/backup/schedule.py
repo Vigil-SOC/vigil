@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Iterable, Mapping
+from typing import Mapping
 
 from core.backup.create import (
     PAIR_PREFIX,
@@ -30,6 +30,7 @@ from core.backup.create import (
     _priority_prefix,
     _restic_env,
     _run,
+    _scrub,
     create_snapshot,
 )
 from core.backup.status import STATUS_FILENAME
@@ -234,12 +235,6 @@ def _run_destination(dest: Destination, *, bifrost_data: str | None) -> None:
         _forget(dest, path, extra)
         forget_pre_upgrade(dest.repo, path, extra, _upgrade_dir())
         _write_status(dest.name, snapshot_id)
-
-
-def _scrub(message: str, secrets: Iterable[str]) -> str:
-    for value in sorted(secrets, key=len, reverse=True):
-        message = message.replace(value, "***")
-    return message
 
 
 def _is_due(

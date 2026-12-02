@@ -53,7 +53,7 @@ their image's revision. See [docs/upgrading.md](../../../docs/upgrading.md#helm)
 | Value | Default | |
 |---|---|---|
 | `upgrade.acknowledgeVersion` | `""` | Required on install and every upgrade: this release's version (`appVersion`). A value from an earlier upgrade refuses. |
-| `upgrade.acknowledgeReason` | `""` | Required: why there is no Vigil restore point. Helm takes no backup. |
+| `upgrade.acknowledgeReason` | `""` | Required: why there is no Vigil restore point. The upgrade takes none yet; scheduled backups (below) do not change that. |
 | `upgrade.stopTimeoutSeconds` | `600` | How long the upgrade waits for the release's pods to stop. |
 | `upgrade.persistence.*` | 1Gi, cluster default class | `history.jsonl`, mounted on the upgrade Jobs only. Kept after `helm uninstall`. |
 | `upgrade.resources` | 100m / 256Mi requests | |
@@ -81,6 +81,36 @@ their image's revision. See [docs/upgrading.md](../../../docs/upgrading.md#helm)
   the Kubernetes API through `medic.kubeApi.cidrs` and `medic.kubeApi.ports`,
   as Medic does. Set the CIDRs where `lookup` can't run (`helm template`, Argo
   CD, Flux).
+
+## Scheduled backups
+
+Set `backups.destination.repo` to any restic repository and one pod runs
+`python -m core.backup run`: an encrypted snapshot of the database, the erasure
+list and the state locations every `intervalHours` (default 24), verified before
+it counts. Unset, nothing renders and the last-backup gauge and `/api/storage`
+line stay absent. Bifrost's data and `.env` are not in the pod (the manifest
+records them as skipped); your values file and Secrets are yours to keep.
+
+| Value | Default | |
+|---|---|---|
+| `backups.destination.repo` | `""` | The restic repository. Empty turns backups off. An absolute path is local; anything else (`s3:`, `rest:`) is a network destination. |
+| `backups.destination.volume` | `{}` | A volume spec mounted at a local `repo`. Never under `stateDirectory`. |
+| `backups.destination.passphraseSecret` | `""` | Key in `backups.existingSecret` holding the passphrase. Required. |
+| `backups.destination.env` | `{}` | restic variable → key in `backups.existingSecret`, e.g. `AWS_ACCESS_KEY_ID: AWS_ACCESS_KEY_ID`. |
+| `backups.destination.intervalHours`, `keepLast` | unset | Left out of `backups.json` when unset: 24 and 14. `keepLast` prunes local repositories only; remote retention is yours, by bucket rules. |
+| `backups.existingSecret` | `""` | The Secret you create (or External Secrets materialises). Required with `repo`. |
+| `backups.egress.*` | empty | `cidrs` and `ports` for a network destination, `podSelector` / `namespaceSelector` for an in-cluster one. Required with `networkPolicies.enabled` and a network destination, or the chart refuses to render. |
+| `backups.restorePointTimeoutSeconds` | `1800` | For the pre-upgrade restore point; the scheduler ignores it. |
+
+- Credentials are environment variables on the backup pod, not files. Keys must
+  be valid environment variable names.
+- The pod needs a ReadWriteMany `stateDirectory.volume`; the chart refuses the
+  default emptyDir. A ReadWriteOnce claim cannot be told apart and is not
+  supported.
+- The pod holds the database owner password and `JWT_SECRET_KEY` (the paired
+  wrapping-key snapshot needs it), mounts no Kubernetes token, and is admitted
+  to Postgres, not Redis, by the NetworkPolicy.
+- A repository on an in-cluster volume shares the cluster's failure.
 
 ## Agent shell
 
