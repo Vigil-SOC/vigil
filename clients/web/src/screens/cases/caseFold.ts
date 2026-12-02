@@ -185,6 +185,8 @@ interface HuntFold {
   hypotheses: HypothesisRow[]
   evidence: EvidenceRow[]
   evidenceCount: number
+  /** Always empty: join_evidence is not offered on a hunt's record. */
+  joins: JoinRow[]
   calls: CallRow[]
   recall: RecallView | null
   outcome: string | null
@@ -196,12 +198,23 @@ interface HuntFold {
   disposition: string | null
 }
 
+/** Two evidence rows the run joined on a key both hold, checked when filed; cited when the verdict cites both. */
+export interface JoinRow {
+  left_ref: string
+  right_ref: string
+  key: string
+  value: string
+  cited: boolean
+}
+
 /** What a run's record holds: the explanations it weighed, the rows linked to them, the questions left open. */
 export interface RunRecord {
   hypotheses: HypothesisRow[]
   evidence: EvidenceRow[]
   evidenceCount: number
   openQuestions: OpenQuestionRow[]
+  /** An investigation's joins (#5563); empty for a hunt. */
+  joins: JoinRow[]
 }
 
 /** A dismissal the reviewer guard held for a person: what the run asked for, what it ends on, and why. */
@@ -612,6 +625,15 @@ function recordOf(raw: Record<string, unknown>): RunRecord {
           if (!item || typeof item !== 'object') return []
           const o = item as Record<string, unknown>
           return str(o.question) ? [{ question_id: str(o.question_id), question: str(o.question) }] : []
+        })
+      : [],
+    joins: Array.isArray(raw.joins)
+      ? raw.joins.flatMap((item) => {
+          if (!item || typeof item !== 'object') return []
+          const o = item as Record<string, unknown>
+          return str(o.left_ref) && str(o.right_ref) && str(o.value)
+            ? [{ left_ref: str(o.left_ref), right_ref: str(o.right_ref), key: str(o.key), value: str(o.value), cited: o.cited === true }]
+            : []
         })
       : [],
   }

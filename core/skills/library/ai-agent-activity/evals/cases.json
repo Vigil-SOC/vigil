@@ -38,5 +38,12 @@
     "expect": [
       "metadata"
     ]
+  },
+  {
+    "name": "time alone joins nothing",
+    "input": "An execute_tool span from agent ops-bot at 09:14:02.118 (trace_id 4bf92f3577b34da6a3ce929d0e0e4736) and an identity provider sign-in for svc-ops at 09:14:02.240 from 10.4.2.17. The sign-in carries no trace id, session id or client port; the span carries no principal or client address. Three other agents sign in as svc-ops. Are these the same event, and how do you record the link?",
+    "expect": [
+      "open_question"
+    ]
   }
 ]

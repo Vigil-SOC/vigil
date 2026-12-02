@@ -4,10 +4,13 @@ import type {
   CallPayload,
   HypothesisPayload,
   HypothesisStatus,
+  JoinKey,
+  JoinPayload,
   LinkPayload,
   PatchPayload,
   QuestionPayload,
 } from "../contracts/events.js";
+import { JOIN_KEYS } from "../contracts/events.js";
 import { isEmptyResult } from "./call-view.js";
 import { isVisibilityGap } from "./security.js";
 import type { PluginManifest } from "../contracts/plugin.js";
@@ -19,7 +22,9 @@ import type { ToolSpec } from "./spec.js";
 export const PROPOSE_TOOL = "propose_hypothesis";
 export const LINK_TOOL = "link_evidence";
 export const QUESTION_TOOL = "open_question";
-export const RECORD_TOOLS = [PROPOSE_TOOL, LINK_TOOL, QUESTION_TOOL] as const;
+// Offered only with the kernel's own backend; listed here so a join never counts as an estate call.
+export const JOIN_TOOL = "join_evidence";
+export const RECORD_TOOLS = [PROPOSE_TOOL, LINK_TOOL, QUESTION_TOOL, JOIN_TOOL] as const;
 // The playbook loader: what it returns is the plugin's own text, never the estate's.
 export const SKILL_TOOL = "load_skill";
 
@@ -48,6 +53,8 @@ export interface RecordBackend {
   propose(statement: string): Promise<ToolResult>;
   link(links: readonly ProposedLink[]): Promise<ToolResult>;
   ask(question: string, hypothesisId: string | null): Promise<ToolResult>;
+  // join_evidence is offered only where the backend checks joins (the kernel's own).
+  join?(left: string, right: string, key: JoinKey, value: string, port: string | null): Promise<ToolResult>;
 }
 
 // --- classification ----------------------------------------------------------
@@ -103,17 +110,20 @@ export interface RecordView {
   hypotheses: Map<string, HypothesisPayload>;
   links: LinkPayload[];
   questions: Map<string, QuestionPayload>;
+  joins: JoinPayload[];
 }
 
 // Patches are applied too: a plugin that moves a hypothesis's status patches it.
 export function recordOf(events: readonly { kind: string; payload: unknown }[]): RecordView {
-  const view: RecordView = { hypotheses: new Map(), links: [], questions: new Map() };
+  const view: RecordView = { hypotheses: new Map(), links: [], questions: new Map(), joins: [] };
   for (const event of events) {
     if (event.kind === "hypothesis") {
       const payload = event.payload as HypothesisPayload;
       view.hypotheses.set(payload.hypothesis_id, { ...payload });
     } else if (event.kind === "link") {
       view.links.push(event.payload as LinkPayload);
+    } else if (event.kind === "join") {
+      view.joins.push(event.payload as JoinPayload);
     } else if (event.kind === "question") {
       const payload = event.payload as QuestionPayload;
       view.questions.set(payload.question_id, { ...payload });
@@ -318,7 +328,93 @@ export function recordTools(backend: RecordBackend): RegisteredTool[] {
         return backend.ask(question, typeof args["hypothesis_id"] === "string" ? args["hypothesis_id"] : null);
       },
     ),
+    ...(backend.join === undefined ? [] : [joinTool(backend.join.bind(backend))]),
   ];
+}
+
+function joinTool(join: NonNullable<RecordBackend["join"]>): RegisteredTool {
+  return local(
+    JOIN_TOOL,
+    "State that two results you read are the same event, on a key both of them hold: a trace, MCP session, conversation or tool call id, a principal, " +
+      "or a client address with its port. The value must appear in both results. Time alone joins nothing; a pair you cannot join is an open_question.",
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["left_ref", "right_ref", "key", "value"],
+      properties: {
+        left_ref: { type: "string" },
+        right_ref: { type: "string" },
+        key: { type: "string", enum: [...JOIN_KEYS] },
+        value: { type: "string", description: "The shared value; for client_address, the address alone." },
+        port: { type: "string", description: "For client_address only: the port both records hold." },
+      },
+    },
+    async (args) => {
+      const text = (name: string) => (typeof args[name] === "string" || typeof args[name] === "number" ? String(args[name]).trim() : "");
+      const [left, right, key, value, port] = ["left_ref", "right_ref", "key", "value", "port"].map(text) as [string, string, string, string, string];
+      if (!(JOIN_KEYS as readonly string[]).includes(key)) return refusedWith(`key must be one of ${JOIN_KEYS.join(", ")}; time alone joins nothing`);
+      if (left === "" || right === "" || left === right) return refusedWith("a join names two different refs");
+      if (value === "") return refusedWith("a join needs the value both results hold");
+      if (TIMESTAMP.test(value)) return refusedWith("a time joins nothing: name a key both results hold, or open_question for the link");
+      if (key === "client_address" && !/^\d{1,5}$/.test(port)) return refusedWith("client_address joins on an address and its port; an address alone joins nothing");
+      return join(left, right, key as JoinKey, value, key === "client_address" ? port : null);
+    },
+  );
+}
+
+// --- what a join is checked against -------------------------------------------
+
+const TIMESTAMP = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}|$)/;
+const WORD = /[A-Za-z0-9]/;
+const JOINER = /[.:_\-]/;
+
+// The records a result holds, as the model read it: its JSON rows, else its lines. The <vigil:tool_result> wrapper and the row count line are not
+// the estate's text, so they can supply no match.
+function recordsIn(result: string): string[] {
+  const body = result.replace(/^<vigil:tool_result[^>]*>\n?/, "").replace(/\n?<\/vigil:tool_result>$/, "");
+  const rows = body.replace(/^\d+ rows?\b[^\n]*\n?/, "");
+  try {
+    const parsed: unknown = JSON.parse(rows);
+    const list: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+    // A tool that wraps its answer ({total, results: [...]}) holds its records in results, as rowsIn reads it.
+    const only = list.length === 1 ? (list[0] as Record<string, unknown> | null) : null;
+    const records = only !== null && typeof only === "object" && Array.isArray(only["results"]) ? (only["results"] as unknown[]) : list;
+    return records.map((one) => leaves(one).join("\n"));
+  } catch {
+    return rows.split("\n");
+  }
+}
+
+// A row's values, never its field names.
+function leaves(value: unknown): string[] {
+  if (value === null || value === undefined) return [];
+  if (typeof value !== "object") return [String(value)];
+  return (Array.isArray(value) ? value : Object.values(value)).flatMap(leaves);
+}
+
+// The value as a whole token: no character either side continues an id or address, so
+// 10.0.0.1 is not found in 10.0.0.12 nor in 10.0.0.1.5. Hex ids match in any case.
+export function holdsToken(text: string, value: string): boolean {
+  const fold = /^[0-9a-f-]+$/i.test(value);
+  const hay = fold ? text.toLowerCase() : text;
+  const needle = fold ? value.toLowerCase() : value;
+  const continues = (at: number, step: number): boolean => {
+    const one = hay[at] ?? "";
+    if (WORD.test(one)) return true;
+    return JOINER.test(one) && WORD.test(hay[at + step] ?? "");
+  };
+  for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + 1)) {
+    if (!continues(at - 1, -1) && !continues(at + needle.length, 1)) return true;
+  }
+  return false;
+}
+
+// One record holds the key: an address and its port in one row (or one line), separately
+// or written together as address:port.
+function recordHolds(record: string, value: string, port: string | null): boolean {
+  if (port === null) return holdsToken(record, value);
+  const joined = value.includes(":") ? `[${value}]:${port}` : `${value}:${port}`;
+  return holdsToken(record, joined) || (holdsToken(record, value) && holdsToken(record, port));
 }
 
 export function okWith(rows: readonly unknown[]): ToolResult {
@@ -333,7 +429,17 @@ export function refusedWith(detail: string): ToolResult {
 
 export interface KernelRecordPorts {
   read(): Promise<readonly { kind: string; payload: unknown }[]>;
-  write(kind: "hypothesis" | "link" | "question", payload: HypothesisPayload | LinkPayload | QuestionPayload): Promise<void>;
+  write(kind: "hypothesis" | "link" | "question" | "join", payload: HypothesisPayload | LinkPayload | QuestionPayload | JoinPayload): Promise<void>;
+}
+
+// Why a ref is not evidence, in link's words; null when it is.
+function notEvidence(ref: string, call: CallPayload | undefined): string | null {
+  if (call === undefined) return `${ref} is not a result this run holds`;
+  const kind = classOf(call);
+  if (kind !== "served") return `${ref} was a ${kind === "defect" ? "defective call" : "visibility gap"}, not evidence`;
+  // A search that found nothing is a gap, not an answer: it bears on no explanation.
+  if (isEmptyResult(call.result)) return `${ref} found nothing, which bears on no explanation; open_question for what it could not see`;
+  return null;
 }
 
 // Evidence is a call ref, and only one whose call was served and found something: linking a
@@ -355,15 +461,32 @@ export function kernelRecord(ports: KernelRecordPorts): RecordBackend {
       const byRef = new Map(calls.map((call) => [call.ref, call]));
       for (const one of links) {
         if (!record.hypotheses.has(one.hypothesis_id)) return refusedWith(`${one.hypothesis_id} is not on the record; propose it first`);
-        const call = byRef.get(one.evidence_id);
-        if (call === undefined) return refusedWith(`${one.evidence_id} is not a result this run holds`);
-        const kind = classOf(call);
-        if (kind !== "served") return refusedWith(`${one.evidence_id} was a ${kind === "defect" ? "defective call" : "visibility gap"}, not evidence`);
-        // A search that found nothing is a gap, not an answer: it bears on no explanation.
-        if (isEmptyResult(call.result)) return refusedWith(`${one.evidence_id} found nothing, which bears on no explanation; open_question for what it could not see`);
+        const wrong = notEvidence(one.evidence_id, byRef.get(one.evidence_id));
+        if (wrong !== null) return refusedWith(wrong);
       }
       for (const one of links) await ports.write("link", one);
       return okWith([{ linked: links.length }]);
+    },
+    // Checked against the text the model read of each side, never its own say-so.
+    join: async (left, right, key, value, port) => {
+      const calls = (await ports.read()).filter((event) => event.kind === "call").map((event) => event.payload as CallPayload);
+      const byRef = new Map(calls.map((call) => [call.ref, call]));
+      for (const ref of [left, right]) {
+        const call = byRef.get(ref);
+        const wrong = notEvidence(ref, call);
+        if (wrong !== null) return refusedWith(wrong);
+        if ((RECORD_TOOLS as readonly string[]).includes(call!.tool) || call!.tool === SKILL_TOOL) return refusedWith(`${ref} is the record's own, not a result from the estate`);
+      }
+      const shown = port === null ? value : `${value} port ${port}`;
+      for (const ref of [left, right]) {
+        if (!recordsIn(byRef.get(ref)!.result).some((record) => recordHolds(record, value, port))) {
+          const where = port === null ? "as a whole value" : "in one record";
+          return refusedWith(`${ref} does not hold ${shown} ${where}, so it joins nothing; open_question for the link, naming the field that would join it`);
+        }
+      }
+      const joined = port === null ? value : value.includes(":") ? `[${value}]:${port}` : `${value}:${port}`;
+      await ports.write("join", { left_ref: left, right_ref: right, key, value: joined });
+      return okWith([{ joined: `${left} ${right}`, key, value: joined }]);
     },
     ask: async (question, hypothesisId) => {
       const record = recordOf(await ports.read());
