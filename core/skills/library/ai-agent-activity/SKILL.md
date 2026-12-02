@@ -43,7 +43,11 @@ returns.
   `mcp.resource.uri`, `server.address` / `server.port` on the client side,
   `client.address` on the server side, `network.transport`. A `tools/call` span
   carries `gen_ai.tool.name`. Vigil's own MCP client spans (`mcp.call_tool`)
-  name the server in `mcp.server.name` and the transport in `mcp.transport`.
+  name the server in `mcp.server.name` and the transport in `mcp.transport`,
+  carry `mcp.method.name`, `gen_ai.tool.name`, and over HTTP `server.address` /
+  `server.port` and `mcp.session.id`, and their trace reaches the server as
+  `traceparent` in `params._meta`: join them to the server's or gateway's record by session id
+  or trace id.
 - On every span: start, duration, trace and parent ids, status. `error.type` is
   set only when the call failed.
 
