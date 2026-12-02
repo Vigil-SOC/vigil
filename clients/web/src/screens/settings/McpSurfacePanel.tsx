@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import { EmptyState, TextInput, Toggle } from '../../shared/ui'
-import { mcpApi, type RedirectAllowlist } from '../../services/api'
+import { mcpApi, type RedirectAllowlist, type TrustedClientIds } from '../../services/api'
 import type { SectionProps } from './types'
 
 type Surface = {
@@ -18,6 +18,7 @@ type OAuth = {
   enabled: boolean // effective: switched on and nothing refuses it
   requested: boolean // the switch itself
   refusal: string | null
+  dynamic_registration: boolean // whether /register is offered
   issuer: string
   resource: string
   authorization_server_metadata: string
@@ -84,6 +85,19 @@ export default function McpSurfacePanel({ notify }: SectionProps) {
     }
   }
 
+  const toggleRegistration = async (enabled: boolean) => {
+    setBusy(true)
+    try {
+      await mcpApi.setDynamicRegistration(enabled)
+      notify('ok', enabled ? 'Dynamic client registration is on.' : 'Dynamic client registration is off.')
+      load()
+    } catch (e) {
+      notify('err', errDetail(e, 'Could not change dynamic client registration'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   if (!surface) {
     return failed ? (
       <EmptyState
@@ -132,7 +146,26 @@ export default function McpSurfacePanel({ notify }: SectionProps) {
         />
       </div>
 
+      <div className="mcp-onoff">
+        <span className="mcp-onoff-text">
+          <b>Allow dynamic client registration (deprecated)</b>
+          <span>
+            The MCP spec deprecated dynamic registration on 2026-07-28 in favour of client ID metadata documents.
+            It may be removed from the spec no earlier than 2027-07-28. Turning it off stops new registrations.
+            Apps already connected keep working.
+          </span>
+        </span>
+        <Toggle
+          checked={surface.oauth.dynamic_registration}
+          label="Allow dynamic client registration (deprecated)"
+          disabled={busy}
+          onChange={toggleRegistration}
+        />
+      </div>
+
       <RedirectAllowlistField notify={notify} />
+
+      <TrustedClientIdsField notify={notify} />
 
       <dl className="mcp-urls">
         <dt>Issuer</dt>
@@ -141,6 +174,8 @@ export default function McpSurfacePanel({ notify }: SectionProps) {
         <dd><code>{surface.oauth.resource}</code></dd>
         <dt>Server metadata</dt>
         <dd><code>{surface.oauth.authorization_server_metadata}</code></dd>
+        <dt>Client IDs</dt>
+        <dd>Vigil advertises client ID metadata documents. An app may name the https URL of its document as its client ID.</dd>
         {surface.oauth.protected_resource_metadata && (
           <>
             <dt>Resource metadata</dt>
@@ -267,6 +302,117 @@ function RedirectAllowlistField({ notify }: Pick<SectionProps, 'notify'>) {
                 </span>
                 <button className="btn ghost" disabled={busy} aria-label={`Allow ${r.uri}`} onClick={() => add(r.uri)}>
                   <Icon name="check2" size={13} /> Allow
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Client ID metadata document URLs the operator trusts, matched exactly: a client whose document
+ * is published at one may use any https redirect URI it lists. Clients refused lately are read
+ * from the audit trail, to trust in a click. Hidden from anyone who can't change it (403).
+ */
+function TrustedClientIdsField({ notify }: Pick<SectionProps, 'notify'>) {
+  const [list, setList] = useState<TrustedClientIds | null>(null)
+  const [draft, setDraft] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    mcpApi
+      .getTrustedClientIds()
+      .then((r) => setList(r.data))
+      .catch(() => setList(null))
+  }, [])
+
+  const save = async (ids: string[], done: string) => {
+    setBusy(true)
+    try {
+      setList((await mcpApi.setTrustedClientIds(ids)).data)
+      setDraft('')
+      notify('ok', done)
+    } catch (e) {
+      notify('err', errDetail(e, 'Could not change the trusted client IDs'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!list) return null
+  const add = (id: string) => save([...list.client_ids, id], `Trusted ${id}. Its next sign-in goes through.`)
+  return (
+    <div className="mcp-allow">
+      <span className="mcp-onoff-text">
+        <b>Trusted client IDs</b>
+        <span>
+          A client whose metadata document is published at one of these exact https URLs may use any https
+          redirect URI its document lists. Loopback redirects and URIs on the redirect allowlist need no entry
+          here.
+        </span>
+      </span>
+
+      {list.client_ids.length > 0 && (
+        <ul className="mcp-allow-list">
+          {list.client_ids.map((id) => (
+            <li key={id}>
+              <code>{id}</code>
+              <button
+                className="btn ghost"
+                disabled={busy}
+                aria-label={`Remove ${id}`}
+                onClick={() => save(list.client_ids.filter((x) => x !== id), `Removed ${id}.`)}
+              >
+                <Icon name="close" size={13} /> Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <form
+        className="mcp-allow-add"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (draft.trim()) void add(draft.trim())
+        }}
+      >
+        <TextInput
+          value={draft}
+          maxLength={2000}
+          aria-label="Client ID to trust"
+          placeholder="https://app.example.com/oauth/client-metadata.json"
+          disabled={busy}
+          onChange={(e) => setDraft(e.target.value)}
+        />
+        <button type="submit" className="btn" disabled={busy || !draft.trim()}>
+          <Icon name="plus" /> Trust
+        </button>
+      </form>
+
+      {list.refused.length > 0 && (
+        <div className="mcp-allow-refused">
+          <span className="text-xs text-tx-3">Refused lately (from the audit trail)</span>
+          <ul className="mcp-allow-list">
+            {list.refused.map((r) => (
+              <li key={r.client_id}>
+                <span className="mcp-allow-what">
+                  <code>{r.client_id}</code>
+                  <span className="text-xs text-tx-3">{r.reason}</span>
+                </span>
+                <span className="text-xs text-tx-3 mcp-allow-when" title={new Date(r.at).toLocaleString()}>
+                  {new Date(r.at).toLocaleDateString([], { day: 'numeric', month: 'short' })}
+                </span>
+                <button
+                  className="btn ghost"
+                  disabled={busy}
+                  aria-label={`Trust ${r.client_id}`}
+                  onClick={() => add(r.client_id)}
+                >
+                  <Icon name="check2" size={13} /> Trust
                 </button>
               </li>
             ))}
