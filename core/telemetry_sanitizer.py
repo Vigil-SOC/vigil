@@ -59,6 +59,10 @@ _SENSITIVE_KEY_SUBSTRINGS: frozenset[str] = frozenset(
     }
 )
 
+# Keys never redacted. mcp.session.id is the MCP conventions' join key to the
+# server's own records (docs/telemetry.md), a routing id rather than a credential.
+_ALLOWED_KEYS: frozenset[str] = frozenset({"mcp.session.id"})
+
 # Key substrings that indicate the value contains PII or raw security content
 _CONTENT_KEY_SUBSTRINGS: frozenset[str] = frozenset(
     {
@@ -132,6 +136,8 @@ class SensitiveAttributeScrubber(SpanProcessor):  # type: ignore[misc]
     def _should_redact(self, key: str, value: Any) -> bool:
         """Return True if this attribute should be replaced with [REDACTED]."""
         key_lower = key.lower()
+        if key_lower in _ALLOWED_KEYS:
+            return False
 
         # 1. Key-based: check for whole-segment (contiguous) matches
         for substr in _SENSITIVE_KEY_SUBSTRINGS:
