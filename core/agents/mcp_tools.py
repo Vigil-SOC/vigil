@@ -133,9 +133,7 @@ def _failure_kind(text: str) -> str:
 _NO_RECORD = {
     # fastmcp wraps the thrown Error: ...VirusTotal API error: File "<id>" not found
     "virustotal": re.compile(r'VirusTotal API error: \w+ "[^"]+" not found\s*$'),
-    "shodan": re.compile(
-        r"Shodan API error: No information available for that IP\.?$"
-    ),
+    "shodan": re.compile(r"Shodan API error: No information available for that IP\.?$"),
 }
 
 
