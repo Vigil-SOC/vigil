@@ -3,12 +3,15 @@
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/Vigil-SOC/vigil)](https://github.com/Vigil-SOC/vigil/releases/latest)
 [![CI/CD Pipeline](https://github.com/Vigil-SOC/vigil/actions/workflows/ci-cd.yml/badge.svg)](https://github.com/Vigil-SOC/vigil/actions/workflows/ci-cd.yml)
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-blue.svg)](.python-version)
+[![Discord](https://img.shields.io/badge/Discord-Join_the_community-5865F2?logo=discord&logoColor=white)](https://discord.gg/nVprk5uHGq)
+[![GitHub Stars](https://img.shields.io/github/stars/Vigil-SOC/vigil?style=social)](https://github.com/Vigil-SOC/vigil/stargazers)
 
 Vigil is an open source, agentic AI SOC released under Apache 2.0. Your playbooks are plain-text Markdown files, your agent logic is readable code, and your integrations use an open standard ([MCP](https://modelcontextprotocol.io/)). It is a capability you own, not a black box you rent.
 
 Vigil runs on its own: a local clone, Docker, and any supported LLM provider (a local Ollama model works). [LogLM](https://www.deeptempo.ai/platform), DeepTempo's cybersecurity foundation model for [behavioral anomaly detection](https://www.deeptempo.ai/learning-center/behavioral-anomaly-detection), is an optional MCP integration you enable in Settings, not a prerequisite. Docs and community: [vigilsoc.org](https://vigilsoc.org).
 
-**Vigil is GA.** Stable releases and a daily beta of `main` are published on the [releases page](https://github.com/Vigil-SOC/vigil/releases/latest). We believe it is the first AI SOC built for a human *on* the loop rather than *in* it.
+**Vigil is GA.** Stable releases and a daily beta of `main` are published on the [releases page](https://github.com/Vigil-SOC/vigil/releases/latest). We believe it is the first AI SOC built for a human *on* the loop rather than *in* it: what some call an *autonomous* SOC, as distinct from a merely agentic one.
 
 The project draws on the founders' experience building [StackStorm](https://github.com/StackStorm/st2) and supporting teams, including Netflix, that used it to reach high levels of automation carefully. One lesson carries through: the system can only demote its own autonomy, and only humans can promote it. Vigil checks projected cost and confidence before acting, and asks a human when either looks off.
 
