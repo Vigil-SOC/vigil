@@ -6,7 +6,7 @@ import logging
 import os
 import re
 from contextlib import contextmanager
-from typing import Any, Dict, Iterable, List, Optional, Union
+from typing import Any, Dict, Iterable, List, Literal, Optional, Union
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -21,10 +21,11 @@ from core.api.v1.findings_router import data_service as findings_data_service
 from core.audit.feed import INTEGRATION_ID as AUDIT_FEED_INTEGRATION_ID
 from core.auth import tool_principal
 from core.auth.current_user import is_machine_request
-from core.auth.permissions import deny_unless, permission_gate
+from core.auth.permissions import deny_unless, missing_permission, permission_gate
 from core.config import (
     _load_json_config,
     get_settings,
+    in_container,
     is_demo_mode,
     load_integrations_config,
     vigil_path,
@@ -66,6 +67,8 @@ from core.llm.defaults import DEFAULT_MODEL
 from core.llm.security import MAX_SYSTEM_PROMPT_BYTES
 from core.llm.system_prompt import OPERATOR_INSTRUCTIONS_KEY, validate_system_prompt
 from core.platform.process_health import ProcessHealth
+from core.reporting import deployment_score, deployment_survey
+from core.reporting.enablement import disabled_module_ids
 from core.response.ceiling import (
     CeilingRefusal,
     CeilingWriteError,
@@ -810,10 +813,41 @@ class SetupStep(BaseModel):
     href: str
 
 
+class SurveyCommand(BaseModel):
+    shape: Literal["compose", "helm"]
+    label: str
+    command: str
+
+
+class SurveyHelp(BaseModel):
+    """The survey command for the shape this Vigil runs as, first, then the other's."""
+
+    shape: Literal["compose", "helm"]
+    commands: List[SurveyCommand]
+
+
 class SetupStepsResponse(BaseModel):
     steps: List[SetupStep]
+    # Set only when the "Run the Deployment Survey" step is served.
+    deployment_survey: Optional[SurveyHelp] = None
     alerts_exist: int
     demo_enabled: bool
+
+
+_SURVEY_LABELS = {"compose": "Docker Compose", "helm": "Kubernetes (Helm)"}
+
+
+def _survey_shape(session: Session, user: User) -> Optional[str]:
+    """The shape to show the survey step for, or None to leave it out: only for
+    someone who can upload it, not on the desktop app, not while its module is
+    off, and not on ``start.sh``, which the survey does not cover yet."""
+    if get_settings().vigil_desktop_app or "deployment" in disabled_module_ids():
+        return None
+    if missing_permission(str(user.user_id), "platform.write", session):
+        return None
+    if deployment_survey.in_kubernetes():
+        return "helm"
+    return "compose" if in_container() else None
 
 
 def _step(step_id: str, title: str, state_line: str, done: bool, href: str) -> dict:
@@ -839,8 +873,12 @@ def build_setup_steps(
     custom_skills: int = 0,
     history_imported: bool = False,
     tools_done: Optional[bool] = None,
+    survey_shape: Optional[str] = None,
+    survey_kept: bool = False,
 ) -> dict:
-    """Five or six setup steps from config that already exists. No ranking, no dismissal.
+    """Five to seven setup steps from config that already exists. No ranking, no dismissal.
+
+    ``survey_shape`` (compose or helm) serves the Run the Deployment Survey step: the caller decides who sees it. It is optional work, never counted as readiness.
 
     The custom skill step is served unless operator skills are off (``VIGIL_SKILLS_PATH`` set empty), so it can always be finished.
     """
@@ -927,8 +965,36 @@ def build_setup_steps(
                 "/workflows?tab=skills",
             )
         )
+    help_ = None
+    if survey_shape in _SURVEY_LABELS:
+        steps.append(
+            _step(
+                "deployment_survey",
+                "Run the Deployment Survey",
+                (
+                    "A survey is kept; re-run it after an upgrade"
+                    if survey_kept
+                    else "Not run yet: Vigil can't see its own host or cluster"
+                ),
+                survey_kept,
+                "/report",
+            )
+        )
+        order = [survey_shape, *(k for k in _SURVEY_LABELS if k != survey_shape)]
+        help_ = {
+            "shape": survey_shape,
+            "commands": [
+                {
+                    "shape": k,
+                    "label": _SURVEY_LABELS[k],
+                    "command": deployment_score.SURVEY_COMMANDS[k],
+                }
+                for k in order
+            ],
+        }
     return {
         "steps": steps,
+        "deployment_survey": help_,
         "alerts_exist": alerts_exist,
         "demo_enabled": demo_enabled,
     }
@@ -941,6 +1007,7 @@ def build_setup_steps(
 )
 async def get_setup_steps(
     session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_active_user),
     detection_rules: DetectionRulesService = Depends(provide_detection_rules),
     processes: ProcessHealth = Depends(provide_process_health),
 ):
@@ -952,6 +1019,7 @@ async def get_setup_steps(
     except Exception:  # a bad skills folder must not fail the setup read
         logger.warning("Could not count custom skills", exc_info=True)
         custom_skills = 0
+    survey_shape = _survey_shape(session, current_user)
     return build_setup_steps(
         loaded=loaded,
         secrets_set=_secrets_set_map(loaded.get("integrations") or {}),
@@ -967,6 +1035,10 @@ async def get_setup_steps(
             session.scalar(select(exists().where(HistoryImport.status == "done")))
         ),
         tools_done=sources_settled(await evaluate(processes)),
+        survey_shape=survey_shape,
+        # Any kept survey counts, an old one too: an upgrade does not reopen the step.
+        survey_kept=survey_shape is not None
+        and deployment_survey.stored(session) is not None,
     )
 
 
@@ -1260,8 +1332,6 @@ def _new_instances(
 def _no_copy_reason(current_user: User) -> Optional[str]:
     """Why a new instance's classes and bindings would not be copied: the rule
     for loosening a tool's class (PUT /api/v1/autonomy/tools/{name})."""
-    from core.auth.permissions import missing_permission
-
     if is_machine_request(current_user):
         return "a service account or API token created it"
     if missing_permission(str(current_user.user_id), "ai_autonomy.write"):

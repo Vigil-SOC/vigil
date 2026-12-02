@@ -20,8 +20,13 @@ FAIL = "fail"
 NOT_CHECKED = "not_checked"
 NEEDS_A_PERSON = "needs_a_person"
 
+# The command for each install shape the survey covers; Home shows these.
+SURVEY_COMMANDS = {
+    "compose": "sh scripts/vigil-support/vigil-support.sh survey",
+    "helm": "sh scripts/vigil-support/vigil-support.sh survey --mode helm",
+}
 RUN_SURVEY = (
-    "Run `sh scripts/vigil-support/vigil-support.sh survey` on the Compose host, or "
+    f"Run `{SURVEY_COMMANDS['compose']}` on the Compose host, or "
     "`survey --mode helm` with kubectl and helm, and upload the file."
 )
 NOT_RUN = f"not checked: survey not run yet. {RUN_SURVEY}"

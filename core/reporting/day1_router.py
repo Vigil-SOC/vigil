@@ -98,6 +98,8 @@ class Day1Evidence(BaseModel):
     exception: Optional[str] = None
     count: Optional[int] = None
     also_applies: List[str] = Field(default_factory=list)
+    # The rule the check applies, with its source, clause and date checked.
+    rule: Optional[str] = None
 
 
 class Day1Comparison(BaseModel):

@@ -790,3 +790,30 @@
   .home-screen .home-steps { grid-template-columns: minmax(0, 1fr); }
   .home-screen .home-first-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* The Deployment Survey step: its command wraps in full, so no part of it is cut off */
+.home-screen .home-survey {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.home-screen .home-survey code {
+  display: block;
+  max-width: 100%;
+  padding: 4px 6px;
+  background: var(--bg2);
+  border-radius: 6px;
+  color: var(--tx1);
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.home-screen .home-survey p {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}

@@ -1689,6 +1689,8 @@ def _check(
 ) -> dict[str, Any]:
     spec = spec_for(check_id)  # a produced id has to be one the registry knows
     evidence = _evidence(source, fix)
+    if spec.module == DEPLOYMENT.id:
+        evidence["rule"] = spec.rule  # its sentence, source, clause and date checked
     for key, value in (extra or {}).items():
         if value is None or value == [] or value == "":
             continue
