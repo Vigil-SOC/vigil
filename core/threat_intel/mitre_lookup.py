@@ -1,4 +1,4 @@
-"""Shared MITRE ATT&CK technique → name/tactic resolution.
+"""Shared MITRE ATT&CK and ATLAS technique rule and name/tactic resolution.
 
 Single source of truth used by:
 - services/api/routers/analytics.py — get_mitre_technique_distribution
@@ -14,6 +14,7 @@ without importing this module.
 """
 
 import json
+import re
 from datetime import datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -75,9 +76,15 @@ def attack_techniques() -> dict[str, dict]:
 
 def atlas_techniques() -> tuple[str, dict[str, dict]]:
     """The pinned MITRE ATLAS release and its technique and sub-technique ids
-    (``AML.T...``), as (version, {id: {"name", "status"}}). Every entry is active."""
+    (``AML.T...``), as (version, {id: {"name", "tactics" (tactic names, matrix
+    order), "status"}}). Every entry is active."""
     atlas = _attack_data()["atlas"]
     return atlas["version"], atlas["techniques"]
+
+
+def atlas_tactics() -> list[str]:
+    """The pinned ATLAS release's tactic names in its matrix order."""
+    return list(_attack_data()["atlas"]["tactics"])
 
 
 def attack_tactics() -> list[str]:
@@ -91,11 +98,67 @@ def _tactic_title(phase: str) -> str:
     return " ".join(w if w == "and" else w.capitalize() for w in phase.split("-") if w)
 
 
+# --- The one technique rule (ATT&CK and ATLAS) ---------------------------------
+# services/agent/plugins/hunt/attack.ts is the only other copy.
+
+# A technique or sub-technique id after ATLAS's "AML." prefix; tag readers build on it.
+ID_SHAPE = r"T\d{4}(?:\.\d{3})?"
+# An ATT&CK (T1059, T1059.001) or ATLAS (AML.T0051, AML.T0051.000) technique id.
+TECHNIQUE_ID = re.compile(rf"^(?:AML\.)?{ID_SHAPE}$", re.IGNORECASE)
+# ATT&CK only: what a bound emulator runs.
+ATTACK_ID = re.compile(rf"^{ID_SHAPE}$", re.IGNORECASE)
+# A technique id in free text: AML.T0051 whole, never as the ATT&CK-shaped T0051.
+TECHNIQUE_IN_TEXT = re.compile(rf"(?:AML\.|(?<!AML\.)){ID_SHAPE}")
+# A sub-technique's suffix, as Python and Postgres regexes both read it.
+SUB_TECHNIQUE_SUFFIX = r"\.[0-9]{3}$"
+_SUB = re.compile(SUB_TECHNIQUE_SUFFIX)
+
+
+def technique_parent(technique: str) -> str:
+    """A technique's parent in its own framework: T1059.001 -> T1059,
+    AML.T0051.000 -> AML.T0051; a parent id is its own."""
+    return _SUB.sub("", str(technique).strip().upper())
+
+
+def technique_entry(technique: str) -> Optional[dict]:
+    """The pinned catalogue's entry for an ATT&CK or ATLAS id; None if it has none."""
+    t = str(technique).strip().upper()
+    return (atlas_techniques()[1] if t.startswith("AML.") else attack_techniques()).get(
+        t
+    )
+
+
+def not_active_reason(technique: str) -> str:
+    """Why an id is not an active technique in the pinned releases; empty when it is."""
+    entry = technique_entry(technique)
+    if entry is None:
+        return (
+            f"not an ATT&CK technique (release {attack_techniques_version()}) "
+            f"or ATLAS technique (release {atlas_techniques()[0]})"
+        )
+    if entry["status"] == "revoked":
+        replacement = entry.get("replaced_by")
+        return f"revoked; replaced by {replacement}" if replacement else "revoked"
+    if entry["status"] == "deprecated":
+        return "deprecated"
+    return ""
+
+
+def technique_tactics(technique: str) -> list[str]:
+    """The technique's tactic labels in its matrix order (an ATT&CK kill-chain phase
+    as its title, an ATLAS tactic by name); none for an id the catalogue lacks."""
+    entry = technique_entry(technique) or {}
+    tactics = entry.get("tactics") or []
+    if str(technique).strip().upper().startswith("AML."):
+        return list(tactics)
+    return [_tactic_title(phase) for phase in tactics]
+
+
 def _name_and_tactic(technique_id: str) -> tuple[Optional[str], Optional[str]]:
-    entry = attack_techniques().get(technique_id.upper())
+    entry = technique_entry(technique_id)
     if not entry:
         return None, None
-    tactics = entry.get("tactics") or []
+    tactics = technique_tactics(technique_id)
     name = entry["name"]
     if entry["status"] == "revoked":
         name += (
@@ -103,7 +166,7 @@ def _name_and_tactic(technique_id: str) -> tuple[Optional[str], Optional[str]]:
             if entry.get("replaced_by")
             else " (revoked)"
         )
-    return name, _tactic_title(tactics[0]) if tactics else None
+    return name, tactics[0] if tactics else None
 
 
 def resolve_technique(
@@ -114,8 +177,8 @@ def resolve_technique(
 
     Resolution order:
       1. Explicit `technique_name`/`name` and `tactic`/`tactics[0]` on the dict.
-      2. Full ID lookup in attack_techniques.json.
-      3. Base ID (strip `.NNN` sub-technique) lookup.
+      2. Full ID lookup in attack_techniques.json (ATT&CK or ATLAS).
+      3. Parent ID (strip `.NNN` sub-technique) lookup.
       4. Fallback (technique_id, technique_id, "Unknown").
     """
     if isinstance(tech, dict):
@@ -135,7 +198,7 @@ def resolve_technique(
 
     fallback_name, fallback_tactic = _name_and_tactic(tid)
     if fallback_name is None:
-        fallback_name, fallback_tactic = _name_and_tactic(tid.split(".")[0])
+        fallback_name, fallback_tactic = _name_and_tactic(technique_parent(tid))
 
     name = explicit_name or fallback_name or tid
     tactic = explicit_tactic or fallback_tactic or "Unknown"

@@ -75,8 +75,8 @@ function writePicked(picked: string[]) {
   }
 }
 
-/** A technique's parent id: T1059 for T1059.001, itself for a parent. */
-const parentOf = (technique: string) => technique.split('.')[0]
+/** A technique's parent id in its own framework: T1059 for T1059.001, AML.T0051 for AML.T0051.000. */
+const parentOf = (technique: string) => technique.replace(/\.\d{3}$/, '')
 /** A state's name through the lens: under one SIEM, "no active rule" is in that SIEM. */
 const stateName = (state: CoverageState, lens: Lens) =>
   state === 'no_rule' && lens !== 'all' ? `No active rule in ${siemLabel(lens)}` : STATES[state]

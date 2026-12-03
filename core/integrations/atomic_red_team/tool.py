@@ -38,10 +38,10 @@ import mcp.types as types
 from mcp.server import NotificationOptions, Server
 from mcp.server.models import InitializationOptions
 
-from core.detections.gaps import TECHNIQUE_ID
 from core.integrations._base.config import resolve
 from core.integrations._base.tool_result import run_tool
 from core.integrations.atomic_red_team.descriptor import ATOMIC_RED_TEAM
+from core.threat_intel.mitre_lookup import ATTACK_ID
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +113,7 @@ def execute_atomic(
         return {"error": f"target {target!r} is not one hostname"}
 
     technique = str(args.get("technique") or "").strip()
-    if not TECHNIQUE_ID.match(technique):
+    if not ATTACK_ID.match(technique):
         return {
             "error": f"technique {technique!r} is not an ATT&CK technique id "
             "(e.g. T1003 or T1003.001)"

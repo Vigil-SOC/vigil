@@ -9,9 +9,11 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 import yaml
 
+# ATT&CK only until the proposal path drafts ATLAS tags (#5591).
+from core.threat_intel.mitre_lookup import ATTACK_ID as TECHNIQUE_ID  # noqa: F401
+
 _LEVELS = {"informational", "low", "medium", "high", "critical"}
 _TECHNIQUE_TAG = re.compile(r"attack\.(t\d{4}(?:\.\d{3})?)", re.IGNORECASE)
-TECHNIQUE_ID = re.compile(r"^T\d{4}(?:\.\d{3})?$")
 _FIELD_NAME = re.compile(r"^[A-Za-z0-9_.\-]+$")
 EXCLUSION_MATCHES = ("contains", "startswith", "endswith", "equals")
 MAX_YAML_DEPTH = 32

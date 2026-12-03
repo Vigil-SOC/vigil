@@ -78,7 +78,7 @@ Each step is read for six fields only:
 
 | Field | | |
 |---|---|---|
-| `technique_id` | string | An ATT&CK technique id. |
+| `technique_id` | string | An ATT&CK technique id. A step imported into an engagement may name an ATLAS technique id instead (`AML.T0051`). |
 | `hostname` | string | The host the step ran on. |
 | `started_at`, `ended_at` | ISO 8601 time, or epoch seconds or milliseconds | When it ran. One of the two is enough. |
 | `exit` | integer or null | The step's exit code. Null or non-zero leaves the step unknown rather than missed. |
@@ -188,7 +188,8 @@ read only on an engagement's steps.
 - Set aside, with the reason, and never scored: a step with no time; one that
   ran outside the window; one whose `hostname` and `address` are both outside
   the scope (an Entity Key selector matches the host, a `cidr:` selector the
-  address); and one whose `technique_id` is present but is not an ATT&CK id. A
+  address); and one whose `technique_id` is present but is neither an ATT&CK id
+  nor an ATLAS id (`AML.T0051`, `AML.T0051.000`). A
   step with no technique is kept and scored, and reads as not scored for
   technique coverage.
 - **No `exit`, no verdict**: an imported step that does not carry `exit` reads

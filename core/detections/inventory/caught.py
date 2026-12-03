@@ -64,6 +64,7 @@ from core.detections.inventory import catalog, readers, sees
 from core.detections.reconstruction import _LOG_LM
 from core.storage.connection import get_db_manager
 from core.storage.models import DetectionRule, DetectionRuleVersion, Finding
+from core.threat_intel.mitre_lookup import technique_parent
 
 # The sources Caught credits or fails: a provider inventory (Sentinel) is not one.
 _JUDGED = DetectionRule.source.in_(catalog.RESOLVES) | (
@@ -140,8 +141,8 @@ class CaughtReport:
     error: Optional[str] = None
 
 
-def _parent(technique: str) -> str:
-    return technique.strip().upper().split(".")[0]
+# A technique's own parent (AML.T0051.000 -> AML.T0051); response/step_confidence imports it.
+_parent = technique_parent
 
 
 def _cited(steps: Iterable[Any]) -> List[str]:

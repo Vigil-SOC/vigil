@@ -6,8 +6,9 @@ what Vigil reads offline: each technique and sub-technique id with its name, tac
 status and, for a revoked one, the active technique that finally replaced it.
 
 One pinned MITRE ATLAS release (mitre-atlas/atlas-data, dist/v6) goes under its own
-"atlas" key with its version: each technique and sub-technique id with its name. ATLAS v6
-carries no revoked or deprecated flag, so every entry is written active.
+"atlas" key with its version and its tactic names in matrix order: each technique and
+sub-technique id with its name and the tactics it achieves, by name. ATLAS v6 carries no
+revoked or deprecated flag, so every entry is written active.
 
 The script fetches nothing. Download enterprise-attack-<ATTACK_VERSION>.json from
 SOURCE_URL and ATLAS-<ATLAS_VERSION>.yaml from ATLAS_SOURCE_URL first, then:
@@ -117,11 +118,32 @@ def build_atlas(release: dict) -> dict:
     version = str(release["collection"]["version"])
     if version != ATLAS_VERSION:
         raise SystemExit(f"ATLAS file is {version}, expected {ATLAS_VERSION}")
+    names = {tid: t["name"] for tid, t in release["tactics"].items()}
+    relationships = release["relationships"]
+    # The matrix sequences its tactics; a technique achieves tactics.
+    order = [
+        r["target"]
+        for r in sorted(
+            relationships["ATLAS-matrix"]["sequences"], key=lambda r: r["position"]
+        )
+    ]
+
+    def tactics(technique_id: str) -> list:
+        achieves = {
+            r["target"] for r in relationships.get(technique_id, {}).get("achieves", [])
+        }
+        return [names[t] for t in order if t in achieves]
+
     # Only the top-level map: the case studies list techniques again.
     return {
         "version": version,
+        "tactics": [names[t] for t in order],
         "techniques": {
-            technique_id: {"name": entry["name"], "status": "active"}
+            technique_id: {
+                "name": entry["name"],
+                "status": "active",
+                "tactics": tactics(technique_id),
+            }
             for technique_id, entry in release["techniques"].items()
             if technique_id.startswith("AML.T")
         },

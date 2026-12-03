@@ -19,7 +19,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Set
 
-from core.detections.inventory.readers import _techniques
+from core.detections.inventory.readers import ATLAS_ANNOTATION, _techniques, atlas_ids
 from core.detections.inventory.record import RuleRecord
 
 logger = logging.getLogger(__name__)
@@ -245,6 +245,7 @@ def record_of(
 
     content = entry.get("content") or {}
     acl = entry.get("acl") or {}
+    annotations = _annotations(content)
     return RuleRecord(
         native_key=saved_search_key(entry),
         # Kept as Splunk has it: 'ESCU - <name> - Rule' is how it links.
@@ -252,7 +253,10 @@ def record_of(
         language="splunk",
         path=None,
         query=str(content.get("search") or ""),
-        techniques=_techniques(_annotations(content).get("mitre_attack") or []),
+        techniques=_techniques(
+            _techniques(annotations.get("mitre_attack") or [])
+            + atlas_ids(annotations.get("mitre_atlas"), ATLAS_ANNOTATION)
+        ),
         logic={k: content.get(k) for k in LOGIC_KEYS},
         content={
             "name": entry.get("name"),
