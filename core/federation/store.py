@@ -256,7 +256,9 @@ def enable_untouched_source(source_id: str) -> bool:
         row.enabled = True
         session.flush()
         _audit_source(session, "system", source_id, "update", old, _settings(row))
-    logger.info("Federation source %s switched on: no operator turned it off", source_id)
+    logger.info(
+        "Federation source %s switched on: no operator turned it off", source_id
+    )
     return True
 
 
