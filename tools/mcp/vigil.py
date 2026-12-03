@@ -3,6 +3,7 @@ import functools
 import inspect
 import json
 import logging
+import re
 from datetime import datetime
 from typing import Annotated, Any, Awaitable, Callable, Literal, Optional
 
@@ -1979,8 +1980,8 @@ async def get_detection_coverage(
     record_id: Optional[str] = None,
     history: bool = False,
 ) -> str:
-    """ATT&CK coverage by technique and SIEM: each technique an active rule
-    declares or an alert shows, proven (an active SIEM copy passes Runs and
+    """ATT&CK and ATLAS coverage by technique and SIEM (one map; an ATLAS row sits
+    in its tactic's column): each technique an active rule declares or an alert shows, proven (an active SIEM copy passes Runs and
     Sees), unproven or with no rule. A rule failing lint, or a repo rule the
     import check holds (``held`` on each row counts those), is no coverage.
 
@@ -2217,13 +2218,17 @@ def end_engagement(engagement_id: str) -> str:
 @requires("detections.write")
 def import_engagement_steps(engagement_id: str, steps: list[dict[str, Any]]) -> str:
     """Import the attacker's own record of what it did, in the published step shape
-    (docs/emulators.md): ``id``, ``technique_id``, ``hostname`` and/or ``address``,
-    ``started_at``/``ended_at``, ``exit``, ``campaign``; ``parent``, ``agent`` and
-    ``action`` are kept as evidence. Up to 2,000 per call and 20,000 per engagement,
-    refused whole over either; a step reported again under its ``id`` replaces the
-    stored one. A step outside the window or scope, or with a technique that is not
-    an ATT&CK id, is set aside with its reason; a step with no ``exit`` reads
-    unknown. Answers how many were taken, set aside and refused. Audited as you."""
+    (docs/emulators.md): ``id``, ``technique_id`` (ATT&CK or ATLAS), ``hostname``,
+    ``address`` and/or ``subject`` (one Entity Key the step targets, such as an
+    agent's ``user:svc-agent@corp`` or its MCP server's ``url:https://…``; no
+    wildcard), ``started_at``/``ended_at``, ``exit``, ``campaign``; ``parent``,
+    ``agent`` (the attacker's) and ``action`` are kept as evidence. Up to 2,000 per
+    call and 20,000 per engagement, refused whole over either; a step reported again
+    under its ``id`` replaces the stored one. A step outside the window or scope,
+    naming no hostname, address or subject, or with a technique that is neither an
+    ATT&CK nor an ATLAS id, is set aside with its reason; a step with no ``exit``
+    reads unknown. Answers how many were taken, set aside and refused. Audited as
+    you."""
     return _engagement_call("import_steps", engagement_id, steps)
 
 
@@ -2578,6 +2583,21 @@ def list_runs(
     return _call(runs)
 
 
+# The marker finalize_run's _clamp_reason appends.
+_REASON_CLAMP = re.compile(
+    r"\s*\.\.\. \[truncated \d+ chars; full report in result_summary\]$"
+)
+
+
+def _head_tail(text: str) -> str:
+    """Verbatim up to 12k chars; above that the opening 9k and closing 3k, where
+    a report's verdict and recommendations sit, with the omitted count between."""
+    if len(text) <= 12_000:
+        return text
+    omitted = len(text) - 12_000
+    return f"{text[:9_000]}\n\n... [truncated {omitted} chars] ...\n\n{text[-3_000:]}"
+
+
 @tool("Get run", reads=True)
 @requires("ai_chat.use")
 async def get_run(run_id: str) -> str:
@@ -2617,21 +2637,31 @@ async def get_run(run_id: str) -> str:
         conclusion = kernel.get("conclusion") or {}
         value = conclusion.get("value") or {}
         summary = (
-            kernel.get("summary")
+            row.get("result_summary")
+            or kernel.get("summary")
             or next(
                 (value[k] for k in ("summary", "text", "note") if value.get(k)), None
             )
             or row.get("error")
         )
+        text = str(summary) if summary else ""
         out.update(
             outcome=row.get("outcome") or folded.get("outcome"),
-            conclusion=str(summary)[:2000] if summary else None,
+            conclusion=_head_tail(text) if text else None,
+            conclusion_chars=len(text),
+            conclusion_truncated=len(text) > 12_000,
             disposition=folded.get("disposition") or value.get("disposition"),
             citations=[c for c in value.get("citations") or [] if isinstance(c, str)],
             declared_gaps=conclusion.get("declared_gaps"),
             step_score=row.get("step_score"),
         )
-        if out["reason"] == out["conclusion"]:
+        # A completed run's reason is the report again, clamped by finalize_run
+        # (or, on older rows, cut at 5k); keep it only when it says more.
+        reason = out["reason"]
+        head = _REASON_CLAMP.sub("", reason or "")
+        if reason == out["conclusion"] or (
+            reason and (head != reason or len(reason) >= 5_000) and head in text
+        ):
             del out["reason"]
         return out
 

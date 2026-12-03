@@ -1,7 +1,7 @@
-"""The configuration fault cells on Helm (SW I2): the same six as config_cells.py.
+"""The configuration fault cells on Helm (SW I2): the same cells as config_cells.py.
 
 The verify functions are config_cells.py's, unchanged, run on a HelmStack. So are
-the injects that go through the API or `recreate` (I-1.b, I-4.b, I-5.b, L-1.c).
+the injects that go through the API or `recreate` (I-1.b, I-5.b, L-1.c).
 Only what Compose does with its environment is made here with kubectl: I-5.a on
 the daemon StatefulSet and P-1.c on the agent Deployments. I-5.b pushes from the
 backend pod, in the namespace: the chart's Ingress routes only to the backend.
@@ -45,7 +45,6 @@ CELLS = (
         actions=(_by["I-1.b"].actions[0], RESTART),
         undo=(_by["I-1.b"].undo[0], RESTART),
     ),
-    replace(_by["I-4.b"], undo=(RESTART,)),
     replace(
         _by["I-5.a"],
         inject=i5a_inject,

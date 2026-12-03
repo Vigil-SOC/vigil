@@ -363,10 +363,11 @@ class SecurityDetectionsTools:
         Args:
             context: A case id, an ATT&CK label to match, or empty for every stored alert.
             since_days: How far back Verdicts are read for runs_rules_missed.
-            techniques: ATT&CK ids from any source (e.g. what threat intel names);
-                each is bucketed in ``techniques_checked``. An id that is not an
-                active ATT&CK technique (made up, revoked or deprecated) is listed in
-                ``techniques_checked.unknown`` with its reason, never as a gap.
+            techniques: ATT&CK or ATLAS ids (T1059, AML.T0051) from any source (e.g.
+                what threat intel names); each is bucketed in ``techniques_checked``.
+                An id that is not an active technique in its pinned release (made up,
+                revoked or deprecated) is listed in ``techniques_checked.unknown`` with
+                its reason, never as a gap.
             since: The daily gaps run's marker: only alerts stored, and proven
                 Verdicts concluded, at or after it are counted. Not offered to the model.
         """
@@ -393,12 +394,12 @@ class SecurityDetectionsTools:
             report["techniques_checked"] = checked
             if checked["rejected"]:
                 report["unknown"].append(
-                    "Not ATT&CK technique ids, so not checked: "
+                    "Not ATT&CK or ATLAS technique ids, so not checked: "
                     + ", ".join(checked["rejected"])
                 )
             if checked["unknown"]:
                 report["unknown"].append(
-                    "Not active ATT&CK techniques, so not checked: "
+                    "Not active ATT&CK or ATLAS techniques, so not checked: "
                     + ", ".join(
                         f"{u['technique']} ({u['reason']})" for u in checked["unknown"]
                     )

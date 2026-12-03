@@ -1547,6 +1547,7 @@ export interface EngagementStep {
   technique_id?: string
   hostname?: string
   address?: string
+  subject?: string
   campaign?: string
   parent?: string
   agent?: string

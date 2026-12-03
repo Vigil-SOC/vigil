@@ -445,13 +445,14 @@ async def emulation_as_it_stands(run_id: str) -> Optional[Dict[str, Any]]:
     return await _score({**run, "finished_at": now}, await read_projection(run_id))
 
 
-# An engagement step also names its address and the attacker's agent and action.
-_STRIPPED = (*_EVIDENCE_KEYS, "address", "agent", "action")
+# An engagement step also names its address, the identity it targets (subject)
+# and the attacker's agent and action.
+_STRIPPED = (*_EVIDENCE_KEYS, "address", "subject", "agent", "action")
 
 
 def _strip_emulation(episode: Dict[str, Any]) -> Dict[str, Any]:
-    """Drop host, ip, user, and command (and an engagement step's address, agent
-    and action) from steps, missed and set-aside steps, and the hosts and handles
+    """Drop host, ip, user, and command (and an engagement step's address,
+    subject, agent and action) from steps, missed and set-aside steps, and the hosts and handles
     the run's notes name. Citations stay."""
 
     def strip(steps: Any) -> List[Any]:

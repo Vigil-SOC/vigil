@@ -2,12 +2,15 @@
 
 An operator records a window, a scope of ``core/site.py`` selectors and where
 the attacker runs from, then imports the attacker's own record of its steps in
-the published step shape (docs/emulators.md) plus ``address`` / ``campaign``
-(read) and ``parent`` / ``agent`` / ``action`` (evidence). A step outside the
-window or scope, or with a technique that is not an ATT&CK id, is set aside
-with its reason and never scored. Every other step is scored once on import by
-``reconstruct`` and ``judge_step``, its verdict stored; a read scores again only
-steps still unknown for a reason time can change (``LAG``, a cut-off read).
+the published step shape (docs/emulators.md) plus ``address`` / ``subject`` /
+``campaign`` (read) and ``parent`` / ``agent`` / ``action`` (evidence). ``subject``
+is one Entity Key (``user:svc-agent@corp``, ``url:https://mcp.corp/sse``) the step
+targets, beside or instead of a hostname or address (#5592). A step outside the
+window or scope, or with a technique that is neither an ATT&CK nor an ATLAS id,
+is set aside with its reason and never scored. Every other step is scored once
+on import by ``reconstruct`` and ``judge_step``, its verdict stored; a read
+scores again only steps still unknown for a reason time can change (``LAG``, a
+cut-off read).
 
 An engagement authorizes nothing: it starts no tool, marks no Finding and
 leaves the emulator host list as it is.
@@ -59,6 +62,7 @@ _TEXT_FIELDS = (
     "technique_id",
     "hostname",
     "address",
+    "subject",
     "campaign",
     "parent",
     "agent",
@@ -171,11 +175,16 @@ def _crown_jewels(scope: Iterable[str]) -> List[Dict[str, Any]]:
     return found
 
 
-def _in_scope(scope: Sequence[str], hostname: Optional[str], address: Optional[str]):
+def _in_scope(
+    scope: Sequence[str],
+    hostname: Optional[str],
+    address: Optional[str],
+    subject: Optional[str] = None,
+):
     from core.memory.entity_keys import entity_key
     from core.site import selector_matches
 
-    keys = []
+    keys = [subject] if subject else []
     if hostname:
         keys.append(entity_key("host", hostname))
     if address:
@@ -539,7 +548,7 @@ def _step_of(raw: Any) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
             return None, f"{key} is {len(value)} characters; the limit is {MAX_TEXT}"
         if value:
             step[key] = value
-    from core.detections.gaps import TECHNIQUE_ID
+    from core.threat_intel.mitre_lookup import TECHNIQUE_ID
 
     if TECHNIQUE_ID.match(step.get("technique_id", "")):
         step["technique_id"] = step["technique_id"].upper()
@@ -548,6 +557,14 @@ def _step_of(raw: Any) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         if address is None:
             return None, f"address {step['address']!r} is not one IP address"
         step["address"] = address
+    if "subject" in step:
+        subject = _subject(step["subject"])
+        if subject is None:
+            return None, (
+                f"subject {step['subject']!r} is not one Entity Key "
+                "(type:value, no wildcard)"
+            )
+        step["subject"] = subject
     if "exit" in raw:
         code = raw["exit"]
         if code is not None and (
@@ -563,25 +580,39 @@ def _step_of(raw: Any) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     return step, None
 
 
+def _subject(raw: str) -> Optional[str]:
+    """``raw`` as a normalised Entity Key, or None when it is not ``type:value``
+    of an Entity Key type, or holds a wildcard."""
+    from core.memory.entity_keys import normalise_key
+    from core.memory.recall_contract import ENTITY_KEY_TYPES
+
+    key = normalise_key(raw)
+    kind, _, value = key.partition(":")
+    if not value or kind not in ENTITY_KEY_TYPES or "*" in key:
+        return None
+    return key
+
+
 def _key(step: Dict[str, Any]) -> str:
     """One row per (engagement, key): the step's id, else its technique, host,
-    address and start."""
+    address, start and (only when present, so older keys hold) subject."""
     if step.get("id"):
         return f"id:{step['id']}"
-    basis = json.dumps(
-        [
-            step.get("technique_id"),
-            (step.get("hostname") or "").lower(),
-            step.get("address"),
-            _iso(step.get("started_at")),
-        ]
-    )
+    basis_fields = [
+        step.get("technique_id"),
+        (step.get("hostname") or "").lower(),
+        step.get("address"),
+        _iso(step.get("started_at")),
+    ]
+    if step.get("subject"):
+        basis_fields.append(step["subject"])
+    basis = json.dumps(basis_fields)
     return "auto:" + hashlib.sha256(basis.encode()).hexdigest()[:32]
 
 
 def _set_aside(row: Dict[str, Any], step: Dict[str, Any]) -> Optional[Tuple[str, str]]:
     """(kind, reason) when the step is set aside and never scored."""
-    from core.detections.gaps import TECHNIQUE_ID
+    from core.threat_intel.mitre_lookup import TECHNIQUE_ID
 
     if step.get("started_at") is None:
         return "time", "it names no time"
@@ -590,29 +621,48 @@ def _set_aside(row: Dict[str, Any], step: Dict[str, Any]) -> Optional[Tuple[str,
             f"it ran {_iso(step['started_at'])} to {_iso(step['ended_at'])}, outside "
             f"the engagement's window ({_iso(row['starts_at'])} to {_iso(row['ends_at'])})"
         )
-    host, address = step.get("hostname"), step.get("address")
-    if not host and not address:
-        return "scope", "it names no hostname or address"
-    if not _in_scope(row["scope"], host, address):
+    host, address, subject = (
+        step.get("hostname"),
+        step.get("address"),
+        step.get("subject"),
+    )
+    if not host and not address and not subject:
+        return "scope", "it names no hostname, address or subject"
+    if not _in_scope(row["scope"], host, address, subject):
         named = [
-            f"{k} {v!r}" for k, v in (("hostname", host), ("address", address)) if v
+            f"{k} {v!r}"
+            for k, v in (("hostname", host), ("address", address), ("subject", subject))
+            if v
         ]
         if len(named) == 1:
             return "scope", f"{named[0]} is not in the engagement's scope"
-        return (
-            "scope",
-            f"neither {named[0]} nor {named[1]} is in the engagement's scope",
+        if len(named) == 2:
+            return (
+                "scope",
+                f"neither {named[0]} nor {named[1]} is in the engagement's scope",
+            )
+        return "scope", (
+            f"none of {named[0]}, {named[1]} or {named[2]} is in the engagement's scope"
         )
     tid = step.get("technique_id")
     if tid is not None and not TECHNIQUE_ID.match(tid):
-        return "technique", f"technique {tid!r} is not an ATT&CK technique id"
+        return "technique", (
+            f"technique {tid!r} is not an ATT&CK or ATLAS technique id"
+        )
     return None
 
 
 def _trace(step: Dict[str, Any], key: str) -> Dict[str, Any]:
     """What reconstruct and judge_step read: never the evidence fields."""
     out: Dict[str, Any] = {"id": key}
-    for k in ("technique_id", "hostname", "address", "started_at", "ended_at"):
+    for k in (
+        "technique_id",
+        "hostname",
+        "address",
+        "subject",
+        "started_at",
+        "ended_at",
+    ):
         if step.get(k) is not None:
             out[k] = step[k]
     if "exit" in step:
@@ -718,17 +768,17 @@ def _score(
 _UPSERT = text("""
     INSERT INTO public.engagement_steps
         (engagement_id, step_key, step_id, technique_id, hostname, address,
-         campaign, parent, agent, action, started_at, ended_at, exit_reported,
-         exit_code, state, set_aside_kind, verdict, citations, reason, rescore,
-         reported_at, scored_at)
-    VALUES (:eid, :key, :step_id, :technique_id, :hostname, :address, :campaign,
-            :parent, :agent, :action, :started_at, :ended_at, :exit_reported,
+         subject, campaign, parent, agent, action, started_at, ended_at,
+         exit_reported, exit_code, state, set_aside_kind, verdict, citations,
+         reason, rescore, reported_at, scored_at)
+    VALUES (:eid, :key, :step_id, :technique_id, :hostname, :address, :subject,
+            :campaign, :parent, :agent, :action, :started_at, :ended_at, :exit_reported,
             :exit_code, :state, :kind, :verdict, CAST(:citations AS jsonb),
             :reason, :rescore, now(), :scored_at)
     ON CONFLICT (engagement_id, step_key) DO UPDATE SET
         step_id = EXCLUDED.step_id, technique_id = EXCLUDED.technique_id,
         hostname = EXCLUDED.hostname, address = EXCLUDED.address,
-        campaign = EXCLUDED.campaign, parent = EXCLUDED.parent,
+        subject = EXCLUDED.subject, campaign = EXCLUDED.campaign, parent = EXCLUDED.parent,
         agent = EXCLUDED.agent, action = EXCLUDED.action,
         started_at = EXCLUDED.started_at, ended_at = EXCLUDED.ended_at,
         exit_reported = EXCLUDED.exit_reported, exit_code = EXCLUDED.exit_code,
@@ -800,8 +850,8 @@ def _sort_and_store(
 def _stored(session, eid: str, where: str = "") -> List[Tuple[str, Dict[str, Any]]]:
     rows = session.execute(
         text(f"""
-            SELECT step_key, step_id, technique_id, hostname, address, campaign,
-                   parent, agent, action, started_at, ended_at, exit_reported,
+            SELECT step_key, step_id, technique_id, hostname, address, subject,
+                   campaign, parent, agent, action, started_at, ended_at, exit_reported,
                    exit_code
             FROM public.engagement_steps WHERE engagement_id = :eid {where}
         """),
@@ -922,8 +972,9 @@ def _rescore(engagement_id: str) -> Tuple[Dict[str, Any], int]:
 
 
 def _finding_keys(finding: Dict[str, Any]) -> Tuple[List[str], List[str], List[str]]:
-    """(Entity Keys, addresses, hostnames) a Finding names."""
-    from core.memory.entity_keys import entity_key
+    """(Entity Keys, addresses, hostnames) a Finding names: every key its entity
+    context mints, for the scope; addresses and hostnames for the attacker."""
+    from core.memory.entity_keys import entity_context_candidates, entity_key
 
     ctx = finding.get("entity_context")
     ctx = ctx if isinstance(ctx, dict) else {}
@@ -943,12 +994,7 @@ def _finding_keys(finding: Dict[str, Any]) -> Tuple[List[str], List[str], List[s
         for a in map(normal_address, values("src_ips", "src_ip", "dst_ips", "dst_ip"))
         if a
     ]
-    users = values("users", "usernames", "user")
-    keys = (
-        [entity_key("host", h) for h in hosts]
-        + [entity_key("ip", a) for a in addresses]
-        + [entity_key("user", u) for u in users]
-    )
+    keys = {entity_key(k, v) for k, v in entity_context_candidates(finding)}
     return [k for k in keys if k], addresses, hosts
 
 
@@ -1137,7 +1183,15 @@ def _record(index: int, r: Any) -> Dict[str, Any]:
         "verdict": r["verdict"],
         "citations": r["citations"] or [],
     }
-    for k in ("hostname", "address", "campaign", "parent", "agent", "action"):
+    for k in (
+        "hostname",
+        "address",
+        "subject",
+        "campaign",
+        "parent",
+        "agent",
+        "action",
+    ):
         if r[k] is not None:
             out[k] = r[k]
     out["started_at"], out["ended_at"] = (
@@ -1171,8 +1225,9 @@ def _payload(
         for s in steps:
             if s["verdict"] == "missed":
                 entry = _missed_step(s, s)
-                if s.get("address"):
-                    entry["address"] = s["address"]
+                for k in ("address", "subject"):
+                    if s.get(k):
+                        entry[k] = s[k]
                 missed.append(entry)
         techniques.append(
             {

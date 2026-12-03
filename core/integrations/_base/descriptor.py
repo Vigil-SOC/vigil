@@ -59,6 +59,10 @@ class IntegrationField:
     value_type: str = "str"
     # What an unset field resolves to; ``None`` leaves the caller to decide.
     default: Any = None
+    # Set for a credential a server reads from a file (a Google service-account
+    # key): the value reaches the server as a 0600 file this env var names,
+    # never as itself (child_env.key_file_vars).
+    file_env: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.value_type not in _COERCERS:

@@ -78,7 +78,7 @@ Each step is read for six fields only:
 
 | Field | | |
 |---|---|---|
-| `technique_id` | string | An ATT&CK technique id. |
+| `technique_id` | string | An ATT&CK technique id. A step imported into an engagement may name an ATLAS technique id instead (`AML.T0051`). |
 | `hostname` | string | The host the step ran on. |
 | `started_at`, `ended_at` | ISO 8601 time, or epoch seconds or milliseconds | When it ran. One of the two is enough. |
 | `exit` | integer or null | The step's exit code. Null or non-zero leaves the step unknown rather than missed. |
@@ -157,13 +157,14 @@ who did it, and need `detections.write`; reading needs `detections.read`.
 | Read | `GET /engagements`, `GET /engagements/{id}` | `get_engagement` |
 | Check a draft | `POST /engagements/check`: each field that would be refused, with why, and the crown jewels in scope; stores nothing | — |
 
-### Five added fields
+### Six added fields
 
-An imported step may carry five more fields beside the six above:
+An imported step may carry six more fields beside the six above:
 
 | Field | | |
 |---|---|---|
 | `address` | string | One IP address of the host the step ran on or against, beside or instead of `hostname`. **Read**: it puts the step in scope through a `cidr:` or `ip:` selector, and the step joins Findings naming it as source or destination (`src_ip`, `src_ips`, `dst_ip`, `dst_ips`). |
+| `subject` | string | One Entity Key the step targets, as `type:value` (`user:svc-agent@corp`, `url:https://mcp.corp/sse`, `host:web-01`), beside or instead of `hostname` and `address`. It is normalised as every Entity Key is; a value that is not `type:value` of an Entity Key type, or holds `*`, refuses the step. **Read**: it puts the step in scope when a scope selector matches it, and the step joins Findings in its window whose entity context mints the same key. For an attack on an AI agent, name the agent's own identity here, not in `agent`. |
 | `campaign` | string | The id of the path the step belongs to. **Read** and kept. |
 | `parent` | string | The id of the step this one followed. Evidence: kept and shown, never scored. |
 | `agent` | string | The attacker's agent that ran the step. Evidence. |
@@ -184,11 +185,14 @@ read only on an engagement's steps.
   and `refused`, and how many replaced a stored step.
 - A step reported again under the same `id` counts once: the latest report
   replaces the stored one. A step with no `id` is keyed by its technique, host,
-  address and start.
+  address and start, and its subject when it names one (so a step stored
+  before `subject` existed keeps its key).
 - Set aside, with the reason, and never scored: a step with no time; one that
-  ran outside the window; one whose `hostname` and `address` are both outside
-  the scope (an Entity Key selector matches the host, a `cidr:` selector the
-  address); and one whose `technique_id` is present but is not an ATT&CK id. A
+  ran outside the window; one naming no `hostname`, `address` or `subject`; one
+  whose `hostname`, `address` and `subject` are all outside the scope (an Entity
+  Key selector matches the host or the subject, a `cidr:` selector the
+  address); and one whose `technique_id` is present but is neither an ATT&CK id
+  nor an ATLAS id (`AML.T0051`, `AML.T0051.000`). A
   step with no technique is kept and scored, and reads as not scored for
   technique coverage.
 - **No `exit`, no verdict**: an imported step that does not carry `exit` reads
@@ -210,3 +214,8 @@ window naming an in-scope entity or a declared attacker address: counts by
 
 This shape changes only by addition: a field is never removed or given a new
 meaning, so a tool that answers in it today keeps working.
+
+- An engagement step may carry `subject`, one Entity Key it targets (#5592):
+  an AI agent's identity or its MCP server, so an ATLAS step against an agent
+  with no host is scored rather than set aside. An emulator's answer is not
+  read for it.

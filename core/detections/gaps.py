@@ -1,4 +1,4 @@
-"""Which ATT&CK labels stored alerts carry, set against the active detection rules.
+"""Which ATT&CK and ATLAS labels stored alerts carry, set against the active detection rules.
 
 A gap is a technique seen on a stored alert that no active rule declares; rules are
 counted by detection_rules id. Stored labels are not all techniques: ingest keeps
@@ -45,7 +45,11 @@ from core.storage.models import (
     WorkflowRun,
     case_findings,
 )
-from core.threat_intel.mitre_lookup import attack_techniques, attack_techniques_version
+from core.threat_intel.mitre_lookup import (
+    TECHNIQUE_ID,
+    not_active_reason,
+    technique_parent,
+)
 
 RULE_SOURCES = ("sigma", "splunk", "elastic", "kql", "wazuh")
 # The rule formats that declare a tactic; Splunk, KQL and Wazuh rules name techniques only.
@@ -58,9 +62,8 @@ SIEMS_NOT_READ_NOTE = (
     "Kibana, Wazuh and Splunk rules also get Noisy and Silent."
 )
 
-TECHNIQUE_ID = re.compile(r"^T\d{4}(\.\d{3})?$", re.IGNORECASE)
-
-# Enterprise ATT&CK, plus stealth and defense impairment, which current Sigma rules tag.
+# Enterprise ATT&CK, plus stealth and defense impairment, which current Sigma rules tag,
+# and the two tactics only ATLAS has.
 TACTICS = frozenset(
     {
         "reconnaissance",
@@ -79,6 +82,8 @@ TACTICS = frozenset(
         "command and control",
         "exfiltration",
         "impact",
+        "ai model access",
+        "ai attack adaptation",
     }
 )
 
@@ -169,7 +174,7 @@ def _related_rules(
     technique: str, rules_by_technique: Mapping[str, Collection[int]]
 ) -> int:
     """Rules on its parent or subtechniques: they touch it without declaring it."""
-    base = technique.split(".")[0]
+    base = technique_parent(technique)
     related = {
         rule_id
         for key, rule_ids in rules_by_technique.items()
@@ -311,14 +316,13 @@ def technique_check(
 ) -> Dict[str, Any]:
     """Each named technique in one bucket: proven (a SIEM rule passes Runs and Sees),
     siem_unproven (SIEM rules, none passing both), repo_only (only repo or overlay
-    rules) or none. Every row that is not proven is a gap. A well-formed id that is not
-    an active technique in the pinned ATT&CK release is listed in ``unknown`` with its
+    rules) or none. Every row that is not proven is a gap. A well-formed ATT&CK or ATLAS
+    id that is not an active technique in its pinned release is listed in ``unknown`` with its
     reason (revoked ids name their replacement; deprecated ids say so): it is never a
     row, a gap or a count."""
     rows: List[Dict[str, Any]] = []
     rejected: List[str] = []
     unknown: List[Dict[str, str]] = []
-    catalog_ids = attack_techniques()
     for raw in dict.fromkeys(str(t).strip() for t in techniques if str(t).strip()):
         if not TECHNIQUE_ID.match(raw):
             rejected.append(raw)
@@ -328,7 +332,7 @@ def technique_check(
             u["technique"] == technique for u in unknown
         ):
             continue
-        reason = _not_active_reason(catalog_ids.get(technique))
+        reason = not_active_reason(technique)
         if reason:
             unknown.append({"technique": technique, "reason": reason})
             continue
@@ -366,22 +370,10 @@ def technique_check(
 
 
 def _is_listable(technique: str) -> bool:
-    """False for a well-formed id that is not an active ATT&CK technique."""
+    """False for a well-formed id that is not an active ATT&CK or ATLAS technique."""
     if not TECHNIQUE_ID.match(technique):
         return True
-    return not _not_active_reason(attack_techniques().get(technique.upper()))
-
-
-def _not_active_reason(entry: Optional[Mapping[str, Any]]) -> str:
-    """Why an id is not an active ATT&CK technique; empty when it is."""
-    if entry is None:
-        return f"not an ATT&CK technique (release {attack_techniques_version()})"
-    if entry["status"] == "revoked":
-        replacement = entry.get("replaced_by")
-        return f"revoked; replaced by {replacement}" if replacement else "revoked"
-    if entry["status"] == "deprecated":
-        return "deprecated"
-    return ""
+    return not not_active_reason(technique)
 
 
 # --- Runs rules missed -------------------------------------------------------

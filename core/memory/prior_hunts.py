@@ -41,6 +41,7 @@ from core.memory.entity_keys import normalise_keys
 from core.storage.models import Case, WorkflowRun
 from core.storage.models.episodic import EpisodicDistilMarker
 from core.storage.unit_of_work import unit_of_work
+from core.threat_intel.mitre_lookup import TECHNIQUE_ID
 from core.workflows.workflow_run_service import (
     IN_FLIGHT_STATUSES,
     LIST_RUNS_MAX,
@@ -49,8 +50,6 @@ from core.workflows.workflow_run_service import (
 
 Row = Dict[str, Any]
 
-# An ATT&CK or ATLAS technique / sub-technique id.
-_T_ID = re.compile(r"^(?:AML\.)?T\d{4}(?:\.\d{3})?$")
 
 # The same overlap idiom recall.py uses, which is what the GIN indexes answer.
 _KEYS_OVERLAP = "v.subject_entities && CAST(:keys AS text[])"
@@ -97,7 +96,7 @@ def normalise_techniques(techniques: Iterable[str]) -> List[str]:
     seen: List[str] = []
     for raw in techniques:
         candidate = str(raw).strip().upper()
-        if _T_ID.match(candidate) and candidate not in seen:
+        if TECHNIQUE_ID.match(candidate) and candidate not in seen:
             seen.append(candidate)
     return seen
 
