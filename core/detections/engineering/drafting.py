@@ -61,7 +61,8 @@ patterns. Never key it on a specific host, address, account or subnet, because V
 refuses those. When the Case's events are listed, write the rule against them: use their field
 names exactly as they are spelled there, and make sure the rule would match the attack's own
 events. Include title, description, logsource, detection with a condition, level,
-falsepositives, and tags with attack.<tactic> and attack.tNNNN.
+falsepositives, and tags: for an ATT&CK technique, attack.<tactic> and attack.tNNNN; for an
+ATLAS technique (AML.TNNNN), atlas.aml.tNNNN alone, with no tactic or attack. tag.
 
 Reply with one fenced yaml block and nothing else."""
 

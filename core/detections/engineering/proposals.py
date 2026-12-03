@@ -97,7 +97,10 @@ def _normal_technique(technique: Optional[str]) -> Optional[str]:
     if not value:
         return None
     if not sigma_text.TECHNIQUE_ID.match(value):
-        raise Refused(f"{technique!r} is not an ATT&CK technique id such as T1059.001.")
+        raise Refused(
+            f"{technique!r} is not an ATT&CK or ATLAS technique id such as "
+            "T1059.001 or AML.T0051."
+        )
     return value
 
 
@@ -1165,7 +1168,7 @@ _REVISABLE = (ProposalState.LINTED, ProposalState.REPLAYED)
 def attach_saved(
     run_id: str, actor: str, saved: Sequence[Mapping[str, Any]]
 ) -> List[str]:
-    """Attach the copies a run saved to the gaps it was handed, by ATT&CK technique.
+    """Attach the copies a run saved to the gaps it was handed, by ATT&CK or ATLAS technique.
 
     ``run_id`` comes from the save's signed claims, and the proposals are the ones the
     gaps run put on that run's ``trigger_context``, never ones the model named. Each
@@ -1522,9 +1525,9 @@ def _why_none(
         )
     if not techniques:
         return NO_TECHNIQUE, (
-            "It names no ATT&CK technique a rule could be drafted for."
+            "It names no ATT&CK or ATLAS technique a rule could be drafted for."
             if not v["techniques"]
-            else "It names no active ATT&CK technique: "
+            else "It names no active ATT&CK or ATLAS technique: "
             + ", ".join(sorted(v["techniques"]))
             + "."
         )
