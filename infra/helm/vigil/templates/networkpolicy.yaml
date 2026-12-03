@@ -287,6 +287,12 @@ spec:
             matchLabels:
               {{- include "vigil.componentSelectorLabels" (dict "context" . "component" "llm-worker") | nindent 14 }}
         {{- /* The upgrade Jobs get their own policy, a hook: templates/upgrade.yaml. */}}
+        {{- /* The scheduler: Postgres only, never Redis (`core.backup run` has no use for it). */}}
+        {{- if include "vigil.backups.enabled" . }}
+        - podSelector:
+            matchLabels:
+              {{- include "vigil.componentSelectorLabels" (dict "context" . "component" "backup") | nindent 14 }}
+        {{- end }}
         {{- /* Both: serve's readiness probe is a query, so omitting it here does
                not degrade the Deployment, it stops it rolling out. */}}
         {{- if .Values.agentWorker.enabled }}

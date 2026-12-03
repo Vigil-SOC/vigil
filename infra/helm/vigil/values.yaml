@@ -601,8 +601,9 @@ bifrost:
 #     If the upgrade fails before a revision ran, the recorded scales come back
 #     and the previous release serves again. If it fails after, workloads stay
 #     at 0: restore your own database backup and run `helm rollback`.
-# Helm takes no Vigil backup. The acknowledgement below stands in for the
-# restore point, so both values are required on install and on every upgrade.
+# The upgrade takes no Vigil restore point yet, scheduled backups (below) or
+# not. The acknowledgement below stands in for it, so both values are required
+# on install and on every upgrade.
 upgrade:
   # false renders none of this: run `python -m core.upgrade` as the owner
   # yourself before app pods can start.
@@ -629,6 +630,78 @@ upgrade:
     limits:
       cpu: 1000m
       memory: 1Gi
+
+# -----------------------------------------------------------------------------
+# Scheduled backups (core/backup)
+# -----------------------------------------------------------------------------
+# Off unless backups.destination.repo is set (no enabled flag): nothing renders,
+# and the last-backup gauge and the line in /api/storage stay absent, never zero.
+# Named, one pod runs `python -m core.backup run`: an encrypted restic snapshot
+# of the database, the erasure list and the state locations every
+# destination.intervalHours, verified before it counts (a snapshot that fails
+# verification is removed). Bifrost's data and .env are not in that pod: the
+# manifest records them as skipped. Your values file and Secrets are yours to keep.
+#
+# Needs a ReadWriteMany stateDirectory.volume (the erasure list and the status
+# file the API reads live there). The chart refuses to render on the default
+# emptyDir; it cannot tell a ReadWriteOnce claim apart, and that is not
+# supported for scheduled backups.
+#
+# Credentials are environment variables on that pod, not files. Put the
+# repository passphrase and every credential restic needs in one Secret you
+# create (or External Secrets materialises), name it in existingSecret, and name
+# the keys below. Each key must be a valid environment variable name.
+#
+# keep_last (keepLast) prunes local repositories only. On s3:, gs:, azure: and
+# other remote repositories retention is yours, set by bucket rules. A repository
+# on an in-cluster volume shares the cluster's failure.
+backups:
+  # The Secret holding the passphrase and the credentials. Required with repo.
+  existingSecret: ""
+  destination:
+    # Any restic repository: an absolute path in the pod (mount it with volume
+    # below; never under stateDirectory, which a snapshot copies), or s3:...,
+    # rest:..., sftp:... A repo that is not an absolute path counts as a network
+    # destination (see egress).
+    repo: ""
+    # A volume spec mounted at repo when it is a local path, like
+    # stateDirectory.volume, e.g. persistentVolumeClaim: {claimName: vigil-backups}.
+    # Unset, a local repo sits in the pod's own filesystem and is lost on restart.
+    volume: {}
+    name: ""                # default "default"
+    # Key in existingSecret holding the repository passphrase. Required with repo.
+    passphraseSecret: ""
+    # restic variable -> key in existingSecret that holds its value, e.g.
+    #   AWS_ACCESS_KEY_ID: AWS_ACCESS_KEY_ID
+    #   AWS_SECRET_ACCESS_KEY: AWS_SECRET_ACCESS_KEY
+    # RESTIC_PASSWORD* is refused here: use passphraseSecret.
+    env: {}
+    # Unset leaves Vigil's defaults (24 hours, keep 14).
+    intervalHours: null
+    keepLast: null
+  # With networkPolicies.enabled and a network destination, one rule is
+  # required here or the chart refuses to render. The scheduler's own egress is
+  # open (the -deny-all policy allows it); these are what the pre-upgrade restore
+  # point's restricted-egress policy takes. A local path needs none.
+  egress:
+    cidrs: []               # addresses outside the cluster (ipBlock)
+    ports: []               # TCP ports at those addresses, e.g. [443]
+    # An in-cluster destination: pods or namespaces by label, not ipBlock.
+    podSelector: {}
+    namespaceSelector: {}
+  # How long the restore point taken before an upgrade may run before it
+  # refuses and the recorded scales come back. For the upgrade Job to use; the
+  # scheduled snapshot ignores it.
+  restorePointTimeoutSeconds: 1800
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  nodeSelector: {}
+  tolerations: []
 
 # -----------------------------------------------------------------------------
 # Ingress

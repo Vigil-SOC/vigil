@@ -1,0 +1,162 @@
+{{- if include "vigil.backups.enabled" . }}
+{{- /*
+Scheduled, verified Vigil backups: `python -m core.backup run` from the backend
+image, one replica, reading backups.json from the State Directory. Off unless
+backups.destination.repo is set; nothing here renders then.
+
+Labels are the chart's, so the -deny-all policy selects the pod (open egress,
+no ingress) and the Postgres policy admits it. No Redis: `run` never connects.
+No Kubernetes token. Credentials are secretKeyRef env vars on this pod only.
+*/}}
+{{- if hasKey .Values.stateDirectory.volume "emptyDir" }}
+{{- fail "backups.destination.repo is set but stateDirectory.volume is the default emptyDir. A long-running backup pod would hold the ReadWriteOnce upgrade volume, and its status file would reach no API replica. Give stateDirectory.volume a ReadWriteMany claim (a ReadWriteOnce claim is not supported for scheduled backups)." }}
+{{- end }}
+{{- $egress := .Values.backups.egress }}
+{{- if and .Values.networkPolicies.enabled (include "vigil.backups.networkDestination" .) (not (or $egress.cidrs $egress.podSelector $egress.namespaceSelector)) }}
+{{- fail (printf "networkPolicies.enabled is on and backups.destination.repo %q is not a local path, but backups.egress admits nothing. Set backups.egress.cidrs and ports for an address outside the cluster, or backups.egress.podSelector / namespaceSelector for an in-cluster destination." .Values.backups.destination.repo) }}
+{{- end }}
+{{- $secret := required "backups.existingSecret is required with backups.destination.repo: the Secret holding the passphrase and the destination's credentials" .Values.backups.existingSecret }}
+{{- $json := include "vigil.backups.json" . }}
+{{- $name := include "vigil.backups.fullname" . }}
+{{- $comp := dict "context" . "component" "backup" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vigil.componentLabels" $comp | nindent 4 }}
+data:
+  backups.json: {{ $json | quote }}
+---
+{{- /* The same body as a hook, for the pre-upgrade Jobs: they run before this
+       release's own manifests exist. A different name, so the pod's mount of the
+       release copy is never the one a restore meets. */}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-hook
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vigil.componentLabels" $comp | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-20"
+    helm.sh/hook-delete-policy: before-hook-creation
+data:
+  backups.json: {{ $json | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vigil.componentLabels" $comp | nindent 4 }}
+spec:
+  # Always set: the upgrade hook scales every workload to 0, and Helm only
+  # scales back what the manifest names.
+  replicas: 1
+  # Never two schedulers on the volume, not even while one rolls.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "vigil.componentSelectorLabels" $comp | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "vigil.componentLabels" $comp | nindent 8 }}
+      annotations:
+        # A subPath mount never updates in place: a new destination rolls the pod.
+        checksum/backups: {{ $json | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "vigil.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- include "vigil.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: backup
+          image: {{ include "vigil.image" (dict "context" . "component" "backend") | quote }}
+          imagePullPolicy: {{ include "vigil.imagePullPolicy" (dict "context" . "component" "backend") }}
+          command: ["python", "-m", "core.backup", "run"]
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          # POSTGRES_SSL_MODE and the like; never the app Secret.
+          envFrom:
+            - configMapRef:
+                name: {{ include "vigil.configmap.fullname" . }}
+                optional: true
+          env:
+            - name: HOME
+              value: /home/vigil
+            - name: POSTGRES_HOST
+              value: {{ include "vigil.postgres.host" . | quote }}
+            - name: POSTGRES_PORT
+              value: {{ include "vigil.postgres.port" . | toString | quote }}
+            - name: POSTGRES_DB
+              value: {{ include "vigil.postgres.database" . | quote }}
+            # The owner: a full dump needs it, as the upgrade Jobs do.
+            - name: POSTGRES_USER
+              value: {{ include "vigil.postgres.username" . | quote }}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vigil.postgres.passwordSecret" . }}
+                  key: {{ include "vigil.postgres.passwordSecretKey" . }}
+            - name: VIGIL_BACKUP_OWNER_CONNECTION
+              value: "1"
+            # The paired wrapping-key snapshot needs it; without it only a warning is logged.
+            - name: JWT_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vigil.secret.fullname" . }}
+                  key: JWT_SECRET_KEY
+                  optional: true
+            # VIGIL_DIR and VIGIL_ERASURE_DIR: the volume is durable, so both.
+            {{- include "vigil.stateEnv" . | nindent 12 }}
+            # The passphrase and each credential, under the key names backups.json
+            # gives: get_secret reads the environment, restic its own variables.
+            {{- $keys := dict .Values.backups.destination.passphraseSecret true }}
+            {{- range $_, $k := .Values.backups.destination.env }}{{- $_ := set $keys $k true }}{{- end }}
+            {{- range $k := keys $keys | sortAlpha }}
+            - name: {{ $k }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: {{ $k }}
+            {{- end }}
+          volumeMounts:
+            {{- include "vigil.stateVolumeMount" . | nindent 12 }}
+            # vigil_path("backups.json") reads it here. The kubelet leaves an
+            # empty mountpoint file of that name on the volume; harmless.
+            - name: backups
+              mountPath: {{ .Values.stateDirectory.mountPath }}/backups.json
+              subPath: backups.json
+              readOnly: true
+            {{- if and .Values.backups.destination.volume (not (include "vigil.backups.networkDestination" .)) }}
+            - name: backups-repo
+              mountPath: {{ .Values.backups.destination.repo }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.backups.resources | nindent 12 }}
+      volumes:
+        {{- include "vigil.stateVolume" . | nindent 8 }}
+        - name: backups
+          configMap:
+            name: {{ $name }}
+        {{- if and .Values.backups.destination.volume (not (include "vigil.backups.networkDestination" .)) }}
+        - name: backups-repo
+          {{- toYaml .Values.backups.destination.volume | nindent 10 }}
+        {{- end }}
+      {{- with .Values.backups.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.backups.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
