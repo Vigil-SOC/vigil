@@ -1979,8 +1979,8 @@ async def get_detection_coverage(
     record_id: Optional[str] = None,
     history: bool = False,
 ) -> str:
-    """ATT&CK coverage by technique and SIEM: each technique an active rule
-    declares or an alert shows, proven (an active SIEM copy passes Runs and
+    """ATT&CK and ATLAS coverage by technique and SIEM (one map; an ATLAS row sits
+    in its tactic's column): each technique an active rule declares or an alert shows, proven (an active SIEM copy passes Runs and
     Sees), unproven or with no rule. A rule failing lint, or a repo rule the
     import check holds (``held`` on each row counts those), is no coverage.
 
