@@ -532,6 +532,7 @@ class MCPService:
         from core.integrations.integration_bridge_service import (
             instance_renames,
             instances_allowed,
+            is_serverless,
             launched_server,
         )
 
@@ -543,6 +544,8 @@ class MCPService:
             saved = {}
         merged: Dict[str, MCPServer] = {}
         for name, base in saved.items():
+            if is_serverless(base):
+                continue  # its instances poll from the daemon; no server to merge
             # The base entry is the descriptor's launched server, not its id.
             entry = raw_entries.get(launched_server(base) or "")
             if name in catalog or entry is None or not instances_allowed(base)[0]:

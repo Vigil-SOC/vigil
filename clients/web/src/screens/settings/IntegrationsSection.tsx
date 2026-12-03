@@ -13,6 +13,7 @@ import {
   MCP_CATEGORIES,
   SERVER_DESCRIPTIONS,
   baseServerOf,
+  isServerless,
   logoForServer,
   serverForIntegration,
   serverTitle,
@@ -168,7 +169,9 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     setBusy(name)
     try {
       await configApi.deleteIntegration(name)
-      notify('ok', `${displayName(name)} removed: its settings, stored credentials, on/off state and tool classes were deleted, and its server stopped.`)
+      notify('ok', isServerless(name, instances)
+        ? `${displayName(name)} removed: its settings and stored credentials were deleted, and Vigil stops polling it.`
+        : `${displayName(name)} removed: its settings, stored credentials, on/off state and tool classes were deleted, and its server stopped.`)
     } catch (e) {
       notify('err', `Could not remove ${displayName(name)}: ${extractApiError(e, 'request failed')}.`)
     } finally {
@@ -193,6 +196,19 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     setBusy(null)
     if (res.ok) notify('ok', `${displayName(name)} ${want ? 'enabled' : 'disabled'}.`)
     else notify('err', `Could not start ${displayName(name)}${res.error ? `: ${res.error}` : ''}.`)
+  }
+
+  // a server-less feed's one switch is its collection (the integration gate)
+  const onToggleFeed = async (name: string, id: string, want: boolean) => {
+    setBusy(name)
+    try {
+      await setIntegrationEnabled(id, want)
+      health.reload()
+      notify('ok', `${displayName(name)} ${want ? 'enabled' : 'disabled'}.`)
+    } catch (e) {
+      notify('err', `Could not ${want ? 'enable' : 'disable'} ${displayName(name)}: ${extractApiError(e, 'request failed')}.`)
+    }
+    setBusy(null)
   }
 
   // the row the drawer belongs to: a connected one first (Splunk has two servers)
@@ -360,7 +376,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
                 </td>
                 <td className="col-low"><Clamp text={SERVER_DESCRIPTIONS.get(base(r.name)) || r.integration?.description || (r.judgement?.kind === 'mcp_source' ? 'Declared source: see Declared sources below.' : 'Custom MCP integration.')} /></td>
                 <td className={r.level === 'poor' ? 'int-note poor' : 'int-note'}><Clamp text={r.note} /></td>
-                <td><RowToggle row={r} busy={busy} onMcp={onToggleMcp} onMaster={onToggleMaster} /></td>
+                <td><RowToggle row={r} busy={busy} onMcp={onToggleMcp} onMaster={onToggleMaster} onFeed={onToggleFeed} /></td>
                 <td className="col-act">
                   {r.setupAction === FETCH_RULES ? (
                     <button className="btn primary int-act" disabled={busy === r.name} onClick={() => void onFetchRules(r.name)}>
@@ -430,7 +446,11 @@ export default function IntegrationsSection({ notify }: SectionProps) {
         onConfirm={() => void onRemove()}
         body={
           <>
-            Deletes its settings, stored credentials, on/off state and <span className="mono">{removing}_</span> tool classes, and stops its server.
+            {removing && isServerless(removing, instances) ? (
+              'Deletes its settings and stored credentials, and Vigil stops polling it. Its findings, cursor and health record stay.'
+            ) : (
+              <>Deletes its settings, stored credentials, on/off state and <span className="mono">{removing}_</span> tool classes, and stops its server.</>
+            )}
             The integration it is an instance of is not changed. This cannot be undone.
           </>
         }
@@ -461,6 +481,10 @@ export default function IntegrationsSection({ notify }: SectionProps) {
             health.reload()
             // the save that created an instance (a later save from the same drawer only edits it)
             if (created) {
+              if (isServerless(wizardFor.id)) {
+                notify('ok', `${title} added. Vigil starts polling it within a minute.`)
+                return
+              }
               // load its server now rather than on the next sources pass
               await mcpApi.reloadServers().catch(() => undefined)
               reloadMcp()
@@ -471,7 +495,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
             const isExtension = wizardFor.fields?.some((f) => f.name === 'connectorUrl')
             if (isExtension) reloadExtensions()
             // no server row, so there is no toggle to point at
-            const notRunning = savedCustomWithoutServer(wizardFor, rows)
+            const notRunning = savedCustomWithoutServer(wizardFor, rows) || isServerless(wizardFor.id, instances)
             notify(
               'ok',
               isExtension
@@ -496,13 +520,17 @@ function Clamp({ text }: { text: string }) {
 /** On/off. A connector-backed integration is one master switch over two gates:
  * the extension (gate D) and the MCP server / agent tools (gate M). A built-in alert
  * source's switch is the same over its collection and its agent tools. */
-function RowToggle({ row, busy, onMcp, onMaster }: {
+function RowToggle({ row, busy, onMcp, onMaster, onFeed }: {
   row: ServerRow
   busy: string | null
   onMcp: (name: string, want: boolean) => void
   onMaster: (name: string, id: string, want: boolean, collects?: boolean, saved?: boolean) => void
+  onFeed: (name: string, id: string, want: boolean) => void
 }) {
   const { name, integration, isEnabled, masterOn, masterMixed, extConfigured, collects, saved } = row
+  if (row.serverless && integration) {
+    return <Toggle checked={row.configured} label={`Toggle ${name}`} disabled={busy === name} onChange={(v) => onFeed(name, integration.id, v)} />
+  }
   if (collects && integration) {
     return (
       <Toggle

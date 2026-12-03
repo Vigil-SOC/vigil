@@ -1,7 +1,7 @@
 import type { Level } from '../../shared/LevelBadge'
 import type { IntegrationMetadata } from '../../config/integrationSchema'
 import type { IntegrationHealthSource, IntegrationHealthState, SourceFacts } from '../../services/api'
-import { getIntegrationForServer, type Instances } from './integrationsData'
+import { getIntegrationForServer, isServerless, type Instances } from './integrationsData'
 
 /** `last_test` of GET /config/integrations: the result POST .../test stored. The wizard still shows it. */
 export interface LastTest {
@@ -39,6 +39,8 @@ export interface ServerRow {
   judgement: IntegrationHealthSource | null
   /** the one action that sets the server up, while it waits on one */
   setupAction?: string
+  /** polled by Vigil with no tool server (an HTTP feed): its switch is collection's alone */
+  serverless?: boolean
 }
 
 interface HealthInput {
@@ -66,7 +68,7 @@ const FEDERATION_INTEGRATION: Record<string, string> = {
 }
 
 /** Integrations the daemon and Alert collection pull from. Same set as LEGACY_POLLED in core/storage/source_health.py. */
-const PULLED_SOURCES = new Set(['splunk', 'crowdstrike', 'opensearch', ...Object.values(FEDERATION_INTEGRATION)])
+const PULLED_SOURCES = new Set(['splunk', 'crowdstrike', 'opensearch', 'http-feed', ...Object.values(FEDERATION_INTEGRATION)])
 
 export function healthId(federationSourceId: string): string {
   return FEDERATION_INTEGRATION[federationSourceId] ?? federationSourceId
@@ -141,7 +143,8 @@ export function buildRows(i: HealthInput): ServerRow[] {
     const isExtension = !!integration?.fields?.some((f) => f.name === 'connectorUrl')
     // saving an extension does not switch it on, so a saved one counts as connected (shown Off)
     const extConfigured = Boolean(isExtension && integration && i.integrations[integration.id]?.['connectorUrl'])
-    const collects = Boolean(integration && PULLED_SOURCES.has(integration.id))
+    const serverless = isServerless(name, i.instances)
+    const collects = Boolean(integration && (serverless || PULLED_SOURCES.has(integration.id)))
     const saved = Boolean(integration && i.integrations[integration.id])
     // A saved built-in stays on Connected when its own on/off is off. An
     // extension still needs a connector URL (extConfigured) to count as set up.
@@ -175,6 +178,7 @@ export function buildRows(i: HealthInput): ServerRow[] {
     // Not while health can't vouch for the schedule (unknown: overdue), and after any
     // fault, so a Poor row still leads with what needs fixing.
     const collecting =
+      !serverless &&
       !isEnabled &&
       judgement?.kind === 'pulled' &&
       !['not_checked', 'switched_off', 'unknown'].includes(judgement.state)
@@ -200,7 +204,7 @@ export function buildRows(i: HealthInput): ServerRow[] {
       collects,
       saved,
       masterOn,
-      masterMixed: (isExtension || (collects && saved)) && configured !== isEnabled,
+      masterMixed: !serverless && (isExtension || (collects && saved)) && configured !== isEnabled,
       connected,
       level,
       word,
@@ -208,6 +212,7 @@ export function buildRows(i: HealthInput): ServerRow[] {
       healthFailed: failed,
       judgement,
       setupAction: setup?.action,
+      serverless,
     }
   })
 }

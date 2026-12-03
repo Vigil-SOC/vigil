@@ -1470,8 +1470,8 @@ REASONING: one sentence summing up the verdict
 
     async def _evaluate_for_response(self, finding: Dict[str, Any]):
         """Evaluate if finding needs autonomous response."""
-        severity = finding.get("severity", "").lower()
-        recommended_action = finding.get("recommended_action", "").lower()
+        severity = (finding.get("severity") or "").lower()
+        recommended_action = (finding.get("recommended_action") or "").lower()
         # No usable confidence stays unknown; it never reaches the bar.
         confidence = finding.get("triage_confidence")
 

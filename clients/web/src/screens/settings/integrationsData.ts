@@ -12,6 +12,17 @@ export const SERVER_TO_INTEGRATION = new Map(Object.entries({
 const INTEGRATION_TO_SERVER = new Map([...SERVER_TO_INTEGRATION].map(([server, id]) => [id, server]))
 export const serverForIntegration = (id: string) => INTEGRATION_TO_SERVER.get(id) ?? id
 
+/** Integrations Vigil polls itself, with no tool server (a descriptor's
+    serverless_instances). A saved one and each instance get a row of their own. */
+export const SERVERLESS_INTEGRATIONS = new Set(['http-feed'])
+
+export const isServerless = (name: string, instances?: Instances) =>
+  SERVERLESS_INTEGRATIONS.has(instances?.[name] ?? name)
+
+/** The saved server-less integrations and instances, as row names. */
+export const serverlessRows = (saved: Record<string, unknown>, instances?: Instances) =>
+  Object.keys(saved).filter((id) => isServerless(id, instances))
+
 /** Instance id -> the integration it is an instance of: `instances` of GET /config/integrations (#5353). */
 export type Instances = Record<string, string>
 
@@ -46,6 +57,7 @@ export const logoForServer = (serverName: string) =>
  *  registration, persisted enabled-state store). */
 export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   loglm: 'LogLM',
+  'http-feed': 'HTTP Feed',
   'gcp-scc': 'Google Security Command Center',
   splunk: 'Splunk (Official MCP)',
   'splunk-selfhosted': 'Splunk (Self-Hosted)',
@@ -68,7 +80,7 @@ export const MCP_CATEGORIES: McpCategory[] = [
   { label: 'DeepTempo', icon: 'brain', servers: ['loglm'] },
   { label: 'Reference Servers', icon: 'doc', servers: ['github'] },
   { label: 'EDR / XDR', icon: 'shield', servers: ['crowdstrike', 'sentinelone', 'carbon-black', 'microsoft-defender'] },
-  { label: 'SIEM / Data Lake', icon: 'search', servers: ['splunk', 'splunk-selfhosted', 'elastic', 'opensearch', 'amazon-security-lake', 'wazuh', 'azure-sentinel', 'gcp-secops', 'cribl-stream'] },
+  { label: 'SIEM / Data Lake', icon: 'search', servers: ['splunk', 'splunk-selfhosted', 'elastic', 'opensearch', 'amazon-security-lake', 'wazuh', 'azure-sentinel', 'gcp-secops', 'cribl-stream', 'http-feed'] },
   { label: 'Threat Intelligence', icon: 'target', servers: ['virustotal', 'gcp-threat-intel', 'shodan', 'alienvault-otx', 'misp', 'opencti', 'firecrawl', 'cloudforce_one'] },
   { label: 'Cloud Security', icon: 'cloud', servers: ['aws-security', 'gcp-scc', 'palo-alto'] },
   { label: 'Identity & Access', icon: 'user', servers: ['okta', 'azure-ad'] },

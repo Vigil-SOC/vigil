@@ -25,6 +25,7 @@ const SOURCE_BADGES: Record<string, SourceBadge> = {
   proofpoint: { label: 'Proofpoint', color: '#8a90a6', icon: 'shield' },
   infoblox: { label: 'Infoblox', color: '#8a90a6', icon: 'search' },
   webhook: { label: 'Webhook', color: '#8a90a6', icon: 'link' },
+  'http-feed': { label: 'HTTP Feed', color: '#8a90a6', icon: 'link' },
   // Vigil's own stores, named on a hunt evidence row its turn read off Vigil (#2458).
   vigil: { label: 'Vigil', color: '#a78bfa', icon: 'bot' },
   vigil_alerts: { label: 'Vigil alerts', color: '#a78bfa', icon: 'bot' },
@@ -43,6 +44,7 @@ export const CATALOG_TO_SOURCE: Record<string, string> = {
   'aws-security-hub': 'aws_security_hub',
   'microsoft-defender': 'microsoft_defender',
   opensearch: 'opensearch',
+  'http-feed': 'http-feed',
 }
 
 const DEFAULT_BADGE: Omit<SourceBadge, 'label'> = { color: '#8a90a6', icon: 'link' }

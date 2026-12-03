@@ -132,6 +132,9 @@ class IntegrationDescriptor:
     # Set when the integration can serve a TAXII feed: takes its resolved
     # config and returns the feed, or None when no collection ids are saved.
     taxii_feed: Optional[Callable[[Dict[str, Any]], Optional[TaxiiFeed]]] = None
+    # Set when the integration launches no server yet takes instances (#5353):
+    # each instance is only its own saved settings, with nothing to copy.
+    serverless_instances: bool = False
 
     @property
     def secret_fields(self) -> Tuple[str, ...]:
