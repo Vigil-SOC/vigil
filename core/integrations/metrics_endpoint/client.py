@@ -38,19 +38,27 @@ def interval_of(config: Mapping[str, Any]) -> int:
     return max(MIN_INTERVAL, config.get("interval_seconds") or DEFAULT_INTERVAL)
 
 
-def refusal(config: Mapping[str, Any], *, has_token: bool) -> Optional[str]:
-    """Why these settings cannot be saved, or None. ``has_token``: one is stored or sent."""
+def refusal(config: Mapping[str, Any], *, stored_token: bool) -> Optional[str]:
+    """Why these settings cannot be saved, or None. ``stored_token``: one is
+    already saved (a blank token field keeps it)."""
     url = str(config.get("url") or "").strip()
     if url:
         try:
             validate_provider_url(url, allow_loopback=True)
         except UrlSafetyError as exc:
             return f"Metrics endpoint: the URL is refused ({exc})."
-        if has_token and urlsplit(url).scheme != "https":
-            return (
-                "Metrics endpoint: a token is only sent over https. Use an https "
-                "URL, or save without a token."
-            )
+        if urlsplit(url).scheme != "https":
+            if config.get("token"):
+                return (
+                    "Metrics endpoint: a token is only sent over https. Use an "
+                    "https URL, or leave the token empty."
+                )
+            if stored_token:
+                return (
+                    "Metrics endpoint: a token is saved and is only sent over "
+                    "https. Use an https URL, or remove this instance and add it "
+                    "again without a token."
+                )
     interval = config.get("interval_seconds")
     if interval not in (None, "") and (
         not str(interval).lstrip("-").isdigit() or int(interval) < MIN_INTERVAL

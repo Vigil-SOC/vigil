@@ -1485,7 +1485,7 @@ def set_integrations_config(
                 for f in ("url", "interval_seconds", "metric_names")
             ):
                 reason = metrics_client.refusal(
-                    asked, has_token=bool(asked.get("token") or get_secret(token))
+                    asked, stored_token=bool(get_secret(token))
                 )
                 if reason:
                     raise HTTPException(status_code=400, detail=reason)
