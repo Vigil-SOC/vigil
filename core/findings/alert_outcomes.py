@@ -8,11 +8,12 @@ Triage keeps intake words only where they add detail.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Optional, Sequence
 
-from sqlalchemy import and_, case, exists, literal, select
+from sqlalchemy import and_, case, exists, func, literal, select
 from sqlalchemy.orm import aliased
 
 from core.auth.permissions import case_read_clause
@@ -153,16 +154,29 @@ def stored_finding_states(data, finding_ids: Sequence[str]) -> dict:
 _ID_CHUNK = 5000
 
 
-def finding_states(finding_ids: Sequence[str]) -> dict[str, tuple[str, Optional[str]]]:
-    """``{finding_id: (terminal_state, case_id)}``; the case is the one the state reads."""
+def finding_states(
+    finding_ids: Sequence[str], session=None, needs_you_ids: Optional[set[str]] = None
+) -> dict[str, tuple[str, Optional[str]]]:
+    """``{finding_id: (terminal_state, case_id)}``; the case is the one the state reads.
+
+    Reads in the caller's ``session`` when given one, so a caller holding a
+    snapshot gets states that agree with what it already read. That caller
+    passes ``needs_you_ids`` too: reading them here opens further sessions,
+    and it would hold its connection while waiting for another.
+    """
     ids = list(finding_ids)
     if not ids:
         return {}
-    needs_you_ids = needs_you_case_ids()
+    if needs_you_ids is None:
+        needs_you_ids = needs_you_case_ids()
     cases: dict[str, _LinkedCase] = {}
     groups: dict[str, str] = {}
-    db = get_db_manager()
-    with db.session_scope() as session:
+    scope = (
+        nullcontext(session)
+        if session is not None
+        else get_db_manager().session_scope()
+    )
+    with scope as session:
         for at in range(0, len(ids), _ID_CHUNK):
             chunk = ids[at : at + _ID_CHUNK]
             cases.update(_cases_for(session, chunk))
@@ -225,24 +239,77 @@ def ttl_expired_alerts(finding_ids: Sequence[str]) -> set[str]:
     return expired
 
 
-def terminal_states_today(
+def terminal_state_counts_today(
     day: Optional[date] = None, *, all_time: bool = False
-) -> list[dict]:
-    """One row per finding created that day, or ever with ``all_time``: id, source, one state, and the case it reads."""
-    db = get_db_manager()
-    with db.session_scope() as session:
-        query = session.query(Finding.finding_id, Finding.data_source)
-        if not all_time:
-            start, end = utc_day_bounds(day)
-            query = query.filter(Finding.created_at >= start, Finding.created_at < end)
-        rows = query.all()
-    states = finding_states([finding_id for finding_id, _source in rows])
-    return [
+) -> tuple[dict[str, int], list[dict], int]:
+    """Outcome counts for the findings created that day, or ever with ``all_time``.
+
+    Only a finding on a case needs more than its group to know its state, so the
+    other groups are counted in SQL and only the on-case findings are read as
+    rows. Returns the count per state of the findings not on a case, one row per
+    on-case finding (id, source, one state, and the case it reads), and how many
+    waiting alerts ran out of time in the queue, as ``ttl_expired_alerts`` reads it.
+    """
+    bounds = []
+    if not all_time:
+        start, end = utc_day_bounds(day)
+        bounds = [Finding.created_at >= start, Finding.created_at < end]
+    # Grouped through a subquery: the CASE carries bound literals, and Postgres
+    # will not match two copies of it between SELECT and GROUP BY.
+    grouped = (
+        select(
+            Finding.finding_id, Finding.data_source, alert_group().label("alert_group")
+        )
+        .where(*bounds)
+        .subquery("grouped")
+    )
+    newer = aliased(IntakeTrigger)
+    ran_out = exists().where(
+        IntakeTrigger.finding_id == grouped.c.finding_id,
+        IntakeTrigger.state == "expired",
+        IntakeTrigger.reason.in_(TTL_EXPIRED_REASONS),
+        ~exists().where(
+            newer.finding_id == IntakeTrigger.finding_id,
+            newer.id > IntakeTrigger.id,
+        ),
+    )
+    needs_you_ids = needs_you_case_ids()
+    with get_db_manager().session_scope() as session:
+        # One snapshot for every read: a finding put on a case, or taken off
+        # one, between them would otherwise be counted in two states.
+        session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        counts = dict(
+            session.execute(
+                select(grouped.c.alert_group, func.count()).group_by(
+                    grouped.c.alert_group
+                )
+            ).all()
+        )
+        on_case = session.execute(
+            select(grouped.c.finding_id, grouped.c.data_source).where(
+                grouped.c.alert_group == "on_case"
+            )
+        ).all()
+        expired = (
+            session.execute(
+                select(func.count())
+                .select_from(grouped)
+                .where(grouped.c.alert_group == "waiting", ran_out)
+            ).scalar_one()
+            if counts.get("waiting")
+            else 0
+        )
+        states = finding_states(
+            [finding_id for finding_id, _source in on_case], session, needs_you_ids
+        )
+    counts.pop("on_case", None)
+    rows = [
         {
             "finding_id": finding_id,
             "data_source": source,
             "terminal_state": states[finding_id][0],
             "case_id": states[finding_id][1],
         }
-        for finding_id, source in rows
+        for finding_id, source in on_case
     ]
+    return counts, rows, expired
