@@ -203,10 +203,12 @@ export function fromPayload(payload: unknown, name = ""): Entity[] {
 // "N row(s) from <source>" opens a result; a cut one says so in that header (core/security.ts).
 const CUT_HEAD = /^\d+ rows?\b[^\n]*, cut at [\d,]+ of [\d,]+ characters:/;
 
-// The longest prefix of a cut JSON text that ends on a whole array element, closed
-// with the brackets still open: `[{"results":[{..},{..` reads as `[{"results":[{..}]}]`.
+// The longest prefix of a cut JSON text that ends on a whole row, closed with the
+// brackets still open: `[{"results":[{..},{..` reads as `[{"results":[{..}]}]`. A row is
+// an element of the top-level array or of a wrapper's `results`, never of an array
+// nested inside a row, which would keep a row that was itself cut.
 function completePrefix(text: string): string | undefined {
-  const open: string[] = [];
+  const open: { close: string; rows: boolean }[] = [];
   let best: string | undefined;
   let inString = false;
   for (let i = 0; i < text.length; i += 1) {
@@ -215,10 +217,13 @@ function completePrefix(text: string): string | undefined {
       if (ch === "\\") i += 1;
       else if (ch === '"') inString = false;
     } else if (ch === '"') inString = true;
-    else if (ch === "[" || ch === "{") open.push(ch === "[" ? "]" : "}");
-    else if (ch === "]" || ch === "}") {
+    else if (ch === "{") open.push({ close: "}", rows: false });
+    else if (ch === "[") {
+      const rows = open.length === 0 || (open.length === 2 && /"results"\s*:\s*$/.test(text.slice(Math.max(0, i - 24), i)));
+      open.push({ close: "]", rows });
+    } else if (ch === "]" || ch === "}") {
       open.pop();
-      if (open.at(-1) === "]") best = text.slice(0, i + 1) + [...open].reverse().join("");
+      if (open.at(-1)?.rows === true) best = text.slice(0, i + 1) + open.map((one) => one.close).reverse().join("");
     }
   }
   return best;
@@ -260,7 +265,8 @@ export function agentsInResults(results: readonly string[]): Entity[] {
 // `cited` is what agentsInResults minted from the record's cited calls, merged under the same cap.
 export function entitiesOf(record: Pick<EvidenceRecord, "summary" | "payload">, cited: readonly Entity[] = []): Entity[] {
   const found = new Map<string, Entity>();
-  for (const entity of [...fromPayload(record.payload), ...cited, ...fromText(record.summary)]) {
+  // Cited agents last, so they never push out what the record itself names.
+  for (const entity of [...fromPayload(record.payload), ...fromText(record.summary), ...cited]) {
     if (!found.has(key(entity))) found.set(key(entity), entity);
   }
   // A machine the payload names as a host is not also a domain because prose repeats it.
