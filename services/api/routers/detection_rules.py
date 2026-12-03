@@ -825,7 +825,10 @@ class EngagementChange(BaseModel):
 
 
 class EngagementSteps(BaseModel):
-    """Steps in the published step shape (docs/emulators.md)."""
+    """Steps in the published step shape (docs/emulators.md), plus the
+    engagement-only fields: ``address``, ``subject`` (one Entity Key such as
+    ``user:svc-agent@corp``, beside or instead of hostname/address), ``campaign``,
+    ``parent``, ``agent`` and ``action``."""
 
     steps: List[Any]
 
@@ -972,8 +975,10 @@ def import_engagement_steps(
     current_user: User = Depends(get_current_active_user),
 ):
     """Import the attacker's steps: up to 2,000 per post and 20,000 per
-    engagement, refused whole over either with the count and limit named. Says
-    how many were taken, set aside and refused. Audited."""
+    engagement, refused whole over either with the count and limit named. A step
+    names a ``hostname``, ``address`` and/or ``subject`` (one Entity Key, e.g. an
+    agent's ``user:`` identity or its MCP server's ``url:``); with none it is set
+    aside. Says how many were taken, set aside and refused. Audited."""
     from core.detections import engagements
 
     return _engagement_call(

@@ -29,7 +29,8 @@ days, so repeat catches renew; misses and shadow searches still come from
 RUNS_WINDOW alone. An emulated step that missed (the runner exited 0, past
 ``reconstruction.LAG``, and no rule-origin Finding cites it) writes ``fail`` on a
 version whose stored pass came from an emulation of the same technique (parent
-level) on the same host, and is newer than that pass. The change row keeps the
+level) on the same host (an engagement step naming no host: its ``subject``,
+#5592), and is newer than that pass. The change row keeps the
 earlier pass, so the pass -> fail shows as a flag; a later catch writes pass
 again. A version with no result is untested.
 
@@ -46,6 +47,8 @@ in RUNS_WINDOW; a search that answered is not repeated for that step. This
 path never writes fail, and skips a copy already passing. Its pass carries
 ``shadow``: while the copy is still in shadow, a later step no live rule caught
 does not fail it (that miss is about live rules, not this copy).
+An engagement step with only a subject is never shadow-searched: the report
+counts those under ``no_host``.
 """
 
 from __future__ import annotations
@@ -136,6 +139,9 @@ class CaughtReport:
     # Shadow copies searched over an emulated step's window, and those credited.
     searched: int = 0
     shadow: int = 0
+    # Scored engagement steps naming only a subject (#5592): the shadow search
+    # queries a SIEM by host, so none is run for them.
+    no_host: int = 0
     # Verdicts were not read this sync (HOLD_SECONDS); emulation runs always are.
     held: bool = False
     error: Optional[str] = None
@@ -202,12 +208,14 @@ def _id_of(item: Any) -> Dict[str, str]:
 
 def _from_runs(
     start: datetime, end: datetime
-) -> Tuple[List[Evidence], List[Miss], List[Step]]:
-    """Each caught and each missed step of each finished compose run, by host, and
-    each scored step with a host and window (whatever its verdict)."""
+) -> Tuple[List[Evidence], List[Miss], List[Step], List[datetime]]:
+    """Each caught and each missed step of each finished compose run, by host
+    (an engagement step with none, by its subject), each scored step with a host
+    and window (whatever its verdict), and when each scored step with only a
+    subject ran: those are not shadow-searched."""
     from core.memory.learning_episodes import emulation_episodes
 
-    caught, missed, steps = [], [], []
+    caught, missed, steps, unsearched = [], [], [], []
     for episode in asyncio.run(emulation_episodes(start, end)):
         concluded = _utc(episode.get("concluded_at"))
         run_id = episode["investigation_id"]
@@ -215,6 +223,8 @@ def _from_runs(
         for row in episode["payload"].get("techniques") or []:
             for step in row.get("steps") or []:
                 host = step.get("hostname")
+                # Where the step ran: its host, else the identity it targeted.
+                place = host or step.get("subject")
                 verdict = step.get("verdict")
                 began, ended = (
                     catalog._when(step.get(k)) for k in ("started_at", "ended_at")
@@ -227,21 +237,23 @@ def _from_runs(
                             at, row["technique_id"], host, run_id, began, ended, engaged
                         )
                     )
+                elif verdict != "unknown" and place and began and ended:
+                    unsearched.append(at)
                 if verdict in ("rule", "both"):
                     caught.append(
                         Evidence(
                             at,
                             {row["technique_id"]},
-                            _named(run_id, engaged, host),
+                            _named(run_id, engaged, place),
                             _cited([step]),
-                            host,
+                            place,
                             run_id,
                             engaged,
                         )
                     )
-                elif verdict in ("missed", "loglm") and host:
-                    missed.append(Miss(at, row["technique_id"], host, run_id, engaged))
-    return caught, missed, steps
+                elif verdict in ("missed", "loglm") and place:
+                    missed.append(Miss(at, row["technique_id"], place, run_id, engaged))
+    return caught, missed, steps, unsearched
 
 
 def _from_verdicts(since_days: int) -> List[Evidence]:
@@ -604,12 +616,13 @@ def sweep() -> CaughtReport:
         recent = end - RUNS_WINDOW
         # The daily read renews passes from LOOKBACK_DAYS of catches; misses and
         # shadow searches stay on RUNS_WINDOW, so an old miss fails nothing.
-        runs, misses, steps = _from_runs(
+        runs, misses, steps, unsearched = _from_runs(
             end - timedelta(days=LOOKBACK_DAYS) if due else recent, end
         )
         report.runs = len({e.run_id for e in runs} | {m.run_id for m in misses})
         misses = [m for m in misses if m.at >= recent]
         steps = [s for s in steps if s.at >= recent]
+        report.no_host = sum(at >= recent for at in unsearched)
         verdicts = _from_verdicts(LOOKBACK_DAYS) if due else []
         report.missed = len(misses)
         report.verdicts = len(verdicts)
