@@ -1232,6 +1232,52 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     docs_url: 'https://developers.cloudflare.com/security-center/cloudforce-one/',
   },
   {
+    id: 'metrics-endpoint',
+    name: 'Metrics endpoint',
+    category: 'Observability',
+    description:
+      'Reads the metrics you name from any endpoint serving Prometheus text (a node_exporter, or a service\'s own /metrics) and shows their latest values on its Integration Health row. Add one instance per endpoint.',
+    functionality_type: 'Health Monitoring',
+    serverless: true,
+    fields: [
+      {
+        name: 'url',
+        label: 'Metrics URL',
+        type: 'url',
+        required: true,
+        placeholder: 'http://10.0.0.5:9100/metrics',
+        helpText:
+          'Full URL of the Prometheus text endpoint. http is allowed; private and loopback addresses are allowed, the cloud metadata address is not. Redirects are not followed.',
+      },
+      {
+        name: 'token',
+        label: 'Bearer Token',
+        type: 'password',
+        required: false,
+        helpText:
+          'Optional. Sent only over https: a token with an http URL is refused at save.',
+      },
+      {
+        name: 'interval_seconds',
+        label: 'Read Interval (seconds)',
+        type: 'number',
+        required: false,
+        default: 60,
+        helpText: 'How often Vigil reads the endpoint. Default 60; minimum 15.',
+      },
+      {
+        name: 'metric_names',
+        label: 'Metric Names',
+        type: 'text',
+        required: true,
+        placeholder: 'node_load1,node_filesystem_avail_bytes',
+        helpText:
+          'Comma-separated exact sample names to keep, at most 50. Everything else is discarded; at most 200 series are kept.',
+      },
+    ],
+    docs_url: 'https://prometheus.io/docs/instrumenting/exposition_formats/',
+  },
+  {
     id: 'jira',
     name: 'Jira',
     logo: jiraLogo,

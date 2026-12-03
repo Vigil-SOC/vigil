@@ -4047,6 +4047,7 @@
 
    /* what a collector read from the source itself (OpenCTI's freshness, backlog, version) */
    .int-facts { margin-top: 2px; color: var(--tx1); }
+   .int-facts.one-line .int-clamp { -webkit-line-clamp: 1; }
 
    /* vendor logo or category icon beside a name; logos sit on white
       in both themes, as the Overview board draws source logos */
@@ -4233,7 +4234,8 @@
    }
 
    /* an integration row opens nowhere: tabbing to its switch or action shows the rest (DESIGN.md §7) */
-   .int-table tbody tr:focus-within .int-clamp {
+   .int-table tbody tr:focus-within .int-clamp,
+   .int-table tbody tr:focus-within .int-facts.one-line .int-clamp {
       -webkit-line-clamp: unset;
    }
 

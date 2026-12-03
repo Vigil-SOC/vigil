@@ -38,6 +38,7 @@ from core.integrations.azure_sentinel.descriptor import AZURE_SENTINEL
 from core.integrations.cloudforce_one.descriptor import CLOUDFORCE_ONE
 from core.integrations.crowdstrike.descriptor import CROWDSTRIKE
 from core.integrations.elastic.descriptor import ELASTIC
+from core.integrations.metrics_endpoint.descriptor import METRICS_ENDPOINT
 from core.integrations.microsoft_defender.descriptor import MICROSOFT_DEFENDER
 from core.integrations.opencti.descriptor import OPENCTI, OPENCTI_REQUIRED
 from core.integrations.opensearch.descriptor import OPENSEARCH
@@ -669,6 +670,30 @@ async def _palo_alto(iid: Optional[str] = None) -> Outcome:
     return True, f"Palo Alto can block: {detail}"
 
 
+async def _metrics_endpoint(iid: Optional[str] = None) -> Outcome:
+    """One read, as the collector makes it; nothing is stored here."""
+    from core.integrations.metrics_endpoint.client import (
+        MetricsReadError,
+        metric_names,
+        read,
+    )
+
+    config = resolve(METRICS_ENDPOINT, iid)
+    absent = missing(config, "url", "metric_names")
+    if absent:
+        return _absent(absent)
+    try:
+        samples = await read(config)
+    except MetricsReadError as exc:
+        return failed(f"Metrics endpoint: {exc}", exc=exc)
+    listed = metric_names(config["metric_names"])
+    found = {s["name"] for s in samples}
+    return True, (
+        f"Metrics endpoint answered: {len(found)} of {len(listed)} listed "
+        f"metric(s) found, {len(samples)} series kept"
+    )
+
+
 _CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Outcome]]] = {
     SPLUNK.id: _splunk,
     ELASTIC.id: _elastic,
@@ -682,6 +707,7 @@ _CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Outcome]]] = {
     CROWDSTRIKE.id: _crowdstrike,
     CLOUDFORCE_ONE.id: _cloudforce_one,
     PALO_ALTO.id: _palo_alto,
+    METRICS_ENDPOINT.id: _metrics_endpoint,
 }
 
 

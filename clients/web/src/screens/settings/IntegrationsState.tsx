@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo, useRef, type ReactNode } from 'react'
-import { buildRows, keepConnected, needsAttention, type ServerRow } from './integrationHealth'
+import { buildRows, keepConnected, needsAttention, serverlessRows, type ServerRow } from './integrationHealth'
 import { useIntegrationHealth, useIntegrationsConfig, useMcpServers, type Phase } from './useSettings'
 
 interface IntegrationsState {
@@ -33,7 +33,7 @@ export function IntegrationsStateProvider({ children }: { children: ReactNode })
   const rows = useMemo(
     () =>
       phase !== 'ready' ? [] : keepConnected(buildRows({
-        servers,
+        servers: [...servers, ...serverlessRows(servers, config.integrations, config.instances)],
         statuses,
         enabled,
         errors,

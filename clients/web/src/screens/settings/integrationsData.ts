@@ -52,6 +52,7 @@ export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   opencti: 'OpenCTI',
   'amazon-security-lake': 'Amazon Security Lake',
   netbox: 'NetBox',
+  'metrics-endpoint': 'Metrics endpoint',
 }))
 
 interface McpCategory {
@@ -77,6 +78,7 @@ export const MCP_CATEGORIES: McpCategory[] = [
   { label: 'Incident Management', icon: 'alert', servers: ['jira', 'pagerduty', 'slack', 'microsoft-teams'] },
   { label: 'Sandbox / Analysis', icon: 'eye', servers: ['joe-sandbox', 'hybrid-analysis', 'anyrun', 'url-analysis', 'ip-geolocation', 'cape-sandbox'] },
   { label: 'Adversary Emulation', icon: 'bolt', servers: ['atomic-red-team'] },
+  { label: 'Observability', icon: 'chart', servers: ['metrics-endpoint'] },
 ]
 
 /** The neutral icon for a category; anything unlisted ("Other") gets a plain link. */
@@ -120,6 +122,7 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   anyrun: 'Interactive malware sandbox for real-time analysis with process monitoring and network capture.',
   'url-analysis': 'Analyze suspicious URLs for phishing indicators, redirects, and malicious content.',
   'ip-geolocation': 'Each looked-up address is sent to ip-api.com. Look up geographic location, ISP, and organization info for IP addresses during investigations.',
+  'metrics-endpoint': 'Vigil reads the metrics you list from this endpoint on its interval and shows their latest values here. No agent tools.',
   'atomic-red-team': 'Invoke one Atomic Red Team technique on a host the operator has listed. Disabled until toggled; saving config does not run the runner.',
 }))
 

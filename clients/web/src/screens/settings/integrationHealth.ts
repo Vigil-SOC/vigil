@@ -1,6 +1,6 @@
 import type { Level } from '../../shared/LevelBadge'
 import type { IntegrationMetadata } from '../../config/integrationSchema'
-import type { IntegrationHealthSource, IntegrationHealthState, SourceFacts } from '../../services/api'
+import type { IntegrationHealthSource, IntegrationHealthState, MetricSample, SourceFacts } from '../../services/api'
 import { getIntegrationForServer, type Instances } from './integrationsData'
 
 /** `last_test` of GET /config/integrations: the result POST .../test stored. The wizard still shows it. */
@@ -129,15 +129,25 @@ export function rowPhrase(r: Pick<ServerRow, 'healthFailed' | 'integration' | 'j
   return healthPhrase(r.judgement, now)
 }
 
+/** A row for each saved integration (or instance) that Vigil reads itself, so has no MCP server (#5653). */
+export function serverlessRows(servers: string[], integrations: Record<string, unknown>, instances?: Instances): string[] {
+  const known = new Set(servers)
+  return Object.keys(integrations)
+    .filter((id) => !known.has(id) && getIntegrationForServer(id, instances)?.serverless)
+    .sort()
+}
+
 /** One row per MCP server. Level comes only from the server's state. Nobody synthesises Fair. */
 export function buildRows(i: HealthInput): ServerRow[] {
   const byId = new Map((i.health ?? []).map((s) => [s.source_id, s]))
   const failed = i.health === null
   return i.servers.map((name) => {
     const integration = getIntegrationForServer(name, i.instances)
-    const isEnabled = !!i.enabled[name]
-    const isRunning = i.statuses[name] === 'running'
     const configured = integration ? i.enabledIntegrations.includes(integration.id) : false
+    // no server: Vigil reads it, so its own switch is the only one
+    const serverless = !!integration?.serverless
+    const isEnabled = serverless ? configured : !!i.enabled[name]
+    const isRunning = serverless ? configured : i.statuses[name] === 'running'
     const isExtension = !!integration?.fields?.some((f) => f.name === 'connectorUrl')
     // saving an extension does not switch it on, so a saved one counts as connected (shown Off)
     const extConfigured = Boolean(isExtension && integration && i.integrations[integration.id]?.['connectorUrl'])
@@ -248,13 +258,18 @@ export function relativeTime(iso: string, now = Date.now()): string {
   return `${Math.floor(s / 86400)} d ago`
 }
 
-/** The facts a collector read from the source (OpenCTI), as one line; empty when there are none. */
+/** The facts a collector read from the source (OpenCTI, a metrics endpoint), as one line; empty when there are none. */
 export function factsPhrase(facts: SourceFacts | null | undefined, now = Date.now()): string {
   if (!facts?.collected_at) return ''
   const missing = new Set((facts.missing ?? []).map((m) => m.fact))
   const parts: string[] = []
   const age = now - Date.parse(facts.collected_at)
   if (age > 2 * (facts.interval_seconds || 300) * 1000) parts.push(`Unknown since ${relativeTime(facts.collected_at, now)}`)
+  // a metrics endpoint's kept samples (#5653): remote text, rendered as text only
+  if (facts.samples) {
+    parts.push(facts.samples.length ? facts.samples.map(samplePhrase).join(', ') : 'None of the listed metrics found')
+    return parts.join(' · ')
+  }
   if (!missing.has('newest_intel')) {
     parts.push(facts.newest_intel_at ? `Newest intelligence: ${relativeTime(facts.newest_intel_at, now)}` : 'No intelligence yet')
   }
@@ -270,4 +285,10 @@ export function factsPhrase(facts: SourceFacts | null | undefined, now = Date.no
   for (const m of facts.missing ?? []) parts.push(m.reason.charAt(0).toUpperCase() + m.reason.slice(1))
   if (facts.version) parts.push(`OpenCTI ${facts.version}`)
   return parts.join(' · ')
+}
+
+/** One kept sample as Prometheus writes it: `name{label="value"}=value`. */
+export function samplePhrase(s: MetricSample): string {
+  const labels = Object.entries(s.labels ?? {}).map(([k, v]) => `${k}="${v}"`).join(',')
+  return `${s.name}${labels ? `{${labels}}` : ''}=${s.value}`
 }

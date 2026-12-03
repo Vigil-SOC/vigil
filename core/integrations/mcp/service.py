@@ -533,6 +533,7 @@ class MCPService:
             instance_renames,
             instances_allowed,
             launched_server,
+            launches_nothing,
         )
 
         reader = getattr(self._integration_bridge, "instances", None)
@@ -543,6 +544,8 @@ class MCPService:
             saved = {}
         merged: Dict[str, MCPServer] = {}
         for name, base in saved.items():
+            if launches_nothing(base):
+                continue  # Vigil reads it itself: no server to merge
             # The base entry is the descriptor's launched server, not its id.
             entry = raw_entries.get(launched_server(base) or "")
             if name in catalog or entry is None or not instances_allowed(base)[0]:

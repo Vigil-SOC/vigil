@@ -2588,16 +2588,26 @@ export interface IntegrationHealthRecord {
   [key: string]: unknown
 }
 
+/** One sample a metrics endpoint served (#5653); `value` is a string only for NaN and ±Inf. */
+export interface MetricSample {
+  name: string
+  labels: Record<string, string>
+  value: number | string
+}
+
 export interface SourceFacts {
   collected_at: string
   /** the collector's interval: older than two of these and the facts are unknown */
   interval_seconds: number
-  version: string | null
-  newest_intel_at: string | null
-  queue_messages_total: number | null
-  connectors: { name: string; active: boolean; queue_messages: number }[] | null
+  /** OpenCTI's facts (#5071) */
+  version?: string | null
+  newest_intel_at?: string | null
+  queue_messages_total?: number | null
+  connectors?: { name: string; active: boolean; queue_messages: number }[] | null
   /** facts the token could not read, each with a plain reason */
-  missing: { fact: string; reason: string }[]
+  missing?: { fact: string; reason: string }[]
+  /** a metrics endpoint's kept samples (#5653) */
+  samples?: MetricSample[]
 }
 
 export interface IntegrationHealthResponse {
