@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 _NOT_PROBE = Finding.data_source != "probe"
 
 
-async def collect_insights_inputs(
+def collect_insights_inputs(
     db: Session, time_range: str
 ) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """Collect the metrics + time_series inputs that the insights model needs."""
@@ -44,16 +44,14 @@ async def collect_insights_inputs(
     # The insights are cached for every caller, so they count open cases only:
     # the read rule for a reader named on no restricted case (#4356).
     readable = case_read_clause(CaseReader())
-    metrics = await calculate_metrics(
+    metrics = calculate_metrics(
         db, start_time, end_time, prev_start, start_time, readable
     )
-    time_series = await get_time_series_data(
-        db, start_time, end_time, time_range, readable
-    )
+    time_series = get_time_series_data(db, start_time, end_time, time_range, readable)
     return metrics, time_series
 
 
-async def calculate_metrics(
+def calculate_metrics(
     db: Session,
     start_time: datetime,
     end_time: datetime,
@@ -256,7 +254,7 @@ async def calculate_metrics(
 _BUCKET_COUNTS = {"24h": 24, "7d": 28}
 
 
-async def get_time_series_data(
+def get_time_series_data(
     db: Session,
     start_time: datetime,
     end_time: datetime,
@@ -317,7 +315,7 @@ async def get_time_series_data(
     return time_series
 
 
-async def get_severity_distribution(
+def get_severity_distribution(
     db: Session, start_time: datetime, end_time: datetime
 ) -> List[Dict[str, Any]]:
     """Get distribution of findings by severity."""
@@ -347,7 +345,7 @@ async def get_severity_distribution(
     ]
 
 
-async def get_top_alert_sources(
+def get_top_alert_sources(
     db: Session, start_time: datetime, end_time: datetime, limit: int = 10
 ) -> List[Dict[str, Any]]:
     """Get top alert sources by finding count."""
@@ -366,7 +364,7 @@ async def get_top_alert_sources(
     ]
 
 
-async def get_affected_entities(
+def get_affected_entities(
     db: Session, start_time: datetime, end_time: datetime, limit: int = 15
 ) -> List[Dict[str, Any]]:
     """Get top affected entities/devices from findings."""
@@ -455,7 +453,7 @@ async def get_affected_entities(
     return entities_list[:limit]
 
 
-async def get_attack_time_heatmap(
+def get_attack_time_heatmap(
     db: Session, start_time: datetime, end_time: datetime
 ) -> List[Dict[str, Any]]:
     """Get attack time heatmap data (hour of day x day of week).
@@ -528,7 +526,7 @@ async def get_attack_time_heatmap(
     return heatmap_data
 
 
-async def get_mitre_technique_distribution(
+def get_mitre_technique_distribution(
     db: Session, start_time: datetime, end_time: datetime, limit: int = 10
 ) -> List[Dict[str, Any]]:
     """Get distribution of MITRE ATT&CK techniques from findings.
@@ -677,7 +675,7 @@ def _cost_group_by_model(db: Session, base_filter) -> List[Dict[str, Any]]:
     ]
 
 
-async def get_cost_breakdown(db: Session, time_range: str) -> Dict[str, Any]:
+def get_cost_breakdown(db: Session, time_range: str) -> Dict[str, Any]:
     """LLM cost + token breakdown for the window named by ``time_range``."""
     start_time, end_time = get_time_range(time_range)
     base_filter = and_(
@@ -813,7 +811,7 @@ def _run_models(db: Session, run_ids: set) -> Dict[str, str]:
     }
 
 
-async def get_agent_agreement(
+def get_agent_agreement(
     db: Session, start_time: datetime, end_time: datetime
 ) -> Dict[str, Any]:
     # Shown to a person: closures of cases they may not read are not scored.
