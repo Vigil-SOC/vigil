@@ -2218,13 +2218,17 @@ def end_engagement(engagement_id: str) -> str:
 @requires("detections.write")
 def import_engagement_steps(engagement_id: str, steps: list[dict[str, Any]]) -> str:
     """Import the attacker's own record of what it did, in the published step shape
-    (docs/emulators.md): ``id``, ``technique_id``, ``hostname`` and/or ``address``,
-    ``started_at``/``ended_at``, ``exit``, ``campaign``; ``parent``, ``agent`` and
-    ``action`` are kept as evidence. Up to 2,000 per call and 20,000 per engagement,
-    refused whole over either; a step reported again under its ``id`` replaces the
-    stored one. A step outside the window or scope, or with a technique that is not
-    an ATT&CK id, is set aside with its reason; a step with no ``exit`` reads
-    unknown. Answers how many were taken, set aside and refused. Audited as you."""
+    (docs/emulators.md): ``id``, ``technique_id`` (ATT&CK or ATLAS), ``hostname``,
+    ``address`` and/or ``subject`` (one Entity Key the step targets, such as an
+    agent's ``user:svc-agent@corp`` or its MCP server's ``url:https://…``; no
+    wildcard), ``started_at``/``ended_at``, ``exit``, ``campaign``; ``parent``,
+    ``agent`` (the attacker's) and ``action`` are kept as evidence. Up to 2,000 per
+    call and 20,000 per engagement, refused whole over either; a step reported again
+    under its ``id`` replaces the stored one. A step outside the window or scope,
+    naming no hostname, address or subject, or with a technique that is neither an
+    ATT&CK nor an ATLAS id, is set aside with its reason; a step with no ``exit``
+    reads unknown. Answers how many were taken, set aside and refused. Audited as
+    you."""
     return _engagement_call("import_steps", engagement_id, steps)
 
 
