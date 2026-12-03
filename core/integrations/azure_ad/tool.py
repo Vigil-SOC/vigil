@@ -11,6 +11,8 @@ if _REPO_ROOT not in sys.path:
 import asyncio
 import json
 import logging
+import re
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 
 import httpx
@@ -81,6 +83,172 @@ def get_token():
     )
 
 
+GRAPH = "https://graph.microsoft.com/v1.0"
+_GUID = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
+_NO_ROLE = "00000000-0000-0000-0000-000000000000"  # an assignment with no app role
+
+
+_MAX_CONSENTERS = 10  # consenting users named; past this, a grant says "a user"
+
+
+def _value(resp: httpx.Response, default):
+    """A Graph answer's body when it answered 200, else ``default`` (refused)."""
+    return resp.json() if resp.status_code == 200 else default
+
+
+def _latest_change(*objects: dict) -> str | None:
+    """When a secret or certificate was last added, from the objects' dates only."""
+    starts = [
+        c.get("startDateTime")
+        for o in objects
+        for c in (o.get("passwordCredentials") or []) + (o.get("keyCredentials") or [])
+        if c.get("startDateTime")
+    ]
+    return max(starts) if starts else None
+
+
+def get_service_principal(principal: str, headers: dict) -> dict:
+    """Named fields of a service principal; its credential objects never leave."""
+    # One connection, and independent reads together, to fit the fact read's budget.
+    with (
+        httpx.Client(base_url=GRAPH, headers=headers, timeout=30) as http,
+        ThreadPoolExecutor(4) as pool,
+    ):
+        return _service_principal(principal, http, pool)
+
+
+def _service_principal(principal: str, http: httpx.Client, pool) -> dict:
+    select = (
+        "id,appId,displayName,servicePrincipalType,accountEnabled,"
+        "passwordCredentials,keyCredentials"
+    )
+    data = None
+    if _GUID.match(principal):
+        resp = http.get(
+            f"/servicePrincipals/{user_path(principal)}", params={"$select": select}
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+        elif resp.status_code != 404:
+            return refusal(resp)
+    if data is None:
+        # Not an object id: an app id, else an exact display name.
+        field = "appId" if _GUID.match(principal) else "displayName"
+        resp = http.get(
+            "/servicePrincipals",
+            params={
+                "$filter": f"{field} eq {odata_string(principal)}",
+                "$select": select,
+                "$top": 2,
+            },
+        )
+        if resp.is_error:
+            return refusal(resp)
+        found = resp.json().get("value", [])
+        if len(found) > 1:
+            # Display names are not unique: name none rather than guess.
+            return {"error": f"more than one service principal is named {principal}"}
+        if not found or not found[0].get("id"):
+            return {"principal": principal, "found": False}
+        data = found[0]
+    sp = user_path(data["id"])
+
+    def get(path: str, params: dict | None = None):
+        return pool.submit(http.get, path, params=params)
+
+    # The app registration exists only in its home tenant; each part Graph
+    # refuses is left out, as memberOf is for a user.
+    app = (
+        get(
+            f"/applications(appId={odata_string(data['appId'])})",
+            {"$select": "createdDateTime,passwordCredentials,keyCredentials"},
+        )
+        if data.get("appId")
+        else None
+    )
+    owners = get(
+        f"/servicePrincipals/{sp}/owners",
+        {"$select": "displayName,userPrincipalName"},
+    )
+    assignments = get(f"/servicePrincipals/{sp}/appRoleAssignments")
+    grants = get(f"/servicePrincipals/{sp}/oauth2PermissionGrants")
+    app = _value(app.result(), {}) if app else {}
+    owners = _value(owners.result(), {}).get("value")
+    assignments = _value(assignments.result(), {}).get("value")
+    grants = _value(grants.result(), {}).get("value")
+
+    # One read per distinct resource, for its name and app role values, and per
+    # consenting user, up to a cap.
+    rids = {x.get("resourceId") for x in (assignments or []) + (grants or [])} - {None}
+    resources = {
+        r: get(
+            f"/servicePrincipals/{user_path(r)}", {"$select": "displayName,appRoles"}
+        )
+        for r in rids
+    }
+    uids = list(
+        dict.fromkeys(
+            g["principalId"]
+            for g in grants or []
+            if g.get("consentType") != "AllPrincipals" and g.get("principalId")
+        )
+    )[:_MAX_CONSENTERS]
+    users = {
+        u: get(f"/users/{user_path(u)}", {"$select": "displayName,userPrincipalName"})
+        for u in uids
+    }
+    resources = {r: _value(f.result(), {}) for r, f in resources.items()}
+    users = {u: _value(f.result(), {}) for u, f in users.items()}
+
+    def permission(a: dict) -> str:
+        res = resources.get(a.get("resourceId"), {})
+        name = (
+            a.get("resourceDisplayName")
+            or res.get("displayName")
+            or a.get("resourceId")
+        )
+        role = a.get("appRoleId")
+        if role == _NO_ROLE:
+            return f"{name}: default access"
+        roles = res.get("appRoles") or []
+        value = next((r.get("value") for r in roles if r.get("id") == role), None)
+        return f"{name}: {value or role}"
+
+    def grant(g: dict) -> str:
+        r = g.get("resourceId")
+        name = resources.get(r, {}).get("displayName") or r
+        if g.get("consentType") == "AllPrincipals":
+            who = "admin"
+        else:
+            u = users.get(g.get("principalId"), {})
+            who = u.get("userPrincipalName") or u.get("displayName") or "a user"
+        return f"{name}: {(g.get('scope') or '').strip()} ({who})"
+
+    return {
+        "found": True,
+        "id": data.get("id"),
+        "appId": data.get("appId"),
+        "displayName": data.get("displayName"),
+        "servicePrincipalType": data.get("servicePrincipalType"),
+        "accountEnabled": data.get("accountEnabled"),
+        "owners": (
+            [
+                o.get("userPrincipalName") or o.get("displayName")
+                for o in owners
+                if o.get("userPrincipalName") or o.get("displayName")
+            ]
+            if owners is not None
+            else None
+        ),
+        "appPermissions": (
+            [permission(a) for a in assignments] if assignments is not None else None
+        ),
+        "delegatedGrants": [grant(g) for g in grants] if grants is not None else None,
+        "created": app.get("createdDateTime"),
+        "lastRotated": _latest_change(data, app),
+    }
+
+
 async def handle_list_tools():
     return [
         types.Tool(
@@ -90,6 +258,18 @@ async def handle_list_tools():
                 "type": "object",
                 "properties": {"user": {"type": "string"}},
                 "required": ["user"],
+            },
+        ),
+        types.Tool(
+            name="aad_get_service_principal",
+            description="Get an Entra service principal (app identity) by object id, "
+            "app id or exact display name: owners, application permissions, "
+            "delegated grants and who consented, created, last secret or "
+            "certificate change",
+            inputSchema={
+                "type": "object",
+                "properties": {"principal": {"type": "string"}},
+                "required": ["principal"],
             },
         ),
         types.Tool(
@@ -206,6 +386,14 @@ async def handle_call_tool(name: str, arguments: dict | None):
                     "groups": names,
                 }
             )
+
+        elif name == "aad_get_service_principal":
+            principal = args.get("principal")
+            if not principal:
+                return result({"error": "principal required"})
+            if user_path(principal) is None:
+                return result({"error": "invalid principal"})
+            return result(get_service_principal(principal, headers))
 
         elif name == "aad_disable_user":
             uid = args.get("user_id")

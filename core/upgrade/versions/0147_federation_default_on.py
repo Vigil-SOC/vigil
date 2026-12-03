@@ -6,7 +6,7 @@ already on keeps its settings and cursor. A row switched on here resumes from
 the newest finding stored from that source, no more than an hour back, so the
 time the daemon was down is read; with none stored the cursor stays empty, which
 starts from now. Each change is audited with actor ``system``. Chains after
-``0145_oauth_client_documents``.
+``0146_aad_service_principal_read``.
 """
 
 import json
@@ -17,8 +17,8 @@ from sqlalchemy import text
 
 from core.audit import trail
 
-revision = "0146_federation_default_on"
-down_revision = "0145_oauth_client_documents"
+revision = "0147_federation_default_on"
+down_revision = "0146_aad_service_principal_read"
 
 _GLOBAL_KEY = "federation.settings"
 _CATCH_UP = timedelta(hours=1)

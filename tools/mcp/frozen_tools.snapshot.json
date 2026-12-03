@@ -697,6 +697,11 @@
         "title": "Limit",
         "type": "integer"
       },
+      "offset": {
+        "default": 0,
+        "title": "Offset",
+        "type": "integer"
+      },
       "priority": {
         "anyOf": [
           {

@@ -576,7 +576,8 @@ class CaseRepository:
         order_column = Case.created_at if order_by == "created_at" else Case.updated_at
         stmt = (
             stmt.options(CASE_FINDING_IDS_ONLY)
-            .order_by(order_column.desc())
+            # case_id breaks timestamp ties so offset pages neither repeat nor skip.
+            .order_by(order_column.desc(), Case.case_id.desc())
             .limit(limit)
             .offset(offset)
         )

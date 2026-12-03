@@ -95,7 +95,25 @@ azure-ad:
               account: {path: accountEnabled, map: {true: enabled, false: disabled}}
               manager: [manager.displayName, manager.userPrincipalName]
               groups: groups
+          # Only when no user answered: an app identity (#5565). Optional, as
+          # Application.Read.All is often not granted; a refusal leaves it out.
+          - tool: aad_get_service_principal
+            args: {principal: "{value}"}
+            while_none: true
+            optional: true
+            fields:
+              display name: displayName
+              app id: appId
+              service principal type: servicePrincipalType
+              account: {path: accountEnabled, map: {true: enabled, false: disabled}}
+              owners: owners
+              app permissions: appPermissions
+              delegated grants: delegatedGrants
+              created: created
+              last rotated: lastRotated
         email: *entra
+  aad_get_service_principal:
+    capability: identity_lookup
   aad_disable_user:
     act: disable_user
     id_arg: user_id
