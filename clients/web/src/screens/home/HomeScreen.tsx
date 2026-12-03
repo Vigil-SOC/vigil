@@ -20,6 +20,7 @@ import {
   clearSetupHidden,
   hideSetupStep,
   hideSetupSteps,
+  OPTIONAL_STEPS,
   openSetupSteps,
   readSetupHidden,
 } from './setupHidden'
@@ -241,6 +242,29 @@ function ParallelRunBlock({ parallel, canWrite, canUpload, form, days, busy, ref
   )
 }
 
+/** The Deployment Survey step's command for the install shape Vigil detected, the other shape's one click away. */
+function SurveyCommands({ help }: { help: NonNullable<Schema<'SetupStepsResponse'>['deployment_survey']> }) {
+  const [first, ...others] = help.commands
+  const [more, setMore] = useState(false)
+  return (
+    <div className="home-survey">
+      <code title={first.label}>{first.command}</code>
+      {more &&
+        others.map((c) => (
+          <p key={c.shape}>
+            {c.label}
+            <code>{c.command}</code>
+          </p>
+        ))}
+      {others.length > 0 && (
+        <button type="button" className="home-step-skip" aria-expanded={more} onClick={() => setMore(!more)}>
+          {more ? 'Hide other installs' : 'Other installs'}
+        </button>
+      )}
+    </div>
+  )
+}
+
 const STEP_ACTION: Record<string, string> = {
   connect_tools: 'Set up',
   notify: 'Set up',
@@ -248,6 +272,7 @@ const STEP_ACTION: Record<string, string> = {
   history: 'Import',
   per_agent: 'Pick',
   custom_skill: 'Add',
+  deployment_survey: 'Upload',
 }
 
 const KIND_LABEL: Record<NeedsYouItem['kind'], string> = {
@@ -709,16 +734,18 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   const openSteps = openSetupSteps(setup?.steps ?? [], hidden)
   // Get more is a status board: every step not hidden with Not now, done ones included
   const boardSteps = (setup?.steps ?? []).filter((step) => !hidden.includes(step.id))
-  const firstOpenId = boardSteps.find((step) => !step.done)?.id
+  const firstOpenId = boardSteps.find((step) => !step.done && !OPTIONAL_STEPS.includes(step.id))?.id
   const noAlerts = setup !== null && setup.alerts_exist === 0
-  const doneCount = (setup?.steps ?? []).filter((step) => step.done).length
-  const stepCount = setup?.steps.length ?? 0
+  // optional steps (the survey) are listed but never counted toward "N of M done"
+  const counted = (setup?.steps ?? []).filter((step) => !OPTIONAL_STEPS.includes(step.id))
+  const doneCount = counted.filter((step) => step.done).length
+  const stepCount = counted.length
   // open steps first, then done ones, each in served order; the first open step is "next"
   const checklist = [
     ...(setup?.steps ?? []).filter((step) => !step.done),
     ...(setup?.steps ?? []).filter((step) => step.done),
   ]
-  const nextStepId = checklist.find((step) => !step.done)?.id
+  const nextStepId = checklist.find((step) => !step.done && !OPTIONAL_STEPS.includes(step.id))?.id
   const anyHidden = (setup?.steps ?? []).some((step) => hidden.includes(step.id))
   const hideSetupButton = (
     <button type="button" className="home-step-skip" onClick={hideAll}>
@@ -1099,6 +1126,9 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                       {step.done && <span className="sr-only"> (done)</span>}
                     </h3>
                     <p title={step.state_line}>{step.state_line}</p>
+                    {step.id === 'deployment_survey' && setup?.deployment_survey && (
+                      <SurveyCommands help={setup.deployment_survey} />
+                    )}
                     <div className="home-step-foot">
                       {step.done ? (
                         <span />
@@ -1167,6 +1197,9 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                           {step.done && <span className="sr-only"> (done)</span>}
                         </h3>
                         <p>{step.state_line}</p>
+                        {step.id === 'deployment_survey' && setup?.deployment_survey && (
+                          <SurveyCommands help={setup.deployment_survey} />
+                        )}
                       </div>
                       <Link className={next ? 'btn primary' : 'btn'} to={step.href}>
                         {step.done ? 'Edit' : (STEP_ACTION[step.id] ?? 'Open')}

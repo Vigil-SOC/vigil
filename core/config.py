@@ -484,6 +484,11 @@ class Settings(BaseSettings):
         return v
 
 
+def in_container() -> bool:
+    """Whether this process runs in a Docker container (the usual marker file)."""
+    return os.path.exists("/.dockerenv")
+
+
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     return Settings()

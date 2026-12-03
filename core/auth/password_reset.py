@@ -8,7 +8,7 @@ An administrator revokes it, and deactivating or deleting the account, or a
 change of its password or email, closes every open one.
 """
 
-import os
+from core.config import in_container
 
 # A reset link's lifetime. Fixed: PASSWORD_RESET_TTL_SECONDS is retired.
 RESET_TTL_SECONDS = 3600
@@ -19,7 +19,7 @@ def default_base_url(settings) -> str:
     Never derived from the request, whose Host header the client controls."""
     if settings.vigil_frontend_url:
         return settings.vigil_frontend_url
-    port = 6987 if os.path.exists("/.dockerenv") else 6988
+    port = 6987 if in_container() else 6988
     return f"http://localhost:{port}{settings.vigil_context_path.rstrip('/')}"
 
 

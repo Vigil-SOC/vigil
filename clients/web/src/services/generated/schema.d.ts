@@ -14410,6 +14410,8 @@ export interface components {
             prerequisites?: string[];
             /** Providers */
             providers?: components["schemas"]["Day1Provider"][];
+            /** Rule */
+            rule?: string | null;
             /** Screen */
             screen?: string | null;
             /** Source Id */
@@ -18972,6 +18974,7 @@ export interface components {
             alerts_exist: number;
             /** Demo Enabled */
             demo_enabled: boolean;
+            deployment_survey?: components["schemas"]["SurveyHelp"] | null;
             /** Steps */
             steps: components["schemas"]["SetupStep"][];
         };
@@ -20021,6 +20024,31 @@ export interface components {
         SurfaceToggle: {
             /** Enabled */
             enabled: boolean;
+        };
+        /** SurveyCommand */
+        SurveyCommand: {
+            /** Command */
+            command: string;
+            /** Label */
+            label: string;
+            /**
+             * Shape
+             * @enum {string}
+             */
+            shape: "compose" | "helm";
+        };
+        /**
+         * SurveyHelp
+         * @description The survey command for the shape this Vigil runs as, first, then the other's.
+         */
+        SurveyHelp: {
+            /** Commands */
+            commands: components["schemas"]["SurveyCommand"][];
+            /**
+             * Shape
+             * @enum {string}
+             */
+            shape: "compose" | "helm";
         };
         /** SurveyStatus */
         SurveyStatus: {

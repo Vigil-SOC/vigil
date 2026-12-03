@@ -12,6 +12,7 @@ import { HistorySections } from './HistorySections'
 import { CoverageLayers, comparisonLine, layerNamer, layersBody, measureLines, nameMasker } from './CoverageLayers'
 import { ProductionFigures } from './ProductionFigures'
 import { DeliverySection } from './DeliverySection'
+import { DeploymentSection } from './DeploymentSection'
 import { PairingSection, SIDE } from './PairingSection'
 import { SpendSection } from './ProductionSpend'
 import { CappedRecheckSection, directionWord, groupWord } from './CappedRecheckSection'
@@ -109,6 +110,7 @@ const MODULE_TITLE: Record<string, string> = {
   settings: "Vigil's own settings",
   coverage: 'Detection coverage',
   estate: 'What CrowdStrike, Defender and Wazuh still list',
+  deployment: 'Deployment Hardening',
   site: 'The declared site against what Wazuh, CrowdStrike and Defender list',
   'history.before': 'Your "before"',
   'history.recheck': 'Re-check list',
@@ -137,6 +139,7 @@ const MODULE_PERMISSION: Record<string, string> = {
   coverage: 'detections.read',
   estate: 'integrations.read',
   site: 'platform.read',
+  deployment: 'platform.write',
   'history.before': 'findings.read',
   'history.recheck': 'findings.read',
   'history.capped_recheck': 'findings.read',
@@ -1768,6 +1771,9 @@ export default function ReportScreen() {
   const showEstate = estateRan && !withheld.includes('estate')
   const siteRan = (report?.modules ?? []).includes('site')
   const showSite = siteRan && !withheld.includes('site')
+  // Without platform.write the section is left out, with no "not included" card
+  const showDeployment = day1 !== null && (day1.modules ?? []).includes('deployment') && !withheld.includes('deployment')
+  const deploymentChecks = checks.filter((check) => check.module === 'deployment')
   const coverageGrouped = COVERAGE_GROUPS.map((group) => ({
     ...group,
     checks: ofGroup(coverageChecks, group.id),
@@ -2116,6 +2122,15 @@ export default function ReportScreen() {
               </div>
             )}
           </section>
+        )}
+        {day1 && showDeployment && (
+          <DeploymentSection
+            checks={deploymentChecks}
+            header={recordOf(day1.evidence?.deployment)?.survey}
+            canUpload={hasPermission('platform.write')}
+            onUploaded={run}
+            notify={notify}
+          />
         )}
         {produced && (produced.modules ?? []).includes('production.changes') && (
           <ChangesSection evidence={changesBody} tip={CHANGES_TIP} />
