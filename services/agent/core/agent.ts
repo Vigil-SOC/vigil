@@ -32,7 +32,7 @@ import { scrub } from "./security.js";
 import { isEmptyResult } from "./call-view.js";
 import type { ToolDispatch } from "./seams.js";
 import { unboundCapabilities, type RunSpec, type ToolSpec } from "./spec.js";
-import { hardStop, persistAsk, schemaErrors, streamTurn, type StreamEvent } from "./stream.js";
+import { conform, hardStop, persistAsk, streamTurn, type StreamEvent } from "./stream.js";
 import { childRunId, Framer } from "./frames.js";
 import { bridgeHeaders } from "./principal.js";
 import { claimCount, classify, classOf, servedBy, declaredGaps, grounded, kernelRecord, RECORD_GUIDANCE, recordTools, optionalTools, SKILL_TOOL, starved, type RecordBackend } from "./record.js";
@@ -428,9 +428,8 @@ function concludeToolFor(ctx: PluginContext): RegisteredTool[] {
         id: CONCLUDE_TOOL,
         description: "Give your final answer, in the shape its parameters describe. This ends the run: call it alone, once you can answer.",
         parameters: schema,
+        // Held to the schema where every local tool is, so args here are already in its spelling.
         execute: async (args): Promise<ToolResult> => {
-          const wrong = schemaErrors(schema, args);
-          if (wrong !== null) return { ok: false, failure: { kind: "invalid_args", detail: `the answer does not match its shape: ${wrong}` } };
           const min = plugin.min_results;
           if (min !== undefined) {
             const held = callsIn(await ctx.harness.state.read(ctx.options.run_id));
@@ -616,7 +615,11 @@ async function* work(ctx: PluginContext, held: Ledger, clock: { turn: number }):
         halted = true;
         halt.abort(new Error("the agent concluded"));
         await stream.return(undefined as never).catch(() => undefined);
-        return answeredBy(options, JSON.parse(seen.call.args === "" ? "{}" : seen.call.args) as Record<string, unknown>, clock.turn, used, spent);
+        // The journaled call keeps what the agent sent; the answer is read in the schema's spelling, as the tool took it.
+        const sent = JSON.parse(seen.call.args === "" ? "{}" : seen.call.args) as Record<string, unknown>;
+        const structured = options.plugin.conclusion;
+        const value = isStructured(structured) ? conform(structured.schema, sent).value : sent;
+        return answeredBy(options, value, clock.turn, used, spent);
       }
     }
   } catch (error) {

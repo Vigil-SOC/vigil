@@ -212,7 +212,7 @@ export class HuntBook {
       if (relation.relation !== "neither" && isGap(record)) {
         skipped.push(
           `${relation.evidence_id} records a query that failed or returned nothing, so it is a blind spot ` +
-            `and cannot be ruled ${relation.relation} against ${relation.hypothesis_id}; rule it neither`,
+            `and cannot be ruled ${relation.relation} against ${relation.hypothesis_id}, so rule it neither`,
         );
         continue;
       }

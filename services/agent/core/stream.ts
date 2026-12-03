@@ -393,11 +393,10 @@ class Run<T, Kinds extends Record<string, unknown>> {
   // The submit call as the answer when it holds to the schema. When it does not, the
   // emission turn is asked with what was wrong, as it would be of an emission.
   private accepted(call: ToolCall): Outcome<T> | null {
-    const schema = this.cfg.schema!;
-    const validate = compile(schema);
     const parsed = tryParse(call.args === "" ? "{}" : call.args);
-    if (parsed !== undefined && validate(parsed)) return this.done("completed", parsed as T, "the role answered");
-    const reason = parsed === undefined ? "the response was not valid JSON" : errorsOf(validate);
+    const held = parsed === undefined ? undefined : conform(this.cfg.schema!, parsed);
+    if (held !== undefined && held.problems.length === 0) return this.done("completed", held.value as T, "the role answered");
+    const reason = held === undefined ? "the response was not valid JSON" : refusalOf(held);
     this.rejected.push(`${reason}: ${call.args.slice(0, 400)}`);
     this.refusedSubmit = { content: call.args, parsed, reason };
     return null;
@@ -454,9 +453,29 @@ class Run<T, Kinds extends Record<string, unknown>> {
       duration_ms: Math.max(0, Math.round(performance.now() - started)),
       ...(redacted === 0 ? {} : { redacted }),
     });
-    const args = parseArgs(tool.local ? rawArgs : (this.cfg.guards?.resolve(rawArgs) ?? rawArgs));
-    if (args === null) {
+    const parsed = parseArgs(tool.local ? rawArgs : (this.cfg.guards?.resolve(rawArgs) ?? rawArgs));
+    if (parsed === null) {
       return finish({ ok: false, failure: { kind: "invalid_args", detail: "arguments were not valid JSON" } });
+    }
+    // A local tool's arguments are held to the schema it declares, with whatever else the
+    // tool checks before it writes, in one refusal. A server owns its own schema, so an
+    // MCP tool's go as sent.
+    let args = parsed;
+    let dropped: string[] = [];
+    if (tool.local) {
+      const held = conform(tool.parameters, parsed);
+      let more: string[];
+      try {
+        more = (await tool.check?.(held.value)) ?? [];
+      } catch (error) {
+        // The tool's own reads failing is the estate not answering, as it would be inside the call.
+        return finish({ ok: false, failure: { kind: "backend_error", detail: error instanceof Error ? error.message : String(error) } });
+      }
+      if (held.problems.length + more.length > 0) {
+        const kind = more.length > 0 ? "refused" : "invalid_args";
+        return finish({ ok: false, failure: { kind, detail: refusalOf(held, more) } });
+      }
+      ({ value: args, dropped } = held);
     }
     // Masked where it enters the run, so the model, the ledger and every plugin hold one
     // value, and before a cap that could cut a credential past recognising.
@@ -470,6 +489,8 @@ class Run<T, Kinds extends Record<string, unknown>> {
         callId,
       ),
     );
+    // The model is told what it sent that was not taken.
+    if (value.ok && dropped.length > 0) return finish({ ...value, rows: [...value.rows, { ignored: dropped }], rowCount: value.rowCount + 1 }, redacted);
     return finish(value, redacted);
   }
 
@@ -535,7 +556,6 @@ class Run<T, Kinds extends Record<string, unknown>> {
   }
 
   private async *emit(schema: Record<string, unknown>): AsyncGenerator<StreamEvent<T>, Outcome<T>> {
-    const validate = compile(schema);
     // The ask and any correction are the transient tail: they belong to this
     // attempt, so they are re-rendered rather than written into the transcript.
     const refused = this.refusedSubmit;
@@ -568,8 +588,9 @@ class Run<T, Kinds extends Record<string, unknown>> {
       }
 
       const parsed = tryParse(turn.content);
-      if (parsed !== undefined && validate(parsed)) {
-        return this.done("completed", parsed as T, "the role answered");
+      const held = parsed === undefined ? undefined : conform(schema, parsed);
+      if (held !== undefined && held.problems.length === 0) {
+        return this.done("completed", held.value as T, "the role answered");
       }
 
       // Pasting the body back is the right correction for a model that got the
@@ -591,8 +612,8 @@ class Run<T, Kinds extends Record<string, unknown>> {
         continue;
       }
 
-      const reason = parsed === undefined ? "the response was not valid JSON" : errorsOf(validate);
-      rejectedValue = parsed;
+      const reason = held === undefined ? "the response was not valid JSON" : refusalOf(held);
+      rejectedValue = held?.value;
       this.rejected.push(`${reason}: ${turn.content.slice(0, 400)}`);
       // The rejected emission goes back as the assistant turn it was, or the model
       // is asked to correct something it cannot see.
@@ -1041,7 +1062,8 @@ function fenceless(content: string): string {
   return fenced === null ? content : fenced[1]!;
 }
 
-const ajv = new Ajv({ allErrors: true, strict: false });
+// verbose: a required field's own schema is read off the error, to list what it may be.
+const ajv = new Ajv({ allErrors: true, strict: false, verbose: true });
 const compiled = new Map<string, ValidateFunction>();
 
 function compile(schema: Record<string, unknown>): ValidateFunction {
@@ -1066,10 +1088,101 @@ export function schemaIssues(schema: Record<string, unknown>, value: unknown): E
   return validate(value) ? [] : [...(validate.errors ?? [])];
 }
 
-// An enum error names the values it would take, or the model is asked to correct a field blind.
+export interface Conformed<V = unknown> {
+  value: V;
+  // JSON pointers of the keys the schema does not know, removed rather than refused.
+  dropped: string[];
+  // Every other problem, one `<path> <message>` entry each; empty when the value holds.
+  problems: string[];
+}
+
+// A refusal names everything wrong at once: the problems, any the caller found beside
+// them, and the unknown keys that were dropped, so a retry fixes them all.
+export function refusalOf(held: Conformed, more: readonly string[] = []): string {
+  const unknown = held.dropped.map((at) => `${at.slice(0, at.lastIndexOf("/")) || "/"} has unknown field ${fieldName(at.slice(at.lastIndexOf("/") + 1).replace(/~1/g, "/").replace(/~0/g, "~"))}`);
+  return [...held.problems, ...more, ...unknown].join("; ");
+}
+
+// A key as a refusal names it: never holding the separator between entries.
+const fieldName = (key: string): string => key.replaceAll("; ", ";");
+
+// Alike but for letter case, surrounding space, and _, - or space between words.
+const folded = (text: string): string => text.trim().toLowerCase().replace(/[-_ ]/g, " ");
+
+// What an agent produced, held to the schema it was given. The one check on every path
+// an answer or a local tool's arguments take: an allowed value in another spelling is
+// given its listed one when exactly one matches, an unknown key is dropped and named, and
+// every other problem is reported at once. The input is never changed.
+export function conform<V = unknown>(schema: Record<string, unknown>, raw: V): Conformed<V> {
+  const validate = compile(schema);
+  // Boxed, so a value at the root is rewritten the same way as one inside it.
+  const box = { v: structuredClone(raw) as unknown };
+  const dropped: string[] = [];
+  for (let pass = 0; pass < 8 && !validate(box.v); pass += 1) {
+    let changed = false;
+    for (const error of validate.errors ?? []) {
+      const path = pointer(error.instancePath);
+      const params = error.params as { allowedValues?: unknown[]; allowedValue?: unknown; additionalProperty?: string };
+      if (error.keyword === "enum" || error.keyword === "const") {
+        const parent = holder(box, path.slice(0, -1));
+        const key = path.at(-1)!;
+        const given = parent?.[key];
+        if (typeof given !== "string") continue;
+        const allowed = error.keyword === "enum" ? (params.allowedValues ?? []) : [params.allowedValue];
+        const matches = allowed.filter((one): one is string => typeof one === "string" && folded(one) === folded(given));
+        if (matches.length === 1 && matches[0] !== given) {
+          parent![key] = matches[0];
+          changed = true;
+        }
+      } else if (error.keyword === "additionalProperties" && !/(?:any|one)Of\//.test(error.schemaPath)) {
+        // A key one branch of a union rejects may be another's.
+        const parent = holder(box, path);
+        const key = params.additionalProperty!;
+        if (parent === null || !(key in parent)) continue;
+        delete parent[key];
+        dropped.push(`${error.instancePath}/${key.replace(/~/g, "~0").replace(/\//g, "~1")}`);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  const problems = validate(box.v) ? [] : entriesOf(validate);
+  return { value: box.v as V, dropped, problems };
+}
+
+// A JSON pointer's segments, under the box's own key.
+function pointer(instancePath: string): string[] {
+  return ["v", ...instancePath.split("/").slice(1).map((part) => part.replace(/~1/g, "/").replace(/~0/g, "~"))];
+}
+
+function holder(root: unknown, path: readonly string[]): Record<string, unknown> | null {
+  let at: unknown = root;
+  for (const part of path) at = at !== null && typeof at === "object" ? (at as Record<string, unknown>)[part] : undefined;
+  return at !== null && typeof at === "object" ? (at as Record<string, unknown>) : null;
+}
+
 function errorsOf(validate: ValidateFunction): string {
+  return entriesOf(validate).join("; ");
+}
+
+// One `<path> <message>` entry per problem, "; " only between them (rootcause splits on it).
+// An unknown key is named, and a field with a fixed set lists it, also when it is missing,
+// or the model is asked to correct a field blind.
+function entriesOf(validate: ValidateFunction): string[] {
   return (validate.errors ?? []).map((error) => {
-    const allowed = error.keyword === "enum" ? (error.params as { allowedValues?: unknown[] }).allowedValues : undefined;
-    return `${error.instancePath || "/"} ${error.message ?? ""}${allowed ? `: ${allowed.join(", ")}` : ""}`;
-  }).join("; ");
+    const path = error.instancePath || "/";
+    const params = error.params as { allowedValues?: unknown[]; allowedValue?: unknown; additionalProperty?: string; missingProperty?: string };
+    if (error.keyword === "additionalProperties") return `${path} has unknown field ${fieldName(String(params.additionalProperty))}`;
+    const own =
+      error.keyword === "required"
+        ? (error.parentSchema as { properties?: Record<string, { enum?: unknown[]; const?: unknown }> } | undefined)?.properties?.[params.missingProperty!]
+        : undefined;
+    const allowed =
+      error.keyword === "enum"
+        ? params.allowedValues
+        : error.keyword === "const"
+          ? [params.allowedValue]
+          : (own?.enum ?? (own !== undefined && "const" in own ? [own.const] : undefined));
+    return `${path} ${error.message ?? ""}${allowed ? `: ${allowed.join(", ")}` : ""}`;
+  });
 }
