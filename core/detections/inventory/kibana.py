@@ -11,7 +11,12 @@ import asyncio
 from datetime import datetime
 from typing import Any, Dict, List, Mapping, Optional
 
-from core.detections.inventory.readers import ELASTIC_LOGIC_KEYS, _tactics, _techniques
+from core.detections.inventory.readers import (
+    ELASTIC_LOGIC_KEYS,
+    _tactics,
+    _techniques,
+    atlas_ids,
+)
 from core.detections.inventory.record import RuleRecord
 
 SOURCE = "elastic"
@@ -67,6 +72,8 @@ def _threat(rule: Mapping[str, Any]) -> tuple[List[str], List[str]]:
         for technique in entry.get("technique") or []:
             techniques.append(technique.get("id"))
             techniques.extend(s.get("id") for s in technique.get("subtechnique") or [])
+    # Any framework's threat ids (MITRE ATLAS from Kibana 9.6), plus Mitre Atlas: tags.
+    techniques += atlas_ids(rule.get("tags"))
     return _techniques([t for t in techniques if t]), _tactics(tactics)
 
 

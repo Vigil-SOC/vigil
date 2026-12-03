@@ -23,19 +23,29 @@ import yaml
 from core.detections import wazuh_xml
 from core.detections.gaps import TACTICS, normalize_label
 from core.detections.inventory.record import RuleRecord
+from core.threat_intel.mitre_lookup import ID_SHAPE, TECHNIQUE_IN_TEXT
 
 logger = logging.getLogger(__name__)
 
 # The C build of SafeLoader when present: same safe subset, much faster.
 _YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
-# ``id = "T1219"`` under [[rule.threat.technique]] and its subtechnique tables.
-ELASTIC_TECHNIQUE_ID = re.compile(r'^id\s*=\s*"(T\d{4}(?:\.\d{3})?)"', re.MULTILINE)
+# ``id = "T1219"`` (or ``"AML.T0051"``) under [[rule.threat.technique]] and its
+# subtechnique tables.
+ELASTIC_TECHNIQUE_ID = re.compile(
+    rf'^id\s*=\s*"({TECHNIQUE_IN_TEXT.pattern})"', re.MULTILINE
+)
+# A repo Sigma ``atlas.aml.t0051.000`` tag.
+SIGMA_ATLAS_TAG = re.compile(rf"^atlas\.aml\.({ID_SHAPE})$", re.I)
+# A ``Mitre Atlas: AML.T0051`` rule tag (Kibana, Elastic toml); a bare ``T0051``
+# there is ATLAS's too.
+ATLAS_TAG = re.compile(rf"^\s*mitre\s+atlas\s*:\s*(?:AML\.)?({ID_SHAPE})\s*$", re.I)
+# A Splunk ``mitre_atlas`` annotation value: AML.T0051, or a bare T0051.
+ATLAS_ANNOTATION = re.compile(rf"^\s*(?:AML\.)?({ID_SHAPE})\s*$", re.I)
 ELASTIC_TACTIC_NAME = re.compile(
     r'^\[rule\.threat\.tactic\]\s*^id\s*=\s*"[^"]*"\s*^name\s*=\s*"([^"]+)"',
     re.MULTILINE,
 )
-TECHNIQUE_ID = re.compile(r"(T\d{4}(?:\.\d{3})?)")
 
 # Kibana rule fields (the same keys as a repo toml's [rule]) that change what
 # fires or how loud it is, besides the query.
@@ -97,6 +107,17 @@ def _techniques(named: Any) -> List[str]:
     return list(dict.fromkeys(t.upper() for t in named if isinstance(t, str)))
 
 
+def atlas_ids(named: Any, pattern: "re.Pattern[str]" = ATLAS_TAG) -> List[str]:
+    """``AML.T...`` ids from ATLAS tags or annotations; a bare T id is ATLAS's."""
+    if not isinstance(named, list):
+        return []
+    return [
+        f"AML.{m.group(1).upper()}"
+        for m in (pattern.match(t) for t in named if isinstance(t, str))
+        if m
+    ]
+
+
 def _tactics(names: Any) -> List[str]:
     if not isinstance(names, list):
         return []
@@ -131,6 +152,7 @@ def _sigma(doc: Dict[str, Any], rel: str) -> RuleRecord:
                 for tag in tags
                 if isinstance(tag, str) and tag.startswith("attack.t")
             ]
+            + atlas_ids(tags, SIGMA_ATLAS_TAG)
         ),
         tactics=_tactics(
             [
@@ -178,7 +200,9 @@ def _elastic(text: str, rel: str) -> RuleRecord:
         language="elastic",
         path=rel,
         query=str(rule.get("query") or ("" if rule else text)),
-        techniques=_techniques(ELASTIC_TECHNIQUE_ID.findall(text)),
+        techniques=_techniques(
+            ELASTIC_TECHNIQUE_ID.findall(text) + atlas_ids(rule.get("tags"))
+        ),
         tactics=_tactics(ELASTIC_TACTIC_NAME.findall(text)),
         logic={k: rule.get(k) for k in ELASTIC_LOGIC_KEYS},
         content=_json_safe(content),
@@ -279,7 +303,7 @@ def _kql_markdown(text: str, rel: str) -> Optional[RuleRecord]:
     query = "\n---\n".join(block.strip() for block in blocks)
     if not query:
         return None
-    techniques = sorted(set(TECHNIQUE_ID.findall(text)))
+    techniques = sorted(set(TECHNIQUE_IN_TEXT.findall(text)))
     return RuleRecord(
         native_key=rel,
         name=title,
@@ -307,7 +331,7 @@ def _kql_file(text: str, rel: str) -> Optional[RuleRecord]:
         language="kql",
         path=rel,
         query=text,
-        techniques=_techniques(sorted(set(TECHNIQUE_ID.findall(text)))),
+        techniques=_techniques(sorted(set(TECHNIQUE_IN_TEXT.findall(text)))),
         content={"query": text},
     )
 

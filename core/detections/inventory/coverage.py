@@ -62,9 +62,13 @@ from core.storage.connection import get_db_manager
 from core.storage.models import DetectionRule, DetectionRuleVersion
 from core.storage.models.finding import Finding, FindingMitrePrediction
 from core.threat_intel.mitre_lookup import (
+    SUB_TECHNIQUE_SUFFIX,
+    TECHNIQUE_ID,
+    atlas_tactics,
     attack_tactics,
-    attack_techniques,
     resolve_technique,
+    technique_parent,
+    technique_tactics,
 )
 from core.time import utcnow
 
@@ -75,7 +79,6 @@ UNMAPPED_TACTIC = "Unmapped"
 # Defense Evasion, which ATT&CK 18 split into Stealth and Defense Impairment, is
 # kept as a column for a rule that still declares it on an id ATT&CK lacks.
 LEGACY_TACTICS = {"Stealth": "Defense Evasion"}
-TECHNIQUE_ID = re.compile(r"^T\d{4}(\.\d{3})?$")
 STATES = ("proven", "unproven", "no_rule")
 
 
@@ -123,12 +126,15 @@ def _seen(session: Any) -> Dict[str, int]:
 def tactic_order() -> List[str]:
     """The tactic columns: the pinned ATT&CK release's own, in matrix order, so a
     tactic ATT&CK adds can't fall into Unmapped, with Defense Evasion before
-    Stealth; then Unmapped."""
+    Stealth; then the ATLAS tactics no ATT&CK column shares a name with (AI Model
+    Access, AI Attack Adaptation), in ATLAS order; then Unmapped."""
     order: List[str] = []
     for tactic in attack_tactics():
         if tactic in LEGACY_TACTICS:
             order.append(LEGACY_TACTICS[tactic])
         order.append(tactic)
+    labels = {_label(t) for t in order}
+    order += [t for t in atlas_tactics() if _label(t) not in labels]
     return [*dict.fromkeys(order), UNMAPPED_TACTIC]
 
 
@@ -140,7 +146,8 @@ def _label(tactic: str) -> str:
 def _tactic_of(
     technique: str, declared: Dict[str, str], columns: Dict[str, str]
 ) -> Tuple[str, str]:
-    """(name, tactic column): ATT&CK's own, else the one tactic a rule declares."""
+    """(name, tactic column): the catalogue's own (an ATLAS row in its tactic's
+    column), else the one tactic a rule declares."""
     _, name, tactic = resolve_technique(technique)
     if tactic == "Unknown":
         tactic = declared.get(technique, UNMAPPED_TACTIC)
@@ -424,14 +431,10 @@ class _Run:
     campaign: Optional[str] = None  # set on one engagement path
 
 
-def _parent(technique: str) -> str:
-    return technique.strip().upper().split(".")[0]
-
-
 def _toward(t: str, technique: str) -> bool:
     """``t`` counts toward ``technique``: the same id, or a sub-technique of it."""
     t = str(t).strip().upper()
-    return t == technique or _parent(t) == technique
+    return t == technique or technique_parent(t) == technique
 
 
 def _runs(episodes: List[Dict[str, Any]], live: Optional[str] = None) -> List[_Run]:
@@ -628,7 +631,8 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
             # (a finding once however many of its labels match).
             labels: Dict[str, Dict[str, int]] = {}
             exact = func.upper(func.trim(FindingMitrePrediction.technique_id))
-            for technique in (exact, func.split_part(exact, ".", 1)):
+            parent = func.regexp_replace(exact, SUB_TECHNIQUE_SUFFIX, "")
+            for technique in (exact, parent):
                 for source, t, count in session.execute(
                     select(
                         Finding.data_source,
@@ -662,7 +666,7 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
                         FindingMitrePrediction.technique_id,
                     ).where(FindingMitrePrediction.finding_id.in_(set(cited)))
                 ):
-                    predicted.setdefault(fid, set()).add(_parent(t))
+                    predicted.setdefault(fid, set()).add(technique_parent(t))
                     if not TECHNIQUE_ID.match(str(t).strip().upper()):
                         named.setdefault(fid, set()).add(_label(str(t)))
         out.update(labels=labels, sources=sources, predicted=predicted, named=named)
@@ -685,7 +689,7 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
                 if r["resolved"] and r["status"] == "active"
             }
             rules = {
-                rid: (source, language, {_parent(t) for t in techniques or []})
+                rid: (source, language, {technique_parent(t) for t in techniques or []})
                 for rid, source, language, techniques in session.execute(
                     select(
                         DetectionRule.id,
@@ -728,10 +732,8 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
 
 
 def _tactics(technique: str) -> Set[str]:
-    """The technique's tactics in the pinned ATT&CK release, as _label keys."""
-    entry = attack_techniques().get(technique) or {}
-    # A kill-chain phase (lateral-movement) is its tactic's _label once normalised.
-    return {_label(phase) for phase in entry.get("tactics") or ()}
+    """The technique's tactics in its pinned release, as _label keys."""
+    return {_label(tactic) for tactic in technique_tactics(technique)}
 
 
 def _credited(
@@ -741,7 +743,7 @@ def _credited(
     tactic label alone: a SIEM by Caught's rule; any other source (LogLM
     included) by the cited finding's own label, the technique, else one of its
     tactics (#5370). A technique-level match by the same layer wins."""
-    parent = _parent(step.technique)
+    parent = technique_parent(step.technique)
     if not parent:  # a step with no technique is cited, never credited
         return set(), set()
     tactics = _tactics(parent)
@@ -993,7 +995,8 @@ def _by_layer(
         return bool(
             stored.get("result") == "pass"
             and stored.get("shadow")
-            and _parent(str(stored.get("technique") or "")) == _parent(technique)
+            and technique_parent(str(stored.get("technique") or ""))
+            == technique_parent(technique)
             and at
             and at >= aware
         )
@@ -1291,7 +1294,8 @@ def technique_ids(techniques: Iterable[str]) -> List[str]:
                 continue
             if not TECHNIQUE_ID.match(t):
                 raise ValueError(
-                    f"{t!r} is not an ATT&CK technique id (T1234 or T1234.001)"
+                    f"{t!r} is not an ATT&CK or ATLAS technique id "
+                    "(T1234, T1234.001, AML.T0051 or AML.T0051.000)"
                 )
             if t not in out:
                 out.append(t)

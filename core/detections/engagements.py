@@ -4,7 +4,8 @@ An operator records a window, a scope of ``core/site.py`` selectors and where
 the attacker runs from, then imports the attacker's own record of its steps in
 the published step shape (docs/emulators.md) plus ``address`` / ``campaign``
 (read) and ``parent`` / ``agent`` / ``action`` (evidence). A step outside the
-window or scope, or with a technique that is not an ATT&CK id, is set aside
+window or scope, or with a technique that is neither an ATT&CK nor an ATLAS
+id, is set aside
 with its reason and never scored. Every other step is scored once on import by
 ``reconstruct`` and ``judge_step``, its verdict stored; a read scores again only
 steps still unknown for a reason time can change (``LAG``, a cut-off read).
@@ -539,7 +540,7 @@ def _step_of(raw: Any) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
             return None, f"{key} is {len(value)} characters; the limit is {MAX_TEXT}"
         if value:
             step[key] = value
-    from core.detections.gaps import TECHNIQUE_ID
+    from core.threat_intel.mitre_lookup import TECHNIQUE_ID
 
     if TECHNIQUE_ID.match(step.get("technique_id", "")):
         step["technique_id"] = step["technique_id"].upper()
@@ -581,7 +582,7 @@ def _key(step: Dict[str, Any]) -> str:
 
 def _set_aside(row: Dict[str, Any], step: Dict[str, Any]) -> Optional[Tuple[str, str]]:
     """(kind, reason) when the step is set aside and never scored."""
-    from core.detections.gaps import TECHNIQUE_ID
+    from core.threat_intel.mitre_lookup import TECHNIQUE_ID
 
     if step.get("started_at") is None:
         return "time", "it names no time"
@@ -605,7 +606,9 @@ def _set_aside(row: Dict[str, Any], step: Dict[str, Any]) -> Optional[Tuple[str,
         )
     tid = step.get("technique_id")
     if tid is not None and not TECHNIQUE_ID.match(tid):
-        return "technique", f"technique {tid!r} is not an ATT&CK technique id"
+        return "technique", (
+            f"technique {tid!r} is not an ATT&CK or ATLAS technique id"
+        )
     return None
 
 

@@ -424,10 +424,11 @@ class EmulatedSteps:
 
 
 def _set_aside_reason(step: Dict[str, Any], listed: Any) -> Optional[str]:
-    from core.detections.gaps import TECHNIQUE_ID
+    # A bound emulator runs ATT&CK techniques on hosts, never ATLAS ones.
+    from core.threat_intel.mitre_lookup import ATTACK_ID
 
     tid = step.get("technique_id")
-    if not isinstance(tid, str) or not TECHNIQUE_ID.match(tid.strip()):
+    if not isinstance(tid, str) or not ATTACK_ID.match(tid.strip()):
         return f"technique {tid!r} is not an ATT&CK technique id"
     host = step.get("hostname")
     if not isinstance(host, str) or not host.strip():
