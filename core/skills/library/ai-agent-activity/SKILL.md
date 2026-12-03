@@ -16,8 +16,13 @@ versions: older instrumentation writes `gen_ai.system` where newer writes
 
 How the index names these attributes is for you to find out -- Elastic may hold
 `gen_ai.tool.name` as `attributes.gen_ai.tool.name`, other SIEMs flatten or
-prefix it differently. Look at one span's field names before you count
-anything. Pass the search tool exactly what its parameters ask for. Where it
+prefix it differently. Learn the field names before you count anything, from a
+call that returns names and never documents -- for spans and verdicts alike:
+Elastic's `elastic_search_logs` with `names_only` and name patterns such as
+`*gen_ai.*`, KQL `getschema`, SPL `fieldsummary` keeping only its `field`
+column, SQL `information_schema`. Where the query language has none, project
+the convention's own field names by exact name. If the shape is still unknown,
+record a gap rather than fetch a whole row. Pass the search tool exactly what its parameters ask for. Where it
 takes a field list, name each metadata field you need and nothing else -- a
 wildcard such as `attributes.gen_ai.*` or `*` matches the content attributes
 too; where it takes an aggregation, count and group there rather than over a
@@ -125,7 +130,52 @@ agents" or "clean".
 Quantify: "first call to <tool> in 30 days of history, 9 calls between 02:10
 and 02:14" is a finding; "unusual tool use" is not.
 
-Prompt injection is out of scope here: finding it means reading content.
+**Injection verdicts.** Vigil never reads content to find prompt injection. It
+reads the verdicts a site's guardrail, gateway filter or evaluator already
+wrote -- and only their metadata.
+
+Read the OpenTelemetry `gen_ai.evaluation.result` event first:
+`gen_ai.evaluation.name`, `gen_ai.evaluation.score.label`,
+`gen_ai.evaluation.score.value`, `gen_ai.response.id`, `error.type`, and the
+trace and span ids. Never read `gen_ai.evaluation.explanation`. The event lands
+in the log index, not the trace index, and joins its span by `trace_id`. Read
+any other shape by the field names names-only discovery finds. A verdict's
+metadata is its decision, category, policy or rule id, score, time, and the
+ids of the span, trace, conversation, agent and tool call it concerns. Any
+free-text field about the input or output is content, never queried or
+returned: explanation, reason, message, matched text, snippet, excerpt,
+evidence, redacted text.
+
+The finding is an input flagged as injection followed, in the same trace or
+conversation, by a tool call, identity or destination outside the agent's own
+history -- the misuse baselines above. Cite `AML.T0051`; cite `.000` (direct)
+or `.001` (indirect) only when the verdict's own fields say whether the
+flagged text was the user's input or something the agent read. Write the
+verdict as the site's -- "<guardrail> flagged <input> as <category> under
+<policy>" -- never as your own conclusion.
+
+A blocked input with nothing after it is recorded as blocked, not as misuse.
+"Blocked" comes from the source's own decision field; without one, from the
+trace: `gen_ai.response.finish_reasons` contains `content_filter`, the judged
+span errored, or no later model or tool span appears in it.
+
+Both links -- verdict to span, and "nothing followed" -- are joins under the
+rules above: where the run holds `join_evidence`, file each on `trace_id`, or
+on `conversation_id` / `tool_call_id` when the verdict holds one. A verdict
+with only `gen_ai.response.id` and no trace context is an unjoined link: an
+`open_question`, never a join on time. In an investigation, a blocked injection
+with nothing after it is a `blocked_attempt` candidate under the existing
+standard: the verdict row is the control's record of both the attempt and its
+block, and the joined later spans show nothing followed.
+
+Before judging a flagged agent, call `recall_entity` on its `agent:` key, the
+`user:` it acts as and the server's `url:` or `host:`, as "Recording it" below
+says: a false positive a person closed is recalled there.
+
+Unobserved is not clean here either. With no verdict source, record a gap and
+report "injection unobserved". Where the source records passes as well as
+flags, an agent with no verdicts is unobserved. Where it records flags only, a
+quiet agent's coverage is unknown: say so.
 
 ## Recording it
 
@@ -135,6 +185,9 @@ Name the telemetry each record came from as the hunt's `source_system`:
   through.
 - `agent_sandbox`: the records of the sandbox an agent runs tools or code in --
   not a malware detonation sandbox, which is a feed.
+- `ai_guardrail`: the verdicts of a guardrail, content filter or evaluator that
+  runs as its own service. A filter inside a gateway stays `llm_gateway`; an
+  evaluator inside the agent's own process stays `agent_spans`.
 
 A span goes under the service that emitted it: a span a gateway emitted is
 `llm_gateway`, one a sandbox emitted is `agent_sandbox`, never `agent_spans`

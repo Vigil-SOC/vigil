@@ -82,7 +82,10 @@ async def handle_list_tools():
                 "Search Elasticsearch with a query clause, limited to the last "
                 "time_range by an @timestamp filter. Pass fields to return only "
                 "those fields of each hit, and aggs to aggregate (with max_results "
-                "0 for aggregations alone)."
+                "0 for aggregations alone). With names_only, it searches nothing "
+                "and returns no documents: only the field names its fields patterns "
+                "match in index, each with its mapped types, from the index mapping "
+                "-- the way to learn a record's field names without fetching one."
             ),
             inputSchema={
                 "type": "object",
@@ -119,6 +122,15 @@ async def handle_list_tools():
                         "type": "integer",
                         "description": "Hits to return, 0-500; 0 for aggregations only",
                         "default": 100,
+                    },
+                    "names_only": {
+                        "type": "boolean",
+                        "description": "Return {field: [types]} for the fields the "
+                        "fields patterns (required here, e.g. "
+                        '["attributes.gen_ai.evaluation.*"]) match in index, and no '
+                        "documents. query (pass {}), aggs, time_range and max_results are "
+                        "ignored.",
+                        "default": False,
                     },
                 },
                 "required": ["query"],
@@ -198,7 +210,37 @@ def _json_arg(value):
     return json.loads(value) if isinstance(value, str) else value
 
 
+async def _field_names(svc, args: dict):
+    """Names-only mode: the mapping's field names and types, no documents."""
+    fields = args.get("fields")
+    try:
+        if isinstance(fields, str) and fields.lstrip()[:1] == "[":
+            fields = json.loads(fields)
+    except json.JSONDecodeError:
+        return result({"error": "Invalid JSON in fields"})
+    if isinstance(fields, str):
+        fields = [f.strip() for f in fields.split(",") if f.strip()]
+    if (
+        not isinstance(fields, list)
+        or not fields
+        or not all(isinstance(f, str) and f.strip() for f in fields)
+    ):
+        return result(
+            {"error": "names_only needs fields: the name patterns to look up"}
+        )
+    index = args.get("index") or svc.index_pattern
+    try:
+        types = await svc.field_types(index, fields)
+    except Exception as exc:
+        return result({"error": f"Field lookup failed: {exc}"})
+    # Elastic's own metadata fields (_id, _source, ...) are not the record's.
+    names = {k: v for k, v in sorted(types.items()) if not k.startswith("_")}
+    return result({"index": index, "count": len(names), "fields": names})
+
+
 async def _search_logs(svc, args: dict):
+    if args.get("names_only") is True or args.get("names_only") == "true":
+        return await _field_names(svc, args)
     try:
         query = _json_arg(args.get("query", {"match_all": {}}))
         fields = args.get("fields")

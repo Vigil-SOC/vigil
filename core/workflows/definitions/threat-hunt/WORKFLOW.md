@@ -44,10 +44,12 @@ data_domains:
   - email
   - cloud
   # An AI agent's own activity (ai-agent-activity skill): its trace spans, the
-  # LLM/MCP gateway in front of it, and the sandbox it executes in.
+  # LLM/MCP gateway in front of it, the sandbox it executes in, and a
+  # guardrail or evaluator running as its own service.
   - agent_spans
   - llm_gateway
   - agent_sandbox
+  - ai_guardrail
 
 objectives:
   - "State a hypothesis and the scope that would test it"
