@@ -1270,11 +1270,10 @@ def _refuse_metrics_endpoint(
     from core.integrations.metrics_endpoint.client import save_refusal
 
     key = secret_fields_for(integration_id).get("token")
-    token = bool(raw.get("token")) or bool(key and get_secret(key))
     url = str(raw.get("url") or "").strip()
     refused = save_refusal(
         raw,
-        token=token,
+        stored_token=bool(key and get_secret(key)),
         url_changed=not stored or url != str(stored.get("url") or "").strip(),
     )
     if refused:

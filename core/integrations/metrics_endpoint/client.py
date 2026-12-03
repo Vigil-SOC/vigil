@@ -71,10 +71,10 @@ def check_url(url: Any) -> str:
 
 
 def save_refusal(
-    config: Mapping[str, Any], *, token: bool, url_changed: bool
+    config: Mapping[str, Any], *, stored_token: bool, url_changed: bool
 ) -> Optional[str]:
-    """Why these settings cannot be saved, or None. ``token`` is whether one is
-    entered now or already stored."""
+    """Why these settings cannot be saved, or None. ``stored_token``: one is
+    already saved (a blank token field keeps it)."""
     names = metric_names(config.get("metric_names"))
     if not names:
         return "name at least one metric to keep"
@@ -96,11 +96,14 @@ def save_refusal(
             check_url(url)
         except MetricsReadError as exc:
             return str(exc)
-    if token and urlsplit(url).scheme != "https":
-        return (
-            "a token is only sent over https: use an https URL, or remove the "
-            "instance and add it again without a token"
-        )
+    if urlsplit(url).scheme != "https":
+        if config.get("token"):
+            return "a token is only sent over https: use an https URL, or leave the token empty"
+        if stored_token:
+            return (
+                "a token is saved and is only sent over https: use an https URL, "
+                "or remove this instance and add it again without a token"
+            )
     return None
 
 
