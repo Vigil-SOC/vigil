@@ -609,6 +609,8 @@ async def _fetch_one(
         records = bindings.fact_records(call, rows or [])
         if not call["optional"]:
             found = not bindings.found_none(records)
+        elif call["while_none"] and not bindings.found_none(records):
+            found = True  # a fallback lookup that found the entity (#5565)
         if found is not False:
             facts.update(bindings.fact_fields(call, records))
         if handled:

@@ -97,6 +97,8 @@ INVESTIGATE_CAPABILITIES = (
     "intel_indicator",
     "intel_entities",
     "intel_relationships",
+    # An identity provider's account or app identity lookup, when one is connected.
+    "identity_lookup",
 )
 
 

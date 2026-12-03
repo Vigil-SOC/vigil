@@ -19,12 +19,13 @@ finish_with: tool
 
 # Bound to this deployment's tools by their `provides` field, as an arch role's are.
 # The intel_* needs are OpenCTI's graph: observables, indicators, named entities and
-# their relationships. Mirrors INVESTIGATE_CAPABILITIES in core/workflows/playbook_resolver.py.
+# their relationships; identity_lookup is the identity provider's account or app
+# identity lookup (Entra, Okta). Mirrors INVESTIGATE_CAPABILITIES in core/workflows/playbook_resolver.py.
 needs: [shell, entity_recall, get_finding, telemetry_search, findings_search, indicator_lookup,
-        intel_observable, intel_indicator, intel_entities, intel_relationships]
-# Held when OpenCTI is connected; when not, the run goes without and records no gap.
+        intel_observable, intel_indicator, intel_entities, intel_relationships, identity_lookup]
+# Held when OpenCTI or an identity provider is connected; when not, the run goes without and records no gap.
 # Mirrors OPTIONAL_CAPABILITIES.
-optional: [intel_observable, intel_indicator, intel_entities, intel_relationships]
+optional: [intel_observable, intel_indicator, intel_entities, intel_relationships, identity_lookup]
 
 system: |
   You are the analyst on a single open case. You work it yourself, end to end:
@@ -282,4 +283,4 @@ escalation_guard:
 roles:
   lead:
     needs: [shell, entity_recall, get_finding, telemetry_search, findings_search, indicator_lookup,
-            intel_observable, intel_indicator, intel_entities, intel_relationships]
+            intel_observable, intel_indicator, intel_entities, intel_relationships, identity_lookup]
