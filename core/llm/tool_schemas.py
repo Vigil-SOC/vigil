@@ -583,7 +583,7 @@ DEEPTEMPO_FINDING_TOOLS = [
     },
     {
         "name": "list_cases",
-        "description": "List investigation cases with optional filters. Returns active and closed cases.",
+        "description": "List investigation cases with optional filters, a page of compact rows (id, title, status, priority, owner, team, tags, times, finding_count). Returns active and closed cases. Page on next_offset while has_more; a page can stop short of limit to stay small. Read a case in full with read_case_shell.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -602,7 +602,8 @@ DEEPTEMPO_FINDING_TOOLS = [
                     "enum": ["low", "medium", "high", "critical"],
                     "description": "Filter by priority",
                 },
-                "limit": {"type": "integer", "default": 50},
+                "limit": {"type": "integer", "default": 50, "maximum": 100},
+                "offset": {"type": "integer", "default": 0, "minimum": 0},
             },
         },
     },
