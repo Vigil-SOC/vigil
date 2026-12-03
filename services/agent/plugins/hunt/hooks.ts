@@ -599,7 +599,7 @@ function huntTools(ctx: PluginContext, ports: HuntPorts): RegisteredTool[] {
             ...(served === null ? {} : { served_by: served }),
             ...(read[i] === undefined ? {} : { read_ref: read[i] }),
           }));
-          const records = book.appendEvidence(evidence);
+          const records = book.appendEvidence(evidence, null, calls);
           const raised = (Array.isArray(args["follow_up"]) ? args["follow_up"] : []).map((one) => {
             const lead = one as { question?: unknown; entity?: unknown; hypothesis_id?: unknown };
             return book.raise(String(lead.question ?? ""), {

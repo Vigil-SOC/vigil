@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import type { CallPayload } from "../../contracts/events.js";
 import { KEY_CASE_SENSITIVE_TYPES } from "../../contracts/memory.js";
 import { TLDS } from "./tlds.js";
 import { ENTITY_TYPES, type Entity, type EntityType, type EvidenceRecord } from "./types.js";
@@ -194,9 +195,72 @@ export function fromPayload(payload: unknown, name = ""): Entity[] {
   return wellFormed(refined, value) ? [{ type: refined, value }] : [];
 }
 
-export function entitiesOf(record: Pick<EvidenceRecord, "summary" | "payload">): Entity[] {
+// --- agents minted from the rows a record cites (#5635) ---------------------------
+// A model that summarises or renames fields drops the agent from its payload, so the
+// `agent` keys are minted from the cited results too, by the same agentOf. Only
+// agents: every other type keeps coming from what the record says.
+
+// "N row(s) from <source>" opens a result; a cut one says so in that header (core/security.ts).
+const CUT_HEAD = /^\d+ rows?\b[^\n]*, cut at [\d,]+ of [\d,]+ characters:/;
+
+// The longest prefix of a cut JSON text that ends on a whole array element, closed
+// with the brackets still open: `[{"results":[{..},{..` reads as `[{"results":[{..}]}]`.
+function completePrefix(text: string): string | undefined {
+  const open: string[] = [];
+  let best: string | undefined;
+  let inString = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (inString) {
+      if (ch === "\\") i += 1;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === "[" || ch === "{") open.push(ch === "[" ? "]" : "}");
+    else if (ch === "]" || ch === "}") {
+      open.pop();
+      if (open.at(-1) === "]") best = text.slice(0, i + 1) + [...open].reverse().join("");
+    }
+  }
+  return best;
+}
+
+function rowsOf(result: string): unknown {
+  const body = /^<vigil:tool_result[^>]*>\n?([\s\S]*?)\n?<\/vigil:tool_result>$/.exec(result)?.[1] ?? result;
+  const split = body.indexOf("\n");
+  if (split < 0) return undefined;
+  const rows = body.slice(split + 1);
+  const text = CUT_HEAD.test(body.slice(0, split)) ? completePrefix(rows) : rows;
+  try {
+    return text === undefined ? undefined : JSON.parse(text);
+  } catch {
+    return undefined; // a result that does not parse mints nothing
+  }
+}
+
+function agentsWithin(value: unknown): Entity[] {
+  if (Array.isArray(value)) return value.flatMap(agentsWithin);
+  if (value === null || typeof value !== "object") return [];
+  return [...agentOf(value), ...Object.values(value).flatMap(agentsWithin)];
+}
+
+// The ok calls a record cites: the one it names as read, otherwise those since the last
+// record. A failed call's record gets no entities at all; its callers skip it.
+export function citedResults(record: Pick<EvidenceRecord, "read_ref" | "call_refs">, calls: readonly CallPayload[]): string[] {
+  const refs = new Set(record.read_ref !== undefined ? [record.read_ref] : (record.call_refs ?? []));
+  return calls.filter((call) => call.ok && refs.has(call.ref)).map((call) => call.result);
+}
+
+// The `agent` entities in the rows of the given call results, nested wrappers included.
+export function agentsInResults(results: readonly string[]): Entity[] {
   const found = new Map<string, Entity>();
-  for (const entity of [...fromPayload(record.payload), ...fromText(record.summary)]) {
+  for (const entity of results.flatMap((result) => agentsWithin(rowsOf(result)))) found.set(key(entity), entity);
+  return [...found.values()];
+}
+
+// `cited` is what agentsInResults minted from the record's cited calls, merged under the same cap.
+export function entitiesOf(record: Pick<EvidenceRecord, "summary" | "payload">, cited: readonly Entity[] = []): Entity[] {
+  const found = new Map<string, Entity>();
+  for (const entity of [...fromPayload(record.payload), ...cited, ...fromText(record.summary)]) {
     if (!found.has(key(entity))) found.set(key(entity), entity);
   }
   // A machine the payload names as a host is not also a domain because prose repeats it.
