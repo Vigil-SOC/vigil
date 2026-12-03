@@ -1,7 +1,8 @@
-import React, { lazy, Suspense } from 'react';
+import React, { Suspense } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import Loader from './Loader';
+import { lazyScreen as lazy } from './lazyScreen';
 import { useColorScheme } from '../contexts/ColorSchemeContext';
 import { VigilMark } from '../shared/VigilLogo';
 import { Icon } from '../shared/icons';

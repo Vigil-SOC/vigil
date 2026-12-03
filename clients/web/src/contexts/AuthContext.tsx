@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
 import api from '../services/api';
 import { clearChatCache, retainChatCache } from '../shell/chatCache';
+import { RELOAD_GUARD_KEY } from '../routing/lazyScreen';
 import { onMfaSetupRequired, onSignInEnded } from '../services/signInEnd';
 
 const DEV_MODE = import.meta.env.VITE_DEV_MODE === 'true';
@@ -112,7 +113,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
         if (loggingOut.current || (!userRef.current && !reason)) return;
         clearChatCache();
         localStorage.clear();
+        const reloadGuard = sessionStorage.getItem(RELOAD_GUARD_KEY);
         sessionStorage.clear();
+        if (reloadGuard) sessionStorage.setItem(RELOAD_GUARD_KEY, reloadGuard);
         setUser(null);
         setSignedOut({ reason });
       }),
