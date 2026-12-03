@@ -232,6 +232,8 @@ def _integration_tiers() -> Dict[str, SourceTier]:
     """
     tiers: Dict[str, SourceTier] = {}
     for descriptor in iter_descriptors():
+        if not descriptor.mcp_server_names:
+            continue  # launches no server: no source to grade
         tier = _CATEGORY_TIERS.get(descriptor.category)
         if tier is None:
             logger.warning(

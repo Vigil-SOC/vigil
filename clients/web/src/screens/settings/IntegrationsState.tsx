@@ -1,6 +1,6 @@
 import { createContext, useContext, useMemo, useRef, type ReactNode } from 'react'
 import { buildRows, keepConnected, needsAttention, type ServerRow } from './integrationHealth'
-import { serverlessRows } from './integrationsData'
+import { isServerless } from './integrationsData'
 import { useIntegrationHealth, useIntegrationsConfig, useMcpServers, type Phase } from './useSettings'
 
 interface IntegrationsState {
@@ -34,8 +34,8 @@ export function IntegrationsStateProvider({ children }: { children: ReactNode })
   const rows = useMemo(
     () =>
       phase !== 'ready' ? [] : keepConnected(buildRows({
-        // a server-less feed has no server to list, so its saved rows join here
-        servers: [...servers, ...serverlessRows(config.integrations, config.instances).filter((n) => !servers.includes(n))],
+        // an integration that launches no server has a row of its own for each saved config
+        servers: [...servers, ...Object.keys(config.integrations).filter((id) => isServerless(id, config.instances) && !servers.includes(id))],
         statuses,
         enabled,
         errors,

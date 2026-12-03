@@ -532,8 +532,8 @@ class MCPService:
         from core.integrations.integration_bridge_service import (
             instance_renames,
             instances_allowed,
-            is_serverless,
             launched_server,
+            serverless,
         )
 
         reader = getattr(self._integration_bridge, "instances", None)
@@ -543,9 +543,10 @@ class MCPService:
             logger.warning("Integration instances not read: %s", exc)
             saved = {}
         merged: Dict[str, MCPServer] = {}
+        rowless = frozenset(n for n, base in saved.items() if serverless(base))
         for name, base in saved.items():
-            if is_serverless(base):
-                continue  # its instances poll from the daemon; no server to merge
+            if name in rowless:
+                continue  # launches nothing: its collector reads the config row
             # The base entry is the descriptor's launched server, not its id.
             entry = raw_entries.get(launched_server(base) or "")
             if name in catalog or entry is None or not instances_allowed(base)[0]:
@@ -555,7 +556,7 @@ class MCPService:
                 name, entry, python_exe_str, renames=instance_renames(name)
             )
             merged[name] = MCPServer(**config, instance_of=base)
-        MCPService._instances = frozenset(merged)
+        MCPService._instances = frozenset(merged) | rowless
         return merged
 
     def _merge_sources(

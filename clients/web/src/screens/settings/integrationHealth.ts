@@ -26,6 +26,8 @@ export interface ServerRow {
   saved: boolean
   masterOn: boolean
   masterMixed: boolean
+  /** launches no server: its switch is the integration's own, and no MCP process is judged */
+  serverless: boolean
   /** On in Connected; everything else is offered under Add integration */
   connected: boolean
   /** null is "no level": neutral. Never Good without a healthy server state. */
@@ -39,8 +41,6 @@ export interface ServerRow {
   judgement: IntegrationHealthSource | null
   /** the one action that sets the server up, while it waits on one */
   setupAction?: string
-  /** polled by Vigil with no tool server (an HTTP feed): its switch is collection's alone */
-  serverless?: boolean
 }
 
 interface HealthInput {
@@ -137,14 +137,14 @@ export function buildRows(i: HealthInput): ServerRow[] {
   const failed = i.health === null
   return i.servers.map((name) => {
     const integration = getIntegrationForServer(name, i.instances)
-    const isEnabled = !!i.enabled[name]
-    const isRunning = i.statuses[name] === 'running'
+    const serverless = isServerless(name, i.instances)
     const configured = integration ? i.enabledIntegrations.includes(integration.id) : false
+    const isEnabled = serverless ? configured : !!i.enabled[name]
+    const isRunning = i.statuses[name] === 'running'
     const isExtension = !!integration?.fields?.some((f) => f.name === 'connectorUrl')
     // saving an extension does not switch it on, so a saved one counts as connected (shown Off)
     const extConfigured = Boolean(isExtension && integration && i.integrations[integration.id]?.['connectorUrl'])
-    const serverless = isServerless(name, i.instances)
-    const collects = Boolean(integration && (serverless || PULLED_SOURCES.has(integration.id)))
+    const collects = Boolean(integration && PULLED_SOURCES.has(integration.id))
     const saved = Boolean(integration && i.integrations[integration.id])
     // A saved built-in stays on Connected when its own on/off is off. An
     // extension still needs a connector URL (extConfigured) to count as set up.
@@ -161,7 +161,7 @@ export function buildRows(i: HealthInput): ServerRow[] {
     // waiting on setup or on a first call is a runtime fact, not a health input
     const setup = i.setups?.[name]
     const waiting = setup ? 'Not set up' : i.statuses[name] === 'on_demand' ? 'Starts on first use' : ''
-    const stopped = isEnabled && !waiting && !isRunning
+    const stopped = !serverless && isEnabled && !waiting && !isRunning
     const mcpWord = waiting || (stopped ? 'Not running' : '')
     const unconfigured = integration && !configured && !extConfigured && !savedBuiltIn ? 'Not set up' : ''
     const runtime = mcpWord || unconfigured
@@ -201,6 +201,7 @@ export function buildRows(i: HealthInput): ServerRow[] {
       configured,
       isExtension,
       extConfigured,
+      serverless,
       collects,
       saved,
       masterOn,
@@ -212,7 +213,6 @@ export function buildRows(i: HealthInput): ServerRow[] {
       healthFailed: failed,
       judgement,
       setupAction: setup?.action,
-      serverless,
     }
   })
 }
@@ -253,13 +253,27 @@ export function relativeTime(iso: string, now = Date.now()): string {
   return `${Math.floor(s / 86400)} d ago`
 }
 
-/** The facts a collector read from the source (OpenCTI), as one line; empty when there are none. */
+const SHOWN_SAMPLES = 10
+
+/** A kept sample as `name{label="value"}=value`; label text is plain text, never markup. */
+const samplePhrase = (s: NonNullable<SourceFacts['samples']>[number]) => {
+  const labels = Object.entries(s.labels ?? {}).map(([k, v]) => `${k}="${v}"`).join(',')
+  return `${s.name}${labels ? `{${labels}}` : ''}=${s.value === null ? 'NaN' : +s.value.toPrecision(6)}`
+}
+
+/** The facts a collector read from the source (OpenCTI, a metrics endpoint), as one line; empty when there are none. */
 export function factsPhrase(facts: SourceFacts | null | undefined, now = Date.now()): string {
   if (!facts?.collected_at) return ''
   const missing = new Set((facts.missing ?? []).map((m) => m.fact))
   const parts: string[] = []
   const age = now - Date.parse(facts.collected_at)
   if (age > 2 * (facts.interval_seconds || 300) * 1000) parts.push(`Unknown since ${relativeTime(facts.collected_at, now)}`)
+  if (facts.samples) {
+    const shown = facts.samples.slice(0, SHOWN_SAMPLES).map(samplePhrase)
+    if (facts.samples.length > SHOWN_SAMPLES) shown.push(`+${facts.samples.length - SHOWN_SAMPLES} more`)
+    parts.push(...(shown.length ? shown : ['No listed metric in the response']))
+    return parts.join(' · ')
+  }
   if (!missing.has('newest_intel')) {
     parts.push(facts.newest_intel_at ? `Newest intelligence: ${relativeTime(facts.newest_intel_at, now)}` : 'No intelligence yet')
   }

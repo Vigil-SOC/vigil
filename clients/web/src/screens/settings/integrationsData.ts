@@ -12,23 +12,16 @@ export const SERVER_TO_INTEGRATION = new Map(Object.entries({
 const INTEGRATION_TO_SERVER = new Map([...SERVER_TO_INTEGRATION].map(([server, id]) => [id, server]))
 export const serverForIntegration = (id: string) => INTEGRATION_TO_SERVER.get(id) ?? id
 
-/** Integrations Vigil polls itself, with no tool server (a descriptor's
-    serverless_instances). A saved one and each instance get a row of their own. */
-export const SERVERLESS_INTEGRATIONS = new Set(['http-feed'])
-
-export const isServerless = (name: string, instances?: Instances) =>
-  SERVERLESS_INTEGRATIONS.has(instances?.[name] ?? name)
-
-/** The saved server-less integrations and instances, as row names. */
-export const serverlessRows = (saved: Record<string, unknown>, instances?: Instances) =>
-  Object.keys(saved).filter((id) => isServerless(id, instances))
-
 /** Instance id -> the integration it is an instance of: `instances` of GET /config/integrations (#5353). */
 export type Instances = Record<string, string>
 
 /** The server whose descriptor, logo, category and description an instance's row borrows: its base's. */
 export const baseServerOf = (serverName: string, instances?: Instances) =>
   instances?.[serverName] ? serverForIntegration(instances[serverName]) : serverName
+
+/** Integrations that launch no server: a row per saved config, read by a collector, with no MCP switch. */
+const SERVERLESS = new Set(['metrics-endpoint', 'http-feed'])
+export const isServerless = (name: string, instances?: Instances) => SERVERLESS.has(instances?.[name] ?? name)
 
 /** A row's title; an instance reads `<integration> · <label>`. */
 export function serverTitle(serverName: string, instances?: Instances): string {
@@ -64,6 +57,7 @@ export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   opencti: 'OpenCTI',
   'amazon-security-lake': 'Amazon Security Lake',
   netbox: 'NetBox',
+  'metrics-endpoint': 'Metrics endpoint',
 }))
 
 interface McpCategory {
@@ -86,6 +80,7 @@ export const MCP_CATEGORIES: McpCategory[] = [
   { label: 'Identity & Access', icon: 'user', servers: ['okta', 'azure-ad'] },
   { label: 'Asset & CMDB', icon: 'folder', servers: ['netbox'] },
   { label: 'Network Security', icon: 'globe', servers: ['vstrike', 'cloudflare'] },
+  { label: 'Observability', icon: 'chart', servers: ['metrics-endpoint'] },
   { label: 'Incident Management', icon: 'alert', servers: ['jira', 'pagerduty', 'slack', 'microsoft-teams'] },
   { label: 'Sandbox / Analysis', icon: 'eye', servers: ['joe-sandbox', 'hybrid-analysis', 'anyrun', 'url-analysis', 'ip-geolocation', 'cape-sandbox'] },
   { label: 'Adversary Emulation', icon: 'bolt', servers: ['atomic-red-team'] },

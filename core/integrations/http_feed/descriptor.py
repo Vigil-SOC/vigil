@@ -20,6 +20,6 @@ HTTP_FEED = register_descriptor(
             IntegrationField("token", secret=True),
             IntegrationField("page_size", value_type="int", default=100),
         ),
-        serverless_instances=True,
+        instances=True,
     )
 )
