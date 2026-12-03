@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
@@ -124,6 +125,21 @@ def _failure_kind(text: str) -> str:
     if "unknown server" in lowered or "failed to connect" in lowered:
         return UNAVAILABLE
     return BACKEND_ERROR
+
+
+# A vendor's "no record" reply, per server: a complete negative answer, not a
+# failure. Tied to the server because execute_mcp_tool also carries response
+# actions, where a generic "not found" must stay a failure.
+_NO_RECORD = {
+    # fastmcp wraps the thrown Error: ...VirusTotal API error: File "<id>" not found
+    "virustotal": re.compile(r'VirusTotal API error: \w+ "[^"]+" not found\s*$'),
+    "shodan": re.compile(r"Shodan API error: No information available for that IP\.?$"),
+}
+
+
+def _no_record(server: str, detail: str) -> bool:
+    pattern = _NO_RECORD.get(server)
+    return bool(pattern and pattern.search(detail.strip()))
 
 
 def _text_of(result: Dict[str, Any]) -> str:
@@ -247,7 +263,18 @@ async def execute_mcp_tool(
         rows: Any = [result]
     elif result.get("error"):
         detail = _text_of(result)
-        raise MCPFailure(_failure_kind(detail), detail)
+        if not _no_record(server, detail):
+            raise MCPFailure(_failure_kind(detail), detail)
+        # No "error" key, so the lookup is still noted as a healthy read.
+        rows = [
+            {
+                "status": "not_found",
+                "found": False,
+                "source": server,
+                "tool": tool,
+                "detail": detail,
+            }
+        ]
     else:
         rows = rows_from(result)
     _note_lookup(server, rows)
