@@ -24,7 +24,7 @@ from tests.medic_eval.inject.stack import NODE_FETCH, ComposeFailed, Stack
 E2E = REPO / "infra" / "helm" / "vigil" / "medic-tests" / "kind" / "e2e.sh"
 STUB = REPO / "tests" / "medic_compose" / "stub.py"
 INJECT = Path(__file__).parent  # sitecustomize.py, for the test-only daemon image
-# The Elastic the daemon polls (I-4.b): tests/medic_compose/stub.py in a pod, as
+# The Elastic the daemon polls (I-3): tests/medic_compose/stub.py in a pod, as
 # Compose's siem-stub is. Runs in the backend image (Python, already on the node).
 STUB_YAML = """\
 apiVersion: apps/v1

@@ -131,11 +131,18 @@ class FederationRunner:
             self.watch_loop(adapter.name, task, shutdown_event)
 
     def _reconcile_instances(self, shutdown_event: asyncio.Event) -> None:
-        """Start a loop for each new enabled instance; stop removed ones.
+        """Seed rows for newly configured sources; start a loop for each new
+        enabled instance and stop removed ones.
 
         A stopped instance keeps its federation row, cursor and health, so the
         same instance re-added resumes where it left off.
         """
+        # A source (or instance) switched on after start gets its row here, so
+        # its loop has something to poll. Seeding a row that exists is a no-op.
+        try:
+            seed_federation_sources()
+        except Exception as e:
+            logger.warning("Federation seed failed: %s", e)
         try:
             wanted = registry.instance_sources()
         except Exception as e:  # keep the loops as they are until it reads
@@ -156,21 +163,14 @@ class FederationRunner:
             self._adapter_tasks.pop(name).cancel()
             self._dedup.pop(name, None)
             logger.info("Federation instance %s removed; its polling stopped", name)
-        added = []
         for name, key in sorted(wanted.items()):
             if name in self._adapter_tasks:
                 continue
             adapter = registry.get_adapter(name)
             if adapter is None:
                 continue
-            added.append(adapter)
             self._spawn(adapter, shutdown_event)
             logger.info("Federation instance %s of %s added", name, key)
-        if added:
-            try:
-                seed_federation_sources(added)
-            except Exception as e:
-                logger.warning("Federation seed failed: %s", e)
 
     def _tick_pass(self) -> None:
         if self.note_pass is not None:

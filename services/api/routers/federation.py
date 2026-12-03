@@ -147,12 +147,15 @@ async def list_sources() -> Dict[str, Any]:
     for adapter in fed_registry.list_adapters():
         row = rows_by_id.get(adapter.name)
         if row is None:
-            # Adapter known to the registry but not yet seeded (e.g., daemon
-            # hasn't booted since this integration was configured). Surface a
-            # synthetic row so the UI can still toggle it after seeding.
+            # Adapter known to the registry but not yet seeded (the daemon seeds
+            # on its next reconcile pass). Surface a synthetic row so the UI can
+            # still toggle it; it reports what the daemon will do: seed it on
+            # when the integration is configured and federation is on.
             row = {
                 "source_id": adapter.name,
-                "enabled": False,
+                "enabled": bool(
+                    global_settings.get("enabled", True) and adapter.is_configured()
+                ),
                 "interval_seconds": adapter.default_interval(),
                 "max_items": 100,
                 "min_severity": None,
@@ -212,7 +215,13 @@ async def patch_source(
     if fed_store.get_source(source_id) is None:
         row = fed_store.upsert_source(
             source_id,
-            {"interval_seconds": adapter.default_interval(), **fields},
+            {
+                "interval_seconds": adapter.default_interval(),
+                # What the seed would write, so an interval-only PATCH on a
+                # configured source does not leave it off.
+                "enabled": adapter.is_configured(),
+                **fields,
+            },
             actor=actor,
         )
     else:

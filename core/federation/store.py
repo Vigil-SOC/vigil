@@ -200,10 +200,66 @@ def upsert_source(
             row = FederationSource(source_id=source_id, **defaults)
             session.add(row)
             session.flush()
+            logger.info("Federation source %s created", source_id)
             if actor:
                 _audit_source(session, actor, source_id, "create", None, _settings(row))
         dumped = FederationSourceSchema.dump(row)
     return read_source(source_id) or dumped
+
+
+def _operator_switched_off(session, source_id: str) -> bool:
+    """True when the trail records this source being saved with ``enabled: false``.
+
+    The seed writes no entry and migration 0147 writes only enables, so a
+    disabled row with no such entry was never switched off by a person.
+    """
+    from sqlalchemy import text
+
+    from core.audit import trail
+    from core.storage.models import ConfigAuditLog
+
+    key = f"federation.source:{source_id}"
+    if trail.in_use(session):
+        return (
+            session.execute(
+                text(
+                    "SELECT 1 FROM public.audit_trail "
+                    "WHERE payload->>'config_key' = :key "
+                    "AND payload->'new_value'->>'enabled' = 'false' LIMIT 1"
+                ),
+                {"key": key},
+            ).first()
+            is not None
+        )
+    return any(
+        (e.new_value or {}).get("enabled") is False
+        for e in session.query(ConfigAuditLog).filter_by(config_key=key)
+    )
+
+
+@default_on_error(None, level="warning")
+def enable_untouched_source(source_id: str) -> bool:
+    """Switch on a disabled row no operator ever switched off; True if it did.
+
+    Recorded on the trail as ``system``, so the next pass finds an entry and
+    the row is the operator's from then on.
+    """
+    from core.storage.connection import get_db_manager
+    from core.storage.models import FederationSource
+
+    with get_db_manager().session_scope() as session:
+        # The row lock keeps a concurrent PATCH from landing between check and write.
+        row = session.get(FederationSource, source_id, with_for_update=True)
+        if row is None or row.enabled or _operator_switched_off(session, source_id):
+            return False
+        old = _settings(row)
+        row.enabled = True
+        session.flush()
+        _audit_source(session, "system", source_id, "update", old, _settings(row))
+    logger.info(
+        "Federation source %s switched on: no operator turned it off", source_id
+    )
+    return True
 
 
 @default_on_error(None, level="warning")
