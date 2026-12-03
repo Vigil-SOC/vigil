@@ -3,6 +3,7 @@ import functools
 import inspect
 import json
 import logging
+import re
 from datetime import datetime
 from typing import Annotated, Any, Awaitable, Callable, Literal, Optional
 
@@ -2578,6 +2579,21 @@ def list_runs(
     return _call(runs)
 
 
+# The marker finalize_run's _clamp_reason appends.
+_REASON_CLAMP = re.compile(
+    r"\s*\.\.\. \[truncated \d+ chars; full report in result_summary\]$"
+)
+
+
+def _head_tail(text: str) -> str:
+    """Verbatim up to 12k chars; above that the opening 9k and closing 3k, where
+    a report's verdict and recommendations sit, with the omitted count between."""
+    if len(text) <= 12_000:
+        return text
+    omitted = len(text) - 12_000
+    return f"{text[:9_000]}\n\n... [truncated {omitted} chars] ...\n\n{text[-3_000:]}"
+
+
 @tool("Get run", reads=True)
 @requires("ai_chat.use")
 async def get_run(run_id: str) -> str:
@@ -2617,21 +2633,31 @@ async def get_run(run_id: str) -> str:
         conclusion = kernel.get("conclusion") or {}
         value = conclusion.get("value") or {}
         summary = (
-            kernel.get("summary")
+            row.get("result_summary")
+            or kernel.get("summary")
             or next(
                 (value[k] for k in ("summary", "text", "note") if value.get(k)), None
             )
             or row.get("error")
         )
+        text = str(summary) if summary else ""
         out.update(
             outcome=row.get("outcome") or folded.get("outcome"),
-            conclusion=str(summary)[:2000] if summary else None,
+            conclusion=_head_tail(text) if text else None,
+            conclusion_chars=len(text),
+            conclusion_truncated=len(text) > 12_000,
             disposition=folded.get("disposition") or value.get("disposition"),
             citations=[c for c in value.get("citations") or [] if isinstance(c, str)],
             declared_gaps=conclusion.get("declared_gaps"),
             step_score=row.get("step_score"),
         )
-        if out["reason"] == out["conclusion"]:
+        # A completed run's reason is the report again, clamped by finalize_run
+        # (or, on older rows, cut at 5k); keep it only when it says more.
+        reason = out["reason"]
+        head = _REASON_CLAMP.sub("", reason or "")
+        if reason == out["conclusion"] or (
+            reason and (head != reason or len(reason) >= 5_000) and head in text
+        ):
             del out["reason"]
         return out
 
