@@ -3,12 +3,13 @@ import { Link } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import { LevelBadge, type Level } from '../../shared/LevelBadge'
 import { configApi, federationApi, type IntegrationTestResult } from '../../services/api'
-import { Field, NumberInput, OverlayPortal, PasswordInput, Select, TextInput, ToggleRow } from '../../shared/ui'
+import { Field, NumberInput, OverlayPortal, PasswordInput, SecretTextArea, Select, TextInput, ToggleRow } from '../../shared/ui'
 import { Banner, extractApiError } from '../../shared/formKit'
 import { healthId, relativeTime, type LastTest } from './integrationHealth'
 import { LABEL_RULE, validLabel } from './integrationsData'
 import {
   SECTION_LABELS,
+  fieldValueError,
   fieldsWithProxy,
   type IntegrationField,
   type IntegrationMetadata,
@@ -146,12 +147,13 @@ export default function IntegrationWizard({
     }
     if (f.type === 'password') {
       const saved = secretsSet[f.name] === true
+      const Input = f.multiline ? SecretTextArea : PasswordInput
       return (
-        <Field key={f.name} label={f.label} hint={f.helpText}>
-          <PasswordInput
+        <Field key={f.name} label={f.label} hint={f.helpText} error={fieldValueError(f, value)}>
+          <Input
             value={String(value)}
             placeholder={saved ? '•••••••• saved — leave blank to keep' : f.placeholder}
-            onChange={(e) => set(f.name, e.target.value)}
+            onChange={(e: { target: { value: string } }) => set(f.name, e.target.value)}
           />
         </Field>
       )
@@ -203,6 +205,8 @@ export default function IntegrationWizard({
       setError(`Please fill in: ${missingRequired.map((f) => f.label).join(', ')}`)
       return
     }
+    // the field already says why, live
+    if (fields.some((f) => fieldValueError(f, config[f.name]))) return
     setSaving(true)
     setError(null)
     try {

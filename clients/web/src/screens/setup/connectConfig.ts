@@ -1,4 +1,4 @@
-import { fieldsWithProxy, type IntegrationMetadata } from '../../config/integrationSchema'
+import { fieldValueError, fieldsWithProxy, type IntegrationMetadata } from '../../config/integrationSchema'
 
 export type ConnectConfig = Record<string, unknown>
 
@@ -18,4 +18,9 @@ export function missingFields(
     const v = config[f.name] ?? f.default
     return (v === undefined || v === '') && secretsSet[f.name] !== true
   })
+}
+
+/** Fields whose value cannot be saved as entered (a key that is not JSON). */
+export function invalidFields(i: IntegrationMetadata, config: ConnectConfig) {
+  return fieldsOf(i).filter((f) => fieldValueError(f, config[f.name]))
 }

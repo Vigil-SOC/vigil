@@ -1014,6 +1014,26 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     docs_url: 'https://docs.aws.amazon.com/securityhub/',
   },
   {
+    id: 'gcp-scc',
+    name: 'Google Security Command Center',
+    category: 'Cloud Security',
+    description: 'Read Security Command Center findings and Cloud Asset Inventory for a Google Cloud project or organization, named on each call.',
+    functionality_type: 'Cloud Security Posture',
+    fields: [
+      {
+        name: 'service_account_key',
+        label: 'Service account key (JSON)',
+        type: 'password',
+        multiline: true,
+        json: true,
+        required: false,
+        placeholder: '{\n  "type": "service_account",\n  ...\n}',
+        helpText: 'Optional. Paste the key file of a service account with read access to Security Command Center and Cloud Asset Inventory. The server reads it as a file only it can read. Leave blank to use the Application Default Credentials where the server runs (metadata server, workload identity).',
+      },
+    ],
+    docs_url: 'https://cloud.google.com/security-command-center/docs/how-to-programmatic-access',
+  },
+  {
     id: 'okta',
     name: 'Okta',
     logo: oktaLogo,

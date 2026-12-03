@@ -6,7 +6,7 @@ import { SettingsCard } from '../../shared/ui'
 import CheckMark from './CheckMark'
 import CheckTable, { type CheckRow } from './CheckTable'
 import ConnectFields from './ConnectFields'
-import { fieldsOf, missingFields, type ConnectConfig } from './connectConfig'
+import { fieldsOf, invalidFields, missingFields, type ConnectConfig } from './connectConfig'
 import SourceCollection from './SourceCollection'
 
 /** One server's answer to a save. `connected: null` means the MCP subsystem could not say. */
@@ -81,6 +81,11 @@ export default function ConnectSource({
     const missing = missingFields(integration, config, stored)
     if (missing.length) {
       setBlocked(`Please fill in: ${missing.map((f) => f.label).join(', ')}`)
+      return
+    }
+    const invalid = invalidFields(integration, config)
+    if (invalid.length) {
+      setBlocked(`Fix before saving: ${invalid.map((f) => f.label).join(', ')}`)
       return
     }
     setBlocked(null)
