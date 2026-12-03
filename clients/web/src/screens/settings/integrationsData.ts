@@ -46,7 +46,7 @@ export const logoForServer = (serverName: string) =>
  *  registration, persisted enabled-state store). */
 export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   loglm: 'LogLM',
-  'gcp-scc': 'GCP Security Command Center',
+  'gcp-scc': 'Google Security Command Center',
   splunk: 'Splunk (Official MCP)',
   'splunk-selfhosted': 'Splunk (Self-Hosted)',
   opencti: 'OpenCTI',

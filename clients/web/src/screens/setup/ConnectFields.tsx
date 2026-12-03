@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
 import { Icon } from '../../shared/icons'
-import { Field, NumberInput, PasswordInput, Select, TextInput, ToggleRow } from '../../shared/ui'
+import { Field, NumberInput, PasswordInput, SecretTextArea, Select, TextInput, ToggleRow } from '../../shared/ui'
 import {
   SECTION_LABELS,
+  fieldValueError,
   type IntegrationField,
   type IntegrationMetadata,
 } from '../../config/integrationSchema'
@@ -58,16 +59,18 @@ export default function ConnectFields({
           />
         </Field>
       )
-    if (f.type === 'password')
+    if (f.type === 'password') {
+      const Input = f.multiline ? SecretTextArea : PasswordInput
       return (
-        <Field key={f.name} label={f.label} hint={f.helpText}>
-          <PasswordInput
+        <Field key={f.name} label={f.label} hint={f.helpText} error={fieldValueError(f, value)}>
+          <Input
             value={String(value)}
             placeholder={secretsSet[f.name] === true ? '•••••••• saved — leave blank to keep' : f.placeholder}
-            onChange={(e) => onChange(f.name, e.target.value)}
+            onChange={(e: { target: { value: string } }) => onChange(f.name, e.target.value)}
           />
         </Field>
       )
+    }
     return (
       <Field key={f.name} label={f.label} hint={f.helpText}>
         <TextInput value={String(value)} placeholder={f.placeholder} onChange={(e) => onChange(f.name, e.target.value)} />

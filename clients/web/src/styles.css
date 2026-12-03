@@ -3547,6 +3547,32 @@
       cursor: pointer;
    }
 
+   .field-affix.top {
+      top: 6px;
+      transform: none;
+   }
+
+   .field-textarea {
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.45;
+      resize: vertical;
+      min-height: 96px;
+   }
+
+   /* Masked until revealed; where text-security is unsupported, blurred. */
+   .field-textarea.masked {
+      -webkit-text-security: disc;
+   }
+
+   @supports not (-webkit-text-security: disc) {
+      .field-textarea.masked {
+         color: transparent;
+         text-shadow: 0 0 6px var(--tx);
+         caret-color: var(--tx);
+      }
+   }
+
    .field-affix:hover {
       color: var(--tx);
       background: var(--hover);
