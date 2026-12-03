@@ -6,7 +6,7 @@ on, so such a source read an empty window every poll and still looked healthy.
 Sets each later-than-now ``last_poll_at`` to now; a cursor in the past, an
 unparseable one, and every other column (``enabled`` included) are left alone.
 Each change is audited with actor ``system``. Chains after
-``0147_federation_default_on``.
+``0148_engagement_step_subject``.
 """
 
 import json
@@ -17,8 +17,8 @@ from sqlalchemy import text
 
 from core.audit import trail
 
-revision = "0148_federation_cursor_cap"
-down_revision = "0147_federation_default_on"
+revision = "0149_federation_cursor_cap"
+down_revision = "0148_engagement_step_subject"
 
 _AUDIT_ROW = text("""
     INSERT INTO config_audit_log
