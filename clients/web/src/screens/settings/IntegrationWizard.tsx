@@ -6,7 +6,7 @@ import { configApi, federationApi, type IntegrationTestResult } from '../../serv
 import { Field, NumberInput, OverlayPortal, PasswordInput, SecretTextArea, Select, TextInput, ToggleRow } from '../../shared/ui'
 import { Banner, extractApiError } from '../../shared/formKit'
 import { healthId, relativeTime, type LastTest } from './integrationHealth'
-import { LABEL_RULE, validLabel } from './integrationsData'
+import { LABEL_RULE, isServerless, validLabel } from './integrationsData'
 import {
   SECTION_LABELS,
   fieldValueError,
@@ -319,7 +319,7 @@ export default function IntegrationWizard({
                   <span className="int-sec-h">Another instance</span>
                   {instancesAllowed.allowed ? (
                     <>
-                      <span className="int-sec-row">Connect a second tenant or account under its own name, credentials and server.</span>
+                      <span className="int-sec-row">Connect a second tenant or account under its own name and credentials{isServerless(integration.id) ? '.' : ' and server.'}</span>
                       <div>
                         <button type="button" className="btn" onClick={onAddAnother} disabled={!onAddAnother}>
                           <Icon name="plus" /> Add another

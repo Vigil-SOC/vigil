@@ -1232,6 +1232,50 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     docs_url: 'https://developers.cloudflare.com/security-center/cloudforce-one/',
   },
   {
+    id: 'metrics-endpoint',
+    name: 'Metrics endpoint',
+    category: 'Observability',
+    description:
+      'Reads Prometheus text from any URL and shows the metrics you list beside its health. Add another instance for each system.',
+    functionality_type: 'Metrics',
+    fields: [
+      {
+        name: 'url',
+        label: 'Metrics URL',
+        type: 'url',
+        required: true,
+        placeholder: 'https://host:9100/metrics',
+        helpText:
+          'Where the endpoint serves Prometheus text. http is allowed, but a token is never sent over it: a saved token with an http URL is refused. Addresses on the cloud-metadata range are refused.',
+      },
+      {
+        name: 'token',
+        label: 'Bearer Token',
+        type: 'password',
+        required: false,
+        helpText: 'Sent as a bearer token on https only. Leave blank if the endpoint needs none.',
+      },
+      {
+        name: 'interval_seconds',
+        label: 'Read Interval (seconds)',
+        type: 'number',
+        required: false,
+        default: 60,
+        helpText: 'How often Vigil reads the endpoint. Default 60; minimum 15.',
+      },
+      {
+        name: 'metric_names',
+        label: 'Metric Names',
+        type: 'text',
+        required: true,
+        placeholder: 'node_load1,node_memory_MemAvailable_bytes',
+        helpText:
+          'Comma-separated exact metric names, at most 50. Only these are kept, up to 200 series; a name that is not listed is never stored.',
+      },
+    ],
+    docs_url: 'https://github.com/Vigil-SOC/vigil/blob/main/docs/metrics-endpoint.md',
+  },
+  {
     id: 'jira',
     name: 'Jira',
     logo: jiraLogo,

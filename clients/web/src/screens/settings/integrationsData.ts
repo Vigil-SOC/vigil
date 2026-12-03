@@ -19,6 +19,10 @@ export type Instances = Record<string, string>
 export const baseServerOf = (serverName: string, instances?: Instances) =>
   instances?.[serverName] ? serverForIntegration(instances[serverName]) : serverName
 
+/** Integrations that launch no server: a row per saved config, read by a collector, with no MCP switch. */
+const SERVERLESS = new Set(['metrics-endpoint'])
+export const isServerless = (name: string, instances?: Instances) => SERVERLESS.has(instances?.[name] ?? name)
+
 /** A row's title; an instance reads `<integration> · <label>`. */
 export function serverTitle(serverName: string, instances?: Instances): string {
   const base = instances?.[serverName]
@@ -52,6 +56,7 @@ export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   opencti: 'OpenCTI',
   'amazon-security-lake': 'Amazon Security Lake',
   netbox: 'NetBox',
+  'metrics-endpoint': 'Metrics endpoint',
 }))
 
 interface McpCategory {
@@ -74,6 +79,7 @@ export const MCP_CATEGORIES: McpCategory[] = [
   { label: 'Identity & Access', icon: 'user', servers: ['okta', 'azure-ad'] },
   { label: 'Asset & CMDB', icon: 'folder', servers: ['netbox'] },
   { label: 'Network Security', icon: 'globe', servers: ['vstrike', 'cloudflare'] },
+  { label: 'Observability', icon: 'chart', servers: ['metrics-endpoint'] },
   { label: 'Incident Management', icon: 'alert', servers: ['jira', 'pagerduty', 'slack', 'microsoft-teams'] },
   { label: 'Sandbox / Analysis', icon: 'eye', servers: ['joe-sandbox', 'hybrid-analysis', 'anyrun', 'url-analysis', 'ip-geolocation', 'cape-sandbox'] },
   { label: 'Adversary Emulation', icon: 'bolt', servers: ['atomic-red-team'] },
