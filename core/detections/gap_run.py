@@ -19,6 +19,7 @@ from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set,
 from core.detections.gaps import TECHNIQUE_ID, read_alert_labels
 from core.storage.connection import get_db_manager
 from core.storage.models import SystemConfig
+from core.threat_intel.mitre_lookup import ATTACK_ID
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +163,8 @@ async def intel_techniques(service: Any) -> Dict[str, List[str]]:
                 )
             for technique in used["techniques"]:
                 technique = technique.strip().upper()
-                if TECHNIQUE_ID.match(technique):
+                # OpenCTI intel stays ATT&CK-only (#5556).
+                if ATTACK_ID.match(technique):
                     named.setdefault(technique, set()).add(name)
     logger.info(
         "Threat intel: read the newest %s; %d techniques named",

@@ -9,11 +9,13 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 import yaml
 
-# ATT&CK only until the proposal path drafts ATLAS tags (#5591).
-from core.threat_intel.mitre_lookup import ATTACK_ID as TECHNIQUE_ID  # noqa: F401
+from core.threat_intel.mitre_lookup import ID_SHAPE, TECHNIQUE_ID  # noqa: F401
 
 _LEVELS = {"informational", "low", "medium", "high", "critical"}
-_TECHNIQUE_TAG = re.compile(r"attack\.(t\d{4}(?:\.\d{3})?)", re.IGNORECASE)
+# attack.t1059.001 -> T1059.001; atlas.aml.t0051 -> AML.T0051.
+_TECHNIQUE_TAG = re.compile(
+    rf"attack\.({ID_SHAPE})|atlas\.(aml\.{ID_SHAPE})", re.IGNORECASE
+)
 _FIELD_NAME = re.compile(r"^[A-Za-z0-9_.\-]+$")
 EXCLUSION_MATCHES = ("contains", "startswith", "endswith", "equals")
 MAX_YAML_DEPTH = 32
@@ -96,7 +98,7 @@ def techniques(doc: Dict[str, Any]) -> List[str]:
     if not isinstance(tags, list):
         return []
     found = (_TECHNIQUE_TAG.fullmatch(str(tag)) for tag in tags)
-    return list(dict.fromkeys(m.group(1).upper() for m in found if m))
+    return list(dict.fromkeys(m.group(m.lastindex).upper() for m in found if m))
 
 
 def names_every_field(doc: Dict[str, Any]) -> bool:
@@ -157,7 +159,9 @@ def fill_in(text: str, technique: Optional[str]) -> Tuple[str, List[str]]:
         doc["status"] = "experimental"
         fixes.append("status set to experimental")
     if technique:
-        tag = f"attack.{technique.lower()}"
+        # An ATLAS id gets its own atlas. tag, never an invented attack. one.
+        framework = "atlas" if technique.upper().startswith("AML.") else "attack"
+        tag = f"{framework}.{technique.lower()}"
         tags = doc.get("tags")
         tags = [str(t) for t in tags] if isinstance(tags, list) else []
         if tag not in [t.lower() for t in tags]:
