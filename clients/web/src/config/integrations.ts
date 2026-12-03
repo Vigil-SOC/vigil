@@ -1185,6 +1185,41 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     docs_url: 'https://developers.cloudflare.com/api/',
   },
   {
+    id: 'http-feed',
+    name: 'HTTP Feed',
+    category: 'SIEM',
+    description:
+      'Any detection service that speaks Vigil’s published feed contract (docs/http-feed.md). Vigil polls the HTTPS endpoint for findings with a stored cursor. Add another instance for each further feed.',
+    functionality_type: 'Detection Feed',
+    proxy_supported: true,
+    fields: [
+      {
+        name: 'url',
+        label: 'Feed URL',
+        type: 'url',
+        required: true,
+        placeholder: 'https://detector.internal:8443/vigil/findings',
+        helpText: 'HTTPS only; redirects are not followed. A private address is allowed.',
+      },
+      {
+        name: 'token',
+        label: 'Bearer Token',
+        type: 'password',
+        required: true,
+        helpText: 'Sent as Authorization: Bearer <token> on every request.',
+      },
+      {
+        name: 'page_size',
+        label: 'Page Size',
+        type: 'number',
+        required: false,
+        default: 100,
+        helpText: 'Findings asked for per request (limit), at most 500. Interval, severity floor and cap are set on the Federation page.',
+      },
+    ],
+    docs_url: 'https://github.com/Vigil-SOC/vigil/blob/main/docs/http-feed.md',
+  },
+  {
     id: 'cloudforce_one',
     name: 'Cloudflare Cloudforce One',
     logo: cloudflareLogo,

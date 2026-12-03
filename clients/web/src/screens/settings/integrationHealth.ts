@@ -68,7 +68,7 @@ const FEDERATION_INTEGRATION: Record<string, string> = {
 }
 
 /** Integrations the daemon and Alert collection pull from. Same set as LEGACY_POLLED in core/storage/source_health.py. */
-const PULLED_SOURCES = new Set(['splunk', 'crowdstrike', 'opensearch', ...Object.values(FEDERATION_INTEGRATION)])
+const PULLED_SOURCES = new Set(['splunk', 'crowdstrike', 'opensearch', 'http-feed', ...Object.values(FEDERATION_INTEGRATION)])
 
 export function healthId(federationSourceId: string): string {
   return FEDERATION_INTEGRATION[federationSourceId] ?? federationSourceId
@@ -178,6 +178,7 @@ export function buildRows(i: HealthInput): ServerRow[] {
     // Not while health can't vouch for the schedule (unknown: overdue), and after any
     // fault, so a Poor row still leads with what needs fixing.
     const collecting =
+      !serverless &&
       !isEnabled &&
       judgement?.kind === 'pulled' &&
       !['not_checked', 'switched_off', 'unknown'].includes(judgement.state)
@@ -204,7 +205,7 @@ export function buildRows(i: HealthInput): ServerRow[] {
       collects,
       saved,
       masterOn,
-      masterMixed: (isExtension || (collects && saved)) && configured !== isEnabled,
+      masterMixed: !serverless && (isExtension || (collects && saved)) && configured !== isEnabled,
       connected,
       level,
       word,

@@ -38,6 +38,7 @@ from core.integrations.azure_sentinel.descriptor import AZURE_SENTINEL
 from core.integrations.cloudforce_one.descriptor import CLOUDFORCE_ONE
 from core.integrations.crowdstrike.descriptor import CROWDSTRIKE
 from core.integrations.elastic.descriptor import ELASTIC
+from core.integrations.http_feed.descriptor import HTTP_FEED
 from core.integrations.metrics_endpoint.descriptor import METRICS_ENDPOINT
 from core.integrations.microsoft_defender.descriptor import MICROSOFT_DEFENDER
 from core.integrations.opencti.descriptor import OPENCTI, OPENCTI_REQUIRED
@@ -622,6 +623,29 @@ async def _cloudforce_one(iid: Optional[str] = None) -> Outcome:
     return await _taxii_check("Cloudforce One", iid or CLOUDFORCE_ONE.id, feed)
 
 
+async def _http_feed(iid: Optional[str] = None) -> Outcome:
+    """The poller's own first fetch (``cursor=latest``): stores nothing."""
+    from core.integrations.http_feed.adapter import FeedError, HTTPFeedAdapter
+
+    config = resolve(HTTP_FEED, iid)
+    absent = missing(config, "url", "token")
+    if absent:
+        return _absent(absent)
+    try:
+        await HTTPFeedAdapter(iid).fetch(cursor={}, max_items=1)
+    except FeedError as exc:
+        return failed(f"HTTP feed: {exc}", kind=exc.error_kind)
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status in (401, 403):
+            return failed("HTTP feed rejected the token", status=status, exc=exc)
+        return failed(f"HTTP feed answered {status}", status=status, exc=exc)
+    except httpx.HTTPError as exc:
+        logger.warning("Credential check for %s failed (%s)", iid, type(exc).__name__)
+        return failed("HTTP feed could not be reached", exc=exc)
+    return True, "HTTP feed answered with contract 1"
+
+
 async def _palo_alto(iid: Optional[str] = None) -> Outcome:
     """Reads the running config only: blocking works once a dynamic address
     group on the vigil-block tag is used by an enabled deny/drop rule."""
@@ -701,6 +725,7 @@ _CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Outcome]]] = {
     MICROSOFT_DEFENDER.id: _defender,
     CROWDSTRIKE.id: _crowdstrike,
     CLOUDFORCE_ONE.id: _cloudforce_one,
+    HTTP_FEED.id: _http_feed,
     METRICS_ENDPOINT.id: _metrics_endpoint,
     PALO_ALTO.id: _palo_alto,
 }

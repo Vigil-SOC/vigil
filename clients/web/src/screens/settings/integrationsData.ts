@@ -20,7 +20,7 @@ export const baseServerOf = (serverName: string, instances?: Instances) =>
   instances?.[serverName] ? serverForIntegration(instances[serverName]) : serverName
 
 /** Integrations that launch no server: a row per saved config, read by a collector, with no MCP switch. */
-const SERVERLESS = new Set(['metrics-endpoint'])
+const SERVERLESS = new Set(['metrics-endpoint', 'http-feed'])
 export const isServerless = (name: string, instances?: Instances) => SERVERLESS.has(instances?.[name] ?? name)
 
 /** A row's title; an instance reads `<integration> · <label>`. */
@@ -50,6 +50,7 @@ export const logoForServer = (serverName: string) =>
  *  registration, persisted enabled-state store). */
 export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   loglm: 'LogLM',
+  'http-feed': 'HTTP Feed',
   'gcp-scc': 'Google Security Command Center',
   splunk: 'Splunk (Official MCP)',
   'splunk-selfhosted': 'Splunk (Self-Hosted)',
@@ -73,7 +74,7 @@ export const MCP_CATEGORIES: McpCategory[] = [
   { label: 'DeepTempo', icon: 'brain', servers: ['loglm'] },
   { label: 'Reference Servers', icon: 'doc', servers: ['github'] },
   { label: 'EDR / XDR', icon: 'shield', servers: ['crowdstrike', 'sentinelone', 'carbon-black', 'microsoft-defender'] },
-  { label: 'SIEM / Data Lake', icon: 'search', servers: ['splunk', 'splunk-selfhosted', 'elastic', 'opensearch', 'amazon-security-lake', 'wazuh', 'azure-sentinel', 'gcp-secops', 'cribl-stream'] },
+  { label: 'SIEM / Data Lake', icon: 'search', servers: ['splunk', 'splunk-selfhosted', 'elastic', 'opensearch', 'amazon-security-lake', 'wazuh', 'azure-sentinel', 'gcp-secops', 'cribl-stream', 'http-feed'] },
   { label: 'Threat Intelligence', icon: 'target', servers: ['virustotal', 'gcp-threat-intel', 'shodan', 'alienvault-otx', 'misp', 'opencti', 'firecrawl', 'cloudforce_one'] },
   { label: 'Cloud Security', icon: 'cloud', servers: ['aws-security', 'gcp-scc', 'palo-alto'] },
   { label: 'Identity & Access', icon: 'user', servers: ['okta', 'azure-ad'] },

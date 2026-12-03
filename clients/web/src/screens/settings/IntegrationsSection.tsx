@@ -479,6 +479,10 @@ export default function IntegrationsSection({ notify }: SectionProps) {
             health.reload()
             // the save that created an instance (a later save from the same drawer only edits it)
             if (created) {
+              if (isServerless(wizardFor.id)) {
+                notify('ok', `${title} added. Vigil starts reading it within a minute.`)
+                return
+              }
               // load its server now rather than on the next sources pass
               await mcpApi.reloadServers().catch(() => undefined)
               reloadMcp()
@@ -489,7 +493,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
             const isExtension = wizardFor.fields?.some((f) => f.name === 'connectorUrl')
             if (isExtension) reloadExtensions()
             // no server row, so there is no toggle to point at
-            const notRunning = savedCustomWithoutServer(wizardFor, rows)
+            const notRunning = savedCustomWithoutServer(wizardFor, rows) || isServerless(wizardFor.id, instances)
             notify(
               'ok',
               isExtension

@@ -126,6 +126,7 @@ PROXY_SUPPORTED: frozenset[str] = frozenset(
     {
         "splunk",
         "elastic-siem",
+        "http-feed",
         "opensearch",
         "misp",
         "wazuh",

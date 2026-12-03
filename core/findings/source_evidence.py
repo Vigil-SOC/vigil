@@ -285,11 +285,20 @@ def source_evidence_from_loglm_row(row: Mapping[str, Any]) -> Optional[Dict[str,
     return loglm_row_evidence(row)[0]
 
 
-def _with_digest(
-    envelope: Dict[str, Any], records: Any
+def evidence_with_digest(
+    value: Any, *, default_kind: Any = None, default_schema_id: Any = None
 ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
-    """Pair an available NetFlow envelope with a digest of *all* its records,
-    taken before the envelope keeps only its preview."""
+    """``normalize_source_evidence`` plus, for available NetFlow, a digest of
+    *all* the supplied records, taken before the envelope keeps its preview."""
+    envelope = normalize_source_evidence(
+        value, default_kind=default_kind, default_schema_id=default_schema_id
+    )
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            value = None
+    records = value.get("records") if isinstance(value, Mapping) else None
     if (
         envelope.get("status") != "available"
         or envelope.get("telemetry_kind") != "netflow"
@@ -313,18 +322,9 @@ def loglm_row_evidence(
         return _invalid_evidence(schema_id=schema_id), None
     explicit = row.get("source_evidence")
     if explicit is not None:
-        envelope = normalize_source_evidence(
-            explicit,
-            default_kind=kind,
-            default_schema_id=schema_id,
+        return evidence_with_digest(
+            explicit, default_kind=kind, default_schema_id=schema_id
         )
-        if isinstance(explicit, str):
-            try:
-                explicit = json.loads(explicit)
-            except (TypeError, ValueError):
-                explicit = None
-        records = explicit.get("records") if isinstance(explicit, Mapping) else None
-        return _with_digest(envelope, records)
 
     status = _text(row.get("source_evidence_status"))
     if status is not None and status not in SOURCE_EVIDENCE_STATUSES:
@@ -399,7 +399,7 @@ def loglm_row_evidence(
     total_records = row.get("source_evidence_total_records")
     if total_records is None and isinstance(records, (list, tuple)):
         total_records = len(records)
-    envelope = normalize_source_evidence(
+    return evidence_with_digest(
         {
             "version": SOURCE_EVIDENCE_VERSION,
             "telemetry_kind": resolved_kind,
@@ -411,7 +411,6 @@ def loglm_row_evidence(
             "raw_text": raw_text,
         }
     )
-    return _with_digest(envelope, records)
 
 
 def normalize_finding_source_evidence(finding: Dict[str, Any]) -> Dict[str, Any]:
