@@ -174,9 +174,8 @@ export default function SourceCollection({
         {!globalEnabled && (
           <div className="flex items-center justify-between gap-3 text-xs text-tx-2">
             <span className="min-w-0">
-              Alert collection is off for this install, so scheduled collection stops and each source
-              keeps its settings. A source whose integration is on is still collected by the older
-              polling path, without its floor, interval or cap.
+              Alert collection is off for this install, so no source is collected and each source
+              keeps its settings.
             </span>
             <span className="flex items-center gap-2 shrink-0">
               <span className="text-tx-3">Turn on</span>

@@ -1,37 +1,21 @@
-"""Data source polling for the SOC daemon.
+"""Alert intake for the SOC daemon.
 
-Two modes coexist here:
-
-* **Legacy per-source loops** (``_poll_<source>_loop``) — driven by env-var
-  intervals in :class:`daemon.config.PollingConfig`. These predate federation
-  and remain the path used when the global federation toggle is off.
-* **Federation runner** (:class:`core.federation.runner.FederationRunner`) —
-  spawned alongside the legacy loops. When ``federation.settings.enabled`` is
-  true and a source has a ``federation_sources`` row enabled, the legacy loop
-  for that source defers (skips that tick) so federation owns the pull.
-
-This co-existence keeps existing deployments working unchanged while the new
-opt-in feature is under MVP. Once federation is the default path we can
-delete the legacy loops in a follow-up.
+Sources are polled by the federation runner
+(:class:`core.federation.runner.FederationRunner`), which this class spawns: a
+stored cursor per source, one loop per source and instance, settings from the
+``federation_sources`` rows. This module adds the push side, ``POST /ingest``,
+and hands both to the processor's queue.
 """
 
 import asyncio
 import hmac
 import logging
-from dataclasses import dataclass
-from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, Optional
 
 from core.config import get_settings
 from core.daemon_config import PollingConfig
 from core.federation.runner import FederationRunner
 from core.ingestion.dedup import RedisDedupSet
-from core.integrations.crowdstrike.adapter import (
-    _alert_to_finding,
-    endpoint_alert_filter,
-)
-from core.integrations.splunk.adapter import _QUERIES as _SPLUNK_QUERIES
-from core.integrations.splunk.adapter import _splunk_event_to_finding
 from core.storage.push_health import DAEMON_SOURCE, note_dropped, note_success
 from core.storage.service import _mitre_prediction_items
 from core.time import utcnow
@@ -44,10 +28,6 @@ from core.webhook_rejections import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-class IngestionError(RuntimeError):
-    """An ingestion service reported success=False for a poll."""
 
 
 def normalize_mitre_predictions(
@@ -100,32 +80,6 @@ def normalize_mitre_predictions(
     )
 
 
-@dataclass
-class PollState:
-    """Per-source polling cursor.
-
-    Deduplication lives in ``RedisDedupSet`` (see ``DataPoller``);
-    this dataclass tracks only the last-poll timestamp used to compute
-    query windows.
-    """
-
-    last_poll_time: Optional[datetime] = None
-
-    def lookback_minutes(self, interval_seconds: int) -> int:
-        # After a successful poll, look back to that timestamp (rounded up one
-        # minute, same as SplunkAdapter.fetch) so an outage is re-queried.
-        # Cap at 60 minutes: an uncapped window can exceed the ~110s job deadline,
-        # fail, and then retry the same window forever. First run keeps the
-        # fixed interval window. Never narrower than that window: sources index
-        # detections a minute or more after creation, so a poll one tick after
-        # the last success must still reach back past the previous poll.
-        floor = max(interval_seconds // 60 + 1, 5)
-        if self.last_poll_time is None:
-            return floor
-        elapsed = int((utcnow() - self.last_poll_time).total_seconds() // 60) + 1
-        return min(max(elapsed, floor), 60)
-
-
 class DataPoller:
     """Polls various data sources for new security findings."""
 
@@ -133,59 +87,16 @@ class DataPoller:
         self.config = config
         self._output_queue: Optional[asyncio.Queue] = None
 
-        # Federation runner — owns pull for sources with a federation_sources
-        # row when the global federation.settings toggle is on. Always
-        # constructed; idle while federation is off.
+        # Federation runner: pulls every source. Always constructed; it idles
+        # while the global federation.settings switch is off.
         self._federation = FederationRunner(output_queue=None)
 
-        # Polling cursors for each source
-        self._splunk_state = PollState()
-        self._crowdstrike_state = PollState()
-        self._azure_sentinel_state = PollState()
-        self._aws_security_hub_state = PollState()
-        self._microsoft_defender_state = PollState()
-        self._elastic_state = PollState()
-        self._opensearch_state = PollState()
-
-        # Durable per-source dedup sets (Redis-backed)
-        self._splunk_dedup = RedisDedupSet("poller:splunk")
-        self._crowdstrike_dedup = RedisDedupSet("poller:crowdstrike")
-        self._elastic_dedup = RedisDedupSet("poller:elastic")
         self._webhook_dedup = RedisDedupSet("poller:webhook")
         # Set by the daemon via set_pass_ticker. The federation runner shares it.
         self._note_pass: Optional[Callable[[], None]] = None
 
-        # Services (lazy loaded)
-        self._splunk_service = None
-        self._crowdstrike_service = None
-        self._data_service = None
-        self._azure_sentinel_service = None
-        self._aws_security_hub_service = None
-        self._microsoft_defender_service = None
-        self._elastic_service = None
-        self._opensearch_service = None
-        # Resolved config each live client was built from, to spot edits.
-        self._service_configs: Dict[str, Dict[str, Any]] = {}
-
-        # Stats
         self.stats = {
-            "splunk_polls": 0,
-            "splunk_findings": 0,
-            "crowdstrike_polls": 0,
-            "crowdstrike_findings": 0,
-            "azure_sentinel_polls": 0,
-            "azure_sentinel_findings": 0,
-            "aws_security_hub_polls": 0,
-            "aws_security_hub_findings": 0,
-            "microsoft_defender_polls": 0,
-            "microsoft_defender_findings": 0,
-            "elastic_polls": 0,
-            "elastic_findings": 0,
-            "opensearch_polls": 0,
-            "opensearch_findings": 0,
             "webhook_findings": 0,
-            "dropped": 0,
-            "errors": 0,
             "webhook_rejections": {},
         }
 
@@ -202,319 +113,20 @@ class DataPoller:
         self._output_queue = queue
         self._federation.set_output_queue(queue)
 
-    @staticmethod
-    def _build_splunk(cfg: Dict[str, Any]):
-        from core.integrations.splunk.client import SplunkService
-
-        return SplunkService(
-            server_url=cfg["server_url"] or "",
-            username=cfg["username"] or "",
-            password=cfg["password"] or "",
-            verify_ssl=cfg["verify_ssl"],
-            ca_cert_path=cfg["ca_cert_path"],
-        )
-
-    @staticmethod
-    def _build_crowdstrike(cfg: Dict[str, Any]):
-        from core.integrations.crowdstrike.client import CrowdStrikeService
-
-        return CrowdStrikeService(
-            client_id=cfg["client_id"] or "",
-            client_secret=cfg["client_secret"] or "",
-            base_url=cfg["base_url"] or "https://api.crowdstrike.com",
-        )
-
-    @staticmethod
-    def _sources() -> Dict[str, tuple]:
-        """Attribute key -> (descriptor, client factory taking the resolved config).
-
-        The ingestion clients resolve their own config in __init__, so their
-        factories ignore the argument.
-        """
-        from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
-        from core.integrations.azure_sentinel.descriptor import AZURE_SENTINEL
-        from core.integrations.crowdstrike.descriptor import CROWDSTRIKE
-        from core.integrations.elastic.descriptor import ELASTIC
-        from core.integrations.microsoft_defender.descriptor import (
-            MICROSOFT_DEFENDER,
-        )
-        from core.integrations.opensearch.descriptor import OPENSEARCH
-        from core.integrations.splunk.descriptor import SPLUNK
-
-        def ingestion(module: str, cls: str):
-            def build(_cfg):
-                import importlib
-
-                mod = importlib.import_module(f"core.integrations.{module}.ingestion")
-                return getattr(mod, cls)()
-
-            return build
-
-        return {
-            "splunk": (SPLUNK, DataPoller._build_splunk),
-            "crowdstrike": (CROWDSTRIKE, DataPoller._build_crowdstrike),
-            "azure_sentinel": (
-                AZURE_SENTINEL,
-                ingestion("azure_sentinel", "AzureSentinelIngestion"),
-            ),
-            "aws_security_hub": (
-                AWS_SECURITY_HUB,
-                ingestion("aws_security_hub", "AWSSecurityHubIngestion"),
-            ),
-            "microsoft_defender": (
-                MICROSOFT_DEFENDER,
-                ingestion("microsoft_defender", "MicrosoftDefenderIngestion"),
-            ),
-            "elastic": (ELASTIC, ingestion("elastic", "ElasticIngestion")),
-            "opensearch": (OPENSEARCH, ingestion("opensearch", "OpenSearchIngestion")),
-        }
-
-    def _refresh_service(self, key: str):
-        """Re-read a source's switch and settings; return its current client.
-
-        Called before every poll so switching an integration off stops its loop
-        on the next tick, and a changed destination, credential or TLS setting
-        rebuilds the client, without a daemon restart. Blocking: run in a thread.
-        """
-        from core.config import is_integration_enabled
-        from core.integrations._base.config import resolve
-
-        descriptor, build = self._sources()[key]
-        attr = f"_{key}_service"
-        if not is_integration_enabled(descriptor.id):
-            if getattr(self, attr) is not None:
-                logger.info("%s switched off; polling stopped", descriptor.id)
-            setattr(self, attr, None)
-            self._service_configs.pop(key, None)
-            return None
-        cfg = resolve(descriptor)
-        if getattr(self, attr) is None or self._service_configs.get(key) != cfg:
-            # Drop the old client first so a failed rebuild never polls on
-            # settings the operator has replaced.
-            setattr(self, attr, None)
-            self._service_configs.pop(key, None)
-            setattr(self, attr, build(cfg))
-            self._service_configs[key] = cfg
-            logger.info("%s service (re)initialized", descriptor.id)
-        return getattr(self, attr)
-
-    async def _current_service(self, key: str):
-        return await asyncio.to_thread(self._refresh_service, key)
-
-    def _init_services(self):
-        """Initialize the data service; source clients are built per tick."""
-        try:
-            from core.storage.database_data_service import DatabaseDataService
-
-            self._data_service = DatabaseDataService()
-        except Exception as e:
-            logger.error(f"Error initializing services: {e}")
-
     async def run(self, shutdown_event: asyncio.Event):
         """Run the polling loop."""
         logger.info("Data poller starting...")
-        self._init_services()
 
-        # Create polling tasks
-        tasks = []
-
-        # Federation runner is always spawned. It self-gates on the global
-        # federation.settings toggle and per-source rows; idle while disabled.
-        tasks.append(asyncio.create_task(self._federation.run(shutdown_event)))
-
-        # Every source loop runs; each re-checks its integration's switch per
-        # tick and idles while it is off, so switching one on needs no restart.
-        tasks.append(asyncio.create_task(self._poll_splunk_loop(shutdown_event)))
-        tasks.append(asyncio.create_task(self._poll_crowdstrike_loop(shutdown_event)))
-        for source in self._INGESTION_SOURCES:
-            tasks.append(
-                asyncio.create_task(self._poll_ingestion_loop(source, shutdown_event))
-            )
-        tasks.append(asyncio.create_task(self._poll_elastic_loop(shutdown_event)))
+        tasks = [asyncio.create_task(self._federation.run(shutdown_event))]
 
         if self.config.webhook_enabled:
             tasks.append(asyncio.create_task(self._run_webhook_server(shutdown_event)))
-
-        if not tasks:
-            logger.warning("No data sources configured for polling")
-            # Just wait for shutdown
-            await shutdown_event.wait()
-            return
 
         # Wait for all tasks or shutdown
         try:
             await asyncio.gather(*tasks)
         except asyncio.CancelledError:
             logger.info("Polling tasks cancelled")
-
-    async def _poll_splunk_loop(self, shutdown_event: asyncio.Event):
-        """Poll Splunk for new alerts on interval."""
-        logger.info(
-            f"Splunk polling loop started (interval: {self.config.splunk_interval}s)"
-        )
-
-        while not shutdown_event.is_set():
-            try:
-                await self._poll_splunk()
-                self._splunk_state.last_poll_time = utcnow()
-            except Exception as e:
-                logger.error(f"Splunk polling error: {e}")
-                self.stats["errors"] += 1
-
-            # Wait for interval or shutdown
-            try:
-                await asyncio.wait_for(
-                    shutdown_event.wait(), timeout=self.config.splunk_interval
-                )
-                break  # Shutdown requested
-            except asyncio.TimeoutError:
-                pass  # Continue polling
-
-    async def _poll_splunk(self):
-        """Poll Splunk for new security alerts."""
-        if self._federation.is_active_for("splunk"):
-            return  # Federation owns this source while globally + per-source enabled
-        splunk = await self._current_service("splunk")
-        if not splunk:
-            return
-
-        self.stats["splunk_polls"] += 1
-        logger.debug("Polling Splunk for new alerts...")
-
-        lookback = self._splunk_state.lookback_minutes(self.config.splunk_interval)
-        earliest_time = f"-{lookback}m"
-
-        # The adapter's queries, so `fields *` returns search-time fields (#5523)
-        queries = [q.format(limit=100) for q in _SPLUNK_QUERIES]
-
-        # search() raises on any error, so a query failed if it raised. An empty
-        # result ran and found nothing; it falls through, since on non-ES installs
-        # `index=notable` is empty by design and the fallbacks must be reached.
-        # A failed query raises, so the loop counts an error and leaves
-        # last_poll_time alone, else a fallback's results would hide the events
-        # it missed. The last query is exempt: the `notable` macro is undefined
-        # without Enterprise Security, so it fails there, and as a last resort
-        # after empty queries it cannot discard anything.
-        findings = []
-        for i, query in enumerate(queries):
-            try:
-                # search() polls its job with time.sleep for up to ~110s,
-                # which would otherwise freeze the whole daemon loop.
-                results = (
-                    await asyncio.to_thread(
-                        splunk.search,
-                        query=query,
-                        earliest_time=earliest_time,
-                        latest_time="now",
-                        max_count=100,
-                    )
-                ).results
-            except Exception as e:
-                logger.warning("Splunk query failed (%s): %s", query, e)
-                if i < len(queries) - 1:
-                    raise RuntimeError(f"Splunk: query failed ({query}): {e}") from e
-                continue
-            if results:
-                findings.extend(results)
-                break  # Use first successful query
-
-        # Process findings
-        new_count = 0
-        for event in findings:
-            finding = _splunk_event_to_finding(event)
-            if finding and not await self._splunk_dedup.is_processed(
-                finding["finding_id"]
-            ):
-                if await self._enqueue_finding(
-                    finding, "splunk", self._splunk_dedup, finding["finding_id"]
-                ):
-                    await self._splunk_dedup.mark_processed(finding["finding_id"])
-                    new_count += 1
-
-        if new_count > 0:
-            logger.info(f"Polled {new_count} new findings from Splunk")
-            self.stats["splunk_findings"] += new_count
-
-    async def _poll_crowdstrike_loop(self, shutdown_event: asyncio.Event):
-        """Poll CrowdStrike for new detections on interval."""
-        logger.info(
-            f"CrowdStrike polling loop started (interval: {self.config.crowdstrike_interval}s)"
-        )
-
-        while not shutdown_event.is_set():
-            try:
-                await self._poll_crowdstrike()
-                self._crowdstrike_state.last_poll_time = utcnow()
-            except Exception as e:
-                logger.error(f"CrowdStrike polling error: {e}")
-                self.stats["errors"] += 1
-
-            try:
-                await asyncio.wait_for(
-                    shutdown_event.wait(), timeout=self.config.crowdstrike_interval
-                )
-                break
-            except asyncio.TimeoutError:
-                pass
-
-    async def _poll_crowdstrike(self):
-        """Poll CrowdStrike for new alerts."""
-        if self._federation.is_active_for("crowdstrike"):
-            return
-        crowdstrike = await self._current_service("crowdstrike")
-        if not crowdstrike:
-            return
-
-        self.stats["crowdstrike_polls"] += 1
-        logger.debug("Polling CrowdStrike for new alerts...")
-
-        try:
-            lookback = self._crowdstrike_state.lookback_minutes(
-                self.config.crowdstrike_interval
-            )
-            since = utcnow() - timedelta(minutes=lookback)
-
-            alerts = await asyncio.to_thread(
-                crowdstrike.get_alerts,
-                filter_query=endpoint_alert_filter(since),
-                limit=100,
-            )
-
-            # None means the query failed; raise so the loop counts an error
-            # and leaves last_poll_time alone. [] is a clean empty poll.
-            if alerts is None:
-                detail = getattr(crowdstrike, "last_error", None)
-                raise RuntimeError(
-                    "CrowdStrike alerts query failed"
-                    + (f": {detail}" if detail else "")
-                )
-            if not alerts:
-                return
-
-            new_count = 0
-            for alert in alerts:
-                finding = _alert_to_finding(alert)
-                if finding and not await self._crowdstrike_dedup.is_processed(
-                    finding["finding_id"]
-                ):
-                    if await self._enqueue_finding(
-                        finding,
-                        "crowdstrike",
-                        self._crowdstrike_dedup,
-                        finding["finding_id"],
-                    ):
-                        await self._crowdstrike_dedup.mark_processed(
-                            finding["finding_id"]
-                        )
-                        new_count += 1
-
-            if new_count > 0:
-                logger.info(f"Polled {new_count} new alerts from CrowdStrike")
-                self.stats["crowdstrike_findings"] += new_count
-
-        except Exception as e:
-            logger.error(f"CrowdStrike API error: {e}")
-            raise
 
     async def _run_webhook_server(self, shutdown_event: asyncio.Event):
         """Run a simple webhook server for external ingestion."""
@@ -609,6 +221,14 @@ class DataPoller:
                         ):
                             await self._webhook_dedup.mark_processed(finding_id)
                             count += 1
+                        else:
+                            # Refused (no queue): 503 so the sender retries; what
+                            # was accepted before it is deduped on the retry.
+                            self.stats["webhook_findings"] += count
+                            return web.json_response(
+                                {"error": "ingest unavailable: no processing queue"},
+                                status=503,
+                            )
 
                 self.stats["webhook_findings"] += count
                 labels = []
@@ -685,180 +305,29 @@ class DataPoller:
         the dedup key is what makes a retry possible, so marking a finding that
         was never stored drops it permanently.
 
-        On the queue path the item carries the dedup set and the exact key
-        about to be marked. If the processor gives up on the store, it forgets
-        that key on this same instance. The queue is still in-process, so a
-        daemon stop between put and the store drops the finding. A durable
-        queue is a separate change.
+        The item carries the dedup set and the exact key about to be marked.
+        If the processor gives up on the store, it forgets that key on this same
+        instance. The queue is still in-process, so a daemon stop between put
+        and the store drops the finding. A durable queue is a separate change.
+        With no queue the finding is refused: storing it directly would skip
+        triage and the response gate.
         """
-        if self._output_queue:
-            await self._output_queue.put(
-                {
-                    "type": "finding",
-                    "source": source,
-                    "data": finding,
-                    "timestamp": utcnow().isoformat(),
-                    "dedup": dedup,
-                    "dedup_key": dedup_key,
-                }
-            )
-            logger.debug(f"Enqueued finding {finding.get('finding_id')} from {source}")
-            return True
-
-        if not self._data_service:
+        if self._output_queue is None:
             logger.error(
-                "Dropping finding %s from %s: no output queue and no data service",
+                "Refusing finding %s from %s: no output queue",
                 finding.get("finding_id"),
                 source,
             )
             return False
-
-        try:
-            from core.ingestion.ingestion_service import IngestionService
-
-            IngestionService().ingest_finding(finding)
-            return True
-        except Exception:
-            logger.exception(
-                "Failed to store finding %s from %s; leaving it unmarked to retry",
-                finding.get("finding_id"),
-                source,
-            )
-            return False
-
-    # Sources that ingest through their own service's ingest_alerts(limit=...).
-    # (attribute/stat/federation key -> display label, what it calls a record)
-    _INGESTION_SOURCES = {
-        "azure_sentinel": ("Azure Sentinel", "incidents"),
-        "aws_security_hub": ("AWS Security Hub", "findings"),
-        "microsoft_defender": ("Microsoft Defender", "alerts"),
-        "opensearch": ("OpenSearch", "findings"),
-    }
-
-    async def _poll_ingestion_source(self, source: str):
-        """Poll one ingestion-service source. Raises so the loop counts it."""
-        label, noun = self._INGESTION_SOURCES[source]
-        if self._federation.is_active_for(source):
-            return
-        service = await self._current_service(source)
-        if not service:
-            return
-
-        self.stats[f"{source}_polls"] += 1
-        logger.debug("Polling %s for new %s...", label, noun)
-
-        # ingest_alerts() calls asyncio.run(), which raises RuntimeError while
-        # this loop is running. A worker thread also keeps the blocking SDK
-        # and ingest_finding writes off the daemon loop.
-        result = await asyncio.to_thread(service.ingest_alerts, limit=100)
-
-        if not result.get("success"):
-            # Raise rather than log: the loop is what counts an error and what
-            # decides whether to stamp last_poll_time. Returning quietly here
-            # recorded a failed poll as a clean one -- the same blind spot the
-            # bare `except: log` in these pollers used to have, reached by the
-            # other branch.
-            raise IngestionError(f"{label} ingestion failed: {result.get('errors')}")
-
-        ingested = result.get("ingested", 0)
-        failed = result.get("failed", 0)
-        self.stats[f"{source}_findings"] += ingested
-        # A partial failure is not an outage (no raise, no backoff) but is counted.
-        self.stats["dropped"] += failed
-        logger.info("%s: ingested %d %s", label, ingested, noun)
-        if failed:
-            logger.warning(
-                "%s: %d %s failed to ingest (first errors: %s)",
-                label,
-                failed,
-                noun,
-                result.get("errors"),
-            )
-
-    async def _poll_ingestion_loop(self, source: str, shutdown_event: asyncio.Event):
-        """Poll an ingestion-service source on interval until shutdown."""
-        label, _ = self._INGESTION_SOURCES[source]
-        state = getattr(self, f"_{source}_state")
-        interval = self.config.splunk_interval  # Use same interval as Splunk
-        logger.info(f"{label} polling loop started (interval: {interval}s)")
-
-        while not shutdown_event.is_set():
-            try:
-                await self._poll_ingestion_source(source)
-                state.last_poll_time = utcnow()
-            except Exception as e:
-                logger.error(f"{label} polling error: {e}")
-                self.stats["errors"] += 1
-
-            # Wait for interval or shutdown
-            try:
-                await asyncio.wait_for(shutdown_event.wait(), timeout=interval)
-                break  # Shutdown requested
-            except asyncio.TimeoutError:
-                pass  # Continue polling
-
-    async def _poll_elastic_loop(self, shutdown_event: asyncio.Event):
-        """Poll Elastic Security for new detection alerts on interval."""
-        interval = self.config.splunk_interval  # Use same interval as Splunk
-        logger.info(f"Elastic Security polling loop started (interval: {interval}s)")
-
-        while not shutdown_event.is_set():
-            try:
-                await self._poll_elastic()
-                self._elastic_state.last_poll_time = utcnow()
-            except Exception as e:
-                logger.error(f"Elastic Security polling error: {e}")
-                self.stats["errors"] += 1
-
-            try:
-                await asyncio.wait_for(shutdown_event.wait(), timeout=interval)
-                break
-            except asyncio.TimeoutError:
-                pass
-
-    async def _poll_elastic(self):
-        """Poll Elastic Security for new detection alerts."""
-        if self._federation.is_active_for("elastic"):
-            return
-        elastic = await self._current_service("elastic")
-        if not elastic:
-            return
-
-        self.stats["elastic_polls"] += 1
-        logger.debug("Polling Elastic Security for new alerts...")
-
-        try:
-            lookback = self._elastic_state.lookback_minutes(self.config.splunk_interval)
-            start_time = utcnow() - timedelta(minutes=lookback)
-
-            alerts = await elastic.fetch_alerts(start_time=start_time, limit=100)
-
-            new_count = 0
-            dropped = 0
-            for alert in alerts:
-                finding = elastic.transform_alert_to_finding(alert)
-                if not finding:
-                    dropped += 1
-                    continue
-                if not await self._elastic_dedup.is_processed(finding["finding_id"]):
-                    if await self._enqueue_finding(
-                        finding, "elastic", self._elastic_dedup, finding["finding_id"]
-                    ):
-                        await self._elastic_dedup.mark_processed(finding["finding_id"])
-                        new_count += 1
-
-            if dropped:
-                logger.warning(
-                    "Elastic Security: dropped %d of %d alert(s) that failed to transform",
-                    dropped,
-                    len(alerts),
-                )
-                self.stats["dropped"] += dropped
-
-            if new_count > 0:
-                logger.info(f"Polled {new_count} new findings from Elastic Security")
-                self.stats["elastic_findings"] += new_count
-
-        except Exception as e:
-            logger.error(f"Elastic Security API error: {e}")
-            raise
+        await self._output_queue.put(
+            {
+                "type": "finding",
+                "source": source,
+                "data": finding,
+                "timestamp": utcnow().isoformat(),
+                "dedup": dedup,
+                "dedup_key": dedup_key,
+            }
+        )
+        logger.debug(f"Enqueued finding {finding.get('finding_id')} from {source}")
+        return True

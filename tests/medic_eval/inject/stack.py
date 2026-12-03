@@ -60,7 +60,7 @@ INSTALL = (
     "agent-worker",
     "agent-serve",
 )
-# The poll interval the daemon runs at, so "no poll yet" is seen in seconds.
+# The interval a source row is given, so "no poll yet" is seen in seconds.
 POLL_S = 15
 
 # One HTTP call from inside the network: prints [status, body]; status 0 is a
@@ -165,7 +165,6 @@ class Stack:
             VIGIL_MEDIC_SECRETS_DIR=str(self.secrets_dir),
             VIGIL_MEDIC_COMPOSE_OVERRIDE=str(OVERRIDE),
             VIGIL_MEDIC_DOTENV=os.devnull,  # not a developer's .env
-            DAEMON_SPLUNK_POLL_INTERVAL=str(POLL_S),
         )
         if os.environ.get("VIGIL_MEDIC_DOCKER_GID"):
             self.env["VIGIL_MEDIC_DOCKER_GID"] = os.environ["VIGIL_MEDIC_DOCKER_GID"]

@@ -60,7 +60,7 @@ NOT_CHECKED = "not_checked"
 SWITCHED_OFF = "switched_off"
 UNKNOWN = "unknown"
 
-LEGACY_REASON = "collected by the older polling path, which keeps no health"
+LEGACY_REASON = "scheduled collection is off for it"
 
 
 def health_id(federation_source_id: str) -> str:
@@ -324,7 +324,7 @@ def collect(now: Optional[datetime] = None) -> List[Dict[str, Any]]:
 
     now = now or utcnow()
     records = read_all()
-    fed_on = bool(fed_store.read_global_settings().get("enabled"))
+    fed_on = bool(fed_store.read_global_settings().get("enabled", True))
     fed_rows = {r["source_id"]: r for r in fed_store.read_sources(with_health=False)}
     integrations = _integration_rows()
     switches = _server_switches()

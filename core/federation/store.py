@@ -29,16 +29,16 @@ def read_global_settings() -> Dict[str, Any]:
     from core.storage.config_service import get_config_service
 
     cfg = get_config_service().read_system_config(GLOBAL_KEY)
-    return cfg if isinstance(cfg, dict) else {"enabled": False}
+    return cfg if isinstance(cfg, dict) else {"enabled": True}
 
 
 def get_global_settings() -> Dict[str, Any]:
-    """Return the federation.settings JSON, defaulting to ``{"enabled": False}``."""
+    """Return the federation.settings JSON, defaulting to ``{"enabled": True}``."""
     try:
         return read_global_settings()
     except Exception as e:
         logger.warning("federation.settings read failed: %s", e)
-        return {"enabled": False}
+        return {"enabled": True}
 
 
 def set_global_settings(value: Dict[str, Any], updated_by: str) -> None:
@@ -64,7 +64,7 @@ def set_global_settings(value: Dict[str, Any], updated_by: str) -> None:
 
 
 def is_globally_enabled() -> bool:
-    return bool(get_global_settings().get("enabled", False))
+    return bool(get_global_settings().get("enabled", True))
 
 
 # ---------------------------------------------------------------------------

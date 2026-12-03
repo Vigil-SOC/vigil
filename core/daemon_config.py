@@ -23,8 +23,6 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class PollingConfig:
-    splunk_interval: int = 300  # 5 minutes
-    crowdstrike_interval: int = 60  # 1 minute
     webhook_enabled: bool = True
     webhook_port: int = 8081
     webhook_token: str = ""  # required bearer for /ingest; empty = fail closed
@@ -163,8 +161,6 @@ class DaemonConfig:
 
         config.log_level = settings.daemon_log_level
 
-        config.polling.splunk_interval = settings.daemon_splunk_poll_interval
-        config.polling.crowdstrike_interval = settings.daemon_crowdstrike_poll_interval
         config.polling.webhook_enabled = settings.daemon_webhook_enabled
         config.polling.webhook_port = settings.daemon_webhook_port
         config.polling.webhook_token = get_secret("DAEMON_WEBHOOK_TOKEN") or ""
