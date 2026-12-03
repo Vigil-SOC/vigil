@@ -73,7 +73,7 @@ class TimelineResponse(BaseModel):
 
 
 @router.get("/range", response_model=TimelineResponse)
-async def get_timeline_range(
+def get_timeline_range(
     start: Optional[datetime] = Query(None, description="Start time (ISO format)"),
     end: Optional[datetime] = Query(None, description="End time (ISO format)"),
     severity: Optional[str] = Query(None, description="Filter by severity"),
@@ -150,7 +150,6 @@ async def get_timeline_range(
                     "finding_id": finding["finding_id"],
                     "data_source": finding.get("data_source"),
                     "anomaly_score": finding.get("anomaly_score"),
-                    "entity_context": finding.get("entity_context"),
                 },
             )
         )
