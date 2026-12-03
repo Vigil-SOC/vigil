@@ -115,6 +115,12 @@ def launched_server(base: str) -> Optional[str]:
     return launched[0] if len(launched) == 1 else None
 
 
+def serverless(base: Optional[str]) -> bool:
+    """True when ``base`` launches no server and offers instances anyway."""
+    descriptor = get_descriptor(base or "")
+    return bool(descriptor and descriptor.instances and not descriptor.mcp_server_names)
+
+
 def instances(rows: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     """Each saved instance -> its base: rows whose ``instance_of`` matches their id."""
     if rows is None:
@@ -162,18 +168,6 @@ def instance_renames(instance_id: str) -> Dict[str, str]:
     }
 
 
-def launches_nothing(base: str) -> bool:
-    """True for a base whose instances are read by Vigil, not launched (#5653)."""
-    from core.integrations._base.descriptor import get_descriptor
-
-    descriptor = get_descriptor(base or "")
-    return bool(
-        descriptor
-        and descriptor.serverless_instances
-        and not descriptor.mcp_server_names
-    )
-
-
 def instances_allowed(base: str) -> Tuple[bool, Optional[str]]:
     """Whether ``base`` offers a second instance, and why not when it doesn't."""
     from core.integrations._base.descriptor import get_descriptor
@@ -181,11 +175,11 @@ def instances_allowed(base: str) -> Tuple[bool, Optional[str]]:
     descriptor = get_descriptor(base)
     if descriptor is None:
         return False, f"{base} has no descriptor"
-    if descriptor.serverless_instances and not descriptor.mcp_server_names:
-        return True, None  # Vigil reads each instance itself; nothing launches
     entries = catalog_entries()
     servers = [n for n in descriptor.mcp_server_names if n in entries]
     if not servers:
+        if descriptor.instances:
+            return True, None  # launches nothing: an instance is a config row
         return False, f"{base} has no catalogue server"
     if base == "splunk":
         # Its federation source (alert collection) takes no instance, so a
@@ -289,14 +283,12 @@ def instance_refusal(
     clash = sorted(own & (existing | _BOOT_ENV))
     if clash:
         return f"its setting {clash[0]} would collide with one that exists"
-    if launches_nothing(base):
-        return None  # no server, so no tool names to check
-    if base_tools is None:
+    if base_tools is None and not serverless(base):
         return (
             f"{base} is not connected: connect it first, so its tool names can be "
             f"checked against the {MAX_TOOL_NAME}-character limit"
         )
-    long = [t for t in base_tools if len(f"{instance_id}_{t}") > MAX_TOOL_NAME]
+    long = [t for t in base_tools or () if len(f"{instance_id}_{t}") > MAX_TOOL_NAME]
     if long:
         return (
             f"{instance_id}_{long[0]} would be over {MAX_TOOL_NAME} characters; "
@@ -316,10 +308,10 @@ class IntegrationBridgeService:
         ``-server`` suffix that matched no real ``mcp-config.json`` key.
         """
         descriptor = get_descriptor(integration_id)
-        base = base_of(integration_id) if descriptor is None else None
-        if base:
-            # An instance's server is its id, unless its base launches nothing.
-            return () if launches_nothing(base) else (integration_id,)
+        base = base_of(integration_id)
+        if descriptor is None and base:
+            # an instance's server is its id, unless its base launches none
+            return () if serverless(base) else (integration_id,)
         return descriptor.mcp_server_names if descriptor else ()
 
     @staticmethod

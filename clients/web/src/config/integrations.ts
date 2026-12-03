@@ -1236,26 +1236,24 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     name: 'Metrics endpoint',
     category: 'Observability',
     description:
-      'Reads the metrics you name from any endpoint serving Prometheus text (a node_exporter, or a service\'s own /metrics) and shows their latest values on its Integration Health row. Add one instance per endpoint.',
-    functionality_type: 'Health Monitoring',
-    serverless: true,
+      'Reads Prometheus text from any URL and shows the metrics you list beside its health. Add another instance for each system.',
+    functionality_type: 'Metrics',
     fields: [
       {
         name: 'url',
         label: 'Metrics URL',
         type: 'url',
         required: true,
-        placeholder: 'http://10.0.0.5:9100/metrics',
+        placeholder: 'https://host:9100/metrics',
         helpText:
-          'Full URL of the Prometheus text endpoint. http is allowed; private and loopback addresses are allowed, the cloud metadata address is not. Redirects are not followed.',
+          'Where the endpoint serves Prometheus text. http is allowed, but a token is never sent over it: a saved token with an http URL is refused. Addresses on the cloud-metadata range are refused.',
       },
       {
         name: 'token',
         label: 'Bearer Token',
         type: 'password',
         required: false,
-        helpText:
-          'Optional. Sent only over https: a token with an http URL is refused at save.',
+        helpText: 'Sent as a bearer token on https only. Leave blank if the endpoint needs none.',
       },
       {
         name: 'interval_seconds',
@@ -1270,12 +1268,12 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         label: 'Metric Names',
         type: 'text',
         required: true,
-        placeholder: 'node_load1,node_filesystem_avail_bytes',
+        placeholder: 'node_load1,node_memory_MemAvailable_bytes',
         helpText:
-          'Comma-separated exact sample names to keep, at most 50. Everything else is discarded; at most 200 series are kept.',
+          'Comma-separated exact metric names, at most 50. Only these are kept, up to 200 series; a name that is not listed is never stored.',
       },
     ],
-    docs_url: 'https://prometheus.io/docs/instrumenting/exposition_formats/',
+    docs_url: 'https://github.com/Vigil-SOC/vigil/blob/main/docs/metrics-endpoint.md',
   },
   {
     id: 'jira',

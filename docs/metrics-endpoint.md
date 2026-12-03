@@ -1,64 +1,42 @@
 # Metrics endpoint
 
-Settings › Integrations › Metrics endpoint reads the metrics you name from any
-HTTP endpoint that serves the
-[Prometheus text exposition format](https://prometheus.io/docs/instrumenting/exposition_formats/):
-a node_exporter, or a service's own `/metrics`. Vigil keeps the latest value of
-each, and the endpoint's row on the Integrations screen shows them. Add one
-instance per endpoint (Configure › Add another). The integration has no agent
-tools and needs no Prometheus server.
+Vigil reads Prometheus text from any URL it is pointed at, keeps the metrics you
+list, and shows them on the endpoint's row in Settings → Integrations beside its
+health. Nothing is installed on the other system: it only has to serve the
+[Prometheus text format](https://prometheus.io/docs/instrumenting/exposition_formats/)
+(node-exporter, a service's `/metrics`, a pushgateway).
 
-This is not monitoring. Vigil keeps the latest value only: no history, no
-charts, no queries. Your own Prometheus stays the tool for those.
+Add one instance for each system: **Add another** in the drawer of a saved
+Metrics endpoint. An instance has its own URL, token, interval and metric list,
+its own row, and its own switch.
 
 ## Settings
 
-| Field | What it does |
+| Field | |
 | --- | --- |
-| Metrics URL | The full URL, e.g. `http://10.0.0.5:9100/metrics`. `http` and private or loopback addresses are allowed; the cloud metadata address (`169.254.169.254`) is refused at save and before every read. Redirects are not followed: save the final URL. |
-| Bearer Token | Optional. Sent only over `https`. A token with an `http` URL is refused at save. |
-| Read Interval | Seconds between reads. Default 60, minimum 15. |
-| Metric Names | Comma-separated exact sample names, at most 50 (`node_load1,node_filesystem_avail_bytes`). For a counter that is the name with `_total`; for a histogram, `_bucket`, `_sum` or `_count`. |
+| Metrics URL | `http` or `https`. A loopback or private address is allowed; the cloud-metadata address is refused. Checked at save and again before every read. |
+| Bearer Token | Optional. Sent as `Authorization: Bearer …` on **https only**. A token saved beside an `http` URL is refused at save, and the collector never sends it over `http`. |
+| Read Interval | Seconds. Default 60, minimum 15. |
+| Metric Names | Comma-separated exact names, at most 50. A name that is not listed is never stored. |
 
-Every other sample is discarded before anything is stored. At most 200 series
-are kept per endpoint, label values are cut to 128 characters, and sample
-timestamps are ignored. A response over 1 MB, or one not answered within 10 s,
-is a failed read.
+## What is read
 
-## Pointing it at node_exporter's textfile collector
+- One `GET` per interval, 10 s timeout, redirects not followed, at most 1 MB.
+  Anything else is a failed read.
+- Only the listed names are kept, at most 200 series per endpoint. Label values
+  are cut at 128 characters, and sample timestamps are ignored. A NaN or
+  infinite value is stored as `null`.
+- The result is the instance's `facts` on its Integration Health record:
+  `{collected_at, interval_seconds, samples: [{name, labels, value}]}`.
 
-A system with no `/metrics` of its own can write its values to a file that
-node_exporter serves:
+## On the row
 
-```sh
-node_exporter --collector.textfile.directory=/var/lib/node_exporter/textfile
-# written by the system, atomically (write a temp file, then rename):
-echo 'backup_last_success_timestamp_seconds 1764720000' \
-  > /var/lib/node_exporter/textfile/backup.prom.$$ \
-  && mv /var/lib/node_exporter/textfile/backup.prom.$$ /var/lib/node_exporter/textfile/backup.prom
-```
+The row shows each kept sample as `name{label="value"}=value`, and **Unknown
+since** once the last read is older than two intervals. A failed read leaves the
+last facts in place and adds one to the failure run; the third in a row makes
+the row unhealthy. A successful read ends the run. **Test** reads the endpoint
+once and does not change the facts.
 
-Then save an instance with the URL `http://<host>:9100/metrics` and the metric
-name `backup_last_success_timestamp_seconds`.
-
-## What the screen shows
-
-The row reads each kept sample as `name{label="value"}=value`, on one line
-(the full line is in its tooltip). Test reads the endpoint once and says how
-many listed metrics it found.
-
-- A read that fails keeps the last values and counts one failure; three in a
-  row turn the row unhealthy, with the error.
-- Values older than two intervals read **Unknown since** the last good read.
-- Removing an instance deletes its settings, stored token and health record.
-
-## How it is read
-
-`services/api/metrics_endpoint_facts.py` wakes every 15 s on every API replica
-and reads each switched-on endpoint whose last read is an interval old. A
-per-endpoint advisory lock and a stamped attempt make one replica read it; no
-database transaction is held during the read, and at most four reads run at
-once, so one endpoint that does not answer does not delay the others. The
-values are stored as `facts` on the endpoint's `source_health` row:
-`{collected_at, interval_seconds, samples: [{name, labels, value}]}`. A value
-of NaN or ±Inf is stored as the string Prometheus writes.
+Vigil reads every instance from one loop that wakes every 15 s. Each replica
+claims an instance before it reads (so one reads per interval), up to four reads
+run at once, and an endpoint that never answers costs only its own 10 s.

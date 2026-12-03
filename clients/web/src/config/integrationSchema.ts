@@ -106,9 +106,6 @@ export interface IntegrationMetadata {
   // Appended to the proxy type help text when the proxy covers only part of
   // the integration (e.g. one of its servers).
   proxy_note?: string
-  /** No MCP server: Vigil reads it itself, so its row's switch is the
-   *  integration's own and an instance launches nothing (#5653). */
-  serverless?: boolean
 }
 
 export const fieldsWithProxy = (i: IntegrationMetadata): IntegrationField[] =>

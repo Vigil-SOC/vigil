@@ -742,9 +742,9 @@ async def _startup(app: FastAPI):
 
         app.state.opencti_facts_task = asyncio.create_task(opencti_facts())
 
-        from services.api.metrics_endpoint_facts import run as metrics_endpoint_facts
+        from services.api.metrics_facts import run as metrics_facts
 
-        app.state.metrics_endpoint_task = asyncio.create_task(metrics_endpoint_facts())
+        app.state.metrics_facts_task = asyncio.create_task(metrics_facts())
 
         from services.api.skill_sweep import run as skill_sweeper
 
@@ -805,7 +805,7 @@ async def _stop_setup_code(app) -> None:
         "readiness_task",
         "capped_recheck_task",
         "opencti_facts_task",
-        "metrics_endpoint_task",
+        "metrics_facts_task",
         "skill_sweep_task",
         "token_sweep_task",
         "sources_task",

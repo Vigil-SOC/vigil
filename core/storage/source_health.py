@@ -366,23 +366,6 @@ def stamp_recheck(session, source_id: str, now: datetime) -> None:
     row.updated_at = now
 
 
-def claim_read(session, source_id: str, now: datetime, gap: timedelta) -> bool:
-    """Claim a collector's next read inside the caller's transaction, when one
-    is due: none yet, or the last (``facts.collected_at`` or the last attempt)
-    is ``gap`` old. Stamps ``last_attempt_at`` only, so another replica sees it
-    as not due; the outcome follows through ``record_facts`` or
-    ``record_failed``, and the failure run is untouched here."""
-    row = _locked(session, source_id)
-    reads = [row.last_attempt_at] if row.last_attempt_at else []
-    collected = (row.facts or {}).get("collected_at")
-    if collected:
-        reads.append(datetime.fromisoformat(collected).replace(tzinfo=None))
-    if reads and now - max(reads) < gap:
-        return False
-    row.last_attempt_at = now
-    return True
-
-
 def record_test(
     source_id: str,
     *,

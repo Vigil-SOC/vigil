@@ -52,7 +52,7 @@ from core.integrations.integration_bridge_service import (
     instances,
     instances_allowed,
     launched_server,
-    launches_nothing,
+    serverless,
 )
 from core.integrations.integration_secrets import (
     credentials_to_resupply,
@@ -61,6 +61,8 @@ from core.integrations.integration_secrets import (
     split_secrets,
     unstorable_secret_fields,
 )
+from core.integrations.metrics_endpoint import client as metrics_client
+from core.integrations.metrics_endpoint.descriptor import METRICS_ENDPOINT
 from core.integrations.readiness import evaluate, sources_settled
 from core.intent_report import intent_body
 from core.llm.defaults import DEFAULT_MODEL
@@ -95,7 +97,6 @@ from core.storage.config_service import get_config_service, write_config_audit
 from core.storage.models import (
     AIModelConfig,
     HistoryImport,
-    SourceHealth,
     SystemConfig,
     User,
 )
@@ -1165,7 +1166,7 @@ def _remove_instance(session, instance_id: str, actor: str, user_id: str) -> Lis
     delete_stored``) once every entry is in, then its enabled state.
     """
     from core.sources import record_credential_deletes
-    from core.storage.models import IntegrationConfig
+    from core.storage.models import IntegrationConfig, SourceHealth
 
     row = session.get(IntegrationConfig, instance_id)
     if row is not None:
@@ -1180,7 +1181,6 @@ def _remove_instance(session, instance_id: str, actor: str, user_id: str) -> Lis
             change_reason="instance removed",
         )
         session.delete(row)
-    # Its Integration Health record (and any facts read for it) goes with it.
     session.query(SourceHealth).filter_by(source_id=instance_id).delete()
     delete_tool_classes(session, f"{instance_id}_", actor)
     # Only what the store holds: a value from the environment is not the instance's.
@@ -1261,28 +1261,6 @@ def _new_instances(
     return created
 
 
-def _refuse_metrics_endpoint(
-    integration_id: str, raw: Dict[str, Any], stored: Dict[str, Any]
-) -> None:
-    """400 when a metrics endpoint's settings cannot be saved (#5653): its URL
-    (checked when new or changed), its metric list, its interval, or a token
-    with a URL that is not https."""
-    from core.integrations.metrics_endpoint.client import save_refusal
-
-    key = secret_fields_for(integration_id).get("token")
-    url = str(raw.get("url") or "").strip()
-    refused = save_refusal(
-        raw,
-        stored_token=bool(key and get_secret(key)),
-        url_changed=not stored or url != str(stored.get("url") or "").strip(),
-    )
-    if refused:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Integration '{integration_id}' cannot be saved: {refused}.",
-        )
-
-
 def _no_copy_reason(current_user: User) -> Optional[str]:
     """Why a new instance's classes and bindings would not be copied: the rule
     for loosening a tool's class (PUT /api/v1/autonomy/tools/{name})."""
@@ -1327,9 +1305,8 @@ def _copy_instance_classes(
     says they are not copied; then its tools ask first."""
     out: Dict[str, Any] = {}
     for instance_id, base in created.items():
-        if launches_nothing(base):
-            out[instance_id] = {"classes": 0, "bindings": 0}  # it has no tools
-            continue
+        if serverless(base):
+            continue  # launches nothing: no tools to copy
         if why:
             out[instance_id] = {"classes": 0, "bindings": 0, "not_copied": why}
             continue
@@ -1497,10 +1474,21 @@ def set_integrations_config(
                     detail="Splunk (Official MCP): the URL must be https with a host.",
                 )
         stored = config_service.get_integration_config(integration_id) or {}
-        if "metrics-endpoint" in (integration_id, base_of(integration_id)):
-            _refuse_metrics_endpoint(
-                integration_id, raw_config or {}, stored.get("config") or {}
-            )
+        if METRICS_ENDPOINT.id in (integration_id, base_of(integration_id)):
+            # Only a change is checked: a toggle re-saves every row, and an
+            # endpoint that has gone away must not block that.
+            saved = stored.get("config") or {}
+            asked = raw_config or {}
+            token = secret_fields_for(integration_id)["token"]
+            if asked.get("token") or any(
+                asked.get(f) != saved.get(f)
+                for f in ("url", "interval_seconds", "metric_names")
+            ):
+                reason = metrics_client.refusal(
+                    asked, stored_token=bool(get_secret(token))
+                )
+                if reason:
+                    raise HTTPException(status_code=400, detail=reason)
         missing = credentials_to_resupply(
             integration_id, stored.get("config") or {}, raw_config or {}
         )

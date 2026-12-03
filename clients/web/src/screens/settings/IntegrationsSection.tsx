@@ -13,7 +13,7 @@ import {
   MCP_CATEGORIES,
   SERVER_DESCRIPTIONS,
   baseServerOf,
-  getIntegrationForServer,
+  isServerless,
   logoForServer,
   serverForIntegration,
   serverTitle,
@@ -147,20 +147,6 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     else notify('err', `Could not start ${displayName(name)}${res.error ? `: ${res.error}` : ''}.`)
   }
 
-  // no server (#5653): the integration's own switch is the row's only one
-  const onToggleIntegration = async (name: string, id: string, want: boolean) => {
-    setBusy(name)
-    try {
-      await setIntegrationEnabled(id, want)
-      health.reload()
-      notify('ok', `${displayName(name)} ${want ? 'enabled' : 'disabled'}.`)
-    } catch (e) {
-      notify('err', `Could not ${want ? 'enable' : 'disable'} ${displayName(name)}: ${extractApiError(e, 'request failed')}.`)
-    } finally {
-      setBusy(null)
-    }
-  }
-
   // a server waiting on setup: the fetch restarts it once its rules are on disk
   const onFetchRules = async (name: string) => {
     setBusy(name)
@@ -183,12 +169,9 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     setBusy(name)
     try {
       await configApi.deleteIntegration(name)
-      notify(
-        'ok',
-        getIntegrationForServer(name, instances)?.serverless
-          ? `${displayName(name)} removed: its settings, stored credentials, on/off state and health record were deleted.`
-          : `${displayName(name)} removed: its settings, stored credentials, on/off state and tool classes were deleted, and its server stopped.`,
-      )
+      notify('ok', isServerless(name, instances)
+        ? `${displayName(name)} removed: its settings, stored credentials, on/off state and health record were deleted.`
+        : `${displayName(name)} removed: its settings, stored credentials, on/off state and tool classes were deleted, and its server stopped.`)
     } catch (e) {
       notify('err', `Could not remove ${displayName(name)}: ${extractApiError(e, 'request failed')}.`)
     } finally {
@@ -196,6 +179,19 @@ export default function IntegrationsSection({ notify }: SectionProps) {
       setRemoving(null)
       reload()
     }
+  }
+
+  // a server-less integration's one switch is its own on/off: there is no tool server behind it
+  const onToggleIntegration = async (name: string, id: string, want: boolean) => {
+    setBusy(name)
+    try {
+      await setIntegrationEnabled(id, want)
+      health.reload()
+      notify('ok', `${displayName(name)} ${want ? 'enabled' : 'disabled'}.`)
+    } catch {
+      notify('err', `Could not ${want ? 'enable' : 'disable'} ${displayName(name)}.`)
+    }
+    setBusy(null)
   }
 
   // master: one switch over both gates. An alert source's integration gate is its
@@ -360,10 +356,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
                         {displayName(r.name)}
                       </span>
                       <span className="int-sub">{categoryOf(base(r.name))}</span>
-                      {facts && (
-                        // a metrics endpoint's samples hold to one line; the full text is on hover and focus
-                        <span className={`int-sub int-facts${r.judgement?.record?.facts?.samples ? ' one-line' : ''}`}><Clamp text={facts} /></span>
-                      )}
+                      {facts && <span className="int-sub int-facts"><Clamp text={facts} /></span>}
                     </div>
                   </div>
                 </td>
@@ -453,12 +446,10 @@ export default function IntegrationsSection({ notify }: SectionProps) {
         onConfirm={() => void onRemove()}
         body={
           <>
-            {removing && getIntegrationForServer(removing, instances)?.serverless ? (
-              <>Deletes its settings, stored credentials, on/off state and health record, with the values read from it.</>
-            ) : (
-              <>Deletes its settings, stored credentials, on/off state and <span className="mono">{removing}_</span> tool classes, and stops its server.</>
-            )}
-            The integration it is an instance of is not changed. This cannot be undone.
+            {isServerless(removing ?? '', instances)
+              ? 'Deletes its settings, stored credentials, on/off state and health record, and stops reading it.'
+              : <>Deletes its settings, stored credentials, on/off state and <span className="mono">{removing}_</span> tool classes, and stops its server.</>}
+            {' '}The integration it is an instance of is not changed. This cannot be undone.
           </>
         }
       />
@@ -487,10 +478,6 @@ export default function IntegrationsSection({ notify }: SectionProps) {
             const title = addingInstance ? serverTitle(id, { [id]: wizardFor.id }) : wizardFor.name
             health.reload()
             // the save that created an instance (a later save from the same drawer only edits it)
-            if (created && wizardFor.serverless) {
-              notify('ok', `${title} added. Vigil reads it on its interval; its values show on its row.`)
-              return
-            }
             if (created) {
               // load its server now rather than on the next sources pass
               await mcpApi.reloadServers().catch(() => undefined)
@@ -502,7 +489,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
             const isExtension = wizardFor.fields?.some((f) => f.name === 'connectorUrl')
             if (isExtension) reloadExtensions()
             // no server row, so there is no toggle to point at
-            const notRunning = savedCustomWithoutServer(wizardFor, rows) || !!wizardFor.serverless
+            const notRunning = savedCustomWithoutServer(wizardFor, rows)
             notify(
               'ok',
               isExtension
@@ -535,8 +522,8 @@ function RowToggle({ row, busy, onMcp, onMaster, onIntegration }: {
   onIntegration: (name: string, id: string, want: boolean) => void
 }) {
   const { name, integration, isEnabled, masterOn, masterMixed, extConfigured, collects, saved } = row
-  if (integration?.serverless) {
-    return <Toggle checked={isEnabled} label={`Toggle ${name}`} disabled={busy === name} onChange={(v) => onIntegration(name, integration.id, v)} />
+  if (row.serverless && integration) {
+    return <Toggle checked={masterOn} label={`Toggle ${name}`} disabled={busy === name} onChange={(v) => onIntegration(name, integration.id, v)} />
   }
   if (collects && integration) {
     return (

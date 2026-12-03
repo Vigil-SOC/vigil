@@ -1,8 +1,8 @@
-"""Metrics endpoint descriptor (#5653): any HTTP endpoint serving Prometheus text.
+"""Metrics endpoint integration descriptor — source of truth for its registry entries.
 
-No MCP server: Vigil reads each instance itself (``services/api/
-metrics_endpoint_facts.py``) and keeps the listed samples as facts on that
-instance's Integration Health record.
+Vigil reads Prometheus text from any URL it is pointed at and keeps the listed
+metrics on the instance's Integration Health record. There is no MCP server: the
+collector in ``services/api/metrics_facts.py`` pulls. Each instance is one URL.
 """
 
 from core.integrations._base.descriptor import (
@@ -11,9 +11,6 @@ from core.integrations._base.descriptor import (
     register_descriptor,
 )
 
-DEFAULT_INTERVAL = 60
-MIN_INTERVAL = 15
-
 METRICS_ENDPOINT = register_descriptor(
     IntegrationDescriptor(
         id="metrics-endpoint",
@@ -21,11 +18,10 @@ METRICS_ENDPOINT = register_descriptor(
         fields=(
             IntegrationField("url"),
             IntegrationField("token", secret=True),
-            IntegrationField(
-                "interval_seconds", value_type="int", default=DEFAULT_INTERVAL
-            ),
+            IntegrationField("interval_seconds", value_type="int", default=60),
+            # Comma-separated exact metric names; only these are kept.
             IntegrationField("metric_names"),
         ),
-        serverless_instances=True,
+        instances=True,
     )
 )

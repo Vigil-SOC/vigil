@@ -1,1 +1,1 @@
-"""metrics-endpoint integration slice: Prometheus text read onto Integration Health (#5653)."""
+"""metrics_endpoint integration slice."""

@@ -2583,31 +2583,23 @@ export interface IntegrationHealthRecord {
   /** returned − stored − filtered − dropped; negative is an accounting error */
   duplicate_window: number | null
   dropped_total: number
-  /** What a collector read from the source itself; OpenCTI only (services/api/opencti_facts.py). */
+  /** What a collector read from the source itself: OpenCTI (services/api/opencti_facts.py) or a metrics endpoint (services/api/metrics_facts.py). */
   facts?: SourceFacts | null
   [key: string]: unknown
-}
-
-/** One sample a metrics endpoint served (#5653); `value` is a string only for NaN and ±Inf. */
-export interface MetricSample {
-  name: string
-  labels: Record<string, string>
-  value: number | string
 }
 
 export interface SourceFacts {
   collected_at: string
   /** the collector's interval: older than two of these and the facts are unknown */
   interval_seconds: number
-  /** OpenCTI's facts (#5071) */
   version?: string | null
   newest_intel_at?: string | null
   queue_messages_total?: number | null
   connectors?: { name: string; active: boolean; queue_messages: number }[] | null
   /** facts the token could not read, each with a plain reason */
   missing?: { fact: string; reason: string }[]
-  /** a metrics endpoint's kept samples (#5653) */
-  samples?: MetricSample[]
+  /** a metrics endpoint's kept samples; value is null for NaN or infinity */
+  samples?: { name: string; labels: Record<string, string>; value: number | null }[]
 }
 
 export interface IntegrationHealthResponse {

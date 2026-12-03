@@ -671,27 +671,22 @@ async def _palo_alto(iid: Optional[str] = None) -> Outcome:
 
 
 async def _metrics_endpoint(iid: Optional[str] = None) -> Outcome:
-    """One read, as the collector makes it; nothing is stored here."""
-    from core.integrations.metrics_endpoint.client import (
-        MetricsReadError,
-        metric_names,
-        read,
-    )
+    from core.integrations.metrics_endpoint import client
 
     config = resolve(METRICS_ENDPOINT, iid)
     absent = missing(config, "url", "metric_names")
     if absent:
         return _absent(absent)
     try:
-        samples = await read(config)
-    except MetricsReadError as exc:
-        return failed(f"Metrics endpoint: {exc}", exc=exc)
-    listed = metric_names(config["metric_names"])
-    found = {s["name"] for s in samples}
-    return True, (
-        f"Metrics endpoint answered: {len(found)} of {len(listed)} listed "
-        f"metric(s) found, {len(samples)} series kept"
-    )
+        samples = await client.read(config)
+    except Exception as exc:  # noqa: BLE001
+        # A fixed line: the endpoint's own text is never shown.
+        if isinstance(exc, client.MetricsError):
+            return failed(f"Metrics endpoint: {exc}", exc=exc)
+        return failed(
+            f"Metrics endpoint could not be read ({type(exc).__name__})", exc=exc
+        )
+    return True, f"Metrics endpoint answered with {len(samples)} listed sample(s)"
 
 
 _CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Outcome]]] = {
@@ -706,8 +701,8 @@ _CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Outcome]]] = {
     MICROSOFT_DEFENDER.id: _defender,
     CROWDSTRIKE.id: _crowdstrike,
     CLOUDFORCE_ONE.id: _cloudforce_one,
-    PALO_ALTO.id: _palo_alto,
     METRICS_ENDPOINT.id: _metrics_endpoint,
+    PALO_ALTO.id: _palo_alto,
 }
 
 
