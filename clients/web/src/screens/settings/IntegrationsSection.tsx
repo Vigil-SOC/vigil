@@ -13,6 +13,7 @@ import {
   MCP_CATEGORIES,
   SERVER_DESCRIPTIONS,
   baseServerOf,
+  isServerless,
   logoForServer,
   serverForIntegration,
   serverTitle,
@@ -168,7 +169,9 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     setBusy(name)
     try {
       await configApi.deleteIntegration(name)
-      notify('ok', `${displayName(name)} removed: its settings, stored credentials, on/off state and tool classes were deleted, and its server stopped.`)
+      notify('ok', isServerless(name, instances)
+        ? `${displayName(name)} removed: its settings, stored credentials, on/off state and health record were deleted.`
+        : `${displayName(name)} removed: its settings, stored credentials, on/off state and tool classes were deleted, and its server stopped.`)
     } catch (e) {
       notify('err', `Could not remove ${displayName(name)}: ${extractApiError(e, 'request failed')}.`)
     } finally {
@@ -176,6 +179,19 @@ export default function IntegrationsSection({ notify }: SectionProps) {
       setRemoving(null)
       reload()
     }
+  }
+
+  // a server-less integration's one switch is its own on/off: there is no tool server behind it
+  const onToggleIntegration = async (name: string, id: string, want: boolean) => {
+    setBusy(name)
+    try {
+      await setIntegrationEnabled(id, want)
+      health.reload()
+      notify('ok', `${displayName(name)} ${want ? 'enabled' : 'disabled'}.`)
+    } catch {
+      notify('err', `Could not ${want ? 'enable' : 'disable'} ${displayName(name)}.`)
+    }
+    setBusy(null)
   }
 
   // master: one switch over both gates. An alert source's integration gate is its
@@ -360,7 +376,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
                 </td>
                 <td className="col-low"><Clamp text={SERVER_DESCRIPTIONS.get(base(r.name)) || r.integration?.description || (r.judgement?.kind === 'mcp_source' ? 'Declared source: see Declared sources below.' : 'Custom MCP integration.')} /></td>
                 <td className={r.level === 'poor' ? 'int-note poor' : 'int-note'}><Clamp text={r.note} /></td>
-                <td><RowToggle row={r} busy={busy} onMcp={onToggleMcp} onMaster={onToggleMaster} /></td>
+                <td><RowToggle row={r} busy={busy} onMcp={onToggleMcp} onMaster={onToggleMaster} onIntegration={onToggleIntegration} /></td>
                 <td className="col-act">
                   {r.setupAction === FETCH_RULES ? (
                     <button className="btn primary int-act" disabled={busy === r.name} onClick={() => void onFetchRules(r.name)}>
@@ -430,8 +446,10 @@ export default function IntegrationsSection({ notify }: SectionProps) {
         onConfirm={() => void onRemove()}
         body={
           <>
-            Deletes its settings, stored credentials, on/off state and <span className="mono">{removing}_</span> tool classes, and stops its server.
-            The integration it is an instance of is not changed. This cannot be undone.
+            {isServerless(removing ?? '', instances)
+              ? 'Deletes its settings, stored credentials, on/off state and health record, and stops reading it.'
+              : <>Deletes its settings, stored credentials, on/off state and <span className="mono">{removing}_</span> tool classes, and stops its server.</>}
+            {' '}The integration it is an instance of is not changed. This cannot be undone.
           </>
         }
       />
@@ -496,13 +514,17 @@ function Clamp({ text }: { text: string }) {
 /** On/off. A connector-backed integration is one master switch over two gates:
  * the extension (gate D) and the MCP server / agent tools (gate M). A built-in alert
  * source's switch is the same over its collection and its agent tools. */
-function RowToggle({ row, busy, onMcp, onMaster }: {
+function RowToggle({ row, busy, onMcp, onMaster, onIntegration }: {
   row: ServerRow
   busy: string | null
   onMcp: (name: string, want: boolean) => void
   onMaster: (name: string, id: string, want: boolean, collects?: boolean, saved?: boolean) => void
+  onIntegration: (name: string, id: string, want: boolean) => void
 }) {
   const { name, integration, isEnabled, masterOn, masterMixed, extConfigured, collects, saved } = row
+  if (row.serverless && integration) {
+    return <Toggle checked={masterOn} label={`Toggle ${name}`} disabled={busy === name} onChange={(v) => onIntegration(name, integration.id, v)} />
+  }
   if (collects && integration) {
     return (
       <Toggle
