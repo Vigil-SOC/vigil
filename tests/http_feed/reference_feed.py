@@ -166,6 +166,7 @@ def main() -> None:
     Handler.token = args.token
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(args.cert, args.key)
     server.socket = ctx.wrap_socket(server.socket, server_side=True)
     print(f"reference feed on https://{args.host}:{args.port}/feed", flush=True)
