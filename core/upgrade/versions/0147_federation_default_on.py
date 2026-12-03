@@ -2,10 +2,13 @@
 
 Sets ``federation.settings`` to enabled and enables the ``federation_sources`` row
 of every source whose integration is switched on, creating a missing row. A row
-already on keeps its settings and cursor. A row switched on here resumes from
-the newest finding stored from that source, no more than an hour back, so the
-time the daemon was down is read; with none stored the cursor stays empty, which
-starts from now. Each change is audited with actor ``system``. Chains after
+switched on here resumes from the newest finding stored from that source, no
+more than an hour back and never later than now, so the time the daemon was down
+is read; with none stored the cursor stays empty, which starts from now. A row
+already on keeps its settings; it keeps its cursor too when the switch was
+already on, but when the switch was off the legacy loop polled that source and
+the row's cursor is stale, so it gets the same catch-up cursor. Each change is
+audited with actor ``system``. Chains after
 ``0146_aad_service_principal_read``.
 """
 
@@ -82,12 +85,14 @@ def _catch_up_cursor(conn, source_id: str) -> dict:
     ).scalar()
     if newest is None:
         return {}
-    # Naive UTC, the form the adapters store (cursor_at).
-    floor = datetime.now(timezone.utc).replace(tzinfo=None) - _CATCH_UP
-    return {"last_poll_at": max(newest, floor).isoformat()}
+    # Naive UTC, the form the adapters store (cursor_at). findings.timestamp is
+    # the vendor's clock, so cap at now: a later cursor reads an empty window.
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    return {"last_poll_at": min(max(newest, now - _CATCH_UP), now).isoformat()}
 
 
-def _switch_on_global(conn, ready: bool) -> None:
+def _switch_on_global(conn, ready: bool) -> bool:
+    """Switch the master switch on; True when it was off (or unset)."""
     old = conn.execute(
         text("SELECT value FROM system_config WHERE key = :key"), {"key": _GLOBAL_KEY}
     ).scalar()
@@ -102,7 +107,7 @@ def _switch_on_global(conn, ready: bool) -> None:
             {"key": _GLOBAL_KEY, "value": json.dumps(new), "actor": trail.SYSTEM},
         )
     elif old.get("enabled", True):
-        return
+        return False
     else:
         new = {**old, "enabled": True}
         conn.execute(
@@ -113,11 +118,12 @@ def _switch_on_global(conn, ready: bool) -> None:
             {"key": _GLOBAL_KEY, "value": json.dumps(new), "actor": trail.SYSTEM},
         )
     _audit(conn, ready, _GLOBAL_KEY, "create" if old is None else "update", old, new)
+    return True
 
 
 def switch_on(conn) -> None:
     ready = trail.in_use(conn)
-    _switch_on_global(conn, ready)
+    was_off = _switch_on_global(conn, ready)
     on = {
         row[0]
         for row in conn.execute(
@@ -129,14 +135,34 @@ def switch_on(conn) -> None:
             continue
         row = conn.execute(
             text(
-                "SELECT enabled, interval_seconds, max_items, min_severity "
+                "SELECT enabled, interval_seconds, max_items, min_severity, cursor "
                 "FROM federation_sources WHERE source_id = :id"
             ),
             {"id": source_id},
         ).first()
+        if row is not None and row.enabled and not was_off:
+            continue  # an install already running federation keeps its cursor
+        catch_up = _catch_up_cursor(conn, source_id)
+        cursor = json.dumps(catch_up)
         if row is not None and row.enabled:
+            # On while the switch was off: the legacy loop polled it, so the
+            # row's cursor is stale. Only the cursor changes.
+            conn.execute(
+                text(
+                    "UPDATE federation_sources SET cursor = CAST(:cursor AS jsonb), "
+                    "updated_at = now() WHERE source_id = :id"
+                ),
+                {"id": source_id, "cursor": cursor},
+            )
+            _audit(
+                conn,
+                ready,
+                f"federation.source:{source_id}",
+                "update",
+                {"cursor": row.cursor},
+                {"cursor": catch_up},
+            )
             continue
-        cursor = json.dumps(_catch_up_cursor(conn, source_id))
         if row is None:
             conn.execute(
                 text(
