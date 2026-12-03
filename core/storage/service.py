@@ -43,6 +43,7 @@ from core.storage.case_insert import insert_case
 from core.storage.case_repository import CASE_FINDING_IDS_ONLY, CaseRepository
 from core.storage.connection import get_db_manager
 from core.storage.intake_return import return_removed_findings
+from core.storage.ip_address import normalize_ip
 from core.storage.ip_exclusion_repository import exclusion_view_filter
 from core.storage.models import (
     LIVE_INVESTIGATION_STATUSES,
@@ -426,11 +427,20 @@ def _finding_filters(
         if not term:
             continue
         pattern = f"%{term}%"
+        address = normalize_ip(term)
         filters.append(
             or_(
                 Finding.finding_id.ilike(pattern),
                 Finding.description.ilike(pattern),
-                cast(Finding.entity_context, Text).ilike(pattern),
+                # A whole address shares its trigrams with most other addresses,
+                # so the text index narrows little and most of a large table is
+                # rechecked. The ip_addresses index finds the address itself.
+                # Left bare: wrapped in a function, that index is not used.
+                (
+                    Finding.ip_addresses.contains([address])
+                    if address
+                    else cast(Finding.entity_context, Text).ilike(pattern)
+                ),
             )
         )
     exclusion_filter = exclusion_view_filter(exclusions)
@@ -796,7 +806,9 @@ class DatabaseService:
             min_anomaly_score: Minimum anomaly score
             state: ``open``, ``dismissed`` or ``resolved`` (FINDING_STATES); None is all
             search_query: Terms (split on whitespace/commas) that must all match
-                finding_id, description or entity_context
+                finding_id, description or entity_context. A term that is one
+                whole IP address matches ip_addresses exactly instead of
+                entity_context as text
             limit: Maximum number of results
             offset: Offset for pagination
             sort_by: Column to sort by (timestamp, anomaly_score, severity, created_at)

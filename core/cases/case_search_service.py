@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from core.auth.permissions import case_read_clause
 from core.cases.assignee import with_owner_state
 from core.storage.case_repository import CaseRepository
+from core.storage.ip_address import normalize_ip
 from core.storage.models import (
     Case,
     CaseComment,
@@ -229,6 +230,7 @@ class CaseSearchService:
             reader may not read are left out
         """
         pattern = f"%{ioc_value}%"
+        address = normalize_ip(ioc_value)
         with unit_of_work(session) as session:
             query = session.query(CaseIOC.case_id).filter(CaseIOC.value.ilike(pattern))
 
@@ -244,7 +246,11 @@ class CaseSearchService:
                 linked = session.execute(
                     select(case_findings.c.case_id)
                     .join(Finding, Finding.finding_id == case_findings.c.finding_id)
-                    .where(cast(Finding.entity_context, Text).ilike(pattern))
+                    .where(
+                        Finding.ip_addresses.contains([address])
+                        if address
+                        else cast(Finding.entity_context, Text).ilike(pattern)
+                    )
                     .distinct()
                 )
                 case_ids.update(linked.scalars())
