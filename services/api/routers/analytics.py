@@ -44,6 +44,21 @@ ROUTER_META = RouterMeta(
 ai_insights_service = AIInsightsService()
 
 
+@router.get("/analytics/agreement")
+async def get_analytics_agreement(
+    time_range: str = Query("7d", pattern="^(24h|7d|30d|all)$"),
+    *,
+    db: UnitOfWorkSession,
+) -> Dict[str, Any]:
+    """The agent_agreement block of GET /analytics, alone.
+
+    For the screens that read only this block, so they do not pay for the
+    findings aggregations.
+    """
+    start_time, end_time = get_time_range(time_range)
+    return await get_agent_agreement(db, start_time, end_time)
+
+
 @router.get("/analytics")
 async def get_analytics(
     time_range: str = Query("7d", pattern="^(24h|7d|30d|all)$"),

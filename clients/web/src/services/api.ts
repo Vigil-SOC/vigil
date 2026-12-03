@@ -1174,14 +1174,14 @@ export interface AgentAgreement {
 }
 
 export const analyticsApi = {
-  /** The agent_agreement block of GET /analytics; the route returns an untyped dict, so only this part is typed. */
+  /** GET /analytics/agreement; the route returns an untyped dict, so the block is typed here. */
   getAgreement: (timeRange: '24h' | '7d' | '30d' | 'all' = '30d') =>
     api
-      .get<{ agent_agreement?: Partial<AgentAgreement> }>('/analytics', { params: { time_range: timeRange } })
+      .get<Partial<AgentAgreement>>('/analytics/agreement', { params: { time_range: timeRange } })
       .then((res): AgentAgreement => ({
-        overall: res.data.agent_agreement?.overall,
-        by_workflow: res.data.agent_agreement?.by_workflow ?? [],
-        step_scores: res.data.agent_agreement?.step_scores ?? {},
+        overall: res.data.overall,
+        by_workflow: res.data.by_workflow ?? [],
+        step_scores: res.data.step_scores ?? {},
       })),
 }
 
