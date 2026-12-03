@@ -353,6 +353,8 @@ def _filtered(
 
 # (intake_id, finding_id, state): an alert may have no intake row, and its state is the shared rule's.
 RowKey = tuple[Optional[int], Optional[str], str]
+# (kind, state, source, rows): one group of the triage rows.
+Group = tuple[str, str, str, int]
 
 
 def _page_keys(
@@ -363,27 +365,41 @@ def _page_keys(
     state: Optional[str],
     now: datetime,
     config: OrchestratorConfig,
+    groups: list[Group],
 ) -> tuple[list[RowKey], int]:
     """``(intake_id, finding_id, state)`` of the rows shown, in order, and how many rows match."""
-    matched = _filtered(
-        session.query(func.count()).select_from(rows), rows, kind, source, state
-    ).scalar()
+    # The filters are equalities on the grouped columns, so the grouped counts
+    # already hold how many rows match; counting again would read every row.
+    matching = [
+        (row_state, n)
+        for row_kind, row_state, row_source, n in groups
+        if (not kind or row_kind == kind)
+        and (not state or row_state == state)
+        and (not source or row_source == source)
+    ]
+    matched = sum(n for _, n in matching)
     # Every queued row, with only what rank_intake_row reads; never ORDER BY severity.
+    # Not read at all when the counts say no matching row is queued.
+    queued_rows = (
+        _filtered(
+            session.query(
+                rows.c.intake_id,
+                rows.c.kind,
+                rows.c.priority,
+                rows.c.created_at,
+                rows.c.finding_id,
+                rows.c.severity,
+            ).filter(rows.c.state == "queued"),
+            rows,
+            kind,
+            source,
+            state,
+        ).order_by(rows.c.intake_id)
+        if any(row_state == "queued" for row_state, _ in matching)
+        else ()
+    )
     queued = []
-    for row_id, row_kind, priority, created, finding_id, severity in _filtered(
-        session.query(
-            rows.c.intake_id,
-            rows.c.kind,
-            rows.c.priority,
-            rows.c.created_at,
-            rows.c.finding_id,
-            rows.c.severity,
-        ).filter(rows.c.state == "queued"),
-        rows,
-        kind,
-        source,
-        state,
-    ).order_by(rows.c.intake_id):
+    for row_id, row_kind, priority, created, finding_id, severity in queued_rows:
         row = {
             "id": row_id,
             "kind": row_kind,
@@ -791,15 +807,23 @@ def _present(
     }
 
 
-def _counts(session, rows) -> dict:
+def _groups(session, rows) -> list[Group]:
+    """Row counts by kind, state, and source: the one read every count comes from."""
+    return [
+        (kind, state, name, n)
+        for kind, state, name, n in session.query(
+            rows.c.kind, rows.c.state, rows.c.source, func.count()
+        ).group_by(rows.c.kind, rows.c.state, rows.c.source)
+    ]
+
+
+def _counts(groups: list[Group]) -> dict:
     """Every row by kind, source, and state, before filters and the cap."""
     kinds: dict[str, int] = {}
     sources: dict[str, int] = {}
     states: dict[str, int] = {}
     total = 0
-    for kind, state, name, n in session.query(
-        rows.c.kind, rows.c.state, rows.c.source, func.count()
-    ).group_by(rows.c.kind, rows.c.state, rows.c.source):
+    for kind, state, name, n in groups:
         total += n
         kinds[kind] = kinds.get(kind, 0) + n
         states[state] = states.get(state, 0) + n
@@ -807,7 +831,7 @@ def _counts(session, rows) -> dict:
     return {"total": total, "kind": kinds, "source": sources, "state": states}
 
 
-def _strip(session, rows, counts: dict, day: Optional[date]) -> dict:
+def _strip(session, groups: list[Group], counts: dict, day: Optional[date]) -> dict:
     """The strip for one UTC day, or every row when ``day`` is None."""
     # A row the gate wrote down and never offered is not an offer it could pick up.
     picked = session.query(
@@ -830,11 +854,8 @@ def _strip(session, rows, counts: dict, day: Optional[date]) -> dict:
     denominator, numerator = picked.one()
     cases = cases.scalar()
     # Alerts only, as Overview counts them; queued schedule and ask rows go in the sub-line.
-    waiting = (
-        session.query(func.count())
-        .select_from(rows)
-        .filter(rows.c.kind == "detection", rows.c.state == "queued")
-        .scalar()
+    waiting = sum(
+        n for kind, state, _, n in groups if kind == "detection" and state == "queued"
     )
     return {
         "picked_up": {
@@ -1064,9 +1085,12 @@ def triage_payload(
         # decided queries would otherwise be listed twice.
         session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         rows = _rows(session, bound)
-        counts = _counts(session, rows)
-        strip = _strip(session, rows, counts, bound)
-        keys, matched = _page_keys(session, rows, kind, source, state, now, config)
+        groups = _groups(session, rows)
+        counts = _counts(groups)
+        strip = _strip(session, groups, counts, bound)
+        keys, matched = _page_keys(
+            session, rows, kind, source, state, now, config, groups
+        )
         shown, findings, workflows, case_ids = _load(session, keys)
     link_configs: dict[str, dict[str, str]] = {}
     presented = []
