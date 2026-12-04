@@ -24,6 +24,7 @@ import { ContainmentTargets } from '../../shared/containment'
 import { StepScore } from '../../shared/StepScore'
 import { canApprove, chosenCandidate, containmentOf, undoable, type Containment } from '../../shared/containmentRead'
 import { CaseContainments } from './CaseContainments'
+import { RunModal, type RunSeed } from '../workflows/WorkflowsScreen'
 import { Icon } from '../../shared/icons'
 import { useToast } from '../../shell/toast'
 import { useFusedDecision } from '../../shell/useFusedDecision'
@@ -744,6 +745,8 @@ interface RunRead {
   row: RunMeta | null
   phase: Phase
   stepScore: Record<string, unknown> | null
+  /** The execute request's parameters as sent: what running it again starts from. */
+  trigger: Record<string, unknown> | null
 }
 
 /** Reads one run on the case on Watch a run's interval while it is in flight, and reports each read up. Renders nothing. */
@@ -772,7 +775,8 @@ function RunReader({ runId, evidenceLimit, onRead, onLoader, onSettled, onReread
   const row = useMemo(() => readRun(detail), [detail])
   const phase: Phase = detail ? 'ready' : run.dphase === 'error' ? 'error' : 'loading'
   const stepScore = detail?.step_score ?? null
-  useEffect(() => onRead(runId, { fold, row, phase, stepScore }), [runId, fold, row, phase, stepScore, onRead])
+  const trigger = detail?.trigger_context ?? null
+  useEffect(() => onRead(runId, { fold, row, phase, stepScore, trigger }), [runId, fold, row, phase, stepScore, trigger, onRead])
   useEffect(() => () => onRead(runId, null), [runId, onRead])
   const seen = useRef<string | null>(null)
   useEffect(() => {
@@ -940,7 +944,9 @@ function NowCard({ fold, phase, watch }: { fold: RunFold | null; phase: Phase; w
 
 /** A run that is not going on: paused or stopped, with the one-line why and the raw text behind the ⓘ.
  *  A hunt stopped at a limit takes Keep going here too, before the queue has listed it. */
-function StoppedCard({ stopped, runId, watch }: { stopped: StoppedRun; runId: string | null; watch: ReactNode }) {
+function StoppedCard({ stopped, runId, watch, onRunAgain }: { stopped: StoppedRun; runId: string | null; watch: ReactNode; onRunAgain?: () => void }) {
+  // A run that ended (not one parked or paused, which can still wake) can be started afresh from its own inputs.
+  const again = stopped.state === 'stopped' && !stopped.atLimit && onRunAgain
   return (
     <section className="case-stopped" aria-label="Run state">
       <div className="stopped-line">
@@ -950,9 +956,10 @@ function StoppedCard({ stopped, runId, watch }: { stopped: StoppedRun; runId: st
         {watch}
       </div>
       {stopped.atLimit && runId && <KeepGoingRow runId={runId} />}
-      {stopped.cause && !stopped.atLimit && (
+      {((stopped.cause && !stopped.atLimit) || again) && (
         <div className="needs-actions needs-keep-going">
-          <StopAction cause={stopped.cause} className="btn neutral" />
+          {stopped.cause && !stopped.atLimit && <StopAction cause={stopped.cause} className="btn neutral" />}
+          {again && <button type="button" className="btn neutral" onClick={onRunAgain}>Run investigation again</button>}
         </div>
       )}
     </section>
@@ -1211,6 +1218,9 @@ export function CasePage({
   const [sla, setSla] = useState<{ due: string; health: string } | null>(null)
   const [heldImports, setHeldImports] = useState(0) // imported tickets a Parallel Run held out of this case's reads
   const [workflowNames, setWorkflowNames] = useState<Record<string, string>>({})
+  // What the run form gates its fields on, per workflow; a workflow not listed cannot be run again from here.
+  const [workflowKinds, setWorkflowKinds] = useState<Record<string, { runKind: string; huntLike: boolean }>>({})
+  const [rerun, setRerun] = useState(false)
   const [rows, setRows] = useState<CaseRecordRow[]>([])
   const [recordPhase, setRecordPhase] = useState<Phase>('loading')
   const [recordError, setRecordError] = useState<string | null>(null)
@@ -1328,6 +1338,7 @@ export function CasePage({
 
   useEffect(() => {
     setTab(landingTab)
+    setRerun(false)
     if (landingTab === 'Evidence') setEvidenceOpened(true)
     setAssessed(null)
     setAskSeed(null)
@@ -1382,7 +1393,7 @@ export function CasePage({
         const { [key]: _gone, ...rest } = held // eslint-disable-line @typescript-eslint/no-unused-vars
         return rest
       }
-      return held[key]?.fold === read.fold && held[key]?.row === read.row && held[key]?.phase === read.phase && held[key]?.stepScore === read.stepScore ? held : { ...held, [key]: read }
+      return held[key]?.fold === read.fold && held[key]?.row === read.row && held[key]?.phase === read.phase && held[key]?.stepScore === read.stepScore && held[key]?.trigger === read.trigger ? held : { ...held, [key]: read }
     })
   }, [])
   const loaders = useRef(new Map<string, () => Promise<void>>())
@@ -1482,8 +1493,10 @@ export function CasePage({
       .listAll()
       .then((res) => {
         if (cancelled) return
-        const list = (res.data?.workflows ?? []) as { id: string; name?: string }[]
+        const list = (res.data?.workflows ?? []) as { id: string; name?: string; run_kind?: string; hunt_like?: boolean }[]
         setWorkflowNames(Object.fromEntries(list.filter((w) => w.name).map((w) => [w.id, w.name as string])))
+        // The same fallbacks as the Workflows screen's mapper.
+        setWorkflowKinds(Object.fromEntries(list.map((w) => [w.id, { runKind: w.run_kind || 'compose', huntLike: w.hunt_like ?? w.run_kind === 'hunt' }])))
       })
       .catch(() => undefined) // the header falls back to the id
     return () => {
@@ -1778,6 +1791,28 @@ export function CasePage({
   // Needs you wins; otherwise a run that is paused or stopped says so over the server's combined state.
   const stopped = closed || needsShown > 0 || answeredHere ? null : stoppedRun(fold, runRow)
   const ended = closed || needsShown > 0 ? null : endedRun(fold, runRow)
+  // Run investigation again (#5672): the stopped run's workflow, prefilled from what its execute was sent.
+  const rerunWf = latest && workflowKinds[latest.workflow_id]
+    ? { id: latest.workflow_id, name: workflowNames[latest.workflow_id] || latest.workflow_id, ...workflowKinds[latest.workflow_id] }
+    : null
+  const canRunAgain = !!rerunWf && hasPermission('ai_chat.use')
+  const rerunSeed = (): RunSeed => {
+    const t = (runId ? reads[runId]?.trigger : null) ?? {}
+    const subjects = t.hypothesis_subjects && typeof t.hypothesis_subjects === 'object'
+      ? Object.fromEntries(Object.entries(t.hypothesis_subjects as Record<string, unknown>)
+          .map(([line, keys]) => [line, Array.isArray(keys) ? keys.map(String) : []]))
+      : undefined
+    const num = (v: unknown) => (typeof v === 'number' ? v : undefined)
+    return {
+      caseId: id,
+      hypothesis: typeof t.hypothesis === 'string' ? t.hypothesis : undefined,
+      subjects,
+      iterations: num(t.iterations),
+      maxCost: num(t.max_cost_usd),
+      maxWall: num(t.max_wall_minutes),
+      reported: stopped?.raw || stopped?.line,
+    }
+  }
   const report = runReport(fold)
   // The newest run's stored dismissal score with one of these checks, as its RunReader read it.
   const dismissal = (checks: string[]) =>
@@ -2017,7 +2052,17 @@ export function CasePage({
                 {startedCard}
                 {running && <NowCard fold={fold} phase={foldPhase} watch={watch} />}
                 {answeredHere && needsShown === 0 && <AnsweredCard answer={answer} watch={watch} />}
-                {stopped && <StoppedCard stopped={stopped} runId={runId} watch={watch} />}
+                {stopped && <StoppedCard stopped={stopped} runId={runId} watch={watch} onRunAgain={canRunAgain ? () => setRerun(true) : undefined} />}
+                {rerun && rerunWf && (
+                  <RunModal
+                    wf={rerunWf}
+                    seed={rerunSeed()}
+                    onStarted={() => { setRerun(false); onRefresh?.() }}
+                    // The new run is attached to this case and becomes its primary run; re-reading the case follows it.
+                    onWatch={() => { setRerun(false); onRefresh?.() }}
+                    onClose={() => setRerun(false)}
+                  />
+                )}
                 {ended && <OutcomeCard ended={ended} watch={watch} onAsk={(text) => setAskSeed({ id, seed: { text } })} />}
                 {heldScore && (
                   <section className="case-stopped" aria-label="Left open">

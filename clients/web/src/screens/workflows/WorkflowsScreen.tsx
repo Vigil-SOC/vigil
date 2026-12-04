@@ -999,28 +999,46 @@ function CoveragePanel({ entityKeys, onError, onProposal }: {
   )
 }
 
+/** A stopped run's inputs, carried into the form so running it again needs no retyping (#5672). */
+export interface RunSeed {
+  caseId?: string
+  hypothesis?: string
+  /** Per-claim subject keys, exactly as the run stored them. */
+  subjects?: Record<string, string[]>
+  iterations?: number
+  maxCost?: number
+  maxWall?: number
+  /** What the last run reported, shown read-only above the prefilled fields. */
+  reported?: string
+}
+
+const seeded = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? String(n) : '')
+
 /** Run a workflow — collects a target, starts it on the agent layer, then hands
     off to History, which reports phases, beliefs and anything the run waits on. */
-export function RunModal({ wf, agent = false, onStarted, onWatch, onClose }: {
+export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose }: {
   wf: Pick<Workflow, 'id' | 'name' | 'huntLike' | 'runKind'>
   /** One agent on its own: there is no claim to test, and the run opens straight in Watch it run. */
   agent?: boolean
+  /** The form's starting values; empty without one. */
+  seed?: RunSeed
   onStarted: () => void
   onWatch?: (runId: string) => void
   onClose: () => void
 }) {
   const [findingId, setFindingId] = useState('')
-  const [caseId, setCaseId] = useState('')
+  const [caseId, setCaseId] = useState(seed?.caseId ?? '')
   const [context, setContext] = useState('')
-  const [hypothesis, setHypothesis] = useState('')
-  const [subjects, setSubjects] = useState<Record<string, string>>({})
+  const [hypothesis, setHypothesis] = useState(seed?.hypothesis ?? '')
+  const [subjects, setSubjects] = useState<Record<string, string>>(() =>
+    Object.fromEntries(Object.entries(seed?.subjects ?? {}).map(([line, keys]) => [line, keys.join(', ')])))
   const [approve, setApprove] = useState(false)
   const [restricted, setRestricted] = useState(false)
   const [leadNote, setLeadNote] = useState<string | null>(null) // why the finding gave no proposal
   const [leading, setLeading] = useState(false)
-  const [iterations, setIterations] = useState('')
-  const [maxCost, setMaxCost] = useState('')
-  const [maxWall, setMaxWall] = useState('')
+  const [iterations, setIterations] = useState(seeded(seed?.iterations))
+  const [maxCost, setMaxCost] = useState(seeded(seed?.maxCost))
+  const [maxWall, setMaxWall] = useState(seeded(seed?.maxWall))
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [startedId, setStartedId] = useState<string | null>(null) // watched in place, rather than closing
@@ -1189,6 +1207,12 @@ export function RunModal({ wf, agent = false, onStarted, onWatch, onClose }: {
           ? `Pick an alert or a case for ${wf.name} to work on, with its own tools. Anything that would change something outside Vigil still asks a person first.`
           : 'Provide at least one target, then start the run — the agents work it on the server and History reports where it got to. A finding or case gives the run something to work from, and the report comes back onto the case you pick. A run that tests beliefs takes what you state: each line of Hypothesis goes on the board as its own, and the benign explanation goes up beside them as the claim to beat.'}</p>
         {error && <div className="text-[12.5px] leading-[1.5]" style={{ color: 'var(--crit)' }}>{error}</div>}
+        {seed?.reported && (
+          <div className="run-reported text-[12.5px] leading-[1.5]">
+            <b>What the last run reported</b>
+            <span>{seed.reported}</span>
+          </div>
+        )}
         {isHuntLike && limits?.roles_note && (
           <div className="text-[12.5px] leading-[1.5]" style={{ color: 'var(--high)' }}>{limits.roles_note}</div>
         )}
