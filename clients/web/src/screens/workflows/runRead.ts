@@ -257,6 +257,8 @@ interface HuntCall {
   iteration?: number
   /** How the call failed; absent when it did not, and from an older agent service. */
   failed?: CallFailure
+  /** A command's exit code (read_case_shell); absent when the call ran none, and from an older agent service. */
+  exit_code?: number
 }
 interface HuntBudgets {
   max_iterations: number
@@ -407,7 +409,7 @@ function decisionsOf(raw: unknown[]): InvestigateDecisionView[] {
   })
 }
 
-const FAILURES: readonly string[] = ['timeout', 'unavailable', 'backend_error', 'refused', 'invalid_args']
+const FAILURES: readonly string[] = ['timeout', 'unavailable', 'backend_error', 'refused', 'denied', 'invalid_args']
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 
 /** Unknown entry kinds are dropped, so a newer agent service cannot break the page. */
@@ -503,8 +505,20 @@ export function callLine(call: unknown): { tool: string; rest: string } {
 
 /** How a journaled call failed, if it did. No status is stored: a failed call's
  *  result is the wrapped text `failed: <kind> -- <detail>` (core/security.ts). */
-export type CallFailure = 'timeout' | 'unavailable' | 'backend_error' | 'refused' | 'invalid_args'
-const FAILED_CALL = /^(?:<vigil:tool_result[^>]*>\s*)?failed: (timeout|unavailable|backend_error|refused|invalid_args) -- /
+export type CallFailure = 'timeout' | 'unavailable' | 'backend_error' | 'refused' | 'denied' | 'invalid_args'
+const FAILED_CALL = /^(?:<vigil:tool_result[^>]*>\s*)?failed: (timeout|unavailable|backend_error|refused|denied|invalid_args) -- /
+// read_case_shell's exit code leads its payload, so a result cut short still carries it
+const EXIT_CODE = /"exit_code":\s*(-?\d+)/
+
+/** The exit code of a command an ok call ran; null when it ran none or failed. */
+export function callExitCode(call: unknown): number | null {
+  const rec = call as { tool?: unknown; result?: unknown } | null
+  const result = rec?.result
+  // only the case shell's own payload: a log row can carry an exit_code field of its own
+  if (rec?.tool !== 'read_case_shell' || typeof result !== 'string' || FAILED_CALL.test(result)) return null
+  const code = EXIT_CODE.exec(result)?.[1]
+  return code === undefined ? null : Number(code)
+}
 
 export function callFailure(call: unknown): CallFailure | null {
   const result = (call as { result?: unknown } | null)?.result

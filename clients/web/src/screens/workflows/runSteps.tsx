@@ -5,7 +5,7 @@ import { Icon } from '../../shared/icons'
 import { STOP_CAUSES, stopCauseOf } from '../../shared/stopCause'
 import { utcClock as hhmm } from '../../shared/utc'
 import {
-  callFailure, callLine, fmtDuration, moveWord, shownStatus,
+  callExitCode, callFailure, callLine, fmtDuration, moveWord, shownStatus,
   type CallFailure, type HuntView, type InvestigateDecisionView, type RootCauseEntry, type WfRunDetail,
 } from './runRead'
 import { Prose } from './WatchPanels'
@@ -34,8 +34,11 @@ export interface CallRow {
   rows?: number
   durationMs: number | null
   failure: CallFailure | null
+  /** A command the call ran and its exit code; null when it ran none. */
+  exitCode?: number | null
 }
-export type Mark = 'done' | 'failed' | 'running' | 'warn' | 'paused' | 'stopped' | 'pending'
+/** `caution`: a call timed out or its command exited nonzero. `warn` is only a run that needs a person. */
+export type Mark = 'done' | 'failed' | 'caution' | 'running' | 'warn' | 'paused' | 'stopped' | 'pending'
 /** Why the run is not working right now, though its steps may be on screen. */
 export interface Halt { kind: 'needs_you' | 'paused' | 'failed' | 'cancelled' | 'rejected'; reason: string }
 export const HUNT_LIKE_RUN_KINDS = ['hunt', 'adjudicate']
@@ -74,7 +77,7 @@ export function huntSteps(hunt: HuntView): Step[] {
     rationale: m.rationale,
     calls: tied
       ? calls.filter((c) => c.iteration === m.iteration)
-          .map((c) => ({ tool: c.tool, length: c.result_length, durationMs: c.duration_ms ?? null, failure: c.failed ?? null }))
+          .map((c) => ({ tool: c.tool, length: c.result_length, durationMs: c.duration_ms ?? null, failure: c.failed ?? null, exitCode: c.exit_code ?? null }))
       : null,
   }))
 }
@@ -96,6 +99,7 @@ export function investigateSteps(decisions: InvestigateDecisionView[]): Step[] {
         length: typeof rec.result === 'string' ? rec.result.length : null,
         durationMs: typeof rec.duration_ms === 'number' ? rec.duration_ms : null,
         failure: callFailure(call),
+        exitCode: callExitCode(call),
       }
     }),
   }))
@@ -120,17 +124,36 @@ export function rootCauseSteps(entries: RootCauseEntry[]): Step[] {
   }))
 }
 
+const isFailed = (c: CallRow) => c.failure !== null && c.failure !== 'timeout'
+const isCaution = (c: CallRow) => c.failure === 'timeout' || (c.failure === null && !!c.exitCode)
+
 /** No status is stored per decision, so the mark comes from where the cursor is. A run that
- *  has stopped marks its newest step, and that wins. Calls that partly failed leave a step
- *  done (the call rows show them); only a search entry, which is one call, fails with it. */
+ *  has stopped marks its newest step, and that wins. Past that the step's own calls decide, worst wins. */
 export function markOf(i: number, cursor: number, step: Step, newest: boolean, live: boolean, halt: Halt | null): Mark {
   if (i > cursor) return 'pending'
   if (newest && halt) return HALT_MARK[halt.kind]
   if (live && newest) return 'running'
-  return step.entry && step.calls?.some((c) => c.failure) ? 'failed' : 'done'
+  const calls = step.calls ?? []
+  // a root-cause search is its one call, so any failure of it, a timeout too, fails the step
+  if (step.entry && calls.some((c) => c.failure)) return 'failed'
+  return calls.some(isFailed) ? 'failed' : calls.some(isCaution) ? 'caution' : 'done'
 }
 
-const MARK_LABEL: Record<Mark, string> = { done: 'Done', failed: 'Failed', running: 'Working on it', warn: 'Needs you', paused: 'Paused', stopped: 'Stopped', pending: 'Not started' }
+/** What went wrong among a step's calls, for its collapsed trace; null when nothing did. */
+function callTrouble(calls: CallRow[]): string | null {
+  const failed = calls.filter(isFailed).length
+  const timedOut = calls.filter((c) => c.failure === 'timeout').length
+  const exited = calls.filter((c) => c.failure === null && !!c.exitCode).length
+  const of = (k: number, what: string) => `${k} of ${calls.length} call${calls.length === 1 ? '' : 's'} ${what}`
+  const parts = [
+    failed ? of(failed, 'failed') : null,
+    timedOut ? of(timedOut, 'timed out') : null,
+    exited ? `${exited} command${exited === 1 ? '' : 's'} exited nonzero` : null,
+  ].filter(Boolean)
+  return parts.length ? parts.join(' · ') : null
+}
+
+const MARK_LABEL: Record<Mark, string> = { done: 'Done', failed: 'Failed', caution: 'Finished with warnings', running: 'Working on it', warn: 'Needs you', paused: 'Paused', stopped: 'Stopped', pending: 'Not started' }
 
 export function StepMark({ mark }: { mark: Mark }) {
   return (
@@ -152,7 +175,7 @@ export function StepMark({ mark }: { mark: Mark }) {
             <path d="M7.8 12.4l2.9 2.9 5.6-5.8" stroke="var(--good)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
           </>
         )}
-        {mark === 'warn' && (
+        {(mark === 'warn' || mark === 'caution') && (
           <>
             <circle cx="12" cy="12" r="9" fill="var(--fair)" fillOpacity="0.14" stroke="var(--fair)" strokeWidth="2" />
             <path d="M12 7.6v5.4M12 16.3v.1" stroke="var(--fair)" strokeWidth="2.4" strokeLinecap="round" />
@@ -186,21 +209,25 @@ const FAILURE_TEXT: Record<CallFailure, string> = {
   unavailable: 'failed · unavailable',
   backend_error: 'failed · backend error',
   refused: 'failed · refused',
+  denied: 'failed · denied',
   invalid_args: 'failed · invalid arguments',
 }
 
 export function CallLine({ call }: { call: CallRow }) {
   // a timeout is a gap in what could be answered, not a defect in the call
-  const color = call.failure === null ? 'var(--good)' : call.failure === 'timeout' ? 'var(--fair)' : 'var(--poor)'
+  // so is a command that ran and exited nonzero: the call worked, what it ran did not
+  const exited = call.failure === null && !!call.exitCode
+  const color = call.failure === null ? (exited ? 'var(--fair)' : 'var(--good)') : call.failure === 'timeout' ? 'var(--fair)' : 'var(--poor)'
   const rows = call.rows === undefined || call.failure !== null ? null : `${call.rows.toLocaleString()} row${call.rows === 1 ? '' : 's'}`
   const meta = [rows, call.length === null ? null : `${call.length.toLocaleString()} chars`, call.durationMs === null ? null : fmtDuration(call.durationMs)]
   return (
     <span className="flex items-start gap-2 text-[12px] leading-[1.45] text-[var(--tx1)]">
-      <span className="inline-flex shrink-0 pt-0.5" style={{ color }}><Icon name={call.failure === null ? 'check' : 'close'} size={12} /></span>
+      <span className="inline-flex shrink-0 pt-0.5" style={{ color }}><Icon name={exited ? 'alert' : call.failure === null ? 'check' : 'close'} size={12} /></span>
       <span className="min-w-0 break-words">
         <span className="font-mono">{call.tool}</span>
         {meta.filter(Boolean).map((m) => <span key={m} className="text-[var(--tx2)]"> · {m}</span>)}
         {call.failure !== null && <span style={{ color }}> · {FAILURE_TEXT[call.failure]}</span>}
+        {exited && <span style={{ color }}> · exit {call.exitCode}</span>}
       </span>
     </span>
   )
@@ -237,8 +264,9 @@ export function EntryBody({ entry, call }: { entry: RootCauseEntry; call: CallRo
 export function Trace({ step, open, onToggle }: { step: Step; open: boolean; onToggle: () => void }) {
   const n = step.calls?.length ?? 0
   // "Thought for Ns" when the record has the lead's time, else the call count
-  const label = step.thoughtMs !== null ? `Thought for ${fmtDuration(step.thoughtMs)}` : n > 0 ? `${n} call${n === 1 ? '' : 's'}` : null
-  if (label === null) return null
+  const base = step.thoughtMs !== null ? `Thought for ${fmtDuration(step.thoughtMs)}` : n > 0 ? `${n} call${n === 1 ? '' : 's'}` : null
+  if (base === null) return null
+  const trouble = callTrouble(step.calls ?? [])
   return (
     <>
       <button
@@ -246,7 +274,8 @@ export function Trace({ step, open, onToggle }: { step: Step; open: boolean; onT
         className="self-start inline-flex items-center gap-1.5 h-[22px] pr-1 rounded-md text-[12px] font-semibold text-[var(--tx2)] hover:text-[var(--tx0)] bg-transparent cursor-pointer"
       >
         <span className="inline-flex text-[var(--tx3)]"><Icon name="sparkle" size={12} /></span>
-        {label}
+        {base}
+        {trouble && <span className="font-normal" style={{ color: step.calls?.some(isFailed) ? 'var(--poor)' : 'var(--fair)' }}>· {trouble}</span>}
         <span className="inline-flex transition-transform" style={{ transform: open ? 'rotate(90deg)' : 'none' }}><Icon name="chevR" size={12} /></span>
       </button>
       {open && (

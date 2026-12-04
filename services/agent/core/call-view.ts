@@ -15,6 +15,8 @@ export interface CallView {
   duration_ms?: number;
   iteration?: number;
   failed?: ToolFailure["kind"];
+  // The exit code of a command the call ran (read_case_shell); absent when the result names none.
+  exit_code?: number;
   // The call itself, for a reader checking what was asked: its ref (opened whole at
   // /runs/<id>/calls/<ref>), the query text it sent, how many rows came back, and how
   // the kernel classed the answer. Absent on a ledger that does not carry them.
@@ -124,6 +126,8 @@ interface DispatchCalls {
 // after the wrapper's opener. Anchored at the start so rows that merely contain the words do not match.
 const FAILURE_KINDS: Record<ToolFailure["kind"], true> = { invalid_args: true, refused: true, denied: true, timeout: true, unavailable: true, backend_error: true };
 const FAILED_CALL = new RegExp(`^(?:<vigil:tool_result[^>]*>\\s*)?failed: (${Object.keys(FAILURE_KINDS).join("|")}) -- `);
+// read_case_shell's exit code leads its payload, so a result cut by result_cap still has it; never parsed whole.
+const EXIT_CODE = /"exit_code":\s*(-?\d+)/;
 
 export function callViews(dispatches: Iterable<DispatchCalls>, words: (tool: string) => string = nameInWords): CallView[] {
   const rows: CallView[] = [];
@@ -137,6 +141,8 @@ export function callViews(dispatches: Iterable<DispatchCalls>, words: (tool: str
       const result = typeof record.result === "string" ? record.result : "";
       const duration_ms = typeof record.duration_ms === "number" ? record.duration_ms : undefined;
       const failed = FAILED_CALL.exec(result)?.[1] as ToolFailure["kind"] | undefined;
+      // Only the case shell's own payload: a log row can carry an exit_code field of its own.
+      const exit = failed === undefined && record.tool === "read_case_shell" ? EXIT_CODE.exec(result)?.[1] : undefined;
       rows.push({
         question,
         tool: typeof record.tool === "string" ? record.tool : "",
@@ -146,6 +152,7 @@ export function callViews(dispatches: Iterable<DispatchCalls>, words: (tool: str
         ...(duration_ms === undefined ? {} : { duration_ms }),
         ...(iteration === undefined ? {} : { iteration }),
         ...(failed === undefined ? {} : { failed }),
+        ...(exit === undefined ? {} : { exit_code: Number(exit) }),
         ...(typeof record.ref === "string" ? { ref: record.ref } : {}),
         ...(queryOf(record.arguments ?? "") === "" || queryOf(record.arguments ?? "") === "{}" ? {} : { query: queryOf(record.arguments) }),
         ...(rowsIn(result) === undefined ? {} : { rows: rowsIn(result) as number }),
