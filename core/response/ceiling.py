@@ -938,12 +938,14 @@ def set_workflow_tier(
     *,
     raises: bool,
     keep_bar: bool = False,
+    session: Optional[Session] = None,
 ) -> Ceiling:
     """Store one workflow's entry; None returns it to the fleet flags.
 
     A raise is refused if a stop landed since the caller looked. ``keep_bar``
     takes the bar from the locked row; a write that would lower it is refused
-    unless the caller was gated as a loosening (``raises``).
+    unless the caller was gated as a loosening (``raises``). With ``session``
+    the write commits (or rolls back) with the caller's transaction.
     """
 
     def change(current: Ceiling) -> tuple[Ceiling, str]:
@@ -964,7 +966,7 @@ def set_workflow_tier(
         updated = replace(current, workflows=MappingProxyType(workflows))
         return updated, f"Autonomy of workflow {workflow_id} set"
 
-    return _locked_update(change, user_id)
+    return _locked_update(change, user_id, session=session)
 
 
 def set_workflow_bar(

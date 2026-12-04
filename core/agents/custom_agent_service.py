@@ -2,20 +2,56 @@
 
 import logging
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
+from sqlalchemy import text as sql
 from sqlalchemy.exc import IntegrityError
 
 from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
-from core.agents.operator_manifest import manifest_needs, read_manifest
+from core.agents.operator_manifest import (
+    ManifestCheck,
+    ManifestRefused,
+    check_operator_manifest,
+    manifest_needs,
+    read_manifest,
+)
+from core.audit import trail
 from core.auth import principals
 from core.storage.config_service import write_config_audit
 from core.storage.connection import get_db_manager
-from core.storage.models import CustomAgent
+from core.storage.models import ConfigAuditLog, CustomAgent, User
 
 logger = logging.getLogger(__name__)
 
 _ID_LINE = re.compile(r"^id:.*$", re.MULTILINE)
+# A plugin file's trailing roles: block, with the comment lines just above it.
+_ROLES_BLOCK = re.compile(r"(?:^#[^\n]*\n)*^roles:.*\Z", re.MULTILINE | re.DOTALL)
+
+# The one plugin an operator copies from (#5662), as the backend image ships it.
+STARTER_SOURCE = "investigate"
+STARTER_FILE = (
+    Path(__file__).resolve().parents[2]
+    / "services/agent/plugins"
+    / STARTER_SOURCE
+    / "plugin.yaml"
+)
+
+# Where a save came from, carried on its audit entry.
+VIAS = ("console", "api", "mcp")
+
+
+def request_via(request: Any) -> Optional[str]:
+    """console for a cookie session, api for a token or bearer; None when the
+    request noted no sign-in (dev mode)."""
+    actor = getattr(getattr(request, "state", None), "vigil_http_actor", None)
+    door = getattr(actor, "via", None)
+    if door == "cookie":
+        return "console"
+    return "api" if door in ("token", "bearer") else None
+
+
+NEW_AGENT_NOTE = "It's a new agent, so it will start at the assist tier."
 
 
 # One entry per manifest change, on the caller's session so it commits with it.
@@ -26,6 +62,7 @@ def _audit_manifest(
     before: Optional[str],
     after: Optional[str],
     changed_by: Optional[str],
+    via: Optional[str] = None,
 ) -> None:
     if not changed_by or before == after:
         return
@@ -37,7 +74,69 @@ def _audit_manifest(
         old_value=None if before is None else {"manifest": before},
         new_value=None if after is None else {"manifest": after},
         changed_by=changed_by,
+        via=via,
     )
+
+
+# The first of custom-<source>, custom-<source>-2, ... that ``claim`` takes.
+def _first_free(source: str, claim: Callable[[str], bool]) -> Optional[str]:
+    base = f"{CUSTOM_AGENT_ID_PREFIX}{source}"
+    for n in range(1, 1000):
+        candidate = base if n == 1 else f"{base}-{n}"
+        if claim(candidate):
+            return candidate
+    return None
+
+
+# Who saved each agent last and from where, from its newest custom_agent entry.
+# An entry written before saves carried their source has no via.
+def _saved(
+    session: Any, agent_ids: Iterable[str]
+) -> Dict[str, Tuple[str, Optional[str]]]:
+    ids = list(agent_ids)
+    if not ids:
+        return {}
+    if trail.in_use(session):
+        # Per id, newest first down the seq key, stopping at its latest entry.
+        rows = session.execute(
+            sql(
+                "SELECT k.id, t.actor, t.via FROM unnest(CAST(:ids AS text[])) AS k(id)"
+                " CROSS JOIN LATERAL (SELECT payload->>'actor' AS actor,"
+                " payload->>'via' AS via FROM public.audit_trail"
+                " WHERE payload->>'action' = 'config.change'"
+                " AND payload->>'config_type' = 'custom_agent'"
+                " AND payload->>'config_key' = k.id"
+                " ORDER BY seq DESC LIMIT 1) AS t"
+            ),
+            {"ids": ids},
+        ).all()
+        latest = {key: (actor, via) for key, actor, via in rows}
+    else:
+        latest = {}
+        for row in (
+            session.query(ConfigAuditLog)
+            .filter(
+                ConfigAuditLog.config_type == "custom_agent",
+                ConfigAuditLog.config_key.in_(ids),
+            )
+            .order_by(ConfigAuditLog.id.desc())
+        ):
+            reason = row.change_reason or ""
+            via = reason[4:] if reason.startswith("via ") else None
+            latest.setdefault(row.config_key, (row.changed_by, via))
+    actors = {actor for actor, _ in latest.values() if actor}
+    names = (
+        dict(
+            session.query(User.user_id, User.username).filter(User.user_id.in_(actors))
+        )
+        if actors
+        else {}
+    )
+    return {
+        key: (names.get(actor, actor), via if via in VIAS else None)
+        for key, (actor, via) in latest.items()
+        if actor
+    }
 
 
 class CustomAgentService:
@@ -47,27 +146,71 @@ class CustomAgentService:
         db_manager = get_db_manager()
         with db_manager.session_scope() as session:
             rows = session.query(CustomAgent).order_by(CustomAgent.id).all()
-            return [_manifest_row(row) for row in rows]
+            saved = _saved(session, [row.id for row in rows])
+            return [_manifest_row(row, saved.get(row.id)) for row in rows]
 
     def get_manifest(self, agent_id: str) -> Optional[Dict[str, Any]]:
         db_manager = get_db_manager()
         with db_manager.session_scope() as session:
             row = session.get(CustomAgent, agent_id)
-            return _manifest_row(row) if row else None
+            if row is None:
+                return None
+            return _manifest_row(row, _saved(session, [agent_id]).get(agent_id))
+
+    def check_manifest(
+        self, text: str, registry: Any = None, user_id: Optional[str] = None
+    ) -> ManifestCheck:
+        """The check a save runs, plus a note when the id is not stored yet.
+
+        CheckUnavailable when agent-serve cannot be asked."""
+        check = check_operator_manifest(text, registry, user_id)
+        if check.ok and check.id and not self._stored(check.id):
+            check.notes.append(NEW_AGENT_NOTE)
+        return check
+
+    def save_manifest(
+        self,
+        agent_id: str,
+        text: str,
+        user: Any,
+        via: Optional[str],
+        registry: Any = None,
+    ) -> Tuple[Dict[str, Any], bool]:
+        """Check, then store, ``text`` under ``agent_id`` for ``user``; (row with
+        the check's notes, created). Every save path calls this.
+
+        ManifestRefused carries the first refusal, CheckUnavailable a check that
+        could not run, IntegrityError another create of the same id first.
+        """
+        user_id = str(user.user_id)
+        check = self.check_manifest(text, registry, user_id)
+        if not check.ok:
+            raise ManifestRefused(check.refusals[0])
+        if check.id != agent_id:
+            raise ManifestRefused(f"Its id is {check.id}, not {agent_id}.")
+        row, created = self.put_manifest(agent_id, text, user_id, via)
+        return {**row, "notes": check.notes}, created
 
     def put_manifest(
         self,
         agent_id: str,
         text: str,
         changed_by: Optional[str] = None,
+        via: Optional[str] = None,
     ) -> Tuple[Dict[str, Any], bool]:
-        """Store a manifest under ``agent_id``; (row, created)."""
+        """Store a manifest under ``agent_id``; (row, created). A create also
+        writes the agent's workflow at assist, in the same transaction; a
+        replace leaves whatever tier a person gave it."""
         db_manager = get_db_manager()
         with db_manager.session_scope() as session:
             agent = session.get(CustomAgent, agent_id)
             created = agent is None
             before = None if created else agent.manifest
             if created:
+                # First, before any insert or trail append: the ceiling row is
+                # locked before the trail, the order every ceiling write takes.
+                if changed_by:
+                    _start_at_assist(session, agent_id, changed_by)
                 agent = CustomAgent(id=agent_id, manifest=text)
                 principals.ensure_agent(
                     session, agent_id, agent_id.removeprefix(CUSTOM_AGENT_ID_PREFIX)
@@ -81,9 +224,27 @@ class CustomAgentService:
                 before,
                 text,
                 changed_by,
+                via,
             )
             session.flush()
-            return _manifest_row(agent), created
+            saved = _saved(session, [agent_id]).get(agent_id)
+            return _manifest_row(agent, saved), created
+
+    def starter_manifest(self) -> Dict[str, str]:
+        """investigate's plugin file as an operator's starting point: its id line
+        set to the first free ``custom-investigate[-n]`` and its roles block cut,
+        comments kept. Stores nothing."""
+        text = STARTER_FILE.read_text(encoding="utf-8")
+        new_id = _first_free(STARTER_SOURCE, lambda one: not self._stored(one))
+        if new_id is None:
+            raise RuntimeError(f"no free id for a copy of {STARTER_SOURCE}")
+        text = _ID_LINE.sub(f"id: {new_id}", text, count=1)
+        text = _ROLES_BLOCK.sub("", text).rstrip() + "\n"
+        return {"id": new_id, "manifest": text}
+
+    def _stored(self, agent_id: str) -> bool:
+        with get_db_manager().session_scope() as session:
+            return session.get(CustomAgent, agent_id) is not None
 
     def fork_builtin(
         self, source: str, manifest: str, changed_by: Optional[str] = None
@@ -91,16 +252,16 @@ class CustomAgentService:
         """Store a built-in's manifest text under the first free
         ``custom-<id>[-n]``, only its id line rewritten (as the drawer's Copy
         does), so placeholders and comments survive."""
-        base = f"{CUSTOM_AGENT_ID_PREFIX}{source}"
         db_manager = get_db_manager()
-        for n in range(1, 1000):
-            new_id = base if n == 1 else f"{base}-{n}"
+        forked: List[Dict[str, Any]] = []
+
+        def claim(new_id: str) -> bool:
             text = _ID_LINE.sub(f"id: {new_id}", manifest, count=1)
             try:
                 with db_manager.session_scope() as session:
                     # Insert only: an id taken meanwhile is skipped, never replaced.
                     if session.get(CustomAgent, new_id) is not None:
-                        continue
+                        return False
                     session.add(
                         CustomAgent(id=new_id, manifest=text, forked_from=source)
                     )
@@ -109,10 +270,14 @@ class CustomAgentService:
                     )
                     _audit_manifest(session, new_id, "create", None, text, changed_by)
                     session.flush()
-                    return _manifest_row(session.get(CustomAgent, new_id))
+                    forked.append(_manifest_row(session.get(CustomAgent, new_id)))
+                    return True
             except IntegrityError:
-                continue
-        raise RuntimeError(f"no free id for a fork of {source}")
+                return False
+
+        if _first_free(source, claim) is None:
+            raise RuntimeError(f"no free id for a fork of {source}")
+        return forked[0]
 
     def delete_agent(self, agent_id: str, changed_by: Optional[str] = None) -> bool:
         db_manager = get_db_manager()
@@ -129,7 +294,25 @@ class CustomAgentService:
             return True
 
 
-def _manifest_row(row: CustomAgent) -> Dict[str, Any]:
+# A new agent's workflow entry, at assist: only a person widens what it does alone.
+def _start_at_assist(session: Any, agent_id: str, changed_by: str) -> None:
+    from core.response.ceiling import ASSIST, set_workflow_tier, workflow_entry
+    from core.workflows.workflows_service import AGENT_RUN_PREFIX
+
+    set_workflow_tier(
+        f"{AGENT_RUN_PREFIX}{agent_id}",
+        workflow_entry(ASSIST, None, None, changed_by),
+        changed_by,
+        # Assist never widens; a bar left by an earlier agent of this id is kept.
+        raises=False,
+        keep_bar=True,
+        session=session,
+    )
+
+
+def _manifest_row(
+    row: CustomAgent, saved: Optional[Tuple[str, Optional[str]]] = None
+) -> Dict[str, Any]:
     doc = read_manifest(row.manifest)
     return {
         "id": row.id,
@@ -138,6 +321,8 @@ def _manifest_row(row: CustomAgent) -> Dict[str, Any]:
         "skills": [str(s) for s in doc.get("skills") or [] if isinstance(s, str)],
         "manifest": row.manifest,
         "forked_from": row.forked_from,
+        "saved_by": saved[0] if saved else None,
+        "saved_via": saved[1] if saved else None,
         "created_at": row.created_at,
         "updated_at": row.updated_at,
     }

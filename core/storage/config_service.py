@@ -498,8 +498,12 @@ def write_config_audit(
     changed_by: str,
     change_reason: Optional[str] = None,
     gated: bool = True,
+    via: Optional[str] = None,
 ) -> None:
     """Append a trail entry, or insert ``config_audit_log`` when the trail is absent.
+
+    ``via`` (console, api, mcp) names where the change came from: a trail field,
+    or ``via <name>`` as the change reason in the fallback, which has no column.
 
     One or the other, never both. The trail path does not catch ``append``:
     a failure rolls the caller's transaction back. Secret copies are redacted
@@ -518,6 +522,7 @@ def write_config_audit(
                 "change_reason": change_reason,
                 "old_value": redacted_config_copy(config_type, config_key, old_value),
                 "new_value": redacted_config_copy(config_type, config_key, new_value),
+                **({"via": via} if via else {}),
             },
             gated=gated,
         )
@@ -530,7 +535,7 @@ def write_config_audit(
             old_value=old_value,
             new_value=new_value,
             changed_by=changed_by,
-            change_reason=change_reason,
+            change_reason=change_reason or (f"via {via}" if via else None),
         )
     )
 

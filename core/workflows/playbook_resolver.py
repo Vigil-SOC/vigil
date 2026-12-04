@@ -261,9 +261,12 @@ def _bound_capabilities(
 # The needs an operator manifest may not hold: neither a capability nor a tool
 # this deployment carries. Empty when every need binds or can bind.
 def unknown_needs(
-    needs: List[str], registry: Optional["MCPRegistry"] = None
+    needs: List[str],
+    registry: Optional["MCPRegistry"] = None,
+    catalogue: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> List[str]:
-    catalogue = _tool_catalogue(registry)
+    if catalogue is None:
+        catalogue = _tool_catalogue(registry)
     return [
         n
         for n in needs

@@ -19,7 +19,7 @@ import { chatEvents, sse } from "./plugins/chat/sse.js";
 import { runChat, type Turn } from "./plugins/chat/workflow.js";
 import { harnessFor, internalToken, previousInternalToken, type HarnessFactory } from "./harness.js";
 import { replayRecordedRun, replayRequest } from "./replay-investigation.js";
-import { operatorPlugin } from "./plugins/registry.js";
+import { guardChanges, operatorPlugin, pluginFor } from "./plugins/registry.js";
 import type { ProjectionOptions } from "./plugins/hunt/projection.js";
 import { narrateRun } from "./plugins/hunt/workflow.js";
 import type { HuntEvent, HuntKinds } from "./plugins/hunt/ledger.js";
@@ -460,7 +460,8 @@ async function checkManifest(req: IncomingMessage, res: ServerResponse): Promise
     if (typeof request !== "object" || request === null) throw new SpecError("a check request must be a JSON object");
     const manifest = operatorPlugin(request.manifest, request.skills);
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ok: true, id: manifest.id }));
+    // Beside the id, how its guards compare with investigate's, in words the console shows as they are.
+    res.end(JSON.stringify({ ok: true, id: manifest.id, guard_notes: guardChanges(manifest, pluginFor("investigate")) }));
   } catch (error) {
     if (error instanceof SpecError || error instanceof SyntaxError) return refuse(res, 422, error.message);
     throw error;

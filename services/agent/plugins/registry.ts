@@ -31,7 +31,7 @@ export function pluginFor(id: string, root: string = ROOT, skills: string = SKIL
 // An operator's manifest, carried on a job or a check request rather than read from
 // the tree. Carried skills first: the first match by name wins, and the run should use
 // the body it journaled, not a bundled one an upgrade may since have changed. Never cached.
-export const OPERATOR_MANIFEST = "<operator manifest>";
+export const OPERATOR_MANIFEST = "the agent file";
 
 export function operatorPlugin(text: unknown, carried: unknown): PluginManifest {
   if (typeof text !== "string" || text.trim() === "") throw new SpecError(`${OPERATOR_MANIFEST} must be non-empty YAML text`);
@@ -77,7 +77,7 @@ export function parsePlugin(text: string, available: readonly SkillSpec[], where
   const id = text_(raw, "id", where);
   // An operator's id may never shadow a built-in one, nor be taken for one.
   if (options.operator === true && !/^custom-[a-z0-9][a-z0-9_-]*$/.test(id)) {
-    throw new SpecError(`${where}: id ${id} must start with custom- followed by lowercase letters, digits, - or _`);
+    throw new SpecError(`its id ${id} must start with custom- followed by lowercase letters, digits, - or _`);
   }
   const declared = strings(raw["skills"] ?? [], `${where}: skills`);
   // An operator's skill that is missing or held was left off the job: the run goes
@@ -301,4 +301,38 @@ function strings(value: unknown, where: string): string[] {
     throw new SpecError(`${where} must be a list of non-empty strings`);
   }
   return value as string[];
+}
+
+// How an operator's guards compare with the plugin it was copied from: one sentence a
+// person reads per way it is looser or different, none when it holds every check.
+export function guardChanges(plugin: PluginManifest, base: PluginManifest): string[] {
+  if (!isStructured(plugin.conclusion)) return ["It ends in prose, so it can't close a case."];
+  if (plugin.conclusion.disposition_field === undefined) return ["Its answer has no disposition field, so it can't close a case."];
+  return [
+    ...compareGuard("Its check on a harmless call", plugin.guard, base.guard),
+    ...compareGuard("Its check on an alarm (escalation_guard)", plugin.escalation_guard, base.escalation_guard),
+  ];
+}
+
+function compareGuard(what: string, mine: GuardSpec | undefined, theirs: GuardSpec | undefined): string[] {
+  if (theirs === undefined) return [];
+  if (mine === undefined) return [`${what} is removed: investigate holds ${theirs.guarded.join(", ")} for a second look, and this agent holds none.`];
+  const lines: string[] = [];
+  if (mine.field !== theirs.field) lines.push(`${what} reads ${mine.field} rather than investigate's ${theirs.field}.`);
+  const dropped = theirs.guarded.filter((one) => !mine.guarded.includes(one));
+  if (dropped.length > 0) lines.push(`${what} no longer holds ${dropped.join(", ")} for a second look, as investigate does.`);
+  if (mine.fallback !== theirs.fallback) lines.push(`${what} falls back to ${mine.fallback} where investigate falls back to ${theirs.fallback}.`);
+  const fewer = (key: "min_sources" | "min_hypotheses", one: string, many: string): void => {
+    const want = theirs[key];
+    if (want === undefined) return;
+    const have = mine[key];
+    if (have === undefined) lines.push(`${what} sets no minimum of ${many}; investigate asks for ${want}.`);
+    else if (have < want) lines.push(`${what} asks for ${have} ${have === 1 ? one : many} where investigate asks for ${want}.`);
+  };
+  fewer("min_sources", "independent source", "independent sources");
+  fewer("min_hypotheses", "hypothesis", "hypotheses");
+  const counted = (theirs.uncounted ?? []).filter((one) => !(mine.uncounted ?? []).includes(one));
+  if (counted.length > 0) lines.push(`${what} counts ${counted.join(", ")} as a source, which investigate leaves uncounted.`);
+  if (mine.reviewer_prompt.trim() !== theirs.reviewer_prompt.trim()) lines.push(`${what} gives the reviewer instructions that differ from investigate's: changed, read it.`);
+  return lines;
 }

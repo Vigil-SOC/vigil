@@ -2,8 +2,9 @@
 
 An operator agent is read, saved and deleted through /api/v1/agents. Here: the
 tool catalogue the drawer's needs picker reads, drafting a manifest from plain
-English, forking a built-in's manifest into one of its own, and trying an
-unsaved manifest on a past case or alert.
+English, investigate's plugin file as a starting point, the check a save runs,
+forking a built-in's manifest into one of its own, and trying an unsaved
+manifest on a past case or alert.
 """
 
 import asyncio
@@ -163,6 +164,43 @@ def list_available_tools(
             key=lambda r: (r["server"] != VIGIL_SERVER, r["server"], r["name"]),
         ),
     }
+
+
+class CheckAgentRequest(BaseModel):
+    manifest: str = Field(..., min_length=1)
+
+
+@router.get("/agents/custom/_starter", dependencies=_SETTINGS_WRITE)
+def starter_agent() -> Dict[str, str]:
+    """investigate's plugin file under the first free ``custom-investigate[-n]``,
+    its roles block cut and comments kept: ``{id, manifest}``. Saves nothing."""
+    try:
+        return service.starter_manifest()
+    except (OSError, RuntimeError) as exc:
+        logger.warning("could not read the starter agent: %s", exc)
+        raise HTTPException(
+            status_code=503, detail="The investigation agent's file could not be read"
+        ) from exc
+
+
+@router.post("/agents/custom/check", dependencies=_SETTINGS_WRITE)
+def check_agent(
+    payload: CheckAgentRequest,
+    registry: MCPRegistry = Depends(provide_mcp_registry),
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """The check a PUT /api/v1/agents/{id} runs: ``{ok, refusals, notes}``, each
+    a sentence the console shows as it is. Saves nothing."""
+    try:
+        check = service.check_manifest(
+            payload.manifest, registry, str(current_user.user_id)
+        )
+    except CheckUnavailable as exc:
+        logger.warning("could not check a manifest: %s", exc)
+        raise HTTPException(
+            status_code=503, detail="The agent service could not check the manifest"
+        ) from exc
+    return {"ok": check.ok, "refusals": check.refusals, "notes": check.notes}
 
 
 @router.post("/agents/custom/generate", dependencies=_SETTINGS_WRITE)

@@ -69,6 +69,28 @@
             "title": "Needs",
             "type": "array"
           },
+          "saved_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved By"
+          },
+          "saved_via": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved Via"
+          },
           "skills": {
             "items": {
               "type": "string"
@@ -94,6 +116,96 @@
           "manifest"
         ],
         "title": "AgentManifestResponse",
+        "type": "object"
+      },
+      "AgentManifestSaveResponse": {
+        "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "manifest": {
+            "title": "Manifest",
+            "type": "string"
+          },
+          "needs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Needs",
+            "type": "array"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "saved_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved By"
+          },
+          "saved_via": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved Via"
+          },
+          "skills": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Skills",
+            "type": "array"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "id",
+          "manifest"
+        ],
+        "title": "AgentManifestSaveResponse",
         "type": "object"
       },
       "ApprovalActionResult": {
@@ -637,6 +749,18 @@
               }
             ],
             "title": "Emulation"
+          },
+          "facts": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Facts"
           },
           "id": {
             "anyOf": [
@@ -2695,6 +2819,17 @@
             "title": "Caught",
             "type": "boolean"
           },
+          "caught_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caught At"
+          },
           "checks": {
             "additionalProperties": {
               "additionalProperties": true,
@@ -2761,6 +2896,11 @@
               }
             ],
             "title": "Stage"
+          },
+          "stale": {
+            "default": false,
+            "title": "Stale",
+            "type": "boolean"
           },
           "status": {
             "title": "Status",
@@ -6054,6 +6194,18 @@
             "title": "Emulation",
             "type": "boolean"
           },
+          "facts": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Facts"
+          },
           "server": {
             "anyOf": [
               {
@@ -6950,7 +7102,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AgentManifestResponse"
+                  "$ref": "#/components/schemas/AgentManifestSaveResponse"
                 }
               }
             },
@@ -6960,7 +7112,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AgentManifestResponse"
+                  "$ref": "#/components/schemas/AgentManifestSaveResponse"
                 }
               }
             },
