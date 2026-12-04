@@ -55,7 +55,11 @@ from core.workflows.workflow_run_service import (
     IN_FLIGHT_STATUSES,
     WorkflowRunService,
 )
-from core.workflows.workflows_service import AGENT_RUN_PREFIX, WorkflowsService
+from core.workflows.workflows_service import (
+    AGENT_RUN_PREFIX,
+    AGENT_TRY_PREFIX,
+    WorkflowsService,
+)
 
 router = APIRouter()
 
@@ -204,7 +208,7 @@ async def set_enabled(
     """Turn a workflow (built-in or custom) on or off. Setting the current state is a no-op."""
     # One agent alone is switched with the agent, not here
     if (
-        workflow_id.startswith(AGENT_RUN_PREFIX)
+        workflow_id.startswith((AGENT_RUN_PREFIX, AGENT_TRY_PREFIX))
         or service.get_workflow(workflow_id) is None
     ):
         raise HTTPException(
@@ -492,8 +496,10 @@ async def execute_workflow(
     Builds a composite prompt from the workflow definition and agent
     methodologies, then executes it via ClaudeService.run_agent_task().
     """
-    workflow = service.get_workflow(workflow_id)
-    if not workflow:
+    # A try is started only by POST /api/agents/custom/try.
+    if workflow_id.startswith(AGENT_TRY_PREFIX) or not service.get_workflow(
+        workflow_id
+    ):
         raise HTTPException(
             status_code=404,
             detail=f"Workflow not found: {workflow_id}",

@@ -73,6 +73,8 @@ class Claims:
     origin: Optional[str]
     # The sign-in the run started from; absent for schedule and alert runs.
     sid: Optional[str] = None
+    # A try of an unsaved agent (#5674): /internal/tools/invoke refuses its writes.
+    trial: bool = False
 
 
 _current: ContextVar[Optional[Claims]] = ContextVar("vigil_tool_claims", default=None)
@@ -117,6 +119,7 @@ def mint(
     run_id: Optional[str] = None,
     origin: Optional[str] = None,
     sid: Optional[str] = None,
+    trial: bool = False,
 ) -> str:
     if origin is not None and origin not in ORIGINS:
         raise ValueError(f"origin must be one of {sorted(ORIGINS)}")
@@ -134,6 +137,8 @@ def mint(
         payload["origin"] = origin
     if sid:
         payload["sid"] = sid
+    if trial:
+        payload["try"] = True
     return key_ring.sign("run", payload, _ALGORITHM)
 
 
@@ -165,6 +170,7 @@ def read(token: str) -> Claims:
         run_id=_claim(claims, "run_id"),
         origin=origin,
         sid=_claim(claims, "sid"),
+        trial=claims.get("try") is True,
     )
 
 

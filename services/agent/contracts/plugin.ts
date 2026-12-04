@@ -86,6 +86,9 @@ export interface PluginManifest {
   // an opt-in integration that is not connected is not a gap in visibility.
   optional?: string[];
   skills: SkillSpec[];
+  // Skills an operator's manifest names that the run could not read: missing or
+  // held. Each is a blind spot in the run's declared gaps.
+  missing_skills?: string[];
   conclusion: ConclusionSpec;
   guard?: GuardSpec;
   // A second look at the other end: an answer that escalates (a malicious verdict

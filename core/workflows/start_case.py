@@ -38,7 +38,15 @@ def _data() -> Any:
     return get_database_data_service()
 
 
-def check_named(case_id: str, restricted: bool) -> None:
+# A try's run is bound to no case, so its case's readers could not hide it (#5674).
+TRY_RESTRICTED = (
+    "Case {case_id} is restricted, and a try can't run on a restricted case: its "
+    "run is bound to no case, so people who can't read the case could read it"
+)
+
+
+def check_named(case_id: str, restricted: bool, open_only: bool = False) -> None:
+    """``open_only`` refuses a restricted case, for a try."""
     from core.auth.permissions import case_restricted, may_read_case
     from core.storage.models import Case
     from core.storage.unit_of_work import unit_of_work
@@ -54,6 +62,34 @@ def check_named(case_id: str, restricted: bool) -> None:
             raise StartRefused(404, f"Case {case_id} not found")
         if restricted and not case_restricted(case):
             raise StartRefused(400, NOT_RESTRICTED.format(case_id=case_id))
+        if open_only and case_restricted(case):
+            raise StartRefused(409, TRY_RESTRICTED.format(case_id=case_id))
+
+
+def check_finding_open(finding_id: str) -> None:
+    """A try names a finding only when no restricted case holds it: the finding's
+    text and what the run reads of its case would sit on a run no case hides."""
+    from sqlalchemy import select
+
+    from core.auth.permissions import case_restricted
+    from core.storage.models import Case, case_findings
+    from core.storage.unit_of_work import unit_of_work
+
+    if not _data().is_using_database():
+        return
+    with unit_of_work() as session:
+        cases = session.scalars(
+            select(Case)
+            .join(case_findings, case_findings.c.case_id == Case.case_id)
+            .where(case_findings.c.finding_id == finding_id)
+        )
+        if any(case_restricted(case) for case in cases):
+            raise StartRefused(
+                409,
+                f"Finding {finding_id} is on a restricted case, and a try can't "
+                "run on one: its run is bound to no case, so people who can't "
+                "read the case could read it",
+            )
 
 
 def _readers(restricter: Callable[[Any], Any]) -> Tuple[list, list]:
