@@ -1150,6 +1150,12 @@ services:
   # and stop servers here; none runs in their containers.
   # Holds no app secret, no ~/.vigil and no POSTGRES_*, and is on mcp-network
   # only, so it cannot resolve postgres or redis.
+  # Every server shares its network, and mcp-network and the Docker host lead to
+  # the daemon's listeners and to Bifrost (host.docker.internal on Docker
+  # Desktop). So the runner filters its servers' egress (services/mcp_runner/
+  # egress.py): loopback (DNS) and public addresses only, plus what
+  # MCP_RUNNER_EGRESS_ALLOW names, and the proxy and AWS credential endpoint set
+  # below. It refuses to start when it cannot apply the rules.
   mcp-runner:
     # Built by mcp-runner-token; never pulled (see backend).
     image: ${VIGIL_MCP_RUNNER_IMAGE:-vigil-mcp-runner:local}
@@ -1160,6 +1166,11 @@ services:
       MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:-}
       MCP_RUNNER_TOKEN_FILE: /run/vigil/mcp-runner/token
       PYTHONUNBUFFERED: "1"
+      MCP_RUNNER_EGRESS_FILTER: "1"
+      # Private hosts or CIDRs servers may reach, comma-separated; names are
+      # re-resolved each time a server starts. elasticsearch: the elastic
+      # profile's, on mcp-network. Add e.g. a SIEM on your LAN (10.0.0.15).
+      MCP_RUNNER_EGRESS_ALLOW: ${MCP_RUNNER_EGRESS_ALLOW:-elasticsearch}
       # Inspecting-proxy CA. Pass-through; bind-mount the PEM (see x-agent-env).
       SSL_CERT_FILE:
       REQUESTS_CA_BUNDLE:
@@ -1194,10 +1205,11 @@ services:
       AWS_DEFAULT_REGION:
     # Root with only what setpriv and the supervisor need: SETUID/SETGID to drop
     # each child to its uid, KILL to stop a child running under another uid
-    # (stdio_client kills the process group). No CHOWN: the per-server HOME dirs
+    # (stdio_client kills the process group), NET_ADMIN for the egress filter
+    # in its own network namespace (children start with no capabilities). No CHOWN: the per-server HOME dirs
     # are created and chowned at image build (Dockerfile.mcp-runner).
     cap_drop: [ALL]
-    cap_add: [SETUID, SETGID, KILL]
+    cap_add: [SETUID, SETGID, KILL, NET_ADMIN]
     # A stop kills the server's process group; grandchildren (npx -> node) are
     # re-parented to PID 1, which must reap them.
     init: true

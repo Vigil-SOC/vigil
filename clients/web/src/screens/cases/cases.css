@@ -942,12 +942,16 @@
   gap: 1px;
   border-radius: 10px;
   overflow: hidden;
+  overflow-x: auto; /* below a row's min-width the table scrolls in the card, never clips */
   background: var(--ln0);
 }
 
+/* Fixed tracks plus their gaps and padding; the action column keeps --col-main-min. */
 .case-page .agent-row {
+  --agent-tracks: 526px;
   display: grid;
-  grid-template-columns: 96px minmax(0, 1fr) 150px 64px 100px;
+  grid-template-columns: 140px minmax(0, 1fr) 150px 64px 100px;
+  min-width: calc(var(--agent-tracks) + var(--col-main-min, 200px));
   gap: 12px;
   align-items: center;
   padding: 9px 12px;

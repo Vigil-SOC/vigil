@@ -646,9 +646,14 @@ export class HuntBook {
 
   // --- ending -------------------------------------------------------------------
 
+  // What conclude would decide right now, read without acting on it.
+  verdict(): TerminationVerdict {
+    return terminationVerdict(this.projection, this.hunt.iteration, this.termination, this.verdicts, this.ledger.log, this.optional);
+  }
+
   // The agent recommends stopping; the termination predicate decides.
   conclude(reason: string): { said: string; concluded: boolean; parked?: string } {
-    const verdict = terminationVerdict(this.projection, this.hunt.iteration, this.termination, this.verdicts, this.ledger.log, this.optional);
+    const verdict = this.verdict();
     if (verdict.outcome === null) return { said: `refused: ${verdict.blocked_by}. Resolve it before concluding again.`, concluded: false };
     const { checkpoint, parked } = this.ask("verdict_review", `Conclude this hunt as ${verdict.outcome}?`, {
       kind: "conclude",
@@ -709,7 +714,7 @@ export class HuntBook {
   // The budget's own ending, read when the harness refused: a hunt that has
   // nothing left to do concludes; otherwise it parks.
   atCeiling(reason: string): "concluded" | "parked" {
-    const verdict = terminationVerdict(this.projection, this.hunt.iteration, this.termination, this.verdicts, this.ledger.log, this.optional);
+    const verdict = this.verdict();
     if (verdict.outcome !== null) {
       this.concludeWith(verdict, `the termination predicate passed as the budget ran out: ${reason}`);
       return "concluded";

@@ -6,7 +6,7 @@ import { clock } from './clock'
 import { stateWord } from '../../shared/findingState'
 import { useSourceBadge } from '../../shared/useSourceBadge'
 import type { CountRange, OverviewFeedItem, OverviewPayload } from '../../services/api'
-import { withRange } from '../../shared/countRange'
+import { rangeWhen, withRange } from '../../shared/countRange'
 
 const CONNECT_DATA = '/settings?section=data'
 
@@ -156,7 +156,7 @@ export default function AlertRail({ data, range, paused, onTogglePause, onOpen, 
             </button>
           </span>
         </div>
-        <p>{empty ? 'Alerts show here as they arrive, newest first' : `${arrived} ${data.range === 'all' ? 'in total' : 'today'} · newest first · status is what triage did`}</p>
+        <p>{empty ? 'Alerts show here as they arrive, newest first' : `${arrived} ${rangeWhen(data.range)} · newest first · status is what triage did`}</p>
         {!empty && (
           <div className="ov-tabs" role="tablist" aria-label="Severity">
             {TABS.map((t) => (

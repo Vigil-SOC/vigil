@@ -24,12 +24,13 @@ ROUTER_META = RouterMeta(
 # every other request with it, for the length of the read.
 @router.get("/overview")
 def get_overview(
-    range: Literal["today", "all"] = Query("today"),
+    range: Literal["today", "24h", "all"] = Query("today"),
     user: User = Depends(get_current_user),
 ):
     """Arrivals, outcome nodes, agent rows, and the latest findings. Polled.
 
-    ``range`` bounds arrivals and outcomes to the UTC day, or not at all.
+    ``range`` bounds arrivals and outcomes to the UTC day, the last 24 hours
+    (``window_start``/``window_end`` name it), or not at all.
 
     A missing read leaves that part empty and names the permission. The keys
     stay arrays: the console calls ``feed.find``.

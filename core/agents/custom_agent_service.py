@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from sqlalchemy import text as sql
-from sqlalchemy.exc import IntegrityError
 
 from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
 from core.agents.operator_manifest import (
@@ -140,7 +139,7 @@ def _saved(
 
 
 class CustomAgentService:
-    """Read, store, fork and delete operator manifests."""
+    """Read, check, store and delete operator manifests."""
 
     def list_manifests(self) -> List[Dict[str, Any]]:
         db_manager = get_db_manager()
@@ -246,39 +245,6 @@ class CustomAgentService:
         with get_db_manager().session_scope() as session:
             return session.get(CustomAgent, agent_id) is not None
 
-    def fork_builtin(
-        self, source: str, manifest: str, changed_by: Optional[str] = None
-    ) -> Dict[str, Any]:
-        """Store a built-in's manifest text under the first free
-        ``custom-<id>[-n]``, only its id line rewritten (as the drawer's Copy
-        does), so placeholders and comments survive."""
-        db_manager = get_db_manager()
-        forked: List[Dict[str, Any]] = []
-
-        def claim(new_id: str) -> bool:
-            text = _ID_LINE.sub(f"id: {new_id}", manifest, count=1)
-            try:
-                with db_manager.session_scope() as session:
-                    # Insert only: an id taken meanwhile is skipped, never replaced.
-                    if session.get(CustomAgent, new_id) is not None:
-                        return False
-                    session.add(
-                        CustomAgent(id=new_id, manifest=text, forked_from=source)
-                    )
-                    principals.ensure_agent(
-                        session, new_id, new_id.removeprefix(CUSTOM_AGENT_ID_PREFIX)
-                    )
-                    _audit_manifest(session, new_id, "create", None, text, changed_by)
-                    session.flush()
-                    forked.append(_manifest_row(session.get(CustomAgent, new_id)))
-                    return True
-            except IntegrityError:
-                return False
-
-        if _first_free(source, claim) is None:
-            raise RuntimeError(f"no free id for a fork of {source}")
-        return forked[0]
-
     def delete_agent(self, agent_id: str, changed_by: Optional[str] = None) -> bool:
         db_manager = get_db_manager()
         with db_manager.session_scope() as session:
@@ -292,6 +258,56 @@ class CustomAgentService:
             principals.mark_deleted(session, principals.agent_principal_id(agent_id))
             session.delete(agent)
             return True
+
+
+async def start_try(
+    text: str,
+    case_id: Optional[str],
+    finding_id: Optional[str],
+    registry: Any,
+    workflows: Any,
+    triggered_by: str,
+    principal: Any,
+) -> str:
+    """Start ``agent-try-<run_id>``: the unsaved manifest ``text`` on one open
+    past case or alert (#5674); its run_id. The try route and MCP try_agent call
+    this. StartRefused (with its HTTP status) for the target or the start,
+    ManifestRefused for the manifest, CheckUnavailable when it can't be checked.
+    """
+    import asyncio
+
+    from core.agents.operator_manifest import vet_manifest
+    from core.workflows.start_case import (
+        StartRefused,
+        check_finding_open,
+        check_named,
+    )
+    from core.workflows.workflows_service import AGENT_TRY_PREFIX
+
+    if bool(case_id) == bool(finding_id):
+        raise StartRefused(400, "Name one case_id or one finding_id to try it on")
+    if case_id:
+        check_named(case_id, False, open_only=True)
+    else:
+        from core.storage.database_data_service import DatabaseDataService
+
+        if not DatabaseDataService().get_finding(finding_id):
+            raise StartRefused(404, f"Finding {finding_id} not found")
+        check_finding_open(finding_id)
+    await asyncio.to_thread(vet_manifest, text, registry)
+    result = await workflows.execute_workflow(
+        AGENT_TRY_PREFIX,
+        {"case_id": case_id} if case_id else {"finding_id": finding_id},
+        triggered_by=triggered_by,
+        principal=principal,
+        trial_manifest=text,
+    )
+    if not result.get("success"):
+        raise StartRefused(
+            422 if result.get("refused") else 503,
+            result.get("error") or "The try could not start",
+        )
+    return result["run_id"]
 
 
 # A new agent's workflow entry, at assist: only a person widens what it does alone.

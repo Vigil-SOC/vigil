@@ -18,7 +18,7 @@ import FindingDetails from '../../shared/FindingDetails'
 import { IntakeBanners } from '../../shared/AutoOpsOffBanner'
 import { useAutoOpsOff } from '../../shared/useAutoOpsOff'
 import { RangeToggle } from '../../shared/RangeToggle'
-import { useCountRange } from '../../shared/countRange'
+import { rangeWhen, useCountRange } from '../../shared/countRange'
 
 const POLL_MS = 10_000
 const ROW_CAP = 200 // the server stops at this many rows
@@ -124,7 +124,8 @@ function EvidenceBody({ row }: { row: TriageRow }) {
 function Cards({ data, waitingOn, toggleWaiting }: { data: TriagePayload; waitingOn: boolean; toggleWaiting: () => void }) {
   const picked = data.strip.picked_up
   const info = data.strip_info
-  const today = data.range !== 'all'
+  // the strip's suffix for the range counted: " in the last 24 hours", " today (UTC)", or none
+  const when = data.range === 'all' ? '' : ` ${rangeWhen(data.range)}`
   const floor = info.trust_floor
   return (
     <StatCards label="Intake strip">
@@ -132,11 +133,11 @@ function Cards({ data, waitingOn, toggleWaiting }: { data: TriagePayload; waitin
         label="Picked up automatically"
         info={<InfoTip label="How picked up automatically is worked out" {...info.picked_up} />}
         value={<span className={picked.share === null ? 'unmeasured' : undefined}>{fmtShare(picked.share)}</span>}
-        sub={picked.created_today > 0 && `${picked.launched_or_merged.toLocaleString()} of ${picked.created_today.toLocaleString()}${today ? ' today' : ''}`}
+        sub={picked.created_today > 0 && `${picked.launched_or_merged.toLocaleString()} of ${picked.created_today.toLocaleString()}${when}`}
       />
       <StatCard
-        label={today ? 'Cases created today' : 'Cases created'}
-        info={<InfoTip label={`How cases created${today ? ' today' : ''} is worked out`} {...info.cases_created_today} />}
+        label={data.range === 'today' ? 'Cases created today' : data.range === '24h' ? 'Cases created, last 24h' : 'Cases created'}
+        info={<InfoTip label={`How cases created${when} is worked out`} {...info.cases_created_today} />}
         value={data.strip.cases_created_today.toLocaleString()}
       />
       {/* strip.waiting counts alerts only, so the card filters Kind = Alert and What happened = Waiting together */}
@@ -183,7 +184,7 @@ function Filters({
     return {
       value: name,
       label: badge(name).label,
-      title: row ? [`${row.arrivals} arrived${data.range === 'all' ? '' : ' today'}`, lagNote(row)].filter(Boolean).join(' · ') : undefined,
+      title: row ? [`${row.arrivals} arrived${data.range === 'all' ? '' : ` ${rangeWhen(data.range)}`}`, lagNote(row)].filter(Boolean).join(' · ') : undefined,
     }
   })
   const states = autoOpsOff ? STATES.map((s) => (s.value === QUEUED ? { ...s, label: `Waiting for triage: ${QUEUED_OFF}` } : s)) : STATES
@@ -393,7 +394,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
   const [phase, setPhase] = useState<Phase>('loading')
   const [data, setData] = useState<TriagePayload | null>(null)
   usePageSnapshot('triage', phase === 'ready' && data ? [
-    `Triage queue, ${data.range === 'all' ? 'all time' : 'today (UTC)'}: ${data.matched} items. Picked up automatically ${data.strip.picked_up.launched_or_merged} of ${data.strip.picked_up.created_today}; cases created ${data.strip.cases_created_today}; waiting in line ${data.strip.waiting}.`,
+    `Triage queue, ${rangeWhen(data.range)}: ${data.matched} items. Picked up automatically ${data.strip.picked_up.launched_or_merged} of ${data.strip.picked_up.created_today}; cases created ${data.strip.cases_created_today}; waiting in line ${data.strip.waiting}.`,
     'Rows (arrived | kind | source | alert | severity | triage verdict | what happened | picked up in | grouped into | finding):',
     ...data.rows.slice(0, 60).map((r) => [r.created_at ?? '-', r.kind_label, r.source || '-', r.title || r.description || r.document || '-', r.severity_band, verdictText(r.triage), r.state_label, r.pickup_seconds ?? '-', r.case_door || r.reason || r.workflow_id || '-', r.finding_id ?? '-'].join(' | ')),
   ].join('\n') : '')
@@ -422,8 +423,8 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
       loadTicket.current++
     }
     const ticket = loadTicket.current
-    const params: TriageQuery = {}
-    if (range === 'all') params.range = range
+    // always sent: the API's own default is the UTC day, the console's Last 24h
+    const params: TriageQuery = { range }
     if (kind) params.kind = kind
     if (source) params.source = source
     if (state) params.state = state
@@ -561,7 +562,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
             state={state}
             setFilter={setFilter}
             // clearing the filters keeps the range
-            clear={() => setSearchParams(range === 'all' ? { range } : {}, { replace: true })}
+            clear={() => setSearchParams(range === '24h' ? {} : { range }, { replace: true })}
             autoOpsOff={autoOpsOff}
           />
           <div className="tq-card" data-testid="triage-scroll">

@@ -56,17 +56,21 @@ _WRITABLE = {
     "act.four_eyes",
 }
 
-# Orchestrator settings outside INTENT.md: (key, attribute, env setting).
-_STARTUP_LIMITS = (
+# Orchestrator settings outside INTENT.md: (key, attribute, env setting, note).
+# The daemon reads the concurrency cap live, so it has no note, like the
+# writable intent rows; the iteration limit is read only at startup.
+_ORCHESTRATOR_LIMITS = (
     (
         "investigate.max_iterations_per_agent",
         "max_iterations_per_agent",
         "orchestrator_max_iterations",
+        _RESTART,
     ),
     (
         "investigate.max_concurrent_agents",
         "max_concurrent_agents",
         "orchestrator_max_agents",
+        None,
     ),
 )
 
@@ -90,14 +94,12 @@ def settings(
     ceiling = None if loaded is None else loaded[0]
     managed = _managed_keys(applied_intent(fresh=True) if applied is None else applied)
     rows = [_intent_row(f, config, locked, ceiling, managed) for f in INTENT_FIELDS]
-    for key, attr, setting in _STARTUP_LIMITS:
+    for key, attr, setting, note in _ORCHESTRATOR_LIMITS:
         path = f"orchestrator.{attr}"
         source = config.sources.get(path) or (
             "env" if setting in env_set else "default"
         )
-        rows.append(
-            _row(key, getattr(config.orchestrator, attr), source, True, _RESTART)
-        )
+        rows.append(_row(key, getattr(config.orchestrator, attr), source, True, note))
     rows.append(
         _row(
             "triage.timeout_seconds",

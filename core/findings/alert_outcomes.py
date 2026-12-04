@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import datetime
 from typing import Optional, Sequence
 
 from sqlalchemy import and_, case, exists, func, literal, select
@@ -19,7 +19,7 @@ from sqlalchemy.orm import aliased
 from core.auth.permissions import case_read_clause
 from core.cases.case_records_service import run_liveness
 from core.cases.closure import closed_by_person
-from core.findings.arrival_counts import utc_day_bounds
+from core.findings.arrival_counts import Window
 from core.response.approval_service import needs_you_case_ids
 from core.storage.connection import get_db_manager
 from core.storage.ip_exclusion_repository import exclusion_view_filter
@@ -240,9 +240,9 @@ def ttl_expired_alerts(finding_ids: Sequence[str]) -> set[str]:
 
 
 def terminal_state_counts_today(
-    day: Optional[date] = None, *, all_time: bool = False
+    window: Window,
 ) -> tuple[dict[str, int], list[dict], int]:
-    """Outcome counts for the findings created that day, or ever with ``all_time``.
+    """Outcome counts for the findings created in ``window``, or ever when None.
 
     Only a finding on a case needs more than its group to know its state, so the
     other groups are counted in SQL and only the on-case findings are read as
@@ -251,8 +251,8 @@ def terminal_state_counts_today(
     waiting alerts ran out of time in the queue, as ``ttl_expired_alerts`` reads it.
     """
     bounds = []
-    if not all_time:
-        start, end = utc_day_bounds(day)
+    if window is not None:
+        start, end = window
         bounds = [Finding.created_at >= start, Finding.created_at < end]
     # Grouped through a subquery: the CASE carries bound literals, and Postgres
     # will not match two copies of it between SELECT and GROUP BY.
