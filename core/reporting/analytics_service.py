@@ -834,6 +834,7 @@ def step_score_tally(
 
     ``bands``: scored runs by band, unscored as unknown. ``held_by_bar``
     and ``passed_bar``: those a bar held, and those that closed past one.
+    ``held_by_cap``: those a priority cap held (#5770).
     ``held_by_autonomy``: held by the tier, stop, the lock or a crown jewel.
     ``after_hold``: how each kind of hold's cases stand now: still open, or
     closed by a person as not real, real or neither, or closed by an agent.
@@ -865,9 +866,14 @@ def step_score_tally(
             {
                 "bands": {"high": 0, "medium": 0, "low": 0, "unknown": 0},
                 "held_by_bar": 0,
+                "held_by_cap": 0,
                 "passed_bar": 0,
                 "held_by_autonomy": 0,
-                "after_hold": {"bar": _after_hold(), "autonomy": _after_hold()},
+                "after_hold": {
+                    "bar": _after_hold(),
+                    "cap": _after_hold(),
+                    "autonomy": _after_hold(),
+                },
             },
         )
         band = score.get("band") if score.get("band") in tally["bands"] else "unknown"
@@ -876,7 +882,7 @@ def step_score_tally(
         if check == "closed":
             tally["passed_bar"] += score.get("bar") is not None
             continue
-        kind = "bar" if check == "held_by_bar" else "autonomy"
+        kind = {"held_by_bar": "bar", "held_by_cap": "cap"}.get(check, "autonomy")
         tally[f"held_by_{kind}"] += 1
         if status != "closed":
             key = "open"

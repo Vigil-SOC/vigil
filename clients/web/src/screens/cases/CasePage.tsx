@@ -530,6 +530,8 @@ function dismissalCheck(score: Record<string, unknown>): string {
   if (score.check === 'held') return `Held for a person${reason}`
   // The bar's own reason already names the bar and the score.
   if (score.check === 'held_by_bar') return `Held by the workflow's bar${reason || bar}`
+  // The cap's reason names the priority read and the cap (#5770).
+  if (score.check === 'held_by_cap') return `Held by the workflow's cap${reason}`
   return ''
 }
 
@@ -1822,7 +1824,7 @@ export function CasePage({
       .find((score) => checks.includes(String(score?.check))) ?? null
   // The run that closed the case, while an agent is still its closer; a held one while it stays open.
   const closedScore = closed && closure?.closed_by_kind === 'agent' ? dismissal(['closed']) : null
-  const heldScore = closed ? null : dismissal(['held', 'held_by_bar'])
+  const heldScore = closed ? null : dismissal(['held', 'held_by_bar', 'held_by_cap'])
   const pillState = closed ? 'closed' : answeredHere ? (answer === 'reject' ? 'stopped' : 'executing') : stopped?.state ?? pill
   // Full page only: the drawer has its own Escape handler. Escape leaves the page unless something
   // else took the key (a menu or dialog is showing, or a text field has focus). A closed dialog that

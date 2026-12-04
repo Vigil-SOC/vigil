@@ -26,13 +26,16 @@ from core.response.ceiling import (
     CeilingRefusal,
     CeilingWriteError,
     ModelJudgeError,
+    cap_loosens,
     investigation_model,
     preview_model_change,
     raises_workflow,
     read_ceiling,
     set_workflow_bar,
+    set_workflow_cap,
     set_workflow_tier,
     workflow_bar,
+    workflow_cap,
     workflow_entry,
     workflow_evidence,
 )
@@ -65,6 +68,9 @@ class WorkflowAutonomyBody(BaseModel):
     # A step scoring under it waits for a person (#5276). Omitted, the stored bar
     # stays; null clears it. A body naming ``bar`` and no ``tier`` moves the bar alone.
     bar: Optional[float] = Field(None, ge=0, le=1)
+    # A case above it, or unrated, waits for a person (#5770). Omitted, the stored
+    # cap stays; null clears it. A body naming it and no ``tier`` moves the cap alone.
+    max_priority: Optional[Literal["low", "medium", "high", "critical"]] = None
 
 
 def _loosen_gate(current_user: User, session, what: str, stopped: bool) -> None:
@@ -103,6 +109,10 @@ def put_workflow_autonomy(
     ``ai_autonomy.stop``; lowering or clearing it, clearing the tier under it
     included, is a loosening as a raise is. A bar-only change keeps the rest of
     the entry as it is.
+
+    The cap (#5770) is the other way round: setting or lowering it is
+    ``ai_autonomy.stop``, which a service account may hold; raising or clearing
+    it, clearing the tier under it included, is a loosening.
     """
     workflow = workflows.get_workflow(workflow_id)
     if workflow is None:
@@ -120,17 +130,36 @@ def put_workflow_autonomy(
         ) from exc
     sent = body.model_fields_set
     stored_bar = workflow_bar(current, workflow_id)
+    stored_cap = workflow_cap(current, workflow_id)
+    if "tier" not in sent and {"bar", "max_priority"} <= sent:
+        raise HTTPException(
+            status_code=422, detail="Move the bar and the cap one at a time"
+        )
     if "bar" in sent and "tier" not in sent:
         return _put_bar(
             workflow_id, body.bar, stored_bar, current, current_user, session
+        )
+    if "max_priority" in sent and "tier" not in sent:
+        return _put_cap(
+            workflow_id, body.max_priority, stored_cap, current, current_user, session
         )
     if body.tier is None and body.bar is not None:
         raise HTTPException(
             status_code=422, detail="A workflow that follows the fleet has no bar"
         )
+    if body.tier is None and body.max_priority is not None:
+        raise HTTPException(
+            status_code=422, detail="A workflow that follows the fleet has no cap"
+        )
     # Kept unless the body names it; following the fleet drops it.
     bar = (body.bar if "bar" in sent else stored_bar) if body.tier else None
     lowers_bar = stored_bar is not None and (bar is None or bar < stored_bar)
+    cap = (
+        (body.max_priority if "max_priority" in sent else stored_cap)
+        if body.tier
+        else None
+    )
+    loosens_cap = cap_loosens(stored_cap, cap)
     candidate = dict(current.workflows)
     candidate.pop(workflow_id, None)
     if body.tier is not None:
@@ -138,8 +167,12 @@ def put_workflow_autonomy(
     after = replace(current, workflows=MappingProxyType(candidate))
     raises = body.tier == ACT or raises_workflow(current, workflow_id, after)
     by = current_user.principal_id
-    if raises or lowers_bar:
-        what = "raise autonomy" if raises else "lower or clear a bar"
+    if raises or lowers_bar or loosens_cap:
+        what = (
+            "raise autonomy"
+            if raises
+            else "lower or clear a bar" if lowers_bar else "raise or clear a cap"
+        )
         _loosen_gate(current_user, session, what, current.stopped)
     else:
         deny_unless(current_user.user_id, "ai_autonomy.stop", session)
@@ -153,10 +186,16 @@ def put_workflow_autonomy(
             # (blended, with no model, when the model cannot be resolved).
             model = investigation_model()
             entry = workflow_entry(
-                ACT, body.floor, workflow_evidence(workflow_id, model), by, model, bar
+                ACT,
+                body.floor,
+                workflow_evidence(workflow_id, model),
+                by,
+                model,
+                bar,
+                cap,
             )
         elif body.tier == ASSIST:
-            entry = workflow_entry(ASSIST, None, None, by, bar=bar)
+            entry = workflow_entry(ASSIST, None, None, by, bar=bar, max_priority=cap)
         else:
             entry = None
         # A workflow INTENT.md manages may only narrow; its declared value is the reset.
@@ -177,8 +216,9 @@ def put_workflow_autonomy(
             workflow_id,
             entry,
             str(current_user.user_id),
-            raises=raises or lowers_bar,
+            raises=raises or lowers_bar or loosens_cap,
             keep_bar="bar" not in sent,
+            keep_cap="max_priority" not in sent,
         )
         settle_pending({key: requested}, str(current_user.user_id))
         return _view()
@@ -232,6 +272,40 @@ def _put_bar(
     try:
         set_workflow_bar(workflow_id, bar, str(current_user.user_id), lowers=lowers)
         settle_pending({key: requested}, str(current_user.user_id))
+        return _view()
+    except CeilingRefusal as exc:
+        raise _http(exc) from exc
+    except CeilingWriteError as exc:
+        raise HTTPException(
+            status_code=500, detail="Failed to save the autonomy ceiling"
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail="Could not read the autonomy ceiling"
+        ) from exc
+
+
+def _put_cap(
+    workflow_id: str,
+    cap: Optional[str],
+    stored: Optional[str],
+    current,
+    current_user: User,
+    session,
+) -> CeilingResponse:
+    """Move the cap alone (#5770). Raising or clearing it loosens; anything else tightens."""
+    if workflow_id not in current.workflows:
+        raise HTTPException(
+            status_code=422,
+            detail="A workflow that follows the fleet has no cap: give it a tier first",
+        )
+    loosens = cap_loosens(stored, cap)
+    if loosens:
+        _loosen_gate(current_user, session, "raise or clear a cap", current.stopped)
+    else:
+        deny_unless(current_user.user_id, "ai_autonomy.stop", session)
+    try:
+        set_workflow_cap(workflow_id, cap, str(current_user.user_id), loosens=loosens)
         return _view()
     except CeilingRefusal as exc:
         raise _http(exc) from exc

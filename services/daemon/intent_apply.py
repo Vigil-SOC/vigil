@@ -59,6 +59,7 @@ from core.response.ceiling import (
     environment_locks_act,
     investigation_model,
     own_tool_names,
+    workflow_cap,
     workflow_entry,
     workflow_evidence,
 )
@@ -193,7 +194,11 @@ def _apply_workflows(wants: Dict[str, Any], revision: str, pending: Set[str]) ->
             bar = want.get("bar")
             at_bar = f" bar {bar}" if bar is not None else ""
             if want["tier"] == ASSIST:
-                workflows[wid] = workflow_entry(ASSIST, None, None, ACTOR, bar=bar)
+                # INTENT.md declares no cap yet (#5771): a console-set one stays.
+                cap = (have or {}).get("max_priority")
+                workflows[wid] = workflow_entry(
+                    ASSIST, None, None, ACTOR, bar=bar, max_priority=cap
+                )
                 done.append(f"{wid}=assist{at_bar}")
             else:  # a higher floor or bar: the record and model it was earned on stay
                 workflows[wid] = {
@@ -472,7 +477,14 @@ def accept_pending(
         def change_flows(current: Ceiling) -> tuple[Ceiling, str]:
             if current.stopped:
                 raise CeilingRefusal(409, "Stopped: resume first")
-            workflows = {**current.workflows, **entries}
+            # INTENT.md declares no cap yet (#5771): a console-set one stays.
+            workflows = {
+                **current.workflows,
+                **{
+                    wid: {**e, "max_priority": workflow_cap(current, wid)}
+                    for wid, e in entries.items()
+                },
+            }
             return (
                 replace(current, workflows=MappingProxyType(workflows)),
                 f"{reason}: {summary(flows)}",

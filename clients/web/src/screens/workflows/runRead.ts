@@ -32,8 +32,9 @@ export interface WfRun {
   workflow_name?: string | null
   workflow_version?: number | null
   trigger_context?: Record<string, unknown> | null
-  /** A dismissal's whole score with its close check: closed (with bar), held (with reason), or
-   *  held_by_bar (with reason and bar). Null on a run that never dismissed. */
+  /** A dismissal's whole score with its close check: closed (with bar), held (with reason),
+   *  held_by_bar (with reason and bar), or held_by_cap (with reason, cap and priority, #5770).
+   *  Null on a run that never dismissed. */
   step_score?: Record<string, unknown> | null
 }
 

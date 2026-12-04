@@ -359,6 +359,19 @@ def finding_keys(
     return finding_entity_keys([{"entity_context": c} for c in contexts])
 
 
+def finding_priorities(finding_ids: Iterable[str]) -> list[Optional[str]]:
+    """The severity of each finding ``finding_ids`` names, as intake bands it."""
+    ids = [str(i) for i in finding_ids if i]
+    if not ids:
+        return []
+    with unit_of_work() as session:
+        return list(
+            session.execute(
+                select(Finding.severity).where(Finding.finding_id.in_(ids))
+            ).scalars()
+        )
+
+
 CLOSE_HELD = "autonomy does not let a model close cases on its own"
 
 
@@ -374,6 +387,7 @@ def workflow_bar(stored: Ceiling, workflow_id: Optional[str]) -> Optional[float]
 class BarHeld(str):
     """The reason a step is held by its workflow's bar, carrying what was compared."""
 
+    kind = "autonomy.bar.hold"
     workflow_id: str
     bar: float
     score: Optional[float]
@@ -395,44 +409,119 @@ def bar_held(
     return why
 
 
-def record_bar_hold(
-    why: BarHeld, step: str, case_id: Optional[str], run_id: Optional[str]
+def priority_band(priority: Any) -> Optional[str]:
+    """``priority`` trimmed and lowercased, or None when it is not a rated level."""
+    from core.storage.intake_queue import intake_severity_band
+
+    band = intake_severity_band(None, priority=priority)
+    return None if band == "unknown" else band
+
+
+def highest_priority(priorities: Iterable[Any]) -> Optional[str]:
+    """The highest rated of ``priorities``, or None when none is rated."""
+    from core.storage.intake_queue import SEVERITY_BANDS
+
+    bands = [b for b in map(priority_band, priorities) if b]
+    return min(bands, key=SEVERITY_BANDS.index) if bands else None
+
+
+def workflow_cap(stored: Ceiling, workflow_id: Optional[str]) -> Optional[str]:
+    """The workflow's cap (#5770): a case above it waits for a person."""
+    entry = stored.workflows.get(workflow_id) if workflow_id else None
+    return priority_band((entry or {}).get("max_priority"))
+
+
+class CapHeld(str):
+    """The reason a step is held by its workflow's cap, carrying what was compared."""
+
+    kind = "autonomy.cap.hold"
+    workflow_id: str
+    cap: str
+    priority: str
+
+
+def cap_held(
+    stored: Ceiling,
+    workflow_id: Optional[str],
+    priority: Any | Callable[[], Any],
+) -> Optional[CapHeld]:
+    """Why a case at ``priority`` (a callable is read only under a cap) is held, or None."""
+    from core.storage.intake_queue import SEVERITY_BANDS
+
+    cap = workflow_cap(stored, workflow_id)
+    if cap is None:
+        return None
+    band = priority_band(priority() if callable(priority) else priority)
+    if band and SEVERITY_BANDS.index(band) >= SEVERITY_BANDS.index(cap):
+        return None
+    said = f"priority {band} is above" if band else "priority unknown is unrated, above"
+    why = CapHeld(f"{said} this workflow's cap ({cap})")
+    why.workflow_id, why.cap, why.priority = workflow_id, cap, band or "unknown"
+    return why
+
+
+def lowers_capped(
+    stored: Ceiling, workflow_id: Optional[str], before: Any, after: Any
+) -> Optional[CapHeld]:
+    """Why a run may not set a case at ``before`` to ``after`` (#5770), or None.
+
+    Under a cap, a case above it or unrated may not be brought to the cap or under.
+    """
+    held = cap_held(stored, workflow_id, before)
+    if held and not cap_held(stored, workflow_id, after):
+        return held
+    return None
+
+
+def record_hold(
+    why: "BarHeld | CapHeld",
+    step: str,
+    case_id: Optional[str],
+    run_id: Optional[str],
 ) -> None:
-    """One trail entry for a step the bar held. Never raises: the hold stands."""
+    """One trail entry of ``why.kind`` for a step the bar or cap held. Never raises."""
     from core.audit import trail
     from core.response.step_confidence import RULE_VERSION
 
+    if isinstance(why, CapHeld):
+        detail = {"cap": why.cap, "priority": why.priority}
+    else:
+        detail = {"score": why.score, "bar": why.bar, "rule_version": RULE_VERSION}
     try:
         trail.append_or_hold(
             {
-                trail.ACTION: "autonomy.bar.hold",
+                trail.ACTION: why.kind,
                 trail.ACTOR: trail.SYSTEM,
                 trail.OUTCOME: trail.OUTCOME_DONE,
                 "step": step,
                 "case_id": case_id,
                 "run_id": run_id,
                 "workflow_id": why.workflow_id,
-                "score": why.score,
-                "bar": why.bar,
-                "rule_version": RULE_VERSION,
+                **detail,
             },
             actor_text=trail.SYSTEM,
         )
     except Exception:  # noqa: BLE001
-        logger.exception("bar hold on run %s not recorded", run_id)
+        logger.exception("%s on run %s not recorded", why.kind, run_id)
 
 
 def close_held(
-    run_id: Optional[str], keys: Values = (), score: Optional[float] = None
+    run_id: Optional[str],
+    keys: Values = (),
+    score: Optional[float] = None,
+    priority: Any | Callable[[], Any] = None,
 ) -> Optional[str]:
     """Why a model's close of a case is held, or None when it may close (#4819).
 
     Closing is a reversible act: it passes only where the run's workflow, or
     with no workflow (chat, an /mcp caller) the fleet, may act on its own, and
     then only when the case's ``keys`` name no declared crown jewel (#5227).
-    Last, a workflow with a bar holds a close whose step ``score`` is under it
-    or unknown (#5276); that reason is a :class:`BarHeld`. With no run there is
-    no workflow and so no bar. A ceiling that can't be read holds the close.
+    Then a workflow with a cap holds a close of a case whose ``priority`` (a
+    callable is read only under a cap) is above it or unrated (#5770); that
+    reason is a :class:`CapHeld`. Last, a workflow with a bar holds a close
+    whose step ``score`` is under it or unknown (#5276); that reason is a
+    :class:`BarHeld`. With no run there is no workflow and so no cap or bar. A
+    ceiling that can't be read holds the close.
     """
     try:
         stored = read_ceiling()
@@ -440,7 +529,11 @@ def close_held(
         if effective_act(stored, REVERSIBLE, workflow_id):
             # No keys (the production report's status read) never reads the site.
             jewel = crown_jewel_held(keys, stored) if keys else None
-            return jewel or bar_held(stored, workflow_id, score)
+            return (
+                jewel
+                or cap_held(stored, workflow_id, priority)
+                or bar_held(stored, workflow_id, score)
+            )
         return CLOSE_HELD
     except Exception as exc:  # noqa: BLE001 — no answer is not permission
         logger.exception("autonomy not read; close for run %s held", run_id)
@@ -844,12 +937,15 @@ def workflow_entry(
     by: str,
     model: Optional[str] = None,
     bar: Optional[float] = None,
+    max_priority: Optional[str] = None,
 ) -> dict[str, Any]:
     entry = {
         "tier": tier,
         "floor": floor,
         # A step scoring under it waits for a person (#5276). Only clearing the entry drops it.
         "bar": bar,
+        # A case above it, or unrated, waits for a person (#5770). Kept as the bar is.
+        "max_priority": max_priority,
         "evidence": evidence,
         "by": by,
         "at": utcnow().isoformat(),
@@ -938,14 +1034,16 @@ def set_workflow_tier(
     *,
     raises: bool,
     keep_bar: bool = False,
+    keep_cap: bool = False,
     session: Optional[Session] = None,
 ) -> Ceiling:
     """Store one workflow's entry; None returns it to the fleet flags.
 
     A raise is refused if a stop landed since the caller looked. ``keep_bar``
-    takes the bar from the locked row; a write that would lower it is refused
-    unless the caller was gated as a loosening (``raises``). With ``session``
-    the write commits (or rolls back) with the caller's transaction.
+    and ``keep_cap`` take the bar and cap from the locked row; a write that
+    would lower the bar, or raise or clear the cap, is refused unless the
+    caller was gated as a loosening (``raises``). With ``session`` the write
+    commits (or rolls back) with the caller's transaction.
     """
 
     def change(current: Ceiling) -> tuple[Ceiling, str]:
@@ -953,11 +1051,17 @@ def set_workflow_tier(
         if raises and current.stopped:
             raise CeilingRefusal(409, "Stopped: resume first")
         before = workflow_bar(current, workflow_id)
+        cap_before = workflow_cap(current, workflow_id)
         if keep_bar and entry is not None:
             entry = {**entry, "bar": before}
+        if keep_cap and entry is not None:
+            entry = {**entry, "max_priority": cap_before}
         after = entry.get("bar") if entry else None
         if not raises and before is not None and (after is None or after < before):
             raise CeilingRefusal(409, "The bar changed meanwhile: reload")
+        cap_after = priority_band((entry or {}).get("max_priority"))
+        if not raises and cap_loosens(cap_before, cap_after):
+            raise CeilingRefusal(409, "The cap changed meanwhile: reload")
         workflows = dict(current.workflows)
         if entry is None:
             workflows.pop(workflow_id, None)
@@ -996,6 +1100,42 @@ def set_workflow_bar(
 
     # A higher bar only lowers autonomy: not held by a restore's write pause.
     return _locked_update(change, user_id, gated=lowers)
+
+
+def cap_loosens(before: Optional[str], after: Optional[str]) -> bool:
+    """Whether moving a cap from ``before`` to ``after`` raises or clears it."""
+    from core.storage.intake_queue import SEVERITY_BANDS
+
+    if before is None:
+        return False
+    return after is None or SEVERITY_BANDS.index(after) < SEVERITY_BANDS.index(before)
+
+
+def set_workflow_cap(
+    workflow_id: str, cap: Optional[str], user_id: str, *, loosens: bool
+) -> Ceiling:
+    """Store one workflow's cap alone; the rest of its entry stays (#5770).
+
+    Refused when the workflow has no entry, when a loosening meets a stop, and
+    when the cap moved since the caller looked so that this now loosens it.
+    """
+
+    def change(current: Ceiling) -> tuple[Ceiling, str]:
+        entry = current.workflows.get(workflow_id)
+        if entry is None:
+            raise CeilingRefusal(
+                409, "The workflow follows the fleet, which has no cap"
+            )
+        now_loosens = cap_loosens(workflow_cap(current, workflow_id), cap)
+        if now_loosens and not loosens:
+            raise CeilingRefusal(409, "The cap changed meanwhile: reload")
+        if now_loosens and current.stopped:
+            raise CeilingRefusal(409, "Stopped: resume first")
+        workflows = {**current.workflows, workflow_id: {**entry, "max_priority": cap}}
+        updated = replace(current, workflows=MappingProxyType(workflows))
+        return updated, f"Cap of workflow {workflow_id} set to {cap}"
+
+    return _locked_update(change, user_id, gated=loosens)
 
 
 def drop_below_floor() -> None:
@@ -1042,7 +1182,13 @@ def drop_below_floor() -> None:
                 if not missed and not sampled:
                     continue
                 workflows[wid] = workflow_entry(
-                    ASSIST, floor, evidence, _SYSTEM, model, entry.get("bar")
+                    ASSIST,
+                    floor,
+                    evidence,
+                    _SYSTEM,
+                    model,
+                    entry.get("bar"),
+                    entry.get("max_priority"),
                 )
                 if missed:
                     below.append(wid)
@@ -1255,7 +1401,13 @@ def _judge(
             )
             out[wid] = {
                 **workflow_entry(
-                    ASSIST, floor, evidence, _SYSTEM, candidate, entry.get("bar")
+                    ASSIST,
+                    floor,
+                    evidence,
+                    _SYSTEM,
+                    candidate,
+                    entry.get("bar"),
+                    entry.get("max_priority"),
                 ),
                 "from_model": model,
                 "reason": reason,

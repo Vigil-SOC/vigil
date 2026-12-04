@@ -837,6 +837,7 @@ async def _release(action: PendingAction, claims, registry) -> PendingAction:
     from core.auth.tool_principal import bound_claims
     from core.response.ceiling import (
         bar_held,
+        cap_held,
         read_ceiling,
         unattended_refusal,
         workflow_of,
@@ -874,11 +875,17 @@ async def _release(action: PendingAction, claims, registry) -> PendingAction:
             if isinstance(why, PersonHold):
                 await asyncio.to_thread(_note_held, action, why, claims.run_id)
             return action
-        # The workflow's bar, after every other reason (#5276). A row filed with
-        # no score (the create_approval_action door) holds as unknown.
         workflow_id = await asyncio.to_thread(workflow_of, claims.run_id)
-        score = ((action.parameters or {}).get("step_score") or {}).get("value")
-        why = bar_held(ceiling, workflow_id, score)
+        # The workflow's cap (#5770): the highest priority among the action's
+        # cases; no case, or none rated, is unrated.
+        why = await asyncio.to_thread(
+            cap_held, ceiling, workflow_id, lambda: _highest_case_priority(action)
+        )
+        # Then its bar, after every other reason (#5276). A row filed with no
+        # score (the create_approval_action door) holds as unknown.
+        if not why:
+            score = ((action.parameters or {}).get("step_score") or {}).get("value")
+            why = bar_held(ceiling, workflow_id, score)
         if why:
             logger.info("%s waits for a person: %s", action.action_id, why)
             await asyncio.to_thread(_note_bar_hold, action, why, claims.run_id)
@@ -927,10 +934,30 @@ def _note_held(action: PendingAction, why: str, run_id: str) -> None:
         logger.exception("hold of %s not noted on its case", action.action_id)
 
 
-def _note_bar_hold(action: PendingAction, why: str, run_id: str) -> None:
-    """One trail entry and a case activity for a row the bar holds (#5276)."""
+def _highest_case_priority(action: PendingAction) -> Optional[str]:
+    """The highest priority among the action's cases; None (unrated) when it has
+    none, or any of them is unrated, since unrated ranks above every cap."""
     from core.response.approval_service import case_ids_for
-    from core.response.ceiling import record_bar_hold
+    from core.response.ceiling import highest_priority, priority_band
+    from core.storage.models import Case
+    from core.storage.unit_of_work import unit_of_work
+
+    ids = case_ids_for(action)
+    if not ids:
+        return None
+    with unit_of_work() as session:
+        rows = [
+            r[0] for r in session.query(Case.priority).filter(Case.case_id.in_(ids))
+        ]
+    if len(rows) < len(set(ids)) or not all(map(priority_band, rows)):
+        return None
+    return highest_priority(rows)
+
+
+def _note_bar_hold(action: PendingAction, why: str, run_id: str) -> None:
+    """One trail entry and a case activity for a row the bar (#5276) or cap (#5770) holds."""
+    from core.response.approval_service import case_ids_for
+    from core.response.ceiling import record_hold
     from core.response.step_confidence import CONTAINMENT
 
     try:
@@ -938,7 +965,7 @@ def _note_bar_hold(action: PendingAction, why: str, run_id: str) -> None:
     except Exception:  # noqa: BLE001 — the row waits either way
         logger.exception("cases of %s not read", action.action_id)
         case_id = None
-    record_bar_hold(why, CONTAINMENT, case_id, run_id)
+    record_hold(why, CONTAINMENT, case_id, run_id)
     _note_held(action, why, run_id)
 
 

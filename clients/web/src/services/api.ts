@@ -1167,9 +1167,11 @@ export interface AfterHold {
 export interface StepScoreTally {
   bands: { high: number; medium: number; low: number; unknown: number }
   held_by_bar: number
+  /** Held by the workflow's priority cap (#5770). */
+  held_by_cap: number
   passed_bar: number
   held_by_autonomy: number
-  after_hold: { bar: AfterHold; autonomy: AfterHold }
+  after_hold: { bar: AfterHold; cap: AfterHold; autonomy: AfterHold }
 }
 
 export interface AgentAgreement {
