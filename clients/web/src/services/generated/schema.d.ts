@@ -245,29 +245,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/agents/{source_agent_id}/fork": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Fork Agent
-         * @description Fork a built-in into an operator manifest under ``custom-<id>``.
-         *
-         *     The built-in's manifest text, with only its id rewritten: placeholders and
-         *     comments survive. The built-in itself never changes.
-         */
-        post: operations["post_api_agents_source_agent_id_fork"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/ai/config": {
         parameters: {
             query?: never;
@@ -21761,41 +21738,6 @@ export interface operations {
                 content: {
                     "application/json": {
                         [key: string]: string;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    post_api_agents_source_agent_id_fork: {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path: {
-                source_agent_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
                     };
                 };
             };
