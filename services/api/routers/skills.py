@@ -31,7 +31,6 @@ from core.skills.skill_hold import (
     ApprovalRefused,
     ScanState,
     approve,
-    digest_of,
     scan_states,
 )
 from core.skills.skill_library import (
@@ -53,8 +52,10 @@ from core.skills.skill_library import (
     skill_roots,
     skill_version,
     skipped_note,
-    write_operator_skill,
 )
+from core.skills.skill_save import current_records as _current
+from core.skills.skill_save import save_operator_skill
+from core.skills.skill_save import skill_record as _skill_record
 from core.skills.skill_scan import scan_mode
 from core.skills.skill_usage import skill_usage
 from core.storage.config_service import audited_change, write_config_audit
@@ -405,22 +406,6 @@ def _loaded(name: str) -> Skill:
     return skill
 
 
-def _skill_record(skill: Skill) -> Dict[str, str]:
-    """What the trail keeps of a skill on disk: its name, description and content
-    digest. The digest's first 16 characters: the trail redacts a longer hex run."""
-    return {
-        "name": skill.name,
-        "description": skill.description,
-        "digest": digest_of(skill.path)[:16],
-    }
-
-
-def _current(names: List[str]) -> Dict[str, Dict[str, str]]:
-    """``_skill_record`` of each of ``names`` loaded now; a missing one is left out."""
-    loaded = {item.name: item for item in load_skills(skill_roots())}
-    return {n: _skill_record(loaded[n]) for n in names if n in loaded}
-
-
 def _audit_skills(
     session, user, key: str, action: str, old, new: Optional[Dict]
 ) -> None:
@@ -550,29 +535,14 @@ async def save_skill(req: SkillWriteRequest, user=Depends(get_current_user)):
     """
 
     def write() -> Skill:
-        old = _current([req.name]).get(req.name)
-        new = {
-            "name": req.name,
-            "description": req.description,
-            "body": req.body,
-            "source": req.source,
-        }
-        # Recorded first: a refused entry writes nothing, a refused write records nothing.
-        with audited_change(
+        return save_operator_skill(
             str(user.user_id),
-            config_type="skill",
-            config_key=req.name,
-            action="update" if old else "create",
-            old_value=old,
-            new_value=new,
-        ):
-            return write_operator_skill(
-                req.name,
-                req.description,
-                req.body,
-                source=req.source,
-                expected_version=req.version,
-            )
+            req.name,
+            req.description,
+            req.body,
+            source=req.source,
+            version=req.version,
+        )
 
     try:
         skill = await asyncio.to_thread(write)
