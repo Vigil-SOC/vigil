@@ -35,6 +35,9 @@ export interface ToolAdapter {
   readonly description: string;
   readonly parameters: Record<string, unknown>;
   execute(args: Record<string, unknown>, bounds: ToolBounds, signal: AbortSignal): Promise<ToolResult>;
+  // What a local tool checks beyond its schema, without writing anything: each problem one
+  // `<path> <message>` entry, refused in one answer with the schema's own.
+  check?(args: Record<string, unknown>): Promise<string[]>;
   close?(): Promise<void>;
 }
 
@@ -52,6 +55,7 @@ export interface RegisteredTool {
   // posts an id to a backend that has never heard of the run's own ledger.
   readonly local: boolean;
   invoke(args: Record<string, unknown>): Promise<ToolResult>;
+  check?(args: Record<string, unknown>): Promise<string[]>;
   close(): Promise<void>;
 }
 
@@ -69,6 +73,7 @@ export function defineTool(adapter: ToolAdapter, bounds: ToolBounds, local = fal
     bounds,
     local,
     invoke: (args) => invokeBounded(adapter, bounds, args),
+    ...(adapter.check === undefined ? {} : { check: adapter.check.bind(adapter) }),
     close: async () => void (await adapter.close?.()),
   } as RegisteredTool;
 }

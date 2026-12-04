@@ -2,7 +2,7 @@
 // tool, then emits the move's submission against its schema. The kernel journals every search as a `call` event
 // with a ref, bills the model, delimits the results and resumes; what is left here is the move's own check, once.
 import { runSubturn, skillsIndex, skillTool, SKILL_TOOL, type PluginContext, type PluginHooks, type Subturn, type AgentKinds, type AgentOptions } from "../../../../core/agent.js";
-import { schemaErrors, schemaIssues } from "../../../../core/stream.js";
+import { conform, schemaErrors, schemaIssues } from "../../../../core/stream.js";
 import type { CallPayload, RunKind } from "../../../../contracts/events.js";
 import { defineTool, type RegisteredTool, type ToolResult } from "../../../../contracts/tool.js";
 import type { Harness, Outcome } from "../../../../core/loop.js";
@@ -368,7 +368,10 @@ export class KernelModelClient implements ModelClient {
     const out: ToolCallOut[] = [];
     let at = 0;
     for (const call of (await this.turns.calls()).slice(before)) {
-      const input = argsOf(call.arguments);
+      // Read as the tool took it: the kernel held the journaled args to the tool's schema first.
+      const sent = argsOf(call.arguments);
+      const schema = this.d.tools.list().find((tool) => tool.name === call.tool)?.inputSchema;
+      const input = schema === undefined ? sent : conform(schema, sent).value;
       // A skill read takes its ref but is no search: not evidence, not coverage, and nothing a move reads.
       if (call.tool === SKILL_TOOL) {
         this.d.tools.note(call.ref, input, "", false);

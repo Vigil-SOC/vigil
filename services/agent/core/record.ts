@@ -37,10 +37,20 @@ export const RECORD_GUIDANCE = [
   "Write the record in the same turn as your next query, never in a turn of its own. link_evidence proposes a hypothesis by statement as it links.",
 ].join("\n");
 
+// A link names its hypothesis by id, or by statement to propose it in the same call.
 export interface ProposedLink {
   evidence_id: string;
-  hypothesis_id: string;
+  hypothesis_id: string | null;
+  statement: string | null;
   relation: Stance;
+}
+
+export interface ProposedJoin {
+  left: string;
+  right: string;
+  key: JoinKey;
+  value: string;
+  port: string | null;
 }
 
 // Where the three tools write. Each answers as a tool does, so a refusal reaches
@@ -51,10 +61,29 @@ export interface RecordBackend {
   // What link_evidence's evidence_id names, for the tool's description.
   evidence: string;
   propose(statement: string): Promise<ToolResult>;
+  // Why these links would be refused, found without writing: one `/links/N/<field> ...` entry
+  // each, the index the link's place in the call.
+  check(links: readonly ProposedLink[]): Promise<string[]>;
+  // Proposes each statement once, then links. A call it refuses writes nothing.
   link(links: readonly ProposedLink[]): Promise<ToolResult>;
   ask(question: string, hypothesisId: string | null): Promise<ToolResult>;
   // join_evidence is offered only where the backend checks joins (the kernel's own).
-  join?(left: string, right: string, key: JoinKey, value: string, port: string | null): Promise<ToolResult>;
+  join?: { check(join: ProposedJoin): Promise<string[]>; write(join: ProposedJoin): Promise<ToolResult> };
+}
+
+// The statements a call proposes, each once however many links name it.
+export function statementsOf(links: readonly ProposedLink[]): string[] {
+  return [...new Set(links.flatMap((one) => (one.hypothesis_id === null && one.statement !== null ? [one.statement] : [])))];
+}
+
+// A link's hypothesis once its statement is proposed.
+export function resolved(links: readonly ProposedLink[], proposed: ReadonlyMap<string, string>): { evidence_id: string; hypothesis_id: string; relation: Stance }[] {
+  return links.map((one) => ({ evidence_id: one.evidence_id, hypothesis_id: one.hypothesis_id ?? proposed.get(one.statement ?? "") ?? "", relation: one.relation }));
+}
+
+// The refusal's wording for a hypothesis id the record does not hold, in every backend.
+export function notProposed(at: number, id: string, where = "record"): string {
+  return `/links/${at}/hypothesis_id ${id} is not on the ${where}: name it by statement in place of hypothesis_id to propose it in this same call`;
 }
 
 // --- classification ----------------------------------------------------------
@@ -251,8 +280,28 @@ export function grounded(events: readonly { kind: string; payload: unknown }[], 
 
 // --- the tools ---------------------------------------------------------------
 
-function local(id: string, description: string, parameters: Record<string, unknown>, execute: (args: Record<string, unknown>) => Promise<ToolResult>): RegisteredTool {
-  return defineTool({ id, description, parameters, execute }, { maxRows: 50, timeoutMs: 600_000 }, true);
+function local(
+  id: string,
+  description: string,
+  parameters: Record<string, unknown>,
+  execute: (args: Record<string, unknown>) => Promise<ToolResult>,
+  check?: (args: Record<string, unknown>) => Promise<string[]>,
+): RegisteredTool {
+  return defineTool({ id, description, parameters, execute, ...(check === undefined ? {} : { check }) }, { maxRows: 50, timeoutMs: 600_000 }, true);
+}
+
+function unnamedIn(links: readonly ProposedLink[]): string[] {
+  return links.flatMap((one, at) => (one.hypothesis_id === null && one.statement === null ? [`/links/${at} names no hypothesis_id, nor a statement to propose one`] : []));
+}
+
+// The links as sent, read loosely: the schema's own problems are reported beside these.
+function linksOf(args: Record<string, unknown>): ProposedLink[] {
+  const raw = Array.isArray(args["links"]) ? (args["links"] as unknown[]) : [];
+  return raw.map((one) => {
+    const link = one !== null && typeof one === "object" ? (one as Record<string, unknown>) : {};
+    const text = (name: string): string | null => (typeof link[name] === "string" && (link[name] as string).trim() !== "" ? (link[name] as string).trim() : null);
+    return { evidence_id: text("evidence_id") ?? "", hypothesis_id: text("hypothesis_id"), statement: text("statement"), relation: String(link["stance"] ?? "") as Stance };
+  });
 }
 
 export function recordTools(backend: RecordBackend): RegisteredTool[] {
@@ -277,6 +326,7 @@ export function recordTools(backend: RecordBackend): RegisteredTool[] {
         properties: {
           links: {
             type: "array",
+            minItems: 1,
             items: {
               type: "object",
               additionalProperties: false,
@@ -292,31 +342,10 @@ export function recordTools(backend: RecordBackend): RegisteredTool[] {
         },
       },
       async (args) => {
-        const raw = Array.isArray(args["links"]) ? (args["links"] as Record<string, unknown>[]) : [];
-        if (raw.length === 0) return refusedWith("name at least one link");
-        const bad = raw.find((one) => !backend.stances.includes(String(one["stance"] ?? "") as Stance));
-        if (bad !== undefined) return refusedWith(`stance must be one of ${backend.stances.join(", ")}`);
-        const unnamed = raw.find((one) => typeof one["hypothesis_id"] !== "string" && typeof one["statement"] !== "string");
-        if (unnamed !== undefined) return refusedWith("each link names a hypothesis_id, or a statement to propose one");
-        // A statement is proposed once however many links name it, before any link
-        // is written: one call keeps a whole step of the record.
-        const proposed = new Map<string, string>();
-        for (const one of raw) {
-          const statement = typeof one["hypothesis_id"] === "string" ? null : String(one["statement"]).trim();
-          if (statement === null || statement === "" || proposed.has(statement)) continue;
-          const result = await backend.propose(statement);
-          const id = result.ok ? (result.rows[0] as { hypothesis_id?: unknown } | undefined)?.hypothesis_id : undefined;
-          if (typeof id !== "string") return result.ok ? refusedWith(`could not propose: ${statement}`) : result;
-          proposed.set(statement, id);
-        }
-        const links = raw.map((one) => ({
-          evidence_id: String(one["evidence_id"] ?? ""),
-          hypothesis_id: typeof one["hypothesis_id"] === "string" ? one["hypothesis_id"] : (proposed.get(String(one["statement"]).trim()) ?? ""),
-          relation: String(one["stance"]) as Stance,
-        }));
-        const linked = await backend.link(links);
-        return linked.ok && proposed.size > 0 ? okWith([...linked.rows, { proposed: Object.fromEntries(proposed) }]) : linked;
+        const unnamed = unnamedIn(linksOf(args));
+        return unnamed.length > 0 ? refusedWith(unnamed.join("; ")) : backend.link(linksOf(args));
       },
+      async (args) => [...unnamedIn(linksOf(args)), ...(await backend.check(linksOf(args)))],
     ),
     local(
       QUESTION_TOOL,
@@ -328,11 +357,16 @@ export function recordTools(backend: RecordBackend): RegisteredTool[] {
         return backend.ask(question, typeof args["hypothesis_id"] === "string" ? args["hypothesis_id"] : null);
       },
     ),
-    ...(backend.join === undefined ? [] : [joinTool(backend.join.bind(backend))]),
+    ...(backend.join === undefined ? [] : [joinTool(backend.join)]),
   ];
 }
 
 function joinTool(join: NonNullable<RecordBackend["join"]>): RegisteredTool {
+  const joinOf = (args: Record<string, unknown>): ProposedJoin => {
+    const text = (name: string) => (typeof args[name] === "string" || typeof args[name] === "number" ? String(args[name]).trim() : "");
+    const key = text("key") as JoinKey;
+    return { left: text("left_ref"), right: text("right_ref"), key, value: text("value"), port: key === "client_address" ? text("port") : null };
+  };
   return local(
     JOIN_TOOL,
     "State that two results you read are the same event, on a key both of them hold: a trace, MCP session, conversation or tool call id, a principal, " +
@@ -346,20 +380,25 @@ function joinTool(join: NonNullable<RecordBackend["join"]>): RegisteredTool {
         right_ref: { type: "string" },
         key: { type: "string", enum: [...JOIN_KEYS] },
         value: { type: "string", description: "The shared value; for client_address, the address alone." },
-        port: { type: "string", description: "For client_address only: the port both records hold." },
+        port: { type: ["string", "integer"], description: "For client_address only: the port both records hold." },
       },
     },
     async (args) => {
-      const text = (name: string) => (typeof args[name] === "string" || typeof args[name] === "number" ? String(args[name]).trim() : "");
-      const [left, right, key, value, port] = ["left_ref", "right_ref", "key", "value", "port"].map(text) as [string, string, string, string, string];
-      if (!(JOIN_KEYS as readonly string[]).includes(key)) return refusedWith(`key must be one of ${JOIN_KEYS.join(", ")}; time alone joins nothing`);
-      if (left === "" || right === "" || left === right) return refusedWith("a join names two different refs");
-      if (value === "") return refusedWith("a join needs the value both results hold");
-      if (TIMESTAMP.test(value)) return refusedWith("a time joins nothing: name a key both results hold, or open_question for the link");
-      if (key === "client_address" && !/^\d{1,5}$/.test(port)) return refusedWith("client_address joins on an address and its port; an address alone joins nothing");
-      return join(left, right, key as JoinKey, value, key === "client_address" ? port : null);
+      const ruled = joinRules(joinOf(args));
+      return ruled.length > 0 ? refusedWith(ruled.join("; ")) : join.write(joinOf(args));
     },
+    // What the schema cannot say, then what the backend finds in the two results.
+    async (args) => [...joinRules(joinOf(args)), ...(await join.check(joinOf(args)))],
   );
+}
+
+function joinRules(one: ProposedJoin): string[] {
+  const problems: string[] = [];
+  if (one.left !== "" && one.left === one.right) problems.push("/right_ref a join names two different refs");
+  if (one.value === "") problems.push("/value a join needs the value both results hold");
+  if (TIMESTAMP.test(one.value)) problems.push("/value a time joins nothing: name a key both results hold, or open_question for the link");
+  if (one.port !== null && !/^\d{1,5}$/.test(one.port)) problems.push("/port client_address joins on an address and its port: an address alone joins nothing");
+  return problems;
 }
 
 // --- what a join is checked against -------------------------------------------
@@ -443,13 +482,39 @@ function notEvidence(ref: string, call: CallPayload | undefined): string | null 
   const kind = classOf(call);
   if (kind !== "served") return `${ref} was a ${kind === "defect" ? "defective call" : "visibility gap"}, not evidence`;
   // A search that found nothing is a gap, not an answer: it bears on no explanation.
-  if (isEmptyResult(call.result)) return `${ref} found nothing, which bears on no explanation; open_question for what it could not see`;
+  if (isEmptyResult(call.result)) return `${ref} found nothing, which bears on no explanation: open_question for what it could not see`;
   return null;
 }
 
 // Evidence is a call ref, and only one whose call was served and found something: linking a
 // refused call, a timeout, or an empty search would count a blind spot as an observation.
 export function kernelRecord(ports: KernelRecordPorts): RecordBackend {
+  const linkProblems = (events: readonly { kind: string; payload: unknown }[], links: readonly ProposedLink[]): string[] => {
+    const record = recordOf(events);
+    const byRef = new Map(callsOf(events).map((call) => [call.ref, call]));
+    return links.flatMap((one, at) => {
+      const wrong = one.evidence_id === "" ? "names no result" : notEvidence(one.evidence_id, byRef.get(one.evidence_id));
+      return [
+        ...(one.hypothesis_id !== null && !record.hypotheses.has(one.hypothesis_id) ? [notProposed(at, one.hypothesis_id)] : []),
+        ...(wrong === null ? [] : [`/links/${at}/evidence_id ${wrong}`]),
+      ];
+    });
+  };
+  // Checked against the text the model read of each side, never its own say-so.
+  const joinProblems = (events: readonly { kind: string; payload: unknown }[], { left, right, value, port }: ProposedJoin): string[] => {
+    const byRef = new Map(callsOf(events).map((call) => [call.ref, call]));
+    const shown = port === null ? value : `${value} port ${port}`;
+    return ([["left_ref", left], ["right_ref", right]] as const).flatMap(([field, ref]) => {
+      if (ref === "") return [`/${field} names no result`];
+      const call = byRef.get(ref);
+      const wrong = notEvidence(ref, call);
+      if (wrong !== null) return [`/${field} ${wrong}`];
+      if ((RECORD_TOOLS as readonly string[]).includes(call!.tool) || call!.tool === SKILL_TOOL) return [`/${field} ${ref} is the record's own, not a result from the estate`];
+      if (value === "" || recordsIn(call!.result).some((record) => recordHolds(record, value, port))) return [];
+      const where = port === null ? "as a whole value" : "in one record";
+      return [`/${field} ${ref} does not hold ${shown} ${where}, so it joins nothing: open_question for the link, naming the field that would join it`];
+    });
+  };
   return {
     stances: ["supports", "weakens"],
     evidence: "the ref a tool result opened with, such as r3",
@@ -459,39 +524,29 @@ export function kernelRecord(ports: KernelRecordPorts): RecordBackend {
       await ports.write("hypothesis", { hypothesis_id, statement, status: "active", provenance: "agent", resolution_reason: null });
       return okWith([{ hypothesis_id }]);
     },
+    check: async (links) => linkProblems(await ports.read(), links),
     link: async (links) => {
       const events = await ports.read();
-      const record = recordOf(events);
-      const calls = events.filter((event) => event.kind === "call").map((event) => event.payload as CallPayload);
-      const byRef = new Map(calls.map((call) => [call.ref, call]));
-      for (const one of links) {
-        if (!record.hypotheses.has(one.hypothesis_id)) return refusedWith(`${one.hypothesis_id} is not on the record; propose it first`);
-        const wrong = notEvidence(one.evidence_id, byRef.get(one.evidence_id));
-        if (wrong !== null) return refusedWith(wrong);
+      const problems = linkProblems(events, links);
+      if (problems.length > 0) return refusedWith(problems.join("; "));
+      const held = recordOf(events).hypotheses.size;
+      const proposed = new Map(statementsOf(links).map((statement, at) => [statement, `h${held + at + 1}`]));
+      for (const [statement, hypothesis_id] of proposed) {
+        await ports.write("hypothesis", { hypothesis_id, statement, status: "active", provenance: "agent", resolution_reason: null });
       }
-      for (const one of links) await ports.write("link", one);
-      return okWith([{ linked: links.length }]);
+      for (const one of resolved(links, proposed)) await ports.write("link", one);
+      return okWith([{ linked: links.length }, ...(proposed.size === 0 ? [] : [{ proposed: Object.fromEntries(proposed) }])]);
     },
-    // Checked against the text the model read of each side, never its own say-so.
-    join: async (left, right, key, value, port) => {
-      const calls = (await ports.read()).filter((event) => event.kind === "call").map((event) => event.payload as CallPayload);
-      const byRef = new Map(calls.map((call) => [call.ref, call]));
-      for (const ref of [left, right]) {
-        const call = byRef.get(ref);
-        const wrong = notEvidence(ref, call);
-        if (wrong !== null) return refusedWith(wrong);
-        if ((RECORD_TOOLS as readonly string[]).includes(call!.tool) || call!.tool === SKILL_TOOL) return refusedWith(`${ref} is the record's own, not a result from the estate`);
-      }
-      const shown = port === null ? value : `${value} port ${port}`;
-      for (const ref of [left, right]) {
-        if (!recordsIn(byRef.get(ref)!.result).some((record) => recordHolds(record, value, port))) {
-          const where = port === null ? "as a whole value" : "in one record";
-          return refusedWith(`${ref} does not hold ${shown} ${where}, so it joins nothing; open_question for the link, naming the field that would join it`);
-        }
-      }
-      const joined = port === null ? value : value.includes(":") ? `[${value}]:${port}` : `${value}:${port}`;
-      await ports.write("join", { left_ref: left, right_ref: right, key, value: joined });
-      return okWith([{ joined: `${left} ${right}`, key, value: joined }]);
+    join: {
+      check: async (join) => joinProblems(await ports.read(), join),
+      write: async (join) => {
+        const problems = joinProblems(await ports.read(), join);
+        if (problems.length > 0) return refusedWith(problems.join("; "));
+        const { left, right, key, value, port } = join;
+        const joined = port === null ? value : value.includes(":") ? `[${value}]:${port}` : `${value}:${port}`;
+        await ports.write("join", { left_ref: left, right_ref: right, key, value: joined });
+        return okWith([{ joined: `${left} ${right}`, key, value: joined }]);
+      },
     },
     ask: async (question, hypothesisId) => {
       const record = recordOf(await ports.read());
@@ -501,4 +556,8 @@ export function kernelRecord(ports: KernelRecordPorts): RecordBackend {
       return okWith([{ question_id }]);
     },
   };
+}
+
+function callsOf(events: readonly { kind: string; payload: unknown }[]): CallPayload[] {
+  return events.filter((event) => event.kind === "call").map((event) => event.payload as CallPayload);
 }
