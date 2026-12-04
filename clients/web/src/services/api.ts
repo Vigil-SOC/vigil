@@ -369,7 +369,7 @@ export const casesApi = {
     needs_you?: boolean
     working?: boolean
     closed_by?: 'agent' | 'person' | 'draw'
-    alerts_from?: 'today' | 'all'
+    alerts_from?: CountRange
     kind?: string
     /** Owning-team ids. Repeated as `team=`. Omitted returns every readable case. */
     team?: string[]
@@ -2764,12 +2764,15 @@ export interface OverviewFeedItem {
   noise_marked: boolean
 }
 
-/** The span Overview and Triage count over: the UTC day, or every row. */
-export type CountRange = 'today' | 'all'
+/** The span Overview and Triage count over: the last 24 hours, the UTC day, or every row. */
+export type CountRange = '24h' | 'today' | 'all'
 
 export interface OverviewPayload {
   day: string
   range: CountRange
+  /** ISO UTC bounds of a `24h` window; absent for the others */
+  window_start?: string
+  window_end?: string
   empty: boolean
   arrivals: OverviewArrival[]
   outcomes: OverviewOutcome[]
@@ -2786,7 +2789,7 @@ export interface OverviewPayload {
 }
 
 export const overviewApi = {
-  get: (range: CountRange = 'today') =>
+  get: (range: CountRange = '24h') =>
     api.get<OverviewPayload>('/overview', { params: { range } }),
   alert: (findingId: string) =>
     api.get<OverviewFeedItem>(`/overview/alerts/${encodeURIComponent(findingId)}`),
@@ -2896,6 +2899,8 @@ export interface TriagePayload {
   }
   sources: TriageSource[]
   range: CountRange
+  window_start?: string
+  window_end?: string
   arrival_info: string
   strip_info: {
     picked_up: TriageInfo
