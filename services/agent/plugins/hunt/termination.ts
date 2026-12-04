@@ -12,7 +12,8 @@ export type TerminationVerdict =
   | { outcome: "completed"; park: OpenQuestion[] }
   | { outcome: "data_starved"; park: OpenQuestion[] }
   // Why the hunt must continue. A CONCLUDE that lands here is refused, not rejected.
-  | { outcome: null; blocked_by: string };
+  // `blocking` names every hypothesis that refuses it, when hypotheses are why.
+  | { outcome: null; blocked_by: string; blocking?: Hypothesis[] };
 
 // A hypothesis the hunt closed because it could not look, rather than because it
 // looked and found nothing. Read off the strength snapshot the verdict wrote, not
@@ -31,11 +32,12 @@ function gapLocked(projection: Projection, hypothesis: Hypothesis, verdicts: Ver
 }
 
 function blockingActive(projection: Projection, verdicts: Verdicts): TerminationVerdict | null {
-  const active = [...projection.hypotheses.values()].find(
+  const blocking = [...projection.hypotheses.values()].filter(
     (hypothesis) => hypothesis.status === "active" && !gapLocked(projection, hypothesis, verdicts),
   );
+  const active = blocking[0];
   if (active === undefined) return null;
-  return { outcome: null, blocked_by: `${active.hypothesis_id} is still active: ${active.statement}` };
+  return { outcome: null, blocked_by: `${active.hypothesis_id} is still active: ${active.statement}`, blocking };
 }
 
 // One dominates, or none can. A claim that beat the null is the first; every
@@ -55,7 +57,7 @@ function dominates(projection: Projection, hypotheses: readonly Hypothesis[], ve
   if (hypotheses.filter((h) => h.provenance !== BASE_RATE_PROVENANCE).every((h) => gapLocked(projection, h, verdicts))) return null;
 
   const first = contenders[0]!;
-  return { outcome: null, blocked_by: `${first.hypothesis_id} is still active: ${first.statement}` };
+  return { outcome: null, blocked_by: `${first.hypothesis_id} is still active: ${first.statement}`, blocking: contenders };
 }
 
 // The estate results the record links as evidence, by call ref: what the hunt's answer rests on.
