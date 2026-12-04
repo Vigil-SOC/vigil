@@ -847,8 +847,13 @@ def _secret_files(survey: dict) -> dict[str, Any]:
     return _res(
         cid,
         PASS,
-        f"Each of the {len(files)} secret file(s) is readable by its owner only "
-        "(Medic's api_key also by its documented group): "
+        f"Each of the {len(files)} secret file(s) is readable by its owner only"
+        + (
+            " (Medic's api_key also by its documented group)"
+            if any(f["name"] in _GROUP_READ for f in files)
+            else ""
+        )
+        + ": "
         + _names([f["name"] for f in files])
         + ".",
     )
@@ -865,7 +870,7 @@ def _env_fix(file: str, names: list[str]) -> str:
         )
     return (
         f"Enter {_names(names)} in the console (Settings, the integration's form), which "
-        "keeps them in the encrypted store, then delete those lines from the checkout's "
+        "keeps credentials in the encrypted store, then delete those lines from the checkout's "
         ".env and run `./start.sh` so the containers drop them."
     )
 
