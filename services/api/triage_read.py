@@ -135,6 +135,7 @@ _KIND_LABELS = {
     "detection": "Alert",
     "schedule": "Schedule",
     "human_ask": "Ask",
+    "case_review": "Review",
 }
 
 # One sentence each for the figures a row's breakdown does not have yet.
@@ -266,15 +267,25 @@ def _sources(window: Window, now: datetime) -> list[dict]:
     return sources
 
 
+# The source name of a row that is not an alert.
+_OTHER_SOURCES = {
+    "schedule": "Schedule",
+    "human_ask": "Ask",
+    "case_review": "Review",
+}
+
+
 def _finding_source(data_source):
     return func.coalesce(func.nullif(data_source, ""), literal(UNKNOWN_SOURCE))
 
 
 def _other_source():
-    """The source name of a schedule or ask row: it has no alert."""
+    """The source name of a schedule, ask or case review row: it has no alert of its own."""
     return case(
-        (IntakeTrigger.kind == "schedule", literal("Schedule")),
-        (IntakeTrigger.kind == "human_ask", literal("Ask")),
+        *(
+            (IntakeTrigger.kind == kind, literal(name))
+            for kind, name in _OTHER_SOURCES.items()
+        ),
         else_=literal(UNKNOWN_SOURCE),
     )
 
@@ -639,9 +650,6 @@ def _hide_restricted(row: dict, hidden: set[str]) -> dict:
     if hidden and any(row.get(f) in hidden for f in _CASE_FIELDS[:3]):
         row.update(dict.fromkeys(_CASE_FIELDS), restricted=True)
     return row
-
-
-_OTHER_SOURCES = {"schedule": "Schedule", "human_ask": "Ask"}
 
 
 def _finding_name(finding: Optional[dict]) -> str:
