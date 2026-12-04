@@ -362,7 +362,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
       for (const call of asked) {
         const tool = this.tools.find((granted) => granted.id === call.tool);
         if (tool === undefined) {
-          yield* this.record(call, refused(`${call.tool} is not granted to ${this.cfg.role}`));
+          yield* this.record(call, refused(this.unknown(call.tool)));
           continue;
         }
         const gate = this.gate(tool, call.args, fold);
@@ -414,6 +414,14 @@ class Run<T, Kinds extends Record<string, unknown>> {
 
   // Results from tools outside this process: what the run has looked at. A playbook or a
   // record write is not looking; a resumed run's history counts whole.
+  // A registered tool outside the grant keeps its wording; a name that matches nothing
+  // says so, and names the granted tool it was plainly meant to be. Never run under it.
+  private unknown(name: string): string {
+    if (this.harness.registry.registered(name)) return `${name} is not granted to ${this.cfg.role}`;
+    const meant = closestTool(name, this.tools.map((tool) => tool.id));
+    return `there is no tool named ${name}` + (meant === null ? "" : `; did you mean ${meant}?`);
+  }
+
   private gathered(): number {
     const local = new Set(this.tools.filter((tool) => tool.local).map((tool) => tool.id));
     const prior = (this.cfg.history ?? []).filter((message) => message.role === "tool").length;
@@ -1196,4 +1204,32 @@ function entriesOf(validate: ValidateFunction): string[] {
           : (own?.enum ?? (own !== undefined && "const" in own ? [own.const] : undefined));
     return `${path} ${error.message ?? ""}${allowed ? `: ${allowed.join(", ")}` : ""}`;
   });
+}
+
+// The one granted id a garbled name plainly meant, or null. Trailing junk is dropped,
+// case and underscores ignored; a candidate scores by its edit distance to the name over
+// its own leading characters (so a prefix scores 0), then over its whole id. Only a unique
+// best within a small distance wins: a short or ambiguous name suggests nothing.
+export function closestTool(name: string, granted: readonly string[]): string | null {
+  const norm = (id: string): string => id.toLowerCase().replace(/_/g, "");
+  const cleaned = norm(name.replace(/[^A-Za-z0-9]+$/, ""));
+  if (cleaned.length < 4 || /[^a-z0-9]/.test(cleaned)) return null;
+  const allowed = cleaned.length < 8 ? 0 : 2;
+  const scored = granted
+    .map((id) => ({ id, head: editDistance(cleaned, norm(id).slice(0, cleaned.length)), whole: editDistance(cleaned, norm(id)) }))
+    .filter((c) => c.head <= allowed)
+    .sort((a, b) => a.head - b.head || a.whole - b.whole);
+  const [best, next] = scored;
+  if (best === undefined) return null;
+  return next !== undefined && next.head === best.head && next.whole === best.whole ? null : best.id;
+}
+
+function editDistance(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j]! + 1, next[j - 1]! + 1, row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length]!;
 }
