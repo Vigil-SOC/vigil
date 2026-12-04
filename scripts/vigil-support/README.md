@@ -430,8 +430,8 @@ from the release `helm list` finds (`--release`/`--namespace` narrow the search,
 more than one release stops the run, as the bundle does). It is a separate
 collector from the Compose one; neither needs the other's tool.
 
-**What is never read.** The workload, Service, NetworkPolicy, RoleBinding and
-namespace reads are `kubectl get -o go-template` with templates that name only the
+**What is never read.** The workload, Service, NetworkPolicy, RoleBinding,
+namespace, Ingress, ServiceAccount, PersistentVolumeClaim and StorageClass reads are `kubectl get -o go-template` with templates that name only the
 fields below, so an env value, a Secret or ConfigMap name, and the `env`,
 `envFrom` and non-hostPath `volumes` of a pod never reach the script. It never
 runs `kubectl get secrets`, `helm get values` or `helm get manifest` (the
@@ -449,7 +449,8 @@ manifest holds rendered Secret contents). No image is pulled.
      "caps_add": [], "caps_drop": ["ALL"], "seccomp": "default", "read_only_root": false,
      "host_network": false, "host_pid": false, "host_ipc": false,
      "host_mounts": [], "docker_socket_mount": false, "networks": null,
-     "labels": {"app.kubernetes.io/component": "backend", "app.kubernetes.io/instance": "vigil"}}
+     "labels": {"app.kubernetes.io/component": "backend", "app.kubernetes.io/instance": "vigil"},
+     "automount_token": false}
   ],
   "services": [{"name": "vigil-backend", "type": "ClusterIP"}],
   "ports": [{"owner": "vigil-ui", "port": 30080, "proto": "tcp", "bind": "0.0.0.0"}],
@@ -459,7 +460,10 @@ manifest holds rendered Secret contents). No image is pulled.
       "match_expressions": [{"key": "app.kubernetes.io/component", "operator": "NotIn", "values": ["agent-shell"]}]}}],
   "roles": [{"binding": "vigil-upgrade", "binding_kind": "RoleBinding", "role": "vigil-upgrade",
     "role_kind": "Role", "service_account": "vigil-upgrade", "scope": "namespace"}],
-  "ns_labels": {"pod-security.kubernetes.io/enforce": "baseline"}
+  "ns_labels": {"pod-security.kubernetes.io/enforce": "baseline"},
+  "ingress": [{"name": "vigil", "tls": true}],
+  "volumes": [{"claim": "data-vigil-postgres-0", "workload": "vigil-postgres",
+    "storage_class": "gp3", "provisioner": "ebs.csi.aws.com", "encryption": {"encrypted": "true", "kmsKeyId": "set"}}]
 }
 ```
 
@@ -511,6 +515,43 @@ manifest holds rendered Secret contents). No image is pulled.
   be read the whole list is `{"state": "not_collected", "reason": "refused"}`.
 - **`ns_labels`** (additive) is the namespace's `pod-security.kubernetes.io/*`
   labels only, as a string map (`{}` when none), else not collected.
+- **Additive: `containers[].automount_token`** is whether the pod gets a
+  service-account token: the pod template's `automountServiceAccountToken`, else
+  its ServiceAccount's, else `true` (the Kubernetes default). `null` when the
+  ServiceAccounts could not be read or the pod's account is not among them. Only
+  each account's name and `automountServiceAccountToken` are read.
+- **Additive: `ingress[]`** is `{name, tls}` for each Ingress labelled with the
+  release; `tls` is whether `spec.tls` is non-empty (the chart renders it only when
+  `ingress.tls` is set). `[]` when the release has none.
+- **Additive: `volumes[]`** has one entry per PersistentVolumeClaim of the release
+  as `{claim, workload, storage_class, provisioner, encryption}`. A claim is the
+  release's when it carries `app.kubernetes.io/instance=<release>`, is named
+  `<template>-<statefulset>-<n>` for a `volumeClaimTemplate` of one of its
+  StatefulSets (the controller copies the selector labels, so this is a fallback),
+  or is named by a pod volume of one of
+  its workloads. `workload` is that StatefulSet or workload (`null` for a labelled
+  claim no workload names, such as the upgrade Job's after the Job is gone).
+  `storage_class` is the claim's class; when the claim names none, the class
+  annotated `storageclass.kubernetes.io/is-default-class: "true"` (or its beta
+  annotation), and `null` for an explicit `storageClassName: ""` (a static
+  volume). `provisioner` is that
+  class's. `encryption` holds only these StorageClass parameters, when set; the
+  scorer decides which of them count for which provisioner
+  (`core/reporting/deployment_score.py`, `_AT_REST`):
+
+  | Parameter | Recorded as | Counts for |
+  | --- | --- | --- |
+  | `encrypted` | its value, lower-cased | `ebs.csi.aws.com`, `kubernetes.io/aws-ebs`, `rbd.csi.ceph.com`, `driver.longhorn.io` (when `"true"`) |
+  | `kmsKeyId` | `"set"` | `ebs.csi.aws.com`, `kubernetes.io/aws-ebs` |
+  | `disk-encryption-kms-key` | `"set"` | `pd.csi.storage.gke.io` |
+  | `diskEncryptionSetID` | `"set"` | `disk.csi.azure.com` |
+  | `diskEncryptionType` | its value | `disk.csi.azure.com` |
+
+  No other parameter is read: some name Secrets. Key ids are never copied. An
+  external database (`postgresql.enabled=false`) shows as no postgres claim and no
+  postgres workload. The list is all or nothing: if the claims, the
+  StorageClasses (cluster-scoped) or the workloads cannot be read it is
+  `{"state": "not_collected", "reason": "refused"}` (or `timed_out`).
 
 **Refusals.** `kubectl` saying "forbidden" is `refused`, never `needs_elevation`
 (sudo does not help); `timed_out` is a command that hit its limit; any other

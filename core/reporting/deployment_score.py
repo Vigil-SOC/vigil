@@ -31,7 +31,6 @@ RUN_SURVEY = (
 )
 NOT_RUN = f"not checked: survey not run yet. {RUN_SURVEY}"
 NOT_COVERED = "not checked: install shape not covered."
-NOT_COLLECTED_YET = "not checked: not collected yet."
 _REASONS = {
     "needs_elevation": "Docker refused this user; re-run the survey with sudo",
     "timed_out": "the read timed out",
@@ -104,6 +103,7 @@ def ids(shape: Optional[str]) -> tuple[str, ...]:
         "deployment.namespace_pss",
         "deployment.ingress_tls",
         "deployment.sa_token",
+        "deployment.data_at_rest",
     )
     return common if shape == "compose" else common + helm
 
@@ -131,8 +131,9 @@ def score(survey: dict) -> list[dict[str, Any]]:
             ),
             _roles(survey),
             _namespace(survey),
-            _res("deployment.ingress_tls", NOT_CHECKED, NOT_COLLECTED_YET),
-            _res("deployment.sa_token", NOT_CHECKED, NOT_COLLECTED_YET),
+            _ingress_tls(survey),
+            _sa_token(survey),
+            *_data_at_rest(survey),
         ]
     return out
 
@@ -589,3 +590,167 @@ def _namespace(survey: dict) -> dict[str, Any]:
         "The namespace enforces a Pod Security level below baseline.",
         "Set `pod-security.kubernetes.io/enforce=baseline` (or restricted) on the namespace.",
     )
+
+
+def _ingress_tls(survey: dict) -> dict[str, Any]:
+    cid = "deployment.ingress_tls"
+    if (why := _unavailable(survey, "ingress")) is not None:
+        return _res(cid, NOT_CHECKED, why)
+    ingresses = survey["ingress"]
+    fix = (
+        "Set `ingress.tls` (a `secretName` and its `hosts`) in values.yaml, or confirm "
+        "that the load balancer or proxy in front of the console ends TLS."
+    )
+    if not ingresses:
+        return _res(
+            cid,
+            NEEDS_A_PERSON,
+            "The release has no Ingress: a person has to confirm TLS protects the "
+            "console where it is reached (a load balancer or proxy may end it).",
+            fix,
+        )
+    plain = [i["name"] for i in ingresses if not i["tls"]]
+    if plain:
+        return _res(
+            cid,
+            NEEDS_A_PERSON,
+            f"Ingress without TLS: {_names(plain)} ({len(plain)} of {len(ingresses)}). "
+            "A person has to confirm TLS ends in front of it instead.",
+            fix,
+            count=len(plain),
+        )
+    names = _names([i["name"] for i in ingresses])
+    return _res(cid, PASS, f"Every Ingress of the release carries TLS: {names}.")
+
+
+# The chart's documented token holders (values.yaml, serviceAccount; medic.yaml;
+# upgrade.yaml): Medic, and the upgrade Job that scales (<medic base>-upgrade-apply).
+# A hook Job may be gone after it ran: absent is not a failure.
+_TOKEN_HOLDERS = ("medic", "upgrade-apply")
+
+
+def _sa_token(survey: dict) -> dict[str, Any]:
+    cid = "deployment.sa_token"
+    if (why := _unavailable(survey, "containers")) is not None:
+        return _res(cid, NOT_CHECKED, why)
+    tokens: dict[str, Optional[bool]] = {}
+    for c in survey["containers"]:
+        if "automount_token" not in c:
+            return _res(cid, NOT_CHECKED, "not checked: not in the survey.")
+        tokens.setdefault(c["workload"], c["automount_token"])
+    if not tokens:
+        return _res(cid, NOT_CHECKED, "not checked: the survey lists no containers.")
+    held = sorted(
+        w for w, t in tokens.items() if t and _base(w, _TOKEN_HOLDERS) is None
+    )
+    unknown = sorted(w for w, t in tokens.items() if t is None)
+    if held:
+        tail = f" The survey could not tell for {len(unknown)} more." if unknown else ""
+        return _res(
+            cid,
+            FAIL,
+            f"{len(held)} workload(s) the chart does not document as token holders "
+            f"mount a service-account token: {_names(held)}.{tail}",
+            "Set `serviceAccount.automountServiceAccountToken: false` in values.yaml "
+            "(the chart's default), and remove any `automountServiceAccountToken: true` "
+            "an overlay sets on these pods.",
+            count=len(held),
+        )
+    if unknown:
+        return _res(
+            cid,
+            NOT_CHECKED,
+            f"not checked: the survey could not read the service account of {_names(unknown)}.",
+        )
+    return _res(
+        cid,
+        PASS,
+        f"Of the {len(tokens)} workloads, only Medic and the upgrade apply Job may hold "
+        "a service-account token, as the chart documents; no other mounts one.",
+    )
+
+
+# Provisioner -> the StorageClass parameters by which it states encryption
+# (README.md, "Helm survey"). The collector records only these keys; "encrypted"
+# counts when "true", the others when set at all.
+_AT_REST = {
+    "ebs.csi.aws.com": ("encrypted", "kmsKeyId"),
+    "kubernetes.io/aws-ebs": ("encrypted", "kmsKeyId"),
+    "pd.csi.storage.gke.io": ("disk-encryption-kms-key",),
+    "disk.csi.azure.com": ("diskEncryptionSetID", "diskEncryptionType"),
+    "rbd.csi.ceph.com": ("encrypted",),
+    "driver.longhorn.io": ("encrypted",),
+}
+_COVERAGE = (
+    "This check confirms that encryption covers the data, not which cipher or "
+    "module protects it."
+)
+
+
+def _states(v: dict) -> bool:
+    enc = v["encryption"] or {}
+    return any(
+        k in enc and (k != "encrypted" or enc[k] == "true")
+        for k in _AT_REST.get(v["provisioner"] or "", ())
+    )
+
+
+def _data_at_rest(survey: dict) -> list[dict[str, Any]]:
+    cid = "deployment.data_at_rest"
+    value = survey.get("volumes")
+    if isinstance(value, dict) and value.get("reason") == "refused":
+        return [_res(cid, NOT_CHECKED, "not checked: refused by the cluster.")]
+    if (why := _unavailable(survey, "volumes")) is not None:
+        return [_res(cid, NOT_CHECKED, why)]
+    volumes = survey["volumes"]
+    out = []
+    # No Postgres workload (the chart's, or Bitnami's -postgresql): the database is outside the cluster.
+    containers = survey.get("containers")
+    if isinstance(containers, list) and not any(
+        _base(c["workload"], ("postgres", "postgresql")) for c in containers
+    ):
+        out.append(
+            _res(
+                f"{cid}.database",
+                NOT_CHECKED,
+                "not checked: data is outside the cluster. The release runs no "
+                "Postgres (`postgresql.enabled=false`); the database provider has "
+                "to confirm its storage is encrypted.",
+            )
+        )
+    if not volumes:
+        out.insert(
+            0,
+            _res(
+                cid,
+                NOT_CHECKED,
+                "not checked: the release has no PersistentVolumeClaim.",
+            ),
+        )
+        return out
+    unstated = [
+        f"{v['claim']} ({v['provisioner'] or v['storage_class'] or 'no class'})"
+        for v in volumes
+        if not _states(v)
+    ]
+    if unstated:
+        main = _res(
+            cid,
+            NEEDS_A_PERSON,
+            f"{len(unstated)} of {len(volumes)} claim(s) sit on a StorageClass that "
+            f"does not state encryption: {_names(unstated)}. Some providers encrypt "
+            f"every disk without saying so; a person has to confirm it. {_COVERAGE}",
+            "Confirm with the storage provider that these volumes are encrypted at "
+            "rest, or set `<component>.persistence.storageClassName` in values.yaml "
+            'to a class that states it (for example `encrypted: "true"` on '
+            "ebs.csi.aws.com, or `disk-encryption-kms-key` on pd.csi.storage.gke.io).",
+            count=len(unstated),
+        )
+    else:
+        main = _res(
+            cid,
+            PASS,
+            f"Every one of the {len(volumes)} claim(s) sits on a StorageClass whose "
+            f"provisioner states encryption. {_COVERAGE}",
+        )
+    return [main, *out]

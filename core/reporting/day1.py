@@ -412,13 +412,13 @@ def _survey_hardening_checks(
         logger.error("Day 1 Report could not read the survey: %s", type(exc).__name__)
         scored = deployment_score.unscored("not checked: could not read the survey.")
     survey = (row or {}).get("survey") or {}
+    kinds = list(view.kinds) if view else []
     if survey:
-        evidence[DEPLOYMENT.id] = {"survey": _survey_header(survey)}
+        evidence[DEPLOYMENT.id] = {"survey": _survey_header(survey, kinds)}
     else:
         evidence[DEPLOYMENT.id] = {
             "survey": {"state": "not_run", "command": deployment_score.RUN_SURVEY}
         }
-    kinds = list(view.kinds) if view else []
     jurisdictions = list(view.jurisdictions) if view else []
     checks = []
     for item in scored:
@@ -455,7 +455,28 @@ def _scored_survey(row: Optional[dict]) -> list[dict[str, Any]]:
     return deployment_score.score(survey)
 
 
-def _survey_header(survey: dict) -> dict[str, Any]:
+# Stated, not checked (epic #5529, decision 19): worded from
+# infra/helm/vigil/templates/_env.tpl and core/storage/connection.py.
+_HELM_SECRETS = (
+    "The Helm chart passes Vigil's secrets to its pods as environment variables: "
+    "the backend, daemon and LLM worker load the app Secret whole (`envFrom`), and "
+    "the agent pods read the database password from it by key (`secretKeyRef`). "
+    "Vigil can read the database password from a file instead "
+    "(`POSTGRES_PASSWORD_FILE`), but the chart does not mount one yet."
+)
+_HELM_SECRETS_DOD = (
+    "Because Vigil is DoD IT, DISA Kubernetes STIG V-242415 applies: secrets must "
+    "not be stored as environment variables. The chart does not meet it yet."
+)
+
+
+def _statements(survey: dict, kinds: list[str]) -> list[str]:
+    if survey.get("mode") != "helm":
+        return []
+    return [_HELM_SECRETS, *([_HELM_SECRETS_DOD] if "dod_it" in kinds else [])]
+
+
+def _survey_header(survey: dict, kinds: list[str]) -> dict[str, Any]:
     def count(key: str) -> Optional[int]:
         value = survey.get(key)
         return len(value) if isinstance(value, list) else None
@@ -472,6 +493,7 @@ def _survey_header(survey: dict) -> dict[str, Any]:
         "ports": count("ports"),
         "excluded_containers": count("excluded_containers"),
         "notice": _SURVEY_NOTICE,
+        "statements": _statements(survey, kinds),
     }
 
 
