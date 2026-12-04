@@ -177,6 +177,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agents/custom/try": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Try Custom Agent
+         * @description Run an unsaved manifest on one past case or alert. Returns ``{run_id}``.
+         *
+         *     The try is an ordinary investigate run, ``agent-try-<run_id>``, bound to no
+         *     case: it files nothing on the case, and every call that would change
+         *     something is refused as "not taken in a try". Read it as any run, with
+         *     GET /api/v1/agent-runs/{id} or MCP get_run. A try that can't start answers
+         *     with why.
+         */
+        post: operations["post_api_agents_custom_try"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agents/{source_agent_id}/fork": {
         parameters: {
             query?: never;
@@ -20712,6 +20738,18 @@ export interface components {
             /** Client Ids */
             client_ids: string[];
         };
+        /**
+         * TryAgentRequest
+         * @description An unsaved manifest and the one past case or alert to try it on.
+         */
+        TryAgentRequest: {
+            /** Case Id */
+            case_id?: string | null;
+            /** Finding Id */
+            finding_id?: string | null;
+            /** Manifest */
+            manifest: string;
+        };
         /** TuneRequest */
         TuneRequest: {
             /** Field */
@@ -21538,6 +21576,43 @@ export interface operations {
                 content: {
                     "application/json": {
                         [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_agents_custom_try: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TryAgentRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
                     };
                 };
             };
