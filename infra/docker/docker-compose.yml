@@ -191,12 +191,17 @@ services:
       - redis_data:/data
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD is empty - start the stack with ./start.sh, which mints it}
-    # sh -c so the password is read from the environment, not written into the
-    # command line that `docker inspect` and `ps` show.
+    # The password goes to redis-server as config on stdin (`-`), never as an
+    # argument: an expanded --requirepass would sit in redis-server's
+    # /proc/<pid>/cmdline, which every host user can read, until Redis retitles
+    # itself. printf is a shell builtin; sed only sees the escape expression.
     command:
       - sh
       - -c
-      - exec redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD"
+      - |
+        exec redis-server - --appendonly yes --maxmemory 512mb --maxmemory-policy noeviction <<EOF
+        requirepass "$$(printf '%s' "$$REDIS_PASSWORD" | sed 's/[\\"]/\\&/g')"
+        EOF
     healthcheck:
       # REDISCLI_AUTH is redis-cli's own way to take the password without argv.
       test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]

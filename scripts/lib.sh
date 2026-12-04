@@ -507,7 +507,7 @@ ensure_jwt_secret() {
 
 # --- Redis password ---
 # Redis holds the LLM queue, the agent run queue and the session store, so the
-# core stack's Redis requires a password (Compose --requirepass; REDIS_URL stays
+# core stack's Redis requires a password (Compose requirepass, on stdin; REDIS_URL stays
 # password-free, core/redis_client.py applies REDIS_PASSWORD over it). Same rule
 # as the JWT secret: a REDIS_PASSWORD the caller or .env already set wins, else
 # one is minted once into ~/.vigil/redis_password and never regenerated. Never

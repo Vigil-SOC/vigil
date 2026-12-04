@@ -3,8 +3,8 @@
 # created the roles. vigil_app's is POSTGRES_APP_PASSWORD and vigil_agent's is
 # POSTGRES_AGENT_PASSWORD, each distinct and never the owner's. App processes
 # log in as vigil_app and the agent processes as vigil_agent; the owner password
-# stays on the database server and this step. :'pw' is interpolated from --set,
-# not -c.
+# stays on the database server and this step. psql reads both with \getenv,
+# so neither value is on a command line (/proc/<pid>/cmdline is world-readable).
 : "${PGUSER:=${POSTGRES_USER}}"
 : "${PGDATABASE:=${POSTGRES_DB}}"
 export PGUSER PGDATABASE
@@ -41,9 +41,11 @@ if [ "${DEV_MODE:-false}" != "true" ]; then
 fi
 echo "setting vigil_app and vigil_agent passwords"
 printf '%s\n' \
+    '\getenv pw POSTGRES_APP_PASSWORD' \
+    '\getenv agent_pw POSTGRES_AGENT_PASSWORD' \
     "ALTER ROLE vigil_app PASSWORD :'pw';" \
     "ALTER ROLE vigil_agent PASSWORD :'agent_pw';" \
     "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.alembic_version FROM vigil_app;" \
     "GRANT SELECT ON TABLE public.alembic_version TO vigil_app;" \
-    | psql -v ON_ERROR_STOP=1 --set=pw="$app_pw" --set=agent_pw="$agent_pw"
+    | psql -X -v ON_ERROR_STOP=1
 echo "apply complete"
