@@ -271,18 +271,18 @@ export function huntHooks(ports: HuntPorts): PluginHooks {
 
     halted: async (ctx): Promise<Ending | Parked> => withBook(ctx, ports, (book) => ending(ctx, book)),
 
-    // Experimental (VIGIL_GUARDS=on): an agent that stops with a hypothesis
-    // still active is told so once, with what it can do, rather than ending the hunt
-    // inconclusive on a board it had not finished.
-    unsettled: async (ctx): Promise<string | null> => {
-      if (!guarded(ctx)) return null;
-      return withBook(ctx, ports, (book) => {
-        const open = [...book.projection.hypotheses.values()].filter((one) => one.status === "active");
-        if (open.length === 0 || book.ended()) return null;
+    // An agent that stops on a board conclude would refuse is told once what refuses
+    // it and what it can do, rather than ending the hunt inconclusive mid-way.
+    unsettled: async (ctx): Promise<string | null> =>
+      withBook(ctx, ports, (book) => {
+        if (book.ended()) return null;
+        const verdict = book.verdict();
+        if (verdict.outcome !== null) return null;
+        const open = verdict.blocking ?? [];
+        if (open.length === 0) return `The hunt is not finished: ${verdict.blocked_by}. Pursue it, or say why it no longer matters, then conclude_hunt.`;
         const list = open.map((one) => `${one.hypothesis_id} (${one.statement})`).join("; ");
         return `The hunt is not finished: ${list} ${open.length === 1 ? "is" : "are"} still active. For each, do one of: put it up for a verdict with validate_hypothesis if new evidence bears on it; abandon it with abandon_hypothesis citing the evidence that rules it out; or run the queries that would settle it. Then conclude_hunt.`;
-      });
-    },
+      }),
 
     // The agent stopped calling tools. A hunt ends on its own predicate, not on the
     // agent's say-so: at a ceiling it concludes if it can and parks if it cannot.
