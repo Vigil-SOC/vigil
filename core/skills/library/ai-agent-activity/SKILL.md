@@ -142,20 +142,9 @@ as well. One system never corroborates itself under two names.
 
 The agent itself is an `agent:` entity, keyed
 `agent:<service.name>/<gen_ai.agent.name>`, or `agent:<service.name>` when the
-spans carry no agent name. The key is minted from a record's payload only when
-one row or bucket in it holds `service.name` beside a `gen_ai.*` field, under
-the names the SIEM returned. So record each row or bucket about an agent as
-returned, with `service.name` and `gen_ai.agent.name` side by side: renamed
-fields, or rows regrouped under the agent's name, mint no key. A record's
-payload about one agent looks like this: one object per agent, never a count
-keyed by `service|agent`, and `service.name` in every object, a single span's
-included. Without it, `gen_ai.agent.name` alone mints nothing:
-
-```json
-{"service.name": "crewai-research", "gen_ai.agent.name": "Researcher",
- "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "web_fetch",
- "user.name": "svc-crewai", "count": 9}
-```
+spans carry no agent name. Cite the `ref` of the result each record's rows came
+from: the key is minted from those rows, so the payload need not repeat
+`service.name`.
 
 Call `recall_entity` on the agent's key before judging it. The identity an
 agent acts as stays a `user:` entity, and an MCP server stays a `url:` entity
