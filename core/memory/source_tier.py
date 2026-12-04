@@ -144,6 +144,10 @@ _HUNT_TIERS: Dict[str, SourceTier] = {
     "agent_spans": SourceTier.TELEMETRY,
     "llm_gateway": SourceTier.TELEMETRY,
     "agent_sandbox": SourceTier.TELEMETRY,
+    # A guardrail, content filter or evaluator running as its own service
+    # (#5634): its verdicts on an agent's inputs and outputs. One inside a
+    # gateway files as `llm_gateway`, one inside the agent as `agent_spans`.
+    "ai_guardrail": SourceTier.TELEMETRY,
     # The collapse already decided this source could not be vouched for, so it
     # takes the default rather than the tier of the domains around it.
     "undeclared": SourceTier.FEED,

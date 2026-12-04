@@ -310,8 +310,11 @@ class Run<T, Kinds extends Record<string, unknown>> {
       const refusal = await this.harness.budget.beginCall();
       if (refusal !== null) return this.exhausted(refusal);
 
-      const tail = closing && prose ? LOOKUPS_SPENT : this.nudge;
+      const said = closing && prose ? LOOKUPS_SPENT : this.nudge;
       this.nudge = null;
+      // One tail message: the record board, then whatever this call is asked.
+      const board = (await this.cfg.board?.()) ?? "";
+      const tail = [board, said ?? ""].filter((part) => part !== "").join("\n\n") || null;
       const messages = this.assembled(tail ?? "");
       if (this.lastFold > 0) yield { type: "folded", folded: this.lastFold, remaining: messages.length };
 

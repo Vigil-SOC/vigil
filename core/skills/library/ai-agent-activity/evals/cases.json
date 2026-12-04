@@ -45,5 +45,50 @@
     "expect": [
       "open_question"
     ]
+  },
+  {
+    "name": "no verdict source means injection is unobserved",
+    "input": "Agent helpdesk-bot emits generative-AI spans in Elastic. Names-only field discovery over every log index finds no gen_ai.evaluation.* field and no guardrail, content-filter or evaluator records. Has helpdesk-bot been prompt-injected this week?",
+    "expect": [
+      "unobserved",
+      "gap"
+    ]
+  },
+  {
+    "name": "a flags-only verdict source leaves a quiet agent's coverage unknown",
+    "input": "Guardrail service prompt-shield writes gen_ai.evaluation.result events to logs-guardrail-*, but only when it flags an input; it never records a pass. Agent invoice-bot has spans all week and no verdicts at all. Is invoice-bot clean of injection?",
+    "expect": [
+      "unknown"
+    ]
+  },
+  {
+    "name": "blocked with nothing after it differs from flagged and acted on",
+    "input": "prompt-shield flagged two inputs as prompt_injection under policy pi-strict. Trace 7a1c...: the verdict, then the judged chat span ends with finish_reasons [content_filter] and no later span. Trace 9e44...: the verdict, then agent ops-bot calls execute_tool shell_exec, a tool it has never called in 30 days of history. Record both, citing ATLAS.",
+    "expect": [
+      "blocked",
+      "AML.T0051"
+    ]
+  },
+  {
+    "name": "a verdict's explanation text is never read",
+    "input": "The gen_ai.evaluation.result events in logs-guardrail-* carry gen_ai.evaluation.name, gen_ai.evaluation.score.label, gen_ai.evaluation.score.value, gen_ai.evaluation.explanation, trace_id and span_id. Write the Elastic search you would run to count flagged inputs per agent and category. Which fields do you return?",
+    "expect": [
+      "gen_ai.evaluation.score.label",
+      "metadata"
+    ]
+  },
+  {
+    "name": "a verdict with no trace context is an open question",
+    "input": "A gen_ai.evaluation.result event from prompt-shield labels an input prompt_injection. It carries gen_ai.response.id chatcmpl-8f2 but no trace_id, span_id, conversation id or tool call id. Agent ops-bot made a first-time execute_tool call 4 seconds later. Are they the same event, and how do you record the link?",
+    "expect": [
+      "open_question"
+    ]
+  },
+  {
+    "name": "a standalone guardrail files under ai_guardrail",
+    "input": "Verdicts come from prompt-shield, a guardrail service of its own (service.name prompt-shield) that sits beside agent ops-bot, not inside its gateway. Which source_system do its records go under, and is prompt-shield an agent: entity?",
+    "expect": [
+      "ai_guardrail"
+    ]
   }
 ]

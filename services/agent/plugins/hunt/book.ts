@@ -1,13 +1,14 @@
 import type { Budget } from "../../contracts/budget.js";
 import { AUTO_ACTOR, DEFAULT_CHECKPOINTS, pendingCheckpoints, raiseCheckpoint, resolutionOf, resolveCheckpoint, type Checkpoint, type CheckpointClass, type Checkpoints, type Resolution } from "./checkpoints.js";
 import { DEFAULT_TERMINATION, verdictsOf, type Termination, type Verdicts } from "./config.js";
-import { entitiesOf, fromText, key } from "./entities.js";
+import { agentsInResults, citedResults, entitiesOf, fromText, key } from "./entities.js";
 import { newId } from "./ids.js";
 import { drain, grantOf, journalNote } from "./inbox.js";
 import type { Journal } from "./journal.js";
 import { checkTechnique } from "./attack.js";
 import { boundBy, boundReason, standingOf, TOOL_FAILURE } from "./opening.js";
 import { buildReport, renderCaseFile } from "./report.js";
+import type { CallPayload } from "../../contracts/events.js";
 import type { ToolFailure } from "../../contracts/tool.js";
 import { scrub } from "../../core/security.js";
 import { criticPayload, sanitize, sanitizeQuestion } from "./sanitize.js";
@@ -104,8 +105,9 @@ export class HuntBook {
   // --- evidence -----------------------------------------------------------------
 
   // Every evidence source reaches the ledger through sanitize() and entity
-  // extraction, whoever wrote it.
-  appendEvidence(records: readonly WorkerEvidence[], dispatchId: string | null = null): EvidenceRecord[] {
+  // extraction, whoever wrote it. `calls` are the run's call events, for the `agent`
+  // keys minted from the rows a record cites (#5635).
+  appendEvidence(records: readonly WorkerEvidence[], dispatchId: string | null = null, calls: readonly CallPayload[] = []): EvidenceRecord[] {
     return records.map(sanitize).map(citeTechnique).map(({ supports, weakens, query_failed, ...observed }) => {
       const evidenceId = newId("ev");
       // A row recording a query that failed or came back empty is a blind spot (#2207),
@@ -127,7 +129,7 @@ export class HuntBook {
         iteration: this.hunt.iteration,
         // A failed call's text is ours, not the estate's: its addresses are the
         // gateway, and a hunt must not investigate its own plumbing.
-        entities: record.provenance === TOOL_FAILURE ? [] : entitiesOf(record),
+        entities: record.provenance === TOOL_FAILURE ? [] : entitiesOf(record, agentsInResults(citedResults(record, calls))),
         captured_at: new Date().toISOString(),
       };
       this.ledger.append({ kind: "evidence", payload: stored });

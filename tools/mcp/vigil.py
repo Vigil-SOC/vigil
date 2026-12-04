@@ -2606,8 +2606,11 @@ def _head_tail(text: str) -> str:
 @requires("ai_chat.use")
 async def get_run(run_id: str) -> str:
     """A run's status. While paused, the pending approval ids it waits on; once
-    ended, its conclusion, citation refs, declared gaps and, for a dismissal, its
-    step_score: the whole score with its close check (closed, held or held_by_bar)."""
+    ended, its conclusion, citation refs, declared gaps, joins and, for a dismissal,
+    its step_score: the whole score with its close check (closed, held or
+    held_by_bar). ``joins`` lists a case investigation's evidence joins as
+    {left_ref, right_ref, key, value, cited}; ``cited`` means the conclusion's
+    citations hold both refs. A run that filed none (any hunt) has []."""
     from core.agents.projections import read_projection
     from core.workflows.workflow_run_service import (
         IN_FLIGHT_STATUSES,
@@ -2657,6 +2660,8 @@ async def get_run(run_id: str) -> str:
             disposition=folded.get("disposition") or value.get("disposition"),
             citations=[c for c in value.get("citations") or [] if isinstance(c, str)],
             declared_gaps=conclusion.get("declared_gaps"),
+            # On the investigate view itself, not the nested kernel fold.
+            joins=[j for j in folded.get("joins") or [] if isinstance(j, dict)],
             step_score=row.get("step_score"),
         )
         # A completed run's reason is the report again, clamped by finalize_run

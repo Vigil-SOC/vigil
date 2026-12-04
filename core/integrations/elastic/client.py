@@ -535,6 +535,11 @@ class ElasticService:
 
     async def field_caps(self, index: str, fields: List[str]) -> set:
         """Which of ``fields`` the mapping of ``index`` has. Metadata, not a search."""
+        return set(await self.field_types(index, fields))
+
+    async def field_types(self, index: str, fields: List[str]) -> Dict[str, List[str]]:
+        """Each field ``fields`` (patterns allowed) matches in ``index``, with its
+        mapped types. From ``_field_caps``: no document is read."""
         resp = await self.es_client.get(
             f"/{validate_index(index)}/_field_caps",
             params={
@@ -544,7 +549,8 @@ class ElasticService:
             },
         )
         resp.raise_for_status()
-        return set(resp.json().get("fields") or {})
+        caps = resp.json().get("fields") or {}
+        return {name: sorted(types) for name, types in caps.items()}
 
     async def unreadable(self, patterns: List[str]) -> List[str]:
         """Which of ``patterns`` this user lacks ``read`` on, from
