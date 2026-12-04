@@ -15,6 +15,9 @@ export interface CallView {
   duration_ms?: number;
   iteration?: number;
   failed?: ToolFailure["kind"];
+  // The exit code a shell tool's command reported in its result, when it says one: a command
+  // that failed is a finding about the case, not a failed call (#5711).
+  exit_code?: number;
   // The call itself, for a reader checking what was asked: its ref (opened whole at
   // /runs/<id>/calls/<ref>), the query text it sent, how many rows came back, and how
   // the kernel classed the answer. Absent on a ledger that does not carry them.
@@ -77,6 +80,21 @@ export function resultCountIn(text: string): number | undefined {
 // How many rows came back. A tool that wraps its answer ({success, query, results: [...]},
 // as the Splunk tools do) reports one row, the wrapper; the rows are its results. The v3 search
 // tool wraps its text as [{output}]: the count is the one its text states, none if it does not.
+// A shell tool's success still says whether the command it ran failed: read_case_shell's
+// answer is JSON whose exit_code is that (core/agents/tool_registry.py). Other tools' results,
+// and failed calls, say no exit code.
+export function exitCodeIn(result: string): number | undefined {
+  const body = /^<vigil:tool_result[^>]*>\n?([\s\S]*?)\n?<\/vigil:tool_result>$/.exec(result)?.[1] ?? result;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (parsed === null || typeof parsed !== "object") return undefined;
+    const code = (parsed as Record<string, unknown>).exit_code;
+    return typeof code === "number" ? code : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function rowsIn(result: string): number | undefined {
   const said = ROWS.exec(result);
   if (said === null) return undefined;
@@ -137,6 +155,7 @@ export function callViews(dispatches: Iterable<DispatchCalls>, words: (tool: str
       const result = typeof record.result === "string" ? record.result : "";
       const duration_ms = typeof record.duration_ms === "number" ? record.duration_ms : undefined;
       const failed = FAILED_CALL.exec(result)?.[1] as ToolFailure["kind"] | undefined;
+      const exit_code = exitCodeIn(result);
       rows.push({
         question,
         tool: typeof record.tool === "string" ? record.tool : "",
@@ -146,6 +165,7 @@ export function callViews(dispatches: Iterable<DispatchCalls>, words: (tool: str
         ...(duration_ms === undefined ? {} : { duration_ms }),
         ...(iteration === undefined ? {} : { iteration }),
         ...(failed === undefined ? {} : { failed }),
+        ...(exit_code === undefined ? {} : { exit_code }),
         ...(typeof record.ref === "string" ? { ref: record.ref } : {}),
         ...(queryOf(record.arguments ?? "") === "" || queryOf(record.arguments ?? "") === "{}" ? {} : { query: queryOf(record.arguments) }),
         ...(rowsIn(result) === undefined ? {} : { rows: rowsIn(result) as number }),

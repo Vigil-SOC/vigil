@@ -257,6 +257,8 @@ interface HuntCall {
   iteration?: number
   /** How the call failed; absent when it did not, and from an older agent service. */
   failed?: CallFailure
+  /** The exit code a shell tool's command reported; absent when the result says none. */
+  exit_code?: number
 }
 interface HuntBudgets {
   max_iterations: number
@@ -509,6 +511,23 @@ const FAILED_CALL = /^(?:<vigil:tool_result[^>]*>\s*)?failed: (timeout|unavailab
 export function callFailure(call: unknown): CallFailure | null {
   const result = (call as { result?: unknown } | null)?.result
   return typeof result === 'string' ? ((FAILED_CALL.exec(result)?.[1] as CallFailure | undefined) ?? null) : null
+}
+
+/** The exit code a shell tool's command reported, when the journaled result says one: the call
+ *  itself is ok, only the command it ran may have failed (read_case_shell's answer carries its
+ *  exit_code; tool_registry). Null when the record says none, or is not a shell result. */
+export function exitCodeOf(call: unknown): number | null {
+  const result = (call as { result?: unknown } | null)?.result
+  if (typeof result !== 'string') return null
+  const body = /^<vigil:tool_result[^>]*>\n?([\s\S]*?)\n?<\/vigil:tool_result>$/.exec(result)?.[1] ?? result
+  try {
+    const parsed: unknown = JSON.parse(body)
+    if (parsed === null || typeof parsed !== 'object') return null
+    const code = (parsed as { exit_code?: unknown }).exit_code
+    return typeof code === 'number' ? code : null
+  } catch {
+    return null
+  }
 }
 
 /** What a run reads as: a step a person rejected ends it failed, which is a decision, not a fault. */
