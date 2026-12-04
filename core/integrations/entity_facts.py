@@ -776,6 +776,7 @@ _DECLARED_KIND = {
     "crown_jewels": "crown jewel",
     "owners": "owner",
     "blind_spots": "blind spot",
+    "agents": "agent",
 }
 
 
@@ -789,7 +790,8 @@ def _applied_at(row: Dict[str, Any]) -> datetime:
 
 def declared_rows(pairs: List[Tuple[str, str]]) -> List[Fact]:
     """One Declared row per site item matching one of ``pairs`` (key, value):
-    its kind, name, mission or what is unseen, zone, resolved owner, selector,
+    its kind, name, mission or what is unseen, zone, resolved owner, an agent's
+    declared identities and MCP servers, selector,
     file, line and revision. Blocking (the site row and teams): call off the loop."""
     from core import site
     from core.memory.entity_keys import normalise_key
@@ -833,6 +835,9 @@ def declared_rows(pairs: List[Tuple[str, str]]) -> List[Fact]:
                 "what": m.get("what"),
                 "zone": ", ".join(dict.fromkeys(where)),
                 "owner": ", ".join(dict.fromkeys(who)),
+                # What a declared agent may act as and call (#5660).
+                "identities": ", ".join(m.get("identities") or []),
+                "mcp_servers": ", ".join(m.get("mcp_servers") or []),
                 "selector": m["selector"],
                 "file": m.get("file"),
                 "line": m.get("line"),

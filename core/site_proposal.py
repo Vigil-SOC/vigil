@@ -66,8 +66,9 @@ LABEL = {
     "owners": "team",
     "blind_spots": "what",
     "telemetry": "name",
+    "agents": "name",
 }
-# Lists whose items only a person can state.
+# Lists whose items only a person can state. An agent rests on a cited call too.
 PERSON_ONLY = frozenset({"crown_jewels", "owners", "blind_spots"})
 
 ADDED, CHANGED, REMOVED = "added", "changed", "removed"

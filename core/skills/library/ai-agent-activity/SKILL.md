@@ -130,6 +130,12 @@ agents" or "clean".
 Quantify: "first call to <tool> in 30 days of history, 9 calls between 02:10
 and 02:14" is a finding; "unusual tool use" is not.
 
+**Declared.** Read the Declared row for each agent you meet: whether the site
+declares it, and the identities and MCP servers it may use. Report an identity
+or MCP server outside the declaration against the declaration, with numbers:
+"acted as <principal>, not among its declared identities, 14 calls between
+<first> and <last>".
+
 **Injection verdicts.** Vigil never reads content to find prompt injection. It
 reads the verdicts a site's guardrail, gateway filter or evaluator already
 wrote -- and only their metadata.

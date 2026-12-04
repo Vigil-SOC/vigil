@@ -3922,7 +3922,8 @@ export interface paths {
          * Get Site Context
          * @description The applied site/ revision: state, any refusal with file and line, each
          *     item with file, line and resolved owner, and the applied files' text; the
-         *     open proposal and the site questions.
+         *     declared and sighted agents with their state; the open proposal and the
+         *     site questions.
          */
         get: operations["get_api_config_site"];
         put?: never;
@@ -19034,6 +19035,41 @@ export interface components {
             /** Started At */
             started_at: string;
         };
+        /**
+         * SiteAgent
+         * @description One agent of the agents read (#5660): declared, sighted, or both.
+         */
+        SiteAgent: {
+            /** File */
+            file?: string | null;
+            /** Finding Ids */
+            finding_ids?: string[];
+            /** First Seen */
+            first_seen?: string | null;
+            /** Identities */
+            identities?: string[];
+            /** Keys */
+            keys?: string[];
+            /** Last Seen */
+            last_seen?: string | null;
+            /** Line */
+            line?: number | null;
+            /** Mcp Servers */
+            mcp_servers?: string[];
+            /** Name */
+            name: string;
+            /**
+             * Open Findings
+             * @default 0
+             */
+            open_findings: number;
+            /** Owners */
+            owners?: components["schemas"]["SiteOwnerRef"][];
+            /** Selectors */
+            selectors?: string[];
+            /** State */
+            state?: string | null;
+        };
         /** SiteBlindSpot */
         SiteBlindSpot: {
             /** File */
@@ -19050,6 +19086,15 @@ export interface components {
          * @description The declared site (site/*.md) the daemon applied. Read-only; not /api/v1.
          */
         SiteContextResponse: {
+            /** Agents */
+            agents?: components["schemas"]["SiteAgent"][];
+            /**
+             * Agents Dropped
+             * @default 0
+             */
+            agents_dropped: number;
+            /** Agents Unread */
+            agents_unread?: string | null;
             /** Applied At */
             applied_at?: string | null;
             /** Blind Spots */
