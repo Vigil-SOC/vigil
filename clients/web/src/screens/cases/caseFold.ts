@@ -150,7 +150,7 @@ interface RecallView {
 }
 
 /** What the run row itself says, beside the fold of its ledger. */
-interface RunMeta {
+export interface RunMeta {
   status: string
   error: string
   reason: string
@@ -832,6 +832,13 @@ function asLead(raw: Record<string, unknown>, run: RunMeta): LeadFold {
   }
 }
 
+/** The run row's own state, read whether or not its ledger has a fold (a run can end before its ledger opens). */
+export function readRun(body: unknown): RunMeta | null {
+  if (!body || typeof body !== 'object') return null
+  const row = body as Record<string, unknown>
+  return { status: str(row.status), error: str(row.error), reason: str(row.reason), huntStatus: '', stopCause: stopCauseOf(row.stop_cause) }
+}
+
 export function readFold(body: unknown): RunFold | null {
   if (!body || typeof body !== 'object') return null
   const row = body as Record<string, unknown>
@@ -839,7 +846,7 @@ export function readFold(body: unknown): RunFold | null {
   const projection = row.projection && typeof row.projection === 'object' ? (row.projection as Record<string, unknown>) : null
   const folded = hunt ?? projection
   if (!folded) return null
-  const run = { status: str(row.status), error: str(row.error), reason: str(row.reason), huntStatus: str(hunt?.status), stopCause: stopCauseOf(row.stop_cause) }
+  const run = { ...readRun(body)!, huntStatus: str(hunt?.status) }
   // The head's run_kind decides; a body without one (a hunt before #2399) goes by the key it came under.
   const kind = str(folded.run_kind)
   if (kind === 'root_cause') return asHead(folded, run)
@@ -873,19 +880,22 @@ export interface StoppedRun {
 
 const ENDED = ['failed', 'cancelled', 'canceled']
 
-export function stoppedRun(fold: RunFold | null): StoppedRun | null {
-  if (!fold) return null
-  const { status, error, reason, huntStatus, stopCause: cause } = fold.run
+/** `row` is the run row, read when the ledger has no fold: a run that ended before its ledger opened. */
+export function stoppedRun(fold: RunFold | null, row: RunMeta | null = null): StoppedRun | null {
+  const run = fold?.run ?? row
+  if (!run) return null
+  const { status, error, reason, huntStatus, stopCause: cause } = run
   const stopped = ENDED.includes(status)
   if (!stopped && huntStatus !== 'parked' && status !== 'paused') return null
-  const raw = stopped ? error || fold.reason : fold.reason || reason
+  const said = fold?.reason ?? ''
+  const raw = stopped ? error || said || (fold ? '' : reason) : said || reason
   const first = raw.split(' | ')[0].trim()
   const line = cause
     ? STOP_CAUSES[cause].sentence
     : first
       ? `${first.charAt(0).toUpperCase()}${first.slice(1)}${/[.!?]$/.test(first) ? '' : '.'}`
       : stopped ? 'The run ended without concluding and did not say why.' : 'The run is paused and did not say why.'
-  const atLimit = !stopped && fold.kind === 'hunt' && huntStatus === 'parked' && fold.openCheckpoint === null
+  const atLimit = !stopped && fold?.kind === 'hunt' && huntStatus === 'parked' && fold.openCheckpoint === null
   return { state: stopped ? 'stopped' : 'paused', line, raw, atLimit, cause }
 }
 
@@ -906,8 +916,14 @@ const BLOCKED_BY = /\bopen question (q-[\w-]+)/
 
 const ENDED_ORDER = ['proven', 'standing', 'weakened', 'forming', 'ruled out']
 
-export function endedRun(fold: RunFold | null): EndedRun | null {
-  if (!fold || ENDED.includes(fold.run.status)) return null
+export function endedRun(fold: RunFold | null, row: RunMeta | null = null): EndedRun | null {
+  if (!fold) {
+    // A run whose row says it completed, with no ledger to report from: ended, and nothing more to say.
+    if (row?.status !== 'completed') return null
+    const said = row.stopCause ? STOP_CAUSES[row.stopCause].sentence : null
+    return { line: 'The run recorded nothing.', reason: said ?? 'run concluded', question: null, cause: row.stopCause }
+  }
+  if (ENDED.includes(fold.run.status)) return null
   if (fold.run.status !== 'completed' && fold.run.huntStatus !== 'terminal') return null
   const concluded = `${fold.kind === 'hunt' ? 'hunt' : 'run'} concluded`
   const cause = fold.run.stopCause
