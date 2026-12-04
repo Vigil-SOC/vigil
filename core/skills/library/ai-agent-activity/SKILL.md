@@ -172,8 +172,9 @@ Before judging a flagged agent, call `recall_entity` on its `agent:` key, the
 `user:` it acts as and the server's `url:` or `host:`, as "Recording it" below
 says: a false positive a person closed is recalled there.
 
-Unobserved is not clean here either. With no verdict source, record a gap and
-report "injection unobserved". Where the source records passes as well as
+Unobserved is not clean here either. With no verdict source, record a gap --
+the way your run records gaps, never as an `ai_guardrail` record of nothing --
+and report "injection unobserved". Where the source records passes as well as
 flags, an agent with no verdicts is unobserved. Where it records flags only, a
 quiet agent's coverage is unknown: say so.
 

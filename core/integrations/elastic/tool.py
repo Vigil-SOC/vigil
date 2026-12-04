@@ -233,8 +233,13 @@ async def _field_names(svc, args: dict):
         types = await svc.field_types(index, fields)
     except Exception as exc:
         return result({"error": f"Field lookup failed: {exc}"})
-    # Elastic's own metadata fields (_id, _source, ...) are not the record's.
-    names = {k: v for k, v in sorted(types.items()) if not k.startswith("_")}
+    # Elastic's own metadata fields (_id, _source, ...) are not the record's, and
+    # an object is only the parent of the fields under it.
+    names = {
+        k: v
+        for k, v in sorted(types.items())
+        if not k.startswith("_") and v != ["object"]
+    }
     return result({"index": index, "count": len(names), "fields": names})
 
 
