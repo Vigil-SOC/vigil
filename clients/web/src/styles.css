@@ -7054,6 +7054,22 @@
    }
 
    /* What the run modal will actually put on the board, before it costs anything. */
+   /* A stopped run's own words, carried into the form that runs it again. */
+   .run-reported {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 9px 11px;
+      border: 1px solid var(--line);
+      border-left: 3px solid var(--high);
+      border-radius: 8px;
+      background: var(--bg-1);
+      color: var(--tx-2);
+      overflow-wrap: anywhere;
+   }
+
+   .run-reported b { color: var(--tx); font-weight: 600; }
+
    .hyp-preview {
       margin-top: -4px;
       padding: 9px 11px;
