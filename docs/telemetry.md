@@ -130,6 +130,8 @@ On `mcp.call_tool`, after the OpenTelemetry MCP conventions:
   definition (`vigil.workflow_id`).
 - the `run_id` in the payload of the audit-trail entries for that run
   (`agent.run.start` and the rest, under Settings › Audit).
+- `get_run` over `/mcp`, whose `joins` are the evidence joins an ended case
+  investigation filed, each `cited` when its conclusion cites both refs.
 
 Outside Vigil, W3C trace context is the join key:
 
