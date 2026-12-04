@@ -879,6 +879,25 @@
     "title": "remove_finding_from_caseArguments",
     "type": "object"
   },
+  "save_agent": {
+    "properties": {
+      "agent_id": {
+        "title": "Agent Id",
+        "type": "string"
+      },
+      "manifest": {
+        "minLength": 1,
+        "title": "Manifest",
+        "type": "string"
+      }
+    },
+    "required": [
+      "agent_id",
+      "manifest"
+    ],
+    "title": "save_agentArguments",
+    "type": "object"
+  },
   "send_directive": {
     "properties": {
       "fields": {

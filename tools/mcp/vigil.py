@@ -13,6 +13,7 @@ from pydantic import Field
 
 from core.agents import tool_registry
 from core.agents.custom_agent_service import CustomAgentService
+from core.agents.custom_agent_service import start_try as start_try_run
 from core.audit import reads, trail
 from core.auth.permissions import permission_refusal
 from core.cases.agent_closure import acting_principal, actor, service_session
@@ -28,7 +29,7 @@ from core.cases.case_handoff import move_case as move_case_row
 from core.cases.case_status import CaseStatus
 from core.cases.closure import FalsePositiveCause, false_positive_cause_value
 from core.response.approval_service import ActionStatus, ActionType, ApprovalService
-from core.response.ceiling import ceiling_read
+from core.response.ceiling import CeilingRefusal, CeilingWriteError, ceiling_read
 from core.storage.connection import get_db_session
 from core.storage.schemas.case import CaseSchema
 from core.storage.schemas.case_entities import (
@@ -92,6 +93,7 @@ FROZEN_TOOLS = frozenset(
         "get_workflow",
         "list_operator_agents",
         "get_operator_agent",
+        "save_agent",
         "get_autonomy_ceiling",
         "list_audit_entries",
         "get_entity_facts",
@@ -1729,6 +1731,192 @@ def get_operator_agent(agent_id: str) -> str:
     return jdump(_agent(row))
 
 
+# --- Building an operator agent (#5675) ----------------------------------------
+
+# The API that serves /mcp hands in its MCP registry, so a check here sees the
+# tools the console's check sees, and the skill sweep a save wakes (services/
+# can't be imported from here: core reaches this module).
+_builder: dict[str, Any] = {"registry": None, "skill_saved": None}
+
+
+def serve_agent_builder(registry: Any, skill_saved: Callable[[], None]) -> None:
+    _builder.update(registry=registry, skill_saved=skill_saved)
+
+
+def _caller_user():
+    """The bound caller's User row, or None when no person is bound."""
+    from core.storage.models import User
+
+    _, username = _person()
+    with service_session() as session:
+        user = session.query(User).filter(User.username == username).one_or_none()
+        if user is not None:
+            session.expunge(user)
+        return user
+
+
+@tool("Operator agent starter", reads=True)
+@requires("automation.write")
+def get_agent_starter() -> str:
+    """investigate's plugin file to start an operator agent from, as GET
+    /api/agents/custom/_starter does: ``{id, manifest}``, the id the first free
+    ``custom-investigate[-n]``, its roles block cut and comments kept. Edit it,
+    check it with check_agent, try it with try_agent, then save_agent. Saves
+    nothing."""
+    try:
+        return jdump(CustomAgentService().starter_manifest())
+    except (OSError, RuntimeError) as e:
+        logger.warning("could not read the starter agent: %s", e)
+        return jdump({"error": "The investigation agent's file could not be read"})
+
+
+@tool("Check an operator agent", reads=True)
+@requires("automation.write")
+def check_agent(manifest: Annotated[str, Field(min_length=1)]) -> str:
+    """The check save_agent runs, as POST /api/agents/custom/check does:
+    ``{ok, refusals, notes}``, each a sentence. A new id notes it starts at
+    assist. Saves nothing."""
+    from core.agents.operator_manifest import CheckUnavailable
+
+    user = _caller_user()
+    try:
+        check = CustomAgentService().check_manifest(
+            manifest, _builder["registry"], str(user.user_id) if user else None
+        )
+    except CheckUnavailable as e:
+        logger.warning("could not check a manifest: %s", e)
+        return jdump({"error": "The agent service could not check the manifest"})
+    return jdump({"ok": check.ok, "refusals": check.refusals, "notes": check.notes})
+
+
+@tool("Try an operator agent")
+@requires("automation.write")
+@requires("ai_chat.use")
+async def try_agent(
+    manifest: Annotated[str, Field(min_length=1)],
+    case_id: Optional[str] = None,
+    finding_id: Optional[str] = None,
+) -> str:
+    """Run an unsaved manifest on one open past case (``case_id``) or alert
+    (``finding_id``), as POST /api/agents/custom/try does. The try files nothing
+    on the case; every call that would change something is refused as not taken
+    in a try. Returns ``run_id``; poll get_run for its disposition, declared_gaps
+    and proposed_actions."""
+    from core.agents.operator_manifest import CheckUnavailable, ManifestRefused
+    from core.auth import tool_principal
+    from core.workflows.start_case import StartRefused
+
+    if tool_principal.current_claims() is not None:
+        return jdump(_OUTSIDE_ONLY)
+    principal, username = _person()
+    try:
+        run_id = await start_try_run(
+            manifest,
+            case_id,
+            finding_id,
+            _builder["registry"],
+            WorkflowsService(),
+            username,
+            # No session to tie the run to, as start_run has none.
+            tool_principal.mint(
+                username,
+                person_id=principal,
+                origin="person",
+                ttl=tool_principal.RUN_TTL,
+            ),
+        )
+    except (StartRefused, ManifestRefused) as refused:
+        return jdump({"error": str(refused)})
+    except CheckUnavailable as e:
+        logger.warning("could not check a manifest to try: %s", e)
+        return jdump(
+            {"error": "The agent service could not check the agent; try again"}
+        )
+    return jdump({"run_id": run_id})
+
+
+@tool("Save an operator agent", destructive=True)
+@requires("automation.write")
+def save_agent(agent_id: str, manifest: Annotated[str, Field(min_length=1)]) -> str:
+    """Create or replace the operator agent ``agent_id``, as PUT
+    /api/v1/agents/{agent_id} does: the same check first, refused with its first
+    refusal. Returns the agent with ``notes``, ``saved_by``, ``saved_via`` (mcp)
+    and ``created``. A new agent starts at assist; start it with start_run on
+    ``agent-run-<agent_id>``."""
+    from sqlalchemy.exc import IntegrityError
+
+    from core.agents.operator_manifest import CheckUnavailable, ManifestRefused
+
+    user = _caller_user()
+    if user is None:
+        return jdump({"error": "Saving an agent needs a signed-in person"})
+    try:
+        row, created = CustomAgentService().save_manifest(
+            agent_id, manifest, user, "mcp", _builder["registry"]
+        )
+    except ManifestRefused as e:
+        return jdump({"error": str(e)})
+    except CheckUnavailable as e:
+        logger.warning("could not check the manifest for %s: %s", agent_id, e)
+        return jdump({"error": "The agent service could not check the manifest"})
+    except IntegrityError:
+        return jdump({"error": f"{agent_id} was saved at the same moment; try again"})
+    except (CeilingRefusal, CeilingWriteError) as e:
+        # The new agent's assist tier was not written, so neither was the agent.
+        logger.warning("could not start %s at assist: %s", agent_id, e)
+        return jdump(
+            {"error": "Its assist tier could not be written; nothing was saved"}
+        )
+    return jdump(
+        {
+            **_agent(row),
+            **{k: row.get(k) for k in ("notes", "saved_by", "saved_via")},
+            "created": created,
+        }
+    )
+
+
+@tool("Save an operator skill", destructive=True)
+@requires("automation.write")
+async def save_skill(
+    name: str,
+    description: str,
+    body: str,
+    version: Optional[int] = None,
+) -> str:
+    """Write the operator skill ``name`` (its SKILL.md), as POST /api/skills
+    does. Overwriting an existing one needs the ``version`` it is at now; a
+    bundled skill's name, or operator skills switched off, is refused with why.
+    Returns ``{name, description, version}``."""
+    from core.skills.skill_library import SkillError, skill_version
+    from core.skills.skill_save import save_operator_skill
+
+    # As the route's request model refuses it; skills on disk may still lack one.
+    if not body.strip():
+        return jdump({"error": "Steps cannot be empty"})
+    user = await asyncio.to_thread(_caller_user)
+    if user is None:
+        return jdump({"error": "Saving a skill needs a signed-in person"})
+
+    def write() -> dict:
+        skill = save_operator_skill(
+            str(user.user_id), name, description, body, version=version
+        )
+        return {
+            "name": skill.name,
+            "description": skill.description,
+            "version": skill_version(skill),
+        }
+
+    try:
+        saved = await asyncio.to_thread(write)
+    except SkillError as e:
+        return jdump({"error": str(e)})
+    if _builder["skill_saved"] is not None:
+        _builder["skill_saved"]()
+    return jdump(saved)
+
+
 @tool("Autonomy ceiling", reads=True)
 @requires("ai_autonomy.read")
 def get_autonomy_ceiling() -> str:
@@ -2610,7 +2798,9 @@ async def get_run(run_id: str) -> str:
     its step_score: the whole score with its close check (closed, held or
     held_by_bar). ``joins`` lists a case investigation's evidence joins as
     {left_ref, right_ref, key, value, cited}; ``cited`` means the conclusion's
-    citations hold both refs. A run that filed none (any hunt) has []."""
+    citations hold both refs. A run that filed none (any hunt) has [].
+    ``proposed_actions`` lists the actions its conclusion proposed (a try's
+    included), [] when none."""
     from core.agents.projections import read_projection
     from core.workflows.workflow_run_service import (
         IN_FLIGHT_STATUSES,
@@ -2662,6 +2852,9 @@ async def get_run(run_id: str) -> str:
             declared_gaps=conclusion.get("declared_gaps"),
             # On the investigate view itself, not the nested kernel fold.
             joins=[j for j in folded.get("joins") or [] if isinstance(j, dict)],
+            proposed_actions=[
+                p for p in value.get("proposed_actions") or [] if isinstance(p, dict)
+            ],
             step_score=row.get("step_score"),
         )
         # A completed run's reason is the report again, clamped by finalize_run
