@@ -891,7 +891,7 @@ def raise_undeclared_agents() -> int:
     ever, and filing again after a failure safe.
     """
     from core.ingestion.ingestion_service import IngestionService, _content_finding_id
-    from core.memory.recall import _OFFERED
+    from core.memory.offered import _OFFERED
     from core.site import applied_site, declared, selector_matches
     from core.storage.models import Finding
 
