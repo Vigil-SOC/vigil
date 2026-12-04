@@ -95,7 +95,7 @@ from core.agents.projections import (
 )
 from core.agents.queue import RUN_KINDS, build_start_job, enqueue_run
 from core.findings.exclusions import cached_active_ips, excluded_ips_of
-from core.memory.entity_keys import finding_entity_keys, normalise_keys
+from core.memory.entity_keys import finding_entity_keys, normalise_keys, well_formed
 from core.response.checkpoints import raise_for_checkpoint
 from core.storage.connection import get_db_manager
 from core.storage.models import (
@@ -2282,7 +2282,19 @@ class Orchestrator:
         )
         shadow["hypotheses"] = [hypothesis]
         # Stated, not guessed: the claim names these very entities.
-        keys = list(request.get("recall_keys") or [])
+        # Only keys the hunt can read: one it cannot would refuse the whole run
+        # (#5668). recall_keys keeps them all.
+        keys = []
+        for key in request.get("recall_keys") or []:
+            if well_formed(*key.partition(":")[::2]):
+                keys.append(key)
+            else:
+                logger.info(
+                    "shadow run for %s: %s left out of its subjects, "
+                    "not a well-formed entity key",
+                    inv_id,
+                    key,
+                )
         shadow["hypothesis_subjects"] = {hypothesis: keys} if keys else {}
 
         runs = WorkflowRunService()
