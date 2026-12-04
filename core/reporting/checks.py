@@ -968,7 +968,7 @@ CHECKS: tuple[ReportCheck, ...] = (
         DEPLOYMENT.permission,
         _SURVEY_RULE.format(
             sources=f"NIST SP 800-53 Rev. 5 SC-7 (Boundary Protection) and CM-7, and {_SP190} 3.4.2",
-            rule="Only the console port (6987) and the daemon webhook (8081, where the daemon runs) listen beyond loopback. On Helm that is the Service type: only the console and webhook Services may be NodePort or LoadBalancer.",
+            rule="Only the console port (6987) and the daemon webhook (8081, where the daemon runs) listen beyond loopback. On start.sh the survey reads the host's listeners on Vigil's own ports and the dependency containers' published ports. On Helm that is the Service type: only the console and webhook Services may be NodePort or LoadBalancer.",
         ),
     ),
     ReportCheck(
@@ -1032,7 +1032,7 @@ CHECKS: tuple[ReportCheck, ...] = (
         DEPLOYMENT.permission,
         _SURVEY_RULE_1204.format(
             sources="NIST SP 800-53 Rev. 5 SC-28 (Protection of Information at Rest) and SC-28(1)",
-            rule="Helm: every PersistentVolumeClaim of the release sits on a StorageClass whose provisioner states encryption by an allow-listed parameter. Otherwise it needs a person: some providers encrypt every disk without saying so. An external database is not checked: its data is outside the cluster. Compose: a dm-crypt (LUKS) device sits under the filesystem holding Docker's data root (Linux), or FileVault is on (macOS). Otherwise it needs a person: encryption below the operating system cannot be seen from it. This confirms that encryption covers the data, not which cipher or module protects it. A Compose result is kept across a Vigil upgrade.",
+            rule="Helm: every PersistentVolumeClaim of the release sits on a StorageClass whose provisioner states encryption by an allow-listed parameter. Otherwise it needs a person: some providers encrypt every disk without saying so. An external database is not checked: its data is outside the cluster. Compose and start.sh: a dm-crypt (LUKS) device sits under the filesystem holding Docker's data root (Linux), or FileVault is on (macOS). Otherwise it needs a person: encryption below the operating system cannot be seen from it. This confirms that encryption covers the data, not which cipher or module protects it. A Compose or start.sh result is kept across a Vigil upgrade.",
         ),
         _AT_REST_VALUES,
     ),
@@ -1042,7 +1042,7 @@ CHECKS: tuple[ReportCheck, ...] = (
         DEPLOYMENT.permission,
         _SURVEY_RULE_1204.format(
             sources=f"NIST SP 800-53 Rev. 5 IA-5(7) (No Embedded Unencrypted Static Authenticators) and {_SP190} 4.1.4",
-            rule="Compose only. Vigil's secret files are readable by their owner only (no group or other bits): the checkout's .env, Medic's secret files, and the State Directory's secrets.enc, master.key, jwt_secret and .env. Medic's api_key may also be group-readable (0640), as scripts/medic/enable-compose.sh sets it for Medic and the backend. The sources set no file mode; owner-only is Vigil's own reading. A file the survey could not stat is not checked.",
+            rule="Compose and start.sh only. Vigil's secret files are readable by their owner only (no group or other bits): the checkout's .env, Medic's secret files, and the State Directory's secrets.enc, master.key, jwt_secret and .env. Medic's api_key may also be group-readable (0640), as scripts/medic/enable-compose.sh sets it for Medic and the backend. The sources set no file mode; owner-only is Vigil's own reading. A file the survey could not stat is not checked.",
         ),
     ),
     ReportCheck(
@@ -1051,7 +1051,7 @@ CHECKS: tuple[ReportCheck, ...] = (
         DEPLOYMENT.permission,
         _SURVEY_RULE_1204.format(
             sources="NIST SP 800-53 Rev. 5 IA-5 g. (protect authenticator content from unauthorized disclosure)",
-            rule="Compose only. No integration credential (a secret field of an integration form) is set in the checkout's .env or the State Directory's .env: they belong in the encrypted store. The infrastructure keys Compose needs (database, Redis, Bifrost) are not counted. Only names are read, never values.",
+            rule="Compose and start.sh only. No integration credential (a secret field of an integration form) is set in the checkout's .env or the State Directory's .env: they belong in the encrypted store. The infrastructure keys Compose needs (database, Redis, Bifrost) are not counted. Only names are read, never values.",
         ),
     ),
     ReportCheck(
@@ -1060,7 +1060,7 @@ CHECKS: tuple[ReportCheck, ...] = (
         DEPLOYMENT.permission,
         _SURVEY_RULE_1204.format(
             sources="NIST SP 800-53 Rev. 5 SC-45 (System Time Synchronization) and SC-45(1) (Synchronization with an Authoritative Time Source)",
-            rule="Compose: the host clock is synchronised, to a source the survey names. Unsynchronised fails; synchronised to an unnamed source needs a person. Helm: not checked, it needs node access. A Compose result is kept across a Vigil upgrade.",
+            rule="Compose and start.sh: the host clock is synchronised, to a source the survey names. Unsynchronised fails; synchronised to an unnamed source needs a person. Helm: not checked, it needs node access. A Compose or start.sh result is kept across a Vigil upgrade.",
         ),
     ),
     ReportCheck(
@@ -1069,7 +1069,7 @@ CHECKS: tuple[ReportCheck, ...] = (
         DEPLOYMENT.permission,
         _SURVEY_RULE_1204.format(
             sources=f"{_SP190} 3.4.3 and NIST SP 800-53 Rev. 5 SC-7",
-            rule="Compose: dockerd listens on its local socket only, or on TCP with tlsverify (mutual TLS). Read from dockerd's command line and the hosts and tlsverify keys of /etc/docker/daemon.json only. Helm: not checked, it needs node access. A Compose result is kept across a Vigil upgrade.",
+            rule="Compose and start.sh: dockerd listens on its local socket only, or on TCP with tlsverify (mutual TLS). Read from dockerd's command line and the hosts and tlsverify keys of /etc/docker/daemon.json only. Helm: not checked, it needs node access. A Compose or start.sh result is kept across a Vigil upgrade.",
         ),
     ),
     ReportCheck(

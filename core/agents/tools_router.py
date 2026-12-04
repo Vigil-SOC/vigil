@@ -101,6 +101,27 @@ def _failure(kind: str, **detail: Any) -> Dict[str, Any]:
     return {"ok": False, "failure": {"kind": kind, **detail}}
 
 
+NOT_IN_TRY = "not taken in a try"
+
+
+def _not_in_try(body: InvokeRequest, registry: MCPRegistry) -> bool:
+    """Whether a try of an unsaved agent (#5674) must refuse this call: one of
+    Vigil's own tools gated by more than a read permission, or an outside tool
+    whose stored class is not a read. An integration call is judged as the tool
+    it names; one that names nothing reachable is refused."""
+    from core.response.ceiling import is_read, own_tool_names, tool_classes
+
+    tool = body.tool
+    if tool == CALL_INTEGRATION_TOOL:
+        try:
+            tool, _ = resolve_integration_call(registry, body.args)
+        except MCPFailure:
+            return True
+    if tool in own_tool_names():
+        return not (required_permission(tool) or "").endswith(".read")
+    return not is_read(tool_classes([tool]).get(tool))
+
+
 async def _note_skill_read(body: InvokeRequest) -> None:
     """Count one skill use (#1560), after the read is known to have succeeded.
 
@@ -658,6 +679,9 @@ async def invoke(
         sign_ins.ended_for_compromise, claims.sid
     ):
         return _failure("refused", detail=sign_ins.STOP_REASON)
+    # Refused, never denied: a denial parks the run, and a try must finish.
+    if claims.trial and await asyncio.to_thread(_not_in_try, body, registry):
+        return _failure("refused", detail=NOT_IN_TRY)
     bound: ContextManager[None] = nullcontext()
     if claims.username:
         bound = acting_as(claims.username)
@@ -667,7 +691,8 @@ async def invoke(
         with bound_claims(claims), bound:
             result, handled, source, definition = await _run(body, registry)
     except Denied as exc:
-        return _failure("denied", detail=str(exc))
+        # A denial parks the run; a try has nobody to wait on, so it is refused.
+        return _failure("refused" if claims.trial else "denied", detail=str(exc))
     except TrailWriteError:
         return _failure("backend_error", detail="the action could not be recorded")
     except asyncio.TimeoutError:

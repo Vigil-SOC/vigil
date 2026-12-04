@@ -83,6 +83,12 @@ _ENV_VAR_OVERRIDES: Mapping[str, Mapping[str, str]] = {
     # rather than CROWDSTRIKE_*. Match the upstream so secrets saved
     # via the Settings UI flow straight into the MCP server.
     "crowdstrike": {"client_secret": "FALCON_CLIENT_SECRET"},
+    # google-secops-mcp reads CHRONICLE_*, not GCP_SECOPS_*.
+    "gcp-secops": {
+        "project_id": "CHRONICLE_PROJECT_ID",
+        "customer_id": "CHRONICLE_CUSTOMER_ID",
+        "region": "CHRONICLE_REGION",
+    },
     # mcp-config.json's PagerDuty server reads ${PAGERDUTY_API_KEY},
     # not PAGERDUTY_API_TOKEN.
     "pagerduty": {"api_token": "PAGERDUTY_API_KEY"},

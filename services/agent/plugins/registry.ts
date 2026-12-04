@@ -80,12 +80,15 @@ export function parsePlugin(text: string, available: readonly SkillSpec[], where
     throw new SpecError(`its id ${id} must start with custom- followed by lowercase letters, digits, - or _`);
   }
   const declared = strings(raw["skills"] ?? [], `${where}: skills`);
-  const skills = declared.map((name) => {
+  // An operator's skill that is missing or held was left off the job: the run goes
+  // without it and names it as a blind spot. Saving such a manifest is refused Python-side.
+  const missing_skills: string[] = [];
+  const skills = declared.flatMap((name) => {
     const found = available.find((skill) => skill.name === name);
-    if (found === undefined) {
-      throw new SpecError(options.operator === true ? `skill ${name} isn't in Vigil's skill folder` : `${where} lists skill ${name}, which has no SKILL.md`);
-    }
-    return found;
+    if (found !== undefined) return [found];
+    if (options.operator !== true) throw new SpecError(`${where} lists skill ${name}, which has no SKILL.md`);
+    missing_skills.push(name);
+    return [];
   });
 
   const conclusion = conclusionOf(raw["conclusion"], where);
@@ -142,6 +145,7 @@ export function parsePlugin(text: string, available: readonly SkillSpec[], where
     needs,
     ...(optional.length === 0 ? {} : { optional }),
     skills,
+    ...(missing_skills.length === 0 ? {} : { missing_skills }),
     conclusion,
     ...(guard === undefined ? {} : { guard }),
     ...(escalation_guard === undefined ? {} : { escalation_guard }),

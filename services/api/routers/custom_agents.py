@@ -3,21 +3,28 @@
 An operator agent is read, saved and deleted through /api/v1/agents. Here: the
 tool catalogue the drawer's needs picker reads, drafting a manifest from plain
 English, investigate's plugin file as a starting point, the check a save runs,
-and forking a built-in's manifest into one of its own.
+forking a built-in's manifest into one of its own, and trying an unsaved
+manifest on a past case or alert.
 """
 
+import asyncio
 import logging
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core.agents.agent_ai_generator import AgentAIGenerator
 from core.agents.builtins import builtin_manifests
 from core.agents.custom_agent_service import CustomAgentService
-from core.agents.operator_manifest import CheckUnavailable
+from core.agents.operator_manifest import (
+    CheckUnavailable,
+    ManifestRefused,
+    vet_manifest,
+)
+from core.auth import tool_principal
 from core.auth.permissions import permission_gate
-from core.deps import provide_agent_ai, provide_mcp_registry
+from core.deps import provide_agent_ai, provide_mcp_registry, provide_workflows
 from core.integrations.mcp.registry import MCPRegistry, refresh_from_client
 from core.integrations.mcp.surface import VIGIL_SERVER
 from core.llm.tool_schemas import ALL_TOOLS
@@ -25,6 +32,8 @@ from core.response.ceiling import asks_first
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
 from core.workflows.playbook_resolver import CAPABILITY_NAMES, candidates_for
+from core.workflows.start_case import StartRefused, check_finding_open, check_named
+from core.workflows.workflows_service import AGENT_TRY_PREFIX, WorkflowsService
 from services.api.middleware.auth import get_current_active_user
 
 logger = logging.getLogger(__name__)
@@ -237,3 +246,88 @@ def fork_agent(
     return service.fork_builtin(
         source_agent_id, text, changed_by=str(current_user.user_id)
     )
+
+
+class TryAgentRequest(BaseModel):
+    """An unsaved manifest and the one past case or alert to try it on."""
+
+    manifest: str = Field(..., min_length=1)
+    case_id: Optional[str] = None
+    finding_id: Optional[str] = None
+
+
+@router.post(
+    "/agents/custom/try",
+    dependencies=[*_SETTINGS_WRITE, permission_gate("ai_chat.use")],
+)
+async def try_custom_agent(
+    payload: TryAgentRequest,
+    http_request: Request,
+    registry: MCPRegistry = Depends(provide_mcp_registry),
+    workflows: WorkflowsService = Depends(provide_workflows),
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, str]:
+    """Run an unsaved manifest on one past case or alert. Returns ``{run_id}``.
+
+    The try is an ordinary investigate run, ``agent-try-<run_id>``, bound to no
+    case: it files nothing on the case, and every call that would change
+    something is refused as "not taken in a try". Read it as any run, with
+    GET /api/v1/agent-runs/{id} or MCP get_run. A try that can't start answers
+    with why.
+    """
+    if bool(payload.case_id) == bool(payload.finding_id):
+        raise HTTPException(
+            status_code=400, detail="Name one case_id or one finding_id to try it on"
+        )
+    if payload.case_id:
+        try:
+            check_named(payload.case_id, False, open_only=True)
+        except StartRefused as refused:
+            raise HTTPException(refused.status, refused.detail) from None
+    else:
+        from core.storage.database_data_service import DatabaseDataService
+
+        if not DatabaseDataService().get_finding(payload.finding_id):
+            raise HTTPException(
+                status_code=404, detail=f"Finding {payload.finding_id} not found"
+            )
+        try:
+            check_finding_open(payload.finding_id)
+        except StartRefused as refused:
+            raise HTTPException(refused.status, refused.detail) from None
+    try:
+        await asyncio.to_thread(vet_manifest, payload.manifest, registry)
+    except ManifestRefused as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except CheckUnavailable as exc:
+        logger.warning("could not check a manifest to try: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail="The agent service could not check the agent; try again",
+        ) from exc
+
+    target = (
+        {"case_id": payload.case_id}
+        if payload.case_id
+        else {"finding_id": payload.finding_id}
+    )
+    result = await workflows.execute_workflow(
+        AGENT_TRY_PREFIX,
+        target,
+        triggered_by=current_user.username,
+        principal=tool_principal.mint(
+            current_user.username,
+            person_id=getattr(current_user, "principal_id", None)
+            or getattr(current_user, "user_id", None),
+            origin="person",
+            ttl=tool_principal.RUN_TTL,
+            sid=tool_principal.sid_of(http_request),
+        ),
+        trial_manifest=payload.manifest,
+    )
+    if not result.get("success"):
+        raise HTTPException(
+            status_code=422 if result.get("refused") else 503,
+            detail=result.get("error") or "The try could not start",
+        )
+    return {"run_id": result["run_id"]}

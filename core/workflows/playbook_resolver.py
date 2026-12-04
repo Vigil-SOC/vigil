@@ -615,7 +615,8 @@ def resolve(
         # Direct-action tools park until a person approves the call. A phase
         # checkpoint (approval_required on the step) is a separate gate and is
         # not a substitute: it does not name the call or its arguments.
-        "approvals": _approvals_of(tools),
+        # A try parks on nothing: its writes are refused at invoke instead.
+        "approvals": [] if definition.metadata.get("try") else _approvals_of(tools),
         "thresholds": {},
     }
 

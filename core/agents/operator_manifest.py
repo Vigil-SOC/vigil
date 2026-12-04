@@ -96,30 +96,37 @@ def rendered_manifest(text: str) -> str:
 
 
 # The skills a manifest names, from the same roots the console and the Python
-# agents read. One it names and no root holds is left out: the check refuses it.
-# One that is held refuses the manifest here, saying why: a run that went ahead
-# without it would not be the agent its author wrote.
-def manifest_skills(doc: Mapping[str, Any], lean: bool = False) -> List[Dict[str, str]]:
-    names = _strings(doc.get("skills"))
+# agents read. ``strict`` is the save and the check: a named skill that is missing
+# or held refuses the manifest, saying why. At run start it is dropped instead, and
+# the run names it among its gaps as a blind spot.
+def manifest_skills(
+    doc: Mapping[str, Any], lean: bool = False, strict: bool = False
+) -> List[Dict[str, str]]:
+    names = list(dict.fromkeys(_strings(doc.get("skills"))))
     if not names:
         return []
     from core.skills.skill_hold import scan_states
     from core.skills.skill_library import is_bundled, load_skills, skill_roots
 
     loaded = {skill.name: skill for skill in load_skills(skill_roots())}
-    named = [loaded[name] for name in dict.fromkeys(names) if name in loaded]
+    named = [loaded[name] for name in names if name in loaded]
     states = scan_states(named)
-    for skill in named:
-        state = states[skill.name]
+    found = []
+    for name in names:
+        if name not in loaded:
+            if strict:
+                raise ManifestRefused(
+                    f"skill {name} is not one of Vigil's skills or an uploaded one"
+                )
+            continue
+        state = states[name]
         if not state.allowed:
-            because = _HELD_BECAUSE.get(state.state, "is held")
-            raise SkillHeld(f"skill {skill.name} {because}")
-    found = {skill.name: skill for skill in named}
-    return [
-        _carried(found[name], lean and not is_bundled(found[name]))
-        for name in dict.fromkeys(names)
-        if name in found
-    ]
+            if strict:
+                because = _HELD_BECAUSE.get(state.state, "is held")
+                raise SkillHeld(f"skill {name} {because}")
+            continue
+        found.append(loaded[name])
+    return [_carried(skill, lean and not is_bundled(skill)) for skill in found]
 
 
 def body_digest(body: str) -> str:
@@ -197,7 +204,7 @@ def check_operator_manifest(
 
     doc = read_manifest(text)
     try:
-        checked, guard_notes = check_manifest(text, manifest_skills(doc))
+        checked, guard_notes = check_manifest(text, manifest_skills(doc, strict=True))
     except ManifestRefused as exc:
         return ManifestCheck(refusals=[_sentence(str(exc))])
     needs = manifest_needs(doc)
@@ -303,7 +310,7 @@ def added_skills() -> List[Dict[str, str]]:
 NO_ADDED_SKILLS = frozenset({"compose"})
 
 
-# The start request's field for those skills, for every run whatever started it.
+# The start request's field for those skills, for every run but a custom agent's.
 def added_request(run_kind: str) -> Dict[str, Any]:
     if run_kind in NO_ADDED_SKILLS:
         return {}
@@ -311,17 +318,15 @@ def added_request(run_kind: str) -> Dict[str, Any]:
     return {"added_skills": added} if added else {}
 
 
-# The start request's operator fields: the skills an operator added, and for a
-# definition that carries a manifest, that manifest. The prompt and skills are
-# resolved now, so the run journals the text it used and each skill's digest; the
-# stored manifest keeps its placeholders.
+# The start request's operator fields. A definition that carries a manifest gets
+# that manifest and only the skills it names; any other gets the skills an
+# operator added. The prompt and skills are resolved now, so the run journals the
+# text it used and each skill's digest; the stored manifest keeps its placeholders.
 def operator_request(metadata: Mapping[str, Any], run_kind: str) -> Dict[str, Any]:
-    fields = added_request(run_kind)
     text = metadata.get("operator_manifest")
     if not text:
-        return fields
+        return added_request(run_kind)
     return {
-        **fields,
         "manifest": rendered_manifest(text),
         "manifest_skills": manifest_skills(read_manifest(text), lean=True),
     }
