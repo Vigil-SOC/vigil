@@ -157,6 +157,8 @@ export interface RunMeta {
   /** The hunt's own status (`parked`, ...); empty for a run that is not a hunt. */
   huntStatus: string
   stopCause: StopCause | null
+  /** The run's own name, for its moves that name no worker: the workflow's, else its kind's. */
+  agent: string
 }
 
 /** The question a run is stopped on, as the run itself holds it. */
@@ -836,7 +838,7 @@ function asLead(raw: Record<string, unknown>, run: RunMeta): LeadFold {
 export function readRun(body: unknown): RunMeta | null {
   if (!body || typeof body !== 'object') return null
   const row = body as Record<string, unknown>
-  return { status: str(row.status), error: str(row.error), reason: str(row.reason), huntStatus: '', stopCause: stopCauseOf(row.stop_cause) }
+  return { status: str(row.status), error: str(row.error), reason: str(row.reason), huntStatus: '', stopCause: stopCauseOf(row.stop_cause), agent: str(row.workflow_name) }
 }
 
 export function readFold(body: unknown): RunFold | null {
@@ -846,9 +848,11 @@ export function readFold(body: unknown): RunFold | null {
   const projection = row.projection && typeof row.projection === 'object' ? (row.projection as Record<string, unknown>) : null
   const folded = hunt ?? projection
   if (!folded) return null
-  const run = { ...readRun(body)!, huntStatus: str(hunt?.status) }
   // The head's run_kind decides; a body without one (a hunt before #2399) goes by the key it came under.
   const kind = str(folded.run_kind)
+  const meta = readRun(body)!
+  // A run row with no workflow name goes by its kind: a lead ledger (investigate, or legacy with none) is an investigation.
+  const run = { ...meta, huntStatus: str(hunt?.status), agent: meta.agent || (!kind || kind === 'investigate' ? 'Investigation' : kind.replace(/_/g, ' ')) }
   if (kind === 'root_cause') return asHead(folded, run)
   if (kind === 'hunt' || (!kind && hunt)) return asHunt(folded, { ...run, huntStatus: str(folded.status) })
   return asLead(folded, run)
@@ -1014,14 +1018,15 @@ export function moveTool(fold: RunFold, move: MoveRow | undefined): string {
   return fold.calls.find((call) => call.iteration === move.iteration)?.tool ?? ''
 }
 
-/** One row per distinct worker, latest action first. Moves with no worker are not attributed. */
+/** One row per distinct worker, latest action first. A move with no worker is the run's own. */
 export function agentRows(fold: RunFold | null): AgentRow[] {
   if (!fold) return []
   const seen = new Set<string>()
   return fold.moves.flatMap((move) => {
-    if (!move.worker || seen.has(move.worker)) return []
-    seen.add(move.worker)
-    return [{ who: move.worker, doing: move.doing, tool: moveTool(fold, move), at: move.at }]
+    const who = move.worker || (fold.kind === 'lead' ? fold.run.agent : '')
+    if (!who || seen.has(who)) return []
+    seen.add(who)
+    return [{ who, doing: move.doing, tool: moveTool(fold, move), at: move.at }]
   })
 }
 
