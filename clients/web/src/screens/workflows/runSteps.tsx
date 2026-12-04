@@ -203,6 +203,7 @@ const FAILURE_TEXT: Record<CallFailure, string> = {
   unavailable: 'failed · unavailable',
   backend_error: 'failed · backend error',
   refused: 'failed · refused',
+  denied: 'failed · denied',
   invalid_args: 'failed · invalid arguments',
 }
 
@@ -279,13 +280,13 @@ export function Trace({ step, open, onToggle }: { step: Step; open: boolean; onT
   return (
     <>
       <button
-        type="button" aria-expanded={open} onClick={onToggle}
-        className="self-start inline-flex items-center gap-1.5 h-[22px] pr-1 rounded-md text-[12px] font-semibold text-[var(--tx2)] hover:text-[var(--tx0)] bg-transparent cursor-pointer"
+        type="button" aria-expanded={open} onClick={onToggle} title={summary ? `${label} · ${summary}` : undefined}
+        className="self-start max-w-full inline-flex items-center gap-1.5 h-[22px] pr-1 rounded-md text-[12px] font-semibold text-[var(--tx2)] hover:text-[var(--tx0)] bg-transparent cursor-pointer"
       >
-        <span className="inline-flex text-[var(--tx3)]"><Icon name="sparkle" size={12} /></span>
-        {label}
-        {summary && <span className="text-[var(--tx2)]"> · {summary}</span>}
-        <span className="inline-flex transition-transform" style={{ transform: open ? 'rotate(90deg)' : 'none' }}><Icon name="chevR" size={12} /></span>
+        <span className="inline-flex shrink-0 text-[var(--tx3)]"><Icon name="sparkle" size={12} /></span>
+        <span className="min-w-0 truncate">{label}</span>
+        {summary && <span className="min-w-0 shrink-[9] truncate">· {summary}</span>}
+        <span className="inline-flex shrink-0 transition-transform" style={{ transform: open ? 'rotate(90deg)' : 'none' }}><Icon name="chevR" size={12} /></span>
       </button>
       {open && (
         <div className="flex flex-col gap-1.5 ml-1.5 py-0.5 pl-3 border-l border-[var(--ln1)]">

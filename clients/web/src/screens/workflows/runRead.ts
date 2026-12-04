@@ -409,7 +409,7 @@ function decisionsOf(raw: unknown[]): InvestigateDecisionView[] {
   })
 }
 
-const FAILURES: readonly string[] = ['timeout', 'unavailable', 'backend_error', 'refused', 'invalid_args']
+const FAILURES: readonly string[] = ['timeout', 'unavailable', 'backend_error', 'refused', 'denied', 'invalid_args']
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 
 /** Unknown entry kinds are dropped, so a newer agent service cannot break the page. */
@@ -505,8 +505,8 @@ export function callLine(call: unknown): { tool: string; rest: string } {
 
 /** How a journaled call failed, if it did. No status is stored: a failed call's
  *  result is the wrapped text `failed: <kind> -- <detail>` (core/security.ts). */
-export type CallFailure = 'timeout' | 'unavailable' | 'backend_error' | 'refused' | 'invalid_args'
-const FAILED_CALL = /^(?:<vigil:tool_result[^>]*>\s*)?failed: (timeout|unavailable|backend_error|refused|invalid_args) -- /
+export type CallFailure = 'timeout' | 'unavailable' | 'backend_error' | 'refused' | 'denied' | 'invalid_args'
+const FAILED_CALL = /^(?:<vigil:tool_result[^>]*>\s*)?failed: (timeout|unavailable|backend_error|refused|denied|invalid_args) -- /
 
 export function callFailure(call: unknown): CallFailure | null {
   const result = (call as { result?: unknown } | null)?.result
@@ -514,20 +514,15 @@ export function callFailure(call: unknown): CallFailure | null {
 }
 
 /** The exit code a shell tool's command reported, when the journaled result says one: the call
- *  itself is ok, only the command it ran may have failed (read_case_shell's answer carries its
- *  exit_code; tool_registry). Null when the record says none, or is not a shell result. */
+ *  itself is ok, only the command it ran may have failed. read_case_shell answers one row that
+ *  opens {"case_id": ..., "exit_code": ...} (core/agents/tool_registry.py), rendered under the
+ *  "N row(s) from" header (core/security.ts); the match reads that opening, so a result cut at
+ *  the cap still says it. Null when the record says none, or is not a shell result. */
+const EXIT_CODE = /^(?:<vigil:tool_result[^>]*>\s*)?1 rows?\b[^\n]*\n\[\{"case_id":"(?:[^"\\]|\\.)*","exit_code":(-?\d+)[,}]/
 export function exitCodeOf(call: unknown): number | null {
   const result = (call as { result?: unknown } | null)?.result
-  if (typeof result !== 'string') return null
-  const body = /^<vigil:tool_result[^>]*>\n?([\s\S]*?)\n?<\/vigil:tool_result>$/.exec(result)?.[1] ?? result
-  try {
-    const parsed: unknown = JSON.parse(body)
-    if (parsed === null || typeof parsed !== 'object') return null
-    const code = (parsed as { exit_code?: unknown }).exit_code
-    return typeof code === 'number' ? code : null
-  } catch {
-    return null
-  }
+  const code = typeof result === 'string' ? EXIT_CODE.exec(result)?.[1] : undefined
+  return code === undefined ? null : Number(code)
 }
 
 /** What a run reads as: a step a person rejected ends it failed, which is a decision, not a fault. */

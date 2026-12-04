@@ -77,24 +77,20 @@ export function resultCountIn(text: string): number | undefined {
   return said === undefined ? undefined : Number(said.replaceAll(",", ""));
 }
 
+// A shell tool's success still says whether the command it ran failed: read_case_shell answers
+// one row that opens {"case_id": ..., "exit_code": ...} (core/agents/tool_registry.py). The
+// opening is matched rather than the body parsed, so a result cut at the cap still says it.
+// Other tools' results, failed calls, and a null exit_code say none.
+const EXIT_CODE = /^(?:<vigil:tool_result[^>]*>\s*)?1 rows?\b[^\n]*\n\[\{"case_id":"(?:[^"\\]|\\.)*","exit_code":(-?\d+)[,}]/;
+
+export function exitCodeIn(result: string): number | undefined {
+  const code = EXIT_CODE.exec(result)?.[1];
+  return code === undefined ? undefined : Number(code);
+}
+
 // How many rows came back. A tool that wraps its answer ({success, query, results: [...]},
 // as the Splunk tools do) reports one row, the wrapper; the rows are its results. The v3 search
 // tool wraps its text as [{output}]: the count is the one its text states, none if it does not.
-// A shell tool's success still says whether the command it ran failed: read_case_shell's
-// answer is JSON whose exit_code is that (core/agents/tool_registry.py). Other tools' results,
-// and failed calls, say no exit code.
-export function exitCodeIn(result: string): number | undefined {
-  const body = /^<vigil:tool_result[^>]*>\n?([\s\S]*?)\n?<\/vigil:tool_result>$/.exec(result)?.[1] ?? result;
-  try {
-    const parsed: unknown = JSON.parse(body);
-    if (parsed === null || typeof parsed !== "object") return undefined;
-    const code = (parsed as Record<string, unknown>).exit_code;
-    return typeof code === "number" ? code : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export function rowsIn(result: string): number | undefined {
   const said = ROWS.exec(result);
   if (said === null) return undefined;
