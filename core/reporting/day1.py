@@ -511,9 +511,30 @@ _COMPOSE_SECRETS = (
 )
 
 
+# Worded from start.sh, scripts/lib.sh (load_env, ensure_*), scripts/agent_up.sh
+# and infra/docker/docker-compose.yml (decision 19).
+_NATIVE_SECRETS = (
+    "`start.sh` passes Vigil's secrets to the processes it runs on the host as "
+    "environment variables: it exports every setting in the checkout's `.env`, "
+    "including the three database passwords (`POSTGRES_PASSWORD`, "
+    "`POSTGRES_APP_PASSWORD`, `POSTGRES_AGENT_PASSWORD`), `AGENT_INTERNAL_TOKEN` and "
+    "`BIFROST_ADMIN_PASSWORD`, and adds `JWT_SECRET_KEY` and `REDIS_PASSWORD` from "
+    "`~/.vigil` when `.env` does not set them. The backend (uvicorn), the LLM worker, "
+    "the Vite frontend and, under `start.sh -d`, the SOC daemon inherit all of them; "
+    "the agent layer's worker and serve do too, except that `scripts/agent_up.sh` "
+    "drops `POSTGRES_APP_PASSWORD` and sets `POSTGRES_PASSWORD` to vigil_agent's. "
+    "Nothing on that path sets `POSTGRES_PASSWORD_FILE`, which Vigil can read "
+    "instead. The `postgres`, `redis` and `bifrost` containers and the `upgrade` and "
+    "`backup-pre-upgrade` one-shots that `start.sh` runs get theirs from Compose as "
+    "plain environment settings, as on a Compose install."
+)
+
+
 def _statements(survey: dict, kinds: list[str]) -> list[str]:
     if survey.get("mode") == "compose":
         return [_COMPOSE_SECRETS]
+    if survey.get("mode") == "native":
+        return [_NATIVE_SECRETS]
     if survey.get("mode") != "helm":
         return []
     return [_HELM_SECRETS, *([_HELM_SECRETS_DOD] if "dod_it" in kinds else [])]
