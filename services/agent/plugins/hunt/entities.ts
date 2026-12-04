@@ -154,6 +154,11 @@ function typeForKey(name: string): EntityType | undefined {
 const SERVICE_NAME = /^(?:resource\.)?(?:attributes\.)?service\.name$/;
 const AGENT_NAME = /^(?:span\.)?(?:attributes\.)?gen_ai\.agent\.name$/;
 const GEN_AI = /(?:^|\.)gen_ai\./;
+// A guardrail's verdict (the OTel `gen_ai.evaluation.result` event) is about an
+// agent, not one: its own attributes -- `gen_ai.evaluation.*`, and the
+// `gen_ai.response.id` it carries beside them -- make no row an agent's.
+const EVALUATION = /(?:^|\.)gen_ai\.evaluation\./;
+const RESPONSE_ID = /(?:^|\.)gen_ai\.response\.id$/;
 const AGENT_DEPTH = 4; // deep enough for resource.attributes.service.name nested
 
 function scalars(obj: object, prefix = "", depth = 0, out = new Map<string, string>()): Map<string, string> {
@@ -170,7 +175,9 @@ function scalars(obj: object, prefix = "", depth = 0, out = new Map<string, stri
 function agentOf(obj: object): Entity[] {
   const fields = scalars(obj);
   const paths = [...fields.keys()];
-  if (!paths.some((path) => GEN_AI.test(path))) return [];
+  const verdict = paths.some((path) => EVALUATION.test(path));
+  const own = (path: string) => EVALUATION.test(path) || (verdict && RESPONSE_ID.test(path));
+  if (!paths.some((path) => GEN_AI.test(path) && !own(path))) return [];
   const pick = (pattern: RegExp): string =>
     fields.get(paths.find((path) => pattern.test(path) && wellFormed("agent", fields.get(path)!)) ?? "") ?? "";
   const service = pick(SERVICE_NAME);
