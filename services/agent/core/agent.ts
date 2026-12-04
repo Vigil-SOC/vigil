@@ -35,7 +35,7 @@ import { unboundCapabilities, type RunSpec, type ToolSpec } from "./spec.js";
 import { conform, hardStop, persistAsk, streamTurn, type StreamEvent } from "./stream.js";
 import { childRunId, Framer } from "./frames.js";
 import { bridgeHeaders } from "./principal.js";
-import { claimCount, classify, classOf, servedBy, declaredGaps, grounded, kernelRecord, RECORD_GUIDANCE, recordTools, optionalTools, SKILL_TOOL, starved, type RecordBackend } from "./record.js";
+import { claimCount, classify, recordBoard, classOf, servedBy, declaredGaps, grounded, kernelRecord, RECORD_GUIDANCE, recordTools, optionalTools, SKILL_TOOL, starved, type RecordBackend } from "./record.js";
 import { CONFIDENCES, type RunEventKind, type StopCause } from "../contracts/events.js";
 
 // The kernel: streamTurn's loop driven by a plugin, adding what every plugin needs: calls
@@ -528,6 +528,10 @@ async function* work(ctx: PluginContext, held: Ledger, clock: { turn: number }):
   const base = turnFor(options, calls, used, task, linked.signal, allowance);
   const unsettled = options.hooks?.unsettled;
   if (unsettled !== undefined) base.unsettled = () => unsettled(ctx);
+  // Only the kernel's own record: a plugin with its own backend shows its own (the hunt's brief).
+  if (recordModeOf(options.plugin) !== "off" && options.hooks?.record === undefined) {
+    base.board = async () => recordBoard(await harness.state.read(options.run_id));
+  }
   const quarantine = guardsOn() ? options.plugin.quarantine : undefined;
   const cfg = quarantine === undefined ? base : { ...base, system: `${base.system}\n\n${quarantine.guidance}`, guards: guardsFor(ctx, base, held, calls, quarantine.reader) };
   const framer = await Framer.open(
