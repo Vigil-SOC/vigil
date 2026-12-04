@@ -1,4 +1,4 @@
-import type { BudgetLimits, SpendPayload } from "../contracts/budget.js";
+import type { BudgetLimits, ModelAttempt, SpendPayload } from "../contracts/budget.js";
 import {
   openCheckpoint,
   type CheckpointPayload,
@@ -206,19 +206,85 @@ export function agentReplay(runId: string, events: readonly Envelope[]): AgentRe
   };
 }
 
-// How long each model call took, by turn: its frame is written just before the call and
-// its spend when the provider reports, so the two stamps bound it.
-export function modelMs(events: readonly Envelope[]): Map<number, number> {
-  const held = new Map<number, number>();
-  let open: { call: number; at: number } | null = null;
+// One model call of the run's own agent: the spend that settled it, and the time from its
+// frame (written just before the call) to that spend. ms is null when no frame preceded it.
+export interface ModelCall {
+  at: string;
+  ms: number | null;
+  // The frame's call number, which a replay's frame check is keyed by.
+  call: number | null;
+  spend: SpendPayload;
+}
+
+// The agent's model calls grouped under the turn whose calls followed them: a turn's call is
+// made after the model call that asked for it. What no call followed trails the last turn --
+// a call that failed and ended the run, or one still settling. The one place frame meets spend.
+export function modelCallsByTurn(events: readonly Envelope[]): { turns: Map<number, ModelCall[]>; trailing: ModelCall[] } {
+  const turns = new Map<number, ModelCall[]>();
+  let pending: ModelCall[] = [];
+  let framed: { at: number; call: number } | null = null;
+  let last: number | null = null;
   for (const event of events) {
     if (event.kind === "frame" && (event.payload as FramePayload).role === "agent") {
-      open = { call: (event.payload as FramePayload).call, at: Date.parse(event.ts) };
-    } else if (event.kind === "spend" && open !== null && (event.payload as SpendPayload).role === "agent") {
-      const ms = Date.parse(event.ts) - open.at;
-      if (Number.isFinite(ms) && ms >= 0) held.set(open.call, ms);
-      open = null;
+      framed = { at: Date.parse(event.ts), call: (event.payload as FramePayload).call };
+    } else if (event.kind === "spend" && (event.payload as SpendPayload).role === "agent") {
+      const ms = framed === null ? Number.NaN : Date.parse(event.ts) - framed.at;
+      pending.push({ at: event.ts, ms: Number.isFinite(ms) && ms >= 0 ? ms : null, call: framed?.call ?? null, spend: event.payload as SpendPayload });
+      framed = null;
+    } else if (event.kind === "call" && (event.payload as CallPayload).role === undefined) {
+      const turn = (event.payload as CallPayload).turn;
+      if (turn === last) continue;
+      last = turn;
+      turns.set(turn, [...(turns.get(turn) ?? []), ...pending]);
+      pending = [];
     }
   }
-  return held;
+  return { turns, trailing: pending };
 }
+
+// What a step's model calls came to. "unrecorded" is a ledger written before spends carried
+// an outcome: not known to be ok. Several calls read as one: failed if the last one failed,
+// retried if any one took more than one request.
+export interface ModelStatus {
+  outcome: "ok" | "failed" | "unrecorded";
+  calls: number;
+  duration_ms?: number;
+  tokens: { input: number; output: number };
+  retries: number;
+  // Every request of the calls, listed only when there was more than one or the call failed.
+  attempts?: ModelAttempt[];
+  error?: string;
+}
+
+export function modelStatusOf(calls: readonly ModelCall[]): ModelStatus | null {
+  const last = calls.at(-1);
+  if (last === undefined) return null;
+  const timed = calls.filter((one) => one.ms !== null);
+  const attempts = calls.flatMap((one) => one.spend.attempts ?? []);
+  // A whole call that failed before the last one is a retry too: the run asked again.
+  const retries = calls.reduce((sum, one, at) => sum + Math.max(0, (one.spend.attempts?.length ?? 0) - 1) + (at < calls.length - 1 && one.spend.outcome === "failed" ? 1 : 0), 0);
+  const outcome = last.spend.outcome ?? "unrecorded";
+  return {
+    outcome,
+    calls: calls.length,
+    ...(timed.length === 0 ? {} : { duration_ms: timed.reduce((sum, one) => sum + (one.ms as number), 0) }),
+    tokens: {
+      input: calls.reduce((sum, one) => sum + (one.spend.tokens?.input ?? 0), 0),
+      output: calls.reduce((sum, one) => sum + (one.spend.tokens?.output ?? 0), 0),
+    },
+    retries,
+    ...(retries > 0 || outcome === "failed" ? { attempts: attempts.map((one, at) => ({ ...one, attempt: at + 1 })) } : {}),
+    ...(outcome === "failed" && last.spend.error !== undefined ? { error: last.spend.error } : {}),
+  };
+}
+
+// A trailing model call that failed, with no call after it, once the run has ended: the
+// run-ending failure, drawn as a step of its own. Null for anything else trailing -- a live
+// run may yet ask again or settle into its tool calls, and the step would come and go.
+export function failedTrailing(events: readonly Envelope[], trailing: readonly ModelCall[]): ModelStatus | null {
+  const ended = events.some((event) => event.kind === "terminal");
+  return ended && trailing.at(-1)?.spend.outcome === "failed" ? modelStatusOf(trailing) : null;
+}
+
+// Keyed apart from a call ref (`call_N` or a tool's own) so a lookup by decision id cannot clash.
+export const trailingKey = (calls: readonly ModelCall[]): string => `model:${calls.at(-1)?.at ?? ""}`;

@@ -6,7 +6,7 @@ import { STOP_CAUSES, stopCauseOf } from '../../shared/stopCause'
 import { utcClock as hhmm } from '../../shared/utc'
 import {
   callFailure, callLine, fmtDuration, moveWord, shownStatus,
-  type CallFailure, type HuntView, type InvestigateDecisionView, type RootCauseEntry, type WfRunDetail,
+  type CallFailure, type HuntView, type InvestigateDecisionView, type ModelAttempt, type ModelStatus, type RootCauseEntry, type WfRunDetail,
 } from './runRead'
 import { Prose } from './WatchPanels'
 
@@ -23,6 +23,8 @@ export interface Step {
   at: string | null
   cost: number | null
   thoughtMs: number | null
+  /** The model call that produced the step; null where the record has none (root-cause, an older service). */
+  model: ModelStatus | null
   rationale: string
   calls: CallRow[] | null
   /** A root-cause entry draws its own body in place of the call trace and the model text. */
@@ -71,6 +73,7 @@ export function huntSteps(hunt: HuntView): Step[] {
     at: m.created_at ?? null,
     cost: m.cost_usd ?? null,
     thoughtMs: m.duration_ms ?? null,
+    model: m.model ?? null,
     rationale: m.rationale,
     calls: tied
       ? calls.filter((c) => c.iteration === m.iteration)
@@ -88,6 +91,7 @@ export function investigateSteps(decisions: InvestigateDecisionView[]): Step[] {
     at: d.at ?? null,
     cost: d.cost_usd,
     thoughtMs: d.duration_ms ?? null,
+    model: d.model ?? null,
     rationale: d.rationale,
     calls: d.calls.map((call) => {
       const rec = (typeof call === 'object' && call !== null ? call : {}) as { result?: unknown; duration_ms?: unknown }
@@ -111,6 +115,7 @@ export function rootCauseSteps(entries: RootCauseEntry[]): Step[] {
     at: entry.recorded_at || null,
     cost: null,
     thoughtMs: null,
+    model: null,
     rationale: '',
     // a failed search with no kind recorded is the store answering with an error row
     calls: entry.kind === 'search'
@@ -206,6 +211,33 @@ export function CallLine({ call }: { call: CallRow }) {
   )
 }
 
+const attemptWord = (a: ModelAttempt) => a.outcome === 'ok' ? 'ok' : a.outcome === 'empty' ? 'empty reply' : a.status !== undefined ? String(a.status) : 'failed'
+
+/** The model call above the tool rows, in CallLine's look: how it ended, its time and tokens,
+ *  each request when it took more than one, and the provider's words when it failed. */
+export function ModelLine({ model }: { model: ModelStatus }) {
+  if (model.outcome === 'unrecorded') return <span className="text-[12px] leading-[1.45] text-[var(--tx2)]">Model · no model status recorded</span>
+  const failed = model.outcome === 'failed'
+  const color = failed ? 'var(--poor)' : 'var(--good)'
+  const tokens = model.tokens.input + model.tokens.output > 0 ? `${model.tokens.input.toLocaleString()} in · ${model.tokens.output.toLocaleString()} out tokens` : null
+  const meta = [model.calls > 1 ? `${model.calls} calls` : null, model.duration_ms === undefined ? null : fmtDuration(model.duration_ms), tokens]
+  const attempts = model.attempts ?? []
+  return (
+    <span className="flex items-start gap-2 text-[12px] leading-[1.45] text-[var(--tx1)]">
+      <span className="inline-flex shrink-0 pt-0.5" style={{ color }}><Icon name={failed ? 'close' : 'check'} size={12} /></span>
+      <span className="min-w-0 break-words">
+        <span className="font-semibold">Model</span>
+        <span style={{ color }}> · {failed ? 'failed' : 'ok'}</span>
+        {meta.filter(Boolean).map((m) => <span key={m} className="text-[var(--tx2)]"> · {m}</span>)}
+        {model.retries > 0 && (
+          <span className="text-[var(--fair)]"> · retried ×{model.retries} <span className="font-mono">({attempts.map(attemptWord).join(' → ')})</span></span>
+        )}
+        {failed && model.error && <span className="block font-mono text-[11px]" style={{ color }}>{model.error}</span>}
+      </span>
+    </span>
+  )
+}
+
 /** What a root-cause entry says for itself. Nothing here is a rationale: the trace journals none. */
 export function EntryBody({ entry, call }: { entry: RootCauseEntry; call: CallRow | undefined }) {
   const prose = 'text-[12px] leading-[1.4] text-[var(--tx1)]'
@@ -237,7 +269,8 @@ export function EntryBody({ entry, call }: { entry: RootCauseEntry; call: CallRo
 export function Trace({ step, open, onToggle }: { step: Step; open: boolean; onToggle: () => void }) {
   const n = step.calls?.length ?? 0
   // "Thought for Ns" when the record has the lead's time, else the call count
-  const label = step.thoughtMs !== null ? `Thought for ${fmtDuration(step.thoughtMs)}` : n > 0 ? `${n} call${n === 1 ? '' : 's'}` : null
+  // a step with only its model call still opens: the call that failed before any tool ran
+  const label = step.thoughtMs !== null ? `Thought for ${fmtDuration(step.thoughtMs)}` : n > 0 ? `${n} call${n === 1 ? '' : 's'}` : step.model ? 'Model call' : null
   if (label === null) return null
   return (
     <>
@@ -251,6 +284,7 @@ export function Trace({ step, open, onToggle }: { step: Step; open: boolean; onT
       </button>
       {open && (
         <div className="flex flex-col gap-1.5 ml-1.5 py-0.5 pl-3 border-l border-[var(--ln1)]">
+          {step.model && <ModelLine model={step.model} />}
           {step.calls === null && <span className="text-[12px] text-[var(--tx2)]">Which calls followed isn’t recorded for this run.</span>}
           {step.calls?.length === 0 && <span className="text-[12px] text-[var(--tx2)]">No calls followed.</span>}
           {step.calls?.map((call, at) => <CallLine key={at} call={call} />)}

@@ -672,8 +672,9 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // finally below would hand the same call back twice. Math.max keeps the pool
     // non-negative, so the symptom is not a crash but a ceiling that quietly shrinks
     // -- the overrun this release exists to prevent, arriving by the other door.
-    const settle = async (tokens: TokenCounts): Promise<SpendPayload> => {
-      const payload = await this.priced(tokens);
+    // The call's outcome and its requests ride on its one spend, so the cost folds stay as they are.
+    const settle = async (tokens: TokenCounts, how: Pick<SpendPayload, "outcome" | "error" | "attempts">): Promise<SpendPayload> => {
+      const payload = { ...(await this.priced(tokens)), ...how };
       settled = true;
       await this.journal(payload);
       return payload;
@@ -691,13 +692,20 @@ class Run<T, Kinds extends Record<string, unknown>> {
         }
         else {
           billed = true;
-          yield { type: "usage", payload: await settle(event.tokens) };
+          yield { type: "usage", payload: await settle(event.tokens, { outcome: "ok", ...(event.attempts === undefined ? {} : { attempts: event.attempts }) }) };
         }
       }
     } catch (error) {
       // Only when the provider died without reporting: it carries what it burned
       // precisely so a failure before the usage event is not spend the pool loses.
-      if (!billed) await settle(error instanceof ProviderError ? error.tokens : ZERO_TOKENS);
+      if (!billed) {
+        const attempts = error instanceof ProviderError ? error.attempts : undefined;
+        await settle(error instanceof ProviderError ? error.tokens : ZERO_TOKENS, {
+          outcome: "failed",
+          error: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+          ...(attempts === undefined ? {} : { attempts }),
+        });
+      }
       throw error;
     } finally {
       // beginCall held this call against the ceiling and nothing else hands it back:

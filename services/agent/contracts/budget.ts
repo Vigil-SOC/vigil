@@ -49,6 +49,21 @@ export interface SpendPayload {
     cache_write: number;
   } | null;
   fetched_at: string | null;
+  // How the call ended and every request it took to get there: limiter retries, an empty
+  // reply asked again, a renamed output cap, a corrective re-ask. Absent on a row written
+  // before #5712, which reads as no model status recorded, never as ok.
+  outcome?: "ok" | "failed";
+  error?: string;
+  attempts?: ModelAttempt[];
+}
+
+// One request of a model call. `empty` is a reply with nothing in it, asked again.
+export interface ModelAttempt {
+  attempt: number;
+  outcome: "ok" | "failed" | "empty";
+  status?: number;
+  message?: string;
+  duration_ms?: number;
 }
 
 // The run record stores dollars to four places (workflow_runs.total_cost_usd).

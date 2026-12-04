@@ -2,6 +2,7 @@ import { openCheckpoint, type OpenCheckpoint } from "../../contracts/events.js";
 import { refusalOf, type TechniqueRefusal } from "./attack.js";
 import { recalledPayloadOf, type RecallPayload } from "../../contracts/memory.js";
 import { callViews, type CallView } from "../../core/call-view.js";
+import type { ModelStatus } from "../../core/agent-view.js";
 import { recordRows, type BearsOn, type RecordQuestion, type RecordRows, type RecordStanding } from "../../core/record.js";
 import { fold, type HuntEvent, type Projection } from "./ledger.js";
 import { findingsCitedBy } from "./findings.js";
@@ -115,6 +116,8 @@ export interface MoveView {
   // Wall time of the lead's model calls for this move. Absent on a ledger that did
   // not record it, which reads as "not recorded" rather than zero.
   duration_ms?: number;
+  // The model call that asked for the move: ok, failed or retried. Absent where none was journaled.
+  model?: ModelStatus;
   created_at: string;
 }
 
