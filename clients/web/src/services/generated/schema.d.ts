@@ -154,6 +154,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agents/custom/_starter": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Starter Agent
+         * @description investigate's plugin file under the first free ``custom-investigate[-n]``,
+         *     its roles block cut and comments kept: ``{id, manifest}``. Saves nothing.
+         */
+        get: operations["get_api_agents_custom__starter"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/custom/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Agent
+         * @description The check a PUT /api/v1/agents/{id} runs: ``{ok, refusals, notes}``, each
+         *     a sentence the console shows as it is. Saves nothing.
+         */
+        post: operations["post_api_agents_custom_check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agents/custom/generate": {
         parameters: {
             query?: never;
@@ -9610,7 +9652,8 @@ export interface paths {
          * Put Agent
          * @description Create or replace the operator agent ``agent_id`` with ``manifest``.
          *
-         *     201 on create, 200 on replace. 422 carries why a manifest was refused.
+         *     201 on create, 200 on replace. 422 carries the check's first refusal;
+         *     ``notes`` what it noted and did not refuse.
          */
         put: operations["put_api_v1_agents_agent_id"];
         post?: never;
@@ -11928,6 +11971,36 @@ export interface components {
             manifest: string;
             /** Needs */
             needs?: string[];
+            /** Saved By */
+            saved_by?: string | null;
+            /** Saved Via */
+            saved_via?: string | null;
+            /** Skills */
+            skills?: string[];
+            /** Updated At */
+            updated_at?: string | null;
+        };
+        /** AgentManifestSaveResponse */
+        AgentManifestSaveResponse: {
+            /** Created At */
+            created_at?: string | null;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Id */
+            id: string;
+            /** Manifest */
+            manifest: string;
+            /** Needs */
+            needs?: string[];
+            /** Notes */
+            notes?: string[];
+            /** Saved By */
+            saved_by?: string | null;
+            /** Saved Via */
+            saved_via?: string | null;
             /** Skills */
             skills?: string[];
             /** Updated At */
@@ -13978,6 +14051,11 @@ export interface components {
             parent_run_id?: string | null;
             /** Session Id */
             session_id?: string | null;
+        };
+        /** CheckAgentRequest */
+        CheckAgentRequest: {
+            /** Manifest */
+            manifest: string;
         };
         /** CheckpointRaised */
         CheckpointRaised: {
@@ -21492,6 +21570,76 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_agents_custom__starter: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_agents_custom_check: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CheckAgentRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -38560,7 +38708,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AgentManifestResponse"];
+                    "application/json": components["schemas"]["AgentManifestSaveResponse"];
                 };
             };
             /** @description Created */
@@ -38569,7 +38717,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AgentManifestResponse"];
+                    "application/json": components["schemas"]["AgentManifestSaveResponse"];
                 };
             };
             /** @description Validation Error */
