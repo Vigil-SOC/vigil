@@ -16,6 +16,7 @@ from __future__ import annotations
 import hmac
 import logging
 import os
+import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
@@ -28,6 +29,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from core.integrations.integration_bridge_service import base_of, launched_server
 from core.integrations.mcp.runner import runner_token
+from services.mcp_runner import egress
 from services.mcp_runner.catalog import Catalog, load_uids
 from services.mcp_runner.supervisor import ShuttingDown, Supervisor
 
@@ -219,6 +221,16 @@ def main() -> None:
     token = runner_token()
     if not token:
         logger.error("MCP_RUNNER_TOKEN is empty: every route answers 503")
+    if egress.enabled():
+        # Fail closed: no server starts with open egress.
+        try:
+            egress.apply()
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise SystemExit(
+                f"MCP_RUNNER_EGRESS_FILTER=1 but the egress rules could not be applied "
+                f"(the runner needs NET_ADMIN and iptables): {exc}"
+            ) from exc
+        logger.info("MCP egress filter on: servers reach public addresses only")
     app = create_app(token, Catalog(APP_ROOT))
     # Reached by service name over mcp-network, so it binds every interface;
     # the bearer gates it and compose publishes no port.

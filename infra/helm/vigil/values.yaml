@@ -334,6 +334,25 @@ mcpRunner:
   # mounted read-only, and AWS_CONFIG_FILE pointing at it.
   extraVolumes: []
   extraVolumeMounts: []
+  # The runner's NetworkPolicy (mcp-runner-networkpolicy.yaml) renders whenever
+  # the runner does, whatever networkPolicies.enabled says: every server it
+  # starts shares its network, and must not reach Bifrost, the daemon or other
+  # in-cluster or private addresses. Egress is DNS and the internet outside the
+  # private, link-local and shared ranges (plus the EKS Pod Identity agent).
+  networkPolicy:
+    dns:
+      namespace: kube-system
+      podLabels:
+        k8s-app: kube-dns
+    # Pod, Service or node ranges outside RFC 1918 (e.g. a cluster on public or
+    # 100.64/10-adjacent addresses): blocked in addition to the built-in list.
+    exceptCidrs: []
+    exceptCidrs6: []
+    # NetworkPolicy egress rules appended as-is, for what an enabled server must
+    # reach on a private address: a SIEM, an egress proxy (HTTPS_PROXY), e.g.
+    #   - to: [{ipBlock: {cidr: 10.20.0.15/32}}]
+    #     ports: [{protocol: TCP, port: 8089}]
+    extraEgress: []
 
 # -----------------------------------------------------------------------------
 # Read-only case shell (#4199): the agent image's `node dist/shell.js`, behind
