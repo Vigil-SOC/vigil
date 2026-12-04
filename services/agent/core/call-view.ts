@@ -25,6 +25,8 @@ export interface CallView {
   // The turn's own words before its calls, shared by every call of that turn: a reader
   // groups by it rather than repeating it on each row.
   thought?: string;
+  // What a reasoning model reasoned on that turn, on the same rows as thought. Shown, never sent back.
+  reasoning?: string;
   // The tool in words, as the plugin names it, for a reader that shows the call rather
   // than its name.
   tool_words: string;
@@ -131,7 +133,7 @@ export function callViews(dispatches: Iterable<DispatchCalls>, words: (tool: str
     const iteration = typeof dispatch.iteration === "number" ? dispatch.iteration : undefined;
     for (const call of dispatch.calls ?? []) {
       if (typeof call !== "object" || call === null) continue;
-      const record = call as { tool?: unknown; result?: unknown; duration_ms?: unknown; ref?: unknown; arguments?: unknown; class?: unknown; thought?: unknown };
+      const record = call as { tool?: unknown; result?: unknown; duration_ms?: unknown; ref?: unknown; arguments?: unknown; class?: unknown; thought?: unknown; reasoning?: unknown };
       const result = typeof record.result === "string" ? record.result : "";
       const duration_ms = typeof record.duration_ms === "number" ? record.duration_ms : undefined;
       const failed = FAILED_CALL.exec(result)?.[1] as ToolFailure["kind"] | undefined;
@@ -149,6 +151,7 @@ export function callViews(dispatches: Iterable<DispatchCalls>, words: (tool: str
         ...(rowsIn(result) === undefined ? {} : { rows: rowsIn(result) as number }),
         ...(typeof record.class === "string" ? { class: record.class } : {}),
         ...(typeof record.thought === "string" && record.thought !== "" ? { thought: record.thought } : {}),
+        ...(typeof record.reasoning === "string" && record.reasoning !== "" ? { reasoning: record.reasoning } : {}),
       });
     }
   }

@@ -154,6 +154,9 @@ interface Turn {
   key: string
   iteration: number | null
   thought: string
+  reasoning: string
+  /** A later group of a turn already shown: its reasoning is the turn's, shown once above. */
+  repeat: boolean
   calls: CallRow[]
 }
 
@@ -165,14 +168,28 @@ function turnsOf(calls: readonly CallRow[]): Turn[] {
     const last = turns[turns.length - 1]
     if (last && last.iteration === (call.iteration ?? null) && last.thought === thought) {
       last.calls.push(call)
+      last.reasoning ||= call.reasoning ?? ''
       continue
     }
-    turns.push({ key: `${call.iteration ?? 'x'}-${turns.length}`, iteration: call.iteration ?? null, thought, calls: [call] })
+    const repeat = !!last && last.iteration !== null && last.iteration === (call.iteration ?? null)
+    turns.push({ key: `${call.iteration ?? 'x'}-${turns.length}`, iteration: call.iteration ?? null, thought, reasoning: call.reasoning ?? '', repeat, calls: [call] })
   }
   return turns
 }
 
-export function CheckedList({ runId, calls, focusRef, tag }: { runId: string | null; calls: readonly CallRow[]; focusRef?: string | null; tag?: string }) {
+/** What the model reasoned on a turn, kept apart from its words: folded, since it runs long. */
+function Reasoning({ text }: { text: string }) {
+  if (!text) return <p className="checked-reasoning none">The model returned no reasoning.</p>
+  return (
+    <details className="checked-reasoning">
+      <summary>Reasoning</summary>
+      <p>{text}</p>
+    </details>
+  )
+}
+
+/** `answer` is the answering turn's reasoning: '' when it returned none, null when the run has not concluded. */
+export function CheckedList({ runId, calls, focusRef, tag, answer = null }: { runId: string | null; calls: readonly CallRow[]; focusRef?: string | null; tag?: string; answer?: string | null }) {
   const [open, setOpen] = useState<string | null>(focusRef ?? null)
   useEffect(() => {
     if (focusRef) setOpen(focusRef)
@@ -186,6 +203,7 @@ export function CheckedList({ runId, calls, focusRef, tag }: { runId: string | n
             <span className="mono">{turn.iteration === null ? 'Turn' : `Turn ${turn.iteration}`}</span>
             <p title={turn.thought}>{turn.thought || DASH}</p>
           </header>
+          {!turn.repeat && <Reasoning text={turn.reasoning} />}
           <ul className="checked-calls">
             {turn.calls.map((call, i) => {
               const id = call.ref ?? `${turn.key}-${i}`
@@ -214,6 +232,15 @@ export function CheckedList({ runId, calls, focusRef, tag }: { runId: string | n
           </ul>
         </section>
       ))}
+      {answer !== null && (
+        <section className="checked-turn">
+          <header className="checked-turn-head">
+            {tag && <RunTag label={tag} />}
+            <span className="mono">Answer</span>
+          </header>
+          <Reasoning text={answer} />
+        </section>
+      )}
     </div>
   )
 }

@@ -15,6 +15,12 @@ export function clamp(text: string, cap: number): string {
   return text.length <= cap ? text : `${text.slice(0, cap)} [truncated ${text.length - cap} chars]`;
 }
 
+// A reasoning model's reasoning, as the ledger keeps it: long enough to say why, capped like a result.
+export const REASONING_CAP = 16_000;
+export function reasoned(text: string): string {
+  return clamp(text, REASONING_CAP);
+}
+
 export function scrub(text: string, cap: number): string {
   // Control and format characters render as nothing, which is exactly what makes
   // them useful for hiding text from a human reviewer.

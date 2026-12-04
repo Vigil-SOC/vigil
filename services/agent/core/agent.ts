@@ -4,6 +4,7 @@ import { defineTool, type RegisteredTool, type ToolResult } from "../contracts/t
 import type {
   AgentEvent,
   CallPayload,
+  CheckpointPayload,
   ChildPayload,
   ConclusionPayload,
   DirectivePayload,
@@ -23,12 +24,13 @@ import { journalAnswers, noAnswers, type Answers } from "./answers.js";
 import { GatewayExhausted } from "./limiter.js";
 import { announceOpen, noAnnounce, type Announce } from "./checkpoints.js";
 import type { Harness, Outcome, SkillBodies, TurnConfig } from "./loop.js";
+import { TOOL_APPROVAL } from "./loop.js";
 import type { Message } from "./provider.js";
 import { registryOf, type Registry } from "./registry.js";
 import { ADDED_SKILLS, withAddedSkills } from "../plugins/registry.js";
 import { DENIAL_RECHECK_MS } from "./leases.js";
 import { logger } from "./log.js";
-import { scrub } from "./security.js";
+import { reasoned, scrub } from "./security.js";
 import { isEmptyResult } from "./call-view.js";
 import type { ToolDispatch } from "./seams.js";
 import { unboundCapabilities, type RunSpec, type ToolSpec } from "./spec.js";
@@ -546,6 +548,13 @@ async function* work(ctx: PluginContext, held: Ledger, clock: { turn: number }):
   clock.turn = used;
   let spoken = "";
   let thought = "";
+  // What the model reasoned, kept as thought is but apart from it: never sent back (#5664).
+  // A conversation keeps none, and a resumed run's approved call keeps its parking turn's.
+  let pondered = "";
+  const parked = parkedReasoning(held, options.conversation !== undefined);
+  let reasoning = "";
+  // The reasoning of the turn the latest call was asked on, for an answer by tool.
+  let asked = "";
   let first = true;
   let count = calls.length;
   let spent = 0;
@@ -565,17 +574,23 @@ async function* work(ctx: PluginContext, held: Ledger, clock: { turn: number }):
         continue;
       }
       if (seen.type === "text_delta") spoken += seen.text;
-      else if (seen.type === "usage") {
+      else if (seen.type === "reasoning_delta") {
+        if (options.conversation === undefined) pondered += seen.text;
+      } else if (seen.type === "usage") {
         // A model call has answered. Whatever it said before asking for tools is the
         // thought its calls are filed under.
         clock.turn += 1;
         spent += seen.payload.cost_usd ?? 0;
         thought = spoken;
         spoken = "";
+        reasoning = pondered.trim() === "" ? "" : reasoned(pondered);
+        pondered = "";
         first = true;
       } else if (seen.type === "tool_result") {
         // A result before any model call is the approved one, on a turn of its own as the parking turn was.
-        if (clock.turn === used) clock.turn += 1;
+        const approved = clock.turn === used;
+        if (approved) clock.turn += 1;
+        asked = approved ? parked : reasoning;
         count += 1;
         const call: CallPayload = {
           ref: seen.ref ?? `${CALL_REF}${count}`,
@@ -590,6 +605,7 @@ async function* work(ctx: PluginContext, held: Ledger, clock: { turn: number }):
           ...servedBy(seen.attempt.result),
           // Verbatim, so a transcript rebuilt from the ledger is the bytes the model sent.
           ...(first && thought !== "" ? { thought } : {}),
+          ...(first && asked !== "" ? { reasoning: asked } : {}),
           ...(seen.attempt.duration_ms === undefined ? {} : { duration_ms: seen.attempt.duration_ms }),
           ...(seen.attempt.redacted === undefined ? {} : { redacted: seen.attempt.redacted }),
           ...(seen.attempt.shown === undefined ? {} : { shown: seen.attempt.shown, read: seen.attempt.read }),
@@ -623,7 +639,7 @@ async function* work(ctx: PluginContext, held: Ledger, clock: { turn: number }):
         const sent = JSON.parse(seen.call.args === "" ? "{}" : seen.call.args) as Record<string, unknown>;
         const structured = options.plugin.conclusion;
         const value = isStructured(structured) ? conform(structured.schema, sent).value : sent;
-        return answeredBy(options, value, clock.turn, used, spent);
+        return answeredBy(options, value, clock.turn, used, spent, asked);
       }
     }
   } catch (error) {
@@ -658,11 +674,15 @@ async function* work(ctx: PluginContext, held: Ledger, clock: { turn: number }):
     capped: outcome.capped,
     turns: used + outcome.turns,
     cost_usd: outcome.cost_usd,
+    // The answering call's: the last model call's.
+    ...(reasoning === "" ? {} : { reasoning }),
   };
   return { kind: "answered", outcome, conclusion };
 }
 
-function answeredBy(options: AgentOptions, value: Record<string, unknown>, turn: number, used: number, spent: number): Loop {
+// reasoning is the concluding turn's, also on its call: a reader of the conclusion alone, as
+// a hunt's Checked tab is with its conclude call filed as bookkeeping, still has it.
+function answeredBy(options: AgentOptions, value: Record<string, unknown>, turn: number, used: number, spent: number, reasoning: string): Loop {
   const cost_usd = Number(spent.toFixed(6));
   const outcome: Outcome<unknown> = {
     status: "completed",
@@ -677,7 +697,8 @@ function answeredBy(options: AgentOptions, value: Record<string, unknown>, turn:
     reason: "the agent concluded",
     cost_usd,
   };
-  return { kind: "answered", outcome, conclusion: { plugin: options.plugin.id, value, capped: false, turns: turn, cost_usd } };
+  const conclusion: ConclusionPayload = { plugin: options.plugin.id, value, capped: false, turns: turn, cost_usd, ...(reasoning === "" ? {} : { reasoning }) };
+  return { kind: "answered", outcome, conclusion };
 }
 
 function turnFor(
@@ -828,6 +849,14 @@ function openingKeys(spec: RunSpec): readonly string[] {
   const held = spec.sections["recall_keys"];
   if (!Array.isArray(held)) return [];
   return [...new Set(held.filter((key): key is string => typeof key === "string" && key !== ""))].sort();
+}
+
+// The reasoning of the turn a resumed run parked on, for the approved call it records first.
+// The latest tool approval's: the one resumeApproved runs.
+function parkedReasoning(held: Ledger, conversation: boolean): string {
+  if (conversation) return "";
+  const parked = held.findLast((one) => one.kind === "checkpoint" && (one.payload as CheckpointPayload).checkpoint_class === TOOL_APPROVAL)?.payload as CheckpointPayload | undefined;
+  return parked?.reasoning ?? "";
 }
 
 // The transcript a resume continues from. A call with no record parked the run and is

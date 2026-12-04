@@ -273,6 +273,8 @@ class OpenAiSurface implements Provider {
     if (request.emit !== undefined || request.live !== true) {
       const turn = request.emit === undefined ? await this.ask(request) : await this.emit(request, request.emit);
       if (turn.content !== "") yield { type: "text_delta", text: turn.content };
+      // Whole, after the answer: the run keeps it; a live reader was handed it as it came.
+      if (turn.reasoning !== undefined && request.live !== true) yield { type: "reasoning_delta", text: turn.reasoning };
       yield* this.ended(turn);
       return;
     }
@@ -560,7 +562,8 @@ class OpenAiSurface implements Provider {
         "gen_ai.usage.input_tokens": tokens.input,
         "gen_ai.usage.output_tokens": tokens.output,
       });
-      capture(span, "gen_ai.output.messages", response.choices.map((choice) => choice.message));
+      // As before: the reasoning assemble() kept is the ledger's, not the trace's.
+      capture(span, "gen_ai.output.messages", response.choices.map(({ message }) => ({ ...message, reasoning: undefined })));
       return response;
     }, { kind: SpanKind.CLIENT });
     return { response, reported };
@@ -610,6 +613,7 @@ function honours(content: string, schema: Record<string, unknown>): boolean {
 async function assemble(stream: AsyncIterable<OpenAI.Chat.ChatCompletionChunk>, heard?: Heard): Promise<OpenAI.Chat.ChatCompletion> {
   const calls = new Map<number, OpenAI.Chat.ChatCompletionMessageFunctionToolCall>();
   let content = "";
+  let reasoning = "";
   let usage: OpenAI.CompletionUsage | undefined;
   let finish: OpenAI.Chat.ChatCompletion.Choice["finish_reason"] = "stop";
   let head: OpenAI.Chat.ChatCompletionChunk | undefined;
@@ -625,6 +629,7 @@ async function assemble(stream: AsyncIterable<OpenAI.Chat.ChatCompletionChunk>, 
     content += text;
     if (text !== "") heard?.({ type: "text_delta", text });
     const thought = reasoningOf(choice.delta);
+    reasoning += thought;
     if (thought !== "") heard?.({ type: "reasoning_delta", text: thought });
     for (const delta of choice.delta.tool_calls ?? []) {
       const held = calls.get(delta.index);
@@ -651,7 +656,8 @@ async function assemble(stream: AsyncIterable<OpenAI.Chat.ChatCompletionChunk>, 
         index: 0,
         finish_reason: finish,
         logprobs: null,
-        message: { role: "assistant", content, refusal: null, ...(tool_calls.length === 0 ? {} : { tool_calls }) },
+        // reasoning is not in the OpenAI schema; turnOf reads it back off the message.
+        message: { role: "assistant", content, refusal: null, ...(tool_calls.length === 0 ? {} : { tool_calls }), ...(reasoning === "" ? {} : { reasoning }) },
       },
     ],
     ...(usage === undefined ? {} : { usage }),
@@ -674,7 +680,13 @@ function turnOf(response: OpenAI.Chat.ChatCompletion): Turn {
   const tokens = tokensOf(response.usage);
   const message = response.choices[0]?.message;
   if (message === undefined) throw new ProviderError("the model returned no message", tokens);
-  return { content: textOf(message.content), tool_calls: callsOf(message.tool_calls), tokens };
+  const reasoning = (message as { reasoning?: unknown }).reasoning;
+  return {
+    content: textOf(message.content),
+    tool_calls: callsOf(message.tool_calls),
+    tokens,
+    ...(typeof reasoning === "string" && reasoning.trim() !== "" ? { reasoning } : {}),
+  };
 }
 
 // A reply to an answer round: what it says, whatever it asked for. Calls with nothing said is the

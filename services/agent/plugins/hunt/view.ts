@@ -59,6 +59,8 @@ export function huntView(
               arguments: call.arguments,
               ...(call.class === undefined ? {} : { class: call.class }),
               ...(turn.thought ? { thought: turn.thought } : {}),
+              // The Checked tab's alone: never a move's rationale (#5664).
+              ...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
               ...(call.duration_ms === undefined ? {} : { duration_ms: call.duration_ms }),
             },
           ],
