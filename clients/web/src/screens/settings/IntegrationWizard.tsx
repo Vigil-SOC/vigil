@@ -36,9 +36,6 @@ interface Props {
   // a saved integration's drawer: whether it offers another instance, and why not
   instancesAllowed?: { allowed: boolean; reason?: string | null }
   onAddAnother?: () => void
-  enabled?: boolean
-  onToggleEnabled?: (want: boolean) => Promise<void>
-  onRemove?: () => void
 }
 
 const STEPS = ['Add connection', 'Verify a read', 'Collect alerts', 'Automatic investigations'] as const
@@ -66,9 +63,6 @@ export default function IntegrationWizard({
   savedIds = [],
   instancesAllowed,
   onAddAnother,
-  enabled,
-  onToggleEnabled,
-  onRemove,
 }: Props) {
   const [label, setLabel] = useState('')
   // the server's refusal of the label (a collision, the base not connected, a long tool name)
@@ -362,26 +356,6 @@ export default function IntegrationWizard({
           )}
 
           <div className="vg-side-foot">
-            {!newInstance && onToggleEnabled && enabled !== undefined && (
-              <button
-                type="button"
-                className="vg-side-btn"
-                onClick={() => void onToggleEnabled(!enabled)}
-                disabled={saving}
-              >
-                {enabled ? 'Disable' : 'Enable'}
-              </button>
-            )}
-            {!newInstance && onRemove && (
-              <button
-                type="button"
-                className="vg-side-btn"
-                onClick={onRemove}
-                disabled={saving}
-              >
-                Remove
-              </button>
-            )}
             <button type="button" className="vg-side-btn" onClick={onClose} disabled={saving}>
               {step === 0 ? 'Cancel' : 'Close'}
             </button>
