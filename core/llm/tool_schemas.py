@@ -630,14 +630,17 @@ DEEPTEMPO_FINDING_TOOLS = [
             "properties": {
                 "case_id": {
                     "type": "string",
-                    "description": "The case whose files to read.",
+                    "description": (
+                        "The case whose files to read. Defaults to this run's "
+                        "case; needed only to read a different case."
+                    ),
                 },
                 "command": {
                     "type": "string",
                     "description": "One bash command, run with the case's files as its working directory.",
                 },
             },
-            "required": ["case_id", "command"],
+            "required": ["command"],
         },
     },
     {

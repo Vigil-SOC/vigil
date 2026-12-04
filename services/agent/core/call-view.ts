@@ -15,6 +15,9 @@ export interface CallView {
   duration_ms?: number;
   iteration?: number;
   failed?: ToolFailure["kind"];
+  // The exit code a shell tool's command reported in its result, when it says one: a command
+  // that failed is a finding about the case, not a failed call (#5711).
+  exit_code?: number;
   // The call itself, for a reader checking what was asked: its ref (opened whole at
   // /runs/<id>/calls/<ref>), the query text it sent, how many rows came back, and how
   // the kernel classed the answer. Absent on a ledger that does not carry them.
@@ -72,6 +75,17 @@ const COUNT_LINE = /^[\d,]+ events matched, ([\d,]+) results \(showing /m;
 export function resultCountIn(text: string): number | undefined {
   const said = COUNT_LINE.exec(text)?.[1];
   return said === undefined ? undefined : Number(said.replaceAll(",", ""));
+}
+
+// A shell tool's success still says whether the command it ran failed: read_case_shell answers
+// one row that opens {"case_id": ..., "exit_code": ...} (core/agents/tool_registry.py). The
+// opening is matched rather than the body parsed, so a result cut at the cap still says it.
+// Other tools' results, failed calls, and a null exit_code say none.
+const EXIT_CODE = /^(?:<vigil:tool_result[^>]*>\s*)?1 rows?\b[^\n]*\n\[\{"case_id":"(?:[^"\\]|\\.)*","exit_code":(-?\d+)[,}]/;
+
+export function exitCodeIn(result: string): number | undefined {
+  const code = EXIT_CODE.exec(result)?.[1];
+  return code === undefined ? undefined : Number(code);
 }
 
 // How many rows came back. A tool that wraps its answer ({success, query, results: [...]},
@@ -137,6 +151,7 @@ export function callViews(dispatches: Iterable<DispatchCalls>, words: (tool: str
       const result = typeof record.result === "string" ? record.result : "";
       const duration_ms = typeof record.duration_ms === "number" ? record.duration_ms : undefined;
       const failed = FAILED_CALL.exec(result)?.[1] as ToolFailure["kind"] | undefined;
+      const exit_code = exitCodeIn(result);
       rows.push({
         question,
         tool: typeof record.tool === "string" ? record.tool : "",
@@ -146,6 +161,7 @@ export function callViews(dispatches: Iterable<DispatchCalls>, words: (tool: str
         ...(duration_ms === undefined ? {} : { duration_ms }),
         ...(iteration === undefined ? {} : { iteration }),
         ...(failed === undefined ? {} : { failed }),
+        ...(exit_code === undefined ? {} : { exit_code }),
         ...(typeof record.ref === "string" ? { ref: record.ref } : {}),
         ...(queryOf(record.arguments ?? "") === "" || queryOf(record.arguments ?? "") === "{}" ? {} : { query: queryOf(record.arguments) }),
         ...(rowsIn(result) === undefined ? {} : { rows: rowsIn(result) as number }),

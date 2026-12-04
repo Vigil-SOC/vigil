@@ -623,9 +623,13 @@ class Run<T, Kinds extends Record<string, unknown>> {
         continue;
       }
 
-      const reason = held === undefined ? "the response was not valid JSON" : refusalOf(held);
+      // A call in place of an answer has no body to quote, so the reason names the call.
+      const called = turn.content === "" && turn.tool_calls.length > 0;
+      const reason = called
+        ? `the model called ${turn.tool_calls.map((call) => call.tool).join(", ")} instead of answering`
+        : held === undefined ? "the response was not valid JSON" : refusalOf(held);
       rejectedValue = held?.value;
-      this.rejected.push(`${reason}: ${turn.content.slice(0, 400)}`);
+      this.rejected.push(called ? reason : `${reason}: ${turn.content.slice(0, 400)}`);
       // The rejected emission goes back as the assistant turn it was, or the model
       // is asked to correct something it cannot see.
       tail = corrected(turn.content, reason, false);

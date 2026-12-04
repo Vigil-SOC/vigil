@@ -142,9 +142,10 @@ const SHELL_README = `This directory is one Vigil case, read-only except scratch
 `;
 
 async function caseShell(one: EvalCase, args: Record<string, unknown>): Promise<Response> {
-  const caseId = String(args["case_id"] ?? "");
+  // As in production, an omitted case_id is the run's case: here the eval's one case.
+  const caseId = String(args["case_id"] ?? "").trim() || ownCase(one);
   const command = String(args["command"] ?? "");
-  if (!caseId || !command.trim()) return { failure: "backend_error", detail: "read_case_shell needs a case_id and a command" };
+  if (!command.trim()) return { failure: "backend_error", detail: "read_case_shell needs a command" };
   // Picked by the case id alone, so the command's words cannot choose the case's notes.
   const response = responseFor(one, SHELL, { case_id: caseId });
   if (response.failure !== undefined) return response;
@@ -160,6 +161,15 @@ async function caseShell(one: EvalCase, args: Record<string, unknown>): Promise<
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// The case the eval's run is on: the id its shell rows carry, else the eval case's own.
+function ownCase(one: EvalCase): string {
+  for (const response of one.tools[SHELL] ?? []) {
+    const id = (response.rows?.[0] as Record<string, unknown> | undefined)?.["case_id"];
+    if (typeof id === "string" && id) return id;
+  }
+  return one.id;
 }
 
 function bash(command: string, cwd: string): Promise<Record<string, unknown> | null> {

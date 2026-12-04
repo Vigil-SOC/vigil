@@ -853,17 +853,22 @@ def _record_case_activity(
         ]
 
 
-def _record_merge_activity(case_id: str, finding: Dict, match: CaseMatch) -> None:
-    """Note on the Case that an alert joined it. Raises on failure."""
+def _record_merge_activity(
+    case_id: str, finding: Dict, match: CaseMatch, review: Optional[str] = None
+) -> None:
+    """Note on the Case that an alert joined it, and why a new look was queued
+    when one was. Raises on failure."""
     title = finding.get("title") or finding.get("finding_id") or "alert"
+    queued = f"; a new look was queued ({review})" if review else ""
     _record_case_activity(
         case_id,
         "alert_added",
-        f"Alert `{title}` added: {_link_note(match)}",
+        f"Alert `{title}` added: {_link_note(match)}{queued}",
         {
             "finding_id": finding.get("finding_id"),
             "matched_key": match.key,
             "same_alert": match.same_alert,
+            **({"review_queued": review} if review else {}),
         },
     )
 
@@ -947,8 +952,9 @@ def _notify_joined(case_id: str, finding: Dict, match: CaseMatch) -> None:
     send_notices(sent)
 
 
-def _raise_case_priority(case_id: str, severity: Optional[str]) -> None:
-    """Raise the Case to the alert's severity when that is higher; never lowers it."""
+def _raise_case_priority(case_id: str, severity: Optional[str]) -> bool:
+    """Raise the Case to the alert's severity when that is higher; never lowers it.
+    True when it raised it."""
     from core.cases.case_workflow_service import preferred_merge_priority
     from core.storage.models import Case
 
@@ -956,9 +962,93 @@ def _raise_case_priority(case_id: str, severity: Optional[str]) -> None:
     with get_db_manager().session_scope() as session:
         case = session.get(Case, case_id)
         if case is None:
-            return
+            return False
         current = (case.priority or "").strip().lower() or "unknown"
         case.priority = preferred_merge_priority(current, rated)
+        return case.priority != current
+
+
+def _repeats_a_detection(case_id: str, finding: Dict) -> bool:
+    """Whether another finding on the Case has this one's ``data_source`` and
+    trimmed, case-insensitive ``title``, as ``matching_cases`` compares them."""
+    from core.storage.models import Finding, case_findings
+
+    title = (finding.get("title") or "").strip().lower()
+    with get_db_manager().session_scope() as session:
+        return (
+            session.scalar(
+                select(case_findings.c.finding_id)
+                .join(Finding, Finding.finding_id == case_findings.c.finding_id)
+                .where(
+                    case_findings.c.case_id == case_id,
+                    case_findings.c.finding_id != finding.get("finding_id"),
+                    Finding.data_source == finding.get("data_source"),
+                    func.lower(func.btrim(Finding.title, " \t\r\n")) == title,
+                )
+                .limit(1)
+            )
+            is not None
+        )
+
+
+def _intake_payload(trigger_id: Optional[int]) -> Optional[Dict]:
+    """A queued row's payload as stored now; None when it is gone, decided, or unreadable."""
+    try:
+        with get_db_manager().session_scope() as session:
+            row = session.get(IntakeTrigger, trigger_id)
+            if row is None or row.state != "queued":
+                return None
+            return dict(row.payload or {})
+    except Exception as e:
+        logger.error(f"Failed to read intake row {trigger_id}: {e}")
+        return None
+
+
+def _queue_case_review(case_id: str, finding: Dict) -> None:
+    """Queue a second look at the Case for this alert, or add the alert to the one
+    already queued. Raises on failure. Only the daemon's drain writes these rows,
+    so reading before inserting keeps one per Case."""
+    from core.storage.intake_queue import insert_intake_trigger
+
+    finding_id = finding.get("finding_id")
+    priority = intake_severity_band(
+        "detection", finding_severity=finding.get("severity")
+    )
+    with get_db_manager().session_scope() as session:
+        row = (
+            session.query(IntakeTrigger)
+            .filter(
+                IntakeTrigger.kind == "case_review",
+                IntakeTrigger.state == "queued",
+                IntakeTrigger.payload["case_id"].astext == case_id,
+            )
+            .order_by(IntakeTrigger.id)
+            .first()
+        )
+        if row is not None:
+            payload = dict(row.payload or {})
+            ids = list(payload.get("finding_ids") or [])
+            if finding_id not in ids:
+                ids.append(finding_id)
+            # A new dict, so SQLAlchemy sees the change.
+            row.payload = {**payload, "finding_ids": ids}
+            row.priority = min(
+                (row.priority or "unknown", priority), key=SEVERITY_BANDS.index
+            )
+            return
+        workflow_id = select_workflow(finding)
+        if not is_enabled(workflow_id):
+            workflow_id = FALLBACK_WORKFLOW
+        insert_intake_trigger(
+            kind="case_review",
+            priority=priority,
+            payload={
+                "case_id": case_id,
+                "finding_ids": [finding_id],
+                "workflow_id": workflow_id,
+            },
+            session=session,
+        )
 
 
 def _attach_finding(case_id: str, finding_id: str) -> bool:
@@ -1195,6 +1285,11 @@ class Orchestrator:
                 # Skipped, not a break: rows behind it may be detections.
                 if is_schedule and schedule_runs >= SCHEDULE_RUN_CEILING:
                     continue
+                # A second look waits for the run already on its Case to end.
+                if row.get("kind") == "case_review" and self._case_run_live(
+                    (row.get("payload") or {}).get("case_id")
+                ):
+                    continue
                 await self._process_intake_row(row, shutdown_event)
                 if is_schedule:
                     schedule_runs += 1
@@ -1202,6 +1297,20 @@ class Orchestrator:
         depth = self._queued_intake_depth()
         if depth is not None:
             self._record_intake_depth(depth)
+
+    def _case_run_live(self, case_id: Optional[str]) -> bool:
+        """Whether a run on the Case is live, as ``run_liveness`` reads it. Read
+        per row, so a run launched earlier this drain counts. Unreadable is live."""
+        from core.cases.case_records_service import run_liveness
+
+        if not case_id:
+            return False
+        try:
+            with get_db_manager().session_scope() as session:
+                return run_liveness(session, [case_id]).get(case_id, False)
+        except Exception as e:
+            logger.error(f"Failed to read live runs on case {case_id}: {e}")
+            return True
 
     def _schedule_runs_in_flight(self) -> int:
         try:
@@ -1507,14 +1616,11 @@ class Orchestrator:
             _link_note(match),
         )
         # The merge stands whatever happens below: the finding is on the Case.
+        review = self._queue_review_if_new(match.case_id, finding)
         for what, write in (
             (
                 "note it on the case",
-                lambda: _record_merge_activity(match.case_id, finding, match),
-            ),
-            (
-                "raise the case priority",
-                lambda: _raise_case_priority(match.case_id, finding.get("severity")),
+                lambda: _record_merge_activity(match.case_id, finding, match, review),
             ),
             (
                 "tell the people on it",
@@ -1545,6 +1651,47 @@ class Orchestrator:
             merged_into=match.case_id,
         )
         return True
+
+    def _queue_review_if_new(self, case_id: str, finding: Dict) -> Optional[str]:
+        """Raise the Case's priority to the merged alert's, and queue a second look
+        when the alert is a new detection there or raised it. Why it was queued, or
+        None. Never raises: the merge stands either way."""
+        finding_id = finding.get("finding_id", "unknown")
+        reasons = []
+        try:
+            if not _repeats_a_detection(case_id, finding):
+                reasons.append("new detection")
+        except Exception:
+            logger.exception(
+                "Finding %s merged into case %s but its rule could not be compared",
+                finding_id,
+                case_id,
+            )
+        try:
+            if _raise_case_priority(case_id, finding.get("severity")):
+                reasons.append("severity above the Case")
+        except Exception:
+            logger.exception(
+                "Finding %s merged into case %s but could not raise the case priority",
+                finding_id,
+                case_id,
+            )
+        if not reasons:
+            return None
+        try:
+            _queue_case_review(case_id, finding)
+        except Exception:
+            logger.exception(
+                "Finding %s merged into case %s but its review could not be queued",
+                finding_id,
+                case_id,
+            )
+            return None
+        review = " and ".join(reasons)
+        logger.info(
+            "Queued a review of case %s for finding %s: %s", case_id, finding_id, review
+        )
+        return review
 
     def _count_dedup_prevented(self) -> None:
         self.stats["dedup_prevented"] += 1
@@ -1578,6 +1725,22 @@ class Orchestrator:
                 return
             await self._create_investigation_for_finding(
                 finding, shutdown_event, trigger_id=trigger_id, lead=lead
+            )
+        elif kind == "case_review":
+            # Read again: this drain's merges may have added alerts to it.
+            payload = _intake_payload(trigger_id)
+            if payload is None:
+                return
+            await self._create_manual_investigation(
+                {
+                    "case_id": payload.get("case_id"),
+                    "finding_ids": payload.get("finding_ids") or [],
+                    "workflow_id": payload.get("workflow_id") or FALLBACK_WORKFLOW,
+                    "trigger_type": "case_review",
+                    "priority": row.get("priority") or "medium",
+                },
+                shutdown_event,
+                trigger_id=trigger_id,
             )
         elif kind in ("schedule", "human_ask"):
             item = dict(row.get("payload") or {})
