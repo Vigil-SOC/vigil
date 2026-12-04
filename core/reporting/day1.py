@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import socket
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -395,6 +396,22 @@ _SURVEY_NOTICE = (
     "Vigil cannot see its own host or cluster. Check that this survey is the right "
     "one. Lab and demo containers are left out of it."
 )
+_NATIVE_NOTICE = (
+    "The survey's host name is this install's own. Lab and demo containers are "
+    "left out of it."
+)
+_NATIVE_MISMATCH_NOTICE = "Lab and demo containers are left out of it."
+
+
+def _host_mismatch(survey: dict) -> Optional[str]:
+    """Native only: the backend runs on the surveyed host, so the names must match."""
+    if survey.get("mode") != "native":
+        return None
+    here = socket.gethostname()
+    there = str(survey.get("host") or "unknown")
+    if there.lower() == here.lower():
+        return None
+    return f"needs a person: survey from {there}; this install is {here}"
 
 
 def _survey_hardening_checks(
@@ -507,6 +524,7 @@ def _survey_header(survey: dict, kinds: list[str]) -> dict[str, Any]:
         value = survey.get(key)
         return len(value) if isinstance(value, list) else None
 
+    mismatch = _host_mismatch(survey)
     return {
         "install_shape": survey.get("mode"),
         "host": survey.get("host"),
@@ -518,7 +536,13 @@ def _survey_header(survey: dict, kinds: list[str]) -> dict[str, Any]:
         "containers": count("containers"),
         "ports": count("ports"),
         "excluded_containers": count("excluded_containers"),
-        "notice": _SURVEY_NOTICE,
+        "notice": (
+            (_NATIVE_MISMATCH_NOTICE if mismatch else _NATIVE_NOTICE)
+            if survey.get("mode") == "native"
+            else _SURVEY_NOTICE
+        ),
+        # Above the results when set; the survey is still scored.
+        "host_mismatch": mismatch,
         "statements": _statements(survey, kinds),
     }
 

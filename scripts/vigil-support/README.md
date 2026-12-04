@@ -8,7 +8,7 @@ format.
 ```
 sh scripts/vigil-support/vigil-support.sh [--mode native|compose|desktop|helm] [--state-dir DIR] [--since DAYS]
                                            [--release NAME] [--namespace NS] [--medic]
-sh scripts/vigil-support/vigil-support.sh survey [--mode compose|helm]   # see "Deployment survey"
+sh scripts/vigil-support/vigil-support.sh survey [--mode native|compose|helm]   # see "Deployment survey"
 ```
 
 | Option | Meaning |
@@ -295,6 +295,7 @@ Every item appears exactly once with a `state` and a free-text `reason`.
 
 ```
 sh scripts/vigil-support/vigil-support.sh survey [--mode compose]
+sh scripts/vigil-support/vigil-support.sh survey --mode native
 sh scripts/vigil-support/vigil-support.sh survey --mode helm [--release NAME --namespace NS]
 ```
 
@@ -302,9 +303,12 @@ sh scripts/vigil-support/vigil-support.sh survey --mode helm [--release NAME --n
 directory: how the containers of a Compose install or a Helm release are declared
 and which ports are reachable. The running app cannot see this (Medic's Docker
 proxy strips users, capabilities, privileges, mounts and ports from what it
-relays). It covers Compose and Helm for now: `--mode native|desktop`, or an
-install that is not one of those, stops with a "not covered yet" message and
-writes nothing. Helm is chosen with `--mode helm` only, never probed (a stray
+relays). It covers Compose, Helm and native (`start.sh`, or the systemd server
+built on it): `--mode desktop`, or an install that is not one of those, stops
+with a "not covered yet" message and writes nothing. Compose and native are
+found by the bundle's detection ("Detection"); `--mode compose` or
+`--mode native` forces one in a checkout. Native is described in "Native
+survey" below. Helm is chosen with `--mode helm` only, never probed (a stray
 kubeconfig on a Docker host would be contacted), and is described in "Helm
 survey" below; the rest of this section is the shared format and the Compose side.
 
@@ -399,7 +403,7 @@ Format version 1 is a contract for the tools that read the file.
   "re-run with sudo"), `timed_out`, `refused` (any other Docker or Compose error) or
   `not_in_this_shape` (a list that does not apply).
 
-- **Host items** (Compose only; "Host items" below):
+- **Host items** (Compose and native; "Host items" below):
   `files[]`, `env_credentials[]` and `host_facts`.
 
 When Docker refuses the user, `ports` and `excluded_containers` are
@@ -420,7 +424,8 @@ module; `GET /api/deployment-survey` says when and where it was collected. The
 upload is refused with its reason when the file is not `format: "vigil-deployment-survey"`
 version 1, is from another Vigil version (re-run the survey), contradicts the
 install (the desktop app; `mode: helm` when the API is not in Kubernetes;
-`mode: compose` when it is) or has a host, cluster, namespace or other name
+`mode: compose` when it is, or when it runs on its host; `mode: native` when it
+runs in a container or in Kubernetes) or has a host, cluster, namespace or other name
 outside the charsets above. The survey is read, never trusted: only known fields
 are kept, and the trail records the file's SHA-256, size and mode.
 
@@ -483,6 +488,38 @@ gives its mode, a `.env` the names of its keys whose value is non-empty.
   `needs_elevation` marks only a read that failed for want of root; the time,
   disk and dockerd reads normally need none. Inside WSL2 they are collected and
   not scored (`wsl2`).
+
+### Native survey
+
+```
+sh scripts/vigil-support/vigil-support.sh survey --mode native
+```
+
+For `start.sh` and the systemd server built on it: the backend, frontend, daemon
+and agents run on the host, and Compose runs only their dependencies. The file
+is the Compose one with `"mode": "native"` and the same envelope (`host`,
+`wsl2`, `elevated`). Run it on the host Vigil runs on: the Day 1 Report
+compares `host` with the backend's own host name, and on a mismatch its
+Deployment Hardening header says "needs a person: survey from <x>; this install
+is <y>" above the results (the survey is still scored).
+
+- **`containers[]`** holds only the services of the checkout's Compose project
+  that have a running container: the dependencies `start.sh` and
+  `scripts/app_up.sh` start (Postgres, Redis, Bifrost, plus any `--with`
+  service and the backup loop), read as on Compose. When Docker refuses the
+  user, which of them run cannot be told, so the list is `not_collected`.
+- **`ports[]`** is the dependency containers' published ports, as on Compose,
+  and the host's listening TCP sockets on Vigil's own ports only, never the
+  host's other listeners: 6987 `backend` (`BIND_HOST`, default `127.0.0.1`),
+  6988 `frontend` (the Vite dev server), 8081, 9090 and 9091 `daemon`
+  (`DAEMON_BIND_HOST`), 6989 and 6990 `agent` (`AGENT_BIND_HOST`). They are
+  read with `ss -ltn` on Linux and `lsof -nP -iTCP -sTCP:LISTEN` on macOS
+  (which lists this user's sockets only: run it as the user who ran
+  `start.sh`), filtered to those ports before anything is written. A wildcard
+  address (`*`) is `0.0.0.0`, or `::` for an IPv6 socket on macOS.
+- **Host items** are the Compose ones, with one difference: the State Directory
+  is the host directory the bundle resolves (`$VIGIL_DIR`, else `~/.vigil` of
+  the invoking user under sudo), read with `stat` directly; there is no volume.
 
 ### Helm survey
 

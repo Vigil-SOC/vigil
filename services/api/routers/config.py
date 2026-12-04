@@ -817,15 +817,15 @@ class SetupStep(BaseModel):
 
 
 class SurveyCommand(BaseModel):
-    shape: Literal["compose", "helm"]
+    shape: Literal["compose", "helm", "native"]
     label: str
     command: str
 
 
 class SurveyHelp(BaseModel):
-    """The survey command for the shape this Vigil runs as, first, then the other's."""
+    """The survey command for the shape this Vigil runs as, first, then the others'."""
 
-    shape: Literal["compose", "helm"]
+    shape: Literal["compose", "helm", "native"]
     commands: List[SurveyCommand]
 
 
@@ -837,20 +837,24 @@ class SetupStepsResponse(BaseModel):
     demo_enabled: bool
 
 
-_SURVEY_LABELS = {"compose": "Docker Compose", "helm": "Kubernetes (Helm)"}
+_SURVEY_LABELS = {
+    "compose": "Docker Compose",
+    "helm": "Kubernetes (Helm)",
+    "native": "start.sh or systemd",
+}
 
 
 def _survey_shape(session: Session, user: User) -> Optional[str]:
     """The shape to show the survey step for, or None to leave it out: only for
-    someone who can upload it, not on the desktop app, not while its module is
-    off, and not on ``start.sh``, which the survey does not cover yet."""
+    someone who can upload it, not on the desktop app, and not while its module
+    is off. On the host (``start.sh``, or the systemd server on it) it is native."""
     if get_settings().vigil_desktop_app or "deployment" in disabled_module_ids():
         return None
     if missing_permission(str(user.user_id), "platform.write", session):
         return None
     if deployment_survey.in_kubernetes():
         return "helm"
-    return "compose" if in_container() else None
+    return "compose" if in_container() else "native"
 
 
 def _step(step_id: str, title: str, state_line: str, done: bool, href: str) -> dict:
@@ -881,7 +885,7 @@ def build_setup_steps(
 ) -> dict:
     """Five to seven setup steps from config that already exists. No ranking, no dismissal.
 
-    ``survey_shape`` (compose or helm) serves the Run the Deployment Survey step: the caller decides who sees it. It is optional work, never counted as readiness.
+    ``survey_shape`` (compose, helm or native) serves the Run the Deployment Survey step: the caller decides who sees it. It is optional work, never counted as readiness.
 
     The custom skill step is served unless operator skills are off (``VIGIL_SKILLS_PATH`` set empty), so it can always be finished.
     """

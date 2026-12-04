@@ -23,6 +23,8 @@ type Header = {
   containers?: number | null
   ports?: number | null
   notice?: string
+  // start.sh: the survey's host is not the backend's own ("needs a person: survey from x; this install is y").
+  host_mismatch?: string | null
   // Stated from the code, not checked (Helm's secrets in environment variables).
   statements?: string[]
 }
@@ -52,7 +54,8 @@ const TONE: Record<Check['outcome'], string> = {
   no_value: 'idle',
 }
 
-const shapeName = (shape?: string | null) => (shape === 'helm' ? 'Helm' : shape === 'compose' ? 'Compose' : shape)
+const SHAPES: Record<string, string> = { helm: 'Helm', compose: 'Compose', native: 'start.sh' }
+const shapeName = (shape?: string | null) => (shape ? SHAPES[shape] ?? shape : shape)
 
 function whereFrom(h: Header): string {
   const place = h.cluster ? `cluster ${h.cluster}${h.namespace ? `, namespace ${h.namespace}` : ''}` : h.host ? `host ${h.host}` : null
@@ -155,6 +158,17 @@ export function DeploymentSection({
             Survey not run yet. <code className="d1-code">{h.command}</code>
           </p>
         )
+      )}
+      {kept?.host_mismatch && (
+        <div className="d1-rows" role="note">
+          <div className="d1-row">
+            <span className={`state-pill ${TONE.needs_a_person}`}>
+              <span className="state-dot" aria-hidden="true" />
+              {WORD.needs_a_person}
+            </span>
+            <p>{kept.host_mismatch.replace(/^needs a person: survey/, 'Survey')}. Check that this survey is of this install.</p>
+          </div>
+        </div>
       )}
       {(kept?.statements ?? []).map((line) => (
         <p className="d1-compare d1-statement" key={line}>

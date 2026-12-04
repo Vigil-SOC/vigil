@@ -20103,11 +20103,11 @@ export interface components {
              * Shape
              * @enum {string}
              */
-            shape: "compose" | "helm";
+            shape: "compose" | "helm" | "native";
         };
         /**
          * SurveyHelp
-         * @description The survey command for the shape this Vigil runs as, first, then the other's.
+         * @description The survey command for the shape this Vigil runs as, first, then the others'.
          */
         SurveyHelp: {
             /** Commands */
@@ -20116,7 +20116,7 @@ export interface components {
              * Shape
              * @enum {string}
              */
-            shape: "compose" | "helm";
+            shape: "compose" | "helm" | "native";
         };
         /** SurveyStatus */
         SurveyStatus: {

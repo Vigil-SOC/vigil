@@ -23,7 +23,7 @@ from typing import Any, Optional
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from core.config import get_settings
+from core.config import get_settings, in_container
 from core.storage.models import SystemConfig
 from core.time import utcnow
 from core.version import __version__
@@ -31,7 +31,7 @@ from core.version import __version__
 KEY = "deployment.survey"
 FORMAT = "vigil-deployment-survey"
 MAX_BYTES = 1024 * 1024  # a survey of a large release is tens of KB
-MODES = ("compose", "helm")
+MODES = ("compose", "helm", "native")  # native: start.sh or the systemd server
 NOT_COLLECTED = "not_collected"
 REASONS = (
     "needs_elevation",
@@ -129,6 +129,16 @@ def parse(raw: bytes) -> dict[str, Any]:
         raise _refuse("A Helm survey, but this Vigil is not running in Kubernetes.")
     if mode == "compose" and in_kubernetes():
         raise _refuse("A Compose survey, but this Vigil is running in Kubernetes.")
+    if mode == "compose" and not in_container():
+        raise _refuse(
+            "A Compose survey, but this Vigil runs on its host (start.sh): "
+            "run `survey --mode native`."
+        )
+    if mode == "native" and (in_container() or in_kubernetes()):
+        raise _refuse(
+            "A start.sh survey, but this Vigil is not running on its host: "
+            "it runs in a container or in Kubernetes."
+        )
     try:
         return _rebuild(doc, mode)
     except _Bad as exc:
@@ -182,7 +192,7 @@ def _rebuild(doc: dict, mode: str) -> dict[str, Any]:
         "elevated": _bool(doc.get("elevated"), "elevated"),
         "wsl2": False,
     }
-    if mode == "compose":
+    if mode != "helm":
         out["host"] = (
             _text(doc.get("host"), _HOST, "host") if doc.get("host") else "unknown"
         )
@@ -198,7 +208,7 @@ def _rebuild(doc: dict, mode: str) -> dict[str, Any]:
         out[key] = _list(doc[key], key, build)
     if "ns_labels" in doc:
         out["ns_labels"] = _ns_labels(doc["ns_labels"])
-    if mode == "compose":
+    if mode != "helm":
         for key, build in (("files", _file), ("env_credentials", _env_file)):
             if key in doc:
                 out[key] = _list(doc[key], key, build)

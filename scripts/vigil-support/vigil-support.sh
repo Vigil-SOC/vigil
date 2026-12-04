@@ -5,7 +5,7 @@
 #   vigil-support.sh [--mode native|compose|desktop|helm] [--state-dir DIR] [--since DAYS]
 #                    [--release NAME] [--namespace NS]   (the last two: --mode helm only)
 #                    [--medic]
-#   vigil-support.sh survey [--mode compose|helm] [--release NAME --namespace NS]
+#   vigil-support.sh survey [--mode native|compose|helm] [--release NAME --namespace NS]
 #                                               (a deployment survey, no bundle)
 #
 # Exit 0: a bundle (survey: a survey file) was written. Exit 1: none was.
@@ -147,7 +147,7 @@ fi
 [ "$HELM_REQ" = 1 ] && [ -n "$STATE_ARG" ] && die "--state-dir does not apply to --mode helm"
 if [ "$SURVEY" = 1 ]; then
     { [ -n "$STATE_ARG" ] || [ "$SINCE_SET" = 1 ] || [ "$MEDIC" = 1 ]; } && die "survey takes --mode only"
-    case $MODE_ARG in '' | compose | helm) ;; *) die "survey does not cover --mode $MODE_ARG yet (Compose and Helm only)" ;; esac
+    case $MODE_ARG in '' | native | compose | helm) ;; *) die "survey does not cover --mode $MODE_ARG yet (start.sh, Compose and Helm only)" ;; esac
 fi
 
 OUTDIR=$(pwd -P)
@@ -685,7 +685,8 @@ BEGIN {
         } else sc[s, k] = f[3]
     }
     printf "{\n  \"format\": \"vigil-deployment-survey\",\n  \"format_version\": 1,\n  \"vigil_version\": %s,\n", q(ENVIRON["S_VERSION"])
-    printf "  \"mode\": \"compose\",\n  \"collected_utc\": %s,\n  \"elevated\": %s,\n  \"host\": %s,\n  \"wsl2\": %s,\n", q(ENVIRON["S_UTC"]), ENVIRON["S_ELEV"], q(ENVIRON["S_HOST"]), ENVIRON["S_WSL"]
+    printf "  \"mode\": %s,\n", q(ENVIRON["S_MODE"])
+    printf "  \"collected_utc\": %s,\n  \"elevated\": %s,\n  \"host\": %s,\n  \"wsl2\": %s,\n", q(ENVIRON["S_UTC"]), ENVIRON["S_ELEV"], q(ENVIRON["S_HOST"]), ENVIRON["S_WSL"]
     printf "  \"containers\": "
     if (ENVIRON["S_CSTATE"] != "ok") printf "%s", absent(ENVIRON["S_CSTATE"])
     else {
@@ -868,9 +869,12 @@ survey_host() {
     fi
 
     # The State Directory: the host side of the backend's /home/vigil/.vigil mount
-    # (the project prefix varies), else the project's vigil_home volume.
+    # (the project prefix varies), else the project's vigil_home volume. On a
+    # native install it is the host directory the bundle resolves, read directly.
     _sw= _mp=
-    if [ "$H_OS" = Darwin ]; then
+    if [ "$MODE" = native ]; then
+        _mp=${VIGIL_DIR:-$EFF_HOME/.vigil}
+    elif [ "$H_OS" = Darwin ]; then
         _sw=in_docker_vm # the mountpoint is inside Docker Desktop's VM
     elif [ "$REFUSED" = 1 ]; then
         _sw=$P_STATE # why Docker said no
@@ -1011,16 +1015,47 @@ survey_host() {
     fi
 }
 
+# Host listeners of a native install, on Vigil's own ports only: ss on Linux,
+# lsof on macOS (it lists this user's sockets). Rows as $S/ports; RC and _stem set.
+VIGIL_PORTS=' 6987:backend 6988:frontend 8081:daemon 9090:daemon 9091:daemon 6989:agent 6990:agent '
+host_listeners() {
+    _lt=ss
+    [ "$OS_KIND" = Darwin ] && _lt=lsof
+    if ! has "$_lt"; then
+        echo "survey: $_lt not found; the host's listeners are not read" >&2
+        RC=127 _stem=$WORK/no-$_lt
+        : >"$_stem.err"
+        return
+    fi
+    if [ "$OS_KIND" = Darwin ]; then
+        hrun 20 lsof -nP -iTCP -sTCP:LISTEN
+        [ "$RC" = 1 ] && [ ! -s "$_stem.err" ] && RC=0 # lsof: nothing listening
+    else
+        hrun 10 ss -ltn
+    fi
+    [ "$RC" = 0 ] || return
+    awk -v want="$VIGIL_PORTS" -v mac="$([ "$OS_KIND" = Darwin ] && echo 1)" '
+        mac ? $NF != "(LISTEN)" : $1 != "LISTEN" { next }
+        {
+            a = mac ? $(NF - 1) : $4; p = a; sub(/.*:/, "", p)
+            if (!match(want, " " p ":[a-z]+ ")) next
+            o = substr(want, RSTART + length(p) + 2, RLENGTH - length(p) - 3)
+            h = substr(a, 1, length(a) - length(p) - 1); gsub(/\[|\]/, "", h); sub(/%.*/, "", h)
+            if (h == "*" || h == "") h = (mac && $5 == "IPv6") ? "::" : "0.0.0.0"
+            print o "\t" p "\ttcp\t" h
+        }' "$_stem.out" | sort -u
+}
+
 survey() {
     has docker || die "docker is not installed; the survey reads Compose through it"
     S=$WORK/survey
     mkdir "$S"
-    : >"$S/img" && : >"$S/names" && : >"$S/nets" && : >"$S/ports" && : >"$S/excl" && : >"$S/rows"
-    MODE=compose
+    : >"$S/img" && : >"$S/names" && : >"$S/nets" && : >"$S/ports" && : >"$S/excl" && : >"$S/rows" && : >"$S/running"
     C_STATE=ok
     P_STATE=ok
     X_STATE=ok
     REFUSED=0
+    N_RUNNING=0 # native: whether the declared services were narrowed to the running ones
     if [ -n "$PS_WHY" ]; then # docker is there and said no: nothing below asks it again
         REFUSED=1
         P_STATE=$(survey_reason "$PS_WHY")
@@ -1083,7 +1118,14 @@ survey() {
                 [ -n "$_proj" ] && [ "$_p" = "$_proj" ] || continue
                 echo "$_name" >>"$S/pnames"
                 [ -n "$_svc" ] && printf '%s\t%s\n' "$_svc" "$_name" >>"$S/names"
+                [ "$_state" = running ] && [ -n "$_svc" ] && echo "$_svc" >>"$S/running"
             done <"$_stem.out"
+            # Native: only the dependency containers start.sh runs, not the app services it runs on the host.
+            if [ "$MODE" = native ]; then
+                awk -F '\t' 'FILENAME == ARGV[1] { up[$1] = 1; next } $1 == "-" || $1 in up' "$S/running" "$S/rows" >"$S/rows.n"
+                mv "$S/rows.n" "$S/rows"
+                N_RUNNING=1
+            fi
             if [ -s "$S/pnames" ]; then
                 # What is bound, from the runtime: a stopped container binds nothing.
                 ITEM=$((ITEM + 1))
@@ -1097,6 +1139,10 @@ survey() {
                     awk -F '\t' '{ o = $1; sub(/^\//, "", o); pr = $2; sub(/^[^\/]*\//, "", pr) }
                         $4 ~ /^[0-9]+$/ { print o "\t" $4 "\t" pr "\t" $3 }' "$_stem.out" >"$S/ports"
                 fi
+            fi
+            if [ "$MODE" = native ] && [ "$P_STATE" = ok ]; then
+                host_listeners >>"$S/ports"
+                [ "$RC" = 0 ] || P_STATE=$(hwhy 20)
             fi
         fi
         # Image digests and USERs, and which declared networks are internal.
@@ -1120,6 +1166,9 @@ survey() {
         fi
     fi
 
+    # Native without the running set: the declared list is not what runs.
+    [ "$MODE" = native ] && [ "$C_STATE" = ok ] && [ "$N_RUNNING" = 0 ] && C_STATE=$P_STATE
+
     survey_host
 
     _host=$(uname -n 2>/dev/null)
@@ -1130,7 +1179,7 @@ survey() {
     { [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/version 2>/dev/null; } && _wsl=true
     OUT=$OUTDIR/vigil-survey-$STAMP.json
     [ -e "$OUT" ] && die "$OUT exists; nothing written"
-    S_VERSION=$VERSION S_UTC=$CREATED S_ELEV=$_elev S_HOST=$_host S_WSL=$_wsl \
+    S_VERSION=$VERSION S_MODE=$MODE S_UTC=$CREATED S_ELEV=$_elev S_HOST=$_host S_WSL=$_wsl \
         S_ROWS=$S/rows S_IMG=$S/img S_NAMES=$S/names S_NETS=$S/nets S_PORTS=$S/ports S_EXCL=$S/excl \
         S_CSTATE=$C_STATE S_PSTATE=$P_STATE S_XSTATE=$X_STATE S_FILES=$S/files S_ENVC=$S/envc S_HOSTF=$S/hostf \
         awk "$SURVEY_FNS$SURVEY_JSON" </dev/null >"$S/out.json" || die "cannot build the survey"
@@ -1480,9 +1529,14 @@ if [ "$SURVEY" = 1 ]; then
     fi
     if [ "$N_INSTALLS" = 1 ]; then
         IFS='	' read -r MODE _ <"$INSTALLS"
-        [ "$MODE" = compose ] || die "survey does not cover a $MODE install yet (only Compose is found by itself; --mode compose forces it, --mode helm reads a release)"
-    elif [ -z "$PS_WHY" ] && { [ "$MODE_ARG" != compose ] || [ -z "$CHECKOUT" ]; }; then
-        die "no Vigil install found (docker is not installed, or no deeptempo-* containers and no --mode compose in a checkout)"
+        case $MODE in native | compose) ;; *) die "survey does not cover a $MODE install yet (start.sh and Compose are found by themselves; --mode native or compose forces one, --mode helm reads a release)" ;; esac
+    elif [ -z "$PS_WHY" ] && { [ -z "$MODE_ARG" ] || [ -z "$CHECKOUT" ]; }; then
+        die "no Vigil install found (docker is not installed, or no deeptempo-* containers and no --mode native or compose in a checkout)"
+    else
+        MODE=$MODE_ARG
+        # Docker refused this user, so detection saw no container: a host-run backend means start.sh.
+        [ -z "$MODE" ] && ps -A -o args= 2>/dev/null | grep -q '[u]vicorn services.api.main:app' && MODE=native
+        MODE=${MODE:-compose}
     fi
     survey
     exit 0

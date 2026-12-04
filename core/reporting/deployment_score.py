@@ -24,9 +24,11 @@ NEEDS_A_PERSON = "needs_a_person"
 SURVEY_COMMANDS = {
     "compose": "sh scripts/vigil-support/vigil-support.sh survey",
     "helm": "sh scripts/vigil-support/vigil-support.sh survey --mode helm",
+    "native": "sh scripts/vigil-support/vigil-support.sh survey --mode native",
 }
 RUN_SURVEY = (
-    f"Run `{SURVEY_COMMANDS['compose']}` on the Compose host, or "
+    f"Run `{SURVEY_COMMANDS['compose']}` on the Compose host, "
+    "`survey --mode native` on the start.sh host, or "
     "`survey --mode helm` with kubectl and helm, and upload the file."
 )
 NOT_RUN = f"not checked: survey not run yet. {RUN_SURVEY}"
@@ -50,6 +52,17 @@ _EXCEPTIONS = {
     "mcp-runner": "drops each MCP server to its own uid",
 }
 _PROXY = "medic-dockerproxy"
+# Shapes whose containers are Compose services on one Docker host. On native
+# (start.sh, or the systemd server on it) they are the dependency containers.
+_HOST_SHAPES = ("compose", "native")
+# start.sh's host listeners (vigil-support.sh VIGIL_PORTS) and the setting that
+# binds each; the Vite dev server (frontend) sets its own host in vite.config.ts.
+_HOST_BINDS = {
+    "backend": "BIND_HOST",
+    "frontend": None,
+    "daemon": "DAEMON_BIND_HOST",
+    "agent": "AGENT_BIND_HOST",
+}
 _CONSOLE_PORT = 6987
 _WEBHOOK_PORT = 8081
 _LISTED = 8  # names shown in one reason; the rest are counted
@@ -94,7 +107,7 @@ def unscored(reason: str, shape: Optional[str] = None) -> list[dict[str, Any]]:
     return [_res(i, NOT_CHECKED, reason) for i in ids(shape)]
 
 
-# Read from the survey's host_facts on Compose: they keep their result across a
+# Read from the survey's host_facts on Compose and native: they keep their result across a
 # Vigil upgrade (day1._scored_survey). On Helm the host is a node.
 HOST_IDS = (
     "deployment.data_at_rest",
@@ -119,7 +132,7 @@ def ids(shape: Optional[str]) -> tuple[str, ...]:
         "deployment.ingress_tls",
         "deployment.sa_token",
     )
-    if shape == "compose":
+    if shape in ("compose", "native"):
         return common + compose
     if shape == "helm":
         return common + helm
@@ -134,8 +147,12 @@ def score(survey: dict) -> list[dict[str, Any]]:
         *_docker_socket(survey, mode),
         _exposure(survey, mode),
     ]
-    if mode == "compose":
-        out += [_secret_files(survey), _env_credentials(survey), *host_checks(survey)]
+    if mode in _HOST_SHAPES:
+        out += [
+            _secret_files(survey),
+            _env_credentials(survey, mode),
+            *host_checks(survey),
+        ]
     if mode == "helm":
         out += [
             *_data_at_rest(survey),
@@ -185,12 +202,13 @@ _FIXES = {
 
 
 def _fix(mode: str, workload: str, keys: list[str]) -> str:
+    kind = "helm" if mode == "helm" else "compose"
     where = (
         f"In infra/docker/docker-compose.yml (or an override file), on the {workload} service: "
-        if mode == "compose"
+        if kind == "compose"
         else f"In values.yaml, in the security context of {workload} (else the top-level ones): "
     )
-    return where + "; ".join(_FIXES[mode][k] for k in keys) + "."
+    return where + "; ".join(_FIXES[kind][k] for k in keys) + "."
 
 
 def _keys(containers: list[dict], mode: str) -> list[str]:
@@ -210,7 +228,7 @@ def _keys(containers: list[dict], mode: str) -> list[str]:
 def _exception(c: dict, mode: str) -> Optional[str]:
     """The documented exception a container is: Compose by its service name, Helm
     by its container name in the chart's own workload (init containers are not)."""
-    if mode == "compose":
+    if mode != "helm":
         return c["workload"] if c["workload"] in _EXCEPTIONS else None
     name = c.get("container") or ""
     if name in _EXCEPTIONS and _base(c["workload"], (name,)):
@@ -348,7 +366,7 @@ def _docker_socket(survey: dict, mode: str) -> list[dict[str, Any]]:
         elif mounted:
             out.append(
                 _proxy(c)
-                if mode == "compose" and c["workload"] == _PROXY
+                if mode != "helm" and c["workload"] == _PROXY
                 else _socket_fail(c, mode, key)
             )
     if unknown:
@@ -374,7 +392,7 @@ def _socket_fail(c: dict, mode: str, key: str) -> dict[str, Any]:
     fix = (
         f"On the {c['workload']} service in infra/docker/docker-compose.yml, remove the Docker socket bind mount. "
         "Medic reads Docker only through medic-dockerproxy."
-        if mode == "compose"
+        if mode != "helm"
         else f"Remove the hostPath volume of the Docker socket from {c['workload']} in values.yaml or its overlay."
     )
     return _res(
@@ -458,17 +476,19 @@ def _exposure(survey: dict, mode: str) -> dict[str, Any]:
     if (why := _unavailable(survey, "ports")) is not None:
         return _res(cid, NOT_CHECKED, why)
     offenders: list[str] = []
+    owners: set[str] = set()  # native: whose listeners are offenders
     for p in survey["ports"]:
         if _loopback(p["bind"]):
             continue
         owner = p["owner"].removeprefix("deeptempo-")
-        if mode == "compose":
+        if mode != "helm":
             allowed = (p["port"] == _CONSOLE_PORT and owner == "backend") or (
                 p["port"] == _WEBHOOK_PORT and owner in ("soc-daemon", "daemon")
             )
         else:  # a NodePort or LoadBalancer Service, by the Service's name
             allowed = _base(owner, ("backend", "daemon")) is not None
         if not allowed:
+            owners.add(p["owner"])
             tag = f"{p['owner']} on port {p['port']}/{p['proto']}"  # IPv4 and IPv6 are one
             if tag not in offenders:
                 offenders.append(tag)
@@ -487,8 +507,12 @@ def _exposure(survey: dict, mode: str) -> dict[str, Any]:
             "Publish the port on loopback: in infra/docker/docker-compose.yml write `127.0.0.1:<port>:<port>` "
             "for it, or drop the `ports:` entry. Only the console (6987) and the daemon webhook (8081) may stay open."
             if mode == "compose"
-            else "Set the Service type to ClusterIP in values.yaml (`<component>.service.type`). "
-            "Only the console and the daemon webhook Services may be NodePort or LoadBalancer."
+            else (
+                "Set the Service type to ClusterIP in values.yaml (`<component>.service.type`). "
+                "Only the console and the daemon webhook Services may be NodePort or LoadBalancer."
+                if mode == "helm"
+                else _native_exposure_fix(owners)
+            )
         )
         return _res(
             cid,
@@ -502,10 +526,33 @@ def _exposure(survey: dict, mode: str) -> dict[str, Any]:
         PASS,
         (
             "Only the console port, and the daemon webhook where it runs, are open beyond loopback."
-            if mode == "compose"
+            if mode != "helm"
             else "Only the console and daemon webhook Services are NodePort or LoadBalancer."
         ),
     )
+
+
+def _native_exposure_fix(open_: set[str]) -> str:
+    """start.sh binds its own processes by setting; its containers are Compose's."""
+    settings = sorted(filter(None, (_HOST_BINDS.get(o) for o in open_)))
+    parts = []
+    if settings:
+        parts.append(
+            f"Set {', '.join(f'`{s}=127.0.0.1`' for s in settings)} in the checkout's .env "
+            "(start.sh's default is 127.0.0.1; `DAEMON_BIND_HOST` and `AGENT_BIND_HOST` follow "
+            "`BIND_HOST` unless set; only the console (6987) and the daemon webhook (8081) may stay "
+            "open), and restart with `./start.sh`."
+        )
+    if "frontend" in open_:
+        parts.append(
+            "Keep the frontend dev server (6988) on `host: '127.0.0.1'` in clients/web/vite.config.ts."
+        )
+    if open_ - set(_HOST_BINDS):
+        parts.append(
+            "For a dependency container, write `127.0.0.1:<port>:<port>` for its port in "
+            "infra/docker/docker-compose.yml, or drop the `ports:` entry."
+        )
+    return " ".join(parts)
 
 
 # ─── Helm cluster checks ────────────────────────────────────────────────────
@@ -781,6 +828,7 @@ def _data_at_rest(survey: dict) -> list[dict[str, Any]]:
 # ─── Compose host items ─────────────────────────────────────────────────────
 
 _STATE_FIX = "docker exec deeptempo-backend chmod 600 /home/vigil/.vigil/{name}"
+_NATIVE_STATE_FIX = "chmod 600 ~/.vigil/{name}"  # or under VIGIL_DIR
 # scripts/medic/enable-compose.sh gives api_key root:10010 0640 on purpose: Medic
 # and the backend read it through that group. Only an "other" bit fails it.
 _GROUP_READ = {"medic/api_key"}
@@ -792,9 +840,11 @@ def _loose(f: dict) -> bool:
     return not f["owner_only"]
 
 
-def _file_fix(name: str) -> str:
+def _file_fix(name: str, mode: str) -> str:
     if name.startswith("state/"):
-        return "`" + _STATE_FIX.format(name=name.removeprefix("state/")) + "`"
+        fix = _NATIVE_STATE_FIX if mode == "native" else _STATE_FIX
+        tail = " (or under VIGIL_DIR)" if mode == "native" else ""
+        return "`" + fix.format(name=name.removeprefix("state/")) + "`" + tail
     if name.startswith("medic/"):
         base = name.removeprefix("medic/")
         mode = "640" if name in _GROUP_READ else "600"
@@ -833,7 +883,9 @@ def _secret_files(survey: dict) -> dict[str, Any]:
             + _names([f"{f['name']} (mode {f['mode']})" for f in loose])
             + "."
             + tail,
-            "Run " + "; ".join(_file_fix(f["name"]) for f in loose) + ".",
+            "Run "
+            + "; ".join(_file_fix(f["name"], survey["mode"]) for f in loose)
+            + ".",
             count=len(loose),
         )
     if unread:
@@ -859,23 +911,32 @@ def _secret_files(survey: dict) -> dict[str, Any]:
     )
 
 
-def _env_fix(file: str, names: list[str]) -> str:
+def _env_fix(file: str, names: list[str], mode: str) -> str:
     if file == "state/.env":
         keys = ", ".join(f'"{n}"' for n in names)
         return (
             "Move them into the encrypted store: as someone with platform.write, "
-            f'`POST /api/config/secrets/migrate-to-encrypted` with `{{"keys": [{keys}]}}`. '
-            "(scripts/migrate_dotenv_secrets.py run on the host does not reach the "
-            "vigil_home volume.)"
+            f'`POST /api/config/secrets/migrate-to-encrypted` with `{{"keys": [{keys}]}}`.'
+            + (
+                " (scripts/migrate_dotenv_secrets.py run on the host does not reach the "
+                "vigil_home volume.)"
+                if mode == "compose"
+                else ""
+            )
         )
     return (
         f"Enter {_names(names)} in the console (Settings, the integration's form), which "
         "keeps credentials in the encrypted store, then delete those lines from the checkout's "
-        ".env and run `./start.sh` so the containers drop them."
+        ".env and run `./start.sh` so "
+        + (
+            "the containers drop them."
+            if mode == "compose"
+            else "Vigil's processes drop them."
+        )
     )
 
 
-def _env_credentials(survey: dict) -> dict[str, Any]:
+def _env_credentials(survey: dict, mode: str) -> dict[str, Any]:
     cid = "deployment.env_credentials"
     if (why := _unavailable(survey, "env_credentials")) is not None:
         return _res(cid, NOT_CHECKED, why)
@@ -892,7 +953,7 @@ def _env_credentials(survey: dict) -> dict[str, Any]:
             + "; ".join(f"{e['file']} holds {_names(e['names'])}" for e in held)
             + "."
             + tail,
-            " ".join(_env_fix(e["file"], e["names"]) for e in held),
+            " ".join(_env_fix(e["file"], e["names"], mode) for e in held),
             count=count,
         )
     if unread:
@@ -1018,7 +1079,7 @@ def _runtime_api(survey: dict) -> dict[str, Any]:
 
 
 def host_checks(survey: dict) -> list[dict[str, Any]]:
-    """The checks read from host_facts: Compose only, [] on Helm."""
-    if survey.get("mode") != "compose":
+    """The checks read from host_facts: Compose and native, [] on Helm."""
+    if survey.get("mode") not in _HOST_SHAPES:
         return []
     return [_disk(survey), _time_sync(survey), _runtime_api(survey)]
