@@ -267,16 +267,21 @@ export function Trace({ step, open, onToggle }: { step: Step; open: boolean; onT
   const base = step.thoughtMs !== null ? `Thought for ${fmtDuration(step.thoughtMs)}` : n > 0 ? `${n} call${n === 1 ? '' : 's'}` : null
   if (base === null) return null
   const trouble = callTrouble(step.calls ?? [])
+  const chevron = (
+    <span className="inline-flex align-middle transition-transform" style={{ transform: open ? 'rotate(90deg)' : 'none' }}><Icon name="chevR" size={12} /></span>
+  )
   return (
     <>
       <button
         type="button" aria-expanded={open} onClick={onToggle}
-        className="self-start inline-flex items-center gap-1.5 h-[22px] pr-1 rounded-md text-[12px] font-semibold text-[var(--tx2)] hover:text-[var(--tx0)] bg-transparent cursor-pointer"
+        className="self-start inline-flex flex-wrap items-center gap-x-1.5 min-h-[22px] pr-1 rounded-md text-left text-[12px] font-semibold text-[var(--tx2)] hover:text-[var(--tx0)] bg-transparent cursor-pointer"
       >
         <span className="inline-flex text-[var(--tx3)]"><Icon name="sparkle" size={12} /></span>
-        {base}
-        {trouble && <span className="font-normal" style={{ color: step.calls?.some(isFailed) ? 'var(--poor)' : 'var(--fair)' }}>· {trouble}</span>}
-        <span className="inline-flex transition-transform" style={{ transform: open ? 'rotate(90deg)' : 'none' }}><Icon name="chevR" size={12} /></span>
+        <span className="whitespace-nowrap">{base}</span>
+        {/* a narrow column wraps the summary under the label rather than over the rows; the chevron keeps to its last word */}
+        {trouble
+          ? <span className="font-normal" style={{ color: step.calls?.some(isFailed) ? 'var(--poor)' : 'var(--fair)' }}>· {trouble}{'\u00a0'}<span className="text-[var(--tx2)]">{chevron}</span></span>
+          : chevron}
       </button>
       {open && (
         <div className="flex flex-col gap-1.5 ml-1.5 py-0.5 pl-3 border-l border-[var(--ln1)]">
