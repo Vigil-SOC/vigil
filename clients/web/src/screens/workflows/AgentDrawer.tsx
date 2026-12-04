@@ -406,6 +406,8 @@ export function AgentDrawer({
       setOpened(sent)
       setCreatedId(res.data.id)
       setSaved({ by: res.data.saved_by ?? null, via: res.data.saved_via ?? null })
+      // the save's notes replace the last Check's: the same check, run again
+      setCheck(null)
       if (textNow.current === sent) setSaveNotes(res.data.notes ?? [])
       onSaved({ id: res.data.id })
     } catch (e) {

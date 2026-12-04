@@ -2055,7 +2055,7 @@ select.vg-side-input {
 }
 
 .vg-side-try input.vg-side-input {
-  flex: 1 1 180px;
+  flex: 1 1 100px;
   min-width: 0;
 }
 
