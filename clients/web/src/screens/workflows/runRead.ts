@@ -257,7 +257,7 @@ interface HuntCall {
   iteration?: number
   /** How the call failed; absent when it did not, and from an older agent service. */
   failed?: CallFailure
-  /** A command's exit code (read_case_shell); absent when the call ran none, and from an older agent service. */
+  /** The exit code a shell tool's command reported; absent when the result says none. */
   exit_code?: number
 }
 interface HuntBudgets {
@@ -507,22 +507,22 @@ export function callLine(call: unknown): { tool: string; rest: string } {
  *  result is the wrapped text `failed: <kind> -- <detail>` (core/security.ts). */
 export type CallFailure = 'timeout' | 'unavailable' | 'backend_error' | 'refused' | 'denied' | 'invalid_args'
 const FAILED_CALL = /^(?:<vigil:tool_result[^>]*>\s*)?failed: (timeout|unavailable|backend_error|refused|denied|invalid_args) -- /
-// read_case_shell's exit code leads its payload, so a result cut short still carries it
-const EXIT_CODE = /"exit_code":\s*(-?\d+)/
-
-/** The exit code of a command an ok call ran; null when it ran none or failed. */
-export function callExitCode(call: unknown): number | null {
-  const rec = call as { tool?: unknown; result?: unknown } | null
-  const result = rec?.result
-  // only the case shell's own payload: a log row can carry an exit_code field of its own
-  if (rec?.tool !== 'read_case_shell' || typeof result !== 'string' || FAILED_CALL.test(result)) return null
-  const code = EXIT_CODE.exec(result)?.[1]
-  return code === undefined ? null : Number(code)
-}
 
 export function callFailure(call: unknown): CallFailure | null {
   const result = (call as { result?: unknown } | null)?.result
   return typeof result === 'string' ? ((FAILED_CALL.exec(result)?.[1] as CallFailure | undefined) ?? null) : null
+}
+
+/** The exit code a shell tool's command reported, when the journaled result says one: the call
+ *  itself is ok, only the command it ran may have failed. read_case_shell answers one row that
+ *  opens {"case_id": ..., "exit_code": ...} (core/agents/tool_registry.py), rendered under the
+ *  "N row(s) from" header (core/security.ts); the match reads that opening, so a result cut at
+ *  the cap still says it. Null when the record says none, or is not a shell result. */
+const EXIT_CODE = /^(?:<vigil:tool_result[^>]*>\s*)?1 rows?\b[^\n]*\n\[\{"case_id":"(?:[^"\\]|\\.)*","exit_code":(-?\d+)[,}]/
+export function exitCodeOf(call: unknown): number | null {
+  const result = (call as { result?: unknown } | null)?.result
+  const code = typeof result === 'string' ? EXIT_CODE.exec(result)?.[1] : undefined
+  return code === undefined ? null : Number(code)
 }
 
 /** What a run reads as: a step a person rejected ends it failed, which is a decision, not a fault. */
