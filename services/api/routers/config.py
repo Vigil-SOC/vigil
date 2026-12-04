@@ -2512,6 +2512,28 @@ class SiteTelemetry(BaseModel):
     line: int
 
 
+class SiteAgent(BaseModel):
+    """One agent of the agents read (#5660): declared, sighted, or both."""
+
+    name: str
+    # seen | unobserved (declared, no Sighting) | undeclared (no declaration);
+    # None when the agents read failed and only the declaration is shown.
+    state: Optional[str] = None
+    # Declared only: the agent's own selectors, what it may act as and call.
+    selectors: list[str] = Field(default_factory=list)
+    identities: list[str] = Field(default_factory=list)
+    mcp_servers: list[str] = Field(default_factory=list)
+    file: Optional[str] = None
+    line: Optional[int] = None
+    owners: list[SiteOwnerRef] = Field(default_factory=list)
+    # The sighted agent: keys behind it, and when they were first and last seen.
+    keys: list[str] = Field(default_factory=list)
+    first_seen: Optional[str] = None
+    last_seen: Optional[str] = None
+    open_findings: int = 0
+    finding_ids: list[str] = Field(default_factory=list)
+
+
 class SiteFile(BaseModel):
     file: str
     text: str
@@ -2616,6 +2638,11 @@ class SiteContextResponse(BaseModel):
     blind_spots: list[SiteBlindSpot] = Field(default_factory=list)
     # Telemetry the site carries beyond the shipped hunt data domains (#5291).
     telemetry: list[SiteTelemetry] = Field(default_factory=list)
+    # Declared and sighted agents (#5660); undeclared past the cap are counted.
+    agents: list[SiteAgent] = Field(default_factory=list)
+    agents_dropped: int = 0
+    # Set when the agents read failed; the declared agents then carry no state.
+    agents_unread: Optional[str] = None
     files: list[SiteFile] = Field(default_factory=list)
     # The latest Day 1 Report's site checks and evidence; None before one ran.
     report: Optional[Dict[str, Any]] = None
@@ -2630,7 +2657,8 @@ def get_site_context(
 ) -> Dict[str, Any]:
     """The applied site/ revision: state, any refusal with file and line, each
     item with file, line and resolved owner, and the applied files' text; the
-    open proposal and the site questions."""
+    declared and sighted agents with their state; the open proposal and the
+    site questions."""
     view = site_view()
     try:
         site_proposal.link_answers(view.get("proposal"), current_user.user_id)

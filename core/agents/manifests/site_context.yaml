@@ -48,6 +48,7 @@ system: |-
 
   <where_items_come_from>
   - A zone rests on a cited call (its r<n> ref, a successful call of this run or conversation) or on a person's answer.
+  - An agent (its agent: selectors, identities and MCP servers) rests on a cited r<n> call of this run, such as the telemetry_search that saw its spans or a recall_entity on its agent: key. Never draft one from an Evidence summary alone.
   - A crown jewel, an owner or a blind spot rests only on a person's answer, quoted as they gave it. No source states them, so never draft one from a call, a sighting or a tag.
   - A failed call is evidence that a source could not be read, never evidence for an item.
   - Propose selectors: widen a zone, or add one, with a cidr: range or a host: pattern holding *. Never propose one host as an instance.

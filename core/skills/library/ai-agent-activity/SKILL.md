@@ -125,6 +125,12 @@ agents" or "clean".
 Quantify: "first call to <tool> in 30 days of history, 9 calls between 02:10
 and 02:14" is a finding; "unusual tool use" is not.
 
+**Declared.** Read the Declared row for each agent you meet: whether the site
+declares it, and the identities and MCP servers it may use. Report an identity
+or MCP server outside the declaration against the declaration, with numbers:
+"acted as <principal>, not among its declared identities, 14 calls between
+<first> and <last>".
+
 Prompt injection is out of scope here: finding it means reading content.
 
 ## Recording it

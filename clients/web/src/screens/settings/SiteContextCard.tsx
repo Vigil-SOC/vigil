@@ -1,6 +1,7 @@
 // site/*.md is edited where it lives; this card shows the revision the daemon
 // applied, any refusal, each item with its file, line and owner, the open site
-// proposal for a person to download or discard, and the site questions.
+// proposal for a person to download or discard, the site questions, and the
+// agents read: every AI agent declared or sighted, with its state.
 import { useEffect, useState, type ReactNode } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
 import { configApi } from '../../services/api'
@@ -16,11 +17,19 @@ type OwnerRef = Schema<'SiteOwnerRef'>
 type Proposal = Schema<'SiteProposalResponse'>
 type Provenance = Schema<'SiteProposalProvenance'>
 type Question = Schema<'SiteQuestion'>
+type Agent = Schema<'SiteAgent'>
 
 const SITE_AGENT = { id: 'site_context', name: 'Site context agent' }
 const PROPOSAL_COLOR: Record<string, string> = { open: 'var(--ac)', applied: 'var(--good)', outdated: 'var(--fair)', discarded: 'var(--tx3)' }
 const CHANGE_COLOR: Record<string, string> = { added: 'var(--good)', changed: 'var(--fair)', removed: 'var(--poor)' }
-const LIST_TITLE: Record<string, string> = { zones: 'Zones', crown_jewels: 'Crown jewels', owners: 'Owners', blind_spots: 'Blind spots', telemetry: 'Telemetry' }
+const LIST_TITLE: Record<string, string> = { zones: 'Zones', crown_jewels: 'Crown jewels', owners: 'Owners', blind_spots: 'Blind spots', telemetry: 'Telemetry', agents: 'Agents' }
+// Unobserved is never clean: it reads as a gap, not as good.
+const AGENT_COLOR: Record<string, string> = { seen: 'var(--good)', unobserved: 'var(--fair)', undeclared: 'var(--poor)' }
+const AGENT_TEXT: Record<string, string> = {
+  seen: 'Declared and seen',
+  unobserved: 'Declared, no Sighting: what it does is not seen',
+  undeclared: 'Seen, but no declared agent matches it',
+}
 const QUESTION_TEXT: Record<string, string> = {
   unplaced: 'In no zone',
   contradicted: 'Stated critical, but no crown jewel covers it',
@@ -336,6 +345,62 @@ function SiteQuestions({ questions }: { questions: Question[] }) {
   )
 }
 
+// Declared and sighted agents, computed on read from kept Sightings (#5660).
+function Agents({ agents, dropped, unread }: { agents: Agent[]; dropped: number; unread?: string | null }) {
+  return (
+    <Group title="Agents" count={agents.length} empty={unread ? `${unread}.` : 'None declared or seen.'}>
+      {unread && <li className="text-xs" style={{ color: 'var(--fair)' }}>{unread}; the declared agents show without a state.</li>}
+      {agents.map((a) => (
+        <Item
+          key={a.file ? `${a.file}:${a.line}` : a.keys?.[0] ?? a.name}
+          head={
+            <>
+              {a.state && (
+                <span className="chip" style={{ color: AGENT_COLOR[a.state] ?? 'var(--tx2)' }}>
+                  {a.state}
+                </span>
+              )}
+              <span className={a.file ? 'text-tx font-medium' : 'mono text-tx'}>{a.name}</span>
+            </>
+          }
+          at={a.file ? a : undefined}
+        >
+          {a.state && (
+            <span className="text-xs">
+              {AGENT_TEXT[a.state] ?? a.state}
+              {a.first_seen && <> · first seen {utcStamp(a.first_seen)}</>}
+              {a.last_seen && <> · last seen {utcStamp(a.last_seen)}</>}
+            </span>
+          )}
+          {a.selectors?.length ? <Selectors selectors={a.selectors} /> : null}
+          {a.file && a.keys?.length ? (
+            <span className="text-xs text-tx-3">
+              Seen as <span className="mono">{a.keys.join(', ')}</span>
+            </span>
+          ) : null}
+          {a.file && (
+            <span className="text-xs">
+              Identities: {a.identities?.length ? <span className="mono text-tx-2">{a.identities.join(', ')}</span> : <span className="text-tx-3">none declared</span>}
+              {' · '}MCP servers: {a.mcp_servers?.length ? <span className="mono text-tx-2">{a.mcp_servers.join(', ')}</span> : <span className="text-tx-3">none declared</span>}
+            </span>
+          )}
+          <span>
+            Owner: <Owners owners={a.owners} />
+          </span>
+          {(a.open_findings ?? 0) > 0 && (
+            <span className="text-xs">
+              {a.open_findings} open finding{a.open_findings === 1 ? '' : 's'}:{' '}
+              <span className="mono text-tx-2">{a.finding_ids?.join(', ')}</span>
+              {a.open_findings! > (a.finding_ids?.length ?? 0) && <span className="text-tx-3"> and {a.open_findings! - (a.finding_ids?.length ?? 0)} more</span>}
+            </span>
+          )}
+        </Item>
+      ))}
+      {dropped > 0 && <li className="text-xs text-tx-3">{dropped} more undeclared agent{dropped === 1 ? '' : 's'} not listed.</li>}
+    </Group>
+  )
+}
+
 function DiscardDialog({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -475,6 +540,7 @@ export default function SiteContextCard({
         />
       )}
       <SiteQuestions questions={site.site_questions ?? []} />
+      <Agents agents={site.agents ?? []} dropped={site.agents_dropped ?? 0} unread={site.agents_unread} />
       <DiscardDialog
         open={discarding}
         onClose={() => setDiscarding(false)}

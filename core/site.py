@@ -5,7 +5,7 @@ matcher every reader calls, owner resolution against active teams, and the
 cached read of the ``site.applied`` row the daemon writes all live here;
 readers import from this module and keep no second model of the site.
 
-Each file's YAML front matter may hold five lists:
+Each file's YAML front matter may hold six lists:
 
 - ``zones``: ``name``, ``selectors``, ``description``
 - ``crown_jewels``: ``name``, ``mission``, ``selectors``, ``zone``, ``why``
@@ -16,6 +16,11 @@ Each file's YAML front matter may hold five lists:
   name and it grades as telemetry. The name becomes a ``source_system`` value,
   so it matches ``TELEMETRY_NAME``, is declared once, and is neither
   ``undeclared`` nor a name already graded ``not_evidence``.
+- ``agents``: ``name``, ``selectors`` (``agent:`` only), ``identities``
+  (``user:`` only), ``mcp_servers`` (``url:``/``host:`` only) (#5660) -- the
+  AI agents the site sanctions, what they act as and what they call. Only
+  ``selectors`` is matched; ``identities`` and ``mcp_servers`` are what an
+  agent is allowed, not what it is.
 
 A Selector is ``cidr:<range>`` (matches ``ip:`` keys) or an Entity Key whose
 type is in ``ENTITY_KEY_TYPES``, normalised as ``normalise_key`` mints it,
@@ -41,7 +46,7 @@ from core.frontmatter import (
     split_frontmatter,
 )
 from core.intent import IntentRejected
-from core.memory.entity_keys import normalise_key
+from core.memory.entity_keys import entity_key, normalise_key
 from core.memory.recall_contract import ENTITY_KEY_TYPES
 
 logger = logging.getLogger(__name__)
@@ -52,7 +57,8 @@ SITE_DIR_NAME = "site"
 MAX_SITE_BYTES = 512 * 1024
 MAX_SITE_ITEMS = 2000
 
-# Per list: field -> required. ``selectors`` is a list of strings, the rest strings.
+# Per list: field -> required. SELECTOR_LISTS fields are lists of selectors,
+# the rest strings.
 KINDS: Dict[str, Dict[str, bool]] = {
     "zones": {"name": True, "selectors": True, "description": False},
     "crown_jewels": {
@@ -65,6 +71,19 @@ KINDS: Dict[str, Dict[str, bool]] = {
     "owners": {"selectors": True, "team": True},
     "blind_spots": {"selectors": True, "what": True},
     "telemetry": {"name": True, "covers": True},
+    "agents": {
+        "name": True,
+        "selectors": True,
+        "identities": False,
+        "mcp_servers": False,
+    },
+}
+SELECTOR_LISTS = ("selectors", "identities", "mcp_servers")
+# (list, field) -> the selector kinds it may hold; absent means any.
+SELECTOR_KINDS: Dict[Tuple[str, str], Tuple[str, ...]] = {
+    ("agents", "selectors"): ("agent",),
+    ("agents", "identities"): ("user",),
+    ("agents", "mcp_servers"): ("url", "host"),
 }
 
 # A telemetry name is a source_system value other code joins on.
@@ -236,11 +255,16 @@ def _parse_file(name: str, content: str) -> Dict[str, List[Dict[str, Any]]]:
                         f"{kind}: unknown key {field!r}; expected one of "
                         f"{', '.join(fields)}",
                     )
-                if field == "selectors":
-                    if not isinstance(value, list) or not value:
+                if field in SELECTOR_LISTS:
+                    # An optional list may be empty: "none expected".
+                    if not isinstance(value, list) or (fields[field] and not value):
                         raise SiteRejected(
-                            name, where, f"{kind}.selectors must be a non-empty list"
+                            name,
+                            where,
+                            f"{kind}.{field} must be a "
+                            f"{'non-empty ' if fields[field] else ''}list",
                         )
+                    allowed = SELECTOR_KINDS.get((kind, field))
                     selectors = []
                     for i, raw in enumerate(value):
                         sel_at = line(field_value.value[i])
@@ -249,10 +273,18 @@ def _parse_file(name: str, content: str) -> Dict[str, List[Dict[str, Any]]]:
                                 name, sel_at, f"selector {raw!r} is not a string"
                             )
                         try:
-                            selectors.append(parse_selector(raw))
+                            parsed = parse_selector(raw)
                         except ValueError as exc:
                             raise SiteRejected(name, sel_at, str(exc)) from None
-                    item["selectors"] = list(dict.fromkeys(selectors))
+                        if allowed and parsed.partition(":")[0] not in allowed:
+                            raise SiteRejected(
+                                name,
+                                sel_at,
+                                f"{kind}.{field}: selector {raw!r} is not "
+                                + " or ".join(f"{k}:" for k in allowed),
+                            )
+                        selectors.append(parsed)
+                    item[field] = list(dict.fromkeys(selectors))
                 else:
                     if not isinstance(value, str) or not value.strip():
                         raise SiteRejected(
@@ -317,28 +349,25 @@ def parse_site(files: Sequence[Tuple[str, str]]) -> Dict[str, List[Dict[str, Any
         raise SiteRejected(
             SITE_DIR_NAME, 1, f"{count} items is over the ceiling of {MAX_SITE_ITEMS}"
         )
-    zones: Dict[str, Dict[str, Any]] = {}
-    for zone in items["zones"]:
-        if zone["name"] in zones:
-            first = zones[zone["name"]]
-            raise SiteRejected(
-                zone["file"],
-                zone["line"],
-                f"zone {zone['name']!r} is already declared at "
-                f"{first['file']}:{first['line']}",
-            )
-        zones[zone["name"]] = zone
-    telemetry: Dict[str, Dict[str, Any]] = {}
-    for entry in items["telemetry"]:
-        if entry["name"] in telemetry:
-            first = telemetry[entry["name"]]
-            raise SiteRejected(
-                entry["file"],
-                entry["line"],
-                f"telemetry {entry['name']!r} is already declared at "
-                f"{first['file']}:{first['line']}",
-            )
-        telemetry[entry["name"]] = entry
+    # A zone, telemetry name or agent is declared once.
+    named: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    for kind, word in (
+        ("zones", "zone"),
+        ("telemetry", "telemetry"),
+        ("agents", "agent"),
+    ):
+        seen = named.setdefault(kind, {})
+        for entry in items[kind]:
+            if entry["name"] in seen:
+                first = seen[entry["name"]]
+                raise SiteRejected(
+                    entry["file"],
+                    entry["line"],
+                    f"{word} {entry['name']!r} is already declared at "
+                    f"{first['file']}:{first['line']}",
+                )
+            seen[entry["name"]] = entry
+    zones = named["zones"]
     for jewel in items["crown_jewels"]:
         if "zone" in jewel and jewel["zone"] not in zones:
             raise SiteRejected(
@@ -519,11 +548,13 @@ def site_view(
     report: bool = True,
     proposal: bool = True,
 ) -> Dict[str, Any]:
-    """The applied site, the open proposal and the site questions (#5229).
+    """The applied site, the agents read, the open proposal and the site questions.
 
-    The proposal and the questions are ``core/site_proposal.py``'s; a failure
-    there leaves them out and the site still reads. ``proposal`` False skips
-    both, for a caller that wants only the items and their owners.
+    The proposal and the questions are ``core/site_proposal.py``'s; the agents
+    read is :func:`agents_read`. A failure in any leaves it out and the site
+    still reads; a failed agents read keeps the declared agents, stateless, and
+    says so in ``agents_unread``. ``proposal`` False skips all three, for a
+    caller that wants only the items and their owners.
     """
     row = applied_site(fresh=True) if row is None else row
     view = _site_items_view(row, report=report)
@@ -533,13 +564,19 @@ def site_view(
 
     extra: Dict[str, Any] = {"proposal": None, "site_questions": []}
     for field, read in (
+        ("agents", lambda: agents_read(view, row)),
         ("proposal", lambda: site_proposal.proposal_view(row)),
         ("site_questions", lambda: site_proposal.site_questions(view, row)),
     ):
         try:
-            extra[field] = read()
+            if field == "agents":
+                extra["agents"], extra["agents_dropped"] = read()
+            else:
+                extra[field] = read()
         except Exception as exc:  # noqa: BLE001 - the site still reads
             logger.error("site %s not read: %s", field, type(exc).__name__)
+            if field == "agents":
+                extra["agents_unread"] = "Agents could not be read"
     return {**view, **extra}
 
 
@@ -601,7 +638,143 @@ def _site_items_view(row: Dict[str, Any], *, report: bool) -> Dict[str, Any]:
         "owners": owners,
         "blind_spots": list(items.get("blind_spots") or []),
         "telemetry": list(items.get("telemetry") or []),
+        "agents": [owned(a) for a in items.get("agents") or []],
     }
+
+
+# --- Agents: declared and sighted (#5660) ------------------------------------
+
+# Undeclared agents listed, the latest seen first; the rest are counted.
+MAX_UNDECLARED_AGENTS = 100
+# Open Finding ids listed on one agent; all are counted.
+MAX_AGENT_FINDINGS = 10
+SEEN, UNOBSERVED, UNDECLARED = "seen", "unobserved", "undeclared"
+
+
+def _agent_reads() -> Tuple[Dict[str, Tuple[Any, Any]], List[Tuple[str, List[str]]]]:
+    """Each sighted ``agent:`` key's first and last seen, and each open
+    Finding's id with the ``agent:`` keys its ``entity_context.agents`` names.
+
+    A restricted case's memory is left out as site questions leave it
+    (``_OFFERED``), and so is a Finding whose only cases are restricted.
+    """
+    from sqlalchemy import text
+
+    from core.memory.recall import _OFFERED, _RESTRICTED_CASE
+    from core.storage.connection import get_db_manager
+
+    offered = _OFFERED.format(alias="episodic_sightings")
+    with get_db_manager().session_scope() as session:
+        sighted = session.execute(
+            text(f"""
+                SELECT entity_key, min(first_seen), max(last_seen)
+                FROM episodic_sightings
+                WHERE entity_key LIKE 'agent:%' AND {offered}
+                GROUP BY entity_key
+            """),
+            {"own_case": None},
+        ).all()
+        # Open: not dropped, and on no case or on one case both not closed and
+        # not restricted, so one open only through a restricted case stays out.
+        found = session.execute(text(f"""
+                SELECT f.finding_id, f.entity_context->'agents'
+                FROM findings AS f
+                WHERE f.noise_marked_at IS NULL
+                  AND jsonb_typeof(f.entity_context->'agents') = 'array'
+                  AND (NOT EXISTS (
+                        SELECT 1 FROM case_findings AS cf
+                        WHERE cf.finding_id = f.finding_id)
+                    OR EXISTS (
+                        SELECT 1 FROM case_findings AS cf
+                        JOIN cases AS rc ON rc.case_id = cf.case_id
+                        WHERE cf.finding_id = f.finding_id
+                          AND rc.status <> 'closed'
+                          AND NOT {_RESTRICTED_CASE}))
+                ORDER BY f.created_at DESC, f.finding_id
+            """)).all()
+    keys = {k: (first, last) for k, first, last in sighted}
+    findings = [
+        (fid, [entity_key("agent", str(v)) for v in names if v is not None])
+        for fid, names in found
+        if isinstance(names, list)
+    ]
+    return keys, findings
+
+
+def agents_read(
+    view: Dict[str, Any], row: Dict[str, Any]
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Every agent the site declares or a kept Sighting carries, and how many
+    undeclared agents were dropped past :data:`MAX_UNDECLARED_AGENTS`.
+
+    ``seen``: declared and sighted. ``unobserved``: declared with no Sighting,
+    never shown as clean. ``undeclared``: a sighted ``agent:`` key no declared
+    agent's ``selectors`` match. Each has its owners, first and last seen and
+    open Findings. Computed from what is kept: it starts no hunt and queries no
+    SIEM. Matching is :func:`selector_matches`, in Python, never SQL.
+    """
+    sighted, findings = _agent_reads()
+    owners = view.get("owners") or []
+
+    def owners_of(key: str) -> List[Dict[str, Any]]:
+        # A declared agent's owners are resolved in _site_items_view already.
+        return [
+            {
+                k: o[k]
+                for k in ("team", "team_id", "resolved", "unassigned", "file", "line")
+                if k in o
+            }
+            for o in owners
+            if any(selector_matches(s, key) for s in o.get("selectors") or [])
+        ]
+
+    def facts(keys: List[str], hit: Any) -> Dict[str, Any]:
+        seen = [sighted[k] for k in keys]
+        ids = [fid for fid, named in findings if any(hit(n) for n in named)]
+        return {
+            "keys": keys,
+            "first_seen": min((f for f, _ in seen), default=None),
+            "last_seen": max((last for _, last in seen), default=None),
+            "open_findings": len(ids),
+            "finding_ids": ids[:MAX_AGENT_FINDINGS],
+        }
+
+    out: List[Dict[str, Any]] = []
+    covered: set = set()
+    for agent in view.get("agents") or []:
+        selectors = agent.get("selectors") or []
+
+        def hit(key: str, selectors: List[str] = selectors) -> bool:
+            return any(selector_matches(s, key) for s in selectors)
+
+        keys = sorted(k for k in sighted if hit(k))
+        covered.update(keys)
+        out.append(
+            {
+                **agent,
+                "state": SEEN if keys else UNOBSERVED,
+                **facts(keys, hit),
+            }
+        )
+    loose = sorted(
+        (k for k in sighted if k not in covered),
+        key=lambda k: (sighted[k][1], k),
+        reverse=True,
+    )
+    for key in loose[:MAX_UNDECLARED_AGENTS]:
+        out.append(
+            {
+                "name": key.partition(":")[2],
+                "state": UNDECLARED,
+                "owners": owners_of(key),
+                **facts([key], lambda n, key=key: n == key),
+            }
+        )
+    for entry in out:
+        for field in ("first_seen", "last_seen"):
+            if entry[field] is not None:
+                entry[field] = entry[field].isoformat()
+    return out, max(0, len(loose) - MAX_UNDECLARED_AGENTS)
 
 
 # --- Zone hunts (#5212) ------------------------------------------------------
