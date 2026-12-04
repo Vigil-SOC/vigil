@@ -884,13 +884,15 @@ survey() {
 # --- deployment survey, Helm -------------------------------------------------
 
 # The same file for a Helm release (README.md, "Deployment survey"), read from the
-# cluster by name: workloads, Services, NetworkPolicies, RoleBindings and the
-# namespace's labels. Only the fields the go-templates below name are ever
+# cluster by name: workloads, Services, NetworkPolicies, RoleBindings, the
+# namespace's labels, Ingresses, ServiceAccounts, PVCs and StorageClasses. Only the fields the go-templates below name are ever
 # printed, so no env value, Secret or ConfigMap name reaches this script. Never
 # run here: `kubectl get secrets`, `helm get values`, `helm get manifest`.
 
 # Pod, container and volume facts of one workload list: P (workload and pod
-# level), V (a hostPath volume), C/I (container, init container). "~~" is a tab.
+# level, then its pod-level automountServiceAccountToken), V (a hostPath volume),
+# Q (a PVC a pod volume names), Z (a StatefulSet volumeClaimTemplate), C/I
+# (container, init container). "~~" is a tab.
 HELM_TPL_WORKLOADS='
 {{define "c"}}{{.name}}~~{{.image}}~~
 {{with .securityContext}}{{.runAsUser}}{{end}}~~{{with .securityContext}}{{.runAsNonRoot}}{{end}}~~
@@ -906,8 +908,10 @@ P~~{{.metadata.name}}~~{{$p.serviceAccountName}}~~{{$p.hostNetwork}}~~{{$p.hostP
 {{with $p.securityContext}}{{.runAsUser}}{{end}}~~{{with $p.securityContext}}{{.runAsNonRoot}}{{end}}~~
 {{with $p.securityContext}}{{with .seccompProfile}}{{.type}}{{end}}{{end}}~~
 {{with $p.securityContext}}{{with .seccompProfile}}{{.localhostProfile}}{{end}}{{end}}~~
-{{with $t.metadata}}{{range $k, $v := .labels}}{{$k}}={{$v}} {{end}}{{end}}{{"\n"}}
+{{with $t.metadata}}{{range $k, $v := .labels}}{{$k}}={{$v}} {{end}}{{end}}~~{{$p.automountServiceAccountToken}}{{"\n"}}
 {{range $p.volumes}}{{$vn := .name}}{{with .hostPath}}V~~{{$vn}}~~{{.path}}{{"\n"}}{{end}}{{end}}
+{{range $p.volumes}}{{with .persistentVolumeClaim}}Q~~{{.claimName}}{{"\n"}}{{end}}{{end}}
+{{range .spec.volumeClaimTemplates}}Z~~{{.metadata.name}}{{"\n"}}{{end}}
 {{range $p.initContainers}}I~~{{template "c" .}}{{end}}{{range $p.containers}}C~~{{template "c" .}}{{end}}{{end}}'
 
 # T a Service, S one of its ports.
@@ -926,6 +930,20 @@ HELM_TPL_BINDINGS='
 {{range .items}}{{$b := .metadata.name}}{{$bn := .metadata.namespace}}{{$rk := .roleRef.kind}}{{$rn := .roleRef.name}}
 {{range .subjects}}{{if eq .kind "ServiceAccount"}}B~~{{$b}}~~{{$rk}}~~{{$rn}}~~{{.name}}~~{{.namespace}}~~{{$bn}}{{"\n"}}{{end}}{{end}}{{end}}'
 
+# G an Ingress and whether spec.tls is non-empty.
+HELM_TPL_INGRESS='{{range .items}}G~~{{.metadata.name}}~~{{if .spec.tls}}true{{else}}false{{end}}{{"\n"}}{{end}}'
+# A a ServiceAccount's own automountServiceAccountToken (empty: the default, true).
+HELM_TPL_SAS='{{range .items}}A~~{{.metadata.name}}~~{{.automountServiceAccountToken}}{{"\n"}}{{end}}'
+# U a claim, its class and its release label. A StatefulSet claim carries its
+# selector labels; it is also matched by name in the awk below. The class is
+# quoted: "" is no class (a static volume), unset (%!q(<nil>)) is the default.
+HELM_TPL_PVCS='{{range .items}}U~~{{.metadata.name}}~~{{printf "%q" .spec.storageClassName}}~~{{with .metadata.labels}}{{index . "app.kubernetes.io/instance"}}{{end}}{{"\n"}}{{end}}'
+# K a StorageClass: its provisioner, the default-class annotation and only the
+# allow-listed encryption parameters (README.md, "Helm survey"). Never every
+# parameter: some name Secrets.
+HELM_TPL_SCS='{{range .items}}K~~{{.metadata.name}}~~{{.provisioner}}~~
+{{with .metadata.annotations}}{{index . "storageclass.kubernetes.io/is-default-class"}}{{index . "storageclass.beta.kubernetes.io/is-default-class"}}{{end}}~~
+{{with .parameters}}{{index . "encrypted"}}~~{{index . "kmsKeyId"}}~~{{index . "disk-encryption-kms-key"}}~~{{index . "diskEncryptionSetID"}}~~{{index . "diskEncryptionType"}}{{else}}~~~~~~~~{{end}}{{"\n"}}{{end}}'
 HELM_TPL_PODS='{{range .items}}O~~{{index .metadata.labels "app.kubernetes.io/component"}}~~{{.status.phase}}{{"\n"}}{{end}}'
 HELM_TPL_NS='{{range $k, $v := .metadata.labels}}{{$k}}~~{{$v}}{{"\n"}}{{end}}'
 
@@ -964,13 +982,17 @@ BEGIN {
         if (f[1] == "P") {
             w = f[2]; worder[++nw] = w; sa[w] = f[3] != "" ? f[3] : "default"; hn[w] = f[4]; hp[w] = f[5]; hi[w] = f[6]
             pu[w] = f[7]; pn[w] = f[8]; ps[w] = f[9]; pl[w] = f[10]; lab[w] = f[11]; sub(/ +$/, "", lab[w]); sas[sa[w]] = 1
-            comp[w] = ""; m = split(lab[w], la, " ")
+            pa[w] = f[12]; comp[w] = ""; m = split(lab[w], la, " ")
             for (i = 1; i <= m; i++) if (la[i] ~ /^app\.kubernetes\.io\/component=/) { comp[w] = la[i]; sub(/^[^=]*=/, "", comp[w]) }
         } else if (f[1] == "V") hv[w, f[2]] = f[3]
+        else if (f[1] == "Q") { if (!(f[2] in qc)) qc[f[2]] = w }
+        else if (f[1] == "Z") zt[w, ++nz[w]] = f[2]
         else if (f[1] == "C" || f[1] == "I") {
             k = ++nc[w]; cf[w, k] = l
         }
     }
+    # service accounts: their own token setting; empty is the Kubernetes default, true
+    while ((getline l < ENVIRON["S_SA"]) > 0) { split(l, f, "\t"); if (f[1] == "A") sam[f[2]] = f[3] == "false" ? "false" : "true" }
     nlab = split(ENVIRON["S_LAB"], lab_ex, "|")
     for (i = 1; i <= nlab; i++) lab_ok[lab_ex[i]] = 1
     # pod phases of the lab components
@@ -985,6 +1007,8 @@ BEGIN {
             xb = xb (xc++ ? sep : "") "{\"container\": " q(w) ", \"state\": " q(st) "}"
             continue
         }
+        # the effective token: the pod setting, else its account setting; null when the account is unread
+        at = pa[w] == "true" || pa[w] == "false" ? pa[w] : (ENVIRON["S_ASTATE"] == "ok" && (sa[w] in sam)) ? sam[sa[w]] : "null"
         for (k = 1; k <= nc[w]; k++) {
             split(cf[w, k], f, "\t")
             # f: kind name image user nonroot priv ape ro add drop sectype seclocal mounts
@@ -1002,7 +1026,7 @@ BEGIN {
             dg = f[3] ~ /@sha256:[0-9a-f]+/ ? f[3] : ""; if (dg != "") { sub(/^[^@]*@/, "", dg); sub(/[^0-9a-f:].*$/, "", dg) }
             body = body (c++ ? sep : "") "{\"workload\": " q(w) ", \"container\": " q(f[2]) ", \"image\": " qn(f[3]) ", \"image_digest\": " qn(dg) ", \"user\": " q(u) ", \"run_as_non_root\": " rn ", "
             body = body "\"privileged\": " tf(f[6] == "true") ", \"allow_privilege_escalation\": " tf(f[7] != "false") ", \"caps_add\": " gl(f[9]) ", \"caps_drop\": " gl(f[10]) ", \"seccomp\": " q(seccomp(stp, stl)) ", \"read_only_root\": " tf(f[8] == "true") ", "
-            body = body "\"host_network\": " tf(hn[w] == "true") ", \"host_pid\": " tf(hp[w] == "true") ", \"host_ipc\": " tf(hi[w] == "true") ", \"host_mounts\": [" mounts "], \"docker_socket_mount\": " tf(sock) ", \"networks\": null, \"labels\": " lmap(lab[w]) "}"
+            body = body "\"host_network\": " tf(hn[w] == "true") ", \"host_pid\": " tf(hp[w] == "true") ", \"host_ipc\": " tf(hi[w] == "true") ", \"host_mounts\": [" mounts "], \"docker_socket_mount\": " tf(sock) ", \"networks\": null, \"labels\": " lmap(lab[w]) ", \"automount_token\": " at "}"
         }
     }
     printf "  \"containers\": %s", list(ENVIRON["S_CSTATE"], c, body)
@@ -1043,6 +1067,34 @@ BEGIN {
         }
     }
     printf ",\n  \"roles\": %s", list(ENVIRON["S_RSTATE"], c, body)
+    # ingress: whether each Ingress of the release has spec.tls
+    body = ""; c = 0
+    while ((getline l < ENVIRON["S_ING"]) > 0) { split(l, f, "\t"); if (f[1] == "G") body = body (c++ ? sep : "") "{\"name\": " q(f[2]) ", \"tls\": " tf(f[3] == "true") "}" }
+    printf ",\n  \"ingress\": %s", list(ENVIRON["S_ISTATE"], c, body)
+    # volumes: claims of the release (labelled, a StatefulSet claim by name, or one a pod names)
+    dflt = ""
+    while ((getline l < ENVIRON["S_SC"]) > 0) {
+        split(l, f, "\t"); if (f[1] != "K") continue
+        scp[f[2]] = f[3]; if (f[4] ~ /^true/) dflt = f[2]
+        e = ""
+        if (f[5] != "") e = q("encrypted") ": " q(tolower(f[5]))
+        for (i = 6; i <= 8; i++) if (f[i] != "") e = e (e == "" ? "" : ", ") q(i == 6 ? "kmsKeyId" : i == 7 ? "disk-encryption-kms-key" : "diskEncryptionSetID") ": \"set\""
+        if (f[9] != "") e = e (e == "" ? "" : ", ") q("diskEncryptionType") ": " q(f[9])
+        sce[f[2]] = "{" e "}"
+    }
+    body = ""; c = 0
+    while ((getline l < ENVIRON["S_PVC"]) > 0) {
+        split(l, f, "\t"); if (f[1] != "U") continue
+        cl = f[2]; wl = (cl in qc) ? qc[cl] : ""
+        for (j = 1; j <= nw; j++) for (k = 1; k <= nz[worder[j]]; k++) {
+            pre = zt[worder[j], k] "-" worder[j] "-"
+            if (index(cl, pre) == 1 && substr(cl, length(pre) + 1) ~ /^[0-9]+$/) wl = worder[j]
+        }
+        if (wl == "" && f[4] != ENVIRON["S_REL"]) continue
+        sc = f[3]; if (sc ~ /^"/) { sub(/^"/, "", sc); sub(/"$/, "", sc) } else sc = dflt
+        body = body (c++ ? sep : "") "{\"claim\": " q(cl) ", \"workload\": " qn(wl) ", \"storage_class\": " qn(sc) ", \"provisioner\": " qn(scp[sc]) ", \"encryption\": " ((sc in sce) ? sce[sc] : "null") "}"
+    }
+    printf ",\n  \"volumes\": %s", list(ENVIRON["S_VSTATE"], c, body)
     if (ENVIRON["S_LSTATE"] != "ok") printf ",\n  \"ns_labels\": %s", absent(ENVIRON["S_LSTATE"])
     else {
         body = ""
@@ -1081,6 +1133,7 @@ survey_helm() {
     _sel="app.kubernetes.io/instance=$HELM_REL"
     _lab=$(echo "$HELM_LAB" | tr '|' ',')
     : >"$S/work" && : >"$S/svc" && : >"$S/np" && : >"$S/pods" && : >"$S/rb" && : >"$S/crb" && : >"$S/nsl"
+    : >"$S/ing" && : >"$S/sa" && : >"$S/pvc" && : >"$S/sc"
     # Declared settings: a failed kind marks the whole list, never a partial one.
     C_STATE=ok
     for _k in deployments statefulsets jobs cronjobs; do
@@ -1104,6 +1157,17 @@ survey_helm() {
     [ "$R_STATE" = ok ] || R_STATE=$([ "$R_STATE" = timed_out ] && echo timed_out || echo refused)
     kget nsl "$HELM_TPL_NS" get namespace "$HELM_NS"
     L_STATE=$K_STATE
+    kget ing "$HELM_TPL_INGRESS" -n "$HELM_NS" get ingresses -l "$_sel"
+    I_STATE=$K_STATE
+    kget sa "$HELM_TPL_SAS" -n "$HELM_NS" get serviceaccounts
+    A_STATE=$K_STATE
+    # Volumes: the claims, their classes, and the workloads that name them; any
+    # one refused marks the whole list (StorageClasses are cluster-scoped).
+    kget pvc "$HELM_TPL_PVCS" -n "$HELM_NS" get persistentvolumeclaims
+    V_STATE=$K_STATE
+    kget sc "$HELM_TPL_SCS" get storageclasses
+    [ "$V_STATE" = ok ] && V_STATE=$K_STATE
+    [ "$V_STATE" = ok ] && V_STATE=$C_STATE
 
     if [ "$FALLBACK" = 1 ] && ! grep -q '^[PT]' "$S/work" "$S/svc" 2>/dev/null; then
         die "nothing of release $HELM_REL found in namespace $HELM_NS (check the names, and that this user may read them)"
@@ -1111,16 +1175,18 @@ survey_helm() {
 
     OUT=$OUTDIR/vigil-survey-$STAMP.json
     [ -e "$OUT" ] && die "$OUT exists; nothing written"
-    S_VERSION=$VERSION S_UTC=$CREATED S_CLUSTER=$_ctx S_NS=$HELM_NS S_LAB=$HELM_LAB \
+    S_VERSION=$VERSION S_UTC=$CREATED S_CLUSTER=$_ctx S_NS=$HELM_NS S_REL=$HELM_REL S_LAB=$HELM_LAB \
         S_WORK=$S/work S_SVC=$S/svc S_NP=$S/np S_PODS=$S/pods S_RB=$S/rb S_CRB=$S/crb S_NSL=$S/nsl \
+        S_ING=$S/ing S_SA=$S/sa S_PVC=$S/pvc S_SC=$S/sc \
         S_CSTATE=$C_STATE S_SSTATE=$S_STATE S_NSTATE=$N_STATE S_PSTATE=$P_STATE S_RSTATE=$R_STATE S_LSTATE=$L_STATE \
+        S_ISTATE=$I_STATE S_ASTATE=$A_STATE S_VSTATE=$V_STATE \
         awk "$SURVEY_FNS$SURVEY_HELM_JSON" </dev/null >"$S/out.json" || die "cannot build the survey"
     cp "$S/out.json" "$OUT" || die "cannot write $OUT"
     [ -n "${SUDO_UID:-}" ] && [ -n "${SUDO_GID:-}" ] && { chown "$SUDO_UID:$SUDO_GID" "$OUT" 2>/dev/null || echo "survey: the file is root-owned; read it with sudo"; }
 
     echo "Survey written: $OUT"
     echo "It lists how this release's pods are declared and which Services are reachable, an attack-surface map: keep it as private as a credential. No environment value, secret or ConfigMap content is in it. Nothing is uploaded."
-    case "$C_STATE $S_STATE $N_STATE $R_STATE $L_STATE" in
+    case "$C_STATE $S_STATE $N_STATE $R_STATE $L_STATE $I_STATE $A_STATE $V_STATE" in
     *refused* | *timed_out*) echo "The cluster refused this user some reads: those lists are marked not_collected. Sudo does not help; a cluster role that can read them does." ;;
     esac
     return 0

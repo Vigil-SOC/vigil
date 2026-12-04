@@ -114,6 +114,7 @@
 }
 
 .d1-compare { color: var(--tx1); }
+.d1-statement { margin: 0; }
 
 .d1-row a {
   color: var(--ac);

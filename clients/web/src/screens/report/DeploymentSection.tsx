@@ -23,6 +23,8 @@ type Header = {
   containers?: number | null
   ports?: number | null
   notice?: string
+  // Stated from the code, not checked (Helm's secrets in environment variables).
+  statements?: string[]
 }
 
 const TIP = {
@@ -154,6 +156,11 @@ export function DeploymentSection({
           </p>
         )
       )}
+      {(kept?.statements ?? []).map((line) => (
+        <p className="d1-compare d1-statement" key={line}>
+          Stated: {line}
+        </p>
+      ))}
       {rows.length > 0 ? (
         <div className="d1-rows">
           {rows.map((check, i) => (

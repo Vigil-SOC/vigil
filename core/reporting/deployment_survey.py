@@ -51,6 +51,17 @@ _COLLECTED = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _SEC = {"default", "unconfined", "unset"}  # else a profile path, which is capped
 _LABEL = re.compile(r"^[A-Za-z0-9._/-]{1,253}$")
 _LABEL_VALUE = re.compile(r"^[A-Za-z0-9._-]{0,63}$")
+# A provisioner (ebs.csi.aws.com, kubernetes.io/aws-ebs) and the values the
+# collector keeps of the allow-listed encryption parameters.
+_PROVISIONER = re.compile(r"^[A-Za-z0-9._/-]{1,253}$")
+_ENC_KEYS = (
+    "encrypted",
+    "kmsKeyId",
+    "disk-encryption-kms-key",
+    "diskEncryptionSetID",
+    "diskEncryptionType",
+)
+_ENC_VALUE = re.compile(r"^[A-Za-z0-9._-]{1,63}$")
 _OPERATORS = ("In", "NotIn", "Exists", "DoesNotExist")
 _CAP_ITEMS = 500  # no list of a real release comes near this
 
@@ -247,6 +258,11 @@ def _container(item: dict, field: str) -> dict:
     labels = item.get("labels")
     if labels is not None:
         out["labels"] = _labels(labels, "containers.labels")
+    # Absent from a survey collected before it existed: the scorer says so.
+    if "automount_token" in item:
+        out["automount_token"] = _bool(
+            item["automount_token"], "containers.automount_token", nullable=True
+        )
     return out
 
 
@@ -358,6 +374,33 @@ def _role(item: dict, field: str) -> dict:
     }
 
 
+def _ingress(item: dict, field: str) -> dict:
+    return {
+        "name": _text(item.get("name"), _NAME, "ingress.name"),
+        "tls": _bool(item.get("tls"), "ingress.tls"),
+    }
+
+
+def _volume(item: dict, field: str) -> dict:
+    def opt(key: str, pattern: re.Pattern) -> Optional[str]:
+        value = item.get(key)
+        return None if value is None else _text(value, pattern, f"volumes.{key}")
+
+    enc = item.get("encryption")
+    if enc is not None:
+        enc = _dict(enc, "volumes.encryption")
+        if not set(enc) <= set(_ENC_KEYS):
+            raise _Bad("volumes.encryption")
+        enc = {k: _text(v, _ENC_VALUE, "volumes.encryption") for k, v in enc.items()}
+    return {
+        "claim": _text(item.get("claim"), _NAME, "volumes.claim"),
+        "workload": opt("workload", _NAME),
+        "storage_class": opt("storage_class", _NAME),
+        "provisioner": opt("provisioner", _PROVISIONER),
+        "encryption": enc,
+    }
+
+
 def _ns_labels(value: Any) -> Any:
     marker = _not_collected(value, "ns_labels")
     if marker is not None:
@@ -380,6 +423,8 @@ _LISTS = {
     "services": _service,
     "netpols": _netpol,
     "roles": _role,
+    "ingress": _ingress,
+    "volumes": _volume,
 }
 
 

@@ -330,11 +330,13 @@ DEPLOYMENT_SURVEY_IDS: tuple[str, ...] = (
     "deployment.namespace_pss",
     "deployment.ingress_tls",
     "deployment.sa_token",
+    "deployment.data_at_rest",
 )
 _DEPLOYMENT_RULE = (
     "Vigil's own reading of NIST SP 800-53 Rev. 5 {clause}, checked 2026-12-01. {rule}"
 )
 _SURVEY_RULE = "Vigil's own reading of {sources}, checked 2026-12-02. {rule}"
+_SURVEY_RULE_1204 = _SURVEY_RULE.replace("2026-12-02", "2026-12-04")
 _PSS = "Kubernetes Pod Security Standards, Restricted profile"
 _SP190 = "NIST SP 800-190 (Application Container Security Guide)"
 _DISA = (
@@ -356,6 +358,42 @@ _DISA_VALUE = _cited(
     date_checked="2026-12-02",
 )
 _NOT_ENFORCED = "Reads the survey, not the cluster."
+_NSA_K8S = "the NSA/CISA Kubernetes Hardening Guidance (v1.2, August 2022)"
+_SC28 = "https://csrc.nist.gov/projects/cprt/catalog#/cprt/framework/version/SP_800_53_5_1_1/home?element=SC-28"
+# Data at rest, by kind: each applies in full where its kind is selected.
+_AT_REST = "data at rest is encrypted (protection of information at rest)"
+_AT_REST_VALUES = (
+    _cited(
+        "criminal_justice_information",
+        direction="statement",
+        bound="at_rest",
+        cited_value=_AT_REST,
+        source_id="CJIS Security Policy v6.1",
+        clause="SC-28",
+        link=_CJIS,
+        date_checked="2026-12-04",
+    ),
+    _cited(
+        "federal_tax_information",
+        direction="statement",
+        bound="at_rest",
+        cited_value=_AT_REST,
+        source_id="IRS Publication 1075 (Rev. 11-2021)",
+        clause="§3.3.1, SC-28",
+        link=_IRS,
+        date_checked="2026-12-04",
+    ),
+    _cited(
+        "fedramp",
+        direction="statement",
+        bound="at_rest",
+        cited_value=_AT_REST,
+        source_id="FedRAMP Rev. 5 baselines",
+        clause="SC-28",
+        link=_SC28,
+        date_checked="2026-12-04",
+    ),
+)
 
 # Ids are not prefixes of each other: spec_for also matches "id.".
 CHECKS: tuple[ReportCheck, ...] = (
@@ -970,19 +1008,29 @@ CHECKS: tuple[ReportCheck, ...] = (
         "deployment.ingress_tls",
         DEPLOYMENT.id,
         DEPLOYMENT.permission,
-        _SURVEY_RULE.format(
-            sources="NIST SP 800-53 Rev. 5 SC-8 (Transmission Confidentiality)",
-            rule="Helm only. Ingress carries TLS. Not collected yet: neither collector records ingress, so this is not checked.",
+        _SURVEY_RULE_1204.format(
+            sources=f"NIST SP 800-53 Rev. 5 SC-8 (Transmission Confidentiality) and SC-8(1), and {_NSA_K8S} p. 15",
+            rule="Helm only. Each Ingress of the release carries TLS (`ingress.tls`). One without TLS, or no Ingress at all, needs a person: TLS may end at a load balancer or proxy the survey cannot see.",
         ),
     ),
     ReportCheck(
         "deployment.sa_token",
         DEPLOYMENT.id,
         DEPLOYMENT.permission,
-        _SURVEY_RULE.format(
-            sources=f"NIST SP 800-53 Rev. 5 AC-6 and the {_PSS} notes on service-account tokens",
-            rule="Helm only. Service-account tokens are mounted only where the chart documents. Not collected yet: neither collector records them, so this is not checked.",
+        _SURVEY_RULE_1204.format(
+            sources=f"{_NSA_K8S} p. 12 and the Kubernetes documentation Configure Service Accounts for Pods",
+            rule="Helm only. Service-account tokens are mounted only where the chart documents: Medic and the upgrade apply Job. Any other workload that mounts one (its pod's automountServiceAccountToken, else its account's, else the Kubernetes default, true) fails. A token the survey could not read is not checked.",
         ),
+    ),
+    ReportCheck(
+        "deployment.data_at_rest",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE_1204.format(
+            sources="NIST SP 800-53 Rev. 5 SC-28 (Protection of Information at Rest) and SC-28(1)",
+            rule="Helm only. Every PersistentVolumeClaim of the release sits on a StorageClass whose provisioner states encryption by an allow-listed parameter. Otherwise it needs a person: some providers encrypt every disk without saying so. An external database is not checked: its data is outside the cluster. This confirms that encryption covers the data, not which cipher or module protects it.",
+        ),
+        _AT_REST_VALUES,
     ),
     ReportCheck(
         "production.running.service",
