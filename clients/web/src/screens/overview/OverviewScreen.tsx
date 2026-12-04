@@ -144,10 +144,11 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
     )
 
   const load = useCallback(() => {
+    const since = overviewCache.since()
     overviewApi
       .get(range)
       .then((res) => {
-        overviewCache.set(res.data)
+        overviewCache.set(res.data, since)
         if (res.data.range !== wanted.current) return
         setData(res.data)
         setPhase('ready')

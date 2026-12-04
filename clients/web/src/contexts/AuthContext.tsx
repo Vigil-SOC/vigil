@@ -100,6 +100,15 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const [backendUnreachable, setBackendUnreachable] = useState(false);
   const [signedOut, setSignedOut] = useState<{ reason: string | null } | null>(null);
   const userRef = useRef<User | null>(null);
+  // The Overview copy belongs to one person. Emptied here, before any screen below
+  // renders, whenever the signed-in person changes by a path that does not sign out
+  // first (another tab signed in as someone else, then this one refreshed).
+  const overviewOwner = useRef<string | null>(null);
+  const signedInAs = user?.user_id ?? null;
+  if (overviewOwner.current !== signedInAs) {
+    overviewOwner.current = signedInAs;
+    overviewCache.clear();
+  }
   // a person's own log out is not the server ending their sign-in
   const loggingOut = useRef(false);
   userRef.current = user;
