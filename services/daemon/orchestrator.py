@@ -205,6 +205,24 @@ MAX_OPEN_LINKS = (
 )
 
 
+# Whether an investigation's case is restricted, for a forward no reader check
+# can gate. Unreadable counts as restricted: a missed post beats a leaked one.
+def _on_restricted_case(inv_id: str) -> bool:
+    from core.auth.permissions import case_restricted
+    from core.storage.models import Case
+
+    try:
+        with get_db_manager().session_scope() as session:
+            inv = (
+                session.query(Investigation).filter_by(investigation_id=inv_id).first()
+            )
+            case = session.get(Case, inv.case_id) if inv and inv.case_id else None
+            return case_restricted(case)
+    except Exception:  # noqa: BLE001
+        logger.warning("could not read the case of %s", inv_id, exc_info=True)
+        return True
+
+
 # related_to: the type the case screen labels and an analyst's link defaults to.
 def _link_cases(case_a: str, case_b: str, notes: str) -> None:
     from core.auth.permissions import builtin_reader
@@ -1906,6 +1924,7 @@ class Orchestrator:
                             priority="high",
                         )
                         await self._send_slack_for_notification(
+                            w_inv_id,
                             f"Approval required: {w_inv_id}",
                             f"Investigation {w_inv_id} is paused pending human approval.",
                         )
@@ -2431,7 +2450,7 @@ class Orchestrator:
         title = f"Run paused: {inv_id}"
         body = f"Investigation {inv_id} is paused and waiting on a person: {reason}"
         self._send_notification(inv_id, "run_paused", title, body, priority="high")
-        await self._send_slack_for_notification(title, body)
+        await self._send_slack_for_notification(inv_id, title, body)
 
     # The heartbeat. A failure here is logged loudly on purpose (#147): swallowed
     # quietly, last_activity_at stops moving and the supervisor stale-kills a run
@@ -2892,11 +2911,15 @@ class Orchestrator:
             logger.error(f"Failed to create notification for {inv_id}: {e}")
 
     async def _send_slack_for_notification(
-        self, title: str, message: str, severity: str = "high"
+        self, inv_id: str, title: str, message: str, severity: str = "high"
     ):
         """Optionally forward urgent notifications to Slack."""
         try:
             if get_settings().daemon_slack_enabled is not True:
+                return
+            # No reader check is possible on a channel: a restricted case's
+            # notices stay on its readers' bell (#4357).
+            if await asyncio.to_thread(_on_restricted_case, inv_id):
                 return
             # resolve returns secrets even when the integration is disabled.
             if not is_integration_enabled("slack"):
@@ -3168,7 +3191,7 @@ class Orchestrator:
             priority="high",
         )
         await self._send_slack_for_notification(
-            f"Agent stuck: {inv_id}", f"Agent {detail}, terminated."
+            inv_id, f"Agent stuck: {inv_id}", f"Agent {detail}, terminated."
         )
 
     # Returns the status the row had, or None when it was not read. Activity is
