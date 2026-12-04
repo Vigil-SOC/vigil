@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 import inspect
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -1471,6 +1474,35 @@ _OWNED = frozenset(
     }
 )
 
+# The owned tools that only read. Each is a plain function over blocking
+# database reads, and one slow read on the event loop holds every other
+# request on the worker, so these run in threads. The tools that write stay
+# on the loop: they are short, and what they start may need it.
+_READS = frozenset(
+    {
+        "list_findings",
+        "search_findings",
+        "get_findings_stats",
+        "get_finding",
+        "list_cases",
+        "get_technique_rollup",
+        "list_pending_approvals",
+        "get_approval_stats",
+    }
+)
+
+
+# Their own few threads, so a slow read that outlives its caller's timeout
+# holds one of these and its database connection, not a thread the rest of
+# the app shares. A read waiting for a free thread is dropped when its caller
+# gives up.
+_READ_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tool-read")
+
+
+async def _run_read(fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+    call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
+    return await asyncio.get_running_loop().run_in_executor(_READ_POOL, call)
+
 
 # Returns (result, handled). handled is False only when the name is no backend
 # tool at all, which is the caller's cue to try MCP.
@@ -1502,6 +1534,9 @@ async def execute_backend_tool(
             **{k: args.get(k) for k in fields}, registry=registry
         )
         return saved, True
+
+    if tool_name in _READS:
+        return await _run_read(globals()[tool_name], **args), True
 
     if tool_name in _OWNED:
         result = globals()[tool_name](**args)
