@@ -129,6 +129,8 @@ export function rootCauseSteps(entries: RootCauseEntry[]): Step[] {
  *  which calls followed but none of them failed is done, whatever kind of run drew it. */
 export function stepMark(step: Step): Mark {
   if (step.calls === null) return 'done'
+  // a root-cause search is its one call, so any failure of it, a timeout too, fails the step
+  if (step.entry && step.calls.some((c) => c.failure !== null)) return 'failed'
   let caution = false
   for (const call of step.calls) {
     if (call.failure !== null && call.failure !== 'timeout') return 'failed'
@@ -216,7 +218,7 @@ export function CallLine({ call }: { call: CallRow }) {
   const meta = [rows, call.length === null ? null : `${call.length.toLocaleString()} chars`, call.durationMs === null ? null : fmtDuration(call.durationMs)]
   return (
     <span className="flex items-start gap-2 text-[12px] leading-[1.45] text-[var(--tx1)]">
-      <span className="inline-flex shrink-0 pt-0.5" style={{ color }}><Icon name={call.failure === null && !command ? 'check' : 'close'} size={12} /></span>
+      <span className="inline-flex shrink-0 pt-0.5" style={{ color }}><Icon name={command ? 'alert' : call.failure === null ? 'check' : 'close'} size={12} /></span>
       <span className="min-w-0 break-words">
         <span className="font-mono">{call.tool}</span>
         {meta.filter(Boolean).map((m) => <span key={m} className="text-[var(--tx2)]"> · {m}</span>)}
