@@ -136,6 +136,10 @@ or MCP server outside the declaration against the declaration, with numbers:
 "acted as <principal>, not among its declared identities, 14 calls between
 <first> and <last>".
 
+An agent the site does not declare, when the site declares at least one, is
+raised as a Finding by the Distil after your run, once per agent. Report it
+as undeclared, with what you saw it do; do not file a Finding for it.
+
 **Injection verdicts.** Vigil never reads content to find prompt injection. It
 reads the verdicts a site's guardrail, gateway filter or evaluator already
 wrote -- and only their metadata.
