@@ -1,7 +1,8 @@
-"""Today's finding arrivals, grouped by source.
+"""Finding arrivals in a count range, grouped by source.
 
-Overview and the Triage strip both call this. "Today" is the UTC calendar
-day on the naive timestamps ``utcnow()`` already writes.
+Overview and the Triage strip both call this. "today" is the UTC calendar
+day and "24h" the rolling ``[now - 24h, now)``, both on the naive timestamps
+``utcnow()`` already writes.
 """
 
 from __future__ import annotations
@@ -24,10 +25,35 @@ def utc_day_bounds(day: Optional[date] = None) -> tuple[datetime, datetime]:
     return start, start + timedelta(days=1)
 
 
-def arrivals_today_by_source(
-    day: Optional[date] = None, *, all_time: bool = False
-) -> list[dict]:
-    """Findings with ``created_at`` on that day, or ever with ``all_time``, grouped by ``data_source``.
+# ``[start, end)`` a count is bounded to; None counts every row.
+Window = Optional[tuple[datetime, datetime]]
+
+
+def range_window(range: str, now: Optional[datetime] = None) -> Window:
+    """The window for a count range: ``today``, ``24h``, or None for ``all``."""
+    if range == "all":
+        return None
+    if now is None:
+        now = utcnow()
+    now = now.replace(tzinfo=None)
+    if range == "24h":
+        return now - timedelta(hours=24), now
+    return utc_day_bounds(now.date())
+
+
+def window_fields(range: str, window: Window) -> dict:
+    """The payload keys naming a ``24h`` window, ISO UTC; empty for the others."""
+    if range != "24h" or window is None:
+        return {}
+    start, end = window
+    return {
+        "window_start": start.isoformat() + "Z",
+        "window_end": end.isoformat() + "Z",
+    }
+
+
+def arrivals_today_by_source(window: Window) -> list[dict]:
+    """Findings with ``created_at`` in ``window`` (ever when None), grouped by ``data_source``.
 
     An enabled federation source with no arrivals is still a source, at
     zero. The group-by alone would drop it.
@@ -35,8 +61,8 @@ def arrivals_today_by_source(
     db = get_db_manager()
     with db.session_scope() as session:
         query = session.query(Finding.data_source, func.count(Finding.finding_id))
-        if not all_time:
-            start, end = utc_day_bounds(day)
+        if window is not None:
+            start, end = window
             query = query.filter(Finding.created_at >= start, Finding.created_at < end)
         grouped = query.group_by(Finding.data_source).all()
         enabled = {

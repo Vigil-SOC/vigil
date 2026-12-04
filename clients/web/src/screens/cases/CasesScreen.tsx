@@ -253,7 +253,7 @@ export default function CasesScreen({ setViewFull, viewFull, openCase, caseSeed,
       needsYou: searchParams.get('needs_you') === '1',
       working: searchParams.get('working') === '1',
       closedBy: isClosedBy(closedBy) ? closedBy : '',
-      alertsFrom: alertsFrom === 'today' || alertsFrom === 'all' ? alertsFrom : '',
+      alertsFrom: alertsFrom === '24h' || alertsFrom === 'today' || alertsFrom === 'all' ? alertsFrom : '',
       assignee: searchParams.get('owner') ?? '',
       unassigned: searchParams.get('unassigned') === '1',
     }
@@ -589,7 +589,7 @@ function CasesTable({
               <FilterChip
                 list
                 active
-                label={filters.alertsFrom === 'today' ? 'Holds alerts from today' : 'Holds alerts from any day'}
+                label={filters.alertsFrom === 'all' ? 'Holds alerts from any day' : filters.alertsFrom === 'today' ? 'Holds alerts from today' : 'Holds alerts from the last 24 hours'}
                 count={<Icon name="close" size={11} />}
                 title="Remove this filter"
                 onClick={() => setFilters({ alertsFrom: '' })}
