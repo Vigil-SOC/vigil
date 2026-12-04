@@ -1935,37 +1935,49 @@ class Orchestrator:
 
                     # Dump dicts carry "+00:00" strings; `now` is naive UTC.
                     last_activity = _as_naive_utc(inv_dict.get("last_activity_at"))
+                    started_at = _as_naive_utc(
+                        inv_dict.get("started_at")
+                    ) or _as_naive_utc(inv_dict.get("created_at"))
+                    age = (now - started_at).total_seconds() if started_at else 0.0
+                    max_runtime = inv_dict.get("max_runtime_seconds")
+                    if max_runtime is None:
+                        max_runtime = self._max_runtime()
+                    # Grace lets the worker's own wall refusal end the run first.
+                    ceiling = max_runtime + self.config.stale_threshold
                     if last_activity:
                         idle_seconds = (now - last_activity).total_seconds()
                         if idle_seconds > self.config.stale_threshold:
-                            logger.warning(
-                                "supervisor.kill stale inv_id=%s idle_s=%.0f "
-                                "iteration=%s current_activity=%r cost_usd=%.4f "
-                                "stale_threshold=%s",
-                                inv_id,
-                                idle_seconds,
-                                inv_dict.get("iteration_count"),
-                                inv_dict.get("current_activity"),
-                                inv_dict.get("cost_usd", 0.0),
-                                self.config.stale_threshold,
+                            await self._kill_stuck(
+                                inv_dict,
+                                "stale",
+                                "Stale: no activity",
+                                f"was idle for {idle_seconds:.0f}s",
+                                idle_s=idle_seconds,
                             )
-                            self._update_investigation_status(
-                                inv_id, "failed", "Stale: no activity"
-                            )
-                            self.stats["stuck_agents_killed"] += 1
-                            if _stuck_agents is not None:
-                                _stuck_agents.add(1)
-                            self._send_notification(
-                                inv_id,
-                                "agent_stuck",
-                                f"Agent stuck: {inv_id}",
-                                f"Agent for investigation {inv_id} was idle for {idle_seconds:.0f}s and has been terminated.",
-                                priority="high",
-                            )
-                            await self._send_slack_for_notification(
-                                f"Agent stuck: {inv_id}",
-                                f"Agent idle for {idle_seconds:.0f}s, terminated.",
-                            )
+                            continue
+                    # A run that never reported: nothing ever moved last_activity_at.
+                    elif age > self.config.stale_threshold:
+                        await self._kill_stuck(
+                            inv_dict,
+                            "never_reported",
+                            "Stale: no activity since start",
+                            f"never reported in {age:.0f}s since start",
+                            age_s=age,
+                        )
+                        continue
+                    # The reconcile heartbeat keeps a hung ledgered run "fresh";
+                    # its runtime ceiling is what catches it.
+                    if age > ceiling:
+                        await self._kill_stuck(
+                            inv_dict,
+                            "runtime",
+                            f"Runtime ceiling exceeded: {age:.0f}s > "
+                            f"{max_runtime}s max runtime",
+                            f"ran {age:.0f}s, past its {max_runtime}s runtime ceiling",
+                            age_s=age,
+                            ceiling_s=ceiling,
+                        )
+                        continue
 
                     cost = inv_dict.get("cost_usd", 0.0)
                     max_cost = inv_dict.get("max_cost_usd")
@@ -2230,7 +2242,7 @@ class Orchestrator:
             )
             return
 
-        self._update_investigation_status(inv_id, "executing")
+        self._update_investigation_status(inv_id, "executing", started=True)
         logger.info("enqueued investigation %s as run %s", inv_id, run_id)
 
         # After the real run is queued and its row says so: a shadow that fails
@@ -3117,6 +3129,48 @@ class Orchestrator:
             )
             return InvestigationSchema.dump(inv) if inv else None
 
+    # Ends an executing row the supervisor judged stuck, and asks its run to stop
+    # so a wedged worker stops spending (a no-op for a run with no ledger).
+    async def _kill_stuck(
+        self, inv_dict: Dict, kind: str, reason: str, detail: str, **facts: float
+    ) -> None:
+        inv_id = inv_dict["investigation_id"]
+        logger.warning(
+            "supervisor.kill %s inv_id=%s %s iteration=%s current_activity=%r "
+            "cost_usd=%.4f stale_threshold=%s",
+            kind,
+            inv_id,
+            " ".join(f"{k}={v:.0f}" for k, v in facts.items()),
+            inv_dict.get("iteration_count"),
+            inv_dict.get("current_activity"),
+            inv_dict.get("cost_usd") or 0.0,
+            self.config.stale_threshold,
+        )
+        # Ended by someone else since the row was read: not ours to stop.
+        if self._update_investigation_status(inv_id, "failed", reason) != "executing":
+            return
+        from core.workflows.run_cancel import stop_run
+
+        try:
+            await asyncio.to_thread(
+                stop_run, run_id_for(inv_id), reason, "orchestrator"
+            )
+        except Exception:  # noqa: BLE001 - the row is already ended
+            logger.exception("could not stop run for %s", inv_id)
+        self.stats["stuck_agents_killed"] += 1
+        if _stuck_agents is not None:
+            _stuck_agents.add(1)
+        self._send_notification(
+            inv_id,
+            "agent_stuck",
+            f"Agent stuck: {inv_id}",
+            f"Agent for investigation {inv_id} {detail} and has been terminated.",
+            priority="high",
+        )
+        await self._send_slack_for_notification(
+            f"Agent stuck: {inv_id}", f"Agent {detail}, terminated."
+        )
+
     # Returns the status the row had, or None when it was not read. Activity is
     # the park reason a paused row shows; any other status clears it.
     def _update_investigation_status(
@@ -3125,6 +3179,7 @@ class Orchestrator:
         status: str,
         notes: Optional[str] = None,
         activity: Optional[str] = None,
+        started: bool = False,
     ) -> Optional[str]:
         try:
             from core.storage.connection import get_db_manager
@@ -3150,6 +3205,10 @@ class Orchestrator:
                         inv.last_error = notes
                 if status == "completed":
                     inv.completed_at = utcnow()
+                # First enqueue only: a re-enqueue or resume keeps the run's clock,
+                # as the worker's wall budget does.
+                if started and inv.started_at is None:
+                    inv.started_at = utcnow()
                 # Counted on the transition only, so a second kill of the same
                 # row (stale and budget in one tick) adds nothing.
                 newly_failed = (
