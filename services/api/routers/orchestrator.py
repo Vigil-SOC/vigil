@@ -521,6 +521,7 @@ def kill_investigation(investigation_id: str):
                     "status": "failed",
                     "current_activity": None,
                     "master_review_notes": "Manually killed by user",
+                    "completed_at": utcnow(),
                 },
                 synchronize_session=False,
             )
