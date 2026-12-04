@@ -26,6 +26,7 @@ it done when it is not.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import uuid
 from dataclasses import dataclass
@@ -844,7 +845,136 @@ async def distil_once(limit: int = DEFAULT_BATCH) -> Dict[str, int]:
         for name in ("sightings", "verdicts", "gaps"):
             written[name] += counts[name]
 
+    # After the writes and on every tick, so a Finding that failed to file is
+    # filed on a later one without reopening a marker. Never fails the tick.
+    try:
+        written["undeclared_agents"] = await asyncio.to_thread(raise_undeclared_agents)
+    except Exception:
+        logger.error("Distil could not raise undeclared agents", exc_info=True)
+        written["undeclared_agents"] = 0
+
     return written
+
+
+UNDECLARED_AGENT_SOURCE = "undeclared-agent"
+# How many hunts and source systems one Finding's body names.
+_UNDECLARED_EVIDENCE_CAP = 10
+
+# Kept hunt Sightings of ``agent:`` keys, read as the site's agents read reads
+# them: memory seen only through a restricted Case is left out.
+_AGENT_SIGHTINGS = """
+    SELECT s.entity_key, s.investigation_id, s.source_system, s.hit_count,
+           s.first_seen, s.last_seen, m.origin_run_id
+    FROM episodic_sightings AS s
+    LEFT JOIN episodic_distil_markers AS m
+           ON m.investigation_kind = s.investigation_kind
+          AND m.investigation_id = s.investigation_id
+    WHERE s.entity_key LIKE 'agent:%'
+      AND s.investigation_kind = 'hunt'
+      AND {offered}
+    ORDER BY s.entity_key, s.concluded_at, s.id
+"""
+
+
+def _undeclared_external_id(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def raise_undeclared_agents() -> int:
+    """File one ``undeclared-agent`` Finding per sighted agent the site does not
+    declare (#5661). Returns how many were filed.
+
+    Only when the applied site declares at least one agent: declaring one is
+    the operator opting in to "everything else is unsanctioned". Matching is
+    ``core.site``'s, the rule the Site card's agents read marks ``undeclared``
+    with. The ``(data_source, external_id)`` dedupe makes it once per agent,
+    ever, and filing again after a failure safe.
+    """
+    from core.ingestion.ingestion_service import IngestionService, _content_finding_id
+    from core.memory.recall import _OFFERED
+    from core.site import applied_site, declared, selector_matches
+    from core.storage.models import Finding
+
+    row = applied_site()
+    agents = (row.get("items") or {}).get("agents") or [] if declared(row) else []
+    selectors = [s for agent in agents for s in agent.get("selectors") or []]
+    if not selectors:
+        return 0
+
+    with unit_of_work() as session:
+        rows = session.execute(
+            text(_AGENT_SIGHTINGS.format(offered=_OFFERED.format(alias="s"))),
+            {"own_case": None},
+        ).all()
+        seen: Dict[str, List[Any]] = {}
+        for r in rows:
+            if not any(selector_matches(s, r.entity_key) for s in selectors):
+                seen.setdefault(r.entity_key, []).append(r)
+        if not seen:
+            return 0
+        ids = {_undeclared_external_id(k): k for k in seen}
+        filed = {
+            eid
+            for (eid,) in session.query(Finding.external_id).filter(
+                Finding.data_source == UNDECLARED_AGENT_SOURCE,
+                Finding.external_id.in_(list(ids)),
+            )
+        }
+    todo = [(eid, key) for eid, key in ids.items() if eid not in filed]
+    if not todo:
+        return 0
+
+    service = IngestionService()
+    count = 0
+    for external_id, key in todo:
+        name = key.partition(":")[2]
+        evidence = seen[key]
+        lines = [
+            f"Hunts saw AI agent {name!r} acting in the estate, and no agent the "
+            "site declares matches it.",
+            "",
+            "Evidence:",
+            *(
+                f"- hunt {e.investigation_id}"
+                + (f" (run {e.origin_run_id})" if e.origin_run_id else "")
+                + f": {e.hit_count} hit(s) in {e.source_system},"
+                f" {e.first_seen.isoformat()} to {e.last_seen.isoformat()}"
+                for e in evidence[:_UNDECLARED_EVIDENCE_CAP]
+            ),
+        ]
+        if len(evidence) > _UNDECLARED_EVIDENCE_CAP:
+            lines.append(f"- and {len(evidence) - _UNDECLARED_EVIDENCE_CAP} more")
+        lines += [
+            "",
+            "Declare it in the site's agents list if it is sanctioned, or close "
+            "its Case as a false positive (expected activity) so later hunts "
+            "recall that.",
+        ]
+        try:
+            ok = service.ingest_finding(
+                {
+                    "finding_id": _content_finding_id(
+                        f"{UNDECLARED_AGENT_SOURCE}:{external_id}"
+                    ),
+                    "external_id": external_id,
+                    "data_source": UNDECLARED_AGENT_SOURCE,
+                    "timestamp": min(e.first_seen for e in evidence).isoformat(),
+                    "severity": "medium",
+                    "title": f"Undeclared AI agent {name} acting in the estate",
+                    "description": "\n".join(lines),
+                    # The bare name: every reader prefixes it with entity_key.
+                    "entity_context": {"agents": [name]},
+                }
+            )
+        except Exception:  # noqa: BLE001 - retried next tick
+            logger.error("Distil could not file %s", key, exc_info=True)
+            continue
+        if ok:
+            count += 1
+            logger.info("Distil raised undeclared agent %s", key)
+        else:
+            logger.error("Distil could not file %s; retrying next tick", key)
+    return count
 
 
 async def write_with_retry(
@@ -974,6 +1104,7 @@ __all__: Sequence[str] = (
     "clear_investigation",
     "distil_once",
     "pending",
+    "raise_undeclared_agents",
     "record_failure",
     "write_distil",
     "write_marker",
