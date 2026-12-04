@@ -27,12 +27,19 @@ from mcp.server.models import InitializationOptions
 from core.integrations._base.config import missing, resolve
 from core.integrations._base.search_params import timestamp_filter, validate_time_range
 from core.integrations._base.tool_result import run_tool
-from core.integrations.elastic.client import ElasticService
+from core.integrations.elastic.client import ElasticService, search_failure
 from core.integrations.elastic.descriptor import ELASTIC, ELASTIC_REQUIRED
 
 logger = logging.getLogger(__name__)
 _elastic_service = None
 _config_failed = False
+
+
+INDEX_DESC = (
+    "An index, data stream, or wildcard pattern the configured user can read "
+    "(e.g. logs-*). Omit it to search the configured default. A hunt's "
+    "data_domains / source_system names are evidence labels, not index names."
+)
 
 
 def result(data):
@@ -109,10 +116,7 @@ async def handle_list_tools():
                         "description": "Elasticsearch aggregations object, sent as the "
                         "request's aggs; the result carries them under aggregations.",
                     },
-                    "index": {
-                        "type": "string",
-                        "description": "Target index (default: configured alert index)",
-                    },
+                    "index": {"type": "string", "description": INDEX_DESC},
                     "time_range": {
                         "type": "string",
                         "description": "Relative time range, e.g. '24h', '7d'",
@@ -147,7 +151,7 @@ async def handle_list_tools():
                         "enum": ["ip", "hash", "username", "hostname"],
                     },
                     "ioc_value": {"type": "string"},
-                    "index": {"type": "string"},
+                    "index": {"type": "string", "description": INDEX_DESC},
                     "hours": {"type": "integer", "default": 24},
                 },
                 "required": ["ioc_type", "ioc_value"],
@@ -210,14 +214,19 @@ def _json_arg(value):
     return json.loads(value) if isinstance(value, str) else value
 
 
+def _bad_json(arg: str, exc: json.JSONDecodeError):
+    # e.g. "query: Expecting ',' delimiter: line 1 column 42 (char 41)"
+    return result({"error": f"Invalid JSON in {arg}: {exc}"})
+
+
 async def _field_names(svc, args: dict):
     """Names-only mode: the mapping's field names and types, no documents."""
     fields = args.get("fields")
     try:
         if isinstance(fields, str) and fields.lstrip()[:1] == "[":
             fields = json.loads(fields)
-    except json.JSONDecodeError:
-        return result({"error": "Invalid JSON in fields"})
+    except json.JSONDecodeError as exc:
+        return _bad_json("fields", exc)
     if isinstance(fields, str):
         fields = [f.strip() for f in fields.split(",") if f.strip()]
     if (
@@ -248,13 +257,19 @@ async def _search_logs(svc, args: dict):
         return await _field_names(svc, args)
     try:
         query = _json_arg(args.get("query", {"match_all": {}}))
-        fields = args.get("fields")
-        # A bare field name is not JSON; anything else that is a string should be.
-        if isinstance(fields, str) and fields.lstrip()[:1] in ("[", "{"):
+    except json.JSONDecodeError as exc:
+        return _bad_json("query", exc)
+    fields = args.get("fields")
+    # A bare field name is not JSON; anything else that is a string should be.
+    if isinstance(fields, str) and fields.lstrip()[:1] in ("[", "{"):
+        try:
             fields = json.loads(fields)
+        except json.JSONDecodeError as exc:
+            return _bad_json("fields", exc)
+    try:
         aggs = _json_arg(args.get("aggs"))
-    except json.JSONDecodeError:
-        return result({"error": "Invalid JSON in query, fields or aggs"})
+    except json.JSONDecodeError as exc:
+        return _bad_json("aggs", exc)
 
     max_results = args.get("max_results")
     # Models send whole request bodies; no query clause type is named "query",
@@ -304,7 +319,8 @@ async def _search_logs(svc, args: dict):
         aggs=aggs,
     )
     if data is None:
-        return result({"error": "Search failed"})
+        index = args.get("index") or svc.index_pattern
+        return result(search_failure(svc.last_search_error, index, svc.index_pattern))
 
     hits = data.get("hits", {})
     out = {
@@ -336,7 +352,11 @@ async def _search_by_ioc(svc, args: dict):
 
     data = await fn(ioc_value, index=index, hours=hours)
     if data is None:
-        return result({"error": "Search failed"})
+        return result(
+            search_failure(
+                svc.last_search_error, index or svc.index_pattern, svc.index_pattern
+            )
+        )
 
     hits = data.get("hits", {})
     return result(

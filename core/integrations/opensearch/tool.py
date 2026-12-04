@@ -27,11 +27,19 @@ from mcp.server.models import InitializationOptions
 from core.integrations._base.config import missing, resolve
 from core.integrations._base.search_params import timestamp_filter, validate_time_range
 from core.integrations._base.tool_result import run_tool
+from core.integrations.elastic.client import search_failure
 from core.integrations.opensearch.client import LOG_INDICES, OpenSearchService
 from core.integrations.opensearch.descriptor import OPENSEARCH, OPENSEARCH_REQUIRED
 
 logger = logging.getLogger(__name__)
 _opensearch_service = None
+
+
+INDEX_DESC = (
+    "An index, data stream, or wildcard pattern the configured user can read "
+    "(e.g. logs-*). Omit it to search all non-system indices. A hunt's "
+    "data_domains / source_system names are evidence labels, not index names."
+)
 
 
 def result(data):
@@ -80,10 +88,7 @@ async def handle_list_tools():
                         "type": "string",
                         "description": "OpenSearch query DSL as a JSON string",
                     },
-                    "index": {
-                        "type": "string",
-                        "description": "Target index (default: all non-system indices)",
-                    },
+                    "index": {"type": "string", "description": INDEX_DESC},
                     "time_range": {
                         "type": "string",
                         "description": "Relative time range, e.g. '24h', '7d'",
@@ -108,7 +113,7 @@ async def handle_list_tools():
                         "enum": ["ip", "hash", "username", "hostname"],
                     },
                     "ioc_value": {"type": "string"},
-                    "index": {"type": "string"},
+                    "index": {"type": "string", "description": INDEX_DESC},
                     "hours": {"type": "integer", "default": 24},
                 },
                 "required": ["ioc_type", "ioc_value"],
@@ -162,8 +167,8 @@ async def _search_logs(svc, args: dict):
     query_str = args.get("query", '{"match_all": {}}')
     try:
         query = json.loads(query_str) if isinstance(query_str, str) else query_str
-    except json.JSONDecodeError:
-        return result({"error": "Invalid JSON in query parameter"})
+    except json.JSONDecodeError as exc:
+        return result({"error": f"Invalid JSON in query: {exc}"})
 
     time_range = validate_time_range(args.get("time_range", "24h"))
     wrapped = {
@@ -175,13 +180,14 @@ async def _search_logs(svc, args: dict):
         }
     }
 
+    index = args.get("index") or LOG_INDICES
     data = await svc.search(
         query=wrapped,
-        index=args.get("index") or LOG_INDICES,
+        index=index,
         size=min(args.get("max_results", 100), 500),
     )
     if data is None:
-        return result({"error": "Search failed"})
+        return result(search_failure(svc.last_search_error, index, LOG_INDICES))
 
     hits = data.get("hits", {})
     return result(
@@ -212,7 +218,9 @@ async def _search_by_ioc(svc, args: dict):
 
     data = await fn(ioc_value, index=index, hours=hours)
     if data is None:
-        return result({"error": "Search failed"})
+        return result(
+            search_failure(svc.last_search_error, index or LOG_INDICES, LOG_INDICES)
+        )
 
     hits = data.get("hits", {})
     return result(
