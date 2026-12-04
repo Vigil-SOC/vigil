@@ -205,6 +205,24 @@ MAX_OPEN_LINKS = (
 )
 
 
+# Whether an investigation's case is restricted, for a forward no reader check
+# can gate. Unreadable counts as restricted: a missed post beats a leaked one.
+def _on_restricted_case(inv_id: str) -> bool:
+    from core.auth.permissions import case_restricted
+    from core.storage.models import Case
+
+    try:
+        with get_db_manager().session_scope() as session:
+            inv = (
+                session.query(Investigation).filter_by(investigation_id=inv_id).first()
+            )
+            case = session.get(Case, inv.case_id) if inv and inv.case_id else None
+            return case_restricted(case)
+    except Exception:  # noqa: BLE001
+        logger.warning("could not read the case of %s", inv_id, exc_info=True)
+        return True
+
+
 # related_to: the type the case screen labels and an analyst's link defaults to.
 def _link_cases(case_a: str, case_b: str, notes: str) -> None:
     from core.auth.permissions import builtin_reader
@@ -1159,10 +1177,8 @@ class Orchestrator:
             for row in launchable:
                 # Read fresh: turning AutoOps off stops the next launch, not the next tick.
                 self._sync_enabled_from_db()
-                if (
-                    not self._enabled
-                    or self._running() >= self.config.max_concurrent_agents
-                ):
+                cap = self._max_agents()
+                if not self._enabled or self._running(cap) >= cap:
                     break
                 is_schedule = row.get("kind") == "schedule"
                 # Skipped, not a break: rows behind it may be detections.
@@ -1861,10 +1877,8 @@ class Orchestrator:
                 continue
             # Read fresh: the loop outlives the switch, so off stops the next enqueue.
             self._sync_enabled_from_db()
-            if (
-                not self._enabled
-                or self._running() >= self.config.max_concurrent_agents
-            ):
+            cap = self._max_agents()
+            if not self._enabled or self._running(cap) >= cap:
                 return
 
             self._update_investigation_status(inv_id, "assigned")
@@ -1906,6 +1920,7 @@ class Orchestrator:
                             priority="high",
                         )
                         await self._send_slack_for_notification(
+                            w_inv_id,
                             f"Approval required: {w_inv_id}",
                             f"Investigation {w_inv_id} is paused pending human approval.",
                         )
@@ -2026,21 +2041,22 @@ class Orchestrator:
         except Exception as e:
             # Unknown reads as full: a failed count must not lift the cap.
             logger.error("Failed to count in-flight investigations: %s", e)
-            return self.config.max_concurrent_agents
+            return self._max_agents()
 
-    def _running(self) -> int:
+    def _running(self, cap: int | None = None) -> int:
         """Rows holding a slot by actually running, for admission checks.
 
         `assigned` rows are excluded: resuming one does not change its
         in-flight count, so gating pickup or intake on `_in_flight()` lets
-        stranded `assigned` rows hold every slot forever (#1874).
+        stranded `assigned` rows hold every slot forever (#1874). ``cap`` is
+        the gate's own read of the cap, so a failure doesn't read it again.
         """
         try:
             return _count_investigations_running()
         except Exception as e:
             # Unknown reads as full: a failed count must not lift the cap.
             logger.error("Failed to count running investigations: %s", e)
-            return self.config.max_concurrent_agents
+            return self._max_agents() if cap is None else cap
 
     # A run belongs to the worker, so nothing here stops one. The record is marked
     # and the run finishes or hits its ceiling; reaping a stalled worker is #633.
@@ -2431,7 +2447,7 @@ class Orchestrator:
         title = f"Run paused: {inv_id}"
         body = f"Investigation {inv_id} is paused and waiting on a person: {reason}"
         self._send_notification(inv_id, "run_paused", title, body, priority="high")
-        await self._send_slack_for_notification(title, body)
+        await self._send_slack_for_notification(inv_id, title, body)
 
     # The heartbeat. A failure here is logged loudly on purpose (#147): swallowed
     # quietly, last_activity_at stops moving and the supervisor stale-kills a run
@@ -2530,6 +2546,11 @@ class Orchestrator:
     def _hourly_cost_limit(self) -> float:
         return self._live_setting(
             "max_total_hourly_cost", float, self.config.max_total_hourly_cost
+        )
+
+    def _max_agents(self) -> int:
+        return self._live_setting(
+            "max_concurrent_agents", int, self.config.max_concurrent_agents
         )
 
     def _max_cost(self) -> float:
@@ -2678,7 +2699,8 @@ class Orchestrator:
 
         launched = 0
         for item in await asyncio.to_thread(due):
-            if self._running() >= self.config.max_concurrent_agents:
+            cap = self._max_agents()
+            if self._running(cap) >= cap:
                 break
             if self._hourly_budget_exhausted():
                 break
@@ -2892,11 +2914,15 @@ class Orchestrator:
             logger.error(f"Failed to create notification for {inv_id}: {e}")
 
     async def _send_slack_for_notification(
-        self, title: str, message: str, severity: str = "high"
+        self, inv_id: str, title: str, message: str, severity: str = "high"
     ):
         """Optionally forward urgent notifications to Slack."""
         try:
             if get_settings().daemon_slack_enabled is not True:
+                return
+            # No reader check is possible on a channel: a restricted case's
+            # notices stay on its readers' bell (#4357).
+            if await asyncio.to_thread(_on_restricted_case, inv_id):
                 return
             # resolve returns secrets even when the integration is disabled.
             if not is_integration_enabled("slack"):
@@ -3168,7 +3194,7 @@ class Orchestrator:
             priority="high",
         )
         await self._send_slack_for_notification(
-            f"Agent stuck: {inv_id}", f"Agent {detail}, terminated."
+            inv_id, f"Agent stuck: {inv_id}", f"Agent {detail}, terminated."
         )
 
     # Returns the status the row had, or None when it was not read. Activity is

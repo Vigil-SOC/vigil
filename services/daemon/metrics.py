@@ -369,11 +369,15 @@ def _orchestrator_capacity(orchestrator: Any) -> Dict[str, int]:
     """
     if orchestrator is None:
         return {"max_concurrent_agents": 0, "free_slots": 0}
+    # The live cap, as admission reads it, so free slots don't lag a saved change.
+    live = getattr(orchestrator, "_max_agents", None)
     cap = int(
-        getattr(getattr(orchestrator, "config", None), "max_concurrent_agents", 0)
+        live()
+        if callable(live)
+        else getattr(getattr(orchestrator, "config", None), "max_concurrent_agents", 0)
     )
     running = getattr(orchestrator, "_running", None)
-    held = running() if callable(running) else cap
+    held = running(cap) if callable(running) else cap
     return {"max_concurrent_agents": cap, "free_slots": max(0, cap - int(held))}
 
 

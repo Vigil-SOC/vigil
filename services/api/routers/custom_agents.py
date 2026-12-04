@@ -3,8 +3,7 @@
 An operator agent is read, saved and deleted through /api/v1/agents. Here: the
 tool catalogue the drawer's needs picker reads, drafting a manifest from plain
 English, investigate's plugin file as a starting point, the check a save runs,
-forking a built-in's manifest into one of its own, and trying an unsaved
-manifest on a past case or alert.
+and trying an unsaved manifest on a past case or alert.
 """
 
 import logging
@@ -14,7 +13,6 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core.agents.agent_ai_generator import AgentAIGenerator
-from core.agents.builtins import builtin_manifests
 from core.agents.custom_agent_service import CustomAgentService, start_try
 from core.agents.operator_manifest import CheckUnavailable, ManifestRefused
 from core.auth import tool_principal
@@ -42,7 +40,7 @@ ROUTER_META = RouterMeta(
 )
 service = CustomAgentService()
 
-# A fork stores a manifest that runs load. Drafting does not save; both are automation.
+# The builder's helpers shape what runs load: automation.write, though most save nothing.
 _SETTINGS_WRITE = [permission_gate("automation.write")]
 router.dependencies.append(permission_gate("automation.read"))
 
@@ -219,28 +217,6 @@ async def generate_custom_agent(
             detail=result.get("error") or "Agent generation failed",
         )
     return {"manifest": result["manifest"]}
-
-
-@router.post(
-    "/agents/{source_agent_id}/fork", status_code=201, dependencies=_SETTINGS_WRITE
-)
-def fork_agent(
-    source_agent_id: str,
-    current_user: User = Depends(get_current_active_user),
-) -> Dict[str, Any]:
-    """Fork a built-in into an operator manifest under ``custom-<id>``.
-
-    The built-in's manifest text, with only its id rewritten: placeholders and
-    comments survive. The built-in itself never changes.
-    """
-    text = builtin_manifests().get(source_agent_id)
-    if text is None:
-        raise HTTPException(
-            status_code=404, detail=f"Built-in agent not found: {source_agent_id}"
-        )
-    return service.fork_builtin(
-        source_agent_id, text, changed_by=str(current_user.user_id)
-    )
 
 
 class TryAgentRequest(BaseModel):

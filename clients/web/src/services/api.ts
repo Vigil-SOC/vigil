@@ -690,8 +690,14 @@ export const agentsApi = {
   getAvailableTools: () => api.get('/agents/custom/_meta/tools'),
   // any agent, built-in or custom, with its prompt
   getAgent: (agent_id: string) => api.get(`/agents/agents/${agent_id}`),
-  // a built-in is never mutated; a fork stores it as a manifest under custom-<id>
-  forkAgent: (source_agent_id: string) => api.post<AgentManifest>(`/agents/${source_agent_id}/fork`),
+  // investigate's manifest under the first free custom-investigate[-n]; stores nothing
+  starterManifest: () => api.get<{ id: string; manifest: string }>('/agents/custom/_starter'),
+  // the check a save runs, each refusal and note a sentence to show as it is; stores nothing
+  checkManifest: (manifest: string) =>
+    api.post<{ ok: boolean; refusals: string[]; notes: string[] }>('/agents/custom/check', { manifest }),
+  // an unsaved manifest run on one case or one finding, never both; files nothing on it
+  tryManifest: (manifest: string, target: { case_id: string } | { finding_id: string }) =>
+    api.post<{ run_id: string }>('/agents/custom/try', { manifest, ...target }),
   // a draft manifest, checked as a PUT would be; a refused draft is a 422 with the reason
   generateManifest: (data: { description: string; current_draft?: string | null; feedback?: string }) =>
     api.post<{ manifest: string }>('/agents/custom/generate', data, { timeout: LLM_TIMEOUT }),
@@ -699,7 +705,7 @@ export const agentsApi = {
   // Operator agents are manifests (/api/v1/agents): read, PUT whole, delete.
   listManifests: () => api.get<Schema<'AgentManifestListResponse'>>('/v1/agents'),
   getManifest: (agent_id: string) => api.get<AgentManifest>(`/v1/agents/${agent_id}`),
-  putManifest: (agent_id: string, manifest: string) => api.put<AgentManifest>(`/v1/agents/${agent_id}`, { manifest }),
+  putManifest: (agent_id: string, manifest: string) => api.put<Schema<'AgentManifestSaveResponse'>>(`/v1/agents/${agent_id}`, { manifest }),
   deleteManifest: (agent_id: string) => api.delete(`/v1/agents/${agent_id}`),
 }
 

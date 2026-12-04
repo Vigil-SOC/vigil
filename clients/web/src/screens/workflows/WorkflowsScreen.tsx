@@ -4150,7 +4150,7 @@ const ASSIGNMENT_NOTE = 'Workflow runs use the investigation assignment in Setti
 function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; onToggled: () => void; openChat: ConsoleScreenProps['openChat'] }) {
   const { rows, phase, error, reload } = feed
   const [editId, setEditId] = useOpenItem('agent', 'agents')
-  const [creating, setCreating] = useState<false | 'blank' | 'describe'>(false)
+  const [creating, setCreating] = useState<false | 'blank' | 'describe' | 'starter'>(false)
   // a custom agent being copied: a new drawer opens on its manifest under a new id
   const [copyOf, setCopyOf] = useState<string | null>(null)
   const [deleteAgent, setDeleteAgent] = useState<AgentTemplate | null>(null)
@@ -4183,6 +4183,7 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
           {phase === 'ready' ? `${builtins.length} built-in agent${builtins.length === 1 ? '' : 's'} plus your own, each a manifest.` : 'Built-in agents plus your own, each a manifest.'}
         </span>
         <button className="ag-btn" title="Refresh" aria-label="Refresh" onClick={reload}><Icon name="refresh" /></button>
+        <button className="ag-btn" onClick={() => setCreating('starter')}><Icon name="copy" /> Start from the investigation agent</button>
         <button className="ag-btn" onClick={() => setCreating('describe')}><Icon name="sparkle" /> Describe a new agent</button>
         <button className="ag-btn primary" onClick={() => setCreating('blank')}><Icon name="plus" /> New agent</button>
       </div>
@@ -4208,7 +4209,7 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
             ) : (
               <span className="row-act">
                 <RunAgentButton agent={a} onRun={setRunAgent} />
-                <button title={`Open ${a.name} to fork it`} aria-label={`Open ${a.name}`} onClick={() => setEditId(a.handle)}><Icon name="fork" /></button>
+                <button title={`Open ${a.name}, read only`} aria-label={`Open ${a.name}`} onClick={() => setEditId(a.handle)}><Icon name="eye" /></button>
               </span>
             )}
           />
@@ -4218,11 +4219,12 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
 
       {(creating || editId) && (
         <AgentDrawer
-          key={editId ?? `new:${copyOf ?? ''}`} // a fork reopens as a fresh drawer on the new agent
+          key={editId ?? `new:${creating}:${copyOf ?? ''}`}
           agentId={editId}
           builtIn={builtinOpen}
           describe={creating === 'describe'}
           seedFrom={editId ? null : copyOf}
+          starter={!editId && creating === 'starter'}
           toolChanges={rows.find((a) => a.handle === editId)?.toolChanges}
           // offered while the agent is on: chat refuses one that is off
           onAsk={editOpen && (enabledNow[editOpen.handle] ?? editOpen.enabled) ? () => {
@@ -4230,10 +4232,8 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
             openChat(undefined, { agent: { id: editOpen.handle, name: editOpen.name } })
           } : undefined}
           onClose={() => { setEditId(null); setCreating(false); setCopyOf(null) }}
-          onSaved={(saved) => {
-            // a built-in's fork reopens on the new agent; any other save closes
-            setEditId(builtinOpen && saved.id ? saved.id : null); setCreating(false); setCopyOf(null); reload()
-          }}
+          // the drawer stays open on what the save noted; the list reads the agent again
+          onSaved={reload}
         />
       )}
       {deleteAgent && <AgentDeleteModal agent={deleteAgent} onClose={() => setDeleteAgent(null)} onDeleted={() => { setDeleteAgent(null); reload() }} />}
@@ -4344,7 +4344,7 @@ function AgentDeleteModal({ agent, onClose, onDeleted }: { agent: AgentTemplate;
   return (
     <Popup open onClose={onClose} title="Delete agent" width={460}>
       <div className="flex flex-col gap-3.5">
-        <p className="text-[13px] text-tx-2 leading-[1.5]">Delete <strong>{agent.name}</strong>? This cannot be undone. The built-in template it was forked from (if any) is unaffected.</p>
+        <p className="text-[13px] text-tx-2 leading-[1.5]">Delete <strong>{agent.name}</strong>? This cannot be undone. Built-in agents are unaffected.</p>
         {error && <div className="text-[12.5px]" style={{ color: 'var(--crit)' }}>{error}</div>}
         <div className="flex justify-end gap-2.5 pt-1">
           <button className="btn ghost" onClick={onClose}>Cancel</button>
