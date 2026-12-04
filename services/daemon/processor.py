@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import time
+from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from redis.exceptions import RedisError
@@ -25,6 +26,7 @@ from core.llm.outage import report_outage, report_recovered
 from core.llm.security import alert_text
 from core.redis_client import open_async_redis, redact_logged_text
 from core.response.config import applied_values
+from core.storage.intake_queue import finding_has_intake_row
 from core.storage.service import DAEMON_ENRICHMENT_KEYS
 from core.time import utcnow
 from services.daemon.probes import ACTIONS as TRIAGE_ACTIONS
@@ -45,6 +47,12 @@ _QUEUE_OUTAGE = "daemon-triage-queue"
 # for the cooldown so a backfill can't stampede a dead gateway. Findings still ingest.
 _ENRICH_BREAKER_THRESHOLD = 8
 _ENRICH_BREAKER_COOLDOWN = 120  # seconds
+
+# A finding whose triage failed waits before the backfill sweep retries it,
+# doubling per failure up to the ceiling. No attempt cap: an outage of any
+# length still heals, and daemon_enrich_backfill_max_age_hours ends retries.
+_TRIAGE_RETRY_BASE = 60  # seconds
+_TRIAGE_RETRY_CEILING = 4 * 3600  # seconds
 
 # Transient database outages: retry the store in place, then give up.
 # Not a re-queue — the dedup key is what lets a later poll try again.
@@ -73,6 +81,19 @@ TRIAGE_KEYS = (
 
 # What triage may decide. benign is a false positive.
 TRIAGE_VERDICTS = ("malicious", "suspicious", "benign", "undetermined")
+
+
+def _next_triage_retry(finding: Dict[str, Any]) -> Dict[str, Any]:
+    """Backoff state after a failed triage: one more attempt, a later next_at."""
+    prior = (
+        finding.get("triage_retry")
+        or (finding.get("ai_enrichment") or {}).get("triage_retry")
+        or {}
+    )
+    attempts = int(prior.get("attempts") or 0) + 1
+    delay = min(_TRIAGE_RETRY_BASE * 2 ** min(attempts - 1, 16), _TRIAGE_RETRY_CEILING)
+    next_at = utcnow() + timedelta(seconds=delay)
+    return {"attempts": attempts, "next_at": next_at.isoformat()}
 
 
 def _unbracket(value: str) -> str:
@@ -661,6 +682,8 @@ class FindingProcessor:
         is capped by the semaphore and short-circuited by the breaker; response
         evaluation always runs on whatever severity we have."""
         finding_id = finding.get("finding_id", "unknown")
+        # A backfill retry of a failed triage (the stored row carries the error).
+        retry = bool((finding.get("ai_enrichment") or {}).get("ai_triage_error"))
 
         auto_triage, auto_enrich = self.auto_triage, self.auto_enrich
         if auto_enrich and not self._enrichment_ready:
@@ -708,6 +731,16 @@ class FindingProcessor:
         # whatever triage did or failed to do above.
         if finding.get("data_source") == PROBE_DATA_SOURCE:
             return
+
+        # A retry that failed again changed nothing about the finding since it
+        # was offered, so it is not offered again (#5687) — the rule
+        # insert_not_offered applies. A retry that succeeded is re-evaluated.
+        if retry and not finding.get("ai_triage"):
+            try:
+                if await asyncio.to_thread(finding_has_intake_row, finding_id):
+                    return
+            except Exception as e:  # noqa: BLE001 - evaluate as before
+                logger.warning("Intake ledger check failed for %s: %s", finding_id, e)
 
         # Response evaluation always runs — even when enrichment is off or paused.
         try:
@@ -983,6 +1016,10 @@ class FindingProcessor:
             logger.error(f"AI triage error: {e}")
             finding["ai_triage_error"] = f"{type(e).__name__}: {e}"
 
+        if finding.get("ai_triage_error"):
+            finding["triage_retry"] = _next_triage_retry(finding)
+        else:
+            finding.pop("triage_retry", None)
         return finding
 
     async def _retry_citations(
