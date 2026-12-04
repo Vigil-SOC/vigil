@@ -38,7 +38,7 @@ def _data() -> Any:
     return get_database_data_service()
 
 
-def _check_named(case_id: str, restricted: bool) -> None:
+def check_named(case_id: str, restricted: bool) -> None:
     from core.auth.permissions import case_restricted, may_read_case
     from core.storage.models import Case
     from core.storage.unit_of_work import unit_of_work
@@ -111,7 +111,7 @@ def case_for_start(
     from core.cases.case_sla_service import case_title, open_case, open_case_holding
 
     if case_id := parameters.get("case_id"):
-        _check_named(case_id, restricted)
+        check_named(case_id, restricted)
         return case_id, None
 
     readers = reader_teams = None
