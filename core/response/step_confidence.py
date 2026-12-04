@@ -75,7 +75,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import re
 from typing import Any, Dict, Optional
 
 from sqlalchemy import Text, cast, func, or_, select
@@ -356,18 +355,17 @@ def _caught(session: Any, rule_id: Any, max_days: int) -> Dict[str, Any]:
 
 
 def _techniques(session: Any, finding_id: str) -> list:
-    """The finding's ATT&CK technique labels at parent level (tactic-name keys dropped)."""
+    """The finding's ATT&CK and ATLAS technique labels at parent level (tactic-name keys dropped)."""
     from core.detections.inventory.caught import _parent
     from core.storage.models import FindingMitrePrediction
+    from core.threat_intel.mitre_lookup import TECHNIQUE_ID
 
     labels = session.execute(
         select(FindingMitrePrediction.technique_id).where(
             FindingMitrePrediction.finding_id == finding_id
         )
     ).scalars()
-    return sorted(
-        {_parent(t) for t in labels if re.match(r"^\s*T\d{4}", t or "", re.I)}
-    )
+    return sorted({_parent(t) for t in labels if TECHNIQUE_ID.match((t or "").strip())})
 
 
 def _by_layer(
