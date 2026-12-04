@@ -82,6 +82,8 @@ export function investigateView(runId: string, events: readonly Envelope[]): Lea
           arguments: one.arguments,
           ...(one.class === undefined ? {} : { class: one.class }),
           ...(one.duration_ms === undefined ? {} : { duration_ms: one.duration_ms }),
+          // The Checked tab's alone: never a decision's rationale (#5664).
+          ...(one.reasoning === undefined ? {} : { reasoning: one.reasoning }),
         })),
       })),
       toolWords,

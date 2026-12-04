@@ -46,6 +46,8 @@ export interface Turn {
   content: string;
   tool_calls: readonly ToolCall[];
   tokens: TokenCounts;
+  // What a reasoning model reasoned before answering, when the gateway returned it as text.
+  reasoning?: string;
 }
 
 // Usage arrives before the stream ends, so a call that dies afterwards has still

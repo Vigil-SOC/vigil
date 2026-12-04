@@ -138,6 +138,9 @@ export interface CheckpointPayload {
   // harness raises checkpoints too, and its approval gate carries neither.
   raised_iteration?: number;
   context?: Record<string, unknown>;
+  // A tool approval's parking turn: what the model reasoned before asking, kept for the
+  // call the resumed run records once approved. Capped; never sent back to the model.
+  reasoning?: string;
 }
 
 // The one a resolution must answer for a run to go on -- the only question a
@@ -275,6 +278,9 @@ export interface CallPayload {
   class?: CallClass;
   // What the model said before asking, on the first call of its turn only.
   thought?: string;
+  // What a reasoning model reasoned on that turn, as the gateway returned it, on the same
+  // first call. Capped. Shown to a reader only: neither resume nor replay sends it back.
+  reasoning?: string;
   duration_ms?: number;
   // How many credentials were masked in result. Absent when there were none.
   redacted?: number;
@@ -304,6 +310,9 @@ export interface ConclusionPayload {
   capped: boolean;
   turns: number;
   cost_usd: number;
+  // What the model reasoned on the turn that answered, beside value and never inside it.
+  // An answer by tool keeps it on that call too.
+  reasoning?: string;
   // What the run could not settle, off the ledger: open questions, what its answer said it
   // could not settle, and every call the estate failed. Absent on older ledgers.
   declared_gaps?: {

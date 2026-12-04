@@ -22,7 +22,7 @@ import {
 import { ProviderError, stopCauseOf, type Message, type ToolCall, type ToolSchema, type Turn, type TurnRequest } from "./provider.js";
 import { assemble, canonical, DEFAULT_FOLD, prefixOf, renderFacts, withInstructions, windowCeiling, type FoldPolicy, type Prefix } from "./context.js";
 import { createHash } from "node:crypto";
-import { redactCredentials, scannerFor, scrub, wrap } from "./security.js";
+import { reasoned, redactCredentials, scannerFor, scrub, wrap } from "./security.js";
 import type { State } from "./seams.js";
 
 // Journaled from record without a checkpoint. An approvals entry would park
@@ -366,7 +366,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
           continue;
         }
         const gate = this.gate(tool, call.args, fold);
-        if (gate.kind === "park") return await this.park(gate.checkpoint_id, tool.id, call.args);
+        if (gate.kind === "park") return await this.park(gate.checkpoint_id, tool.id, call.args, turn.reasoning);
         if (gate.kind === "rejected") {
           yield* this.record(call, refused("a reviewer rejected this call"));
           continue;
@@ -655,6 +655,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
     const signal = this.cfg.signal ? { signal: this.cfg.signal } : {};
     const tool_calls: ToolCall[] = [];
     let content = "";
+    let reasoning = "";
     let billed = false;
     let settled = false;
     // Flagged between the record and the write, because those are two failures with
@@ -676,7 +677,10 @@ class Run<T, Kinds extends Record<string, unknown>> {
         else if (event.type === "text_delta") {
           content += event.text;
           yield event;
-        } else if (event.type === "reasoning_delta") yield event;
+        } else if (event.type === "reasoning_delta") {
+          reasoning += event.text;
+          yield event;
+        }
         else {
           billed = true;
           yield { type: "usage", payload: await settle(event.tokens) };
@@ -693,7 +697,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
       if (!settled) this.harness.budget.release();
     }
 
-    return { content, tool_calls };
+    return { content, tool_calls, ...(reasoning === "" ? {} : { reasoning }) };
   }
 
   private frame(request: Omit<TurnRequest, "signal">, tail: string | null): FrameSeen {
@@ -754,7 +758,9 @@ class Run<T, Kinds extends Record<string, unknown>> {
     await this.harness.state.append(to.run_id, [event]);
   }
 
-  private async park(checkpoint_id: string, tool: string, args: string): Promise<Outcome<T>> {
+  // The parking turn's reasoning goes on the checkpoint: the approved call is recorded by
+  // the resumed process, which never saw that turn.
+  private async park(checkpoint_id: string, tool: string, args: string, reasoning?: string): Promise<Outcome<T>> {
     const payload: CheckpointPayload = {
       checkpoint_id,
       checkpoint_class: TOOL_APPROVAL,
@@ -763,6 +769,8 @@ class Run<T, Kinds extends Record<string, unknown>> {
       // Carried onto the approval row, so the invoke door can require this
       // call and these arguments rather than any approved checkpoint.
       context: { tool, args },
+      // Not a conversation's: its reader saw the reasoning live, and chat keeps none (#5664).
+      ...(reasoning === undefined || this.cfg.live === true ? {} : { reasoning: reasoned(reasoning) }),
     };
     await this.write({ run_id: this.cfg.run_id, run_kind: this.cfg.run_kind, kind: "checkpoint", payload });
     const outcome = this.done("waiting_approval", null, `parked on approval for ${tool}`);

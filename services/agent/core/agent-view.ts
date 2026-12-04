@@ -149,6 +149,8 @@ export interface AgentReplayTurn {
   // When the turn's first result was journaled.
   at: string;
   thought: string;
+  // What the model reasoned on the turn, when it returned any. Apart from thought: never replayed.
+  reasoning?: string;
   // What the turn's model calls cost, summed from the spend events written since
   // the previous turn's last result. A call nobody priced adds nothing.
   cost_usd: number;
@@ -186,7 +188,7 @@ export function agentReplay(runId: string, events: readonly Envelope[]): AgentRe
     const step = event.payload as CallPayload;
     let current = turns.at(-1);
     if (current === undefined || current.turn !== step.turn) {
-      current = { turn: step.turn, at: event.ts, thought: step.thought ?? "", cost_usd: 0, calls: [] };
+      current = { turn: step.turn, at: event.ts, thought: step.thought ?? "", ...(step.reasoning === undefined ? {} : { reasoning: step.reasoning }), cost_usd: 0, calls: [] };
       turns.push(current);
     }
     current.cost_usd = Number((current.cost_usd + pending).toFixed(6));

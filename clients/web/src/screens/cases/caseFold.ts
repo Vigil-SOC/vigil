@@ -22,6 +22,8 @@ export interface CallRow {
   class?: string
   /** The turn's words before its calls, shared by every call of that turn. */
   thought?: string
+  /** What a reasoning model reasoned on that turn, as its ledger kept it. Shown, never sent back. */
+  reasoning?: string
   /** The kind a failed call reported: timeout, unavailable, refused... */
   failed?: string
   /** The tool in words, as the server names it ("Looked up in threat intel"). */
@@ -175,6 +177,8 @@ export interface OpenQuestionRow {
 interface HuntFold {
   kind: 'hunt'
   run: RunMeta
+  /** What the model reasoned on the turn that answered: '' when it returned none, null before a conclusion. */
+  answerReasoning: string | null
   iteration: number
   openCheckpoint: OpenCheckpointRow | null
   /** Leads the hunt opened and has not closed. */
@@ -227,6 +231,8 @@ export interface HeldRow {
 
 interface LeadFold {
   kind: 'lead'
+  /** As a hunt's: the answering turn's reasoning, '' for none, null before a conclusion. */
+  answerReasoning: string | null
   /** A kernel investigation's record; null for a run that keeps none. */
   record: RunRecord | null
   held: HeldRow | null
@@ -500,6 +506,14 @@ function nextStepsOf(answer: unknown): string[] {
   return Array.isArray(steps) ? steps.filter((one): one is string => typeof one === 'string' && one.trim() !== '') : []
 }
 
+/** The kernel conclusion's reasoning (#5664); null on a run with no kernel conclusion. */
+function answerReasoningOf(raw: Record<string, unknown>): string | null {
+  const kernel = raw.kernel && typeof raw.kernel === 'object' ? (raw.kernel as Record<string, unknown>) : null
+  const conclusion = kernel?.conclusion && typeof kernel.conclusion === 'object' ? (kernel.conclusion as Record<string, unknown>) : null
+  if (conclusion === null) return null
+  return typeof conclusion.reasoning === 'string' ? conclusion.reasoning : ''
+}
+
 function callsOf(raw: unknown): CallRow[] {
   if (!Array.isArray(raw)) return []
   return raw.flatMap((item) => {
@@ -518,6 +532,7 @@ function callsOf(raw: unknown): CallRow[] {
       ...(typeof o.rows === 'number' ? { rows: o.rows } : {}),
       ...(typeof o.class === 'string' ? { class: o.class } : {}),
       ...(typeof o.thought === 'string' ? { thought: o.thought } : {}),
+      ...(typeof o.reasoning === 'string' && o.reasoning !== '' ? { reasoning: o.reasoning } : {}),
       ...(typeof o.failed === 'string' ? { failed: o.failed } : {}),
     }]
   })
@@ -680,6 +695,7 @@ function asHunt(raw: Record<string, unknown>, run: RunMeta): HuntFold {
     worker: rows[0]?.worker ?? '',
     moves: rows,
     calls: callsOf(raw.calls),
+    answerReasoning: answerReasoningOf(raw),
     recall: recallOf(raw.recall),
     outcome: typeof raw.outcome === 'string' ? raw.outcome : null,
     reason: str(raw.reason),
@@ -805,6 +821,7 @@ function asLead(raw: Record<string, unknown>, run: RunMeta): LeadFold {
     findings,
     nextSteps: nextStepsOf(Array.isArray(raw.findings) && raw.findings[0] ? (raw.findings[0] as Record<string, unknown>).answer : null),
     calls: callsOf(raw.calls),
+    answerReasoning: answerReasoningOf(raw),
     gaps,
     recall: recallOf(raw.recall),
     outcome: typeof raw.outcome === 'string' ? raw.outcome : null,

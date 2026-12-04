@@ -2339,7 +2339,7 @@ function Checked({ fold, phase, runId }: { fold: RunFold | null; phase: Phase; r
         What Vigil checked · {fold.calls.length} {fold.calls.length === 1 ? 'query' : 'queries'}
         {gaps.length > 0 && ` · ${gaps.length} with no source`}
       </h3>
-      <CheckedList runId={runId} calls={fold.calls} />
+      <CheckedList runId={runId} calls={fold.calls} answer={'answerReasoning' in fold ? fold.answerReasoning : null} />
     </section>
   )
 }
@@ -2357,7 +2357,7 @@ function MergedChecked({ runs, labels }: { runs: CaseRun[]; labels: Record<strin
             What Vigil checked · {calls} {calls === 1 ? 'query' : 'queries'}
             {gaps > 0 && ` · ${gaps} with no source`}
           </h3>
-          {read.map((one) => <CheckedList key={one.ref.run_id} runId={one.ref.run_id} calls={one.fold!.calls} tag={labels[one.ref.run_id]} />)}
+          {read.map((one) => <CheckedList key={one.ref.run_id} runId={one.ref.run_id} calls={one.fold!.calls} tag={labels[one.ref.run_id]} answer={'answerReasoning' in one.fold! ? one.fold.answerReasoning : null} />)}
         </section>
       ) : (
         runs.every((one) => one.phase === 'ready') && <EmptyState compact icon="search" title="No questions asked yet" />
