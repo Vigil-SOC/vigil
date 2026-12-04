@@ -978,12 +978,18 @@ async def _read_case_shell(args: Args) -> Args:
     import httpx
 
     from core.cases.case_view import render_case_view, shell_address, shell_token
+    from core.memory.recall import _run_case
 
-    case_id = str(args.get("case_id") or "")
     command = str(args.get("command") or "")
-    if not case_id or not command.strip():
+    if not command.strip():
+        raise MCPFailure("invalid_args", "read_case_shell needs a command")
+    # A run started on a case reads it without retyping its id (#5708).
+    own_case = await asyncio.to_thread(_run_case, current_claims())
+    case_id = str(args.get("case_id") or "").strip() or own_case or ""
+    if not case_id:
         raise MCPFailure(
-            "invalid_args", "read_case_shell needs a case_id and a command"
+            "invalid_args",
+            "read_case_shell needs a case_id: this run isn't tied to a case",
         )
     socket, url = shell_address()
     if not socket and not url:
@@ -992,7 +998,9 @@ async def _read_case_shell(args: Args) -> Args:
         )
     view = await render_case_view(case_id)
     if view is None:
-        raise MCPFailure("invalid_args", f"case {case_id} not found")
+        # An id that exists is always honoured; a wrong one names the run's case.
+        hint = f"; this run's case is {own_case}" if own_case else ""
+        raise MCPFailure("invalid_args", f"case {case_id} not found{hint}")
     transport = httpx.AsyncHTTPTransport(uds=socket) if socket else None
     token = shell_token()
     try:

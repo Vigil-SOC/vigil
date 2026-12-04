@@ -15,7 +15,8 @@ table, and the call's SQL runs over it, so a query's filters decide what comes b
 and an invalid query fails with SQLite's error. A telemetry `failure` still answers
 any call whose arguments hold all its `match` terms, so a blind source stays blind.
 The case shell (`read_case_shell`) builds a directory per call holding `case.json`,
-the case id and the rows of the response matched on that id, and runs the command
+the case id (the eval's own case when the call names none, as a run on a case
+defaults to it) and the rows of the response matched on that id, and runs the command
 there with bash on this host, with no environment, a 10s limit and the sidecar's
 output caps.
 The other tools answer with the first response whose `match` terms all appear in
