@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from sqlalchemy import text as sql
-from sqlalchemy.exc import IntegrityError
 
 from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
 from core.agents.operator_manifest import (
@@ -140,7 +139,7 @@ def _saved(
 
 
 class CustomAgentService:
-    """Read, store, fork and delete operator manifests."""
+    """Read, check, store and delete operator manifests."""
 
     def list_manifests(self) -> List[Dict[str, Any]]:
         db_manager = get_db_manager()
@@ -245,39 +244,6 @@ class CustomAgentService:
     def _stored(self, agent_id: str) -> bool:
         with get_db_manager().session_scope() as session:
             return session.get(CustomAgent, agent_id) is not None
-
-    def fork_builtin(
-        self, source: str, manifest: str, changed_by: Optional[str] = None
-    ) -> Dict[str, Any]:
-        """Store a built-in's manifest text under the first free
-        ``custom-<id>[-n]``, only its id line rewritten (as the drawer's Copy
-        does), so placeholders and comments survive."""
-        db_manager = get_db_manager()
-        forked: List[Dict[str, Any]] = []
-
-        def claim(new_id: str) -> bool:
-            text = _ID_LINE.sub(f"id: {new_id}", manifest, count=1)
-            try:
-                with db_manager.session_scope() as session:
-                    # Insert only: an id taken meanwhile is skipped, never replaced.
-                    if session.get(CustomAgent, new_id) is not None:
-                        return False
-                    session.add(
-                        CustomAgent(id=new_id, manifest=text, forked_from=source)
-                    )
-                    principals.ensure_agent(
-                        session, new_id, new_id.removeprefix(CUSTOM_AGENT_ID_PREFIX)
-                    )
-                    _audit_manifest(session, new_id, "create", None, text, changed_by)
-                    session.flush()
-                    forked.append(_manifest_row(session.get(CustomAgent, new_id)))
-                    return True
-            except IntegrityError:
-                return False
-
-        if _first_free(source, claim) is None:
-            raise RuntimeError(f"no free id for a fork of {source}")
-        return forked[0]
 
     def delete_agent(self, agent_id: str, changed_by: Optional[str] = None) -> bool:
         db_manager = get_db_manager()

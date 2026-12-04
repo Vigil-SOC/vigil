@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { parseDocument } from 'yaml'
 import { Icon } from '../../shared/icons'
 import { ConfirmDialog, OverlayPortal } from '../../shared/ui'
@@ -144,19 +145,13 @@ function intOrNone(raw: string): number | undefined {
   return raw.trim() === '' ? undefined : Number(raw)
 }
 
-/** A built-in, read only: what it is, and a fork into a manifest of your own. */
-function BuiltIn({ agentId, onForked }: { agentId: string; onForked: (id: string) => void }) {
+/** A built-in, read only: what it is and the tools it may use. */
+function BuiltIn({ agentId }: { agentId: string }) {
   const [agent, setAgent] = useState<{ name?: string; description?: string; manifest?: string; recommended_tools?: string[] } | null>(null)
   const [err, setErr] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
   useEffect(() => {
     agentsApi.getAgent(agentId).then((r) => setAgent(r.data)).catch((e) => setErr(errMsg(e)))
   }, [agentId])
-  const fork = () => {
-    setBusy(true)
-    setErr(null)
-    agentsApi.forkAgent(agentId).then((r) => onForked(r.data.id)).catch((e) => { setErr(errMsg(e)); setBusy(false) })
-  }
   if (!agent) return err ? <div className="vg-side-err">Couldn’t load agent: {err}</div> : <p className="text-[13px] text-tx-3">Loading agent…</p>
   return (
     <>
@@ -170,22 +165,84 @@ function BuiltIn({ agentId, onForked }: { agentId: string; onForked: (id: string
         {(agent.recommended_tools ?? []).length === 0 && <span className="vg-side-hint">No tools.</span>}
         {(agent.recommended_tools ?? []).map((t) => <div key={t} className="vg-side-tool"><span className="vg-side-tool-name">{t}</span></div>)}
       </div>
-      {err && <div className="vg-side-err">{err}</div>}
-      <div className="vg-side-foot">
-        <button type="button" className="vg-side-btn primary" disabled={busy} onClick={fork}>{busy ? 'Forking…' : 'Fork into my own agent'}</button>
-      </div>
     </>
+  )
+}
+
+/** Sentences from the check or a save, shown word for word. */
+function Said({ title, lines, tone }: { title: string; lines: string[]; tone?: 'err' }) {
+  if (!lines.length) return null
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="vg-side-label">{title}</span>
+      {lines.map((l, i) => <div key={i} className={tone === 'err' ? 'vg-side-err' : 'vg-side-note'}>{l}</div>)}
+    </div>
+  )
+}
+
+const VIA_LABEL: Record<string, string> = { console: 'console', api: 'API', mcp: 'MCP' }
+
+/** Run the open text on one case or finding, then link to the run it started. */
+function TryOnCase({ manifest }: { manifest: string }) {
+  const [kind, setKind] = useState<'case_id' | 'finding_id'>('case_id')
+  const [target, setTarget] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [runId, setRunId] = useState<string | null>(null)
+  const go = () => {
+    const tid = target.trim()
+    if (!tid) return
+    setBusy(true)
+    setErr(null)
+    setRunId(null)
+    agentsApi.tryManifest(manifest, kind === 'case_id' ? { case_id: tid } : { finding_id: tid })
+      .then((r) => setRunId(r.data.run_id))
+      .catch((e) => setErr(errMsg(e)))
+      .finally(() => setBusy(false))
+  }
+  return (
+    <div className="vg-side-card">
+      <span className="vg-side-title">Try it on a case</span>
+      <span className="vg-side-hint">Runs the text as it stands, saved or not. It files nothing on the case, and anything that would change something is not taken.</span>
+      <div className="vg-side-try">
+        <select className="vg-side-input" aria-label="Try on a" value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}>
+          <option value="case_id">Case</option>
+          <option value="finding_id">Finding</option>
+        </select>
+        <input
+          className="vg-side-input mono"
+          aria-label={kind === 'case_id' ? 'Case id' : 'Finding id'}
+          value={target}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder={kind === 'case_id' ? 'case-…' : 'f-…'}
+          onChange={(e) => setTarget(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') go() }}
+        />
+        <button type="button" className="vg-side-btn line" disabled={busy || !target.trim()} onClick={go}>{busy ? 'Starting…' : 'Try'}</button>
+      </div>
+      {err && <div className="vg-side-err" role="alert">{err}</div>}
+      {runId && (
+        <span className="vg-side-hint">
+          Started <span className="mono">{runId}</span>.{' '}
+          {/* a new tab, so the drawer keeps what is not saved */}
+          <Link className="vg-side-link" to={`/workflows?run=${encodeURIComponent(runId)}`} target="_blank" rel="noopener">Open it in the run view</Link>
+        </span>
+      )}
+    </div>
   )
 }
 
 /** The drawer over the Agents tab. It edits one operator manifest: the YAML text is its only state, and the
  *  fields read from and write into that text. `agentId` null builds a new agent; `describe` opens it with the
- *  describe box; `seedFrom` starts a new one from a copy of that agent's manifest. `builtIn` shows a built-in. */
+ *  describe box; `seedFrom` starts a new one from a copy of that agent's manifest; `starter` from the investigation
+ *  agent's. `builtIn` shows a built-in. Once saved, the drawer stays open on the agent with what the save noted. */
 export function AgentDrawer({
   agentId,
   builtIn = false,
   describe = false,
   seedFrom = null,
+  starter = false,
   toolChanges = {},
   onClose,
   onSaved,
@@ -195,18 +252,22 @@ export function AgentDrawer({
   builtIn?: boolean
   describe?: boolean
   seedFrom?: string | null
+  starter?: boolean
   /** marks from the agent's list row, shown until the connected-tools list arrives */
   toolChanges?: Record<string, ToolChange>
   onClose: () => void
-  /** gets the saved agent's id, so the screen can reopen on it */
+  /** gets the saved agent's id, so the screen can read the list again */
   onSaved: (saved: { id?: string }) => void
   /** opens Ask Vigil under this agent; absent while the agent is off */
   onAsk?: () => void
 }) {
-  const isCreate = agentId === null
+  // a new agent, once created, is edited under its id from then on
+  const [createdId, setCreatedId] = useState<string | null>(null)
+  const openId = agentId ?? createdId
+  const isCreate = openId === null
   const [text, setText] = useState(BLANK)
   const [opened, setOpened] = useState(BLANK)
-  const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>(isCreate && !seedFrom ? 'ready' : 'loading')
+  const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>(agentId === null && !seedFrom && !starter ? 'ready' : 'loading')
   const [loadErr, setLoadErr] = useState<string | null>(null)
   const [view, setView] = useState<'fields' | 'yaml'>('fields')
   const [confirmClose, setConfirmClose] = useState(false)
@@ -217,6 +278,16 @@ export function AgentDrawer({
   const [skills, setSkills] = useState<ApiSkill[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // who saved it last and from where; by null shows nothing
+  const [saved, setSaved] = useState<{ by: string | null; via: string | null }>({ by: null, via: null })
+  // the last Check ('unavailable' on a 503) and the last save's notes, both of the text as it then stood
+  const [check, setCheck] = useState<{ refusals: string[]; notes: string[] } | 'unavailable' | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [saveNotes, setSaveNotes] = useState<string[] | null>(null)
+  useEffect(() => { setCheck(null); setSaveNotes(null) }, [text])
+  // a reply about text since edited is dropped
+  const textNow = useRef(text)
+  textNow.current = text
 
   const [aiText, setAiText] = useState('')
   const [aiFeedback, setAiFeedback] = useState('')
@@ -252,23 +323,27 @@ export function AgentDrawer({
     return () => { cancelled = true }
   }, [builtIn])
 
-  // an agent opens on its stored text; a copy opens on the source's, under a new id
+  // an agent opens on its stored text; a copy opens on the source's, under a new id; the starter under its own
   useEffect(() => {
     const source = agentId ?? seedFrom
-    if (builtIn || source === null) return
+    if (builtIn || (source === null && !starter)) return
     let cancelled = false
-    agentsApi.getManifest(source)
-      .then((res) => {
+    const load = source === null
+      ? agentsApi.starterManifest().then((r) => r.data.manifest)
+      : agentsApi.getManifest(source).then((res) => {
+        if (agentId && !cancelled) setSaved({ by: res.data.saved_by ?? null, via: res.data.saved_via ?? null })
+        return agentId ? res.data.manifest : withKey(res.data.manifest, 'id', `${source}-copy`)
+      })
+    load
+      .then((loaded) => {
         if (cancelled) return
-        const stored = res.data.manifest
-        const loaded = agentId ? stored : withKey(stored, 'id', `${source}-copy`)
         setText(loaded)
         setOpened(agentId ? loaded : BLANK)
         setPhase('ready')
       })
       .catch((e) => { if (!cancelled) { setLoadErr(errMsg(e)); setPhase('error') } })
     return () => { cancelled = true }
-  }, [agentId, seedFrom, builtIn])
+  }, [agentId, seedFrom, starter, builtIn])
 
   const read = useMemo(() => readText(text), [text])
   const doc = read.doc ?? {}
@@ -306,8 +381,19 @@ export function AgentDrawer({
       .finally(() => setAiBusy(false))
   }
 
-  const target = agentId ?? (id || PREFIX)
+  const runCheck = () => {
+    const sent = text
+    setChecking(true)
+    setError(null)
+    agentsApi.checkManifest(sent)
+      .then((r) => textNow.current === sent && setCheck({ refusals: r.data.refusals, notes: r.data.notes }))
+      .catch((e) => (e?.response?.status === 503 ? setCheck('unavailable') : setError(errMsg(e))))
+      .finally(() => setChecking(false))
+  }
+
+  const target = openId ?? (id || PREFIX)
   const save = async () => {
+    const sent = text
     setBusy(true)
     setError(null)
     try {
@@ -316,15 +402,19 @@ export function AgentDrawer({
         const taken = await agentsApi.getManifest(target).then(() => true, () => false)
         if (taken) throw new Error(`${target} already exists. Choose another id.`)
       }
-      const res = await agentsApi.putManifest(target, text)
+      const res = await agentsApi.putManifest(target, sent)
+      setOpened(sent)
+      setCreatedId(res.data.id)
+      setSaved({ by: res.data.saved_by ?? null, via: res.data.saved_via ?? null })
+      if (textNow.current === sent) setSaveNotes(res.data.notes ?? [])
       onSaved({ id: res.data.id })
     } catch (e) {
       setError(errMsg(e))
-      setBusy(false)
     }
+    setBusy(false)
   }
 
-  const title = builtIn ? `Agent · ${agentId}` : isCreate ? 'New agent' : `Edit agent · ${agentId!.replace(PREFIX, '')}`
+  const title = builtIn ? `Agent · ${agentId}` : isCreate ? 'New agent' : `Edit agent · ${openId!.replace(PREFIX, '')}`
   const skillOptions = (skills ?? []).filter((s) => !chosenSkills.includes(s.name))
 
   return (
@@ -341,9 +431,12 @@ export function AgentDrawer({
               <span className="text-[20px] font-bold leading-[1.25] tracking-[-0.2px] text-tx break-words">{title}</span>
               <span className="vg-side-hint">
                 {builtIn
-                  ? 'Built in. Forking stores it as a manifest of your own to edit; the original stays available.'
+                  ? 'Built in, and read only. To build your own, start a new agent from the investigation agent.'
                   : 'An agent is its manifest. The fields and the YAML edit the same text.'}
               </span>
+              {!builtIn && saved.by && (
+                <span className="vg-side-hint">Saved by {saved.by}{saved.via ? ` from ${VIA_LABEL[saved.via] ?? saved.via}` : ''}</span>
+              )}
             </span>
             {onAsk && (
               <button
@@ -362,7 +455,7 @@ export function AgentDrawer({
               </svg>
             </button>
           </div>
-          {builtIn && agentId && <BuiltIn agentId={agentId} onForked={(newId) => onSaved({ id: newId })} />}
+          {builtIn && agentId && <BuiltIn agentId={agentId} />}
           {!builtIn && phase === 'loading' && <p className="text-[13px] text-tx-3">Loading agent…</p>}
           {!builtIn && phase === 'error' && <div className="vg-side-err">Couldn’t load agent: {loadErr}</div>}
           {!builtIn && phase === 'ready' && (
@@ -462,7 +555,7 @@ export function AgentDrawer({
                         onChange={(e) => set('id', `${PREFIX}${e.target.value}`)}
                       />
                     </div>
-                    {!isCreate && <span className="vg-side-hint">The id names the agent; fork it to use another.</span>}
+                    {!isCreate && <span className="vg-side-hint">The id names the agent; copy it to use another.</span>}
                   </div>
                   <div className="vg-side-field">
                     <label htmlFor="vg-a-name" className="vg-side-label">Name</label>
@@ -598,9 +691,26 @@ export function AgentDrawer({
                 </>
               )}
 
+              <TryOnCase manifest={text} />
+
+              {check === 'unavailable' && <div className="vg-side-err" role="alert">Couldn’t check: the agent service did not answer. Try again.</div>}
+              {check && check !== 'unavailable' && (
+                <div className="vg-side-card" aria-label="Check">
+                  {check.refusals.length === 0 && <span className="vg-side-hint">The check refuses nothing.</span>}
+                  <Said title="Refused" lines={check.refusals} tone="err" />
+                  <Said title="Notes" lines={check.notes} />
+                </div>
+              )}
+              {saveNotes && (
+                <div className="vg-side-card" aria-label="Saved">
+                  <span className="vg-side-hint">Saved.</span>
+                  <Said title="Notes" lines={saveNotes} />
+                </div>
+              )}
               {error && <div className="vg-side-err" role="alert">{error}</div>}
               <div className="vg-side-foot">
-                <button type="button" className="vg-side-btn" onClick={close}>Cancel</button>
+                <button type="button" className="vg-side-btn" onClick={close}>{dirty ? 'Cancel' : 'Close'}</button>
+                <button type="button" className="vg-side-btn line" disabled={checking} onClick={runCheck}>{checking ? 'Checking…' : 'Check'}</button>
                 <button type="button" className="vg-side-btn primary" disabled={busy || (!isCreate && text === opened)} onClick={save}>
                   {busy ? (isCreate ? 'Creating…' : 'Saving…') : isCreate ? 'Create agent' : 'Save'}
                 </button>
@@ -612,7 +722,7 @@ export function AgentDrawer({
       <ConfirmDialog
         open={confirmClose}
         title="Discard changes?"
-        body={`Your changes to ${agentId ? agentId.replace(PREFIX, '') : 'this agent'} are not saved.`}
+        body={`Your changes to ${openId ? openId.replace(PREFIX, '') : 'this agent'} are not saved.`}
         confirmLabel="Discard changes"
         onConfirm={onClose}
         onClose={() => setConfirmClose(false)}
