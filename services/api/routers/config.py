@@ -1234,9 +1234,13 @@ def _copy_classes(
     return {"classes": copied, "bindings": bound}
 
 
-def _remove_instance(session, instance_id: str, actor: str, user_id: str) -> List[str]:
-    """Delete an instance's config row and class rows, and record its stored
-    credentials' deletes, in the caller's transaction; each with a trail entry.
+def _remove_instance(
+    session, instance_id: str, actor: str, user_id: str, reason: str, classes: bool
+) -> List[str]:
+    """Delete an integration's config row (and, for an instance, its class
+    rows), and record its stored credentials' deletes, in the caller's
+    transaction; each with a trail entry. A built-in's class rows describe its
+    server's tools, shipped by migration, so they stay for the next connect.
 
     Returns the credential keys for the caller to delete (``core.sources.
     delete_stored``) once every entry is in, then its enabled state.
@@ -1254,17 +1258,16 @@ def _remove_instance(session, instance_id: str, actor: str, user_id: str) -> Lis
             old_value={**(row.config or {}), "enabled": bool(row.enabled)},
             new_value=None,
             changed_by=user_id,
-            change_reason="instance removed",
+            change_reason=reason,
         )
         session.delete(row)
     session.query(SourceHealth).filter_by(source_id=instance_id).delete()
-    delete_tool_classes(session, f"{instance_id}_", actor)
+    if classes:
+        delete_tool_classes(session, f"{instance_id}_", actor)
     # Only what the store holds: a value from the environment is not the instance's.
     store = get_secrets_manager().write_backend
     keys = [k for k in secret_fields_for(instance_id).values() if store.get(k)]
-    return record_credential_deletes(
-        session, instance_id, actor, "instance removed", keys=keys
-    )
+    return record_credential_deletes(session, instance_id, actor, reason, keys=keys)
 
 
 def _instances_allowed() -> Dict[str, Dict[str, Any]]:
@@ -1671,21 +1674,35 @@ async def delete_integration_instance(
     mcp_client=Depends(provide_mcp_client),
     registry: Any = Depends(provide_mcp_registry),
 ):
-    """Remove an integration instance (#5353): its config row, stored
-    credentials, enabled state and ``<id>_`` class rows, each with a trail
-    entry. Only an instance: an integration's own row is not removed here."""
+    """Remove a saved integration: its config row, stored credentials and
+    enabled state, each with a trail entry, and stop its server. An instance
+    (#5353) also loses its ``<id>_`` class rows; a built-in keeps them, and
+    its catalogue servers are switched off rather than dropped."""
+    from core.integrations._base.descriptor import get_descriptor
     from core.integrations.mcp.reload import apply_catalog
     from core.integrations.mcp.runner import RunnerServer, runner_url
     from core.integrations.mcp.service import MCPService
     from core.sources import delete_stored
 
     saved = await run_in_threadpool(instances)
-    if integration_id not in saved:
+    is_instance = integration_id in saved
+    loaded = await run_in_threadpool(load_integrations_config)
+    if not is_instance and (
+        integration_id not in loaded["integrations"]
+        or base_of(integration_id)
+        or not get_descriptor(integration_id)
+    ):
         raise HTTPException(
-            status_code=404 if base_of(integration_id) else 400,
-            detail=f"'{integration_id}' is not an integration instance; only an "
-            "instance can be removed",
+            status_code=404,
+            detail=f"'{integration_id}' has no saved settings to remove",
         )
+    reason = "instance removed" if is_instance else "integration removed"
+    # An instance is its own server; a built-in's are its descriptor's.
+    servers = (
+        [integration_id]
+        if is_instance
+        else list(get_descriptor(integration_id).mcp_server_names)
+    )
     svc = getattr(mcp_client, "mcp_service", None)
 
     def remove() -> None:
@@ -1695,24 +1712,47 @@ async def delete_integration_instance(
                 integration_id,
                 current_user.principal_id,
                 str(current_user.user_id),
+                reason,
+                classes=is_instance,
             )
-            write_config_audit(
-                session,
-                config_type="mcp",
-                config_key=f"mcp.server:{integration_id}",
-                action="delete",
-                old_value={"enabled": MCPService.is_server_enabled(integration_id)},
-                new_value=None,
-                changed_by=str(current_user.user_id),
-                change_reason="instance removed",
-            )
+            # An instance's on/off state goes with it; a built-in's servers are
+            # switched off (dropping the entry would fall back to their default).
+            state = MCPService.enabled_state()
+            for server in servers:
+                write_config_audit(
+                    session,
+                    config_type="mcp",
+                    config_key=f"mcp.server:{server}",
+                    action="delete" if is_instance else "update",
+                    old_value={"enabled": MCPService.is_server_enabled(server, state)},
+                    new_value=None if is_instance else {"enabled": False},
+                    changed_by=str(current_user.user_id),
+                    change_reason=reason,
+                )
             try:
                 delete_stored(keys)  # last, after every trail entry is in
             except SourcesRefused as exc:
                 raise HTTPException(exc.status_code, exc.detail) from exc
-            state = MCPService.enabled_state()
-            if state.pop(integration_id, None) is not None:
-                MCPService._save_enabled_state(svc or MCPService, state)  # type: ignore[arg-type]
+            for server in servers:
+                if is_instance:
+                    state.pop(server, None)
+                else:
+                    state[server] = False
+            MCPService._save_enabled_state(svc or MCPService, state)  # type: ignore[arg-type]
+        # The file is only read when no row is left, so it must not bring this back.
+        _mirror_to_file(
+            "integrations_config.json",
+            {
+                "enabled_integrations": [
+                    i for i in loaded["enabled_integrations"] if i != integration_id
+                ],
+                "integrations": {
+                    i: cfg
+                    for i, cfg in loaded["integrations"].items()
+                    if i != integration_id
+                },
+            },
+        )
 
     await run_in_threadpool(remove)
 
@@ -1725,11 +1765,14 @@ async def delete_integration_instance(
             logger.warning(
                 "Catalog not reapplied after removing %s: %s", integration_id, exc
             )
-    if url := runner_url(integration_id):
-        try:
-            await RunnerServer(url, integration_id, dict, lambda: False).stop()
-        except Exception as exc:  # noqa: BLE001 - not running, or the runner is down
-            logger.debug("Runner stop for %s: %s", integration_id, exc)
+    for server in servers:
+        if url := runner_url(server):
+            try:
+                await RunnerServer(url, server, dict, lambda: False).stop()
+            except (
+                Exception
+            ) as exc:  # noqa: BLE001 - not running, or the runner is down
+                logger.debug("Runner stop for %s: %s", server, exc)
     return {"success": True, "removed": integration_id}
 
 

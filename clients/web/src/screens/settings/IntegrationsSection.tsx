@@ -63,7 +63,8 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   const [wizardFor, setWizardFor] = useState<IntegrationMetadata | null>(null)
   // the drawer adds another instance of wizardFor instead of editing it
   const [addingInstance, setAddingInstance] = useState(false)
-  const [removing, setRemoving] = useState<string | null>(null)
+  // the row being removed (its server name) and the saved integration or instance it removes
+  const [removing, setRemoving] = useState<{ name: string; id: string } | null>(null)
   const { error, reload: reloadMcp, setServerEnabled } = mcp
   const { config: intCfg, custom, reloadCustom, reload: reloadInt, saveIntegration, setIntegrationEnabled } = int
   const { instances, instances_allowed: instancesAllowed } = intCfg
@@ -164,12 +165,14 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   }
 
   const onRemove = async () => {
-    const name = removing
-    if (!name) return
+    if (!removing) return
+    const { name, id } = removing
     setBusy(name)
     try {
-      await configApi.deleteIntegration(name)
-      notify('ok', isServerless(name, instances)
+      await configApi.deleteIntegration(id)
+      notify('ok', !instances[name]
+        ? `${displayName(name)} removed: its settings and stored credentials were deleted, and its server switched off.`
+        : isServerless(name, instances)
         ? `${displayName(name)} removed: its settings, stored credentials, on/off state and health record were deleted.`
         : `${displayName(name)} removed: its settings, stored credentials, on/off state and tool classes were deleted, and its server stopped.`)
     } catch (e) {
@@ -389,9 +392,13 @@ export default function IntegrationsSection({ notify }: SectionProps) {
                           {r.level === 'poor' ? 'Fix' : 'Configure'}
                         </button>
                       )}
-                      {/* only an instance is removed; an integration's own row never is */}
-                      {instances[r.name] && (
-                        <button className="btn ghost int-act" disabled={busy === r.name} onClick={() => setRemoving(r.name)}>
+                      {/* an instance, or a built-in with saved settings */}
+                      {(instances[r.name] || (r.saved && r.integration)) && (
+                        <button
+                          className="btn ghost int-act"
+                          disabled={busy === r.name}
+                          onClick={() => setRemoving({ name: r.name, id: instances[r.name] ? r.name : r.integration!.id })}
+                        >
                           Remove
                         </button>
                       )}
@@ -439,18 +446,22 @@ export default function IntegrationsSection({ notify }: SectionProps) {
 
       <ConfirmDialog
         open={!!removing}
-        title={`Remove ${removing ? displayName(removing) : ''}?`}
+        title={`Remove ${removing ? displayName(removing.name) : ''}?`}
         confirmLabel="Remove"
-        busy={!!removing && busy === removing}
+        busy={!!removing && busy === removing.name}
         onClose={() => setRemoving(null)}
         onConfirm={() => void onRemove()}
         body={
-          <>
-            {isServerless(removing ?? '', instances)
-              ? 'Deletes its settings, stored credentials, on/off state and health record, and stops reading it.'
-              : <>Deletes its settings, stored credentials, on/off state and <span className="mono">{removing}_</span> tool classes, and stops its server.</>}
-            {' '}The integration it is an instance of is not changed. This cannot be undone.
-          </>
+          removing && !instances[removing.name] ? (
+            'Deletes its settings, stored credentials and health record, and switches its server off. Its tool classes are kept for when you connect it again. This cannot be undone.'
+          ) : (
+            <>
+              {isServerless(removing?.name ?? '', instances)
+                ? 'Deletes its settings, stored credentials, on/off state and health record, and stops reading it.'
+                : <>Deletes its settings, stored credentials, on/off state and <span className="mono">{removing?.name}_</span> tool classes, and stops its server.</>}
+              {' '}The integration it is an instance of is not changed. This cannot be undone.
+            </>
+          )
         }
       />
 

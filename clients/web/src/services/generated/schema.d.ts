@@ -3609,9 +3609,10 @@ export interface paths {
         post?: never;
         /**
          * Delete Integration Instance
-         * @description Remove an integration instance (#5353): its config row, stored
-         *     credentials, enabled state and ``<id>_`` class rows, each with a trail
-         *     entry. Only an instance: an integration's own row is not removed here.
+         * @description Remove a saved integration: its config row, stored credentials and
+         *     enabled state, each with a trail entry, and stop its server. An instance
+         *     (#5353) also loses its ``<id>_`` class rows; a built-in keeps them, and
+         *     its catalogue servers are switched off rather than dropped.
          */
         delete: operations["delete_api_config_integrations_integration_id"];
         options?: never;
