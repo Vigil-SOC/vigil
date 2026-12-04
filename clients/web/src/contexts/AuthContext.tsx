@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
 import api from '../services/api';
 import { clearChatCache, retainChatCache } from '../shell/chatCache';
+import { overviewCache } from '../screens/overview/overviewCache';
 import { onMfaSetupRequired, onSignInEnded } from '../services/signInEnd';
 
 const DEV_MODE = import.meta.env.VITE_DEV_MODE === 'true';
@@ -111,6 +112,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       onSignInEnded((reason) => {
         if (loggingOut.current || (!userRef.current && !reason)) return;
         clearChatCache();
+        overviewCache.clear();
         localStorage.clear();
         sessionStorage.clear();
         setUser(null);
@@ -147,6 +149,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         // A definite signed-out answer. Leave the cache in place only when the
         // session state is unknown, so an outage does not wipe this browser's copy.
         clearChatCache();
+        overviewCache.clear();
       }
     }
     setIsLoading(false);
@@ -246,6 +249,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     if (DEV_MODE) {
       console.log('DEV_MODE: Mock logout');
       clearChatCache();
+      overviewCache.clear();
       setUser(null);
       return;
     }
@@ -259,6 +263,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     } finally {
       loggingOut.current = false;
       clearChatCache();
+      overviewCache.clear();
       setUser(null);
     }
   };
