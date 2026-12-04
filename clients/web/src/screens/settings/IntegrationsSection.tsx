@@ -454,11 +454,39 @@ export default function IntegrationsSection({ notify }: SectionProps) {
         }
       />
 
-      {wizardFor && (
+      {wizardFor && (() => {
+        const activeRow = !addingInstance ? wizardRow : undefined
+        const wizardEnabled = activeRow
+          ? (activeRow.collects || activeRow.isExtension ? activeRow.masterOn : activeRow.isEnabled)
+          : undefined
+        const onWizardToggle = wizardRow
+          ? async (want: boolean) => {
+              if (!activeRow) return
+              if (activeRow.collects && activeRow.integration) {
+                await onToggleMaster(activeRow.name, activeRow.integration.id, want, true, activeRow.saved)
+              } else if (activeRow.isExtension && activeRow.integration) {
+                await onToggleMaster(activeRow.name, activeRow.integration.id, want)
+              } else {
+                await onToggleMcp(activeRow.name, want)
+              }
+            }
+          : undefined
+        const onWizardRemove = wizardRow
+          ? () => {
+              if (!activeRow) return
+              setWizardFor(null)
+              setAddingInstance(false)
+              setRemoving(activeRow.name)
+            }
+          : undefined
+        return (
         <IntegrationWizard
           key={`${wizardFor.id}:${addingInstance}`}
           integration={wizardFor}
           newInstance={addingInstance}
+          enabled={wizardEnabled}
+          onToggleEnabled={onWizardToggle}
+          onRemove={onWizardRemove}
           savedIds={Object.keys(intCfg.integrations)}
           existingConfig={addingInstance ? {} : intCfg.integrations[wizardFor.id] || {}}
           secretsSet={addingInstance ? {} : intCfg.secrets_set[wizardFor.id] || {}}
@@ -504,7 +532,8 @@ export default function IntegrationsSection({ notify }: SectionProps) {
             )
           }}
         />
-      )}
+        )
+      })()}
     </div>
     </>
   )

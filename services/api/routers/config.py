@@ -1680,11 +1680,10 @@ async def delete_integration_instance(
     from core.sources import delete_stored
 
     saved = await run_in_threadpool(instances)
-    if integration_id not in saved:
+    if integration_id not in saved and base_of(integration_id):
         raise HTTPException(
-            status_code=404 if base_of(integration_id) else 400,
-            detail=f"'{integration_id}' is not an integration instance; only an "
-            "instance can be removed",
+            status_code=404,
+            detail=f"Integration instance '{integration_id}' not found",
         )
     svc = getattr(mcp_client, "mcp_service", None)
 
