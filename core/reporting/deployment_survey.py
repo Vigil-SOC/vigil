@@ -33,7 +33,13 @@ FORMAT = "vigil-deployment-survey"
 MAX_BYTES = 1024 * 1024  # a survey of a large release is tens of KB
 MODES = ("compose", "helm")
 NOT_COLLECTED = "not_collected"
-REASONS = ("needs_elevation", "timed_out", "refused", "not_in_this_shape")
+REASONS = (
+    "needs_elevation",
+    "timed_out",
+    "refused",
+    "not_in_this_shape",
+    "in_docker_vm",
+)
 
 # Compose host, from the collector: letters, digits, . - _ or "unknown".
 _HOST = re.compile(r"^[A-Za-z0-9._-]{1,253}$")
@@ -63,6 +69,21 @@ _ENC_KEYS = (
 )
 _ENC_VALUE = re.compile(r"^[A-Za-z0-9._-]{1,63}$")
 _OPERATORS = ("In", "NotIn", "Exists", "DoesNotExist")
+# Compose host items: the secret files the collector stats (README.md, "Host
+# items"); "state" stands for the State Directory when it could not be read.
+_FILES = (
+    "checkout/.env",
+    "state",
+    "state/secrets.enc",
+    "state/master.key",
+    "state/jwt_secret",
+    "state/.env",
+)
+_MEDIC_FILE = re.compile(r"^medic/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_MODE = re.compile(r"^[0-7]{3,4}$")
+_ENV_FILES = ("checkout/.env", "state/.env")
+_ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
+_SOURCE = re.compile(r"^[A-Za-z0-9._:-]{1,253}$")  # a time source: a host name or IP
 _CAP_ITEMS = 500  # no list of a real release comes near this
 
 
@@ -177,6 +198,12 @@ def _rebuild(doc: dict, mode: str) -> dict[str, Any]:
         out[key] = _list(doc[key], key, build)
     if "ns_labels" in doc:
         out["ns_labels"] = _ns_labels(doc["ns_labels"])
+    if mode == "compose":
+        for key, build in (("files", _file), ("env_credentials", _env_file)):
+            if key in doc:
+                out[key] = _list(doc[key], key, build)
+        if "host_facts" in doc:
+            out["host_facts"] = _host_facts(doc["host_facts"])
     return out
 
 
@@ -399,6 +426,89 @@ def _volume(item: dict, field: str) -> dict:
         "provisioner": opt("provisioner", _PROVISIONER),
         "encryption": enc,
     }
+
+
+def _marker(item: dict, field: str) -> Optional[dict]:
+    """An item the collector could not read: its fixed reason, else None."""
+    if "state" not in item:
+        return None
+    if item["state"] != NOT_COLLECTED or item.get("reason") not in REASONS:
+        raise _Bad(field)
+    return {"state": NOT_COLLECTED, "reason": item["reason"]}
+
+
+def _file(item: dict, field: str) -> dict:
+    name = item.get("name")
+    if name not in _FILES and not (
+        isinstance(name, str) and _MEDIC_FILE.fullmatch(name)
+    ):
+        raise _Bad("files.name")
+    if (marker := _marker(item, "files")) is not None:
+        return {"name": name, **marker}
+    mode = _text(item.get("mode"), _MODE, "files.mode")
+    # Recomputed from the mode, never taken from the file.
+    return {"name": name, "mode": mode, "owner_only": int(mode, 8) & 0o077 == 0}
+
+
+def _integration_names() -> frozenset[str]:
+    from core.integrations.integration_secrets import INTEGRATION_SECRET_FIELDS
+
+    return frozenset(
+        env for fields in INTEGRATION_SECRET_FIELDS.values() for env in fields.values()
+    )
+
+
+def _env_file(item: dict, field: str) -> dict:
+    name = item.get("file")
+    if name not in _ENV_FILES:
+        raise _Bad("env_credentials.file")
+    if (marker := _marker(item, "env_credentials")) is not None:
+        return {"file": name, **marker}
+    names = [
+        _text(n, _ENV_NAME, "env_credentials.names")
+        for n in _items(item.get("names"), "env_credentials.names")
+    ]
+    # Only integration credentials: the infrastructure keys Compose needs stay.
+    wanted = _integration_names()
+    return {"file": name, "names": sorted({n for n in names if n in wanted})}
+
+
+def _host_facts(value: Any) -> dict:
+    facts = _dict(value, "host_facts")
+    out: dict[str, Any] = {}
+    for key in ("disk_encryption", "time_sync", "runtime_api"):
+        if key not in facts:
+            continue
+        fact = _dict(facts[key], f"host_facts.{key}")
+        collected = _text(
+            fact.get("collected_utc"), _COLLECTED, f"host_facts.{key}.collected_utc"
+        )
+        if (marker := _marker(fact, f"host_facts.{key}")) is not None:
+            out[key] = {**marker, "collected_utc": collected}
+            continue
+        if key == "disk_encryption":
+            method = fact.get("method")
+            if method not in ("dm-crypt", "filevault"):
+                raise _Bad("host_facts.disk_encryption.method")
+            got = {
+                "covered": _bool(fact.get("covered"), f"{key}.covered", True),
+                "method": method,
+            }
+        elif key == "time_sync":
+            source = fact.get("source")
+            got = {
+                "synchronized": _bool(fact.get("synchronized"), f"{key}.sync", True),
+                "source": (
+                    None if source is None else _text(source, _SOURCE, f"{key}.source")
+                ),
+            }
+        else:
+            got = {
+                "tcp": _bool(fact.get("tcp"), f"{key}.tcp"),
+                "tlsverify": _bool(fact.get("tlsverify"), f"{key}.tlsverify"),
+            }
+        out[key] = {**got, "collected_utc": collected}
+    return out
 
 
 def _ns_labels(value: Any) -> Any:
