@@ -146,8 +146,11 @@ the catalogue.
 
 `mcpRunner` (on by default) runs the catalog's MCP servers in their own pod,
 each under its own uid, and serves them on port 6991. The backend and daemon
-get `MCP_RUNNER_URL` and `MCP_RUNNER_TOKEN`; ingress to the runner is limited
-to those two pods when `networkPolicies.enabled` is set.
+get `MCP_RUNNER_URL` and `MCP_RUNNER_TOKEN`. Its NetworkPolicy renders whatever
+`networkPolicies.enabled` says: ingress from those two pods only, and egress to
+DNS and public addresses only (plus the EKS Pod Identity agent), so no server
+reaches Bifrost, the daemon or anything else in-cluster or on a private network.
+It needs a network plugin that enforces NetworkPolicy.
 
 | Value | Default | |
 |---|---|---|
@@ -155,6 +158,9 @@ to those two pods when `networkPolicies.enabled` is set.
 | `mcpRunner.image.*` | `<registry>/<namespace>-mcp-runner:<appVersion>` | Built from `infra/docker/Dockerfile.mcp-runner`. |
 | `mcpRunner.resources` | 100m / 256Mi requests | |
 | `mcpRunner.podSecurityContext`, `mcpRunner.securityContext` | root; `drop: [ALL]`, `add: [SETUID, SETGID, KILL]` | |
+| `mcpRunner.networkPolicy.extraEgress` | `[]` | Egress rules appended as-is, for a private destination an enabled server must reach (a SIEM, an egress proxy). |
+| `mcpRunner.networkPolicy.exceptCidrs`, `exceptCidrs6` | `[]` | Pod, Service or node ranges on public addresses, blocked in addition to the private ranges. |
+| `mcpRunner.networkPolicy.dns` | `kube-system`, `k8s-app: kube-dns` | Where the runner resolves names. NodeLocal DNSCache needs an `extraEgress` rule. |
 | `secrets.mcpRunnerToken` | generated | The runner's bearer, in `<fullname>-mcp-runner`. |
 | `detectionRules.volume` | unset | Volume for detection rule repositories: read-write on the backend, read-only on the runner, at `/home/vigil/security-detections`. |
 

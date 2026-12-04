@@ -34,6 +34,7 @@ from core.integrations.mcp.child_env import (
     take_key_files,
 )
 from core.integrations.mcp.client import PersistentServerSession
+from services.mcp_runner import egress
 from services.mcp_runner.catalog import TMP_DIR, Catalog
 
 logger = logging.getLogger(__name__)
@@ -252,6 +253,9 @@ class Supervisor:
                 )
                 self.children[name] = child
                 return "failed", child
+            # Re-resolve the egress allow list: a profile service started
+            # after the runner (elasticsearch) has an address now.
+            await anyio.to_thread.run_sync(egress.refresh)
             child = Child(name, dict(env), self.uids.get(entry, os.getuid()), of)
             self.children[name] = child
             assert self._tg is not None
