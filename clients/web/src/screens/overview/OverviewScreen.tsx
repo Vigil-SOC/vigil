@@ -28,6 +28,7 @@ import {
   type OverviewPayload,
 } from '../../services/api'
 import { errorText } from '../../shared/errorText'
+import { overviewCache } from './overviewCache'
 import FindingDetails from '../../shared/FindingDetails'
 import { caseLabel } from '../../shared/caseLabel'
 
@@ -87,10 +88,11 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
   const [searchParams, setSearchParams] = useSearchParams()
   const location = useLocation()
   const alertId = searchParams.get('alert') || null // an empty value is no alert
-  const [phase, setPhase] = useState<Phase>('loading')
-  const [error, setError] = useState<string | null>(null)
-  const [data, setData] = useState<OverviewPayload | null>(null)
   const [range, setRange] = useCountRange()
+  // A return visit starts from the last read of this range; the load on mount replaces it.
+  const [data, setData] = useState<OverviewPayload | null>(() => overviewCache.get(range))
+  const [phase, setPhase] = useState<Phase>(data ? 'ready' : 'loading')
+  const [error, setError] = useState<string | null>(null)
   // the range the screen asked for last; a reply for another range is dropped
   const wanted = useRef(range)
   wanted.current = range
@@ -142,9 +144,11 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
     )
 
   const load = useCallback(() => {
+    const since = overviewCache.since()
     overviewApi
       .get(range)
       .then((res) => {
+        overviewCache.set(res.data, since)
         if (res.data.range !== wanted.current) return
         setData(res.data)
         setPhase('ready')
