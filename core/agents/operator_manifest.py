@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from typing import Any, Dict, List, Mapping, Optional
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import yaml
 
@@ -139,8 +140,9 @@ def _carried(skill: Any, lean: bool, body: Optional[str] = None) -> Dict[str, st
 
 
 # The parser a run loads with, so a manifest stored here is one a run accepts.
-def check_manifest(text: str, skills: List[Dict[str, str]]) -> str:
-    """The manifest's id, or ManifestRefused with agent-serve's reason."""
+def check_manifest(text: str, skills: List[Dict[str, str]]) -> Tuple[str, List[str]]:
+    """The manifest's id and agent-serve's lines comparing its guards with
+    investigate's, or ManifestRefused with agent-serve's reason."""
     import httpx
 
     from core.agents.projections import _headers, agent_route
@@ -162,23 +164,116 @@ def check_manifest(text: str, skills: List[Dict[str, str]]) -> str:
         raise ManifestRefused(reason or "the agent service refused the manifest")
     if response.status_code != 200:
         raise CheckUnavailable(f"the agent service answered {response.status_code}")
-    return str(response.json().get("id") or "")
+    body = response.json()
+    return str(body.get("id") or ""), _strings(body.get("guard_notes"))
 
 
-# Both checks a manifest passes before it is stored or shown as a draft: the
-# parser a run loads with, then needs this deployment can bind. Returns its id.
-def vet_manifest(text: str, registry: Any = None) -> str:
-    from core.workflows.playbook_resolver import unknown_needs
+@dataclass
+class ManifestCheck:
+    """What a person reads before a save: refusals block it, notes do not."""
+
+    id: str = ""
+    refusals: List[str] = field(default_factory=list)
+    notes: List[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.refusals
+
+
+# The one check every path runs (console, API, MCP), worded for a person: the
+# parser a run loads with, needs this install can't bind, and as notes what is not
+# connected here, what the saver's permissions would stop on, and how its guards
+# compare with investigate's. CheckUnavailable when agent-serve can't be asked.
+def check_operator_manifest(
+    text: str, registry: Any = None, user_id: Optional[str] = None
+) -> ManifestCheck:
+    from core.workflows.playbook_resolver import (
+        NEED_ALIASES,
+        _tool_catalogue,
+        candidates_for,
+        unknown_needs,
+    )
 
     doc = read_manifest(text)
-    checked = check_manifest(text, manifest_skills(doc))
-    missing = unknown_needs(manifest_needs(doc), registry)
-    if missing:
-        raise ManifestRefused(
-            f"needs {', '.join(missing)}, which is neither a capability nor a "
-            "tool this deployment carries"
-        )
-    return checked
+    try:
+        checked, guard_notes = check_manifest(text, manifest_skills(doc))
+    except ManifestRefused as exc:
+        return ManifestCheck(refusals=[_sentence(str(exc))])
+    needs = manifest_needs(doc)
+    catalogue = _tool_catalogue(registry)
+    missing = unknown_needs(needs, catalogue=catalogue)
+    refusals = [
+        f"It needs {need}, which isn't a capability Vigil knows or a tool on this install."
+        for need in missing
+    ]
+    notes: List[str] = []
+    optional = set(_strings(doc.get("optional")))
+    lacking: Dict[str, bool] = {}
+    for need in needs:
+        if need in missing:
+            continue
+        tools = [
+            name
+            for _, name in candidates_for(NEED_ALIASES.get(need, need))
+            if name in catalogue
+        ]
+        if not tools:
+            notes.append(
+                f"Nothing connected here provides {need}, so the agent will "
+                + (
+                    "go without it."
+                    if need in optional
+                    else "work without it and name it as a blind spot."
+                )
+            )
+        for tool in tools if user_id is not None else []:
+            permission = _tool_permission(tool)
+            if permission is None:
+                continue
+            if permission not in lacking:
+                lacking[permission] = _lacks(str(user_id), permission)
+            if lacking[permission]:
+                notes.append(
+                    f"{tool} needs the {permission} permission, which you don't "
+                    "have, so it will stop and wait at that tool when you start it."
+                )
+    return ManifestCheck(id=checked, refusals=refusals, notes=notes + guard_notes)
+
+
+def _sentence(reason: str) -> str:
+    reason = reason.strip()
+    if not reason:
+        return reason
+    reason = reason[0].upper() + reason[1:]
+    return reason if reason.endswith((".", "!", "?")) else reason + "."
+
+
+def _tool_permission(tool: str) -> Optional[str]:
+    from core.agents.tool_registry import required_permission
+
+    try:
+        return required_permission(tool)
+    except (
+        Exception
+    ):  # noqa: BLE001 - a tool whose permission can't be read gets no note
+        logger.exception("permission of %s not read", tool)
+        return None
+
+
+def _lacks(user_id: str, permission: str) -> bool:
+    from core.auth.permissions import missing_permission
+
+    return missing_permission(user_id, permission) is not None
+
+
+# The check a drafted manifest passes before it is shown: refusals only, all of
+# them, so the drafting model sees each at once. Returns its id.
+def vet_manifest(text: str, registry: Any = None) -> str:
+    check = check_operator_manifest(text, registry)
+    if check.refusals:
+        raise ManifestRefused(" ".join(check.refusals))
+    return check.id
 
 
 # The skills an operator added that the content scan allows, for every run to
