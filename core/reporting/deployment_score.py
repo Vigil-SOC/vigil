@@ -45,12 +45,26 @@ _HOST_ELEVATION = "the read needs root; re-run the survey with sudo"
 NODE_ACCESS = "not checked: needs node access."
 _RESTRICTED_CAPS = {"NET_BIND_SERVICE"}
 # The documented exceptions (infra/helm/vigil/README.md, "Agent shell" and "MCP
-# runner"; infra/docker/docker-compose.yml): root, with exactly these three.
-_EXCEPTION_CAPS = {"SETUID", "SETGID", "KILL"}
+# runner"; infra/docker/docker-compose.yml): root, with exactly the capabilities
+# their shape declares, keyed by (exception, "compose" or "helm"). On Compose and
+# start.sh the runner also holds NET_ADMIN for its egress filter
+# (services/mcp_runner/egress.py); Helm uses a NetworkPolicy instead.
+_UID_CAPS = frozenset({"SETUID", "SETGID", "KILL"})
+_EXCEPTION_CAPS = {
+    ("agent-shell", "compose"): _UID_CAPS,
+    ("agent-shell", "helm"): _UID_CAPS,
+    ("mcp-runner", "compose"): _UID_CAPS | {"NET_ADMIN"},
+    ("mcp-runner", "helm"): _UID_CAPS,
+}
 _EXCEPTIONS = {
     "agent-shell": "drops each call to its own uid",
     "mcp-runner": "drops each MCP server to its own uid",
 }
+# Why NET_ADMIN is there: Vigil's own exception, not one Pod Security baseline admits.
+_NET_ADMIN_WHY = (
+    "NET_ADMIN is only for the runner's own egress filter, in its own network "
+    "namespace: Vigil's own documented exception on Compose and start.sh"
+)
 _PROXY = "medic-dockerproxy"
 # Shapes whose containers are Compose services on one Docker host. On native
 # (start.sh, or the systemd server on it) they are the dependency containers.
@@ -201,8 +215,12 @@ _FIXES = {
 }
 
 
+def _kind(mode: str) -> str:
+    return "helm" if mode == "helm" else "compose"
+
+
 def _fix(mode: str, workload: str, keys: list[str]) -> str:
-    kind = "helm" if mode == "helm" else "compose"
+    kind = _kind(mode)
     where = (
         f"In infra/docker/docker-compose.yml (or an override file), on the {workload} service: "
         if kind == "compose"
@@ -271,11 +289,22 @@ def _one(check_id: str, c: dict, mode: str) -> dict[str, Any]:
         if "ALL" not in drops:
             problems.append(("caps", "does not drop all capabilities"))
         if exception is not None:
-            if set(adds) != _EXCEPTION_CAPS:
+            allowed = _EXCEPTION_CAPS[(exception, _kind(mode))]
+            if set(adds) != allowed:
+                # Name only what differs, so the declared set is never read as the fault.
+                diff = [
+                    f"{verb} {_names(sorted(caps))}"
+                    for verb, caps in (
+                        ("adds", set(adds) - allowed),
+                        ("lacks", allowed - set(adds)),
+                    )
+                    if caps
+                ]
                 problems.append(
                     (
                         "caps",
-                        f"adds {_names(sorted(adds)) or 'no capabilities'}, not exactly SETUID, SETGID and KILL",
+                        f"{' and '.join(diff)}, where its documented exception on this "
+                        f"shape declares exactly {_names(sorted(allowed))}",
                     )
                 )
         elif extra := sorted(set(adds) - _RESTRICTED_CAPS):
@@ -332,10 +361,13 @@ def _one(check_id: str, c: dict, mode: str) -> dict[str, Any]:
             **extra,
         )
     if exception is not None:
+        allowed = _EXCEPTION_CAPS[(exception, _kind(mode))]
+        why = f". {_NET_ADMIN_WHY}" if "NET_ADMIN" in allowed else ""
         return _res(
             check_id,
             PASS,
-            f"Documented exception: it may run as root with only SETUID, SETGID and KILL, which {_EXCEPTIONS[exception]}. "
+            f"Documented exception: it may run as root with only {_names(sorted(allowed))}, "
+            f"which {_EXCEPTIONS[exception]}{why}. "
             "It keeps those limits, and meets the restricted profile otherwise.",
             exception=exception,
             **extra,

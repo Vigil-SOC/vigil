@@ -948,7 +948,7 @@ CHECKS: tuple[ReportCheck, ...] = (
         DEPLOYMENT.permission,
         _SURVEY_RULE.format(
             sources=f"the {_PSS}, NIST SP 800-53 Rev. 5 AC-6 (Least Privilege) and CM-7, and {_SP190} 3.4.3",
-            rule="Each container of the survey meets the restricted profile: not root, all capabilities dropped (only NET_BIND_SERVICE may be added), no privilege escalation, the default seccomp profile, not privileged, no host namespaces and no host mounts. The MCP runner and agent shell are named exceptions: root with exactly SETUID, SETGID and KILL, to drop each call to its own uid. A fact the survey could not read is not checked.",
+            rule="Each container of the survey meets the restricted profile: not root, all capabilities dropped (only NET_BIND_SERVICE may be added), no privilege escalation, the default seccomp profile, not privileged, no host namespaces and no host mounts. The MCP runner and agent shell are named exceptions: root with exactly SETUID, SETGID and KILL, to drop each call to its own uid. On Compose and start.sh the MCP runner also holds NET_ADMIN, only for the egress filter in its own network namespace. A fact the survey could not read is not checked.",
         ),
         (_DISA_VALUE,),
     ),
