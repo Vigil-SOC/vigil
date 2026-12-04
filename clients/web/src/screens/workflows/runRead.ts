@@ -151,7 +151,22 @@ export interface HuntMove {
   cost_usd?: number
   rejected_attempts?: string[]
   duration_ms?: number
+  model?: ModelStatus
   created_at?: string
+}
+
+/** One request of a model call: a limiter retry, an empty reply asked again, a corrective re-ask. */
+export interface ModelAttempt { attempt: number; outcome: 'ok' | 'failed' | 'empty'; status?: number; message?: string; duration_ms?: number }
+/** The model call(s) behind a step (agent-view.ts ModelStatus). `unrecorded` is a run journaled
+ *  before spends carried an outcome: not known to be ok. */
+export interface ModelStatus {
+  outcome: 'ok' | 'failed' | 'unrecorded'
+  calls: number
+  duration_ms?: number
+  tokens: { input: number; output: number }
+  retries: number
+  attempts?: ModelAttempt[]
+  error?: string
 }
 /** The account of the run, as data. next_steps arrive already normalised to
  *  strings, so this side never has two shapes to read. */
@@ -367,6 +382,7 @@ export interface InvestigateDecisionView {
   at?: string
   worker?: string | null
   duration_ms?: number
+  model?: ModelStatus
 }
 
 /** One entry of a root-cause replay, in ledger order. `recorded_at` is when the
@@ -405,6 +421,7 @@ function decisionsOf(raw: unknown[]): InvestigateDecisionView[] {
       ...(typeof row.at === 'string' ? { at: row.at } : {}),
       ...(typeof row.worker === 'string' ? { worker: row.worker } : {}),
       ...(typeof row.duration_ms === 'number' ? { duration_ms: row.duration_ms } : {}),
+      ...(typeof row.model === 'object' && row.model !== null && typeof row.model.outcome === 'string' ? { model: row.model } : {}),
     }
   })
 }

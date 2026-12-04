@@ -127,6 +127,8 @@ function Replay({ steps, total, live, halt, note, panels }: { steps: Step[]; tot
   const [opened, setOpened] = useState<Record<string, boolean>>({})
   const cards = useRef<(HTMLDivElement | null)[]>([])
   const list = useRef<HTMLDivElement>(null)
+  const columns = useRef<HTMLDivElement>(null)
+  const width = useWidth(columns)
 
   useEffect(() => { if (follow && live) setCursor(last) }, [follow, live, last])
   // one timer, cleared on every step, on pause and on unmount
@@ -177,7 +179,8 @@ function Replay({ steps, total, live, halt, note, panels }: { steps: Step[]; tot
           : <span className="text-[12px] font-semibold text-[var(--tx1)] whitespace-nowrap">{`Step ${numberOf(at)} of ${of} · ${moveWord(step.action)}`}</span>}
         <span className="text-[12px] text-[var(--tx2)] whitespace-nowrap">{time ? `${time} · ${clock}` : clock}</span>
       </div>
-      <div className="grid grid-cols-[minmax(0,1.25fr)_minmax(0,1.1fr)_minmax(0,0.8fr)] gap-3.5 items-start">
+      {/* under 700px of content the three columns read as one (DESIGN.md, reflow tier) */}
+      <div ref={columns} className={`grid ${width < 700 ? 'grid-cols-1' : 'grid-cols-[minmax(0,1.25fr)_minmax(0,1.1fr)_minmax(0,0.8fr)]'} gap-3.5 items-start`}>
         <div className="flex flex-col gap-2 min-w-0">
           <Heading>What the lead agent did</Heading>
           {note && <span className="text-[12px] text-[var(--tx2)]">{note}</span>}

@@ -1,6 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { SpanKind } from "@opentelemetry/api";
 import OpenAI from "openai";
-import { ZERO_TOKENS, type TokenCounts } from "../contracts/budget.js";
+import { ZERO_TOKENS, type ModelAttempt, type TokenCounts } from "../contracts/budget.js";
 import type { StopCause } from "../contracts/events.js";
 import { AnswerBroken, estimateTokens, Limiter, statusOf, unparsedCall } from "./limiter.js";
 import {
@@ -31,6 +32,23 @@ export function maxOutputTokens(): number {
 }
 
 const log = logger("agent.wire");
+
+// The requests one stream() call has made so far, so every retry path below records into
+// the same list without threading it through each rung. The limiter never sees it.
+const recording = new AsyncLocalStorage<ModelAttempt[]>();
+
+function attempted(entry: Omit<ModelAttempt, "attempt">): void {
+  const held = recording.getStore();
+  held?.push({ attempt: held.length + 1, ...entry });
+}
+
+// The last request answered, but not with something the call can use.
+function spoiled(outcome: "empty" | "failed", message?: string): void {
+  const last = recording.getStore()?.at(-1);
+  if (last === undefined) return;
+  last.outcome = outcome;
+  if (message !== undefined) last.message = message.slice(0, 500);
+}
 
 export const EMIT_TOOL = "emit";
 
@@ -263,29 +281,32 @@ class OpenAiSurface implements Provider {
   // answer form. An emission is JSON and arrives whole, and a run nobody reads keeps
   // the retry a broken answer would lose. Usage still precedes the tool calls.
   async *stream(request: TurnRequest): AsyncGenerator<ProviderEvent> {
+    const attempts: ModelAttempt[] = [];
     try {
-      yield* this.answered(request);
+      yield* this.answered(request, attempts);
     } catch (error) {
-      throw named(error);
+      const failed = named(error);
+      if (failed instanceof ProviderError) failed.attempts = attempts;
+      throw failed;
     }
   }
 
-  private async *answered(request: TurnRequest): AsyncGenerator<ProviderEvent> {
+  private async *answered(request: TurnRequest, attempts: ModelAttempt[]): AsyncGenerator<ProviderEvent> {
     if (request.emit !== undefined || request.live !== true) {
-      const turn = request.emit === undefined ? await this.ask(request) : await this.emit(request, request.emit);
+      const turn = await recording.run(attempts, () => (request.emit === undefined ? this.ask(request) : this.emit(request, request.emit)));
       if (turn.content !== "") yield { type: "text_delta", text: turn.content };
       // Whole, after the answer: the run keeps it; a live reader was handed it as it came.
       if (turn.reasoning !== undefined && request.live !== true) yield { type: "reasoning_delta", text: turn.reasoning };
-      yield* this.ended(turn);
+      yield* this.ended(turn, attempts);
       return;
     }
     const heard: ProviderEvent[] = [];
     let wake = (): void => {};
     let over = false;
-    const asked = this.ask(request, (piece) => {
+    const asked = recording.run(attempts, () => this.ask(request, (piece) => {
       heard.push(piece);
       wake();
-    }).finally(() => {
+    })).finally(() => {
       over = true;
       wake();
     });
@@ -298,11 +319,11 @@ class OpenAiSurface implements Provider {
         wake = resolve;
       });
     }
-    yield* this.ended(await asked);
+    yield* this.ended(await asked, attempts);
   }
 
-  private *ended(turn: Turn): Generator<ProviderEvent> {
-    yield { type: "usage", tokens: turn.tokens };
+  private *ended(turn: Turn, attempts: ModelAttempt[]): Generator<ProviderEvent> {
+    yield { type: "usage", tokens: turn.tokens, attempts };
     for (const call of turn.tool_calls) yield { type: "tool_call", call };
   }
 
@@ -505,6 +526,7 @@ class OpenAiSurface implements Provider {
       });
       if (response.choices[0]?.finish_reason === "length" && !said(response)) {
         const spent = tokensOf(plus(response.usage, wasted));
+        spoiled("failed", "finish_reason=length with an empty reply");
         throw new OutputCapReached(
           `the model spent all ${maxOutputTokens()} output tokens before answering (finish_reason=length, empty reply) from ${this.wire_model}; ` +
             "reasoning tokens count against the cap -- raise AGENT_MAX_OUTPUT_TOKENS",
@@ -512,6 +534,7 @@ class OpenAiSurface implements Provider {
         );
       }
       if (!reported || !silent(response)) return { ...response, usage: plus(response.usage, wasted) };
+      spoiled("empty", "an empty reply");
       const spent = tokensOf(response.usage);
       wasted = { input: wasted.input + spent.input, output: wasted.output + spent.output, cache_read: 0, cache_write: 0 };
       const pause = silentPauses[attempt];
@@ -522,6 +545,20 @@ class OpenAiSurface implements Provider {
       await pauseFor(pause, signal).catch((error: unknown) => {
         throw cancelled(error);
       });
+    }
+  }
+
+  private async recorded<T>(request: () => Promise<T>): Promise<T> {
+    const begun = Date.now();
+    try {
+      const answered = await request();
+      attempted({ outcome: "ok", duration_ms: Date.now() - begun });
+      return answered;
+    } catch (error) {
+      const status = statusOf(error);
+      const message = (error instanceof Error ? error.message : String(error)).slice(0, 500);
+      attempted({ outcome: "failed", ...(status === undefined ? {} : { status }), message, duration_ms: Date.now() - begun });
+      throw error;
     }
   }
 
@@ -546,7 +583,8 @@ class OpenAiSurface implements Provider {
       capture(span, "gen_ai.input.messages", body.messages.slice(spoke + 1));
       // Assembled inside run() rather than after it, so the rate-limit slot is held
       // for the whole call and a mid-stream failure is retried like any other.
-      const response = await this.limiter.run(estimate, async () => {
+      // Each run of this closure is one request, retried or not: each is recorded as an attempt.
+      const response = await this.limiter.run(estimate, () => this.recorded(async () => {
         span.addEvent("admitted");
         // Per request, not the client's defaultHeaders: the client is shared by every
         // run, and a key changed in Settings has to reach the next call.
@@ -582,7 +620,7 @@ class OpenAiSurface implements Provider {
         // is not one, but what it burned before the cut is still spend.
         if (signal?.aborted === true) throw new ProviderError(`the call was cancelled: ${String(signal.reason)}`, tokensOf(usage));
         return { ...response, usage };
-      }, signal);
+      }), signal);
       const tokens = tokensOf(response.usage);
       span.setAttributes({
         "gen_ai.response.model": response.model,

@@ -1,4 +1,4 @@
-import { agentProjection, agentReplay, dispositionOf, heldOf, modelMs, type AgentProjection, type AgentReplay, type Held } from "../../core/agent-view.js";
+import { agentProjection, agentReplay, dispositionOf, failedTrailing, heldOf, modelCallsByTurn, modelStatusOf, type AgentProjection, type AgentReplay, type Held, type ModelCall, type ModelStatus } from "../../core/agent-view.js";
 import type { CallPayload, JoinKey } from "../../contracts/events.js";
 import { classOf, recordOf, recordRows, type RecordQuestion, type RecordStanding } from "../../core/record.js";
 import { callViews } from "../../core/call-view.js";
@@ -38,21 +38,44 @@ export interface InvestigateRecord {
   held: Held | null;
 }
 
-const timed = (ms: number | undefined): { duration_ms?: number } => (ms === undefined ? {} : { duration_ms: ms });
+// A decision's model call: how long it took and how it went, absent where nothing was journaled.
+function modelled(calls: readonly ModelCall[]): { duration_ms?: number; model?: ModelStatus } {
+  const model = modelStatusOf(calls);
+  if (model === null) return {};
+  return { ...(model.duration_ms === undefined ? {} : { duration_ms: model.duration_ms }), model };
+}
+
+// Per turn, what the concluding decision's model calls were, and a failed call that ended the
+// run with no call after it, which is drawn as a decision of its own.
+function modelsOf(events: readonly Envelope[], concluded: boolean) {
+  const { turns, trailing } = modelCallsByTurn(events);
+  const last = turns.get(Math.max(0, ...turns.keys())) ?? [];
+  return {
+    turns,
+    conclusion: trailing.length > 0 ? trailing : last,
+    failed: !concluded && failedTrailing(events, trailing) !== null ? trailing : null,
+  };
+}
+
+// The failed model call's own decision. No rationale: the provider's message is not the model's words.
+function failedDecision(calls: readonly ModelCall[]) {
+  return { action: "MODEL_CALL", rationale: "", worker: null, ...modelled(calls) };
+}
 
 export function investigateView(runId: string, events: readonly Envelope[]): LeadProjection & InvestigateRecord & { engine: "plugin"; kernel: AgentProjection } {
   const kernel = agentProjection(runId, events);
   const byTurn = groupByTurn(kernel.calls);
-  const took = modelMs(events);
-  const decisions: { action: string; rationale: string; worker: null; duration_ms?: number }[] = [...byTurn.entries()].map(([turn, steps]) => ({
+  const models = modelsOf(events, kernel.conclusion !== null);
+  const decisions: { action: string; rationale: string; worker: null; duration_ms?: number; model?: ModelStatus }[] = [...byTurn.entries()].map(([turn, steps]) => ({
     action: "EXAMINE",
     rationale: steps.find((one) => one.thought !== undefined)?.thought ?? "",
     worker: null,
-    ...timed(took.get(turn)),
+    ...modelled(models.turns.get(turn) ?? []),
   }));
   const summary = conclusionSummary(kernel);
   const held = heldOf(kernel);
-  if (kernel.conclusion !== null) decisions.push({ action: "CONCLUDE", rationale: summary, worker: null, ...timed(took.get(Math.max(0, ...took.keys()))) });
+  if (kernel.conclusion !== null) decisions.push({ action: "CONCLUDE", rationale: summary, worker: null, ...modelled(models.conclusion) });
+  if (models.failed !== null) decisions.push(failedDecision(models.failed));
 
   return {
     run_id: runId,
@@ -137,14 +160,14 @@ function excerpt(result: string): string {
 
 export function investigateKernelReplay(runId: string, events: readonly Envelope[]): InvestigateReplay & { engine: "plugin"; kernel: AgentReplay } {
   const kernel = agentReplay(runId, events);
-  const took = modelMs(events);
+  const models = modelsOf(events, kernel.conclusion !== null);
   const decisions: InvestigateReplay["decisions"] = kernel.turns.map((turn, index) => ({
     iteration: index + 1,
     at: turn.at,
     action: "EXAMINE",
     rationale: turn.thought,
     worker: null,
-    ...timed(took.get(turn.turn)),
+    ...modelled(models.turns.get(turn.turn) ?? []),
     cost_usd: turn.cost_usd,
     calls: turn.calls.map((one) => ({ ref: one.ref, tool: one.tool, arguments: one.arguments, result: one.result, ...(one.duration_ms === undefined ? {} : { duration_ms: one.duration_ms }) })),
   }));
@@ -156,10 +179,14 @@ export function investigateKernelReplay(runId: string, events: readonly Envelope
       action: "CONCLUDE",
       rationale: JSON.stringify(kernel.conclusion.value),
       worker: null,
-      ...timed(took.get(Math.max(0, ...took.keys()))),
+      ...modelled(models.conclusion),
       cost_usd: kernel.conclusion.cost_usd,
       calls: [],
     });
+  }
+  if (models.failed !== null) {
+    const cost = models.failed.reduce((sum, one) => sum + (one.spend.cost_usd ?? 0), 0);
+    decisions.push({ iteration: decisions.length + 1, at: models.failed.at(-1)?.at ?? "", ...failedDecision(models.failed), cost_usd: Number(cost.toFixed(6)), calls: [] });
   }
   return { run_id: runId, run_kind: "investigate", decisions, engine: "plugin", kernel };
 }
