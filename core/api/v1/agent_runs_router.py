@@ -191,6 +191,13 @@ async def start_run(
     # Re-decision is enqueued by its starter, not this surface.
     if named == WORKFLOW_ID:
         raise HTTPException(status_code=422, detail=NOT_STARTED_HERE)
+    # A try runs once, from POST /api/agents/custom/try, carrying its trial mark.
+    from core.workflows.workflows_service import AGENT_TRY_PREFIX
+
+    if named.startswith(AGENT_TRY_PREFIX):
+        raise HTTPException(
+            status_code=422, detail="A try is started from /api/agents/custom/try"
+        )
     if request.arch or request.config:
         raise HTTPException(
             status_code=422,

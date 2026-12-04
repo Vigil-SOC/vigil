@@ -36,6 +36,10 @@ COMPOSE_RUN_KIND = "compose"
 # One agent on its own. The definition is built from the agent when asked for and never
 # stored, so it follows the agent and no workflow list has to hide it.
 AGENT_RUN_PREFIX = "agent-run-"
+# A try of an unsaved agent (#5674): ``agent-try-<run_id>``, defined by the
+# manifest its own run row carries. Started only through execute_workflow's
+# ``trial_manifest``, never by id.
+AGENT_TRY_PREFIX = "agent-try-"
 HUNT_RUN_KIND = "hunt"
 INVESTIGATE_RUN_KIND = "investigate"
 ROOT_CAUSE_RUN_KIND = "root_cause"
@@ -76,6 +80,7 @@ def _run_token(
     run_id: str,
     origin: str,
     sid: Optional[str] = None,
+    trial: bool = False,
 ) -> str:
     """The token the run carries. Always re-signed for this run.
 
@@ -99,6 +104,7 @@ def _run_token(
         origin=origin,
         ttl=tool_principal.RUN_TTL,
         sid=sid,
+        trial=trial,
     )
 
 
@@ -377,18 +383,12 @@ def _agent_run_definition(workflow_id: str) -> Optional[WorkflowDefinition]:
     # conclusion reaches the case through the same bridge the built-in's does. A
     # built-in stays the one compose phase holding its own tools.
     if agent.id.startswith(CUSTOM_AGENT_ID_PREFIX) and agent.manifest:
-        return WorkflowDefinition(
-            workflow_id=workflow_id,
-            file_path=None,
-            metadata={
-                "name": f"{agent.name} on its own",
-                "description": agent.description
-                or f"Runs {agent.name} on one alert or case.",
-                "run_kind": INVESTIGATE_RUN_KIND,
-                "operator_manifest": agent.manifest,
-                "needs": list(agent.recommended_tools),
-            },
-            body="",
+        return _operator_definition(
+            workflow_id,
+            f"{agent.name} on its own",
+            agent.description or f"Runs {agent.name} on one alert or case.",
+            agent.manifest,
+            list(agent.recommended_tools),
         )
     return WorkflowDefinition(
         workflow_id=workflow_id,
@@ -412,6 +412,43 @@ def _agent_run_definition(workflow_id: str) -> Optional[WorkflowDefinition]:
         },
         body="",
     )
+
+
+def _operator_definition(
+    workflow_id: str, name: str, description: str, manifest: str, needs: List[str]
+) -> WorkflowDefinition:
+    """An operator manifest run as investigate: its conclusion reaches the case
+    through the same bridge the built-in's does."""
+    return WorkflowDefinition(
+        workflow_id=workflow_id,
+        file_path=None,
+        metadata={
+            "name": name,
+            "description": description,
+            "run_kind": INVESTIGATE_RUN_KIND,
+            "operator_manifest": manifest,
+            "needs": needs,
+        },
+        body="",
+    )
+
+
+def _trial_definition(workflow_id: str, manifest: str) -> WorkflowDefinition:
+    """An unsaved agent's try: built as a stored agent's is, marked so its run
+    parks on no approval."""
+    from core.agents.operator_manifest import manifest_needs, read_manifest
+
+    doc = read_manifest(manifest)
+    agent = str(doc.get("id") or "an unsaved agent")
+    definition = _operator_definition(
+        workflow_id,
+        f"Try of {agent}",
+        f"Tries {agent} on one past alert or case, touching nothing.",
+        manifest,
+        manifest_needs(doc),
+    )
+    definition.metadata["try"] = True
+    return definition
 
 
 def _custom_workflow_to_definition(wf: Dict[str, Any]) -> WorkflowDefinition:
@@ -603,10 +640,26 @@ class WorkflowsService:
         """Get a specific workflow by ID (custom workflows take precedence)."""
         if workflow_id.startswith(AGENT_RUN_PREFIX):
             return _agent_run_definition(workflow_id)
+        if workflow_id.startswith(AGENT_TRY_PREFIX):
+            return self._trial_of(workflow_id)
         custom = self._get_custom_workflow(workflow_id)
         if custom:
             return custom
         return self._cache.get(workflow_id)
+
+    def _trial_of(self, workflow_id: str) -> Optional[WorkflowDefinition]:
+        """A try's definition, from the manifest on its own run row."""
+        run = self._workflow_runs.get_run(workflow_id.removeprefix(AGENT_TRY_PREFIX))
+        context = (run or {}).get("trigger_context") or {}
+        manifest = context.get("manifest")
+        if (
+            not run
+            or run.get("workflow_id") != workflow_id
+            or context.get("try") is not True
+            or not isinstance(manifest, str)
+        ):
+            return None
+        return _trial_definition(workflow_id, manifest)
 
     def version_of(self, workflow_id: str) -> Optional[int]:
         """Version of a defined workflow, None when the id names none.
@@ -652,6 +705,9 @@ class WorkflowsService:
         origin_id: Optional[str] = None,
         # A declared zone a hunt starts on (#5212); its selectors become the scope.
         zone: Optional[str] = None,
+        # A try of this unsaved manifest (#5674). workflow_id is then ignored: the
+        # try is agent-try-<run_id>, bound to no case, its writes refused.
+        trial_manifest: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Start a workflow as a compose run on the agent layer.
 
@@ -659,10 +715,21 @@ class WorkflowsService:
         and the outcome are read back through the run record, which the
         agent layer mirrors as each phase completes.
         """
-        from core.agents.operator_manifest import SkillHeld, operator_request
+        from core.agents.operator_manifest import operator_request
         from core.agents.queue import build_start_job, enqueue_run
 
-        workflow = self.get_workflow(workflow_id)
+        # One id for one run: the workflow run record and the agent ledger are two
+        # views of the same thing, so a mirrored phase needs no id translation.
+        run_id = new_run_id()
+        trial = trial_manifest is not None
+        if trial:
+            workflow: Optional[WorkflowDefinition] = _trial_definition(
+                f"{AGENT_TRY_PREFIX}{run_id}", trial_manifest
+            )
+        elif workflow_id.startswith(AGENT_TRY_PREFIX):
+            workflow = None
+        else:
+            workflow = self.get_workflow(workflow_id)
         if not workflow:
             return {"success": False, "error": f"Workflow not found: {workflow_id}"}
         # The re-decision starter calls begin_run and enqueue_run itself. The
@@ -732,9 +799,6 @@ class WorkflowsService:
 
         workflow_dict = workflow.to_dict(include_body=False)
         run_service = self._workflow_runs
-        # One id for one run: the workflow run record and the agent ledger are two
-        # views of the same thing, so a mirrored phase needs no id translation.
-        run_id = new_run_id()
         if principal and not person_id:
             try:
                 carried = tool_principal.read(principal)
@@ -774,7 +838,19 @@ class WorkflowsService:
                 check_overrides(overrides)
             except OverrideRefused as exc:
                 return {"success": False, "error": str(exc), "refused": True}
-        context = {**dict(parameters or {}), "run_kind": workflow.run_kind}
+        prompt = self._build_target_context(parameters)
+        # A try's case or finding reaches it through the prompt alone: with no
+        # case_id the bridge files no report, proposal, retitle, close or link.
+        context = (
+            {
+                "run_kind": workflow.run_kind,
+                "try": True,
+                "manifest": trial_manifest,
+                "prompt": prompt,
+            }
+            if trial
+            else {**dict(parameters or {}), "run_kind": workflow.run_kind}
+        )
         agents = phase_actors(workflow.phases)
         if agents:
             context["phase_agents"] = agents
@@ -814,6 +890,7 @@ class WorkflowsService:
             run_id=run_id,
             origin=resolved_origin,
             sid=sid,
+            trial=trial,
         )
         origin_value = _origin_value(resolved_origin, person_id, origin_id)
         asked = _asked_hypotheses(parameters)
@@ -824,7 +901,7 @@ class WorkflowsService:
                 "arch": "",
                 "playbook": f"{WORKFLOW_SCHEME}{workflow.id}",
                 "config": "",
-                "prompt": self._build_target_context(parameters),
+                "prompt": prompt,
                 # On the job, not in the playbook: the reference names a definition
                 # every run of it shares.
                 "hypotheses": asked,
@@ -862,7 +939,8 @@ class WorkflowsService:
             operator = await asyncio.to_thread(
                 operator_request, workflow.metadata, workflow.run_kind
             )
-        except SkillHeld as exc:
+        except Exception as exc:  # noqa: BLE001 - the row must not stay running
+            logger.error("run %s: operator fields not resolved: %s", run_id, exc)
             run_service.finalize_run(run_id, status="failed", error=str(exc))
             note_terminal(run_id, "failed", "")
             return {"success": False, "error": str(exc), "run_id": run_id}
