@@ -1159,10 +1159,8 @@ class Orchestrator:
             for row in launchable:
                 # Read fresh: turning AutoOps off stops the next launch, not the next tick.
                 self._sync_enabled_from_db()
-                if (
-                    not self._enabled
-                    or self._running() >= self.config.max_concurrent_agents
-                ):
+                cap = self._max_agents()
+                if not self._enabled or self._running(cap) >= cap:
                     break
                 is_schedule = row.get("kind") == "schedule"
                 # Skipped, not a break: rows behind it may be detections.
@@ -1861,10 +1859,8 @@ class Orchestrator:
                 continue
             # Read fresh: the loop outlives the switch, so off stops the next enqueue.
             self._sync_enabled_from_db()
-            if (
-                not self._enabled
-                or self._running() >= self.config.max_concurrent_agents
-            ):
+            cap = self._max_agents()
+            if not self._enabled or self._running(cap) >= cap:
                 return
 
             self._update_investigation_status(inv_id, "assigned")
@@ -2026,21 +2022,22 @@ class Orchestrator:
         except Exception as e:
             # Unknown reads as full: a failed count must not lift the cap.
             logger.error("Failed to count in-flight investigations: %s", e)
-            return self.config.max_concurrent_agents
+            return self._max_agents()
 
-    def _running(self) -> int:
+    def _running(self, cap: int | None = None) -> int:
         """Rows holding a slot by actually running, for admission checks.
 
         `assigned` rows are excluded: resuming one does not change its
         in-flight count, so gating pickup or intake on `_in_flight()` lets
-        stranded `assigned` rows hold every slot forever (#1874).
+        stranded `assigned` rows hold every slot forever (#1874). ``cap`` is
+        the gate's own read of the cap, so a failure doesn't read it again.
         """
         try:
             return _count_investigations_running()
         except Exception as e:
             # Unknown reads as full: a failed count must not lift the cap.
             logger.error("Failed to count running investigations: %s", e)
-            return self.config.max_concurrent_agents
+            return self._max_agents() if cap is None else cap
 
     # A run belongs to the worker, so nothing here stops one. The record is marked
     # and the run finishes or hits its ceiling; reaping a stalled worker is #633.
@@ -2532,6 +2529,11 @@ class Orchestrator:
             "max_total_hourly_cost", float, self.config.max_total_hourly_cost
         )
 
+    def _max_agents(self) -> int:
+        return self._live_setting(
+            "max_concurrent_agents", int, self.config.max_concurrent_agents
+        )
+
     def _max_cost(self) -> float:
         return self._live_setting(
             "max_cost_per_investigation",
@@ -2678,7 +2680,8 @@ class Orchestrator:
 
         launched = 0
         for item in await asyncio.to_thread(due):
-            if self._running() >= self.config.max_concurrent_agents:
+            cap = self._max_agents()
+            if self._running(cap) >= cap:
                 break
             if self._hourly_budget_exhausted():
                 break
