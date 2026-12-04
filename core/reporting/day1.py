@@ -445,12 +445,25 @@ def _scored_survey(row: Optional[dict]) -> list[dict[str, Any]]:
         return deployment_score.unscored(deployment_score.NOT_RUN)
     survey = row["survey"]
     shape = survey.get("mode")
+    covered = not survey.get("wsl2") and shape in deployment_survey.MODES
     if survey.get("vigil_version") != __version__:
         version = str(survey.get("vigil_version"))[:40]
-        return deployment_score.unscored(
+        blank = deployment_score.unscored(
             f"not checked: survey from Vigil {version}; re-run the survey.", shape
         )
-    if survey.get("wsl2") or shape not in deployment_survey.MODES:
+        # Host facts an upgrade cannot change keep their result and date.
+        if not covered or not isinstance(survey.get("host_facts"), dict):
+            return blank
+        kept = {
+            c["id"]: {
+                **c,
+                "reason": f"{c['reason']} Kept from the survey of Vigil {version}: "
+                "an upgrade does not change it.",
+            }
+            for c in deployment_score.host_checks(survey)
+        }
+        return [kept.get(c["id"], c) for c in blank]
+    if not covered:
         return deployment_score.unscored(deployment_score.NOT_COVERED, shape)
     return deployment_score.score(survey)
 
@@ -470,7 +483,20 @@ _HELM_SECRETS_DOD = (
 )
 
 
+# Worded from infra/docker/docker-compose.yml (decision 19).
+_COMPOSE_SECRETS = (
+    "Compose reads the database passwords from the checkout's `.env` and passes "
+    "them as plain environment settings to `postgres`, `upgrade`, `backup` and "
+    "`backup-pre-upgrade` (`POSTGRES_PASSWORD`; `postgres` and `upgrade` also get "
+    "`POSTGRES_APP_PASSWORD`, and `upgrade` `POSTGRES_AGENT_PASSWORD`). The app services read their database password from "
+    "a Compose secret file (`POSTGRES_PASSWORD_FILE`), but `REDIS_PASSWORD` and "
+    "`BIFROST_ADMIN_PASSWORD` still reach them as plain environment settings."
+)
+
+
 def _statements(survey: dict, kinds: list[str]) -> list[str]:
+    if survey.get("mode") == "compose":
+        return [_COMPOSE_SECRETS]
     if survey.get("mode") != "helm":
         return []
     return [_HELM_SECRETS, *([_HELM_SECRETS_DOD] if "dod_it" in kinds else [])]

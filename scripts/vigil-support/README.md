@@ -312,12 +312,14 @@ The survey is not a support bundle and never goes into one. A bundle is for
 sharing with support; this file is a list of what an attacker would want to know
 (which container runs as root, holds the Docker socket, or listens on all
 interfaces), so **treat it as an attack-surface map**: keep it as private as a
-credential and do not attach it to a public report. It needs neither
-`redact.awk` nor `secret-names.txt` and creates no bundle, archive or temp file
+credential and do not attach it to a public report. It does not need
+`redact.awk`; on Compose it reads `secret-names.txt` for the credential names
+below. It creates no bundle, archive or temp file
 outside the private work directory that is removed on exit.
 
-**What is never read.** Facts only: settings, booleans, digests and names. No
-environment value, secret value or file content is read or written. The
+**What is never read.** Facts only: settings, booleans, digests, modes and names. No
+environment value, secret value or file content is written. The one file content
+read is a `.env`'s, for the names of the credentials set in it (Host items). The
 declared settings come from `docker compose config` (the project and files from
 the container labels, else the checkout, plus `infra/docker/medic/docker-compose.medic.yml`
 beside it) and only the keys below are taken from it; `environment` and
@@ -397,6 +399,9 @@ Format version 1 is a contract for the tools that read the file.
   "re-run with sudo"), `timed_out`, `refused` (any other Docker or Compose error) or
   `not_in_this_shape` (a list that does not apply).
 
+- **Host items** (Compose only; "Host items" below):
+  `files[]`, `env_credentials[]` and `host_facts`.
+
 When Docker refuses the user, `ports` and `excluded_containers` are
 `needs_elevation`, and so are `containers` unless the Compose files were found
 through the checkout: they are then still read from `docker compose config`,
@@ -418,6 +423,66 @@ install (the desktop app; `mode: helm` when the API is not in Kubernetes;
 `mode: compose` when it is) or has a host, cluster, namespace or other name
 outside the charsets above. The survey is read, never trusted: only known fields
 are kept, and the trail records the file's SHA-256, size and mode.
+
+### Host items
+
+Read on the Compose host, never through a container (no `docker cp`, `docker
+exec` or helper container). No file content and no value is written: a file
+gives its mode, a `.env` the names of its keys whose value is non-empty.
+
+```json
+  "files": [
+    {"name": "checkout/.env", "mode": "600", "owner_only": true},
+    {"name": "medic/api_key", "mode": "600", "owner_only": true},
+    {"name": "state", "state": "not_collected", "reason": "needs_elevation"}
+  ],
+  "env_credentials": [
+    {"file": "checkout/.env", "names": ["SHODAN_API_KEY"]},
+    {"file": "state/.env", "state": "not_collected", "reason": "needs_elevation"}
+  ],
+  "host_facts": {
+    "disk_encryption": {"covered": false, "method": "dm-crypt", "collected_utc": "2026-12-04T05:00:01Z"},
+    "time_sync": {"synchronized": true, "source": "metadata.google.internal", "collected_utc": "2026-12-04T05:00:01Z"},
+    "runtime_api": {"tcp": false, "tlsverify": false, "collected_utc": "2026-12-04T05:00:02Z"}
+  }
+```
+
+- **`files[]`** is `{name, mode, owner_only}` for each file that exists:
+  `checkout/.env`; `medic/<file>` for each file in `VIGIL_MEDIC_SECRETS_DIR`
+  (default `~/.vigil-medic/secrets`); and `state/secrets.enc`,
+  `state/master.key`, `state/jwt_secret` and `state/.env` in the State
+  Directory. `mode` is the octal permission bits from `stat`; `owner_only` is
+  true when no group or other bit is set. The State Directory is the host side
+  of the backend container's `/home/vigil/.vigil` mount, else the project's
+  `vigil_home` volume, and is read with `stat` there. When it cannot be read it
+  is one entry, `{"name": "state", "state": "not_collected", "reason": R}`:
+  without root on Linux the volume's mountpoint under `/var/lib/docker` gives
+  `needs_elevation`.
+- **`env_credentials[]`**, for `checkout/.env` and `state/.env`: the names in
+  `secret-names.txt` whose value is non-empty there (the last assignment wins).
+  The upload keeps only the integration credentials (the secret fields of
+  `INTEGRATION_SECRET_FIELDS`); the infrastructure keys Compose needs are left out.
+- **`host_facts`**: one object, each fact with its own `collected_utc`, or
+  `{"state": "not_collected", "reason": R, "collected_utc": ...}`.
+  - `disk_encryption`: `covered` is whether a `crypt` device is under the
+    filesystem holding Docker's data root (`docker info`'s `DockerRootDir`,
+    else `/var/lib/docker`; `findmnt --target`, then `lsblk -s`), `method`
+    `dm-crypt`. On macOS, `fdesetup status`, `method` `filevault`. `null` when
+    it cannot be told (the root is not on a block device: ZFS, a network share).
+  - `time_sync`: `synchronized` from `timedatectl` (`NTPSynchronized`), else
+    `chronyc tracking`'s leap status; `source` is chrony's reference, else
+    systemd-timesyncd's server, `null` when none is named. On macOS,
+    `systemsetup -getusingnetworktime` (needs an administrator) and the
+    `server` of `/etc/ntp.conf`.
+  - `runtime_api`: `tcp` is whether dockerd listens on a `tcp://` host, and
+    `tlsverify` whether it verifies clients, read from `/proc/<dockerd>/cmdline`
+    and the `hosts` and `tlsverify` keys of `/etc/docker/daemon.json` only. No
+    dockerd on the host (Podman, a remote daemon) is `refused`.
+- `R` is a reason above, or `in_docker_vm`: on macOS the State Directory and
+  dockerd sit inside Docker Desktop's VM, which the survey does not enter.
+  `needs_elevation` marks only a read that failed for want of root; the time,
+  disk and dockerd reads normally need none. Inside WSL2 they are collected and
+  not scored (`wsl2`).
 
 ### Helm survey
 

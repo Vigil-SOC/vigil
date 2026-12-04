@@ -745,8 +745,271 @@ BEGIN {
         while ((getline l < ENVIRON["S_EXCL"]) > 0) { split(l, p, "\t"); printf "%s{\"container\": %s, \"state\": %s}", sep, q(p[1]), q(p[2]); sep = ",\n    "; c++ }
         printf "%s", (c ? "\n  ]" : "[]")
     }
-    printf "\n}\n"
+    printf ",\n  \"files\": ["; sep = "\n    "; c = 0
+    while ((getline l < ENVIRON["S_FILES"]) > 0) {
+        split(l, p, "\t")
+        if (p[2] == "-") printf "%s{\"name\": %s, \"state\": \"not_collected\", \"reason\": %s}", sep, q(p[1]), q(p[3])
+        else printf "%s{\"name\": %s, \"mode\": %s, \"owner_only\": %s}", sep, q(p[1]), q(p[2]), tf(p[2] ~ /00$/)
+        sep = ",\n    "; c++
+    }
+    printf "%s", (c ? "\n  ]" : "]")
+    printf ",\n  \"env_credentials\": ["; sep = "\n    "; c = 0
+    while ((getline l < ENVIRON["S_ENVC"]) > 0) {
+        split(l, p, "\t")
+        if (p[2] == "-") printf "%s{\"file\": %s, \"state\": \"not_collected\", \"reason\": %s}", sep, q(p[1]), q(p[3])
+        else {
+            r = ""; n = split(p[3], w, " ")
+            for (i = 1; i <= n; i++) r = r (r == "" ? "" : ", ") q(w[i])
+            printf "%s{\"file\": %s, \"names\": [%s]}", sep, q(p[1]), r
+        }
+        sep = ",\n    "; c++
+    }
+    printf "%s", (c ? "\n  ]" : "]")
+    printf ",\n  \"host_facts\": {"; sep = "\n    "
+    while ((getline l < ENVIRON["S_HOSTF"]) > 0) {
+        split(l, p, "\t"); fa = p[1]
+        printf "%s%s: {", sep, q(fa); sep = ",\n    "
+        if (p[3] != "ok") { printf "\"state\": \"not_collected\", \"reason\": %s, \"collected_utc\": %s}", q(p[3]), q(p[2]); continue }
+        if (fa == "disk_encryption") printf "\"covered\": %s, \"method\": %s", p[4], q(p[5])
+        else if (fa == "time_sync") printf "\"synchronized\": %s, \"source\": %s", p[4], qn(p[5])
+        else printf "\"tcp\": %s, \"tlsverify\": %s", p[4], p[5]
+        printf ", \"collected_utc\": %s}", q(p[2])
+    }
+    printf "\n  }\n}\n"
 }'
+
+# --- host side of the Compose survey -----------------------------------------
+
+# Secret file modes, the credential names set in a .env, and three host facts
+# (README.md, "Host items"). Never a file's content or a value: `stat` gives a
+# mode, a .env gives the names of keys whose value is non-empty. The State
+# Directory is read on the vigil_home volume's host mountpoint, never through a
+# container. Each item a read fails on is a reason; needs_elevation only when the
+# read failed for want of root. Writes $S/files, $S/envc and $S/hostf.
+
+# Run one read under the limit: RC and $_stem.{out,err} are set.
+hrun() { # secs cmd...
+    _hs=$1
+    shift
+    ITEM=$((ITEM + 1))
+    _stem=$RAW/$ITEM
+    run_limited "$_hs" "$_stem" "$@"
+}
+
+# The reason the read just run failed with, "ok" when it did not.
+hwhy() { # limit
+    _w=$(failure_reason "$_stem" 1 "$1")
+    if [ -z "$_w" ]; then echo ok; else survey_reason "$_w"; fi
+}
+
+hnow() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+fmode() { # path: its permission bits in octal
+    if [ "$H_OS" = Darwin ]; then stat -f '%Lp' "$1"; else stat -c '%a' "$1"; fi
+}
+
+file_row() { # name path
+    hrun 10 fmode "$2"
+    if [ "$RC" = 0 ] && grep -qE '^[0-7]{3,4}$' "$_stem.out"; then
+        printf '%s\t%s\n' "$1" "$(cat "$_stem.out")" >>"$S/files"
+    else
+        printf '%s\t-\t%s\n' "$1" "$(hwhy 10 | sed 's/^ok$/refused/')" >>"$S/files"
+    fi
+}
+
+# Names from secret-names.txt whose value in a .env is non-empty; the last
+# assignment wins, as in Compose. Values are compared with "" and dropped.
+ENV_NAMES='
+BEGIN { while ((getline l < names) > 0) want[l] = 1; sq = sprintf("%c", 39) }
+{
+    sub(/\r$/, ""); l = $0; sub(/^[ \t]*(export[ \t]+)?/, "", l)
+    if (!match(l, /^[A-Za-z_][A-Za-z0-9_]*[ \t]*=/)) next
+    k = substr(l, 1, RLENGTH); sub(/[ \t]*=$/, "", k); v = substr(l, RLENGTH + 1)
+    sub(/^[ \t]+/, "", v); sub(/(^|[ \t]+)#.*$/, "", v); sub(/[ \t]+$/, "", v)
+    if (v == "\"\"" || v == sq sq) v = ""
+    if (k in want) set[k] = (v != "")
+    v = ""
+}
+END { for (k in set) if (set[k]) printf "%s ", k }'
+
+envc_row() { # name path
+    hrun 10 awk -v names="$NAMES" "$ENV_NAMES" "$2"
+    _w=$(hwhy 10)
+    if [ "$_w" = ok ]; then
+        printf '%s\tok\t%s\n' "$1" "$(tr ' ' '\n' <"$_stem.out" | sort | tr '\n' ' ')" >>"$S/envc"
+    else
+        printf '%s\t-\t%s\n' "$1" "$_w" >>"$S/envc"
+    fi
+}
+
+host_row() { # fact state a b
+    printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$(hnow)" "$2" "$3" "$4" >>"$S/hostf"
+}
+
+survey_host() {
+    : >"$S/files" && : >"$S/envc" && : >"$S/hostf"
+    H_OS=$(uname -s 2>/dev/null)
+    # The checkout's .env, and Medic's secret files where they exist.
+    if [ -z "$CHECKOUT" ]; then # its .env was not looked at: say so, not "none"
+        printf 'checkout/.env\t-\trefused\n' | tee -a "$S/files" >>"$S/envc"
+    elif [ -f "$CHECKOUT/.env" ]; then
+        file_row checkout/.env "$CHECKOUT/.env"
+        envc_row checkout/.env "$CHECKOUT/.env"
+    fi
+    _md=${VIGIL_MEDIC_SECRETS_DIR:-$EFF_HOME/.vigil-medic/secrets}
+    if [ -d "$_md" ]; then
+        for _f in "$_md"/*; do
+            [ -f "$_f" ] || continue
+            _b=${_f##*/}
+            case $_b in [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) continue ;; esac
+            [ ${#_b} -le 64 ] || continue
+            file_row "medic/$_b" "$_f"
+        done
+    fi
+
+    # The State Directory: the host side of the backend's /home/vigil/.vigil mount
+    # (the project prefix varies), else the project's vigil_home volume.
+    _sw= _mp=
+    if [ "$H_OS" = Darwin ]; then
+        _sw=in_docker_vm # the mountpoint is inside Docker Desktop's VM
+    elif [ "$REFUSED" = 1 ]; then
+        _sw=$P_STATE # why Docker said no
+    else
+        _be=$(awk -F '\t' '$1 == "backend" { print $2; exit }' "$S/names")
+        if [ -n "$_be" ]; then
+            hrun 20 docker inspect --format '{{range .Mounts}}{{if eq .Destination "/home/vigil/.vigil"}}{{.Source}}{{end}}{{end}}' "$_be"
+            [ "$RC" = 0 ] && _mp=$(sed -n 1p "$_stem.out")
+        fi
+        if [ -z "$_mp" ] && [ -n "${_proj:-}" ]; then
+            hrun 20 docker volume ls -q --filter "label=com.docker.compose.project=$_proj" --filter label=com.docker.compose.volume=vigil_home
+            _v=$(sed -n 1p "$_stem.out")
+            if [ -n "$_v" ]; then
+                hrun 20 docker volume inspect --format '{{.Mountpoint}}' "$_v"
+                [ "$RC" = 0 ] && _mp=$(sed -n 1p "$_stem.out")
+            fi
+        fi
+        [ -n "$_mp" ] || _sw=refused
+    fi
+    if [ -n "$_mp" ]; then
+        hrun 10 ls -d "$_mp/."
+        _sw=$(hwhy 10)
+    fi
+    if [ "$_sw" = ok ]; then
+        for _b in secrets.enc master.key jwt_secret .env; do
+            [ -f "$_mp/$_b" ] && file_row "state/$_b" "$_mp/$_b"
+        done
+        [ -f "$_mp/.env" ] && envc_row state/.env "$_mp/.env"
+    else
+        printf 'state\t-\t%s\n' "$_sw" >>"$S/files"
+        printf 'state/.env\t-\t%s\n' "$_sw" >>"$S/envc"
+    fi
+
+    # disk_encryption: FileVault on macOS; on Linux, whether a crypt device is
+    # under the filesystem that holds Docker's data root.
+    if [ "$H_OS" = Darwin ]; then
+        hrun 20 fdesetup status
+        _w=$(hwhy 20)
+        if [ "$_w" != ok ]; then host_row disk_encryption "$_w" null filevault
+        elif grep -q 'FileVault is On' "$_stem.out"; then host_row disk_encryption ok true filevault
+        elif grep -q 'FileVault is Off' "$_stem.out"; then host_row disk_encryption ok false filevault
+        else host_row disk_encryption ok null filevault; fi
+    elif ! has findmnt || ! has lsblk; then
+        host_row disk_encryption refused null dm-crypt
+    else
+        _root=
+        if [ "$REFUSED" = 0 ]; then
+            hrun 20 docker info --format '{{.DockerRootDir}}'
+            [ "$RC" = 0 ] && _root=$(sed -n 1p "$_stem.out")
+        fi
+        hrun 10 findmnt -n -o SOURCE --target "${_root:-/var/lib/docker}"
+        _w=$(hwhy 10)
+        _dev=$(sed -n 1p "$_stem.out" | sed 's/\[.*//')
+        if [ "$_w" != ok ]; then host_row disk_encryption "$_w" null dm-crypt
+        else
+            case $_dev in
+            /dev/*)
+                hrun 10 lsblk -s -n -o TYPE "$_dev"
+                _w=$(hwhy 10)
+                if [ "$_w" != ok ]; then host_row disk_encryption "$_w" null dm-crypt
+                elif grep -qw crypt "$_stem.out"; then host_row disk_encryption ok true dm-crypt
+                else host_row disk_encryption ok false dm-crypt; fi
+                ;;
+            *) host_row disk_encryption ok null dm-crypt ;; # not a block device (ZFS, a network share): not told here
+            esac
+        fi
+    fi
+
+    # time_sync: synchronised or not, and the source it names.
+    _sync=null _src= _w=refused
+    if [ "$H_OS" = Darwin ]; then
+        hrun 20 systemsetup -getusingnetworktime
+        _w=$(hwhy 20)
+        if [ "$_w" = ok ]; then
+            grep -qi 'Network Time: On' "$_stem.out" && _sync=true
+            grep -qi 'Network Time: Off' "$_stem.out" && _sync=false
+        fi
+        [ -r /etc/ntp.conf ] && _src=$(awk '$1 == "server" { print $2; exit }' /etc/ntp.conf)
+    else
+        if has timedatectl; then
+            hrun 10 timedatectl show -p NTPSynchronized --value
+            _w=$(hwhy 10)
+            case $(sed -n 1p "$_stem.out") in yes) _sync=true ;; no) _sync=false ;; esac
+        fi
+        if has chronyc; then
+            hrun 10 chronyc tracking
+            if [ "$RC" = 0 ]; then
+                _w=ok
+                _src=$(sed -n 's/^Reference ID *: *[0-9A-Fa-f]* *(\(.*\))$/\1/p' "$_stem.out")
+                # chrony's own answer wins over timedatectl's (chrony without rtcsync)
+                if grep -q '^Leap status *: *Normal' "$_stem.out"; then _sync=true
+                elif grep -q '^Leap status *: *Not synchronised' "$_stem.out"; then _sync=false; fi
+            fi
+        fi
+        if [ -z "$_src" ] && has timedatectl; then
+            hrun 10 timedatectl show-timesync -p ServerName --value
+            [ "$RC" = 0 ] && _src=$(sed -n 1p "$_stem.out")
+        fi
+    fi
+    _src=$(printf '%s' "$_src" | tr -cd 'A-Za-z0-9._:-' | cut -c1-253)
+    if [ "$_sync" = null ] && [ "$_w" != ok ]; then host_row time_sync "$_w" null ""
+    else host_row time_sync ok "$_sync" "$_src"; fi
+
+    # runtime_api: dockerd's command line, and only the hosts and tlsverify keys of
+    # /etc/docker/daemon.json. On macOS dockerd runs inside Docker Desktop's VM.
+    if [ "$H_OS" = Darwin ]; then
+        host_row runtime_api in_docker_vm null null
+    else
+        _pid=$(ps -A -o pid= -o comm= 2>/dev/null | awk '$2 == "dockerd" { print $1; exit }')
+        if [ -z "$_pid" ]; then
+            host_row runtime_api refused null null # no dockerd on this host (Podman, a remote daemon)
+        else
+            hrun 10 cat "/proc/$_pid/cmdline"
+            _w=$(hwhy 10)
+            [ "$_w" = ok ] && [ ! -s "$_stem.out" ] && _w=needs_elevation # hidepid
+            _args=$(tr '\000' '\n' <"$_stem.out")
+            # Only the listen addresses (-H/--host) and --config-file are taken from it.
+            _hosts=$(printf '%s\n' "$_args" | awk 'h { print; h = 0; next } /^(-H|--host)$/ { h = 1; next } /^(-H|--host)=/ { sub(/^[^=]*=/, ""); print }')
+            _dj=$(printf '%s\n' "$_args" | awk 'c { print; exit } /^--config-file$/ { c = 1; next } /^--config-file=/ { sub(/^[^=]*=/, ""); print; exit }')
+            _dj=$FS_ROOT${_dj:-/etc/docker/daemon.json}
+            _json=
+            if [ "$_w" = ok ] && [ -e "$_dj" ]; then
+                hrun 10 cat "$_dj"
+                _w=$(hwhy 10)
+                _json=$(tr -d '\n\r' <"$_stem.out")
+            fi
+            if [ "$_w" != ok ]; then
+                host_row runtime_api "$_w" null null
+            else
+                _tcp=false _tls=false
+                printf '%s\n' "$_hosts" | grep -q '^tcp://' && _tcp=true
+                printf '%s' "$_json" | grep -o '"hosts"[[:space:]]*:[[:space:]]*\[[^]]*\]' | grep -q 'tcp://' && _tcp=true
+                printf '%s\n' "$_args" | grep -qE '^--tlsverify(=true)?$' && _tls=true
+                printf '%s' "$_json" | grep -qE '"tlsverify"[[:space:]]*:[[:space:]]*true' && _tls=true
+                host_row runtime_api ok "$_tcp" "$_tls"
+            fi
+        fi
+    fi
+}
 
 survey() {
     has docker || die "docker is not installed; the survey reads Compose through it"
@@ -857,6 +1120,8 @@ survey() {
         fi
     fi
 
+    survey_host
+
     _host=$(uname -n 2>/dev/null)
     case $_host in '' | *[!A-Za-z0-9._-]*) _host=unknown ;; esac
     _elev=false
@@ -867,16 +1132,18 @@ survey() {
     [ -e "$OUT" ] && die "$OUT exists; nothing written"
     S_VERSION=$VERSION S_UTC=$CREATED S_ELEV=$_elev S_HOST=$_host S_WSL=$_wsl \
         S_ROWS=$S/rows S_IMG=$S/img S_NAMES=$S/names S_NETS=$S/nets S_PORTS=$S/ports S_EXCL=$S/excl \
-        S_CSTATE=$C_STATE S_PSTATE=$P_STATE S_XSTATE=$X_STATE \
+        S_CSTATE=$C_STATE S_PSTATE=$P_STATE S_XSTATE=$X_STATE S_FILES=$S/files S_ENVC=$S/envc S_HOSTF=$S/hostf \
         awk "$SURVEY_FNS$SURVEY_JSON" </dev/null >"$S/out.json" || die "cannot build the survey"
     cp "$S/out.json" "$OUT" || die "cannot write $OUT"
     # under sudo the file goes to the invoking user, as the bundle does
     [ -n "${SUDO_UID:-}" ] && [ -n "${SUDO_GID:-}" ] && { chown "$SUDO_UID:$SUDO_GID" "$OUT" 2>/dev/null || echo "survey: the file is root-owned; read it with sudo"; }
 
     echo "Survey written: $OUT"
-    echo "It lists how this install's containers are declared and which ports are bound, an attack-surface map: keep it as private as a credential. No environment value, secret or file content is in it. Nothing is uploaded."
+    echo "It lists how this install's containers are declared, which ports are bound, secret file modes, credential names set in .env files and host facts, an attack-surface map: keep it as private as a credential. No environment value, secret or file content is in it. Nothing is uploaded."
     case "$C_STATE $P_STATE $X_STATE" in
     *needs_elevation*) echo "Docker refused this user: some lists are marked not_collected. Re-run with sudo: sudo sh $0 survey" ;;
+    *) grep -q needs_elevation "$S/files" "$S/envc" "$S/hostf" &&
+        echo "Some host items need root (the State Directory, for one) and are marked not_collected. Re-run with sudo: sudo sh $0 survey" ;;
     esac
     return 0
 }

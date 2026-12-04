@@ -36,7 +36,11 @@ _REASONS = {
     "timed_out": "the read timed out",
     "refused": "the read was refused",
     "not_in_this_shape": "it does not apply to this install shape",
+    "in_docker_vm": "it sits inside Docker Desktop's virtual machine, which the survey does not enter",
 }
+# A host read (not Docker) that failed without root.
+_HOST_ELEVATION = "the read needs root; re-run the survey with sudo"
+NODE_ACCESS = "not checked: needs node access."
 _RESTRICTED_CAPS = {"NET_BIND_SERVICE"}
 # The documented exceptions (infra/helm/vigil/README.md, "Agent shell" and "MCP
 # runner"; infra/docker/docker-compose.yml): root, with exactly these three.
@@ -90,12 +94,23 @@ def unscored(reason: str, shape: Optional[str] = None) -> list[dict[str, Any]]:
     return [_res(i, NOT_CHECKED, reason) for i in ids(shape)]
 
 
+# Read from the survey's host_facts on Compose: they keep their result across a
+# Vigil upgrade (day1._scored_survey). On Helm the host is a node.
+HOST_IDS = (
+    "deployment.data_at_rest",
+    "deployment.time_sync",
+    "deployment.runtime_api",
+)
+
+
 def ids(shape: Optional[str]) -> tuple[str, ...]:
     common = (
         "deployment.privileges",
         "deployment.docker_socket",
         "deployment.exposure",
+        *HOST_IDS,
     )
+    compose = ("deployment.secret_files", "deployment.env_credentials")
     helm = (
         "deployment.netpol",
         "deployment.netpol_enforced",
@@ -103,9 +118,12 @@ def ids(shape: Optional[str]) -> tuple[str, ...]:
         "deployment.namespace_pss",
         "deployment.ingress_tls",
         "deployment.sa_token",
-        "deployment.data_at_rest",
     )
-    return common if shape == "compose" else common + helm
+    if shape == "compose":
+        return common + compose
+    if shape == "helm":
+        return common + helm
+    return common + compose + helm
 
 
 def score(survey: dict) -> list[dict[str, Any]]:
@@ -116,8 +134,13 @@ def score(survey: dict) -> list[dict[str, Any]]:
         *_docker_socket(survey, mode),
         _exposure(survey, mode),
     ]
+    if mode == "compose":
+        out += [_secret_files(survey), _env_credentials(survey), *host_checks(survey)]
     if mode == "helm":
         out += [
+            *_data_at_rest(survey),
+            _res("deployment.time_sync", NOT_CHECKED, NODE_ACCESS),
+            _res("deployment.runtime_api", NOT_CHECKED, NODE_ACCESS),
             _netpol(survey),
             _res(
                 "deployment.netpol_enforced",
@@ -133,7 +156,6 @@ def score(survey: dict) -> list[dict[str, Any]]:
             _namespace(survey),
             _ingress_tls(survey),
             _sa_token(survey),
-            *_data_at_rest(survey),
         ]
     return out
 
@@ -754,3 +776,244 @@ def _data_at_rest(survey: dict) -> list[dict[str, Any]]:
             f"provisioner states encryption. {_COVERAGE}",
         )
     return [main, *out]
+
+
+# ─── Compose host items ─────────────────────────────────────────────────────
+
+_STATE_FIX = "docker exec deeptempo-backend chmod 600 /home/vigil/.vigil/{name}"
+# scripts/medic/enable-compose.sh gives api_key root:10010 0640 on purpose: Medic
+# and the backend read it through that group. Only an "other" bit fails it.
+_GROUP_READ = {"medic/api_key"}
+
+
+def _loose(f: dict) -> bool:
+    if f["name"] in _GROUP_READ:
+        return int(f["mode"], 8) & 0o027 != 0
+    return not f["owner_only"]
+
+
+def _file_fix(name: str) -> str:
+    if name.startswith("state/"):
+        return "`" + _STATE_FIX.format(name=name.removeprefix("state/")) + "`"
+    if name.startswith("medic/"):
+        base = name.removeprefix("medic/")
+        mode = "640" if name in _GROUP_READ else "600"
+        return f"`chmod {mode} ~/.vigil-medic/secrets/{base}` (or under VIGIL_MEDIC_SECRETS_DIR)"
+    return "`chmod 600 .env` in the checkout"
+
+
+def _marked(item: dict, host: bool = False) -> Optional[str]:
+    """Why an item was not read, as a phrase, else None."""
+    if item.get("state") != "not_collected":
+        return None
+    if host and item["reason"] == "needs_elevation":
+        return _HOST_ELEVATION
+    return _REASONS.get(item["reason"], "it was not collected")
+
+
+def _unread(items: list[tuple[str, str]]) -> str:
+    return "; ".join(
+        f"{'the State Directory' if n == 'state' else n} ({r})" for n, r in items
+    )
+
+
+def _secret_files(survey: dict) -> dict[str, Any]:
+    cid = "deployment.secret_files"
+    if (why := _unavailable(survey, "files")) is not None:
+        return _res(cid, NOT_CHECKED, why)
+    files = survey["files"]
+    unread = [(f["name"], r) for f in files if (r := _marked(f, True))]
+    loose = [f for f in files if "mode" in f and _loose(f)]
+    tail = f" Not read: {_unread(unread)}." if unread else ""
+    if loose:
+        return _res(
+            cid,
+            FAIL,
+            f"{len(loose)} secret file(s) can be read by more than their owner: "
+            + _names([f"{f['name']} (mode {f['mode']})" for f in loose])
+            + "."
+            + tail,
+            "Run " + "; ".join(_file_fix(f["name"]) for f in loose) + ".",
+            count=len(loose),
+        )
+    if unread:
+        return _res(cid, NOT_CHECKED, f"not checked: could not read {_unread(unread)}.")
+    if not files:
+        return _res(
+            cid,
+            NOT_CHECKED,
+            "not checked: the survey found none of Vigil's secret files.",
+        )
+    return _res(
+        cid,
+        PASS,
+        f"Each of the {len(files)} secret file(s) is readable by its owner only "
+        "(Medic's api_key also by its documented group): "
+        + _names([f["name"] for f in files])
+        + ".",
+    )
+
+
+def _env_fix(file: str, names: list[str]) -> str:
+    if file == "state/.env":
+        keys = ", ".join(f'"{n}"' for n in names)
+        return (
+            "Move them into the encrypted store: as someone with platform.write, "
+            f'`POST /api/config/secrets/migrate-to-encrypted` with `{{"keys": [{keys}]}}`. '
+            "(scripts/migrate_dotenv_secrets.py run on the host does not reach the "
+            "vigil_home volume.)"
+        )
+    return (
+        f"Enter {_names(names)} in the console (Settings, the integration's form), which "
+        "keeps them in the encrypted store, then delete those lines from the checkout's "
+        ".env and run `./start.sh` so the containers drop them."
+    )
+
+
+def _env_credentials(survey: dict) -> dict[str, Any]:
+    cid = "deployment.env_credentials"
+    if (why := _unavailable(survey, "env_credentials")) is not None:
+        return _res(cid, NOT_CHECKED, why)
+    entries = survey["env_credentials"]
+    unread = [(e["file"], r) for e in entries if (r := _marked(e, True))]
+    held = [e for e in entries if e.get("names")]
+    tail = f" Not read: {_unread(unread)}." if unread else ""
+    if held:
+        count = sum(len(e["names"]) for e in held)
+        return _res(
+            cid,
+            FAIL,
+            "Integration credentials sit in a plain .env: "
+            + "; ".join(f"{e['file']} holds {_names(e['names'])}" for e in held)
+            + "."
+            + tail,
+            " ".join(_env_fix(e["file"], e["names"]) for e in held),
+            count=count,
+        )
+    if unread:
+        return _res(cid, NOT_CHECKED, f"not checked: could not read {_unread(unread)}.")
+    return _res(
+        cid,
+        PASS,
+        "No integration credential is set in "
+        + (" or ".join(e["file"] for e in entries) or "a .env")
+        + ".",
+    )
+
+
+def _fact(survey: dict, key: str) -> tuple[Optional[dict], Optional[str]]:
+    """A host fact, or why it cannot be scored."""
+    facts = survey.get("host_facts")
+    if not isinstance(facts, dict) or key not in facts:
+        return None, "not checked: not in the survey."
+    fact = facts[key]
+    if (why := _marked(fact, True)) is not None:
+        return None, f"not checked: {why}. Read {fact['collected_utc']}."
+    return fact, None
+
+
+def _read(fact: dict) -> str:
+    return f" Read {fact['collected_utc']}."
+
+
+def _disk(survey: dict) -> dict[str, Any]:
+    cid = "deployment.data_at_rest"
+    fact, why = _fact(survey, "disk_encryption")
+    if fact is None:
+        return _res(cid, NOT_CHECKED, why)
+    if fact["covered"]:
+        what = (
+            "FileVault is on for this Mac's disk"
+            if fact["method"] == "filevault"
+            else "A dm-crypt (LUKS) device sits under the filesystem that holds Docker's data root"
+        )
+        return _res(cid, PASS, f"{what}. {_COVERAGE}{_read(fact)}")
+    seen = (
+        "FileVault is off"
+        if fact["method"] == "filevault"
+        else "No dm-crypt (LUKS) device sits under the filesystem that holds Docker's data root"
+    )
+    if fact["covered"] is None:
+        seen = "The survey could not tell whether disk encryption covers Docker's data"
+    tool = (
+        "turn on FileVault (System Settings, Privacy & Security)"
+        if fact["method"] == "filevault"
+        else "move Docker's data root onto a LUKS-encrypted volume (cryptsetup)"
+    )
+    return _res(
+        cid,
+        NEEDS_A_PERSON,
+        f"{seen}. Encryption below the operating system (a self-encrypting drive, "
+        f"the cloud provider's disk encryption) cannot be seen from it: a person has "
+        f"to confirm it. {_COVERAGE}{_read(fact)}",
+        f"If nothing below the OS encrypts it, {tool}. First back up with "
+        "`scripts/vigil-backup.sh`, and expect downtime and a reboot.",
+    )
+
+
+def _time_sync(survey: dict) -> dict[str, Any]:
+    cid = "deployment.time_sync"
+    fact, why = _fact(survey, "time_sync")
+    if fact is None:
+        return _res(cid, NOT_CHECKED, why)
+    fix = (
+        "Turn on network time and name a source: `sudo timedatectl set-ntp true` with "
+        "`NTP=` in /etc/systemd/timesyncd.conf, or a `server` line in chrony.conf "
+        "(macOS: System Settings, General, Date & Time)."
+    )
+    if fact["synchronized"] is None:
+        return _res(
+            cid, NOT_CHECKED, f"not checked: the survey could not tell.{_read(fact)}"
+        )
+    if not fact["synchronized"]:
+        return _res(cid, FAIL, f"The clock is not synchronised.{_read(fact)}", fix)
+    if not fact["source"]:
+        return _res(
+            cid,
+            NEEDS_A_PERSON,
+            "The clock is synchronised, but the survey could not name its source: a "
+            f"person has to confirm it is an authoritative one.{_read(fact)}",
+            fix,
+        )
+    return _res(
+        cid,
+        PASS,
+        f"The clock is synchronised to {fact['source']}.{_read(fact)}",
+    )
+
+
+def _runtime_api(survey: dict) -> dict[str, Any]:
+    cid = "deployment.runtime_api"
+    fact, why = _fact(survey, "runtime_api")
+    if fact is None:
+        return _res(cid, NOT_CHECKED, why)
+    basis = "Read from dockerd's command line and /etc/docker/daemon.json."
+    if not fact["tcp"]:
+        return _res(
+            cid,
+            PASS,
+            f"dockerd listens on its local socket only. {basis}{_read(fact)}",
+        )
+    if fact["tlsverify"]:
+        return _res(
+            cid,
+            PASS,
+            f"dockerd listens on TCP with tlsverify (mutual TLS). {basis}{_read(fact)}",
+        )
+    return _res(
+        cid,
+        FAIL,
+        "dockerd listens on TCP without tlsverify: anyone who reaches the port "
+        f"controls the host. {basis}{_read(fact)}",
+        "Remove the `tcp://` entry from `hosts` in /etc/docker/daemon.json and any "
+        "`-H tcp://` in dockerd's service unit, or set `tlsverify: true` with "
+        "`tlscacert`, `tlscert` and `tlskey` (Docker's \"Protect the Docker daemon "
+        'socket").',
+    )
+
+
+def host_checks(survey: dict) -> list[dict[str, Any]]:
+    """The checks read from host_facts: Compose only, [] on Helm."""
+    if survey.get("mode") != "compose":
+        return []
+    return [_disk(survey), _time_sync(survey), _runtime_api(survey)]
