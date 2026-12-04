@@ -68,7 +68,7 @@ from core.cases.combined_state import queue_item
 from core.cases.linked_entities import finding_entities
 from core.deps import provide_workflows
 from core.detections.inventory import catalog
-from core.findings.arrival_counts import utc_day_bounds
+from core.findings.arrival_counts import range_window
 from core.findings.source_link import resolve_source_link
 from core.integrations.elastic.ingestion import ElasticIngestion, elastic_alert_status
 from core.memory.entity_keys import finding_entity_keys
@@ -511,7 +511,7 @@ def get_cases(
     needs_you_only: bool = Query(default=False, alias="needs_you"),
     working: bool = False,
     closed_by: Optional[Literal["agent", "person", "draw"]] = None,
-    alerts_from: Optional[Literal["today", "all"]] = None,
+    alerts_from: Optional[Literal["today", "24h", "all"]] = None,
     kind: Optional[str] = None,
     limit: int = Query(default=PAGE_LIMIT, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
@@ -530,8 +530,8 @@ def get_cases(
     workflow has it); both compose with the other filters. ``working=true``
     keeps open cases that do not need you, ``closed_by=agent|person|draw`` keeps
     closed cases by who closed them (``draw`` is a sampled dismissal still on
-    the agent channel), and ``alerts_from=today|all`` keeps cases holding an
-    alert created that UTC day (or any alert). The strip follows
+    the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
+    alert created that UTC day, in the last 24 hours, or ever. The strip follows
     ``alerts_from`` and ``team``, and ignores the other filters. ``team`` is
     the owning team's id, repeated for several; omitting it returns every
     readable case. ``assignee`` is an exact stored owner; ``unassigned=true``
@@ -580,9 +580,7 @@ def get_cases(
         else None
     )
     alerts_span = (
-        None
-        if alerts_from is None
-        else utc_day_bounds() if alerts_from == "today" else (None, None)
+        None if alerts_from is None else range_window(alerts_from, now) or (None, None)
     )
     with unit_of_work() as session:
         repo = CaseRepository(session)

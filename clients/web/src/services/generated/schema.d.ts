@@ -2066,8 +2066,8 @@ export interface paths {
          *     workflow has it); both compose with the other filters. ``working=true``
          *     keeps open cases that do not need you, ``closed_by=agent|person|draw`` keeps
          *     closed cases by who closed them (``draw`` is a sampled dismissal still on
-         *     the agent channel), and ``alerts_from=today|all`` keeps cases holding an
-         *     alert created that UTC day (or any alert). The strip follows
+         *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
+         *     alert created that UTC day, in the last 24 hours, or ever. The strip follows
          *     ``alerts_from`` and ``team``, and ignores the other filters. ``team`` is
          *     the owning team's id, repeated for several; omitting it returns every
          *     readable case. ``assignee`` is an exact stored owner; ``unassigned=true``
@@ -7331,7 +7331,8 @@ export interface paths {
          * Get Overview
          * @description Arrivals, outcome nodes, agent rows, and the latest findings. Polled.
          *
-         *     ``range`` bounds arrivals and outcomes to the UTC day, or not at all.
+         *     ``range`` bounds arrivals and outcomes to the UTC day, the last 24 hours
+         *     (``window_start``/``window_end`` name it), or not at all.
          *
          *     A missing read leaves that part empty and names the permission. The keys
          *     stay arrays: the console calls ``feed.find``.
@@ -10089,8 +10090,8 @@ export interface paths {
          *     workflow has it); both compose with the other filters. ``working=true``
          *     keeps open cases that do not need you, ``closed_by=agent|person|draw`` keeps
          *     closed cases by who closed them (``draw`` is a sampled dismissal still on
-         *     the agent channel), and ``alerts_from=today|all`` keeps cases holding an
-         *     alert created that UTC day (or any alert). The strip follows
+         *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
+         *     alert created that UTC day, in the last 24 hours, or ever. The strip follows
          *     ``alerts_from`` and ``team``, and ignores the other filters. ``team`` is
          *     the owning team's id, repeated for several; omitting it returns every
          *     readable case. ``assignee`` is an exact stored owner; ``unassigned=true``
@@ -24888,7 +24889,7 @@ export interface operations {
                 needs_you?: boolean;
                 working?: boolean;
                 closed_by?: ("agent" | "person" | "draw") | null;
-                alerts_from?: ("today" | "all") | null;
+                alerts_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
                 limit?: number;
                 offset?: number;
@@ -34430,7 +34431,7 @@ export interface operations {
     get_api_overview: {
         parameters: {
             query?: {
-                range?: "today" | "all";
+                range?: "today" | "24h" | "all";
             };
             header?: {
                 authorization?: string | null;
@@ -37056,7 +37057,7 @@ export interface operations {
                 kind?: string | null;
                 source?: string | null;
                 state?: string | null;
-                range?: "today" | "all";
+                range?: "today" | "24h" | "all";
             };
             header?: {
                 authorization?: string | null;
@@ -39472,7 +39473,7 @@ export interface operations {
                 needs_you?: boolean;
                 working?: boolean;
                 closed_by?: ("agent" | "person" | "draw") | null;
-                alerts_from?: ("today" | "all") | null;
+                alerts_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
                 limit?: number;
                 offset?: number;

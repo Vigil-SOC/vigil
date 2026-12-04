@@ -165,6 +165,31 @@ def check_target(target: str) -> Request:
     return Request(route, path + ("?" + q if q else ""))
 
 
+def scoped(req: Request, project_label: str) -> Request:
+    """A list or events request narrowed to one Compose project. Docker ANDs
+    every `label` filter, so the caller's own labels can only narrow it more."""
+    path, _, query = req.target.partition("?")
+    seen = dict(urllib.parse.parse_qsl(query, keep_blank_values=True))
+    f = json.loads(seen.get("filters", "{}"))
+    labels = f.get("label", [])
+    if isinstance(labels, dict):
+        labels[project_label] = True
+    else:
+        labels.append(project_label)
+    f["label"] = labels
+    seen["filters"] = json.dumps(f, separators=(",", ":"), sort_keys=True)
+    return Request(req.route, path + "?" + urllib.parse.urlencode(seen), req.method)
+
+
+def with_id(req: Request, container_id: str) -> Request:
+    """The same request on a resolved container ID (`{id}` is the next-to-last
+    segment), so a rename after the check can't swap the container."""
+    path, sep, query = req.target.partition("?")
+    segments = path.split("/")
+    segments[-2] = container_id
+    return Request(req.route, "/".join(segments) + sep + query, req.method)
+
+
 def medic_enabled() -> bool:
     """The same master switch as Medic. Off: this proxy does no writes."""
     return os.environ.get("VIGIL_MEDIC_ENABLED", "").strip().lower() in _ENABLED

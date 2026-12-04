@@ -260,6 +260,56 @@ class CustomAgentService:
             return True
 
 
+async def start_try(
+    text: str,
+    case_id: Optional[str],
+    finding_id: Optional[str],
+    registry: Any,
+    workflows: Any,
+    triggered_by: str,
+    principal: Any,
+) -> str:
+    """Start ``agent-try-<run_id>``: the unsaved manifest ``text`` on one open
+    past case or alert (#5674); its run_id. The try route and MCP try_agent call
+    this. StartRefused (with its HTTP status) for the target or the start,
+    ManifestRefused for the manifest, CheckUnavailable when it can't be checked.
+    """
+    import asyncio
+
+    from core.agents.operator_manifest import vet_manifest
+    from core.workflows.start_case import (
+        StartRefused,
+        check_finding_open,
+        check_named,
+    )
+    from core.workflows.workflows_service import AGENT_TRY_PREFIX
+
+    if bool(case_id) == bool(finding_id):
+        raise StartRefused(400, "Name one case_id or one finding_id to try it on")
+    if case_id:
+        check_named(case_id, False, open_only=True)
+    else:
+        from core.storage.database_data_service import DatabaseDataService
+
+        if not DatabaseDataService().get_finding(finding_id):
+            raise StartRefused(404, f"Finding {finding_id} not found")
+        check_finding_open(finding_id)
+    await asyncio.to_thread(vet_manifest, text, registry)
+    result = await workflows.execute_workflow(
+        AGENT_TRY_PREFIX,
+        {"case_id": case_id} if case_id else {"finding_id": finding_id},
+        triggered_by=triggered_by,
+        principal=principal,
+        trial_manifest=text,
+    )
+    if not result.get("success"):
+        raise StartRefused(
+            422 if result.get("refused") else 503,
+            result.get("error") or "The try could not start",
+        )
+    return result["run_id"]
+
+
 # A new agent's workflow entry, at assist: only a person widens what it does alone.
 def _start_at_assist(session: Any, agent_id: str, changed_by: str) -> None:
     from core.response.ceiling import ASSIST, set_workflow_tier, workflow_entry

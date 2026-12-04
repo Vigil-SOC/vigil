@@ -13,7 +13,7 @@ import { useSourceBadge } from '../../shared/useSourceBadge'
 import { SEND_TO_TRIAGE_FAILED, sendFindingToTriage } from '../../shared/sendToTriage'
 import { CauseSelect } from '../../shared/falsePositiveCause'
 import { EmptyState, Popup } from '../../shared/ui'
-import { useCountRange, withRange } from '../../shared/countRange'
+import { rangeWhen, useCountRange, withRange } from '../../shared/countRange'
 import { stateWord } from '../../shared/findingState'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { parseSourceEvidence } from '../../data/sourceEvidence'
@@ -28,6 +28,7 @@ import {
   type OverviewPayload,
 } from '../../services/api'
 import { errorText } from '../../shared/errorText'
+import { overviewCache } from './overviewCache'
 import FindingDetails from '../../shared/FindingDetails'
 import { caseLabel } from '../../shared/caseLabel'
 
@@ -40,9 +41,9 @@ type Phase = 'loading' | 'error' | 'ready'
 // The single read of an alert that is not in the feed.
 type AlertRead = { id: string; status: 'loading' | 'ready' | 'error' | 'missing'; item?: OverviewFeedItem }
 
-/** "Today, UTC 2026-10-29." or "All time." for the range the payload counted. */
+/** "In the last 24 hours.", "Today, UTC 2026-10-29." or "All time." for the range the payload counted. */
 function rangeText(data: OverviewPayload): string {
-  return data.range === 'all' ? 'All time.' : `Today, UTC ${data.day}.`
+  return data.range === 'all' ? 'All time.' : data.range === 'today' ? `Today, UTC ${data.day}.` : 'In the last 24 hours.'
 }
 
 function legendTitle(data: OverviewPayload): string {
@@ -87,16 +88,17 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
   const [searchParams, setSearchParams] = useSearchParams()
   const location = useLocation()
   const alertId = searchParams.get('alert') || null // an empty value is no alert
-  const [phase, setPhase] = useState<Phase>('loading')
-  const [error, setError] = useState<string | null>(null)
-  const [data, setData] = useState<OverviewPayload | null>(null)
   const [range, setRange] = useCountRange()
+  // A return visit starts from the last read of this range; the load on mount replaces it.
+  const [data, setData] = useState<OverviewPayload | null>(() => overviewCache.get(range))
+  const [phase, setPhase] = useState<Phase>(data ? 'ready' : 'loading')
+  const [error, setError] = useState<string | null>(null)
   // the range the screen asked for last; a reply for another range is dropped
   const wanted = useRef(range)
   wanted.current = range
   const loadedRange = useRef(range)
   usePageSnapshot('overview', phase === 'ready' && data ? [
-    `Overview, ${data.range === 'all' ? 'all time' : 'today (UTC)'}. Alerts in by source: ` + (data.arrivals.map((x) => `${x.data_source} ${x.count}`).join(', ') || 'none') + '.',
+    `Overview, ${rangeWhen(data.range)}. Alerts in by source: ` + (data.arrivals.map((x) => `${x.data_source} ${x.count}`).join(', ') || 'none') + '.',
     'Outcomes: ' + data.outcomes.map((o) => `${o.label} ${o.count ?? 'not measured'}`).join(', ') + '.',
     'Agents: ' + data.agents.map((g) => `${g.name} ${g.running} running${g.rate === null ? '' : `, ${Math.round(g.rate * 100)}% finish`}`).join('; ') + '.',
     'Newest alerts (time | severity | source | title | case):',
@@ -142,9 +144,11 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
     )
 
   const load = useCallback(() => {
+    const since = overviewCache.since()
     overviewApi
       .get(range)
       .then((res) => {
+        overviewCache.set(res.data, since)
         if (res.data.range !== wanted.current) return
         setData(res.data)
         setPhase('ready')

@@ -76,7 +76,7 @@ export interface CaseFilters {
   // with state 'closed': who closed it. `draw` is a sampled dismissal still on the agent channel.
   closedBy: '' | ClosedByFilter
   // cases holding an alert created in that span
-  alertsFrom: '' | 'today' | 'all'
+  alertsFrom: '' | '24h' | 'today' | 'all'
   kind: string
   priority: string
   sla: '' | 'risk'

@@ -37,6 +37,12 @@ export function statusOf(error: unknown): number | undefined {
   return typeof status === "number" ? status : undefined;
 }
 
+// Ollama answering 500 because it could not read the model's reply as a tool call. The model
+// spoke; resending the same request just rolls the same dice, so the wire re-asks with a correction.
+export function unparsedCall(error: unknown): boolean {
+  return statusOf(error) === 500 && error instanceof Error && error.message.includes("error parsing tool call");
+}
+
 function retryAfterMs(error: unknown): number | undefined {
   const headers = (error as { headers?: Record<string, string> }).headers;
   const raw = headers?.["retry-after"];
@@ -109,7 +115,7 @@ export class Limiter {
         return await call();
       } catch (error) {
         // A cancelled call is not a failure to retry: whoever cancelled it is gone.
-        if (signal?.aborted === true || error instanceof AnswerBroken) throw error;
+        if (signal?.aborted === true || error instanceof AnswerBroken || unparsedCall(error)) throw error;
         const status = statusOf(error);
         if (status === 402) throw new GatewayExhausted((error as Error).message);
         // One more attempt, not three: retrying a ceiling costs a role its whole dispatch

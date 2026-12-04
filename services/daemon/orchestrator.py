@@ -156,6 +156,17 @@ def _parked_on_a_person(projection: Dict[str, Any]) -> bool:
     return projection.get("status") == "parked" and not reason.startswith("awaiting ")
 
 
+# What a running run is doing, as its row shows it: the tool of its newest call
+# (both views list calls oldest first), else its newest move; None when neither.
+def _activity_of(projection: Dict[str, Any]) -> Optional[str]:
+    for key, field in (("calls", "tool"), ("decisions", "action")):
+        rows = projection.get(key) or []
+        newest = rows[-1] if rows and isinstance(rows[-1], dict) else {}
+        if newest.get(field):
+            return str(newest[field])[:200]
+    return None
+
+
 def _count_investigations_in_flight() -> int:
     with get_db_manager().session_scope() as session:
         return (
@@ -2399,7 +2410,7 @@ class Orchestrator:
             await self._reconcile_unledgered(inv_id)
             return
 
-        self._record_progress(inv_id, projection)
+        activity = self._record_progress(inv_id, projection)
         checkpoint = projection.get("open_checkpoint")
         if checkpoint:
             self._raise_run_approval(inv_id, checkpoint)
@@ -2416,7 +2427,8 @@ class Orchestrator:
             return
 
         if projection.get("status") != "terminal":
-            self._update_investigation_status(inv_id, "executing")
+            # Passed through so the refresh does not wipe what progress just wrote.
+            self._update_investigation_status(inv_id, "executing", activity=activity)
             return
 
         outcome = projection.get("outcome")
@@ -2454,8 +2466,11 @@ class Orchestrator:
     # that is perfectly healthy. A run parked on a person is not stamped, with or
     # without a checkpoint, so what it spent leaves the hourly window instead of
     # pausing intake until someone answers. The first reconcile after a resume
-    # stamps it again.
-    def _record_progress(self, inv_id: str, projection: Dict[str, Any]) -> None:
+    # stamps it again. Returns the activity it wrote, for the status refresh to keep.
+    def _record_progress(
+        self, inv_id: str, projection: Dict[str, Any]
+    ) -> Optional[str]:
+        activity = None
         try:
             from core.storage.connection import get_db_manager
             from core.storage.models import Investigation
@@ -2468,7 +2483,7 @@ class Orchestrator:
                 )
                 if inv is None:
                     logger.warning("progress for %s: row not found", inv_id)
-                    return
+                    return None
                 # Hunt folds report `iteration`; lead folds report `iterations`.
                 counted = projection.get("iterations")
                 inv.iteration_count = (
@@ -2478,12 +2493,15 @@ class Orchestrator:
                     _parked_on_a_person(projection) or projection.get("open_checkpoint")
                 ):
                     inv.last_activity_at = utcnow()
+                    activity = _activity_of(projection) or inv.current_activity
+                    inv.current_activity = activity
                 # Null is "the gateway priced nothing", which is not zero spent.
                 cost = projection.get("cost_usd")
                 if cost is not None:
                     inv.cost_usd = float(cost)
         except Exception:
             logger.error("DB update for %s failed", inv_id, exc_info=True)
+        return activity
 
     def _raise_run_approval(self, inv_id: str, checkpoint: Dict[str, Any]) -> None:
         question = checkpoint.get("question") or "Approve this action?"
@@ -3229,7 +3247,11 @@ class Orchestrator:
                     # A failed row's reason is its last_error too, as the API reads it.
                     if status == "failed":
                         inv.last_error = notes
-                if status == "completed":
+                # On the transition only, so a second fail keeps the first end time.
+                if (
+                    status in FINISHED_INVESTIGATION_STATUSES
+                    and was not in FINISHED_INVESTIGATION_STATUSES
+                ):
                     inv.completed_at = utcnow()
                 # First enqueue only: a re-enqueue or resume keeps the run's clock,
                 # as the worker's wall budget does.

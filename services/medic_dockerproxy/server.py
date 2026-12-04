@@ -132,6 +132,7 @@ class Proxy:
         self._clients: set[asyncio.StreamWriter] = set()
         self._tasks: set[asyncio.Task] = set()
         self._server: asyncio.Server | None = None
+        self._project: str | None = None  # own Compose project, once known
 
     async def start(self, host: str, port: int) -> int:
         self._server = await asyncio.start_server(
@@ -205,6 +206,12 @@ class Proxy:
             return
         if req.method == "POST":
             return await self._restart(req, cw)
+        if req.route != "ping":
+            try:
+                req = await self._scope(req)
+            except Refuse as e:
+                logs.event("refused", code=e.code)
+                return await refuse(cw, e.status, e.code)
         try:
             ur, uw = await asyncio.wait_for(
                 asyncio.open_unix_connection(self.socket_path, limit=CHUNK),
@@ -264,21 +271,44 @@ class Proxy:
         labels = config.get("Labels") if isinstance(config, dict) else None
         return labels if isinstance(labels, dict) else {}
 
+    async def _own_project(self) -> str:
+        """This proxy's own Compose project, read once from its own container."""
+        if self._project is None:
+            own = await self._inspect(socket.gethostname())
+            name = self._labels(own).get(_PROJECT) if own else None
+            if not isinstance(name, str) or not name:
+                raise Refuse(403, "not_in_project")
+            self._project = name
+        return self._project
+
+    async def _in_project(self, req: policy.Request, outside: Refuse) -> dict:
+        """The `{id}` container's projected inspect, if it is in this project;
+        `outside` otherwise (missing and elsewhere look the same)."""
+        own = await self._own_project()
+        doc = await self._inspect(req.target.split("?", 1)[0].split("/")[-2])
+        if doc is None or self._labels(doc).get(_PROJECT) != own:
+            raise outside
+        if not isinstance(doc.get("Id"), str) or not policy.ID_RE.fullmatch(doc["Id"]):
+            raise outside
+        return doc
+
+    async def _scope(self, req: policy.Request) -> policy.Request:
+        """Every read is limited to this Compose project: list and events by a
+        label filter, inspect and logs by checking the container first."""
+        if req.route in ("list", "events"):
+            return policy.scoped(req, f"{_PROJECT}={await self._own_project()}")
+        doc = await self._in_project(req, Refuse(404, "no_such_container"))
+        return policy.with_id(req, doc["Id"])
+
     async def _restart(self, req: policy.Request, cw: asyncio.StreamWriter) -> None:
         """POST /containers/{id}/restart, only this Compose project's soc-daemon."""
-        cid = req.target.split("?", 1)[0].split("/")[2]
         try:
-            own = await self._inspect(socket.gethostname())
-            doc = await self._inspect(cid)
-        except (OSError, TimeoutError):
-            logs.event("upstream_unreachable", level=logging.WARNING)
-            return await refuse(cw, 502, "upstream_unreachable")
-        if own is None or doc is None:
+            doc = await self._in_project(req, Refuse(403, "not_in_project"))
+        except Refuse as e:
+            return await refuse(cw, e.status, e.code)
+        if self._labels(doc).get(_SERVICE) != _DAEMON:
             return await refuse(cw, 403, "not_in_project")
-        project_name = self._labels(own).get(_PROJECT)
-        same = project_name and project_name == self._labels(doc).get(_PROJECT)
-        if not same or self._labels(doc).get(_SERVICE) != _DAEMON:
-            return await refuse(cw, 403, "not_in_project")
+        req = policy.with_id(req, doc["Id"])
         got = await self._docker("POST", req.target, RESTART_TIMEOUT)
         if got is None:
             logs.event("upstream_unreachable", level=logging.WARNING)

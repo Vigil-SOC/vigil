@@ -2,7 +2,7 @@ import { SpanKind } from "@opentelemetry/api";
 import OpenAI from "openai";
 import { ZERO_TOKENS, type TokenCounts } from "../contracts/budget.js";
 import type { StopCause } from "../contracts/events.js";
-import { AnswerBroken, estimateTokens, Limiter, statusOf } from "./limiter.js";
+import { AnswerBroken, estimateTokens, Limiter, statusOf, unparsedCall } from "./limiter.js";
 import {
   ProviderError,
   stopCauseOfStatus,
@@ -452,6 +452,21 @@ class OpenAiSurface implements Provider {
     // a rate limit is the cheapest one to give up on.
     signal?.throwIfAborted();
     if (takesCacheMarker(this.provider_type, this.model)) body = { ...body, messages: cacheable(body.messages) };
+    try {
+      return await this.capped(body, signal, heard);
+    } catch (error) {
+      if (signal?.aborted === true || !unparsedCall(error)) throw error;
+      // A reply the gateway could not read as a tool call is a bad turn, not a dead model: asked
+      // once more with a correction that rides only on this request. Failing again, it surfaces as before.
+      log.warn("model reply was not a readable tool call, asking again with a correction", { model: this.wire_model });
+      const corrected = { ...body, messages: [...body.messages, { role: "user" as const, content: UNPARSED }] };
+      const response = await this.capped(corrected, signal, heard);
+      const burned = error instanceof ProviderError ? error.tokens : ZERO_TOKENS;
+      return { ...response, usage: plus(response.usage, burned) };
+    }
+  }
+
+  private async capped(body: Body, signal?: AbortSignal, heard?: Heard): Promise<OpenAI.Chat.ChatCompletion> {
     const cap = outputCaps.get(this.model) ?? "max_tokens";
     try {
       return await this.send(body, cap, signal, heard);
@@ -587,6 +602,8 @@ function instead(turn: Turn, ask = "Answer with the JSON object only, and call n
   const called = turn.tool_calls.map((call) => call.tool).join(", ");
   return `You called ${called === "" ? "no function" : called}, which is not available here. ${ask}`;
 }
+
+const UNPARSED = "Your last reply could not be read as a tool call. Reply with exactly one tool call.";
 
 // The forced call's arguments, or undefined when the model called something else.
 function emissionOf(turn: Turn): string | undefined {

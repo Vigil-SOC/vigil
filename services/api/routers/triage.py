@@ -26,7 +26,7 @@ def get_triage(
     kind: Optional[str] = Query(None),
     source: Optional[str] = Query(None),
     state: Optional[str] = Query(None),
-    range: Literal["today", "all"] = Query("today"),
+    range: Literal["today", "24h", "all"] = Query("today"),
 ):
     """Intake rows, ranking inputs, and the strip. Polled.
 
