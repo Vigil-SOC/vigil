@@ -62,6 +62,7 @@ import {
   plainLine,
   plural,
   readFold,
+  readRun,
   recallEntityCalls,
   recordChip,
   runSentence,
@@ -81,6 +82,7 @@ import {
   type RecallProvenance,
   type RecordChip,
   type RunFold,
+  type RunMeta,
   type StoppedRun,
 } from './caseFold'
 import './cases.css'
@@ -738,6 +740,8 @@ interface CaseRun {
 /** What RunReader reports up for one run: its fold, where the read stands, and the dismissal's stored score (#5388). */
 interface RunRead {
   fold: RunFold | null
+  /** The run row's own state, which speaks for a run whose ledger has no fold. */
+  row: RunMeta | null
   phase: Phase
   stepScore: Record<string, unknown> | null
 }
@@ -765,9 +769,10 @@ function RunReader({ runId, evidenceLimit, onRead, onLoader, onSettled, onReread
   }, [runId, load, onLoader])
   const detail = run.detail?.run_id === runId ? run.detail : null
   const fold = useMemo(() => readFold(detail), [detail])
+  const row = useMemo(() => readRun(detail), [detail])
   const phase: Phase = detail ? 'ready' : run.dphase === 'error' ? 'error' : 'loading'
   const stepScore = detail?.step_score ?? null
-  useEffect(() => onRead(runId, { fold, phase, stepScore }), [runId, fold, phase, stepScore, onRead])
+  useEffect(() => onRead(runId, { fold, row, phase, stepScore }), [runId, fold, row, phase, stepScore, onRead])
   useEffect(() => () => onRead(runId, null), [runId, onRead])
   const seen = useRef<string | null>(null)
   useEffect(() => {
@@ -1029,9 +1034,9 @@ function ReportCard({ report }: { report: string }) {
   )
 }
 
-function AgentsTable({ fold, phase }: { fold: RunFold | null; phase: Phase }) {
+function AgentsTable({ fold, row, phase }: { fold: RunFold | null; row: RunMeta | null; phase: Phase }) {
   // A paused or stopped run is already said by the card above; its rows would be stale.
-  if (stoppedRun(fold)) return null
+  if (stoppedRun(fold, row)) return null
   const inFlight = !!fold && IN_FLIGHT.includes(fold.run.status)
   const rows = inFlight ? agentRows(fold) : []
   return (
@@ -1377,7 +1382,7 @@ export function CasePage({
         const { [key]: _gone, ...rest } = held // eslint-disable-line @typescript-eslint/no-unused-vars
         return rest
       }
-      return held[key]?.fold === read.fold && held[key]?.phase === read.phase && held[key]?.stepScore === read.stepScore ? held : { ...held, [key]: read }
+      return held[key]?.fold === read.fold && held[key]?.row === read.row && held[key]?.phase === read.phase && held[key]?.stepScore === read.stepScore ? held : { ...held, [key]: read }
     })
   }, [])
   const loaders = useRef(new Map<string, () => Promise<void>>())
@@ -1422,6 +1427,7 @@ export function CasePage({
   }, [])
   const runs: CaseRun[] = caseRuns.map((ref) => ({ ref, fold: reads[ref.run_id]?.fold ?? null, phase: reads[ref.run_id]?.phase ?? 'loading' }))
   const fold = runId ? reads[runId]?.fold ?? null : null
+  const runRow = runId ? reads[runId]?.row ?? null : null
   // The run id is unknown until the case read returns, so the run is still loading, not absent.
   const foldPhase: Phase = phase === 'loading' && !runId ? 'loading' : !runId ? 'ready' : reads[runId]?.phase ?? 'loading'
   // The run the four record tabs are narrowed to; All once that run is no longer on the case.
@@ -1770,8 +1776,8 @@ export function CasePage({
   }
   const left = sla && !closed ? timeLeft(sla.due) : '' // a closed case's clock has stopped
   // Needs you wins; otherwise a run that is paused or stopped says so over the server's combined state.
-  const stopped = closed || needsShown > 0 || answeredHere ? null : stoppedRun(fold)
-  const ended = closed || needsShown > 0 ? null : endedRun(fold)
+  const stopped = closed || needsShown > 0 || answeredHere ? null : stoppedRun(fold, runRow)
+  const ended = closed || needsShown > 0 ? null : endedRun(fold, runRow)
   const report = runReport(fold)
   // The newest run's stored dismissal score with one of these checks, as its RunReader read it.
   const dismissal = (checks: string[]) =>
@@ -2042,7 +2048,7 @@ export function CasePage({
                     <LaterRow title="Planned next" line="What the run intends to do next." />
                   </>
                 )}
-                <AgentsTable fold={fold} phase={foldPhase} />
+                <AgentsTable fold={fold} row={runRow} phase={foldPhase} />
                 {doors}
               </>
             )
