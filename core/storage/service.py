@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
 from sqlalchemy import (
+    DateTime,
     String,
     Text,
     and_,
@@ -240,6 +241,7 @@ DAEMON_ENRICHMENT_KEYS = (
     "category",
     "recommended_action",
     "triage_reasoning",
+    "triage_retry",  # {"attempts", "next_at"}: backoff after a failed triage
 )
 
 
@@ -905,7 +907,8 @@ class DatabaseService:
         """Findings the daemon never triaged — ai_enrichment NULL, or holding
         only an on-demand analysis (none of ai_triage, ai_triage_error,
         enriched_at — #2316) — or whose triage failed without a later success
-        (ai_triage_error recorded, no ai_triage — #965), oldest-stored first.
+        (ai_triage_error recorded, no ai_triage — #965) once its
+        ``triage_retry.next_at`` backoff has passed (#5687), oldest-stored first.
         Returns dicts (FindingSchema.dump inside the session) so callers get
         detached-safe data. ``max_age_hours`` bounds the working set by
         ``created_at`` (when Vigil stored the row), not the event ``timestamp``,
@@ -927,6 +930,19 @@ class DatabaseService:
                         and_(
                             Finding.ai_enrichment.has_key("ai_triage_error"),
                             ~Finding.ai_enrichment.has_key("ai_triage"),
+                            # Backing-off rows must not take batch slots (#5687).
+                            or_(
+                                Finding.ai_enrichment[
+                                    ("triage_retry", "next_at")
+                                ].astext.is_(None),
+                                cast(
+                                    Finding.ai_enrichment[
+                                        ("triage_retry", "next_at")
+                                    ].astext,
+                                    DateTime,
+                                )
+                                <= utcnow(),
+                            ),
                         ),
                     )
                 )

@@ -82,3 +82,12 @@ def insert_intake_trigger(
     # A refused insert rolls back to here, so the caller's transaction stays usable.
     with session.begin_nested():
         return _run(session)
+
+
+def finding_has_intake_row(finding_id: str) -> bool:
+    """Whether the Triage ledger already holds any row, in any state, for this finding."""
+    with get_db_manager().session_scope() as session:
+        return (
+            session.query(IntakeTrigger.id).filter_by(finding_id=finding_id).first()
+            is not None
+        )
