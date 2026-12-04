@@ -1068,8 +1068,14 @@ THREAT_INTEL_TOOLS = [
                     "items": {"type": "string"},
                     "description": "The observables to look up, in one batch",
                 },
+                # The handler has always taken a single value; declared so the
+                # argument check does not refuse it (#5684).
+                "value": {
+                    "type": "string",
+                    "description": "One observable, when values is not given",
+                },
             },
-            "required": ["values"],
+            "required": [],
         },
     },
     {
