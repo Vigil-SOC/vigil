@@ -492,7 +492,11 @@ function layered(base: Registry, own: readonly RegisteredTool[]): Registry {
   if (own.length === 0) return base;
   const granted = (role: string): readonly RegisteredTool[] =>
     role === AGENT_ROLE ? dedupe([...base.granted(role), ...own]) : base.granted(role);
-  return { granted, get: (role, id) => granted(role).find((tool) => tool.id === id) };
+  return {
+    granted,
+    get: (role, id) => granted(role).find((tool) => tool.id === id),
+    registered: (id) => base.registered(id) || own.some((tool) => tool.id === id),
+  };
 }
 
 // The later of two tools with one id wins: a plugin supplies the implementation
