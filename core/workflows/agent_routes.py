@@ -1,0 +1,284 @@
+"""Alert routes for custom agents (#5773): one SystemConfig row, ``routing.agents``.
+
+The row is an ordered list, at most one entry per agent; list order is the order
+routes are tried, and the first on route whose agent can run takes the alert.
+An alert no route takes goes through ``select_workflow`` as before. A match only
+picks which agent works the alert: the run is held by the autonomy ceiling.
+
+Each entry: ``{agent_id, on, sources, techniques, severities, title_words,
+take_critical, command}``. Every field a route sets must match; within a field,
+any value matches. A route that sets no field takes nothing.
+"""
+
+import logging
+import re
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from sqlalchemy import func, select
+
+from core.agents.enablement import disabled_agent_ids
+from core.storage.config_service import get_config_service
+from core.storage.connection import get_db_manager
+from core.storage.intake_queue import SEVERITY_BANDS
+from core.threat_intel.mitre_lookup import iter_techniques, technique_entry
+from core.workflows.routing import is_critical_or_containment
+from core.workflows.workflows_service import AGENT_RUN_PREFIX
+
+logger = logging.getLogger(__name__)
+
+ROUTES_KEY = "routing.agents"
+RULE_FIELDS = ("sources", "techniques", "severities", "title_words")
+COMMAND_NAME = re.compile(r"^[a-z0-9-]{2,32}$")
+# A finding with no severity never matches a severity rule, so "unknown" is no rule.
+ROUTE_SEVERITIES = tuple(b for b in SEVERITY_BANDS if b != "unknown")
+
+
+def _strings(values: Any) -> List[str]:
+    """Trimmed, non-empty, de-duplicated strings in their given order."""
+    out: List[str] = []
+    for v in values if isinstance(values, list) else []:
+        if isinstance(v, str) and v.strip() and v.strip() not in out:
+            out.append(v.strip())
+    return out
+
+
+def normalize(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """One entry as stored: values trimmed and cased the way they are compared."""
+    command = entry.get("command")
+    return {
+        "agent_id": str(entry.get("agent_id") or ""),
+        "on": entry.get("on") is True,
+        "sources": _strings([s.lower() for s in _strings(entry.get("sources"))]),
+        "techniques": _strings([t.upper() for t in _strings(entry.get("techniques"))]),
+        "severities": _strings([s.lower() for s in _strings(entry.get("severities"))]),
+        "title_words": _strings(
+            [w.lower() for w in _strings(entry.get("title_words"))]
+        ),
+        "take_critical": entry.get("take_critical") is True,
+        "command": (
+            command.strip() if isinstance(command, str) and command.strip() else None
+        ),
+    }
+
+
+def read_routes(session=None, lock: bool = False) -> List[Dict[str, Any]]:
+    """The routes in order. Without ``session`` a failed read is no routes, so
+    alerts fall to the built-in rules; with it (a write) the read raises and,
+    with ``lock``, holds the row until the caller commits."""
+    if session is None:
+        value = get_config_service().get_system_config(ROUTES_KEY)
+    else:
+        from core.storage.models import SystemConfig
+
+        query = select(SystemConfig).where(SystemConfig.key == ROUTES_KEY)
+        row = session.scalar(query.with_for_update() if lock else query)
+        value = row.value if row else None
+    routes = value.get("routes") if isinstance(value, dict) else None
+    return (
+        [normalize(r) for r in routes if isinstance(r, dict)]
+        if isinstance(routes, list)
+        else []
+    )
+
+
+def route_of(routes: Iterable[Dict[str, Any]], agent_id: str) -> Optional[Dict]:
+    return next((r for r in routes if r["agent_id"] == agent_id), None)
+
+
+def write_routes(
+    routes: List[Dict[str, Any]],
+    user_id: str,
+    reason: str,
+    via: Optional[str] = None,
+    session=None,
+    *,
+    gated: bool = True,
+) -> bool:
+    """Store the whole ordered list, audited as ``user_id`` from ``via``.
+    ``gated=False`` for a write that only narrows, so it lands in a restore's pause."""
+    return get_config_service(user_id=user_id).set_system_config(
+        key=ROUTES_KEY,
+        value={"routes": [normalize(r) for r in routes]},
+        description="Custom agents' alert routes, in the order they are tried",
+        config_type="workflows",
+        change_reason=reason,
+        session=session,
+        via=via,
+        gated=gated,
+    )
+
+
+def remove_route(agent_id: str, user_id: str, via: Optional[str] = None) -> bool:
+    """Drop an agent's route, as deleting the agent does. True when there was none."""
+    with get_db_manager().session_scope() as session:
+        routes = read_routes(session, lock=True)
+        if route_of(routes, agent_id) is None:
+            return True
+        return write_routes(
+            [r for r in routes if r["agent_id"] != agent_id],
+            user_id,
+            f"Route for {agent_id} removed with its agent",
+            via,
+            session,
+            gated=False,
+        )
+
+
+# ---------------------------------------------------------------- validation
+
+
+def _known_sources(sources: List[str]) -> set:
+    """Those of ``sources`` some finding carries or an integration is configured for."""
+    from core.storage.models import Finding
+
+    known = {
+        str(i.get("integration_id") or "").lower()
+        for i in get_config_service().list_integrations()
+    } & set(sources)
+    rest = [s for s in sources if s not in known]
+    if rest:
+        with get_db_manager().session_scope() as session:
+            known |= set(
+                session.scalars(
+                    select(func.lower(Finding.data_source))
+                    .where(func.lower(Finding.data_source).in_(rest))
+                    .distinct()
+                )
+            )
+    return known
+
+
+def refusals(route: Dict[str, Any]) -> List[str]:
+    """Why ``route`` (normalized) cannot be saved; empty when it can."""
+    out = []
+    if route["on"] and not (route["sources"] or route["techniques"]):
+        out.append("Set at least one source or technique before turning a route on.")
+    known = _known_sources(route["sources"]) if route["sources"] else set()
+    unknown = [s for s in route["sources"] if s not in known]
+    if unknown:
+        out.append(
+            f"Unknown source {', '.join(unknown)}: no finding carries it and no "
+            "integration is configured for it."
+        )
+    bad = [t for t in route["techniques"] if technique_entry(t) is None]
+    if bad:
+        out.append(f"Unknown technique {', '.join(bad)}.")
+    bad = [s for s in route["severities"] if s not in ROUTE_SEVERITIES]
+    if bad:
+        out.append(
+            f"Unknown severity {', '.join(bad)}: use {', '.join(ROUTE_SEVERITIES)}."
+        )
+    if route["command"] is not None and not COMMAND_NAME.match(route["command"]):
+        out.append(
+            "A command is 2 to 32 characters of lowercase letters, digits and '-'."
+        )
+    return out
+
+
+# ------------------------------------------------------------------ matching
+
+
+def _rules_match(route: Dict[str, Any], finding: Dict[str, Any]) -> bool:
+    if not any(route[f] for f in RULE_FIELDS):
+        return False
+    if route["sources"] and (
+        (finding.get("data_source") or "").strip().lower() not in route["sources"]
+    ):
+        return False
+    if route["techniques"]:
+        ids = {
+            str(t.get("technique_id") or "").strip().upper()
+            for t in iter_techniques(finding)
+        }
+        if not any(
+            i == t or i.startswith(f"{t}.") for i in ids for t in route["techniques"]
+        ):
+            return False
+    if route["severities"]:
+        severity = (finding.get("severity") or "").strip().lower()
+        if severity not in route["severities"]:
+            return False
+    if route["title_words"]:
+        title = (finding.get("title") or "").lower()
+        if not any(w in title for w in route["title_words"]):
+            return False
+    return True
+
+
+def cannot_run(agent_id: str, disabled: Optional[set] = None) -> Optional[str]:
+    """Why the agent cannot take a run (not stored, or turned off); None if it can."""
+    from core.storage.models import CustomAgent
+
+    with get_db_manager().session_scope() as session:
+        if session.get(CustomAgent, agent_id) is None:
+            return "agent is not stored"
+    if agent_id in (disabled_agent_ids() if disabled is None else disabled):
+        return "agent is off"
+    return None
+
+
+def match(finding: Dict[str, Any]) -> Tuple[Optional[str], List[str]]:
+    """The workflow of the first on route that takes ``finding`` and whose agent
+    can run, or None; plus a note for each matching route skipped on the way."""
+    notes: List[str] = []
+    critical = is_critical_or_containment(finding)
+    disabled = None
+    for route in read_routes():
+        if not route["on"] or (critical and not route["take_critical"]):
+            continue
+        if not _rules_match(route, finding):
+            continue
+        if disabled is None:
+            disabled = disabled_agent_ids()
+        why = cannot_run(route["agent_id"], disabled)
+        if why:
+            notes.append(f"route for {route['agent_id']} skipped: {why}")
+            continue
+        return f"{AGENT_RUN_PREFIX}{route['agent_id']}", notes
+    return None, notes
+
+
+# ----------------------------------------------------------------- widening
+
+
+def _narrower_value(field: str, value: str, olds: List[str]) -> bool:
+    """``value`` takes no alert some value in ``olds`` would not."""
+    if value in olds:
+        return True
+    if field == "techniques":  # a sub-technique of a listed technique
+        return any(value.startswith(f"{o}.") for o in olds)
+    if field == "title_words":  # a longer word containing a listed one
+        return any(o in value for o in olds)
+    return False
+
+
+def _rules_narrower(old: Dict[str, Any], new: Dict[str, Any]) -> bool:
+    """Every field ``old`` sets, ``new`` sets too, with values within ``old``'s."""
+    for field in RULE_FIELDS:
+        if not old[field]:
+            continue
+        if not new[field] or not all(
+            _narrower_value(field, v, old[field]) for v in new[field]
+        ):
+            return False
+    return True
+
+
+def widens(old: Optional[Dict[str, Any]], new: Dict[str, Any]) -> bool:
+    """Whether ``new`` may take an alert ``old`` would not. Turning a route on or
+    turning ``take_critical`` on always does; anything not provably narrower does.
+    ``old`` None is no route at all."""
+    if not new["on"]:
+        return False
+    if old is None or not old["on"]:
+        return True
+    if new["take_critical"] and not old["take_critical"]:
+        return True
+    return not _rules_narrower(old, new)
+
+
+def reorder_widens(old: List[Dict[str, Any]], new: List[Dict[str, Any]]) -> bool:
+    """A move of any route that is on widens, up or down: the one it passes wins
+    the alerts the two share."""
+    before = {r["agent_id"]: i for i, r in enumerate(old)}
+    return any(r["on"] and before.get(r["agent_id"]) != i for i, r in enumerate(new))

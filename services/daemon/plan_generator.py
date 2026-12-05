@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 from core.documents.fence import FINDING_NOTE, fenced, fenced_document
 from core.threat_intel.mitre_lookup import iter_techniques, top_technique
 from core.time import utcnow
-from core.workflows.routing import FALLBACK_WORKFLOW
+from core.workflows.routing import FALLBACK_WORKFLOW, is_critical_or_containment
 
 logger = logging.getLogger(__name__)
 
@@ -17,11 +17,10 @@ BRIEF_FINDINGS = 5
 def select_workflow(finding: Dict[str, Any]) -> str:
     """Select the most appropriate workflow for a finding based on its characteristics."""
     severity = (finding.get("severity") or "").lower()
-    recommended = (finding.get("recommended_action") or "").lower()
     category = (finding.get("category") or "").lower()
     mitre = finding.get("mitre_predictions") or {}
 
-    if recommended in ("isolate", "block") or severity == "critical":
+    if is_critical_or_containment(finding):
         return FALLBACK_WORKFLOW
 
     if category in ("malware", "ransomware"):
