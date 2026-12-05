@@ -99,6 +99,9 @@ conclusion:
   summary_field: summary
   citations_field: citations
   open_questions_field: gaps
+  # The rule guide's questions the run accounted for. The kernel counts an item answered
+  # only when a ref it cites is a served estate call the run holds (core/agent.ts).
+  guide_field: guide
   # Read off the terminal when the verdict is scored against the case's closure (analytics_service.py).
   confidence_field: confidence
   # Sent as the guard leaves it; benign or false_positive closes the case as a false positive, and
@@ -115,7 +118,7 @@ conclusion:
     additionalProperties: false
     # proposed_actions is required, empty when there is nothing to propose: left
     # optional, a model following the prompt still omitted it from most conclusions.
-    required: [summary, disposition, confidence, citations, gaps, next_steps, proposed_actions]
+    required: [summary, disposition, confidence, citations, gaps, guide, next_steps, proposed_actions]
     properties:
       summary:
         type: string
@@ -141,6 +144,22 @@ conclusion:
         type: array
         description: Questions the run could not answer, and why.
         items: { type: string }
+      guide:
+        type: array
+        description: >-
+          Each question drawn from the rule guide on the case's findings, with the refs of the results that answer
+          it, or open_because saying why it stayed open. Empty when no finding carries a rule guide.
+        items:
+          type: object
+          additionalProperties: false
+          required: [question, refs]
+          properties:
+            question: { type: string }
+            refs:
+              type: array
+              description: Refs of the tool results that answer the question, such as r3.
+              items: { type: string }
+            open_because: { type: string, description: Why the question stayed open. Omit when the refs answer it. }
       next_steps:
         type: array
         description: What a reader should do next, most important first.

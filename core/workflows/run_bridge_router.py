@@ -124,13 +124,24 @@ class TerminalUpdate(BaseModel):
     # those tools, for the step score (#5275). Loose like the three above.
     blind_spots: Optional[Any] = None
     unserved_tools: Optional[Any] = None
+    # The rule guide's questions the conclusion accounted for and how many a held
+    # result answers (#5780). Loose like the rest; read by the step score, not stored.
+    guide_questions: Optional[Any] = None
+    guide_answered: Optional[Any] = None
 
     def standing(self) -> Dict[str, Any]:
-        """The three facts, the blind-spot count and the unserved tools; None where unsaid."""
+        """The three facts, the blind-spot count, the unserved tools and the guide counts; None where unsaid."""
+
+        def tally(value: Any) -> Optional[int]:
+            ok = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+            return value if ok else None
+
         count, tools = self.blind_spots, self.unserved_tools
-        readable = isinstance(count, int) and not isinstance(count, bool) and count >= 0
+        readable = tally(count) is not None
         return {
             **self.facts(),
+            "guide_questions": tally(self.guide_questions),
+            "guide_answered": tally(self.guide_answered),
             "blind_spots": count if readable else None,
             "unserved_tools": (
                 [t for t in tools if isinstance(t, str)][:20]

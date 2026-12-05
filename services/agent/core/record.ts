@@ -133,6 +133,29 @@ export function starved(
   return !calls.some((call) => wanted.has(call.ref) && !bookkeeping.has(call.tool) && classOf(call) === "served");
 }
 
+// A rule guide item (guide_field) is answered when one of its refs is a served call the run
+// holds to an estate tool: skill and record calls are bookkeeping, as in starved(). A
+// malformed item is open. withGaps() and standing() both judge by this.
+export interface GuideItem {
+  question: string;
+  answered: boolean;
+  open_because?: string;
+}
+
+export function guideItems(value: unknown, calls: readonly CallPayload[]): GuideItem[] {
+  if (!Array.isArray(value)) return [];
+  const bookkeeping = new Set<string>([SKILL_TOOL, ...RECORD_TOOLS]);
+  const served = new Set(calls.filter((call) => !bookkeeping.has(call.tool) && classOf(call) === "served").map((call) => call.ref));
+  return value.map((item) => {
+    const raw = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
+    const question = typeof raw["question"] === "string" && raw["question"].trim() !== "" ? raw["question"] : "(no question stated)";
+    const refs = raw["refs"];
+    const answered = Array.isArray(refs) && refs.every((ref) => typeof ref === "string") && refs.some((ref) => served.has(ref as string));
+    const why = raw["open_because"];
+    return { question, answered, ...(typeof why === "string" && why.trim() !== "" ? { open_because: why } : {}) };
+  });
+}
+
 // --- the fold ----------------------------------------------------------------
 
 export interface RecordView {

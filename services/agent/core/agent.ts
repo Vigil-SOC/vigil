@@ -37,7 +37,7 @@ import { unboundCapabilities, type RunSpec, type ToolSpec } from "./spec.js";
 import { conform, hardStop, persistAsk, streamTurn, type StreamEvent } from "./stream.js";
 import { childRunId, Framer } from "./frames.js";
 import { bridgeHeaders } from "./principal.js";
-import { claimCount, classify, recordBoard, classOf, servedBy, declaredGaps, grounded, kernelRecord, RECORD_GUIDANCE, recordTools, optionalTools, SKILL_TOOL, starved, type RecordBackend } from "./record.js";
+import { claimCount, classify, recordBoard, classOf, servedBy, declaredGaps, grounded, guideItems, kernelRecord, RECORD_GUIDANCE, recordTools, optionalTools, SKILL_TOOL, starved, type RecordBackend } from "./record.js";
 import { CONFIDENCES, type RunEventKind, type StopCause } from "../contracts/events.js";
 
 // The kernel: streamTurn's loop driven by a plugin, adding what every plugin needs: calls
@@ -1199,17 +1199,21 @@ export async function childOrdinal(ctx: ParentRun, role: string): Promise<number
 }
 
 // What the run could not settle, as of its conclusion: the record's open
-// questions, the answer's own, and the calls the estate failed to answer.
+// questions, the answer's own, its rule guide questions no held result answers, and
+// the calls the estate failed to answer.
 async function withGaps(ctx: PluginContext, conclusion: ConclusionPayload): Promise<ConclusionPayload> {
   const held = await ctx.harness.state.read(ctx.options.run_id);
+  const calls = callsIn(held);
   const structured = isStructured(ctx.options.plugin.conclusion) ? ctx.options.plugin.conclusion : null;
   const field = structured?.open_questions_field;
   const said = field === undefined ? [] : conclusion.value[field];
+  const guide = structured?.guide_field === undefined ? [] : guideItems(conclusion.value[structured.guide_field], calls);
   const declared = [
     ...(Array.isArray(said) ? said.filter((one): one is string => typeof one === "string" && one.trim() !== "") : []),
+    ...guide.filter((item) => !item.answered).map((item) => `Rule guide: ${item.question} — ${item.open_because ?? "cited no result the run holds"}`),
     ...(ctx.options.plugin.missing_skills ?? []).map((name) => `Skill ${name} could not be read: it is missing or held, so the run went without it`),
   ];
-  return { ...conclusion, declared_gaps: declaredGaps(held, callsIn(held), declared) };
+  return { ...conclusion, declared_gaps: declaredGaps(held, calls, declared) };
 }
 
 // --- stopping ----------------------------------------------------------------
@@ -1680,17 +1684,20 @@ async function end(
 // last review's grounding. A fact the run never had is left out, not false; a run with
 // no conclusion was not capped. blind_spots (#5275) counts the calls the estate
 // failed to a required tool that no later call to it served; an unbound need is
-// the deployment's, not the run's, and is not counted.
+// the deployment's, not the run's, and is not counted. guide_questions and
+// guide_answered count the conclusion's rule guide items and those guideItems answers.
 export function standing(
   plugin: PluginManifest,
   events: readonly { kind: string; payload: unknown }[],
   tools: readonly ToolSpec[],
-): Pick<TerminalPayload, "capped" | "citation_count" | "grounded" | "blind_spots" | "unserved_tools"> {
+): Pick<TerminalPayload, "capped" | "citation_count" | "grounded" | "blind_spots" | "unserved_tools" | "guide_questions" | "guide_answered"> {
   const last = (kind: string) => events.findLast((one) => one.kind === kind)?.payload;
   const conclusion = last("conclusion") as ConclusionPayload | undefined;
   const review = last("review") as ReviewPayload | undefined;
   const field = isStructured(plugin.conclusion) ? plugin.conclusion.citations_field : undefined;
+  const guideField = isStructured(plugin.conclusion) ? plugin.conclusion.guide_field : undefined;
   const calls = callsIn(events);
+  const guide = guideField === undefined || conclusion === undefined ? null : guideItems(conclusion.value[guideField], calls);
   const held = new Set(calls.map((call) => call.ref));
   const optional = optionalTools(plugin, tools);
   const unserved = calls.filter(
@@ -1706,6 +1713,7 @@ export function standing(
     // No conclusion cited nothing it could be held to: unsaid, not zero.
     ...(field === undefined || conclusion === undefined ? {} : { citation_count: citedRefs(conclusion.value[field]).filter((ref) => held.has(ref)).length }),
     ...(typeof review?.grounded === "boolean" ? { grounded: review.grounded } : {}),
+    ...(guide === null ? {} : { guide_questions: guide.length, guide_answered: guide.filter((item) => item.answered).length }),
   };
 }
 

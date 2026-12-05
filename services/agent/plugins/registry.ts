@@ -188,12 +188,13 @@ function conclusionOf(value: unknown, where: string): ConclusionSpec {
   const summary_field = text_(raw, "summary_field", `${where}: conclusion`);
   const citations_field = raw["citations_field"] === undefined ? undefined : text_(raw, "citations_field", `${where}: conclusion`);
   const open_questions_field = raw["open_questions_field"] === undefined ? undefined : text_(raw, "open_questions_field", `${where}: conclusion`);
+  const guide_field = raw["guide_field"] === undefined ? undefined : text_(raw, "guide_field", `${where}: conclusion`);
   const confidence_field = raw["confidence_field"] === undefined ? undefined : text_(raw, "confidence_field", `${where}: conclusion`);
   const disposition_field = raw["disposition_field"] === undefined ? undefined : text_(raw, "disposition_field", `${where}: conclusion`);
   const title_field = raw["title_field"] === undefined ? undefined : text_(raw, "title_field", `${where}: conclusion`);
   const proposals_field = raw["proposals_field"] === undefined ? undefined : text_(raw, "proposals_field", `${where}: conclusion`);
   // A field the schema never asks for is one the run can never fill.
-  for (const field of [summary_field, citations_field, open_questions_field, confidence_field, disposition_field, title_field, proposals_field]) {
+  for (const field of [summary_field, citations_field, open_questions_field, guide_field, confidence_field, disposition_field, title_field, proposals_field]) {
     if (field !== undefined && !(field in properties)) throw new SpecError(`${where}: conclusion names ${field}, which the schema does not declare`);
   }
   if (confidence_field !== undefined) {
@@ -214,6 +215,7 @@ function conclusionOf(value: unknown, where: string): ConclusionSpec {
     summary_field,
     ...(citations_field === undefined ? {} : { citations_field }),
     ...(open_questions_field === undefined ? {} : { open_questions_field }),
+    ...(guide_field === undefined ? {} : { guide_field }),
     ...(confidence_field === undefined ? {} : { confidence_field }),
     ...(disposition_field === undefined ? {} : { disposition_field }),
     ...(title_field === undefined ? {} : { title_field }),

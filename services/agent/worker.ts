@@ -523,6 +523,8 @@ async function settle(state: State, leases: Leases, job: RunJob, spec: RunSpec, 
         ...(terminal.grounded === undefined ? {} : { grounded: terminal.grounded }),
         ...(terminal.blind_spots === undefined ? {} : { blind_spots: terminal.blind_spots }),
         ...(terminal.unserved_tools === undefined ? {} : { unserved_tools: terminal.unserved_tools }),
+        ...(terminal.guide_questions === undefined ? {} : { guide_questions: terminal.guide_questions }),
+        ...(terminal.guide_answered === undefined ? {} : { guide_answered: terminal.guide_answered }),
       });
     }
     told.delete(job.run_id);
