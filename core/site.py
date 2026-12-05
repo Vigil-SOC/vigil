@@ -792,7 +792,8 @@ def _grant_reach(agents: List[Dict[str, Any]]) -> None:
     From unexpired caseless ``entity_facts`` rows of its literal ``user:``
     identities (one query for every agent), the fields each source's fact read
     marks as ``grants``. ``reach`` lists, per source, the grants with
-    ``fetched_at``, the ``not read`` parts, the identities with no read, and
+    ``fetched_at``, ``held_by`` (per grant, its field and the identities
+    holding it), the ``not read`` parts, the identities with no read, and
     :func:`grant_differences`; or ``unobserved`` with the reason: the source's
     latest failure on the trail
     (``entity_facts.read_trail``, as ``held`` reads it), else not read. With no
@@ -870,6 +871,14 @@ def _grant_reach(agents: List[Dict[str, Any]]) -> None:
                     g for _, f, _ in found for fl in fields for g in _texts(f.get(fl))
                 )
             )
+            # Per grant, the field it was read from and the identities holding it.
+            held: Dict[str, Dict[str, Any]] = {}
+            for i, f, _ in found:
+                for fl in fields:
+                    for g in _texts(f.get(fl)):
+                        h = held.setdefault(g, {"field": fl, "identities": []})
+                        if i not in h["identities"]:
+                            h["identities"].append(i)
             not_read = list(
                 dict.fromkeys(n for _, f, _ in found for n in _texts(f.get("not read")))
             )
@@ -898,6 +907,7 @@ def _grant_reach(agents: List[Dict[str, Any]]) -> None:
                 # The reach is no fresher than its oldest read.
                 fetched_at=min(at for _, _, at in found).isoformat(),
                 grants=grants,
+                held_by=held,
                 not_read=not_read,
                 **diff,
             )

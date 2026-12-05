@@ -19479,6 +19479,13 @@ export interface components {
             /** State */
             state?: string | null;
         };
+        /** SiteAgentGrantHolders */
+        SiteAgentGrantHolders: {
+            /** Field */
+            field: string;
+            /** Identities */
+            identities?: string[];
+        };
         /**
          * SiteAgentReach
          * @description What a declared agent's identities hold on one grant source (#5807).
@@ -19492,6 +19499,10 @@ export interface components {
             granted_not_declared?: string[] | null;
             /** Grants */
             grants?: string[];
+            /** Held By */
+            held_by?: {
+                [key: string]: components["schemas"]["SiteAgentGrantHolders"];
+            };
             /** Identities */
             identities?: string[];
             /** Identities Unread */
