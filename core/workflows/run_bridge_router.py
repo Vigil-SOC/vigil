@@ -1080,15 +1080,25 @@ def _already_closed(case_id: str) -> bool:
     return status is None or status == "closed"
 
 
+def _case_priority(case_id: str) -> Optional[str]:
+    """The case's stored priority. Raises when unread: close_held holds the close."""
+    from core.cases.agent_closure import service_session
+    from core.storage.models import Case
+
+    with service_session() as session:
+        return session.query(Case.priority).filter(Case.case_id == case_id).scalar()
+
+
 def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     from core.cases.agent_closure import service_session
     from core.cases.case_workflow_service import CaseWorkflowService
     from core.response.ceiling import (
         BarHeld,
+        CapHeld,
         close_held,
         finding_keys,
         read_ceiling,
-        record_bar_hold,
+        record_hold,
         workflow_bar,
         workflow_of,
     )
@@ -1124,14 +1134,28 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
         run_id,
         lambda: finding_keys(case_id=case_id),
         (step_score or {}).get("value"),
+        # The case's priority at the moment of the close (#5770).
+        priority=lambda: _case_priority(case_id),
     )
-    if isinstance(held, BarHeld):
+    if isinstance(held, CapHeld):
+        _store_step_score(
+            run_id,
+            step_score,
+            {
+                "check": "held_by_cap",
+                "reason": held,
+                "cap": held.cap,
+                "priority": held.priority,
+            },
+        )
+        record_hold(held, step, case_id, run_id)
+    elif isinstance(held, BarHeld):
         _store_step_score(
             run_id,
             step_score,
             {"check": "held_by_bar", "reason": held, "bar": held.bar},
         )
-        record_bar_hold(held, step, case_id, run_id)
+        record_hold(held, step, case_id, run_id)
     elif held:
         _store_step_score(run_id, step_score, {"check": "held", "reason": held})
     if held:

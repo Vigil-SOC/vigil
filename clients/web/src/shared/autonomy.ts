@@ -6,6 +6,8 @@ export interface WorkflowTier {
   floor: number | null
   /** 0–1: a dismissal or containment scoring under it, or unscored, waits for a person. Absent or null: no bar. */
   bar?: number | null
+  /** A case above it, or unrated, is not closed or contained alone (#5770). Absent or null: no cap. */
+  max_priority?: 'low' | 'medium' | 'high' | 'critical' | null
   evidence: {
     agreed: number
     disagreed: number

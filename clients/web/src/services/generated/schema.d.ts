@@ -1947,6 +1947,10 @@ export interface paths {
          *     ``ai_autonomy.stop``; lowering or clearing it, clearing the tier under it
          *     included, is a loosening as a raise is. A bar-only change keeps the rest of
          *     the entry as it is.
+         *
+         *     The cap (#5770) is the other way round: setting or lowering it is
+         *     ``ai_autonomy.stop``, which a service account may hold; raising or clearing
+         *     it, clearing the tier under it included, is a loosening.
          */
         put: operations["put_api_autonomy_workflows_workflow_id"];
         post?: never;
@@ -21142,6 +21146,8 @@ export interface components {
             bar?: number | null;
             /** Floor */
             floor?: number | null;
+            /** Max Priority */
+            max_priority?: ("low" | "medium" | "high" | "critical") | null;
             /** Tier */
             tier?: ("act" | "assist") | null;
         };

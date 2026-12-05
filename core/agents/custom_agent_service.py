@@ -319,9 +319,10 @@ def _start_at_assist(session: Any, agent_id: str, changed_by: str) -> None:
         f"{AGENT_RUN_PREFIX}{agent_id}",
         workflow_entry(ASSIST, None, None, changed_by),
         changed_by,
-        # Assist never widens; a bar left by an earlier agent of this id is kept.
+        # Assist never widens; a bar or cap left by an earlier agent of this id is kept.
         raises=False,
         keep_bar=True,
+        keep_cap=True,
         session=session,
     )
 

@@ -626,33 +626,46 @@ def held_close(
     *,
     finding_ids: Optional[list] = None,
     left_open: bool = True,
+    priority: Any = None,
 ) -> Optional[Args]:
     """The refusal when autonomy holds a model's close (#4819), else None.
 
     The run is the bound one, never an argument; none (an /mcp caller) or one
     with no workflow (chat) follows the fleet. The case's findings, or for a
     case not yet opened those ``finding_ids`` names, are checked for a declared
-    crown jewel (#5227). A close here has no step score, so a workflow with a
-    bar holds it as unknown (#5276), with one trail entry. A held close of an
+    crown jewel (#5227). A workflow with a cap holds a case whose ``priority``
+    (a callable, read only under a cap) is above it or unrated (#5770). A close
+    here has no step score, so a workflow with a bar holds it as unknown
+    (#5276). A cap or bar hold writes one trail entry. A held close of an
     existing case leaves a "Left open for a person" activity, unless
     ``left_open`` is False, and writes nothing else.
     """
     from core.cases import case_journal_service
-    from core.response.ceiling import BarHeld, close_held, finding_keys, record_bar_hold
+    from core.response.ceiling import (
+        BarHeld,
+        CapHeld,
+        close_held,
+        finding_keys,
+        record_hold,
+    )
 
     claims = current_claims()
     run_id = claims.run_id if claims else None
     held = close_held(
         run_id,
         lambda: finding_keys(case_id=case_id, finding_ids=finding_ids or ()),
+        priority=priority,
     )
     if not held:
         return None
     message = f"Left open for a person: {held}"
+    if not case_id and isinstance(held, CapHeld):
+        # A case not yet opened: nothing on a case, so the trail says it.
+        record_hold(held, "close", None, run_id)
     if case_id and left_open:
         # Once per hold, where the case says so; not on each retried call.
-        if isinstance(held, BarHeld):
-            record_bar_hold(held, "close", case_id, run_id)
+        if isinstance(held, (BarHeld, CapHeld)):
+            record_hold(held, "close", case_id, run_id)
         details = {"reason": held, **({"run_id": run_id} if run_id else {})}
         case_journal_service.append_activity(
             _data(), case_id, "case_left_open", message, details
@@ -674,6 +687,36 @@ def _resolve_assignee(
         return None, {"error": exc.message}
 
 
+def _stated_priority(
+    stated: Optional[str], finding_ids: Optional[list]
+) -> Optional[str]:
+    from core.response.ceiling import finding_priorities, highest_priority
+
+    return highest_priority([stated, *finding_priorities(finding_ids or ())])
+
+
+def _closing_priority(stored: Any, requested: Optional[str]) -> Optional[str]:
+    from core.response.ceiling import highest_priority, priority_band
+
+    return highest_priority([stored, requested]) if priority_band(stored) else None
+
+
+def _lowering_refused(before: Any, after: str) -> Optional[Args]:
+    """The refusal when the bound run's cap forbids this priority change (#5770)."""
+    from core.response.ceiling import lowers_capped, read_ceiling, workflow_of
+
+    claims = current_claims()
+    run_id = claims.run_id if claims else None
+    if not run_id:
+        return None
+    try:
+        held = lowers_capped(read_ceiling(), workflow_of(run_id), before, after)
+    except Exception as exc:  # noqa: BLE001 — no answer is not permission
+        logger.exception("autonomy not read; priority change for run %s held", run_id)
+        held = f"the autonomy setting could not be read ({type(exc).__name__})"
+    return {"error": f"Priority not lowered to {after}: {held}"} if held else None
+
+
 def create_case(
     *,
     title: str,
@@ -692,7 +735,14 @@ def create_case(
     _check_status(status)
     # Before the case is opened, so a held close leaves no case behind.
     closing = status == CLOSED
-    if closing and (refusal := held_close(finding_ids=finding_ids)):
+    if closing and (
+        refusal := held_close(
+            finding_ids=finding_ids,
+            # The stated priority or the findings' bands, whichever is higher;
+            # the "medium" default below is no rating (#5770).
+            priority=lambda: _stated_priority(priority or severity, finding_ids),
+        )
+    ):
         return refusal
     # A stated owner, including a clear, stands over the closer (#4983).
     named_owner = assignee is not None
@@ -779,7 +829,16 @@ def update_case(
         return {"error": f"Case {case_id} not found"}
     change = status_change(case.get("status"), status)
     # Before anything is written, so a held close leaves the case as it was.
-    if change is StatusChange.CLOSE and (refusal := held_close(case_id)):
+    if change is StatusChange.CLOSE and (
+        refusal := held_close(
+            case_id,
+            # A raise in the same call counts; unrated stays unrated (#5770).
+            priority=lambda: _closing_priority(case.get("priority"), priority),
+        )
+    ):
+        return refusal
+    # A run under a cap may not lower a case above it, or unrated, to it or under.
+    if priority and (refusal := _lowering_refused(case.get("priority"), priority)):
         return refusal
 
     updates: Args = {}

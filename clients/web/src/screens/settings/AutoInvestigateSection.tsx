@@ -476,6 +476,69 @@ function WorkflowBar({
   )
 }
 
+type CapLevel = 'low' | 'medium' | 'high' | 'critical'
+const CAP_LEVELS: CapLevel[] = ['low', 'medium', 'high', 'critical']
+const NO_CAP = 'none'
+// A cap is lifted when it is raised or cleared: that loosens, as the API judges it.
+const capLoosens = (from: CapLevel | null, to: CapLevel | null) =>
+  from != null && (to == null || CAP_LEVELS.indexOf(to) > CAP_LEVELS.indexOf(from))
+
+/** One workflow's priority cap (#5770): set or lower it tightens; raise or clear it loosens. */
+function WorkflowCap({
+  name,
+  stored,
+  canRaise,
+  machine,
+  stopped,
+  save,
+}: {
+  name: string
+  stored: CapLevel | null
+  canRaise: boolean
+  machine: boolean
+  stopped: boolean
+  save: (cap: CapLevel | null) => Promise<boolean>
+}) {
+  const [draft, setDraft] = useState<CapLevel | null>(stored)
+  // Every read of the ceiling, a refused save's refresh included, resets the field.
+  useEffect(() => setDraft(stored), [stored])
+  // Why the server would refuse ``to``, said before anyone saves.
+  const refusal = (to: CapLevel | null): string | null => {
+    if (!capLoosens(stored, to)) return null
+    if (machine) return 'A service account cannot raise or clear a cap.'
+    if (!canRaise) return 'Your role can set or lower the cap. Raising or clearing it needs permission to loosen autonomy.'
+    if (stopped) return `${STOPPED_LOOSEN}: a higher or cleared cap is refused; a lower one saves.`
+    return null
+  }
+  const changed = draft !== stored
+  const why = changed ? refusal(draft) : null
+  const commit = () => {
+    if (refusal(draft)) return
+    void save(draft).then((ok) => ok || setDraft(stored))
+  }
+  return (
+    <span className="lim-wf-bar">
+      <span className="lim-wf-bar-row">
+        <span>Cap</span>
+        <Select
+          label={`Priority cap of ${name}`}
+          value={draft ?? NO_CAP}
+          options={[{ value: NO_CAP, label: 'No cap' }, ...CAP_LEVELS.map((c) => ({ value: c, label: c }))]}
+          onSelect={(v) => setDraft(v === NO_CAP ? null : (v as CapLevel))}
+        />
+        <button type="button" className="btn ghost" disabled={!changed || !!why} onClick={commit}>
+          Save
+        </button>
+      </span>
+      {why && (
+        <span className="lim-class-note">
+          <Icon name="alert" size={13} className="shrink-0" /> {why}
+        </span>
+      )}
+    </span>
+  )
+}
+
 const HELD_AFTER: [keyof AfterHold, string][] = [
   ['not_real', 'closed by a person as not real'],
   ['real', 'closed by a person as real'],
@@ -512,6 +575,7 @@ function stepLines(steps: Record<string, StepScoreTally> | undefined, agreement:
           : null,
         tally && (tally.passed_bar || tally.held_by_bar) ? `Passed the bar ${tally.passed_bar}` : null,
         tally ? heldLine('Held by the bar', tally.held_by_bar, tally.after_hold.bar) : null,
+        tally ? heldLine('Held by the cap', tally.held_by_cap, tally.after_hold.cap) : null,
         tally ? heldLine('Held by autonomy', tally.held_by_autonomy, tally.after_hold.autonomy) : null,
         split[step] ? bandAgreementLine(label, split[step]) : null,
       ]
@@ -1018,6 +1082,17 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
     }
   }
 
+  const setCap = async (w: InvestigateWorkflow, cap: CapLevel | null): Promise<boolean> => {
+    try {
+      await ceiling.setWorkflow(w.id, { max_priority: cap })
+      notify('ok', cap == null ? `${w.name} has no cap.` : `${w.name}’s cap is ${cap}.`)
+      return true
+    } catch (err) {
+      notify('err', errorText(err, 'Failed to save the cap.'))
+      return false
+    }
+  }
+
   const floorValue = Number(floor)
   // A managed Act workflow may not be raised below its declared floor.
   const floorMin = (pending?.kind === 'workflow' && flowManaged[pending.workflow.id]?.declared.floor) || 1
@@ -1427,9 +1502,10 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
     const current: WorkflowChoice = entry?.tier ?? 'fleet'
     const fleetActs = Boolean(ceil?.act_reversible || ceil?.act_irreversible)
     const bar = entry?.bar ?? null
-    // Following the fleet drops the bar, which loosens as a raise does.
+    const cap = entry?.max_priority ?? null
+    // Following the fleet drops the bar and cap, which loosens as a raise does.
     const raises = (to: WorkflowChoice) =>
-      to === 'act' || (to === 'fleet' && ((current === 'assist' && fleetActs) || bar != null))
+      to === 'act' || (to === 'fleet' && ((current === 'assist' && fleetActs) || bar != null || cap != null))
     const managed = flowManaged[w.id]
     const where = managed && `${managed.file}:${managed.line} @ ${managed.revision}`
     // As the server judges it: past an Assist declaration, Act or a fleet that acts is a raise.
@@ -1483,6 +1559,7 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
           <span>
             {entry?.floor ? `Floor ${entry.floor}%` : 'No floor'}
             {bar != null ? ` · Bar ${barText(bar)}` : ' · no bar set'}
+            {cap != null ? ` · Cap ${cap}` : ' · no cap set'}
             {entry?.model && ` · on ${entry.model}`}
           </span>
           {change && <span title={change}>{change}</span>}
@@ -1550,6 +1627,16 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
                   : undefined
               }
               save={(to) => setBar(w, to)}
+            />
+          )}
+          {entry && canLower && (
+            <WorkflowCap
+              name={w.name}
+              stored={cap}
+              canRaise={canRaise}
+              machine={machine}
+              stopped={stopped}
+              save={(to) => setCap(w, to)}
             />
           )}
         </span>

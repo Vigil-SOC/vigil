@@ -15,6 +15,7 @@ import logging
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from core.audit import trail
+from core.storage.intake_queue import intake_severity_band
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +172,14 @@ def case_for_start(
                 (text or finding.get("title") or workflow_id).splitlines()[0], 60
             ),
             finding_ids=[finding_id] if finding_id else [],
-            priority="medium",
+            # At the finding's band, as intake rates it (#5770); medium with none.
+            priority=(
+                intake_severity_band(
+                    "detection", finding_severity=finding.get("severity")
+                )
+                if finding_id
+                else "medium"
+            ),
             description=parameters.get("hypothesis") or parameters.get("context") or "",
             readers=readers,
             reader_teams=reader_teams,
