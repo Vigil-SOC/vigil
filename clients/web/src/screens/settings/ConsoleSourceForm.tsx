@@ -12,12 +12,15 @@ type CredRow = { field: string; value: string; set: boolean }
 
 export default function ConsoleSourceForm({
   source,
+  taken = [],
   onSaved,
   onCancel,
   notify,
 }: {
   /** absent: a new source */
   source?: DeclaredSource
+  /** names already added: PUT would replace one, so Add refuses them */
+  taken?: string[]
   onSaved: (view: DeclaredSources) => void
   onCancel: () => void
   notify: (kind: 'ok' | 'err', text: string) => void
@@ -40,6 +43,10 @@ export default function ConsoleSourceForm({
   const submit = () => {
     const named = headers.filter((h) => h.name.trim())
     const fields = creds.filter((c) => c.field.trim())
+    if (!source && taken.includes(name.trim())) {
+      notify('err', `${name.trim()} is already added; edit it instead.`)
+      return
+    }
     setSaving(true)
     configApi
       .putSource(name.trim(), {

@@ -153,7 +153,7 @@ export default function DeclaredSourcesCard({
   const [busy, setBusy] = useState(false)
   const [saving, setSaving] = useState<string | null>(null)
   // console sources: the open form (a name, or '' for a new one) and the one asked to remove
-  const [editing, setEditing] = useState<string | null>(null)
+  const [editingName, setEditing] = useState<string | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
   const { hasPermission } = useAuth()
   const canAccept = hasPermission('integrations.install')
@@ -258,6 +258,8 @@ export default function DeclaredSourcesCard({
   }
 
   if (view.owner === 'console') {
+    // a form whose source went away (removed elsewhere, then re-read) closes
+    const editing = editingName === '' || view.sources.some((s) => s.name === editingName) ? editingName : null
     return (
       <SettingsCard
         title={CONSOLE_TITLE}
@@ -272,7 +274,7 @@ export default function DeclaredSourcesCard({
         }
       >
         <div className="src-stack">
-          {editing === '' && <ConsoleSourceForm notify={notify} onSaved={saved} onCancel={() => setEditing(null)} />}
+          {editing === '' && <ConsoleSourceForm taken={view.sources.map((s) => s.name)} notify={notify} onSaved={saved} onCancel={() => setEditing(null)} />}
           {view.sources.map((s) =>
             editing === s.name ? (
               <ConsoleSourceForm key={s.name} source={s} notify={notify} onSaved={saved} onCancel={() => setEditing(null)} />
