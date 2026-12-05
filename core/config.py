@@ -329,6 +329,8 @@ class Settings(BaseSettings):
     daemon_webhook_enabled: bool = True
     daemon_webhook_port: int = 8081
     daemon_auto_triage: bool = True
+    # People's precedent a triage dismissal needs to stand; 0 is off (#5772).
+    daemon_triage_dismiss_precedent: float = 0.5
     daemon_auto_enrich: bool = True
     daemon_triage_timeout: int = 60
     daemon_enrich_max_inflight: int = 50

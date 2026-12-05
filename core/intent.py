@@ -58,6 +58,13 @@ INTENT_FIELDS: Tuple[IntentField, ...] = (
         "daemon_auto_triage",
         LOWER_TIGHTER,
     ),
+    # A triage dismissal stands only at or above this precedent bound (#5772).
+    IntentField(
+        "triage.dismiss_precedent",
+        "processing.dismiss_precedent",
+        "daemon_triage_dismiss_precedent",
+        HIGHER_TIGHTER,
+    ),
     IntentField(
         "enrich.auto_enrich",
         "processing.auto_enrich_enabled",
@@ -153,6 +160,7 @@ RETIRED_KEYS = frozenset({"respond.confidence_threshold"})
 # Keys whose value is a number; every other key is a boolean.
 NUMERIC_KEYS = frozenset(
     {
+        "triage.dismiss_precedent",
         "respond.review_threshold",
         "respond.monitor_threshold",
         "investigate.max_cost_per_investigation",
@@ -165,6 +173,7 @@ NUMERIC_KEYS = frozenset(
 # the Settings card enforces (OrchestratorSettingsConfig), so an applied value
 # never makes the console's next save invalid.
 NUMERIC_BOUNDS: Dict[str, Tuple[float, float]] = {
+    "triage.dismiss_precedent": (0.0, 1.0),
     "respond.review_threshold": (0.0, 1.0),
     "respond.monitor_threshold": (0.0, 1.0),
     "investigate.max_cost_per_investigation": (0.5, 100.0),

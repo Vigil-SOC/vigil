@@ -575,7 +575,13 @@ def _note_gap_run(proposal_ids: List[str], run_id: str) -> None:
         logger.warning("could not record run %s on its gap proposals: %s", run_id, exc)
 
 
-def insert_not_offered(*, finding_id: str, priority: str, reason: str) -> None:
+def insert_not_offered(
+    *,
+    finding_id: str,
+    priority: str,
+    reason: str,
+    payload: Optional[Dict[str, Any]] = None,
+) -> None:
     """Put the gate's no on the ledger. The row is never queued, so nothing drains it.
 
     An alert with a row already keeps it: Triage reads the latest row, and a person
@@ -595,6 +601,7 @@ def insert_not_offered(*, finding_id: str, priority: str, reason: str) -> None:
                     reason=reason,
                     finding_id=finding_id,
                     priority=priority,
+                    payload=payload or {},
                     decided_at=utcnow(),
                 )
             )

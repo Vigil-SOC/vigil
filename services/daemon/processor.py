@@ -300,6 +300,7 @@ def not_offered_reason(
     confidence: Optional[float],
     bar: float,
     threat_intel: str = "no threat-intel hit",
+    precedent: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Why the gate turned an alert down, in the terms of the gate's own test."""
     conf = "unknown" if confidence is None else f"{confidence:.0%}"
@@ -307,12 +308,51 @@ def not_offered_reason(
         # Confidence in a dismissal is not a shortfall against the bar.
         return (
             f"Not offered: triage said dismiss. Severity {band}, "
-            f"confidence {conf}, {threat_intel}."
+            f"confidence {conf}, {threat_intel}"
+            + (f", {precedent_phrase(precedent)}." if precedent else ".")
+        )
+    if precedent:
+        # A set-aside dismissal: its confidence is in dismissing, so no bar applies.
+        return (
+            f"Not offered: this install does not investigate that severity. "
+            f"Severity {band}; triage said dismiss at confidence {conf}, but "
+            f"{precedent_phrase(precedent)}, so the dismissal did not stand; "
+            f"{threat_intel}."
         )
     return (
         f"Not offered: this install does not investigate that severity. "
         f"Severity {band}, confidence {conf} "
         f"is under the {bar:.0%} bar, {threat_intel}."
+    )
+
+
+# Where a row's payload keeps the people's precedent a triage dismissal was weighed on (#5772).
+DISMISS_PRECEDENT_KEY = "dismiss_precedent"
+
+
+def kind_phrase(kind: Optional[Dict[str, Any]]) -> str:
+    """A precedent kind as people read it: the rule's name, or source and title."""
+    if not kind:
+        return "unknown kind"
+    if kind.get("kind") == "rule":
+        return f"rule {kind.get('name') or kind.get('rule_id')}"
+    return (
+        f"{kind.get('source') or 'unknown source'} / {kind.get('title') or 'untitled'}"
+    )
+
+
+def precedent_phrase(basis: Dict[str, Any]) -> str:
+    """The precedent a dismissal was weighed on: kind, people's determinations,
+    bound and threshold, or the read's error."""
+    threshold = basis.get("threshold", 0)
+    if basis.get("error"):
+        return f"people's precedent could not be read ({basis['error']})"
+    bound = basis.get("bound", 0)
+    return (
+        f"people's precedent for {kind_phrase(basis.get('kind'))}: "
+        f"{basis.get('false_person', 0)} of {basis.get('analyst', 0)} people's "
+        f"determinations not real, bound {bound:.2f} "
+        f"{'>=' if bound >= threshold else '<'} threshold {threshold:.2f}"
     )
 
 
@@ -436,6 +476,13 @@ class FindingProcessor:
         return bool(
             applied_values().get("triage.auto_triage", self.config.auto_triage_enabled)
         )
+
+    @property
+    def dismiss_precedent(self) -> float:
+        value = applied_values().get(
+            "triage.dismiss_precedent", self.config.dismiss_precedent
+        )
+        return float(value or 0)
 
     @property
     def auto_enrich(self) -> bool:
@@ -1505,6 +1552,27 @@ REASONING: one sentence summing up the verdict
 
         return None
 
+    async def _dismiss_precedent(
+        self, finding_id: Optional[str], threshold: float
+    ) -> Dict[str, Any]:
+        """People's precedent for the finding's kind against the threshold; a read
+        that fails is recorded as ``error`` and the dismissal does not stand."""
+        from core.response.step_confidence import finding_precedent
+
+        try:
+            read = await asyncio.to_thread(finding_precedent, finding_id)
+        except Exception as exc:  # noqa: BLE001 - never fails triage
+            logger.warning("could not read precedent for %s: %s", finding_id, exc)
+            cause = (str(exc).strip().splitlines() or [""])[0][:200]
+            return {"error": cause or type(exc).__name__, "threshold": threshold}
+        return {
+            "kind": read["kind"],
+            "analyst": read["analyst"],
+            "false_person": read["false_person"],
+            "bound": round(read["bound"], 4),
+            "threshold": threshold,
+        }
+
     async def _evaluate_for_response(self, finding: Dict[str, Any]):
         """Evaluate if finding needs autonomous response."""
         severity = (finding.get("severity") or "").lower()
@@ -1531,6 +1599,20 @@ REASONING: one sentence summing up the verdict
         ):
             recommended_action = ""
 
+        # A dismissal below high stands only on people's precedent for its kind
+        # (#5772); one that does not stand takes the route of its band.
+        basis = None
+        threshold = self.dismiss_precedent
+        if (
+            recommended_action == "dismiss"
+            and severity not in ("critical", "high")
+            and threshold > 0
+        ):
+            basis = await self._dismiss_precedent(finding.get("finding_id"), threshold)
+            if basis.get("error") or basis["bound"] < threshold:
+                recommended_action = ""
+        payload = {DISMISS_PRECEDENT_KEY: basis} if basis else None
+
         # Offer to intake if high severity or action recommended
         should_respond = (
             severity in ["critical", "high"]
@@ -1538,6 +1620,8 @@ REASONING: one sentence summing up the verdict
             # Confidence in a dismissal is confidence there is nothing to look at.
             or (
                 recommended_action != "dismiss"
+                # A set-aside dismissal's confidence is still confidence in dismissing.
+                and basis is None
                 and confidence is not None
                 and confidence >= self.response_config.review_threshold
             )
@@ -1563,6 +1647,7 @@ REASONING: one sentence summing up the verdict
                 kind="detection",
                 finding_id=finding.get("finding_id"),
                 priority=band,
+                payload=payload,
             )
             if trigger_id is not None:
                 self.stats["queued_for_investigation"] += 1
@@ -1579,5 +1664,7 @@ REASONING: one sentence summing up the verdict
                     confidence,
                     self.response_config.review_threshold,
                     threat_intel_phrase(check, feed_on),
+                    basis,
                 ),
+                payload=payload,
             )

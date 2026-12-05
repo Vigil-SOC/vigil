@@ -12,7 +12,7 @@ import { utcClock } from '../../shared/utc'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { parseSourceEvidence } from '../../data/sourceEvidence'
 import { SourceEvidenceSection } from '../dashboard/SourceEvidenceSection'
-import { triageApi, type TriagePayload, type TriageQuery, type TriageRow, type TriageRaisedBy, type TriageSource, type TriageVerdict, type ThreatIntelCheck } from '../../services/api'
+import { triageApi, type TriagePayload, type TriageQuery, type TriageRow, type TriageRaisedBy, type TriageSource, type TriageVerdict, type ThreatIntelCheck, type DismissPrecedent } from '../../services/api'
 import { SeverityMark } from '../../shared/SeverityMark'
 import FindingDetails from '../../shared/FindingDetails'
 import { IntakeBanners } from '../../shared/AutoOpsOffBanner'
@@ -354,11 +354,29 @@ function raisedText(raised: TriageRaisedBy | null): string {
   return `Crown jewel ${raised.name} (${raised.file}:${raised.line} @ ${raised.revision ?? 'unknown'})`
 }
 
+function kindText(kind: DismissPrecedent['kind']): string {
+  if (!kind) return 'this kind'
+  return kind.kind === 'rule' ? `rule ${kind.name ?? kind.rule_id}` : `${kind.source} / ${kind.title ?? 'untitled'}`
+}
+
+// the precedent a triage dismissal was weighed on, and whether the dismissal stood
+function precedentText(p: DismissPrecedent): string {
+  const threshold = p.threshold.toFixed(2)
+  if (p.error) return `Triage said dismiss; precedent could not be read (${p.error}), so the dismissal did not stand`
+  const people = p.analyst ?? 0
+  const bound = (p.bound ?? 0).toFixed(2)
+  const judged = people ? `${people} people's determinations, ${p.false_person ?? 0} not real` : "0 people's determinations"
+  const counts = `${judged}, bound ${bound}`
+  if ((p.bound ?? 0) >= p.threshold) return `Triage said dismiss; people's precedent for ${kindText(p.kind)} holds (${counts} ≥ ${threshold})`
+  return `Triage said dismiss; ${people ? 'not enough' : 'no'} precedent for ${kindText(p.kind)} (${counts} < ${threshold})`
+}
+
 function Expanded({ row, data, openCase }: { row: TriageRow; data: TriagePayload; openCase: (id: string) => void }) {
   const tips = data.breakdown_info
   return (
     <div className="tq-panel" aria-label="Expanded row">
       {row.reason && <BreakdownRow label="Why it was not picked up">{row.reason}</BreakdownRow>}
+      {row.payload?.dismiss_precedent && <BreakdownRow label="Triage dismissal">{precedentText(row.payload.dismiss_precedent)}</BreakdownRow>}
       <WorkDone row={row} openCase={openCase} />
       {row.triage && <VerdictPanel verdict={row.triage} />}
       {row.kind === 'detection' && <BreakdownRow label="Threat-intel check">{threatIntelText(row.threat_intel_check)}</BreakdownRow>}

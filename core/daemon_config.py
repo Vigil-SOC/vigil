@@ -10,7 +10,7 @@ from typing import Dict, List
 
 from core.config import get_settings
 from core.ingestion.kafka_config import KafkaConfig, apply_kafka_settings
-from core.intent import INTENT_FIELDS
+from core.intent import INTENT_FIELDS, NUMERIC_KEYS
 from core.response.config import (  # ResponseConfig re-exported for DaemonConfig
     ResponseConfig,
     applied_intent,
@@ -31,6 +31,8 @@ class PollingConfig:
 @dataclass
 class ProcessingConfig:
     auto_triage_enabled: bool = True
+    # Wilson lower bound of people's "not real" a triage dismissal needs (#5772).
+    dismiss_precedent: float = 0.5
     auto_enrich_enabled: bool = True
     max_concurrent_tasks: int = 5
     triage_timeout: int = 60  # seconds
@@ -120,7 +122,8 @@ def _overlay_applied_intent(config: "DaemonConfig") -> None:
     managed = set(applied.get("keys") or {}) - set(applied.get("pending") or [])
     for f in INTENT_FIELDS:
         if f.key in values and f.key.split(".")[0] in ("triage", "enrich"):
-            setattr(config.processing, f.path.split(".")[1], bool(values[f.key]))
+            cast = float if f.key in NUMERIC_KEYS else bool
+            setattr(config.processing, f.path.split(".")[1], cast(values[f.key]))
         if f.key in managed:
             config.sources[f.path] = "declared"
         elif f.key in values:
@@ -166,6 +169,7 @@ class DaemonConfig:
         config.polling.webhook_token = get_secret("DAEMON_WEBHOOK_TOKEN") or ""
 
         config.processing.auto_triage_enabled = settings.daemon_auto_triage
+        config.processing.dismiss_precedent = settings.daemon_triage_dismiss_precedent
         config.processing.auto_enrich_enabled = settings.daemon_auto_enrich
         config.processing.triage_timeout = settings.daemon_triage_timeout
         config.processing.enrich_max_inflight = settings.daemon_enrich_max_inflight
