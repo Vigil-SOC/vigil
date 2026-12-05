@@ -328,6 +328,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agents/custom/{agent_id}/route/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Route
+         * @description What the route would have taken over the last ``days`` (7 by default,
+         *     1 to 90), tried as on at its place in the order (last when unsaved): the
+         *     matching findings, where each went and which route wins it, critical and
+         *     containment alerts, findings with no severity, the other routes that match,
+         *     and the agent's check notes. Stores nothing; never required before a save.
+         */
+        post: operations["post_api_agents_custom_agent_id_route_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agents/custom/{agent_id}/route/take-critical": {
         parameters: {
             query?: never;
@@ -18730,6 +18754,34 @@ export interface components {
             /** Agent Ids */
             agent_ids: string[];
         };
+        /**
+         * RoutePreviewBody
+         * @description ``rules`` to try, or none for the saved route; ``days`` back from now.
+         */
+        RoutePreviewBody: {
+            /**
+             * Days
+             * @default 7
+             */
+            days: number;
+            rules?: components["schemas"]["RouteRules"] | null;
+        };
+        /** RouteRules */
+        RouteRules: {
+            /** Severities */
+            severities?: string[];
+            /** Sources */
+            sources?: string[];
+            /**
+             * Take Critical
+             * @default false
+             */
+            take_critical: boolean;
+            /** Techniques */
+            techniques?: string[];
+            /** Title Words */
+            title_words?: string[];
+        };
         /** RouteSwitch */
         RouteSwitch: {
             /** On */
@@ -22125,6 +22177,45 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["RouteSwitch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_agents_custom_agent_id_route_preview: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RoutePreviewBody"] | null;
             };
         };
         responses: {

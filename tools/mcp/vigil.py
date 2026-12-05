@@ -1876,6 +1876,147 @@ def save_agent(agent_id: str, manifest: Annotated[str, Field(min_length=1)]) -> 
     )
 
 
+def _mcp_route_save(agent_id: str, change) -> str:
+    """``agent_routes.save_route`` from MCP, as the bound person. A widening is
+    refused outright, before any gate: only a person in the console turns a
+    route on or widens it. Narrowing or turning off a route that is on is
+    ``ai_autonomy.stop``; saving one that is off is ``automation.write``."""
+    from core.workflows import agent_routes
+
+    user = _caller_user()
+    if user is None:
+        return jdump({"error": "Changing a route needs a signed-in person"})
+
+    def gate(permission: str, what: Optional[str]) -> None:
+        if permission == "ai_autonomy.write":
+            raise agent_routes.RouteRefused(
+                403,
+                f"Refused: this would {what}, which widens what it takes. Over MCP "
+                "a route is only saved off, narrowed or turned off; a person turns "
+                "it on or widens it in the console.",
+            )
+        refusal = permission_refusal(permission)
+        if refusal is not None:
+            raise agent_routes.RouteRefused(403, refusal["error"])
+
+    def refuse_wider(old):
+        # Refused before the route is checked, so the reason is the widening.
+        new = change(old)
+        if new is not None and agent_routes.widens(
+            old, agent_routes.normalize({**new, "agent_id": agent_id})
+        ):
+            gate(
+                "ai_autonomy.write",
+                "turn a route on" if not (old or {}).get("on") else "widen a route",
+            )
+        return new
+
+    try:
+        with service_session() as session:
+            route = agent_routes.save_route(
+                agent_id, refuse_wider, session, str(user.user_id), "mcp", gate
+            )
+    except agent_routes.RouteRefused as refused:
+        return jdump({"error": refused.reason})
+    return jdump({"route": route})
+
+
+@tool("Save an agent's alert route", destructive=True)
+@requires("automation.read")
+def save_route(
+    agent_id: str,
+    on: bool = False,
+    sources: Optional[list[str]] = None,
+    techniques: Optional[list[str]] = None,
+    severities: Optional[list[str]] = None,
+    title_words: Optional[list[str]] = None,
+    take_critical: bool = False,
+    command: Optional[str] = None,
+) -> str:
+    """Save the custom agent's whole alert route, as PUT
+    /api/agents/custom/{agent_id}/route does; a new route is tried after the
+    others. Every field set must match; within a field any value does. A route
+    that is off is saved with automation.write. A route that is on may only be
+    narrowed (ai_autonomy.stop). Anything that widens it, turning it on
+    included, is refused with the reason: a person does that in the console.
+    Preview first with preview_route. Returns ``{route}``."""
+    body = {
+        "on": on,
+        "sources": sources or [],
+        "techniques": techniques or [],
+        "severities": severities or [],
+        "title_words": title_words or [],
+        "take_critical": take_critical,
+        "command": command,
+    }
+    return _mcp_route_save(agent_id, lambda _old: body)
+
+
+@tool("Turn off an agent's alert route", destructive=True)
+@requires("ai_autonomy.stop")
+def turn_off_route(agent_id: str) -> str:
+    """Turn the custom agent's alert route off, as PUT
+    /api/agents/custom/{agent_id}/route/on with on false does; alerts it took go
+    through the built-in rules again. There is no tool to turn one on. Returns
+    ``{route}``."""
+    from core.workflows.agent_routes import RouteRefused
+
+    def off(old):
+        if old is None:
+            raise RouteRefused(404, f"{agent_id} has no route")
+        return {**old, "on": False}
+
+    return _mcp_route_save(agent_id, off)
+
+
+@tool("Preview an agent's alert route", reads=True)
+@requires("automation.write")
+def preview_route(
+    agent_id: str,
+    days: Annotated[int, Field(ge=1, le=90)] = 7,
+    sources: Optional[list[str]] = None,
+    techniques: Optional[list[str]] = None,
+    severities: Optional[list[str]] = None,
+    title_words: Optional[list[str]] = None,
+    take_critical: Optional[bool] = None,
+) -> str:
+    """What the custom agent's route would have taken over the last ``days``
+    (1-90), as POST /api/agents/custom/{agent_id}/route/preview does. Each rule
+    field given replaces the saved route's; with none, the saved route is tried
+    (an agent with no route needs at least one). It is tried
+    as on, at its place in the order (last when unsaved). Returns the matching
+    findings with where each went (a run's case and workflow, a case review,
+    "joined an open case with no review", or nowhere) and which route wins it,
+    the critical and containment count and whether take_critical takes them,
+    findings with no severity, the other routes that match, and the agent's
+    check notes. Runs and stores nothing."""
+    from core.workflows import agent_routes
+    from core.workflows import route_preview as rp
+
+    given = {
+        "sources": sources,
+        "techniques": techniques,
+        "severities": severities,
+        "title_words": title_words,
+        "take_critical": take_critical,
+    }
+    # The fields given replace the saved route's; none given tries it as saved.
+    rules = {k: v for k, v in given.items() if v is not None} or None
+    user = _caller_user()
+    try:
+        return jdump(
+            rp.preview_route(
+                agent_id,
+                rules,
+                days,
+                _builder["registry"],
+                str(user.user_id) if user else None,
+            )
+        )
+    except (agent_routes.RouteRefused, rp.PreviewRefused) as refused:
+        return jdump({"error": refused.reason})
+
+
 @tool("List commands", reads=True)
 @requires("automation.read")
 def list_commands() -> str:
