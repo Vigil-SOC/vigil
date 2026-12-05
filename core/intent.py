@@ -489,13 +489,21 @@ def _bar_label(want: Optional[float], have: Optional[float]) -> str:
 
 def _cap_label(want: Any, have: Any) -> str:
     """Lower is tighter; a missing cap is the loosest (``cap_loosens``' ranking)."""
-    # Lazy: the ceiling imports core.response.config, which imports this module.
-    from core.response.ceiling import cap_loosens, priority_band
+    # Not core.response.ceiling: that would pull core.federation under core.ingestion.
+    from core.storage.intake_queue import SEVERITY_BANDS
 
-    want, have = priority_band(want), priority_band(have)
+    want, have = (c if c in WORKFLOW_CAPS else None for c in (want, have))
     if want == have:
         return "same"
-    return "loosen" if cap_loosens(have, want) else "tighten"
+    if want is None:
+        return "loosen"
+    if have is None:
+        return "tighten"
+    return (
+        "loosen"
+        if SEVERITY_BANDS.index(want) < SEVERITY_BANDS.index(have)
+        else "tighten"
+    )
 
 
 def workflow_label(
