@@ -707,6 +707,72 @@ export const agentsApi = {
   getManifest: (agent_id: string) => api.get<AgentManifest>(`/v1/agents/${agent_id}`),
   putManifest: (agent_id: string, manifest: string) => api.put<Schema<'AgentManifestSaveResponse'>>(`/v1/agents/${agent_id}`, { manifest }),
   deleteManifest: (agent_id: string) => api.delete(`/v1/agents/${agent_id}`),
+
+  // A custom agent's alert route (#5773): read, its place in the order, a preview, and the two switches.
+  // The server types these replies as plain dicts, so their shapes are written out below.
+  getRoute: (agent_id: string) => api.get<AgentRoute>(`/agents/custom/${agent_id}/route`),
+  listRoutes: () => api.get<{ routes: AgentRoute[] }>('/agents/custom/routes'),
+  // no rules sent, so the saved route is the one tried; stores nothing
+  previewRoute: (agent_id: string, days: number) =>
+    api.post<RoutePreview>(`/agents/custom/${agent_id}/route/preview`, { days } satisfies Schema<'RoutePreviewBody'>, { timeout: LLM_TIMEOUT }),
+  switchRoute: (agent_id: string, on: boolean) =>
+    api.put<AgentRoute>(`/agents/custom/${agent_id}/route/on`, { on } satisfies Schema<'RouteSwitch'>),
+  setTakeCritical: (agent_id: string, take_critical: boolean) =>
+    api.put<AgentRoute>(`/agents/custom/${agent_id}/route/take-critical`, { take_critical } satisfies Schema<'RouteCritical'>),
+}
+
+/** One stored route, as core/workflows/agent_routes.normalize writes it. */
+export interface AgentRoute {
+  agent_id: string
+  on: boolean
+  sources: string[]
+  techniques: string[]
+  severities: string[]
+  title_words: string[]
+  take_critical: boolean
+  command: string | null
+}
+
+/** One matching finding in a preview: who wins it, and where it actually went. */
+export interface RoutePreviewFinding {
+  finding_id: string
+  title: string | null
+  severity: string | null
+  data_source: string | null
+  created_at: string | null
+  critical_or_containment: boolean
+  taken: boolean
+  winner: string | null
+  also_matching: string[]
+  skipped: string[]
+  /** investigation, case_review, nowhere, or a sentence such as "joined an open case with no review" */
+  went?: string
+  case_id?: string | null
+  workflow_id?: string | null
+  investigation_id?: string
+  review_id?: number
+  review_state?: string
+  intake_state?: string | null
+}
+
+/** POST /agents/custom/{id}/route/preview (core/workflows/route_preview.py). */
+export interface RoutePreview {
+  agent_id: string
+  days: number
+  since: string
+  route: AgentRoute
+  saved: boolean
+  position: number
+  matched: number
+  taken: number
+  won: number
+  critical_or_containment: { count: number; taken: number; take_critical: boolean }
+  no_severity: number
+  other_routes: { agent_id: string; matches: number; wins: number }[]
+  findings: RoutePreviewFinding[]
+  findings_shown: number
+  check_notes: string[] | null
+  check_unavailable: string | null
 }
 
 export type AgentManifest = Schema<'AgentManifestResponse'>
