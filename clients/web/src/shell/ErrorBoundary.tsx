@@ -1,11 +1,14 @@
 /* A render throw in any screen would otherwise blank the whole console.
    React error boundaries must be class components. */
 import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { PageNotice } from '../routing/Loader'
 
 interface Props {
   children: ReactNode
   /** changing this value (e.g. the active screen key) resets the boundary */
   resetKey?: unknown
+  /** the root boundary, outside the console shell: a full-page notice that reloads */
+  fullPage?: boolean
 }
 interface State {
   error: Error | null
@@ -26,11 +29,22 @@ export default class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('[shell] screen render error', error, info.componentStack)
+    console.error(this.props.fullPage ? '[app] render error' : '[shell] screen render error', error, info.componentStack)
   }
 
   render() {
     const { error } = this.state
+    if (error && this.props.fullPage) {
+      return (
+        <PageNotice
+          title="Vigil couldn't load this page"
+          body="Something failed while loading the console. Reload to fetch the latest version."
+          detail={error.message || undefined}
+          action="Reload"
+          onAction={() => window.location.reload()}
+        />
+      )
+    }
     if (error) {
       return (
         <div className="screen-error" role="alert">

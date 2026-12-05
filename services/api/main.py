@@ -1265,7 +1265,11 @@ if frontend_build_dir.exists() and (frontend_build_dir / "index.html").exists():
         if exc.status_code == 404 and serves_the_app_shell(
             request.url.path, request.method, _CONTEXT_PATH
         ):
-            return HTMLResponse(_get_index_html())
+            # no-cache: a reload must revalidate, or it can reuse an old build's
+            # index.html whose hashed /assets chunks a redeploy has removed
+            return HTMLResponse(
+                _get_index_html(), headers={"Cache-Control": "no-cache"}
+            )
         return await http_exception_handler(request, exc)
 
 
