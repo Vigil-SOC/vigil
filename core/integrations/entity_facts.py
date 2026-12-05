@@ -1041,6 +1041,39 @@ def sweep() -> Dict[str, int]:
 # ---- What is held: the operator's read (#4743) ----
 
 
+def read_trail(session: Any, since: datetime) -> Dict[str, Dict[str, Any]]:
+    """Per server, from the ``entity_facts.read`` trail entries since ``since``:
+    served, fetched and unavailable counts, and the latest failure kind with when
+    (naive UTC) or None. ``held`` and the site's agents read (``core/site.py``)
+    both read failures here: the daemon's skip state is not visible to them."""
+    reads = session.execute(
+        text("""
+            SELECT occurred_at, payload->'sources' FROM public.audit_trail
+            WHERE payload->>'action' = :action AND occurred_at >= :since
+            ORDER BY occurred_at, seq
+        """),
+        {"action": ACTION_READ, "since": since.replace(tzinfo=timezone.utc)},
+    ).all()
+    trail: Dict[str, Dict[str, Any]] = {}
+    for at, entries in reads:
+        for server, entry in (entries if isinstance(entries, dict) else {}).items():
+            if not isinstance(entry, dict):
+                continue
+            t = trail.setdefault(
+                server, {"served": 0, "fetched": 0, "unavailable": 0, "failure": None}
+            )
+            for k in ("served", "fetched", "unavailable"):
+                v = entry.get(k)
+                t[k] += v if isinstance(v, int) and not isinstance(v, bool) else 0
+            if entry.get("reason"):
+                # Naive UTC, as every other time here (core/time.py).
+                t["failure"] = {
+                    "at": at.astimezone(timezone.utc).replace(tzinfo=None),
+                    "reason": str(entry["reason"]),
+                }
+    return trail
+
+
 def held(limit: int = 100) -> Dict[str, Any]:
     """Per source: rows held, oldest and newest fetch, and over the last TTL the hit
     rate and last failure kind from the ``entity_facts.read`` entries; the limits in
@@ -1097,33 +1130,7 @@ def held(limit: int = 100) -> Dict[str, Any]:
             }
             for r in rows
         ]
-        # The read's own trail entries: the daemon's skip state is not visible here.
-        reads = session.execute(
-            text("""
-                SELECT occurred_at, payload->'sources' FROM public.audit_trail
-                WHERE payload->>'action' = :action AND occurred_at >= :since
-                ORDER BY occurred_at, seq
-            """),
-            {"action": ACTION_READ, "since": since.replace(tzinfo=timezone.utc)},
-        ).all()
-
-    trail: Dict[str, Dict[str, Any]] = {}
-    for at, entries in reads:
-        for server, entry in (entries if isinstance(entries, dict) else {}).items():
-            if not isinstance(entry, dict):
-                continue
-            t = trail.setdefault(
-                server, {"served": 0, "fetched": 0, "unavailable": 0, "failure": None}
-            )
-            for k in ("served", "fetched", "unavailable"):
-                v = entry.get(k)
-                t[k] += v if isinstance(v, int) and not isinstance(v, bool) else 0
-            if entry.get("reason"):
-                # Naive UTC, as every other time here (core/time.py).
-                t["failure"] = {
-                    "at": at.astimezone(timezone.utc).replace(tzinfo=None),
-                    "reason": str(entry["reason"]),
-                }
+        trail = read_trail(session, since)
 
     # Every server bound with a fact read, then any other still holding rows.
     labels = {s.server: s.label for s in sources()}
