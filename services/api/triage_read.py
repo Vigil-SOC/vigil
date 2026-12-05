@@ -731,7 +731,8 @@ def _triage(finding: Optional[dict]) -> dict:
 
     ``done`` carries the saved severity, category, confidence and reasoning; a
     field triage did not give, or gave out of range, is null rather than a
-    default. ``failed`` is a recorded error with no saved result. ``none`` is no
+    default. ``failed`` is a recorded error with no saved result. ``skipped`` is
+    a storm member the daemon left untriaged for its storm case. ``none`` is no
     result at all: not triaged yet, or it arrived while triage was off.
     """
     enrichment = (finding or {}).get("ai_enrichment")
@@ -763,6 +764,13 @@ def _triage(finding: Optional[dict]) -> dict:
     error = enrichment.get("ai_triage_error")
     if isinstance(error, str) and error:
         return {"state": "failed", "error": error}
+    if enrichment.get("ai_triage_skipped") == "storm":
+        when = enrichment.get("ai_triage_skipped_at")
+        return {
+            "state": "skipped",
+            "reason": "storm",
+            "skipped_at": when if isinstance(when, str) else None,
+        }
     return {"state": "none"}
 
 

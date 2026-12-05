@@ -227,6 +227,8 @@ function BreakdownRow({ label, children }: { label: string; children: ReactNode 
 
 const NOT_TRIAGED = 'Not triaged'
 const TRIAGE_FAILED = 'Triage failed'
+const STORM_MEMBER = `${NOT_TRIAGED}: storm member`
+const STORM_MEMBER_WHY = 'Past the storm threshold while AutoOps was on: left for the storm case, not triaged one by one'
 
 // category and confidence as saved; a part triage did not give is left out, not filled in
 function verdictParts(verdict: Extract<TriageVerdict, { state: 'done' }>): string[] {
@@ -241,6 +243,7 @@ function verdictText(verdict: TriageVerdict | null): string {
   if (!verdict) return '-'
   if (verdict.state === 'failed') return TRIAGE_FAILED
   if (verdict.state === 'none') return NOT_TRIAGED
+  if (verdict.state === 'skipped') return STORM_MEMBER
   return [verdict.severity ?? '', ...verdictParts(verdict)].filter(Boolean).join(' · ') || '-'
 }
 
@@ -253,6 +256,14 @@ function Verdict({ verdict }: { verdict: TriageVerdict | null }) {
     return (
       <span className="tq-verdict muted" title="No verdict is saved: not triaged yet, or it arrived while triage was off">
         {NOT_TRIAGED}
+      </span>
+    )
+  }
+  if (verdict.state === 'skipped') {
+    // two lines in the verdict column's width rather than clipped
+    return (
+      <span className="tq-verdict muted wraps" title={STORM_MEMBER_WHY}>
+        {NOT_TRIAGED}: <span className="tq-nowrap">storm member</span>
       </span>
     )
   }
@@ -281,6 +292,7 @@ function VerdictPanel({ verdict }: { verdict: TriageVerdict }) {
       )}
       {verdict.state === 'failed' && <BreakdownRow label={TRIAGE_FAILED}>{verdict.error}</BreakdownRow>}
       {verdict.state === 'none' && <BreakdownRow label={NOT_TRIAGED}>No verdict is saved for this alert</BreakdownRow>}
+      {verdict.state === 'skipped' && <BreakdownRow label={STORM_MEMBER}>{STORM_MEMBER_WHY}</BreakdownRow>}
     </>
   )
 }

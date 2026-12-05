@@ -242,6 +242,8 @@ DAEMON_ENRICHMENT_KEYS = (
     "recommended_action",
     "triage_reasoning",
     "triage_retry",  # {"attempts", "next_at"}: backoff after a failed triage
+    "ai_triage_skipped",  # "storm": a storm member left for its storm case
+    "ai_triage_skipped_at",
 )
 
 
@@ -925,7 +927,14 @@ class DatabaseService:
                     or_(
                         Finding.ai_enrichment.is_(None),
                         ~Finding.ai_enrichment.has_any(
-                            pg_array(["ai_triage", "ai_triage_error", "enriched_at"])
+                            pg_array(
+                                [
+                                    "ai_triage",
+                                    "ai_triage_error",
+                                    "enriched_at",
+                                    "ai_triage_skipped",
+                                ]
+                            )
                         ),
                         and_(
                             Finding.ai_enrichment.has_key("ai_triage_error"),

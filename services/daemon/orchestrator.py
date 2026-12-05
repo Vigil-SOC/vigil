@@ -821,28 +821,48 @@ class Storm(NamedTuple):
     case_id: Optional[str]
 
 
-def _storm_of(finding: Dict, threshold: int) -> Optional[Storm]:
-    """The storm this finding is a member of, or None. Raises on a failed read.
+def _storm_detection(
+    session, finding_id: Optional[str], threshold: int
+) -> Optional[Detection]:
+    """The detection hour this finding is a storm member of, or None.
 
     A member is past the threshold and was never taken off a Case; that it is
     not a lead is the caller's to check.
     """
     from core.storage.models import CaseFindingRemoval
 
+    if threshold <= 0 or not finding_id:
+        return None
+    ranked = detection_rank(session, finding_id)
+    if ranked is None or ranked[1] <= threshold:
+        return None
+    if session.scalar(
+        select(CaseFindingRemoval.finding_id)
+        .where(CaseFindingRemoval.finding_id == finding_id)
+        .limit(1)
+    ):
+        return None
+    return ranked[0]
+
+
+def is_storm_member(finding_id: Optional[str], threshold: int) -> bool:
+    """Whether the finding is a storm member (triage skips these). Raises on a failed read."""
+    if threshold <= 0 or not finding_id:
+        return False
+    with get_db_manager().session_scope() as session:
+        return _storm_detection(session, finding_id, threshold) is not None
+
+
+def _storm_of(finding: Dict, threshold: int) -> Optional[Storm]:
+    """The storm this finding is a member of, or None. Raises on a failed read."""
     finding_id = finding.get("finding_id")
     if threshold <= 0 or not finding_id:
         return None
     with get_db_manager().session_scope() as session:
-        ranked = detection_rank(session, finding_id)
-        if ranked is None or ranked[1] <= threshold:
+        detection = _storm_detection(session, finding_id, threshold)
+        if detection is None:
             return None
-        if session.scalar(
-            select(CaseFindingRemoval.finding_id)
-            .where(CaseFindingRemoval.finding_id == finding_id)
-            .limit(1)
-        ):
-            return None
-        return Storm(ranked[0], open_storm_case(session, ranked[0]))
+        return Storm(detection, open_storm_case(session, detection))
 
 
 def _storm_hour(d: Detection) -> str:

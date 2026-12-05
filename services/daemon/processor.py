@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from redis.exceptions import RedisError
 
 from core.config import is_integration_enabled
-from core.daemon_config import ProcessingConfig, ResponseConfig
+from core.daemon_config import OrchestratorConfig, ProcessingConfig, ResponseConfig
 from core.findings import triage_citations as citations
 from core.findings.exclusions import cached_active_ips, excluded_ips_of
 from core.ingestion.ack import settle_ack
@@ -403,6 +403,7 @@ class FindingProcessor:
             "sanitization_flagged": 0,
             "store_dropped": 0,
             "skipped_excluded": 0,
+            "skipped_storm": 0,
         }
 
     def _sanitize_finding(self, finding: Dict[str, Any], source: Optional[str]) -> None:
@@ -733,6 +734,17 @@ class FindingProcessor:
         retry = bool((finding.get("ai_enrichment") or {}).get("ai_triage_error"))
 
         auto_triage, auto_enrich = self.auto_triage, self.auto_enrich
+        # A storm member is left for its storm case's run, not triaged (#5778).
+        storm = auto_triage and await asyncio.to_thread(self._storm_skip, finding)
+        if storm:
+            auto_triage = False
+            finding["ai_triage_skipped"] = "storm"
+            finding["ai_triage_skipped_at"] = utcnow().isoformat()
+            # A failed earlier attempt is not retried: the skip replaces it.
+            finding.pop("ai_triage_error", None)
+            finding.pop("triage_retry", None)
+            self.stats["skipped_storm"] += 1
+            logger.info("Skipping triage of %s: storm member", finding_id)
         if auto_enrich and not self._enrichment_ready:
             self._init_enrichment_services()
         want_llm = auto_triage or auto_enrich
@@ -761,7 +773,9 @@ class FindingProcessor:
                     if auto_enrich and produced:
                         self.stats["enriched"] += 1
 
-                    if triaged_ok:
+                    if storm:
+                        pass  # no triage ran: neither a success nor a failure
+                    elif triaged_ok:
                         self._enrich_failures = 0
                         if self._enrich_breaker_tripped:
                             self._enrich_breaker_tripped = False
@@ -772,6 +786,9 @@ class FindingProcessor:
                     self._note_enrich_failure(finding_id)
                     logger.error(f"Background enrichment failed for {finding_id}: {e}")
                     self.stats["errors"] += 1
+        elif storm and self._data_service:
+            # Persisted even with enrichment off or paused, so backfill leaves it.
+            await self._update_finding(finding)
 
         # A known-answer probe stops here (#923): it exists to exercise the
         # triage path and must never reach the orchestrator,
@@ -795,6 +812,49 @@ class FindingProcessor:
         except Exception as e:
             logger.error(f"Response evaluation failed for {finding_id}: {e}")
             self.stats["errors"] += 1
+
+    def _storm_skip(self, finding: Dict[str, Any]) -> bool:
+        """Whether triage skips this finding as a storm member: AutoOps on, a
+        band the install investigates, not a probe, and past the live
+        ``storm_threshold`` (#5778). A failed read means triage as usual."""
+        from core.storage.intake_queue import intake_severity_band
+
+        if finding.get("data_source") == PROBE_DATA_SOURCE or finding.get("ai_triage"):
+            return False
+        severity = (finding.get("severity") or "").lower()
+        band = intake_severity_band("detection", finding_severity=severity)
+        if band not in self.config.investigate_severities:
+            return False
+        try:
+            from core.config import get_settings
+            from core.storage.connection import get_db_manager
+            from core.storage.models import SystemConfig
+            from services.daemon.orchestrator import is_storm_member
+
+            with get_db_manager().session_scope() as session:
+                cfg = (
+                    session.query(SystemConfig)
+                    .filter_by(key="orchestrator.settings")
+                    .first()
+                )
+                saved = cfg.value if cfg and isinstance(cfg.value, dict) else None
+            # As the orchestrator reads it: the saved row, else startup env.
+            if saved is None:
+                enabled, threshold = get_settings().orchestrator_enabled, None
+            else:
+                enabled, threshold = saved.get("enabled", False), saved.get(
+                    "storm_threshold"
+                )
+            if not enabled:
+                return False
+            if threshold is None:
+                threshold = OrchestratorConfig.storm_threshold
+            return is_storm_member(finding.get("finding_id"), int(threshold))
+        except Exception as e:  # noqa: BLE001 - triage as usual
+            logger.warning(
+                "Storm check failed for %s; triaging: %s", finding.get("finding_id"), e
+            )
+            return False
 
     def _note_enrich_failure(self, finding_id: str) -> None:
         """Trip the breaker after a run of enrichment failures."""

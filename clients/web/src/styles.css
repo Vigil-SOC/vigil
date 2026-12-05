@@ -8836,6 +8836,8 @@
    white-space: nowrap;
 }
 .tq-verdict.muted { color: var(--tx3); }
+.tq-verdict.wraps { display: inline; white-space: normal; }
+.tq-nowrap { white-space: nowrap; }
 .tq-verdict-rest {
    min-width: 0;
    overflow: hidden;
