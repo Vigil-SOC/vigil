@@ -8,8 +8,8 @@ list of at most one alert, or one fixed read-only MCP call. Nothing is written
 to the external system.
 
 Each source that federation pulls alerts from has a direct check, built on the
-client and credentials its adapter uses, and so does Palo Alto, whose Test
-reads the running config for the setup a block needs. Anything else with a read-only call
+client and credentials its adapter uses, and so do Palo Alto and agentgateway,
+whose Tests read the setup a block needs. Anything else with a read-only call
 is one row in ``_READ_ONLY``: a fixed tool and fixed arguments, called through
 ``execute_mcp_tool``. An id in ``_NO_READ_ONLY``, or a fixed call with no
 credential saved, is not checked: Test says so and stores nothing, and the
@@ -32,6 +32,7 @@ from core.federation.error_kind import kind_of
 from core.integrations._base.config import missing, resolve
 from core.integrations._base.descriptor import TaxiiFeed
 from core.integrations._base.proxy import integration_proxy
+from core.integrations.agentgateway.descriptor import AGENTGATEWAY
 from core.integrations.amazon_security_lake.descriptor import AMAZON_SECURITY_LAKE
 from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
 from core.integrations.azure_sentinel.descriptor import AZURE_SENTINEL
@@ -694,6 +695,49 @@ async def _palo_alto(iid: Optional[str] = None) -> Outcome:
     return True, f"Palo Alto can block: {detail}"
 
 
+async def _agentgateway(iid: Optional[str] = None) -> Outcome:
+    """Reads Vigil's one AgentgatewayPolicy: a block can be written once it
+    targets a Gateway, carries jwtAuthentication, denies, and holds only
+    Vigil's own expressions or the placeholder."""
+    from core.integrations.agentgateway import tool as agw
+
+    config = resolve(AGENTGATEWAY, iid)
+    absent = missing(config, *agw.REQUIRED)
+    if absent:
+        return _absent(absent)
+    where = f"{config['namespace']}/{config['policy_name']}"
+    try:
+        policy, reason, status = await asyncio.to_thread(
+            agw.get_policy, config, timeout=_REQUEST_TIMEOUT
+        )
+    except httpx.HTTPError as exc:
+        return failed(
+            f"agentgateway: the API server could not be reached ({type(exc).__name__})",
+            exc=exc,
+        )
+    except (ValueError, OSError) as exc:
+        return failed(f"agentgateway: {exc}", exc=exc)
+    if policy is None:
+        if status == 404:
+            return False, f"agentgateway: policy {where} does not exist ({reason})"
+        return failed(
+            f"agentgateway cannot read policy {where} ({reason})", status=status
+        )
+    problem = agw.no_gateway(policy) or agw.setup_problem(policy)
+    if problem:
+        return False, f"agentgateway cannot enforce a block: {problem}"
+    if agw.enforcement(policy) == "failed":
+        return False, (
+            f"agentgateway: the controller rejects policy {where}: "
+            f"{agw.conditions_line(policy)}"
+        )
+    ids = agw.denied(agw.expressions(policy))
+    return True, (
+        f"agentgateway can block: policy {where} denies {len(ids)} identit"
+        f"{'y' if len(ids) == 1 else 'ies'}; {agw.conditions_line(policy)}"
+    )
+
+
 async def _metrics_endpoint(iid: Optional[str] = None) -> Outcome:
     from core.integrations.metrics_endpoint import client
 
@@ -728,6 +772,7 @@ _CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Outcome]]] = {
     HTTP_FEED.id: _http_feed,
     METRICS_ENDPOINT.id: _metrics_endpoint,
     PALO_ALTO.id: _palo_alto,
+    AGENTGATEWAY.id: _agentgateway,
 }
 
 
