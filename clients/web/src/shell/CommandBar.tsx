@@ -33,6 +33,7 @@ import {
   type PaletteRow,
   type RefLookup,
   type SearchHits,
+  useAgentCommands,
   useJiraReadiness,
 } from './commandBarModel'
 import { errorText } from '../shared/errorText'
@@ -77,6 +78,8 @@ export default function CommandBar({
   const [hits, setHits] = useState<SearchHits | null>(null)
   const [answer, setAnswer] = useState<RefLookup | null>(null)
   const jira = useJiraReadiness()
+  // Read again as the bar opens and closes, so a command saved since shows up.
+  useAgentCommands(open)
   const [running, setRunning] = useState(false)
   const [attachment, setAttachment] = useState<HuntAttachment | null>(null)
   const [dragging, setDragging] = useState(false)

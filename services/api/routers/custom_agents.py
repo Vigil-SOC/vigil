@@ -353,6 +353,12 @@ def _save_route(
         _stored_agent(session, agent_id)  # a stale route can still be removed
         new = agent_routes.normalize({**new, "agent_id": agent_id})
         refused = agent_routes.refusals(new)
+        # Only a changed command is checked, so a clash stored before this check
+        # never blocks turning its route off.
+        if new["command"] != (old or {}).get("command"):
+            clash = agent_routes.command_clash(new, routes, session)
+            if clash:
+                refused.append(clash)
         if refused:
             raise HTTPException(status_code=422, detail=" ".join(refused))
     user_id = str(current_user.user_id)
