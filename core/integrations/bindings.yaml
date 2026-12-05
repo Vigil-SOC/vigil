@@ -328,3 +328,23 @@ palo-alto:
     note_arg: reason
     act_state: {read: [{field: success, map: {true: blocked}}], default: failed}
     undo: pan_unblock_ip
+# One declared agent's identity denied in Vigil's own AgentgatewayPolicy
+# (docs/agentgateway.md). The block answers requested with a hold; the read
+# says blocked once the controller has accepted and attached the policy. The
+# unblock takes the same hold and answers unblocked, read by act_state too.
+agentgateway:
+  agw_block_identity:
+    act: block_agent
+    carrier: agentgateway
+    takes: [agent]
+    id_arg: identity
+    note_arg: note
+    act_state:
+      read: [{field: state, map: {requested: requested, unblocked: unblocked}}]
+      default: failed
+    state_read: {tool: agw_read_block, arg: hold}
+    read_state:
+      read: [{field: state, map: {blocked: blocked, failed: failed, requested: requested}}]
+      default: failed
+    undo: agw_unblock_identity
+    undo_from: hold

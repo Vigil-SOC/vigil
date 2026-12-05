@@ -1528,7 +1528,9 @@ async def create_approval_action(
 
     ``action_type`` is one of isolate_host, block_ip, block_domain,
     quarantine_file, disable_user, revoke_session (end an account's sessions;
-    the account stays usable), custom.
+    the account stays usable), block_agent (deny a declared AI agent at
+    agentgateway; the target is its key, ``agent:<name>``, with no ``*``),
+    custom.
 
     The row waits in the queue for a person, unless a run no person
     started proposed a kind Vigil carries and the autonomy ceiling lets that

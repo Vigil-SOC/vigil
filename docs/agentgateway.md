@@ -8,8 +8,12 @@ never creates, deletes or reads another policy, and never writes the policy's
 
 The server is in-repo (`core/integrations/agentgateway/`), started by Vigil's
 MCP runner over stdio, with its connection entered in Settings → Integrations
-→ **agentgateway**. Nothing proposes the act yet; for now its tools are
-callable from chat like any other MCP tool, gated by their classes.
+→ **agentgateway**. It carries the `block_agent` act (docs/acts.md): a run or
+a person proposes it on a declared agent's key, and once approved, or
+released by the ceiling, Vigil denies one of that agent's declared
+identities here; the case reads *blocked*, and Unblock removes the hold. Its
+tools are also callable from chat like any other MCP tool, gated by their
+classes.
 
 **Pinned version: agentgateway v1.8.1** (Kubernetes controller, Gateway API
 v1.7.0). The facts below were measured on that release.

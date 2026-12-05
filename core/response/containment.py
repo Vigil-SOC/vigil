@@ -278,6 +278,48 @@ def _records(entry: Dict[str, Any], answer: Dict[str, Any]) -> List[Dict[str, An
     return [] if answer.get("found") is False else [answer]
 
 
+_AGENT_EXITS = (
+    "declare the agent with a literal user: identity in site/*.md, or use "
+    "disable_user or revoke_session on its account"
+)
+
+
+def agent_identities(target: str) -> Tuple[List[Tuple[str, str]], Optional[str]]:
+    """The declared agent's literal identities as (identity, name) for
+    ``block_agent`` (#5815), or ([], the sentence saying why there are none).
+    The identity drops ``user:``; the name says which agents share it."""
+    from core import site
+
+    row = site.applied_site()
+    if not site.declared(row):
+        return [], f"No site is declared, so {target} has no identities: {_AGENT_EXITS}"
+    agents = [m for m in site.match([target], row) if m["kind"] == "agents"]
+    if not agents:
+        return [], f"{target} is not a declared agent: {_AGENT_EXITS}"
+    names = ", ".join(dict.fromkeys(a["name"] for a in agents))
+    declared = list(dict.fromkeys(i for a in agents for i in a.get("identities") or []))
+    literal = [i for i in declared if "*" not in i]
+    if not literal:
+        why = (
+            f"only identity patterns ({', '.join(declared)}), which name no one identity"
+            if declared
+            else "no identities"
+        )
+        return [], f"{names} declares {why}: {_AGENT_EXITS}"
+    mine = {a["name"] for a in agents}
+    every = (row.get("items") or {}).get("agents") or []
+    out = []
+    for identity in literal:
+        shared = [
+            a["name"]
+            for a in every
+            if a["name"] not in mine and identity in (a.get("identities") or [])
+        ]
+        also = f" (also {', '.join(shared)})" if shared else ""
+        out.append((identity.partition(":")[2], f"{names} as {identity}{also}"))
+    return out, None
+
+
 def _note(action: PendingAction) -> str:
     return f"Vigil {action.action_id}: {action.title}"[:500]
 
@@ -302,6 +344,14 @@ async def resolve(action: PendingAction, registry) -> PendingAction:
             refusal = bindings.refusal(entry, action.target)
             if refusal:
                 refusals.append(refusal)
+            elif action.action_type == "block_agent":
+                # The key is not the vendor's: each declared identity is one.
+                found, why = await asyncio.to_thread(agent_identities, action.target)
+                refusals += [why] if why else []
+                candidates += [
+                    _candidate(entry, action, identity, name, None)
+                    for identity, name in found
+                ]
             else:
                 candidates.append(
                     _candidate(entry, action, action.target, action.target, None)
