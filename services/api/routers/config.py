@@ -65,6 +65,7 @@ from core.integrations.integration_secrets import (
 from core.integrations.metrics_endpoint import client as metrics_client
 from core.integrations.metrics_endpoint.descriptor import METRICS_ENDPOINT
 from core.integrations.readiness import evaluate, sources_settled
+from core.intent import declared_dir
 from core.intent_report import intent_body
 from core.llm.defaults import DEFAULT_MODEL
 from core.llm.security import MAX_SYSTEM_PROMPT_BYTES
@@ -2758,6 +2759,37 @@ def discard_site_proposal(
         raise HTTPException(status_code=422, detail="A discard needs a reason")
     try:
         site_proposal.discard(session, body.reason, current_user.username)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except site_proposal.ProposalRefused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    session.flush()
+    return site_proposal.proposal_view(applied_site(fresh=True), session=session)
+
+
+@router.post(
+    "/site/proposal/apply",
+    response_model=SiteProposalResponse,
+    dependencies=_PLATFORM_WRITE,
+)
+def apply_site_proposal(
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """With no declared directory, a person applies the open proposal as the
+    site (revision ``console:<id>``). A token is 403; declared mode is 409."""
+    if is_machine_request(current_user):
+        raise HTTPException(
+            status_code=403, detail="A person applies the site proposal, not a token"
+        )
+    directory = declared_dir()
+    if directory is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"The site is declared in {directory / 'site'}/; commit the proposal there",
+        )
+    try:
+        site_proposal.apply(session, current_user.username)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None
     except site_proposal.ProposalRefused as exc:

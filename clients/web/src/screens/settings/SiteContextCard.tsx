@@ -168,17 +168,26 @@ function RestsOn({ p, openChat }: { p?: Provenance; openChat?: ConsoleScreenProp
 function ProposalBlock({
   proposal,
   canChat,
+  canApply,
+  directory,
+  revision,
   openChat,
   onDiscard,
+  onApplied,
   notify,
 }: {
   proposal: Proposal
   canChat: boolean
+  canApply: boolean
+  directory?: string | null
+  revision?: string | null
   openChat?: ConsoleScreenProps['openChat']
   onDiscard: () => void
+  onApplied: () => void
   notify?: SectionProps['notify']
 }) {
   const [downloading, setDownloading] = useState(false)
+  const [applying, setApplying] = useState(false)
   const discarded = proposal.discarded as { at?: string; by?: string; reason?: string } | null
   const by = proposal.saved_by.username ?? proposal.saved_by.person_id ?? proposal.saved_by.agent_id ?? 'unknown'
   const diff = proposal.diff ?? []
@@ -210,6 +219,20 @@ function ProposalBlock({
     }
   }
 
+  // No declared directory: a person's Apply makes the open proposal the site (console:<id>).
+  const apply = async () => {
+    setApplying(true)
+    try {
+      await configApi.applySiteProposal()
+      notify?.('ok', 'Site proposal applied.')
+      onApplied()
+    } catch (e) {
+      notify?.('err', errorText(e, 'Could not apply the site proposal.'))
+    } finally {
+      setApplying(false)
+    }
+  }
+
   return (
     <div className="mb-4 px-3 py-2.5 rounded border border-line [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 mb-2">
@@ -230,7 +253,17 @@ function ProposalBlock({
           {discarded.at && <> · {utcStamp(discarded.at)}</>}: {discarded.reason}
         </p>
       )}
-      {proposal.status === 'applied' && <p className="text-sm text-tx-2 mb-2">The revision applied now holds every item it proposed.</p>}
+      {proposal.status === 'applied' && (
+        <p className="text-sm text-tx-2 mb-2">
+          The revision applied now
+          {!directory && revision && (
+            <>
+              , <span className="mono">{revision}</span>,
+            </>
+          )}{' '}
+          holds every item it proposed.
+        </p>
+      )}
       {proposal.status === 'outdated' && (
         <p className="text-sm text-tx-2 mb-2">A newer revision was applied since it was saved; the diff is against that revision.</p>
       )}
@@ -239,15 +272,26 @@ function ProposalBlock({
           <button className="btn" onClick={download} disabled={downloading}>
             {downloading ? 'Downloading…' : 'Download'}
           </button>
+          {canApply && !directory && proposal.status === 'open' && (
+            <button className="btn primary" onClick={apply} disabled={applying}>
+              {applying ? 'Applying…' : 'Apply'}
+            </button>
+          )}
           {canChat && (proposal.status === 'open' || proposal.status === 'outdated') && (
             <button className="btn" onClick={onDiscard}>
               Discard…
             </button>
           )}
-          <span className="text-xs text-tx-3">
-            Unpack the archive over <span className="mono">site/</span> in the declared directory and commit it with a new{' '}
-            <span className="mono">REVISION</span>; Vigil applies it from there.
-          </span>
+          {directory ? (
+            <span className="text-xs text-tx-3">
+              Unpack the archive over <span className="mono">site/</span> in the declared directory and commit it with a new{' '}
+              <span className="mono">REVISION</span>; Vigil applies it from there.
+            </span>
+          ) : (
+            proposal.status === 'open' && (
+              <span className="text-xs text-tx-3">No declared directory: applying makes this proposal the site.</span>
+            )
+          )}
         </div>
       )}
       {proposal.status !== 'applied' &&
@@ -465,7 +509,9 @@ export default function SiteContextCard({
   const [discarding, setDiscarding] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [refreshNote, setRefreshNote] = useState<{ text: string; refused: boolean } | null>(null)
-  const canChat = useAuth().hasPermission('ai_chat.use')
+  const { hasPermission } = useAuth()
+  const canChat = hasPermission('ai_chat.use')
+  const canApply = hasPermission('platform.write')
 
   const refresh = async () => {
     setRefreshing(true)
@@ -534,8 +580,12 @@ export default function SiteContextCard({
         <ProposalBlock
           proposal={site.proposal}
           canChat={canChat}
+          canApply={canApply}
+          directory={site.directory}
+          revision={site.revision}
           openChat={openChat}
           onDiscard={() => setDiscarding(true)}
+          onApplied={() => setReread((n) => n + 1)}
           notify={notify}
         />
       )}
@@ -590,7 +640,13 @@ export default function SiteContextCard({
             ) : (
               'No revision applied yet'
             )}{' '}
-            from <span className="mono">{site.directory}</span>. Change it there, not here.
+            {site.directory ? (
+              <>
+                from <span className="mono">{site.directory}</span>. Change it there, not here.
+              </>
+            ) : (
+              'from the console, by applying the site proposal.'
+            )}
           </span>
         </div>
         {site.reason !== rejected?.reason && <div>{site.reason}</div>}
