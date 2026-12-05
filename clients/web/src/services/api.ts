@@ -2848,6 +2848,8 @@ export interface TriageRow {
   merge_note: string | null
   /** Why a not-picked-up alert was not picked up, when its latest intake row says. */
   reason: string | null
+  /** What the row's decision rested on; only keys the breakdown reads. */
+  payload?: { dismiss_precedent?: DismissPrecedent }
   document: string | null
   source_link: string | null
   source_evidence: Record<string, unknown> | null
@@ -2860,6 +2862,16 @@ export interface TriageRow {
   finding_id: string | null
   created_at: string | null
   decided_at: string | null
+}
+
+/** People's precedent a triage dismissal was weighed on (#5772); `error` when it could not be read. */
+export interface DismissPrecedent {
+  kind?: { kind: 'rule'; rule_id: string | number; name: string | null } | { kind: 'title'; source: string; title: string | null } | null
+  analyst?: number
+  false_person?: number
+  bound?: number
+  threshold: number
+  error?: string
 }
 
 export interface ThreatIntelCheck {

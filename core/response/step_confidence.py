@@ -218,22 +218,45 @@ def run_quality(facts: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def precedent(step: str, case_id: str) -> Dict[str, Any]:
-    from core.reporting.analytics_service import _wilson
     from core.storage.unit_of_work import unit_of_work
 
     with unit_of_work() as session:
-        kind = _kind(session, case_id)
-        counts = _counts(session, kind) if kind else None
-    analyst = int((counts or {}).get("analyst") or 0)
-    false_person = int((counts or {}).get("false_person") or 0)
+        first = _first(session, case_id)
+    if first is None:
+        read = {"kind": None, "analyst": 0, "false_person": 0}
+    else:
+        read = finding_precedent(first.finding_id)
+    analyst, false_person = read["analyst"], read["false_person"]
     agreeing = false_person if step == DISMISSAL else analyst - false_person
-    bounds = _wilson(agreeing, analyst)
     return {
-        "value": bounds[0] if bounds else 0.0,
-        "kind": kind,
+        "value": _bound(agreeing, analyst),
+        "kind": read["kind"],
         "analyst": analyst,
         "false_person": false_person,
         "agreeing": agreeing,
+        **({"checked_at": read["checked_at"]} if "checked_at" in read else {}),
+    }
+
+
+def finding_precedent(finding_id: str) -> Dict[str, Any]:
+    """People's precedent for a finding's kind: the kind, ``analyst``,
+    ``false_person`` and ``bound``, the Wilson lower bound of "not real" (#5772)."""
+    from core.storage.models import Finding
+    from core.storage.unit_of_work import unit_of_work
+
+    with unit_of_work() as session:
+        title = session.execute(
+            select(Finding.title).where(Finding.finding_id == finding_id)
+        ).scalar_one_or_none()
+        kind = _finding_kind(session, finding_id, title)
+        counts = _counts(session, kind) if kind else None
+    analyst = int((counts or {}).get("analyst") or 0)
+    false_person = int((counts or {}).get("false_person") or 0)
+    return {
+        "kind": kind,
+        "analyst": analyst,
+        "false_person": false_person,
+        "bound": _bound(false_person, analyst),
         # A rule the Accurate sweep has not checked yet has no stored counts.
         **(
             {"checked_at": counts.get("checked_at")}
@@ -241,6 +264,13 @@ def precedent(step: str, case_id: str) -> Dict[str, Any]:
             else {}
         ),
     }
+
+
+def _bound(agreeing: int, analyst: int) -> float:
+    from core.reporting.analytics_service import _wilson
+
+    bounds = _wilson(agreeing, analyst)
+    return bounds[0] if bounds else 0.0
 
 
 def _first(session: Any, case_id: str) -> Any:
@@ -267,14 +297,21 @@ def _first(session: Any, case_id: str) -> Any:
 
 def _kind(session: Any, case_id: str) -> Optional[Dict[str, Any]]:
     """The kind of the case's earliest finding, as ``_groups`` keys it."""
+    first = _first(session, case_id)
+    return (
+        None if first is None else _finding_kind(session, first.finding_id, first.title)
+    )
+
+
+def _finding_kind(
+    session: Any, finding_id: str, title: Optional[str]
+) -> Optional[Dict[str, Any]]:
+    """One finding's kind, as ``_groups`` keys it; None when it is not stored."""
     from core.detections.inventory.accurate import _findings
     from core.storage.models import Finding
 
-    first = _first(session, case_id)
-    if first is None:
-        return None
-    found = _findings(session, Finding.finding_id == first.finding_id, sources=None)
-    return _kinds(session, found, {first.finding_id: first.title})[first.finding_id]
+    found = _findings(session, Finding.finding_id == finding_id, sources=None)
+    return _kinds(session, found, {finding_id: title}).get(finding_id)
 
 
 def _kinds(

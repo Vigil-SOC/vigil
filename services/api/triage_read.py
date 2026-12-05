@@ -219,6 +219,8 @@ def _workflow(payload: dict, investigation_workflow: Optional[str]) -> str:
 
 
 _DOCUMENT_KEYS = {"human_ask": "document", "schedule": "hypothesis"}
+# Payload keys a row returns (#5772): services/daemon/processor.py DISMISS_PRECEDENT_KEY.
+_PUBLIC_PAYLOAD_KEYS = ("dismiss_precedent",)
 
 
 def _document_line(kind: str, payload: dict) -> Optional[str]:
@@ -823,6 +825,10 @@ def _present(
         "run_id": row.get("run_id"),
         "merge_note": row.get("merge_note"),
         "reason": row.get("reason"),
+        # Only what the Triage breakdown reads: the precedent a dismissal was weighed on.
+        "payload": {
+            k: v for k, v in row["payload"].items() if k in _PUBLIC_PAYLOAD_KEYS
+        },
         "document": _document_line(kind, row["payload"]),
         "source_link": (
             resolve_source_link(finding, configs=link_configs)

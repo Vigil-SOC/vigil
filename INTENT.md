@@ -12,6 +12,11 @@
 triage:
   # Run AI triage on new findings without being asked. (DAEMON_AUTO_TRIAGE)
   auto_triage: true
+  # A triage dismissal of a medium-or-lower finding keeps it out of intake only
+  # when the 95% Wilson lower bound of people's "not real" determinations for
+  # its kind is at least this (0..1); higher is tighter, 0 is off.
+  # (DAEMON_TRIAGE_DISMISS_PRECEDENT)
+  dismiss_precedent: 0.5
 
 enrich:
   # Enrich findings with threat intel automatically. (DAEMON_AUTO_ENRICH)
