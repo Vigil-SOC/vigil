@@ -15,11 +15,9 @@ from pydantic import BaseModel, Field
 from core.agents.agent_ai_generator import AgentAIGenerator
 from core.agents.custom_agent_service import (
     CustomAgentService,
-    _start_at_assist,
     request_via,
     start_try,
 )
-from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
 from core.agents.operator_manifest import CheckUnavailable, ManifestRefused
 from core.auth import tool_principal
 from core.auth.permissions import deny_unless, permission_gate
@@ -27,18 +25,13 @@ from core.deps import provide_agent_ai, provide_mcp_registry, provide_workflows
 from core.integrations.mcp.registry import MCPRegistry, refresh_from_client
 from core.integrations.mcp.surface import VIGIL_SERVER
 from core.llm.tool_schemas import ALL_TOOLS
-from core.response.ceiling import (
-    CeilingRefusal,
-    CeilingWriteError,
-    asks_first,
-    read_ceiling,
-)
+from core.response.ceiling import asks_first, read_ceiling
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
-from core.storage.models import CustomAgent, User
-from core.workflows import agent_routes
+from core.storage.models import User
+from core.workflows import agent_routes, route_preview
 from core.workflows.playbook_resolver import CAPABILITY_NAMES, candidates_for
 from core.workflows.start_case import StartRefused
-from core.workflows.workflows_service import AGENT_RUN_PREFIX, WorkflowsService
+from core.workflows.workflows_service import WorkflowsService
 from services.api.middleware.auth import get_current_active_user
 from services.api.routers.autonomy import _loosen_gate
 
@@ -306,6 +299,21 @@ class RouteBody(BaseModel):
     command: Optional[str] = None
 
 
+class RouteRules(BaseModel):
+    sources: List[str] = Field(default_factory=list)
+    techniques: List[str] = Field(default_factory=list)
+    severities: List[str] = Field(default_factory=list)
+    title_words: List[str] = Field(default_factory=list)
+    take_critical: bool = False
+
+
+class RoutePreviewBody(BaseModel):
+    """``rules`` to try, or none for the saved route; ``days`` back from now."""
+
+    rules: Optional[RouteRules] = None
+    days: int = Field(route_preview.DEFAULT_DAYS, ge=1, le=route_preview.MAX_DAYS)
+
+
 class RouteSwitch(BaseModel):
     on: bool
 
@@ -327,16 +335,6 @@ def _stopped() -> bool:
         ) from exc
 
 
-def _stored_agent(session, agent_id: str) -> None:
-    if not agent_id.startswith(CUSTOM_AGENT_ID_PREFIX) or not session.get(
-        CustomAgent, agent_id
-    ):
-        raise HTTPException(
-            status_code=404,
-            detail=f"No custom agent {agent_id}: only a saved custom agent has a route",
-        )
-
-
 def _save_route(
     agent_id: str,
     change: Callable[[Optional[Dict[str, Any]]], Optional[Dict[str, Any]]],
@@ -344,66 +342,28 @@ def _save_route(
     current_user: User,
     http_request: Request,
 ) -> Optional[Dict[str, Any]]:
-    """Apply ``change`` to the agent's stored route (None: remove it), gated by
-    what it does, and store it. Returns the route as stored."""
-    routes = agent_routes.read_routes(session, lock=True)
-    old = agent_routes.route_of(routes, agent_id)
-    new = change(old)
-    if new is not None:
-        _stored_agent(session, agent_id)  # a stale route can still be removed
-        new = agent_routes.normalize({**new, "agent_id": agent_id})
-        refused = agent_routes.refusals(new)
-        if refused:
-            raise HTTPException(status_code=422, detail=" ".join(refused))
-    user_id = str(current_user.user_id)
-    was_on, is_on = bool(old and old["on"]), bool(new and new["on"])
-    if new is not None and agent_routes.widens(old, new):
-        what = (
-            "turn a route on"
-            if not was_on
-            else (
-                "let a route take critical alerts"
-                if new["take_critical"] and not old["take_critical"]
-                else "widen a route"
-            )
+    """``agent_routes.save_route`` as the API's caller: a widening is a person's
+    ``ai_autonomy.write`` through ``_loosen_gate``; a refusal is its status."""
+
+    def gate(permission: str, what: Optional[str]) -> None:
+        if permission == "ai_autonomy.write":
+            _loosen_gate(current_user, session, what or "widen a route", _stopped())
+        else:
+            deny_unless(current_user.user_id, permission, session)
+
+    try:
+        return agent_routes.save_route(
+            agent_id,
+            change,
+            session,
+            str(current_user.user_id),
+            request_via(http_request),
+            gate,
         )
-        _loosen_gate(current_user, session, what, _stopped())
-    elif was_on:
-        deny_unless(current_user.user_id, "ai_autonomy.stop", session)
-    else:
-        deny_unless(current_user.user_id, "automation.write", session)
-    if new == old:
-        return new
-    if is_on and not was_on:
-        # Turning on starts the agent at assist, unless a person gave it a tier.
-        try:
-            if f"{AGENT_RUN_PREFIX}{agent_id}" not in read_ceiling().workflows:
-                _start_at_assist(session, agent_id, user_id)
-        except (CeilingRefusal, CeilingWriteError) as exc:
-            raise HTTPException(
-                status_code=503,
-                detail="Its assist tier could not be written; the route is unchanged",
-            ) from exc
-    if new is None:
-        routes = [r for r in routes if r["agent_id"] != agent_id]
-        reason = f"Route for {agent_id} removed"
-    elif old is None:
-        routes = [*routes, new]  # a new route is tried last
-        reason = f"Route for {agent_id} saved {'on' if is_on else 'off'}"
-    else:
-        routes = [new if r["agent_id"] == agent_id else r for r in routes]
-        reason = (
-            f"Route for {agent_id} turned {'on' if is_on else 'off'}"
-            if is_on != was_on
-            else f"Route for {agent_id} changed"
+    except agent_routes.RouteRefused as refused:
+        raise HTTPException(status_code=refused.status, detail=refused.reason) from (
+            refused.__cause__
         )
-    # Turning off or narrowing only lowers autonomy: it lands in a restore's pause.
-    lowers = was_on and not (new is not None and agent_routes.widens(old, new))
-    if not agent_routes.write_routes(
-        routes, user_id, reason, request_via(http_request), session, gated=not lowers
-    ):
-        raise HTTPException(status_code=500, detail="Failed to save the route")
-    return new
 
 
 def _route_or_404(route: Optional[Dict[str, Any]], agent_id: str) -> Dict[str, Any]:
@@ -469,6 +429,31 @@ def put_route(
     return _save_route(
         agent_id, lambda _old: body.model_dump(), session, current_user, http_request
     )
+
+
+@router.post("/agents/custom/{agent_id}/route/preview", dependencies=_SETTINGS_WRITE)
+def preview_route(
+    agent_id: str,
+    body: Optional[RoutePreviewBody] = None,
+    current_user: User = Depends(get_current_active_user),
+    registry: MCPRegistry = Depends(provide_mcp_registry),
+) -> Dict[str, Any]:
+    """What the route would have taken over the last ``days`` (7 by default,
+    1 to 90), tried as on at its place in the order (last when unsaved): the
+    matching findings, where each went and which route wins it, critical and
+    containment alerts, findings with no severity, the other routes that match,
+    and the agent's check notes. Stores nothing; never required before a save."""
+    body = body or RoutePreviewBody()
+    try:
+        return route_preview.preview_route(
+            agent_id,
+            body.rules.model_dump() if body.rules else None,
+            body.days,
+            registry,
+            str(current_user.user_id),
+        )
+    except (agent_routes.RouteRefused, route_preview.PreviewRefused) as refused:
+        raise HTTPException(status_code=refused.status, detail=refused.reason) from None
 
 
 @router.put("/agents/custom/{agent_id}/route/on")

@@ -12,7 +12,7 @@ any value matches. A route that sets no field takes nothing.
 
 import logging
 import re
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from sqlalchemy import func, select
 
@@ -282,3 +282,102 @@ def reorder_widens(old: List[Dict[str, Any]], new: List[Dict[str, Any]]) -> bool
     the alerts the two share."""
     before = {r["agent_id"]: i for i, r in enumerate(old)}
     return any(r["on"] and before.get(r["agent_id"]) != i for i, r in enumerate(new))
+
+
+# -------------------------------------------------------------------- saving
+
+
+class RouteRefused(Exception):
+    """A route change refused: ``status`` as the API answers it, and the reason."""
+
+    def __init__(self, status: int, reason: str):
+        super().__init__(reason)
+        self.status = status
+        self.reason = reason
+
+
+def _stored_agent(session, agent_id: str) -> None:
+    from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
+    from core.storage.models import CustomAgent
+
+    if not agent_id.startswith(CUSTOM_AGENT_ID_PREFIX) or not session.get(
+        CustomAgent, agent_id
+    ):
+        raise RouteRefused(
+            404, f"No custom agent {agent_id}: only a saved custom agent has a route"
+        )
+
+
+def save_route(
+    agent_id: str,
+    change: Callable[[Optional[Dict[str, Any]]], Optional[Dict[str, Any]]],
+    session,
+    user_id: str,
+    via: Optional[str],
+    gate: Callable[[str, Optional[str]], None],
+) -> Optional[Dict[str, Any]]:
+    """Apply ``change`` to the agent's stored route (None: remove it) and store it,
+    from ``via``. Every route save (API, MCP) comes here. Returns the route as stored.
+
+    ``gate(permission, what)`` raises when the caller may not make the change:
+    ``ai_autonomy.write`` for a widening, ``what`` naming it; ``ai_autonomy.stop``
+    for narrowing or turning off a route that is on; ``automation.write`` otherwise.
+    RouteRefused carries any other refusal."""
+    from core.agents.custom_agent_service import _start_at_assist
+    from core.response.ceiling import CeilingRefusal, CeilingWriteError, read_ceiling
+
+    routes = read_routes(session, lock=True)
+    old = route_of(routes, agent_id)
+    new = change(old)
+    if new is not None:
+        _stored_agent(session, agent_id)  # a stale route can still be removed
+        new = normalize({**new, "agent_id": agent_id})
+        refused = refusals(new)
+        if refused:
+            raise RouteRefused(422, " ".join(refused))
+    was_on, is_on = bool(old and old["on"]), bool(new and new["on"])
+    wider = new is not None and widens(old, new)
+    if wider:
+        what = (
+            "turn a route on"
+            if not was_on
+            else (
+                "let a route take critical alerts"
+                if new["take_critical"] and not old["take_critical"]
+                else "widen a route"
+            )
+        )
+        gate("ai_autonomy.write", what)
+    elif was_on:
+        gate("ai_autonomy.stop", None)
+    else:
+        gate("automation.write", None)
+    if new == old:
+        return new
+    if is_on and not was_on:
+        # Turning on starts the agent at assist, unless a person gave it a tier.
+        try:
+            if f"{AGENT_RUN_PREFIX}{agent_id}" not in read_ceiling().workflows:
+                _start_at_assist(session, agent_id, user_id)
+        except (CeilingRefusal, CeilingWriteError) as exc:
+            raise RouteRefused(
+                503, "Its assist tier could not be written; the route is unchanged"
+            ) from exc
+    if new is None:
+        routes = [r for r in routes if r["agent_id"] != agent_id]
+        reason = f"Route for {agent_id} removed"
+    elif old is None:
+        routes = [*routes, new]  # a new route is tried last
+        reason = f"Route for {agent_id} saved {'on' if is_on else 'off'}"
+    else:
+        routes = [new if r["agent_id"] == agent_id else r for r in routes]
+        reason = (
+            f"Route for {agent_id} turned {'on' if is_on else 'off'}"
+            if is_on != was_on
+            else f"Route for {agent_id} changed"
+        )
+    # Turning off or narrowing only lowers autonomy: it lands in a restore's pause.
+    lowers = was_on and not wider
+    if not write_routes(routes, user_id, reason, via, session, gated=not lowers):
+        raise RouteRefused(500, "Failed to save the route")
+    return new
