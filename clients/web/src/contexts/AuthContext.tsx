@@ -3,6 +3,7 @@ import api from '../services/api';
 import { clearChatCache, retainChatCache } from '../shell/chatCache';
 import { overviewCache } from '../screens/overview/overviewCache';
 import { onMfaSetupRequired, onSignInEnded } from '../services/signInEnd';
+import { RELOAD_GUARD_KEY } from '../routing/lazyScreen';
 
 const DEV_MODE = import.meta.env.VITE_DEV_MODE === 'true';
 
@@ -123,7 +124,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
         clearChatCache();
         overviewCache.clear();
         localStorage.clear();
+        // keep the chunk-reload guard: SignedOutScreen lazy-loads right after this
+        const reloadGuard = sessionStorage.getItem(RELOAD_GUARD_KEY);
         sessionStorage.clear();
+        if (reloadGuard) sessionStorage.setItem(RELOAD_GUARD_KEY, reloadGuard);
         setUser(null);
         setSignedOut({ reason });
       }),
