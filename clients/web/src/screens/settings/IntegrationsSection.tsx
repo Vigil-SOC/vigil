@@ -8,7 +8,7 @@ import { ConfirmDialog, EmptyState, Toggle } from '../../shared/ui'
 import { extractApiError } from '../../shared/formKit'
 import { useExtensions } from '../../extensions/ExtensionProvider'
 import { getAllIntegrations } from '../../config/integrations'
-import { configApi, detectionRulesApi, mcpApi } from '../../services/api'
+import { configApi, detectionRulesApi, mcpApi, type DeclaredIntegrations } from '../../services/api'
 import {
   MCP_CATEGORIES,
   SERVER_DESCRIPTIONS,
@@ -27,6 +27,7 @@ import AddIntegrationTab from './AddIntegrationTab'
 import AuditFeedCard from './AuditFeedCard'
 import { buildCatalog, savedCustomWithoutServer } from './integrationCatalog'
 import CustomIntegrationBuilder from './CustomIntegrationBuilder'
+import DeclaredIntegrationsCard from './DeclaredIntegrationsCard'
 import DeclaredSourcesCard from './DeclaredSourcesCard'
 import IntegrationMark from './IntegrationMark'
 import IntegrationWizard from './IntegrationWizard'
@@ -76,11 +77,34 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     setWizardFor(i)
   }
 
+  // integrations/<id>.md (#5812): which rows a file manages, and the card's view
+  const [declared, setDeclared] = useState<DeclaredIntegrations | null>(null)
+  const [declaredKey, setDeclaredKey] = useState(0)
+  useEffect(() => {
+    let live = true
+    configApi.getDeclaredIntegrations().then(
+      (r) => live && setDeclared(r.data),
+      () => live && setDeclared(null),
+    )
+    return () => {
+      live = false
+    }
+  }, [declaredKey])
+  const managedBy = useMemo(() => {
+    const out = new Map<string, DeclaredIntegrations['integrations'][number]>()
+    for (const d of declared?.declared ? declared.integrations : []) {
+      out.set(d.id, d)
+      for (const s of d.servers) out.set(s, d)
+    }
+    return out
+  }, [declared])
+
   // state lives above the section, so a visit does not refetch: Refresh does
   const reload = () => {
     reloadMcp()
     reloadInt()
     health.reload()
+    setDeclaredKey((k) => k + 1)
   }
 
   // Refresh only re-reads; this asks the backend to re-read mcp-config.json and
@@ -145,7 +169,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     const res = await setServerEnabled(name, want)
     setBusy(null)
     if (res.ok) notify('ok', `${displayName(name)} ${want ? 'enabled' : 'disabled'}.`)
-    else notify('err', `Could not start ${displayName(name)}${res.error ? `: ${res.error}` : ''}.`)
+    else notify('err', `Could not start ${displayName(name)}${res.error ? `: ${res.error.replace(/\.$/, '')}` : ''}.`)
   }
 
   // a server waiting on setup: the fetch restarts it once its rules are on disk
@@ -211,7 +235,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     }
     setBusy(null)
     if (res.ok) notify('ok', `${displayName(name)} ${want ? 'enabled' : 'disabled'}.`)
-    else notify('err', `Could not start ${displayName(name)}${res.error ? `: ${res.error}` : ''}.`)
+    else notify('err', `Could not start ${displayName(name)}${res.error ? `: ${res.error.replace(/\.$/, '')}` : ''}.`)
   }
 
   // the row the drawer belongs to: a connected one first (Splunk has two servers)
@@ -349,6 +373,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
             {connected.map((r) => {
               const phrase = rowPhrase(r)
               const facts = r.judgement?.state === 'switched_off' ? '' : factsPhrase(r.judgement?.record?.facts)
+              const decl = managedBy.get(r.name)
               return (
               <tr key={r.name}>
                 <td>
@@ -360,6 +385,12 @@ export default function IntegrationsSection({ notify }: SectionProps) {
                       </span>
                       <span className="int-sub">{categoryOf(base(r.name))}</span>
                       {facts && <span className="int-sub int-facts"><Clamp text={facts} /></span>}
+                      {decl && (
+                        <span className="int-sub">
+                          Managed by <span className="mono">{decl.file}</span>
+                          {decl.status === 'pending' && ' · a change waits'}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </td>
@@ -423,6 +454,10 @@ export default function IntegrationsSection({ notify }: SectionProps) {
         />
       )}
 
+      {tab === 'connected' && ready && declared?.declared && (
+        <DeclaredIntegrationsCard notify={notify} view={declared} onChanged={reload} />
+      )}
+
       {tab === 'add' && ready && (
         <AddIntegrationTab
           entries={entries}
@@ -477,6 +512,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
           health={addingInstance ? undefined : wizardRow?.level}
           category={categoryOf(addingInstance ? serverForIntegration(wizardFor.id) : base(wizardRow?.name ?? ''))}
           // a saved integration's own drawer offers another instance, or says why it can't
+          managedBy={addingInstance ? undefined : (managedBy.get(wizardFor.id) ?? managedBy.get(wizardRow?.name ?? ''))?.file}
           instancesAllowed={!addingInstance && !instances[wizardFor.id] && intCfg.integrations[wizardFor.id] ? instancesAllowed[wizardFor.id] : undefined}
           onAddAnother={() => openWizard(wizardFor, true)}
           onTested={() => {
