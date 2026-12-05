@@ -375,15 +375,15 @@ def applied_sources(*, fresh: bool = False) -> Dict[str, Any]:
     return value
 
 
-def update_applied(
+def update_row(
+    key: str,
+    description: str,
     change: Callable[[Dict[str, Any], Any], Tuple[Optional[Dict[str, Any]], str]],
     actor: str,
 ) -> Dict[str, Any]:
-    """Read, change and write ``sources.applied`` in one transaction, row locked.
-
-    The daemon's poll and a person's accept both go through here, so neither
-    loses the other's write. ``change`` gets the row and the session (for class
-    row deletes in the same transaction) and returns ``(row or None, reason)``.
+    """Read, change and write one declared-directory row in one transaction,
+    row locked, with an audit entry. ``change`` gets the row and the session
+    and returns ``(row or None, reason)``; None or no change writes nothing.
     """
     from sqlalchemy import select
 
@@ -393,9 +393,7 @@ def update_applied(
 
     with unit_of_work() as session:
         row = session.execute(
-            select(SystemConfig)
-            .where(SystemConfig.key == SOURCES_APPLIED_KEY)
-            .with_for_update()
+            select(SystemConfig).where(SystemConfig.key == key).with_for_update()
         ).scalar_one_or_none()
         current = dict(row.value) if row is not None and row.value else {}
         updated, reason = change(current, session)
@@ -404,9 +402,9 @@ def update_applied(
         if row is None:
             session.add(
                 SystemConfig(
-                    key=SOURCES_APPLIED_KEY,
+                    key=key,
                     value=updated,
-                    description="Declared sources/ revision applied by the daemon",
+                    description=description,
                     config_type="intent",
                     updated_by=actor,
                 )
@@ -417,12 +415,30 @@ def update_applied(
         config_store.ConfigService(user_id=actor)._create_audit_log(
             session,
             config_type="intent",
-            config_key=SOURCES_APPLIED_KEY,
+            config_key=key,
             action="create" if row is None else "update",
             old_value=current or None,
             new_value=updated,
             change_reason=reason,
         )
+    return updated
+
+
+def update_applied(
+    change: Callable[[Dict[str, Any], Any], Tuple[Optional[Dict[str, Any]], str]],
+    actor: str,
+) -> Dict[str, Any]:
+    """``sources.applied`` through :func:`update_row`.
+
+    The daemon's poll and a person's accept both go through here, so neither
+    loses the other's write.
+    """
+    updated = update_row(
+        SOURCES_APPLIED_KEY,
+        "Declared sources/ revision applied by the daemon",
+        change,
+        actor,
+    )
     applied_sources(fresh=True)
     return updated
 

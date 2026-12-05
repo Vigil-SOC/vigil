@@ -905,6 +905,10 @@ export const configApi = {
   getSources: () => api.get<DeclaredSources>('/config/sources'),
   acceptSources: (data: Schema<'SourcesAcceptBody'>) =>
     api.post<DeclaredSources>('/config/sources/accept', data),
+  // Declared shipped integrations (#5812): read, and a person's accept of the pending ones
+  getDeclaredIntegrations: () => api.get<DeclaredIntegrations>('/config/integrations/declared'),
+  acceptIntegrations: (data: Schema<'IntegrationsAcceptBody'>) =>
+    api.post<DeclaredIntegrations>('/config/integrations/accept', data),
   // A person's accept of the applied revision's pending loosenings (#5069)
   acceptIntent: (data: Schema<'IntentAcceptBody'>) =>
     api.post<Schema<'IntentReportResponse'>>('/config/intent/accept', data),
@@ -2653,6 +2657,44 @@ export interface DeclaredSource {
     credentials_removed?: string[]
   } | null
   accepted: { hash: string; revision: string; by_name: string; at: string } | null
+}
+
+/** GET /api/config/integrations/declared (core/integrations/declared.py integrations_view). Never a credential value. */
+export interface DeclaredIntegrations {
+  directory: string | null
+  declared: boolean
+  revision: string | null
+  hash: string | null
+  /** none, ok, rejected or degraded */
+  state: string
+  reason: string
+  applied_at: string | null
+  rejected: { revision: string; file: string; line: number | null; reason: string } | null
+  integrations: DeclaredIntegration[]
+}
+
+export interface DeclaredIntegration {
+  id: string
+  file: string
+  line: number
+  enabled: boolean
+  /** null: the file leaves the saved settings as they are */
+  fields: Record<string, string | number | boolean> | null
+  instance_of: string | null
+  /** MCP servers whose switch follows `enabled` */
+  servers: string[]
+  status: 'applied' | 'pending' | 'skipped'
+  why: string | null
+  pending: {
+    kind: 'new' | 'changed'
+    enabled_from: boolean | null
+    enabled_to: boolean
+    fields: { field: string; from: unknown; to: unknown }[]
+    /** store keys the accept deletes */
+    credentials_deleted: string[]
+  } | null
+  not_copied: string | null
+  accepted: { revision: string; by_name: string; at: string } | null
 }
 
 /** One source from GET /api/integration-health. `record` is not read: state, reason and since are the judgement. */

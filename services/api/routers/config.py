@@ -43,6 +43,13 @@ from core.integrations import health as source_health
 from core.integrations._base.descriptor import iter_descriptors
 from core.integrations.credential_check import NotChecked, check_credentials, has_check
 from core.integrations.darktrace.darktrace_webhook_router import darktrace_enabled
+from core.integrations.declared import (
+    IntegrationsRefused,
+    accept_integrations,
+    applied_integrations,
+    console_refusal,
+    integrations_view,
+)
 from core.integrations.extension import session_service as extension_sessions
 from core.integrations.integration_bridge_service import (
     INSTANCE_OF,
@@ -1520,6 +1527,7 @@ def set_integrations_config(
     # A stored credential is sent to whatever destination is saved, so moving
     # one requires the caller to supply the credential again. Checked for every
     # integration before anything is written.
+    declared_row = applied_integrations(fresh=True)
     for integration_id, raw_config in config.integrations.items():
         # The syslog feed has its own route and audit.forward. A settings save
         # must not retarget it, and must not write a second trail entry for it.
@@ -1551,6 +1559,15 @@ def set_integrations_config(
                     detail="Splunk (Official MCP): the URL must be https with a host.",
                 )
         stored = config_service.get_integration_config(integration_id) or {}
+        # Declared mode (#5812): what integrations/<id>.md sets is changed there.
+        if refused := console_refusal(
+            integration_id,
+            raw_config or {},
+            integration_id in config.enabled_integrations,
+            stored,
+            declared_row,
+        ):
+            raise HTTPException(status_code=409, detail=refused)
         if METRICS_ENDPOINT.id in (integration_id, base_of(integration_id)):
             # Only a change is checked: a toggle re-saves every row, and an
             # endpoint that has gone away must not block that.
@@ -1665,6 +1682,49 @@ def set_integrations_config(
             created, registry, current_user, no_copy
         )
     return result
+
+
+@router.get("/integrations/declared", dependencies=_INTEGRATIONS_READ)
+def get_declared_integrations() -> Dict[str, Any]:
+    """Shipped integrations declared in integrations/ (#5812): each file's
+    switch and non-secret fields, applied, pending (what accepting changes and
+    which stored credentials it deletes) or skipped and why, and the rejection
+    if any. Never a credential value."""
+    return integrations_view()
+
+
+class IntegrationsAcceptBody(BaseModel):
+    """The revision, hash and integrations the person reviewed; a mismatch is a 409."""
+
+    revision: str
+    hash: str
+    integrations: List[str] = Field(min_length=1)
+
+
+@router.post("/integrations/accept")
+def accept_integrations_pending(
+    body: IntegrationsAcceptBody,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Accept declared integrations that move where a set credential goes. A
+    person's act: each one's stored credentials are deleted with a trail
+    entry, then its file applies."""
+    refuse_unreviewed(
+        current_user,
+        lambda: applied_integrations(fresh=True),
+        body.revision,
+        body.hash,
+        machine="A service account or API token cannot accept a declared integration",
+        then=lambda: deny_unless(current_user.user_id, "integrations.install"),
+    )
+    who = current_user.username or str(current_user.user_id)
+    try:
+        accept_integrations(
+            body.integrations, body.revision, body.hash, str(current_user.user_id), who
+        )
+    except IntegrationsRefused as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return integrations_view()
 
 
 @router.delete("/integrations/{integration_id}", dependencies=_INTEGRATIONS_WRITE)

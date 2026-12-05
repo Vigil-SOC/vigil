@@ -194,17 +194,37 @@ def _dial_key(svc, server) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _declared_servers() -> frozenset:
+    """Servers of integrations an ``integrations/<id>.md`` manages (#5812): the
+    daemon switches them, so this loop connects and drops them as it does a
+    source's."""
+    from core.integrations.declared import applied_integrations, managed, servers_for
+
+    try:
+        return frozenset(
+            s for i in managed(applied_integrations()) for s in servers_for(i)
+        )
+    except Exception as exc:  # noqa: BLE001 - sources still connect
+        logger.debug("Declared integrations not read: %s", exc)
+        return frozenset()
+
+
 async def _connect_sources(
-    svc, mcp_client, registry: Optional[MCPRegistry], failed: Dict[str, Any]
+    svc,
+    mcp_client,
+    registry: Optional[MCPRegistry],
+    failed: Dict[str, Any],
+    declared: frozenset = frozenset(),
 ) -> List[str]:
-    """Connect each enabled declared source that has no session. A network
-    failure backs off; a missing credential costs nothing to check again."""
+    """Connect each enabled declared source, or server in ``declared``, that
+    has no session. A network failure backs off; a missing credential costs
+    nothing to check again."""
     if mcp_client is None:
         return []
     connected: List[str] = []
     now = time.monotonic()
     for name, server in list(svc.servers.items()):
-        if not getattr(server, "source", False) or name in failed:
+        if not (getattr(server, "source", False) or name in declared) or name in failed:
             continue
         if name in mcp_client.persistent_sessions and name in mcp_client.tools_cache:
             continue
@@ -287,12 +307,13 @@ async def remerge_once(
         if any(result.values()):
             logger.info("Declared sources re-merged: %s", result)
         return seen
+    declared = await asyncio.to_thread(_declared_servers)
     async with _lock():
         # A switch-off saved by another worker reaches this one's session here.
         dropped = []
         for name, server in list(svc.servers.items()):
             if (
-                getattr(server, "source", False)
+                (getattr(server, "source", False) or name in declared)
                 and name in mcp_client.persistent_sessions
                 and not svc.is_server_enabled(name)
             ):
@@ -301,10 +322,10 @@ async def remerge_once(
                 _withdraw(registry, name)
                 dropped.append(name)
         failed: Dict[str, Any] = {}
-        connected = await _connect_sources(svc, mcp_client, registry, failed)
+        connected = await _connect_sources(svc, mcp_client, registry, failed, declared)
     if dropped or connected:
         logger.info(
-            "Declared sources switched off: %s; connected: %s",
+            "Declared sources and integrations switched off: %s; connected: %s",
             ", ".join(dropped) or "none",
             ", ".join(connected) or "none",
         )

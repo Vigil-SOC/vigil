@@ -36,6 +36,8 @@ interface Props {
   // a saved integration's drawer: whether it offers another instance, and why not
   instancesAllowed?: { allowed: boolean; reason?: string | null }
   onAddAnother?: () => void
+  // integrations/<id>.md that manages it in declared mode (#5812)
+  managedBy?: string
 }
 
 const STEPS = ['Add connection', 'Verify a read', 'Collect alerts', 'Automatic investigations'] as const
@@ -63,6 +65,7 @@ export default function IntegrationWizard({
   savedIds = [],
   instancesAllowed,
   onAddAnother,
+  managedBy,
 }: Props) {
   const [label, setLabel] = useState('')
   // the server's refusal of the label (a collision, the base not connected, a long tool name)
@@ -281,6 +284,17 @@ export default function IntegrationWizard({
                 </a>
               )}
               {error && <Banner kind="err">{error}</Banner>}
+              {managedBy && (
+                <div className="int-sec">
+                  <span className="int-sec-h">Managed in the declared directory</span>
+                  <span className="int-sec-row">
+                    {/* one inline run: the row is a flex container */}
+                    <span className="min-w-0 [overflow-wrap:anywhere]">
+                      Managed by <span className="mono">{managedBy}</span>. Its switch and the fields the file sets change there; a save here that changes them is refused. Secrets are set here or in the environment.
+                    </span>
+                  </span>
+                </div>
+              )}
 
               {newInstance && (
                 <Field label="Label" hint={`Names this instance ${integration.id}-${label || '<label>'}. ${LABEL_RULE}`} error={labelError}>

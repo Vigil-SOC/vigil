@@ -3749,6 +3749,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/config/integrations/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept Integrations Pending
+         * @description Accept declared integrations that move where a set credential goes. A
+         *     person's act: each one's stored credentials are deleted with a trail
+         *     entry, then its file applies.
+         */
+        post: operations["post_api_config_integrations_accept"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/config/integrations/declared": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Declared Integrations
+         * @description Shipped integrations declared in integrations/ (#5812): each file's
+         *     switch and non-secret fields, applied, pending (what accepting changes and
+         *     which stored credentials it deletes) or skipped and why, and the rejection
+         *     if any. Never a credential value.
+         */
+        get: operations["get_api_config_integrations_declared"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/config/integrations/{integration_id}": {
         parameters: {
             query?: never;
@@ -16376,6 +16421,18 @@ export interface components {
             trigger_id?: number | null;
         };
         /**
+         * IntegrationsAcceptBody
+         * @description The revision, hash and integrations the person reviewed; a mismatch is a 409.
+         */
+        IntegrationsAcceptBody: {
+            /** Hash */
+            hash: string;
+            /** Integrations */
+            integrations: string[];
+            /** Revision */
+            revision: string;
+        };
+        /**
          * IntegrationsConfig
          * @description Integrations configuration.
          */
@@ -28232,6 +28289,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_config_integrations_accept: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IntegrationsAcceptBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_config_integrations_declared: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
