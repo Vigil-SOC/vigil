@@ -197,23 +197,66 @@ def _check_header(name: Any, value: Any, fields: Sequence[str]) -> Optional[str]
     for field in TEMPLATE.findall(value):
         if field not in fields:
             return (
-                f"header {name!r}: {{{{{field}}}}} is not one of this file's "
+                f"header {name!r}: {{{{{field}}}}} is not one of this source's "
                 f"credentials ({', '.join(fields) or 'none declared'})"
             )
     rest = TEMPLATE.sub("", value)
     if "{" in rest or "}" in rest:
         return (
             f"header {name!r}: a template may only be {{{{field}}}}, naming one of "
-            "this file's credentials"
+            "this source's credentials"
         )
     return None
+
+
+class SourceInvalid(ValueError):
+    """One refused field of a source: ``field`` is name, url, headers or
+    credentials; ``item`` the header name or credential index, if any."""
+
+    def __init__(self, field: str, reason: str, item: Any = None):
+        super().__init__(reason)
+        self.field, self.reason, self.item = field, reason, item
+
+
+def check_source(
+    name: str,
+    url: Any,
+    headers: Dict[Any, Any],
+    credentials: Sequence[Any],
+    reserved: Dict[str, str],
+) -> None:
+    """The one rule set for a source, a file's or the console's (#5809).
+    Raises :class:`SourceInvalid` naming the first refused field."""
+    if refused := name_refusal(name, reserved):
+        raise SourceInvalid("name", refused)
+    if refused := _check_url(url):
+        raise SourceInvalid("url", refused)
+    for index, field in enumerate(credentials):
+        if not isinstance(field, str) or not FIELD.match(field):
+            raise SourceInvalid(
+                "credentials",
+                f"credential {field!r} must be 1 to 32 lowercase letters and digits",
+                index,
+            )
+        if field in credentials[:index]:
+            raise SourceInvalid(
+                "credentials", f"credential {field!r} is declared twice", index
+            )
+    seen: Dict[str, str] = {}
+    for header, value in headers.items():
+        if refused := _check_header(header, value, credentials):
+            raise SourceInvalid("headers", refused, header)
+        if header.lower() in seen:
+            raise SourceInvalid(
+                "headers", f"header {header!r} repeats {seen[header.lower()]!r}", header
+            )
+        seen[header.lower()] = header
 
 
 def parse_file(name: str, content: str, reserved: Dict[str, str]) -> Dict[str, Any]:
     """One source, or :class:`SourceRejected`. ``name`` is ``sources/<stem>.md``."""
     stem = name.rsplit("/", 1)[-1][: -len(".md")]
-    refused = name_refusal(stem, reserved)
-    if refused:
+    if refused := name_refusal(stem, reserved):  # before the YAML, as ever
         raise SourceRejected(name, 1, refused)
     try:
         front, offset = split_frontmatter(content)
@@ -262,40 +305,27 @@ def parse_file(name: str, content: str, reserved: Dict[str, str]) -> Dict[str, A
     if "url" not in front:
         raise SourceRejected(name, first, "url is missing")
     url = front["url"]
-    if refused := _check_url(url):
-        raise SourceRejected(name, at("url"), refused)
 
     credentials = front.get("credentials")
     credentials = [] if credentials is None else credentials
     if not isinstance(credentials, list):
         raise SourceRejected(name, at("credentials"), "credentials must be a list")
-    cred_node = keys.get("credentials", (None, None))[1]
-    for index, field in enumerate(credentials):
-        where = line(cred_node.value[index]) if cred_node is not None else first
-        if not isinstance(field, str) or not FIELD.match(field):
-            raise SourceRejected(
-                name,
-                where,
-                f"credential {field!r} must be 1 to 32 lowercase letters and digits",
-            )
-        if field in credentials[:index]:
-            raise SourceRejected(name, where, f"credential {field!r} is declared twice")
-
     headers = front.get("headers")
     headers = {} if headers is None else headers
     if not isinstance(headers, dict):
         raise SourceRejected(name, at("headers"), "headers must be a mapping")
-    header_keys = _mapping(keys.get("headers", (None, None))[1])
-    seen: Dict[str, str] = {}
-    for header, value in headers.items():
-        where = line(header_keys.get(str(header), (None, None))[0])
-        if refused := _check_header(header, value, credentials):
-            raise SourceRejected(name, where, refused)
-        if header.lower() in seen:
-            raise SourceRejected(
-                name, where, f"header {header!r} repeats {seen[header.lower()]!r}"
-            )
-        seen[header.lower()] = header
+    try:
+        check_source(stem, url, headers, credentials, reserved)
+    except SourceInvalid as exc:
+        if exc.field == "credentials":
+            cred_node = keys.get("credentials", (None, None))[1]
+            where = line(cred_node.value[exc.item]) if cred_node is not None else first
+        elif exc.field == "headers":
+            header_keys = _mapping(keys.get("headers", (None, None))[1])
+            where = line(header_keys.get(str(exc.item), (None, None))[0])
+        else:
+            where = at("url") if exc.field == "url" else 1
+        raise SourceRejected(name, where, exc.reason) from exc
 
     return {
         "name": stem,
@@ -608,6 +638,163 @@ def accept_sources(
     return update_applied(change, user_id)
 
 
+# --- Console sources (#5809) -------------------------------------------------
+
+CONSOLE_REVISION = "console"
+
+
+def refuse_declared(row: Dict[str, Any]) -> None:
+    """409 naming ``<dir>/sources/`` while a declared directory owns sources."""
+    from core.intent import declared_dir
+
+    directory = declared_dir() or row.get("directory")
+    if directory:
+        raise SourcesRefused(
+            409,
+            f"Sources are declared in {Path(directory) / SOURCES_DIR_NAME}/; "
+            "change them there",
+        )
+
+
+def put_console_source(
+    name: str,
+    url: str,
+    headers: Dict[str, Optional[str]],
+    credentials: Sequence[str],
+    reserved: Dict[str, str],
+    user_id: str,
+    who: str,
+    delete_tool_classes: Callable[[Any, str, str], List[str]],
+) -> Dict[str, Any]:
+    """Add or change a console source, accepted as written: adding is the accept.
+
+    A header given as None keeps its current template (the view never shows
+    one). A new name drops class rows and stored credentials under it, a URL
+    move or a dropped credential its stored credentials, each with a trail
+    entry, as :func:`accept_sources` does. Raises :class:`SourceInvalid` or
+    :class:`SourcesRefused`.
+    """
+
+    def change(
+        current: Dict[str, Any], session
+    ) -> Tuple[Optional[Dict[str, Any]], str]:
+        refuse_declared(current)
+        sources = dict(current.get("sources") or {})
+        before = sources.get(name)
+        kept = (before or {}).get("headers") or {}
+        resolved: Dict[str, Any] = {}
+        for header, value in headers.items():
+            if value is None:
+                if header not in kept:
+                    raise SourceInvalid(
+                        "headers", f"header {header!r} has no current value to keep"
+                    )
+                value = kept[header]
+            resolved[header] = value
+        check_source(name, url, resolved, list(credentials), reserved)
+        entry = {
+            "name": name,
+            "file": None,
+            "url": url,
+            "headers": resolved,
+            "credentials": list(credentials),
+            "body": "",
+        }
+        entry["launch_hash"] = launch_hash(entry)
+        if (
+            before
+            and before["launch_hash"] == entry["launch_hash"]
+            and is_accepted(name, current)
+        ):
+            return None, ""  # unchanged: no write, no audit entry
+        doomed: List[str] = []
+        if before is None:
+            rows = delete_tool_classes(session, f"{name}_", user_id)
+            doomed = record_credential_deletes(session, name, user_id, "new source")
+            note = f"added {name} ({len(rows)} class row(s), {len(doomed)} credential(s) cleared)"
+        elif before.get("url") != url:
+            doomed = record_credential_deletes(session, name, user_id, "url moved")
+            note = f"changed {name} (url moved; {len(doomed)} credential(s) cleared)"
+        else:
+            # a credential no longer declared takes its stored value with it
+            dropped = [
+                credential_key(name, f)
+                for f in before.get("credentials") or []
+                if f not in credentials
+            ]
+            stored = set(stored_credential_keys(name))
+            doomed = record_credential_deletes(
+                session,
+                name,
+                user_id,
+                "credential removed",
+                keys=[k for k in dropped if k in stored],
+            )
+            note = f"changed {name}" + (
+                f" ({len(doomed)} credential(s) cleared)" if doomed else ""
+            )
+        sources[name] = entry
+        accepted = dict(current.get("accepted") or {})
+        accepted[name] = {
+            "hash": entry["launch_hash"],
+            "url": url,
+            "headers": resolved,
+            "credentials": list(credentials),
+            "revision": CONSOLE_REVISION,
+            "by": user_id,
+            "by_name": who,
+            "at": utcnow().isoformat(),
+        }
+        reason = f"console source {note} by {who}"
+        delete_stored(doomed)  # last, after every trail entry is in
+        return {
+            **current,
+            "directory": None,
+            "state": "ok",
+            "reason": reason,
+            "rejected": None,
+            "sources": sources,
+            "accepted": accepted,
+        }, reason
+
+    return update_applied(change, user_id)
+
+
+def remove_console_source(
+    name: str,
+    user_id: str,
+    who: str,
+    delete_tool_classes: Callable[[Any, str, str], List[str]],
+) -> Dict[str, Any]:
+    """Remove a console source: its entry, acceptance, class rows and stored
+    credentials, each delete with a trail entry. Only tightens."""
+
+    def change(current: Dict[str, Any], session) -> Tuple[Dict[str, Any], str]:
+        refuse_declared(current)
+        sources = dict(current.get("sources") or {})
+        if name not in sources:
+            raise SourcesRefused(404, f"No console source is named {name!r}")
+        del sources[name]
+        accepted = {
+            n: a for n, a in (current.get("accepted") or {}).items() if n != name
+        }
+        rows = delete_tool_classes(session, f"{name}_", user_id)
+        doomed = record_credential_deletes(session, name, user_id, "source removed")
+        reason = (
+            f"console source removed {name} by {who} ({len(rows)} class row(s), "
+            f"{len(doomed)} credential(s) cleared)"
+        )
+        delete_stored(doomed)
+        return {
+            **current,
+            "reason": reason,
+            "sources": sources,
+            "accepted": accepted,
+        }, reason
+
+    return update_applied(change, user_id)
+
+
 # --- View --------------------------------------------------------------------
 
 
@@ -627,10 +814,15 @@ def _credential_state(key: str) -> Optional[str]:
 def sources_view(row: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """``GET /api/config/sources``. Header values and credential values never appear."""
     row = applied_sources(fresh=True) if row is None else row
+    from core.intent import declared_dir
+
     directory = row.get("directory")
+    waiting = not directory and declared_dir() is not None
     base = {
         "directory": directory,
         "declared": bool(directory),
+        # who adds and removes sources: the directory once one is set, else Settings
+        "owner": "directory" if directory or waiting else "console",
         "revision": row.get("revision"),
         "hash": row.get("hash"),
         "state": "none",
@@ -639,11 +831,10 @@ def sources_view(row: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         "rejected": None,
         "sources": [],
     }
-    if not directory:
-        from core.intent import declared_dir
-
-        if declared_dir() is not None:  # set here; the daemon has not applied yet
-            base["reason"] = "Waiting for the daemon to apply the declared directory"
+    if waiting:  # set here; the daemon has not applied yet
+        base["reason"] = "Waiting for the daemon to apply the declared directory"
+        return base
+    if not directory and not row.get("sources"):
         return base
     base.update(
         state=row.get("state") or "none",
