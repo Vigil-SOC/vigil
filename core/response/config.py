@@ -79,7 +79,7 @@ def managed_widening(
             ceiling, key.split(".", 1)[1], declared
         ):
             return None
-    elif requested is None or key_label(key, requested, declared) != "loosen":
+    elif requested is None or _label(key, requested, declared) != "loosen":
         return None
     return (
         f"{key} is managed by {meta.get('file')}:{meta.get('line')} at revision "
@@ -87,6 +87,16 @@ def managed_widening(
         f"change may only narrow it. Change it in the declared directory "
         f"{applied['directory']}."
     )
+
+
+def _label(key: str, requested: Any, declared: Any) -> str:
+    """:func:`key_label`, or the tool rule for ``tools.<server>.<tool>``."""
+    if is_tool_key(key):
+        # Lazy, as core.response.ceiling reads core.response.config at import.
+        from core.intent_tools import tool_label
+
+        return tool_label(key, requested, declared)
+    return key_label(key, requested, declared)
 
 
 def managed_tool_key(

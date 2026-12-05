@@ -40,6 +40,14 @@ from core.response.config import (
     managed_widening,
     settle_pending,
 )
+from core.response.effect_classes import (  # noqa: F401 - re-exported
+    EFFECT_CLASSES,
+    IRREVERSIBLE,
+    READ,
+    READ_UNVERIFIED,
+    REVERSIBLE,
+)
+from core.response.effect_classes import loosens as _loosens
 from core.storage import config_service as config_store
 from core.storage.connection import get_db_session
 from core.storage.models import (
@@ -1599,12 +1607,10 @@ def judge_after_commit(session, before: Optional[str]) -> None:
         event.listen(session, "after_rollback", _judge_after_rollback)
 
 
-# Effect classes, loosest first (#3304). A name with no row is unclassified.
-READ = "read"
-READ_UNVERIFIED = "read_unverified"
-REVERSIBLE = "reversible"
-IRREVERSIBLE = "irreversible"
-EFFECT_CLASSES = (READ, READ_UNVERIFIED, REVERSIBLE, IRREVERSIBLE)
+# Effect classes, loosest first (#3304), and ``loosens`` live in
+# core.response.effect_classes, imported above, so core.intent can read them.
+# Bound here, not at the import: set_workflow_cap's parameter shares the name.
+loosens = _loosens
 # What chat may reach, and what a direct-action call runs without an approval for.
 _READS = frozenset({READ, READ_UNVERIFIED})
 APPROVAL_TOOL = "create_approval_action"
@@ -1810,11 +1816,6 @@ def unattended_refusal(
         f"{tool} is {effect or 'unclassified'} and the autonomy ceiling "
         "does not let a run no person started take it"
     )
-
-
-def loosens(before: Optional[str], after: str) -> bool:
-    """Classifying an unclassified name counts as loosening."""
-    return before is None or EFFECT_CLASSES.index(after) < EFFECT_CLASSES.index(before)
 
 
 def store_tool_class(

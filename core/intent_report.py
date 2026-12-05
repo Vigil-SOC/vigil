@@ -29,10 +29,10 @@ from core.intent import (
     is_tool_key,
     is_workflow_key,
     read_intent,
-    tool_label,
     tool_of_key,
     workflow_label,
 )
+from core.intent_tools import tool_label
 from core.response.ceiling import (
     CONFIDENCE_SWITCHES,
     environment_locks_act,

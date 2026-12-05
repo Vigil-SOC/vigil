@@ -50,11 +50,11 @@ from core.intent import (
     label,
     parse_intent_strict,
     read_revision,
-    tool_label,
     tool_of_key,
     workflow_label,
 )
 from core.intent_report import effective_daemon_config
+from core.intent_tools import tool_label, tools_parser
 from core.response.ceiling import (
     ACT,
     ASSIST,
@@ -404,7 +404,8 @@ def apply_once(directory: Path) -> None:
 
     try:
         declared, lines = parse_intent_strict(
-            content, remote=sources | _remote_servers()
+            content,
+            parse_tools=tools_parser(sources | _remote_servers(), own_tool_names()),
         )
     except IntentRejected as exc:
         if retry:  # the revision applied before; what makes it parse now is not its own
