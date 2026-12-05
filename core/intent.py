@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from core.config import REPO_ROOT, get_settings
 from core.frontmatter import (
@@ -190,6 +190,12 @@ WORKFLOW_ENTRY_KEYS = ("tier", "floor", "bar", "max_priority")
 # A declared cap (#5771) is one of these; ranked by SEVERITY_BANDS in the ceiling.
 WORKFLOW_CAPS = ("low", "medium", "high", "critical")
 
+# Outside tools' classes and bindings (#5811): ``tools: {<server>: {<tool>:
+# {class, binding?, definition_hash?}}}``, one managed key ``tools.<server>.<tool>``
+# per entry, keyed as ``core/integrations/bindings.yaml`` is.
+TOOLS = "tools"
+TOOL_ENTRY_KEYS = ("class", "binding", "definition_hash")
+
 # Enforced mode (VIGIL_INTENT_DIR): the directory holds INTENT.md and this
 # marker, whose first line names the revision.
 INTENT_FILE_NAME = "INTENT.md"
@@ -273,6 +279,7 @@ def read_intent(path: Optional[Path] = None) -> Optional[Dict[str, Any]]:
         return None
     front = dict(front)
     front.pop(WORKFLOWS, None)  # enforced mode only (VIGIL_INTENT_DIR)
+    front.pop(TOOLS, None)
     declared = _flatten(front)
     _drop_retired(declared, path)
     for key in sorted(set(declared) - set(FIELDS_BY_KEY)):
@@ -298,13 +305,19 @@ def _drop_retired(declared: Dict[str, Any], where: Any) -> None:
 
 
 def parse_intent_strict(
-    content: str, name: str = INTENT_FILE_NAME
+    content: str,
+    name: str = INTENT_FILE_NAME,
+    parse_tools: Optional[Callable[[Any, Dict[str, int], str], Dict[str, Any]]] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, int]]:
     """Declared values and the line each key is on, or :class:`IntentRejected`.
 
     Enforced mode: unlike :func:`read_intent`, an unknown key or a value of the
     wrong type rejects the whole file instead of being dropped. A retired key
-    (:data:`RETIRED_KEYS`) is dropped with one warning instead.
+    (:data:`RETIRED_KEYS`) is dropped with one warning instead. ``parse_tools``
+    reads the ``tools`` section (``core.intent_tools.tools_parser``); without
+    it, a section that names a tool rejects the file. It is passed in because
+    the tool rules reach the ceiling and bindings, which this module must not
+    import (import-linter: core.ingestion reaches core.intent).
     """
     try:
         front, _ = split_frontmatter(content)
@@ -318,6 +331,13 @@ def parse_intent_strict(
     lines = frontmatter_key_lines(content)
     front = dict(front)
     workflows = _parse_workflows(front.pop(WORKFLOWS, None), lines, name)
+    section = front.pop(TOOLS, None)
+    if parse_tools is not None:
+        tools = parse_tools(section, lines, name)
+    elif section in (None, {}):
+        tools = {}
+    else:
+        raise IntentRejected(name, lines.get(TOOLS), "tools: read by the applier only")
     declared = _flatten(front)
     _drop_retired(declared, name)
     for key in sorted(declared, key=lambda k: lines.get(k, 0)):
@@ -340,6 +360,7 @@ def parse_intent_strict(
                 name, lines.get(key), f"{key}: {value!r} is outside {low:g}..{high:g}"
             )
     declared.update(workflows)
+    declared.update(tools)
     return declared, {k: lines.get(k, 1) for k in declared}
 
 
@@ -470,6 +491,20 @@ def is_workflow_key(key: str) -> bool:
     return key.startswith(f"{WORKFLOWS}.")
 
 
+def is_tool_key(key: str) -> bool:
+    return key.startswith(f"{TOOLS}.")
+
+
+def tool_key(server: str, tool: str) -> str:
+    return f"{TOOLS}.{server}.{tool}"
+
+
+def tool_of_key(key: str) -> Tuple[str, str]:
+    """``(server, tool)`` of ``tools.<server>.<tool>``; a tool name may hold dots."""
+    _, server, tool = key.split(".", 2)
+    return server, tool
+
+
 def _entry_bar(entry: Optional[Mapping[str, Any]]) -> Optional[float]:
     """An entry's bar as a float, or None when it has none; as ``workflow_bar`` reads it."""
     bar = (entry or {}).get("bar")
@@ -542,7 +577,8 @@ def workflow_label(
 
 
 def key_label(key: str, declared: Any, effective: Any) -> str:
-    """:func:`label` for a scalar key, :func:`workflow_label` for ``workflows.<id>``."""
+    """:func:`label` for a scalar key, :func:`workflow_label` for ``workflows.<id>``,
+    ``tools.<server>.<tool>`` is :func:`core.intent_tools.tool_label`'s."""
     if is_workflow_key(key):
         return workflow_label(declared, effective)
     return label(FIELDS_BY_KEY[key].rule, declared, effective)

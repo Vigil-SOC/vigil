@@ -24,6 +24,31 @@ function showFlow(value: unknown): string {
   return entry.tier === 'assist' ? `Assist${rest}` : JSON.stringify(value)
 }
 
+const isTool = (row: IntentRow) => row.key.startsWith('tools.')
+
+/** A tool entry as the console says it: "reversible · identity_lookup · pin 1a2b3c4d", "read · binds nothing". */
+function showTool(value: unknown): string {
+  if (value == null || typeof value !== 'object') return '—'
+  const entry = value as { class?: string | null; binding?: Record<string, unknown> | null; definition_hash?: string | null }
+  const parts = [entry.class ?? 'unclassified']
+  if ('binding' in entry) {
+    const b = entry.binding
+    parts.push(
+      b == null
+        ? 'shipped binding'
+        : b.emulation
+          ? 'emulator'
+          : typeof b.capability === 'string'
+            ? b.capability
+            : typeof b.act === 'string'
+              ? `carries ${b.act}`
+              : 'binds nothing',
+    )
+  }
+  if ('definition_hash' in entry) parts.push(entry.definition_hash ? `pin ${entry.definition_hash.slice(0, 8)}` : 'no pin')
+  return parts.join(' · ')
+}
+
 function show(value: unknown): string {
   if (typeof value === 'boolean' || typeof value === 'number') return String(value)
   if (typeof value === 'string') return value
@@ -122,7 +147,7 @@ export default function IntentReportCard({
   const pending = report.pending ?? []
   const pendingRows = report.rows?.filter((r) => r.pending) ?? []
   const skipped = report.skipped ?? []
-  const value = (row: IntentRow, v: unknown) => (isFlow(row) ? showFlow(v) : show(v))
+  const value = (row: IntentRow, v: unknown) => (isFlow(row) ? showFlow(v) : isTool(row) ? showTool(v) : show(v))
   const onDisk = report.revision_on_disk
   const accept = () => {
     if (!report.revision) return
@@ -167,7 +192,7 @@ export default function IntentReportCard({
       )}
       {pending.length > 0 && (
         <div className="flex flex-wrap items-center gap-2.5 mb-3">
-          <span className="text-sm text-tx-2">
+          <span className="text-sm text-tx-2 min-w-0 [overflow-wrap:anywhere]">
             {pending.length === 1 ? 'A loosening waits' : `${pending.length} loosenings wait`} for a person:{' '}
             <span className="mono">{pending.join(', ')}</span>
           </span>
@@ -183,8 +208,8 @@ export default function IntentReportCard({
           <span style={{ color: 'var(--fair)' }}>Not applied here:</span>
           <ul className="mt-1">
             {skipped.map((s) => (
-              <li key={s.id}>
-                <span className="mono">workflows.{s.id}</span> (line {s.line ?? '?'}): {s.reason}
+              <li key={s.key ?? s.id}>
+                <span className="mono">{s.key ?? `workflows.${s.id}`}</span> (line {s.line ?? '?'}): {s.reason}
               </li>
             ))}
           </ul>
@@ -216,8 +241,9 @@ export default function IntentReportCard({
                     </span>
                   )}
                 </td>
-                <td className="mono">{value(row, row.declared)}</td>
-                <td className="mono">{value(row, row.effective)}</td>
+                {/* A tool entry's parts wrap, so the row's status stays in view. */}
+                <td className={isTool(row) ? 'mono whitespace-normal' : 'mono'}>{value(row, row.declared)}</td>
+                <td className={isTool(row) ? 'mono whitespace-normal' : 'mono'}>{value(row, row.effective)}</td>
                 <td>{row.source}</td>
                 <td>{row.label}</td>
                 {managed && (

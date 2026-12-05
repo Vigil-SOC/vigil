@@ -87,6 +87,24 @@ confidence:
 #     full-investigation: {tier: act, floor: 85, bar: 0.6, max_priority: medium}
 #     triage-deep-dive: {tier: assist}
 workflows: {}
+
+# Each outside tool's effect class and binding, keyed by server and then the
+# server's own tool name, as core/integrations/bindings.yaml keys them. Applied
+# only from a declared directory; observe mode ignores this section. class is
+# read, read_unverified, reversible or irreversible; binding, optional, is the
+# PUT /api/v1/autonomy/tools/{name} binding ({} binds nothing; left out, the
+# shipped binding, as null puts it back there); definition_hash
+# is required on a remote server's tool and refused on any other. Server vigil
+# and Vigil's own tools take no class. A tool not listed follows the console.
+# For example:
+#   tools:
+#     acme:
+#       lookup_user:
+#         class: read
+#         binding: {capability: identity_lookup}
+#         definition_hash: 3f1c...   # 64 hex, the tool's definition_hash in Settings
+#       disable_user: {class: irreversible, definition_hash: 9ab2...}
+tools: {}
 ---
 
 # Daemon intent
@@ -163,6 +181,40 @@ a `floor` on Assist, a `bar` that is not a number from 0 to 1 (`true`, `"0.5"`
 and `null` included), a `max_priority` that is not low, medium, high or
 critical (`unknown`, a number and `null` included) or any other key in an entry
 rejects the revision.
+
+The `tools` section sets each listed outside tool's effect class, binding and,
+for a remote server's tool, the definition hash its class was given against:
+
+```yaml
+tools:
+  acme:                                  # the server (a sources/ name, or a catalogue server)
+    lookup_user:                         # its own tool name; Vigil lists it as acme_lookup_user
+      class: read
+      binding: {capability: identity_lookup}
+      definition_hash: 3f1c…             # 64 hex, as Settings › Outside tools shows it
+    disable_user:
+      class: irreversible
+      binding: {}                        # binds nothing; left out, the shipped binding
+      definition_hash: 9ab2…
+```
+
+The rule is the one the console's tool route applies. A first class or a
+looser one, a binding that binds something (or puts back a shipped one that
+does), and a definition hash other than the pinned one each loosen, and an
+entry that loosens in any part waits whole for a person's accept; a stricter
+class or `binding: {}` is written on the next poll as `system`. The accept
+writes the class, binding and pin under the person's name with the usual trail
+entries. The pin is the declared hash: when the definition the server lists
+does not hash to it, the tool is withdrawn on its next listing until the file
+or a person classifies it again. A tool of a source not yet accepted is listed
+as skipped and applies on the first poll after the source is accepted. From
+the console, a change that widens a managed tool (a looser class, a binding to
+a capability or carrier the file does not declare) is refused with 409 naming
+`INTENT.md` and the line; a stricter class is stored and stands until a commit
+changes that entry. A `class` that is not an effect class, a binding the route
+would refuse, a missing or malformed `definition_hash` on a remote server's
+tool or one on any other, server `vigil`, a Vigil tool's name or any other key
+in an entry rejects the revision.
 
 A folder with no `INTENT.md` reads intent as `degraded` (the last applied
 revision stays), and an `INTENT.md` whose front matter is empty declares

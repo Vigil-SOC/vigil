@@ -2136,9 +2136,13 @@ def get_site_context() -> str:
     applied files' text, and the latest Day 1 Report's site checks and item
     states. ``agents`` lists every AI agent declared or sighted: state (seen,
     unobserved: declared with no Sighting, never clean; undeclared: sighted
-    with no declaration), owners, declared identities and MCP servers, first
-    and last seen, and open Findings; ``agents_dropped`` counts undeclared
-    agents past the cap. Read only; a change is a commit."""
+    with no declaration), owners, declared identities, MCP servers and grant
+    patterns, first and last seen, and open Findings; ``agents_dropped`` counts
+    undeclared agents past the cap. Each declared agent's ``reach`` lists, per
+    grant source, the grants its identities hold, when read, the parts not
+    read, and the differences from its declared ``grants`` (granted, not
+    declared; declared, not granted), or ``unobserved`` with why; unobserved is
+    never "holds none". Read only; a change is a commit."""
     from core.site import site_view
 
     try:

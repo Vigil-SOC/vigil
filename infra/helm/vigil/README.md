@@ -297,6 +297,26 @@ secrets:
   existingSecret: vigil-secrets   # carries SOURCE_ACME_TOKEN beside the rest
 ```
 
+### Outside tools in `INTENT.md`
+
+The `tools` section of the declared `INTENT.md` spells each outside tool's
+effect class and binding, so a redeploy or a second install comes up with the
+same tool roles once a person accepts what loosens (Settings › Declared intent,
+or `POST /api/config/intent/accept`). Rules are in the repo's `INTENT.md`.
+
+```yaml
+tools:
+  acme:                       # sources/acme.md, or a catalogue server
+    lookup_user:
+      class: read
+      binding: {capability: identity_lookup}
+      definition_hash: 3f1c…  # required on a remote server's tool
+```
+
+A stricter class applies on the next poll; anything that widens waits for a
+person, and a console change that widens a managed tool answers 409 naming
+`INTENT.md` and the line.
+
 ### Skills in the declared directory
 
 Keep skills in the same checkout (`skills/<name>/SKILL.md`) and point

@@ -18,6 +18,7 @@ type Proposal = Schema<'SiteProposalResponse'>
 type Provenance = Schema<'SiteProposalProvenance'>
 type Question = Schema<'SiteQuestion'>
 type Agent = Schema<'SiteAgent'>
+type Reach = Schema<'SiteAgentReach'>
 
 const SITE_AGENT = { id: 'site_context', name: 'Site context agent' }
 const PROPOSAL_COLOR: Record<string, string> = { open: 'var(--ac)', applied: 'var(--good)', outdated: 'var(--fair)', discarded: 'var(--tx3)' }
@@ -389,11 +390,93 @@ function SiteQuestions({ questions }: { questions: Question[] }) {
   )
 }
 
+const Texts = ({ items, none }: { items?: string[] | null; none: string }) =>
+  items?.length ? <span className="mono text-tx-2">{items.join(', ')}</span> : <span className="text-tx-3">{none}</span>
+
+// A declared agent's grants: the declaration, then per source what is held (#5807).
+// Unobserved reads as a gap, never as "holds none".
+function Grants({ a }: { a: Agent }) {
+  return (
+    <>
+      <span className="text-xs">
+        Grants:{' '}
+        {a.grants == null ? (
+          <span className="text-tx-3">not declared, so held grants are shown and not compared</span>
+        ) : (
+          <Texts items={a.grants} none="none expected" />
+        )}
+      </span>
+      {a.grants_unobserved && (
+        <span className="text-xs" style={{ color: 'var(--fair)' }}>
+          Grants unobserved: {a.grants_unobserved}
+        </span>
+      )}
+      {a.reach?.map((r: Reach) =>
+        r.unobserved ? (
+          <span key={r.source} className="text-xs" style={{ color: 'var(--fair)' }}>
+            {r.label}: grants unobserved: {r.unobserved}
+          </span>
+        ) : (
+          <span key={r.source} className="text-xs flex flex-col gap-0.5 pl-3 border-l border-line">
+            <span>
+              <span className="text-tx">{r.label}</span>
+              {r.fetched_at && <> · read {utcStamp(r.fetched_at)}</>}
+              {r.identities?.length ? (
+                <>
+                  {' '}as <span className="mono">{r.identities.join(', ')}</span>
+                </>
+              ) : null}
+            </span>
+            <span>
+              Held: <Texts items={r.grants} none="none held" />
+            </span>
+            {r.not_read?.length ? (
+              <span style={{ color: 'var(--fair)' }}>
+                Not read: <span className="mono">{r.not_read.join(', ')}</span>
+              </span>
+            ) : null}
+            {r.identities_unread?.length ? (
+              <span style={{ color: 'var(--fair)' }}>
+                Not read for <span className="mono">{r.identities_unread.join(', ')}</span>
+              </span>
+            ) : null}
+            {r.granted_not_declared != null && (
+              <span>
+                Granted, not declared:{' '}
+                {r.granted_not_declared.length ? (
+                  <span className="mono" style={{ color: 'var(--poor)' }}>
+                    {r.granted_not_declared.join(', ')}
+                  </span>
+                ) : (
+                  <span className="text-tx-3">none</span>
+                )}
+              </span>
+            )}
+            {r.declared_not_granted != null && (
+              <span>
+                Declared, not granted:{' '}
+                {r.declared_not_granted.length ? (
+                  <span className="mono" style={{ color: 'var(--fair)' }}>
+                    {r.declared_not_granted.join(', ')}
+                  </span>
+                ) : (
+                  <span className="text-tx-3">{r.not_read?.length || r.identities_unread?.length ? 'none listed, since a part was not read' : 'none'}</span>
+                )}
+              </span>
+            )}
+          </span>
+        ),
+      )}
+    </>
+  )
+}
+
 // Declared and sighted agents, computed on read from kept Sightings (#5660).
-function Agents({ agents, dropped, unread }: { agents: Agent[]; dropped: number; unread?: string | null }) {
+function Agents({ agents, dropped, unread, grantsUnread }: { agents: Agent[]; dropped: number; unread?: string | null; grantsUnread?: string | null }) {
   return (
     <Group title="Agents" count={agents.length} empty={unread ? `${unread}.` : 'None declared or seen.'}>
       {unread && <li className="text-xs" style={{ color: 'var(--fair)' }}>{unread}; the declared agents show without a state.</li>}
+      {grantsUnread && <li className="text-xs" style={{ color: 'var(--fair)' }}>{grantsUnread}; the declared agents show without their held grants.</li>}
       {agents.map((a) => (
         <Item
           key={a.file ? `${a.file}:${a.line}` : a.keys?.[0] ?? a.name}
@@ -428,6 +511,7 @@ function Agents({ agents, dropped, unread }: { agents: Agent[]; dropped: number;
               {' · '}MCP servers: {a.mcp_servers?.length ? <span className="mono text-tx-2">{a.mcp_servers.join(', ')}</span> : <span className="text-tx-3">none declared</span>}
             </span>
           )}
+          {a.file && <Grants a={a} />}
           <span>
             Owner: <Owners owners={a.owners} />
           </span>
@@ -590,7 +674,7 @@ export default function SiteContextCard({
         />
       )}
       <SiteQuestions questions={site.site_questions ?? []} />
-      <Agents agents={site.agents ?? []} dropped={site.agents_dropped ?? 0} unread={site.agents_unread} />
+      <Agents agents={site.agents ?? []} dropped={site.agents_dropped ?? 0} unread={site.agents_unread} grantsUnread={site.grants_unread} />
       <DiscardDialog
         open={discarding}
         onClose={() => setDiscarding(false)}
