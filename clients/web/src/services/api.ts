@@ -2894,6 +2894,8 @@ export type TriageVerdict =
     }
   | { state: 'failed'; error: string }
   | { state: 'none' }
+  /** Not triaged on purpose: a storm member while AutoOps was on (#5778). */
+  | { state: 'skipped'; reason: 'storm'; skipped_at: string | null }
 
 export interface TriageSource {
   data_source: string
