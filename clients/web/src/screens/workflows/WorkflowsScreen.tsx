@@ -25,7 +25,7 @@ import type { ConsoleScreenProps } from '../../shared/types'
 import { Cost, fmtOver } from '../../shared/cost'
 import { STOP_CAUSES, stopCauseOf } from '../../shared/stopCause'
 import { StopLine } from '../../shared/StopLine'
-import { COMMANDS, LIVE_COMMANDS } from '../../shell/commandBarModel'
+import { COMMANDS, LIVE_COMMANDS, useAgentCommands, type LiveCommand } from '../../shell/commandBarModel'
 import { WatchRun } from './WatchRun'
 import { decisionRows, type DecisionRow, type V3Move, type V3Query } from './decisionRows'
 import { openSections, shortLabel, type OpenItem, type V3OpenRef, type V3Question } from './openQuestions'
@@ -91,6 +91,8 @@ export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenP
   const workflows = useWorkflows()
   const agents = useAgents()
   const skills = useSkills()
+  // read again on each tab change, so a command given on the Agents tab is listed here
+  const agentCommands = useAgentCommands(tab)
   // ?run=<id> opens one run in place of the catalog, so a case activity can deep-link to it.
   const runId = searchParams.get('run')
   const saveDraft = () => workflowApi.createCustom(draftPayload(drafted!.draft)).then(() => { setDrafted(null); workflows.reload() })
@@ -101,7 +103,7 @@ export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenP
     ['workflows', 'Workflows', count(workflows)],
     ['agents', 'Agents', count(agents)],
     ['skills', 'Skills', count(skills)],
-    ['commands', 'Commands', COMMANDS.length],
+    ['commands', 'Commands', COMMANDS.length + agentCommands.length],
   ]
   // the Watch a run page carries its own header, as the board has it; the tab strip comes back with the catalog
   const watching = tab === 'workflows' && runId !== null
@@ -136,7 +138,7 @@ export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenP
       {tab === 'workflows' && !drafted && (runId ? <RunView key={runId} runId={runId} onBack={backToCatalog} /> : <WorkflowCatalog feed={workflows} onCreate={() => setDescribing('')} goSettings={goSettings} />)}
       {tab === 'agents' && <AgentsTab feed={agents} onToggled={workflows.reload} openChat={openChat} />}
       {tab === 'skills' && <SkillsTab feed={skills} workflows={workflows} agents={agents} />}
-      {tab === 'commands' && <CommandsTab />}
+      {tab === 'commands' && <CommandsTab agentCommands={agentCommands} />}
       {describing !== null && <DescribeDialog initial={describing} onClose={() => setDescribing(null)} onDrafted={(description, draft) => { setDescribing(null); setTab('workflows'); setDrafted({ description, draft }) }} />}
     </AgentRowsProvider>
   )
@@ -144,9 +146,9 @@ export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenP
 
 const CMD_GRID = 'grid grid-cols-[150px_minmax(0,2fr)_minmax(0,1.6fr)_170px_56px] gap-3 px-4 min-w-[640px]'
 
-/** The command bar's rows, read from COMMANDS. Later rows are marked and carry
- *  nothing focusable; nothing in the table runs a command. */
-function CommandsTab() {
+/** The command bar's rows, read from COMMANDS and the agents' commands. Later rows
+ *  are marked and carry nothing focusable; nothing in the table runs a command. */
+function CommandsTab({ agentCommands }: { agentCommands: LiveCommand[] }) {
   return (
     <div className="px-[22px] py-5 flex flex-col gap-3">
       <span className="text-xs leading-[1.45] text-[var(--tx2)]">
@@ -161,7 +163,7 @@ function CommandsTab() {
           <span role="columnheader">Arguments</span>
           <span role="columnheader" className="sr-only">Status</span>
         </div>
-        {COMMANDS.map((command) => (
+        {[...COMMANDS, ...agentCommands].map((command) => (
           <div
             key={command.id}
             role="row"

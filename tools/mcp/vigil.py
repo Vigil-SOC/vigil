@@ -1876,6 +1876,18 @@ def save_agent(agent_id: str, manifest: Annotated[str, Field(min_length=1)]) -> 
     )
 
 
+@tool("List commands", reads=True)
+@requires("automation.read")
+def list_commands() -> str:
+    """The console command bar's commands, as GET /api/commands returns them:
+    ``{builtin, agents}``, the built-in names and ``{name, agent_id, agent_name}``
+    for each custom agent's command. Run one with start_run on
+    ``agent-run-<agent_id>``. Read only."""
+    from core.workflows import agent_routes
+
+    return _call(agent_routes.list_commands)
+
+
 @tool("Save an operator skill", destructive=True)
 @requires("automation.write")
 async def save_skill(

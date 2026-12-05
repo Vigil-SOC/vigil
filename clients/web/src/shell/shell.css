@@ -1179,13 +1179,20 @@
     min-width: 0;
   }
 
-  /* a row keeps its command's name; the argument hint gives way */
-  .vg-header .vg-command-hint {
+  /* Home's menu fits the bar it opens under, as the header's does */
+  .vg-command-slot.is-hero .vg-command-menu {
+    min-width: 0;
+  }
+
+  /* a row keeps its command's name, in the header and on Home; the argument hint gives way */
+  .vg-header .vg-command-hint,
+  .vg-command-slot.is-hero .vg-command-hint {
     display: none;
   }
 
   /* the description gives way long before the name, which still ends in … */
-  .vg-header .vg-command-desc {
+  .vg-header .vg-command-desc,
+  .vg-command-slot.is-hero .vg-command-desc {
     flex-shrink: 100;
   }
 }

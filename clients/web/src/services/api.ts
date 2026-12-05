@@ -2196,6 +2196,8 @@ export type InsiderLeads = Required<Schema<'InsiderLeadsBody'>>
 
 export const workflowApi = {
   listAll: () => api.get('/workflows'),
+  /** The command bar's command names: the built-ins, and each custom agent's command that can run. */
+  commands: () => api.get<{ builtin: string[]; agents: { name: string; agent_id: string; agent_name: string }[] }>('/commands'),
   get: (id: string) => api.get(`/workflows/${id}`),
   /** Who runs it, its model, what it may do, where it stops and pauses; a hunt kind adds capabilities and pricing. */
   preflight: (id: string) => api.get(`/workflows/${id}/preflight`),
