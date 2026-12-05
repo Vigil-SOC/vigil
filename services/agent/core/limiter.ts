@@ -28,8 +28,23 @@ const RETRYABLE = new Set([429, 500, 502, 503]);
 // answer the same way every attempt, so they get one extra try rather than three.
 const CEILING = new Set([408, 504]);
 
-export function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+// The longest any one backoff sleeps, jitter included, whatever the server asks for.
+const MAX_BACKOFF_MS = 60_000;
+
+// Ends early when the signal aborts, rejecting with its reason.
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", stop);
+      resolve();
+    }, ms);
+    function stop(): void {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    }
+    if (signal?.aborted) return stop();
+    signal?.addEventListener("abort", stop, { once: true });
+  });
 }
 
 export function statusOf(error: unknown): number | undefined {
@@ -43,12 +58,31 @@ export function unparsedCall(error: unknown): boolean {
   return statusOf(error) === 500 && error instanceof Error && error.message.includes("error parsing tool call");
 }
 
+// The SDK hands a Web Headers; older callers a plain object in any key casing.
+function headerValue(headers: unknown, name: string): string | undefined {
+  if (headers === null || typeof headers !== "object") return undefined;
+  const get = (headers as { get?: unknown }).get;
+  if (typeof get === "function") return (get.call(headers, name) as string | null) ?? undefined;
+  const key = Object.keys(headers).find((k) => k.toLowerCase() === name);
+  const value = key === undefined ? undefined : (headers as Record<string, unknown>)[key];
+  return typeof value === "string" ? value : undefined;
+}
+
+const DECIMAL = /^\d+(\.\d+)?$/;
+
+// retry-after-ms first, then Retry-After as seconds or an HTTP date. Anything unreadable
+// falls through; undefined leaves the caller its own exponential backoff.
 function retryAfterMs(error: unknown): number | undefined {
-  const headers = (error as { headers?: Record<string, string> }).headers;
-  const raw = headers?.["retry-after"];
-  if (raw === undefined) return undefined;
-  const seconds = Number(raw);
-  return Number.isFinite(seconds) ? seconds * 1000 : undefined;
+  const headers = (error as { headers?: unknown }).headers;
+  const ms = headerValue(headers, "retry-after-ms")?.trim();
+  if (ms !== undefined && DECIMAL.test(ms)) return Number(ms);
+  const raw = headerValue(headers, "retry-after")?.trim();
+  if (raw === undefined || raw === "") return undefined;
+  if (DECIMAL.test(raw)) return Number(raw) * 1000;
+  // Only a date may get here: a signed or hex number is neither seconds nor a date.
+  if (/^[+-]?\d/.test(raw)) return undefined;
+  const at = Date.parse(raw);
+  return Number.isFinite(at) ? Math.max(at - Date.now(), 0) : undefined;
 }
 
 // Continuous-refill token bucket. A request larger than the whole bucket is
@@ -111,6 +145,8 @@ export class Limiter {
     let lastError: unknown;
     let blind = 0;
     for (let attempt = 0; attempt < this.attempts; attempt += 1) {
+      // A run cancelled during the backoff ends with its own reason, not the last failure.
+      signal?.throwIfAborted();
       try {
         return await call();
       } catch (error) {
@@ -134,9 +170,9 @@ export class Limiter {
           log.error("model call failed, giving up", { status, attempts: this.attempts, ...errorFields(error) });
           break;
         }
-        const backoff = retryAfterMs(error) ?? 2 ** attempt * 500;
+        const backoff = Math.min(retryAfterMs(error) ?? 2 ** attempt * 500, MAX_BACKOFF_MS);
         log.warn("model call failed, retrying", { status, attempt: attempt + 1, attempts: this.attempts, backoff_ms: backoff, ...errorFields(error) });
-        await sleep(backoff + Math.random() * 250);
+        await sleep(Math.min(backoff + Math.random() * 250, MAX_BACKOFF_MS), signal);
       }
     }
     throw lastError;
