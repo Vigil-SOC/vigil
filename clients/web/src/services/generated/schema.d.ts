@@ -12377,7 +12377,11 @@ export interface components {
             /** Services */
             services: string[];
         };
-        /** BindingBody */
+        /**
+         * BindingBody
+         * @description A binding as ``PUT /api/v1/autonomy/tools/{name}`` and INTENT.md's
+         *     ``tools`` section spell it.
+         */
         BindingBody: {
             /** Act */
             act?: string | null;
@@ -16556,11 +16560,14 @@ export interface components {
         };
         /**
          * IntentSkipped
-         * @description A declared ``workflows.<id>`` this install could not apply, and why.
+         * @description A declared ``workflows.<id>`` or ``tools.<server>.<tool>`` this install
+         *     could not apply, and why.
          */
         IntentSkipped: {
             /** Id */
             id: string;
+            /** Key */
+            key?: string | null;
             /** Line */
             line?: number | null;
             /** Reason */
