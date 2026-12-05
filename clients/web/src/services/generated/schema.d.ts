@@ -19442,6 +19442,10 @@ export interface components {
             finding_ids?: string[];
             /** First Seen */
             first_seen?: string | null;
+            /** Grants */
+            grants?: string[] | null;
+            /** Grants Unobserved */
+            grants_unobserved?: string | null;
             /** Identities */
             identities?: string[];
             /** Keys */
@@ -19461,10 +19465,36 @@ export interface components {
             open_findings: number;
             /** Owners */
             owners?: components["schemas"]["SiteOwnerRef"][];
+            /** Reach */
+            reach?: components["schemas"]["SiteAgentReach"][];
             /** Selectors */
             selectors?: string[];
             /** State */
             state?: string | null;
+        };
+        /**
+         * SiteAgentReach
+         * @description What a declared agent's identities hold on one grant source (#5807).
+         */
+        SiteAgentReach: {
+            /** Declared Not Granted */
+            declared_not_granted?: string[] | null;
+            /** Fetched At */
+            fetched_at?: string | null;
+            /** Granted Not Declared */
+            granted_not_declared?: string[] | null;
+            /** Grants */
+            grants?: string[];
+            /** Identities */
+            identities?: string[];
+            /** Label */
+            label: string;
+            /** Not Read */
+            not_read?: string[];
+            /** Source */
+            source: string;
+            /** Unobserved */
+            unobserved?: string | null;
         };
         /** SiteBlindSpot */
         SiteBlindSpot: {
@@ -19503,6 +19533,8 @@ export interface components {
             directory?: string | null;
             /** Files */
             files?: components["schemas"]["SiteFile"][];
+            /** Grants Unread */
+            grants_unread?: string | null;
             /** Hash */
             hash?: string | null;
             /** Owners */
