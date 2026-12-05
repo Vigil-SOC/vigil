@@ -20699,6 +20699,10 @@ export interface components {
             finished_at?: string | null;
             /** Grounded */
             grounded?: unknown | null;
+            /** Guide Answered */
+            guide_answered?: unknown | null;
+            /** Guide Questions */
+            guide_questions?: unknown | null;
             /** Handoffs */
             handoffs?: components["schemas"]["TerminalHandoff"][];
             /** Outcome */
