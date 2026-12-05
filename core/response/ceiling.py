@@ -1824,11 +1824,15 @@ def store_tool_class(
     after: str,
     actor: str,
     pin: Optional[dict] = None,
+    pin_hash: Optional[str] = None,
 ) -> None:
     """Write one class and its trail entry in the caller's transaction.
 
     ``pin`` is the definition a person classified against: it is pinned and any
     withdrawal is cleared. Without it the pin and a withdrawal stay as they are.
+    ``pin_hash`` pins a declared hash instead (#5811): ``pin`` is kept as the
+    pinned definition only when it hashes to it, so ``check_pins`` withdraws the
+    tool on the first listing that does not match.
     """
     from core.auth import trail_events
 
@@ -1841,7 +1845,14 @@ def store_tool_class(
         row.classified_by = actor
         row.classified_at = utcnow()
     digest = None
-    if pin is not None:
+    if pin_hash is not None:
+        held = (
+            pin if pin is not None and tool_definition_hash(pin) == pin_hash else None
+        )
+        row.pinned_definition, row.pinned_hash = held, pin_hash
+        row.changed_definition = None
+        digest = pin_hash
+    elif pin is not None:
         digest = tool_definition_hash(pin)
         row.pinned_definition, row.pinned_hash = pin, digest
         row.changed_definition = None
@@ -1855,8 +1866,28 @@ def store_tool_class(
         class_after=after,
         definition_hash=digest,
     )
-    if pin is not None:
+    if digest is not None:
         _refresh_pins_after_commit(session)
+
+
+def tool_row_state(row: Optional[ToolEffectClass]) -> dict[str, Any]:
+    """A class row as INTENT.md's ``tools`` entries are compared with it: the
+    class in force (None when unclassified or withdrawn), the stored binding
+    (None: the shipped one) and the pinned hash."""
+    if row is None:
+        return {
+            "class": None,
+            "binding": None,
+            "definition_hash": None,
+            "withdrawn": False,
+        }
+    withdrawn = row.changed_definition is not None
+    return {
+        "class": None if withdrawn else row.effect_class,
+        "binding": row.binding,
+        "definition_hash": row.pinned_hash,
+        "withdrawn": withdrawn,
+    }
 
 
 def store_tool_binding(

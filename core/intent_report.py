@@ -26,13 +26,17 @@ from core.intent import (
     effective_values,
     format_rows,
     intent_file,
+    is_tool_key,
     is_workflow_key,
     read_intent,
+    tool_label,
+    tool_of_key,
     workflow_label,
 )
 from core.response.ceiling import (
     CONFIDENCE_SWITCHES,
     environment_locks_act,
+    tool_row_state,
     try_read_stored_ceiling,
 )
 from core.response.config import applied_intent
@@ -232,6 +236,69 @@ def _workflow_row(
     }
 
 
+def _tool_states(keys: List[str]) -> Optional[Dict[str, Dict[str, Any]]]:
+    """Each managed tool's class row as :func:`tool_row_state` reads it, by
+    key; None when the store could not be read."""
+    if not keys:
+        return {}
+    from sqlalchemy import select
+
+    from core.integrations.bindings import catalogue_name
+    from core.storage.models import ToolEffectClass
+    from core.storage.unit_of_work import unit_of_work
+
+    names = {catalogue_name(*tool_of_key(k)): k for k in keys}
+    try:
+        with unit_of_work() as session:
+            rows = session.scalars(
+                select(ToolEffectClass).where(ToolEffectClass.tool_name.in_(names))
+            ).all()
+            found = {r.tool_name: tool_row_state(r) for r in rows}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Tool classes not read for the intent report: %s", exc)
+        return None
+    return {k: found.get(n) or tool_row_state(None) for n, k in names.items()}
+
+
+def _tool_row(
+    key: str,
+    meta: Dict[str, Any],
+    states: Optional[Dict[str, Dict[str, Any]]],
+    listed: set,
+) -> Dict[str, Any]:
+    """One managed ``tools.<server>.<tool>``: the declared entry beside its class row."""
+    declared = meta.get("declared") or {}
+    have = states.get(key) if states is not None else None
+    if have is None:  # store unread: say nothing about it
+        effective: Any = None
+        verdict = "unknown"
+    else:
+        effective = {part: have[part] for part in declared}
+        verdict = tool_label(key, declared, have)
+    pending = key in listed and verdict != "same"
+    drift = verdict not in ("same", "unknown") and not pending
+    return {
+        "key": key,
+        "declared": declared,
+        "effective": effective,
+        "source": "db" if have and have["class"] else "default",
+        "label": verdict,
+        "managed": True,
+        "file": meta.get("file"),
+        "line": meta.get("line"),
+        "revision": meta.get("revision"),
+        "drift": drift,
+        "drift_reason": (
+            ("withdrawn" if have and have["withdrawn"] else "narrowed locally")
+            if drift
+            else None
+        ),
+        "pending": pending,
+        "env_ignored": False,
+        "env_value": None,
+    }
+
+
 def intent_body() -> Dict[str, Any]:
     """The report body. Observe mode (no directory) leaves the managed fields empty."""
     applied = applied_intent(fresh=True)
@@ -260,8 +327,13 @@ def intent_body() -> Dict[str, Any]:
 
     flow_rows = [_workflow_row(k, m, loaded, listed) for k, m in flows.items()]
     flow_rows.sort(key=lambda r: r["line"] or 0)
+    tools = sorted(
+        (k for k in keys if is_tool_key(k)), key=lambda k: keys[k].get("line") or 0
+    )
+    states = _tool_states(tools)
+    tool_rows = [_tool_row(k, keys[k], states, listed) for k in tools]
     pending = [r.key for r in rows or [] if still_pending(r)] + [
-        r["key"] for r in flow_rows if r["pending"]
+        r["key"] for r in flow_rows + tool_rows if r["pending"]
     ]
     state = managed.get("state")
     rejected = managed.get("rejected") or None
@@ -297,7 +369,8 @@ def intent_body() -> Dict[str, Any]:
     return {
         "path": str(report_path()),
         "readable": rows is not None,
-        "rows": [row(r) for r in rows or []] + (flow_rows if rows is not None else []),
+        "rows": [row(r) for r in rows or []]
+        + (flow_rows + tool_rows if rows is not None else []),
         "revision": managed.get("revision"),
         "state": state,
         "reason": managed.get("reason"),

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 from core.config import Settings, get_settings
-from core.intent import is_workflow_key, key_label
+from core.intent import is_tool_key, is_workflow_key, key_label, tool_key, tool_of_key
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +87,29 @@ def managed_widening(
         f"change may only narrow it. Change it in the declared directory "
         f"{applied['directory']}."
     )
+
+
+def managed_tool_key(
+    name: str, server: Optional[str], applied: Optional[Dict[str, Any]] = None
+) -> Optional[str]:
+    """The ``tools.<server>.<tool>`` key INTENT.md manages ``name`` under, or None.
+
+    ``server`` is the one the registry lists the tool under; with none (its
+    server is not connected), a managed key whose catalogue name is ``name``.
+    """
+    applied = applied_intent(fresh=True) if applied is None else applied
+    if not applied.get("directory"):
+        return None
+    keys = applied.get("keys") or {}
+    if server:
+        key = tool_key(server, name[len(server) + 1 :])
+        return key if name.startswith(f"{server}_") and key in keys else None
+    for key in keys:
+        if is_tool_key(key):
+            srv, tool = tool_of_key(key)
+            if f"{srv}_{tool}" == name:
+                return key
+    return None
 
 
 def _fleet_raises(ceiling: Any, workflow_id: str, declared: Dict[str, Any]) -> bool:

@@ -49,6 +49,7 @@ from core.response.ceiling import (
     tool_definition_hash,
     update_ceiling,
 )
+from core.response.config import managed_tool_key, managed_widening
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.storage.models import ToolEffectClass, User
 
@@ -350,38 +351,6 @@ async def post_release_action(
 EffectClass = Literal["read", "read_unverified", "reversible", "irreversible"]
 
 
-class BindingBody(BaseModel):
-    # One of GET /capabilities; null or omitted binds nothing.
-    capability: Optional[str] = None
-    # Beside a capability: how entity facts reads the tool (#5422,
-    # docs/entity-facts.md). Omitted on a tool shipped with one keeps the shipped;
-    # null reads no facts from it.
-    facts: Optional[Dict[str, Any]] = None
-    # True binds the tool as an emulator (#5315), as capability "emulation" does.
-    # A tool has one binding: not with another capability.
-    emulation: Optional[bool] = None
-    # An act carrier on the act tool's own row (#5313, docs/acts.md): the act
-    # kind, then the parts that act needs. Its tools are bare names of the
-    # tool's own server; a reading is {read: [{field, map}], default}.
-    act: Optional[str] = None
-    carrier: Optional[str] = None
-    id_arg: Optional[str] = None
-    note_arg: Optional[str] = None
-    lookup: Optional[str] = None
-    lookup_arg: Optional[str] = None
-    address_arg: Optional[str] = None
-    rows: Optional[str] = None
-    id: Optional[str] = None
-    name: Optional[str] = None
-    state: Optional[Dict[str, Any]] = None
-    takes: Optional[List[str]] = None
-    act_state: Optional[Dict[str, Any]] = None
-    state_read: Optional[Dict[str, Any]] = None
-    read_state: Optional[Dict[str, Any]] = None
-    undo: Optional[str] = None
-    undo_from: Optional[str] = None
-
-
 class ToolClassBody(BaseModel):
     # Required for a tool with no class yet (or withdrawn); omitted keeps the class.
     effect_class: Optional[EffectClass] = None
@@ -393,7 +362,7 @@ class ToolClassBody(BaseModel):
     # leaves it; null puts the shipped binding back; {} binds nothing;
     # {"capability": name} or {"act": kind, ...} binds it;
     # {"emulation": true} binds it as an emulator.
-    binding: Optional[BindingBody] = None
+    binding: Optional[bindings.BindingBody] = None
 
 
 class ToolBinding(BaseModel):
@@ -516,13 +485,6 @@ def list_capabilities() -> List[str]:
     return list(bindings.BINDABLE)
 
 
-def _binding_loosens(name: str, after: Optional[dict]) -> bool:
-    """Binding something loosens; {} clears; null loosens when the file binds it."""
-    if after is None:
-        return name in bindings.shipped()
-    return bool(after)
-
-
 def _exposed(registry: MCPRegistry) -> set[str]:
     """Outside tool names the connected servers offer now."""
     own = own_tool_names()
@@ -578,17 +540,31 @@ def put_tool_class(
         )
     bind_before = row.binding if row is not None else None
     bind_after = bind_before
-    if "binding" in body.model_fields_set:
-        bind_after = _requested_binding(name, body.binding, bind_before, registry)
-    reclass = after != before
-    rebind = bind_after != bind_before
-    if rebind:
-        _refuse_clash(name, bind_after)
+    listed = registry.tool_servers()
+    try:
+        if "binding" in body.model_fields_set:
+            shipped = bindings.shipped().get(name)
+            server = (
+                listed.get(name)
+                or (bind_before or {}).get("server")
+                or (shipped.server if shipped else None)
+            )
+            bind_after = bindings.requested_binding(name, body.binding, server, listed)
+        reclass = after != before
+        rebind = bind_after != bind_before
+        if rebind:
+            bindings.refuse_clash(name, bind_after)
+    except bindings.Unbound as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except bindings.InvalidBinding as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not reclass and not rebind:
         return _entry(row, name, held, remote)
     machine = is_machine_request(current_user)
+    # Only a person pins: a machine's tightening leaves the pin, and a withdrawal.
+    pin = current if (withdrawn or _server(name, remote)) and not machine else None
     if (reclass and loosens(before, after)) or (
-        rebind and _binding_loosens(name, bind_after)
+        rebind and bindings.binding_loosens(name, bind_after)
     ):
         deny_unless(current_user.user_id, "ai_autonomy.write", session)
         if machine:
@@ -607,6 +583,19 @@ def put_tool_class(
             raise HTTPException(status_code=409, detail="Stopped: resume first")
     else:
         deny_unless(current_user.user_id, "ai_autonomy.stop", session)
+    # A tool INTENT.md names (#5811): a local change may only narrow it.
+    key = managed_tool_key(name, listed.get(name))
+    if key:
+        requested: Dict[str, Any] = {}
+        if reclass:
+            requested["class"] = after
+            if pin is not None:
+                requested["definition_hash"] = tool_definition_hash(pin)
+        if rebind:
+            requested["binding"] = bind_after
+        refused = managed_widening(key, requested)
+        if refused:
+            raise HTTPException(status_code=409, detail=refused)
     shown = "definition_hash" in body.model_fields_set
     if shown and ((current and tool_definition_hash(current)) != body.definition_hash):
         raise HTTPException(
@@ -617,114 +606,9 @@ def put_tool_class(
                 "definition_hash": tool_definition_hash(current) if current else None,
             },
         )
-    # Only a person pins: a machine's tightening leaves the pin, and a withdrawal.
     actor = current_user.principal_id
     if reclass:
-        pin = current if (withdrawn or _server(name, remote)) and not machine else None
         store_tool_class(session, name, before, after, actor, pin=pin)
     if rebind:
         store_tool_binding(session, name, bind_before, bind_after, actor)
     return _entry(session.get(ToolEffectClass, name), name, held, remote)
-
-
-def _requested_binding(
-    name: str,
-    body: Optional[BindingBody],
-    before: Optional[dict],
-    registry: MCPRegistry,
-) -> Optional[dict]:
-    """The stored form of a requested binding. The server is the one the
-    registry lists the tool under, never split from its name."""
-    if body is None:
-        return None
-    if body.facts is not None and (
-        body.act or body.emulation or body.capability in (None, bindings.EMULATION)
-    ):
-        raise HTTPException(
-            status_code=422,
-            detail="facts, the fact read, goes beside a capability only",
-        )
-    # Sent as null: no fact read, not the shipped one (#5423).
-    no_facts = "facts" in body.model_fields_set and body.facts is None
-    if body.emulation:
-        if body.capability not in (None, bindings.EMULATION) or body.act:
-            raise HTTPException(
-                status_code=422,
-                detail="A tool has one binding: an emulator, a capability or a carrier",
-            )
-        body = BindingBody(capability=bindings.EMULATION)
-    if body.act is None and body.capability is None:
-        return {}
-    try:
-        capability = None if body.act else bindings.validate(body.capability)
-    except bindings.InvalidBinding as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    shipped = bindings.shipped().get(name)
-    listed = registry.tool_servers()
-    server = (
-        listed.get(name)
-        or (before or {}).get("server")
-        or (shipped.server if shipped else None)
-    )
-    if not server:
-        raise HTTPException(
-            status_code=409,
-            detail="Its server is not connected; connect it to bind the tool",
-        )
-    if capability:
-        try:
-            facts = _requested_facts(name, server, body.facts, listed)
-        except bindings.InvalidBinding as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return bindings.stored_form(capability, server, facts, no_facts=no_facts)
-    try:
-        return _requested_carrier(name, server, body, listed)
-    except bindings.InvalidBinding as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-def _requested_facts(
-    name: str, server: str, raw: Optional[Dict[str, Any]], listed: Dict[str, str]
-) -> Optional[dict]:
-    """A fact read as stored, or InvalidBinding naming the part or field refused;
-    every tool it calls its server's own while the server is connected."""
-    found = bindings.fact_read(raw)
-    if found is None:
-        return None
-    if not name.startswith(f"{server}_"):
-        raise bindings.InvalidBinding(f"{name} is not a tool of {server}")
-    connected = server in set(listed.values())
-    for tool in bindings.fact_tools(found, name[len(server) + 1 :]):
-        if connected and listed.get(bindings.catalogue_name(server, tool)) != server:
-            raise bindings.InvalidBinding(f"{tool} is not a tool of {server}")
-    return found
-
-
-def _requested_carrier(
-    name: str, server: str, body: BindingBody, listed: Dict[str, str]
-) -> dict:
-    """An act carrier as stored, or InvalidBinding: every part its act needs,
-    every tool its server's own, and no other carrier of that act there."""
-    if not name.startswith(f"{server}_"):
-        raise bindings.InvalidBinding(f"{name} is not a tool of {server}")
-    raw = body.model_dump(exclude_none=True, exclude={"capability", "emulation"})
-    found = bindings.carrier(raw, server, name[len(server) + 1 :])
-    named = [found["lookup"], found["undo"], (found["state_read"] or {}).get("tool")]
-    # Checked against the server's own list while it is connected.
-    connected = server in set(listed.values())
-    for tool in filter(None, named):
-        if connected and listed.get(bindings.catalogue_name(server, tool)) != server:
-            raise bindings.InvalidBinding(f"{tool} is not a tool of {server}")
-    return {"server": server, **bindings.stored_carrier(found)}
-
-
-def _refuse_clash(name: str, after: Optional[dict]) -> None:
-    """422 when ``name``'s binding after the change, the shipped one put back
-    included, makes a second carrier of one act kind on its server."""
-    rows = bindings.stored(fresh=True)
-    rows.pop(name, None)
-    if after is not None:
-        rows[name] = after
-    clash = bindings.carrier_clash(bindings.merged(rows), involving=name)
-    if clash:
-        raise HTTPException(status_code=422, detail=clash)

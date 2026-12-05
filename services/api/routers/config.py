@@ -2470,9 +2470,12 @@ class IntentDiffRow(BaseModel):
 
 
 class IntentSkipped(BaseModel):
-    """A declared ``workflows.<id>`` this install could not apply, and why."""
+    """A declared ``workflows.<id>`` or ``tools.<server>.<tool>`` this install
+    could not apply, and why."""
 
     id: str
+    # The managed key; set for a tool entry, whose ``id`` is the key too.
+    key: Optional[str] = None
     line: Optional[int] = None
     reason: str
 
@@ -2828,6 +2831,7 @@ class IntentAcceptBody(BaseModel):
 def accept_intent_pending(
     body: IntentAcceptBody,
     current_user: User = Depends(get_current_active_user),
+    registry: Any = Depends(provide_mcp_registry),
 ) -> Dict[str, Any]:
     """Apply the pending loosenings of the applied revision. A person's act.
 
@@ -2858,7 +2862,13 @@ def accept_intent_pending(
     who = current_user.username or str(current_user.user_id)
     try:
         accept_pending(
-            report["pending"], body.revision, body.hash, str(current_user.user_id), who
+            report["pending"],
+            body.revision,
+            body.hash,
+            str(current_user.user_id),
+            who,
+            held=registry.held_definitions(),
+            principal=current_user.principal_id,
         )
     except CeilingRefusal as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc

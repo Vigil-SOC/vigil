@@ -12,10 +12,13 @@ their content hash changes it applies the revision:
   ``orchestrator.settings``, the rest to the ``intent.applied`` row, which
   also records revision, per-key file/line, pending keys and state;
 - a ``workflows.<id>`` this install lacks, or that is not investigate-kind,
-  is listed in ``skipped`` and kept out of ``keys``; the rest applies.
+  is listed in ``skipped`` and kept out of ``keys``; the rest applies;
+- ``tools.<server>.<tool>`` goes to the tool's class row (#5811); one of a
+  source not yet accepted is listed in ``skipped``.
 
 A poll with an unchanged hash writes nothing, so a local narrowing survives
-until a commit changes that key. A missing directory keeps the last applied
+until a commit changes that key. Its one exception: a skipped tool entry whose
+source has since been accepted is applied then. A missing directory keeps the last applied
 revision with state ``degraded``.
 
 The same poll applies ``<dir>/site/*.md`` (:mod:`core.site`) to its own
@@ -34,6 +37,7 @@ from types import MappingProxyType
 from typing import Any, Dict, List, Optional, Set
 
 from core.daemon_config import DaemonConfig
+from core.integrations.bindings import InvalidBinding, catalogue_name, refuse_clashes
 from core.intent import (
     FIELDS_BY_KEY,
     INTENT_FILE_NAME,
@@ -41,10 +45,13 @@ from core.intent import (
     IntentRejected,
     declared_dir,
     effective_values,
+    is_tool_key,
     is_workflow_key,
     label,
     parse_intent_strict,
     read_revision,
+    tool_label,
+    tool_of_key,
     workflow_label,
 )
 from core.intent_report import effective_daemon_config
@@ -59,6 +66,10 @@ from core.response.ceiling import (
     environment_locks_act,
     investigation_model,
     own_tool_names,
+    store_tool_binding,
+    store_tool_class,
+    tool_definition_hash,
+    tool_row_state,
     workflow_entry,
     workflow_evidence,
 )
@@ -77,11 +88,14 @@ from core.sources import (
     SOURCES_APPLIED_KEY,
     SOURCES_DIR_NAME,
     SourceRejected,
+    applied_sources,
     is_accepted,
     parse_sources,
     update_applied,
 )
 from core.storage.config_service import get_config_service
+from core.storage.models import ToolEffectClass
+from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
 from core.workflows.custom_workflow_service import CustomWorkflowService
 from core.workflows.workflows_service import INVESTIGATE_RUN_KIND, WorkflowsService
@@ -260,6 +274,96 @@ def _apply_investigate(
         raise StoreWriteFailed(ORCHESTRATOR_KEY)
 
 
+def _tool_name(key: str) -> str:
+    return catalogue_name(*tool_of_key(key))
+
+
+def _write_tool(
+    session, key: str, want: Dict[str, Any], actor: str, held: Optional[dict] = None
+) -> None:
+    """Write one declared tool entry to its class row, each part with the trail
+    entry its store function records. A changed ``definition_hash`` is pinned
+    as is, beside a definition held for it (``held``, or one the row has)."""
+    name = _tool_name(key)
+    row = session.get(ToolEffectClass, name)
+    have = tool_row_state(row)
+    digest = want.get("definition_hash")
+    repin = digest is not None and digest != have["definition_hash"]
+    if want["class"] != have["class"] or repin:
+        known = [held] + (
+            [row.pinned_definition, row.changed_definition] if row else []
+        )
+        # Only a new pin carries a definition; otherwise the pin stays as it is.
+        pin = (
+            next((d for d in known if d and tool_definition_hash(d) == digest), None)
+            if repin
+            else None
+        )
+        store_tool_class(
+            session,
+            name,
+            have["class"],
+            want["class"],
+            actor,
+            pin=pin,
+            pin_hash=digest if repin else None,
+        )
+    if "binding" in want and want["binding"] != have["binding"]:
+        store_tool_binding(session, name, have["binding"], want["binding"], actor)
+
+
+def _apply_tools(wants: Dict[str, Any], pending: Set[str]) -> None:
+    """Write the tool entries that do not loosen, each labelled against its
+    class row as read now under a row lock, in one transaction."""
+    with unit_of_work() as session:
+        for key, want in wants.items():
+            row = session.get(ToolEffectClass, _tool_name(key), with_for_update=True)
+            verdict = tool_label(key, want, tool_row_state(row))
+            if verdict == "loosen":
+                pending.add(key)
+                continue
+            pending.discard(key)
+            if verdict == "tighten":
+                _write_tool(session, key, want, ACTOR)
+
+
+def _source_names(directory: Path) -> tuple[Set[str], Dict[str, Any]]:
+    """Declared sources: this revision's ``sources/`` stems and the applied
+    row's, with the row ``is_accepted`` reads."""
+    row = applied_sources(fresh=True)
+    names = set(row.get("sources") or {})
+    try:
+        names |= {
+            p.stem
+            for p in (directory / SOURCES_DIR_NAME).iterdir()
+            if p.suffix == ".md"
+        }
+    except OSError:
+        pass  # no sources/, or unreadable: its own poll says so
+    return names, row
+
+
+def _remote_servers() -> Set[str]:
+    """As ``remote_servers()``, but a catalogue that cannot be read fails the
+    poll rather than reading as no remote server, which would reject the file."""
+    from core.integrations.mcp.client import process_mcp_client
+    from core.integrations.mcp.service import MCPService
+
+    service = getattr(process_mcp_client(), "mcp_service", None) or MCPService()
+    return {
+        name
+        for name, server in service.servers.items()
+        if getattr(server, "url", None) or getattr(server, "remote", False)
+    }
+
+
+def _tool_skip(key: str, sources: Set[str], row: Dict[str, Any]) -> Optional[str]:
+    server, _ = tool_of_key(key)
+    if server in sources and not is_accepted(server, row):
+        return f"source {server} is not accepted yet"
+    return None
+
+
 def apply_once(directory: Path) -> None:
     """One poll. Writes only when the directory's content hash changed."""
     row: Dict[str, Any] = (
@@ -275,6 +379,8 @@ def apply_once(directory: Path) -> None:
             _write_row({**base, "state": "degraded", "reason": reason}, reason)
         return
 
+    sources, sources_row = _source_names(directory)
+    retry: Set[str] = set()
     if digest == row.get("hash"):
         if row.get("state") == "degraded":  # back, unchanged: nothing to apply
             rejected = row.get("rejected")
@@ -285,11 +391,25 @@ def apply_once(directory: Path) -> None:
                 else f"revision {row.get('revision')} applied"
             )
             _write_row({**base, "state": state, "reason": reason}, reason)
-        return
+            return
+        # Only a skipped tool entry whose source a person has since accepted.
+        retry = {
+            s["key"]
+            for s in row.get("skipped") or []
+            if is_tool_key(s.get("key") or "")
+            and not _tool_skip(s["key"], sources, sources_row)
+        }
+        if not retry or row.get("state") != "ok":
+            return
 
     try:
-        declared, lines = parse_intent_strict(content)
+        declared, lines = parse_intent_strict(
+            content, remote=sources | _remote_servers()
+        )
     except IntentRejected as exc:
+        if retry:  # the revision applied before; what makes it parse now is not its own
+            logger.warning("intent: retry of skipped tools not parsed: %s", exc)
+            return
         reason = f"revision {revision} rejected: {exc}"
         logger.warning("intent: %s", reason)
         rejected = {
@@ -321,9 +441,13 @@ def apply_once(directory: Path) -> None:
         for key, value in declared.items()
         if key not in previous or previous[key].get("declared") != value
     }
+    # A retry keeps every other skipped entry and considers only its own keys.
+    skipped: List[Dict[str, Any]] = []
+    if retry:
+        changed = {k: v for k, v in changed.items() if k in retry}
+        skipped = [s for s in row.get("skipped") or [] if s.get("key") not in retry]
 
     # Resolved before anything is written: a store error fails the poll whole.
-    skipped: List[Dict[str, Any]] = []
     flows = [k for k in changed if is_workflow_key(k)]
     if flows:
         custom = CustomWorkflowService()
@@ -334,7 +458,10 @@ def apply_once(directory: Path) -> None:
                 skipped.append(
                     {"id": key.split(".", 1)[1], "line": lines[key], "reason": why}
                 )
-    gone = {f"workflows.{s['id']}" for s in skipped}
+    for key in changed:
+        if is_tool_key(key) and (why := _tool_skip(key, sources, sources_row)):
+            skipped.append({"id": key, "key": key, "line": lines[key], "reason": why})
+    gone = {s.get("key") or f"workflows.{s['id']}" for s in skipped}
     pending -= gone
 
     applied_intent(fresh=True)
@@ -342,9 +469,13 @@ def apply_once(directory: Path) -> None:
     act: Dict[str, Any] = {}
     investigate: Dict[str, Any] = {}
     flow_wants: Dict[str, Any] = {}
+    tool_wants: Dict[str, Any] = {}
     for key, want in changed.items():
         group = key.split(".", 1)[0]
         if key in gone:
+            continue
+        if is_tool_key(key):
+            tool_wants[key] = want  # decided under the class row's lock
             continue
         if is_workflow_key(key):
             flow_wants[key] = want  # decided under the ceiling's row lock
@@ -367,6 +498,8 @@ def apply_once(directory: Path) -> None:
         _apply_investigate(investigate, revision, effective, pending)
     if flow_wants:
         _apply_workflows(flow_wants, revision, pending)
+    if tool_wants:
+        _apply_tools(tool_wants, pending)
 
     keys = {
         key: {
@@ -385,7 +518,8 @@ def apply_once(directory: Path) -> None:
         reason += f", {len(pending)} key(s) pending: {', '.join(sorted(pending))}"
     if skipped:
         reason += "; skipped " + ", ".join(
-            f"workflows.{s['id']} (line {s['line']}: {s['reason']})" for s in skipped
+            f"{s.get('key') or 'workflows.' + s['id']} (line {s['line']}: {s['reason']})"
+            for s in skipped
         )
     logger.info("intent: %s (%d key(s) changed)", reason, len(changed))
     _write_row(
@@ -407,14 +541,22 @@ def apply_once(directory: Path) -> None:
 
 
 def accept_pending(
-    keys: List[str], revision: str, digest: Optional[str], user_id: str, who: str
+    keys: List[str],
+    revision: str,
+    digest: Optional[str],
+    user_id: str,
+    who: str,
+    held: Optional[Dict[str, dict]] = None,
+    principal: Optional[str] = None,
 ) -> None:
     """A person's accept of pending loosenings (#5069).
 
     Writes each key's declared value into its store as ``user_id``, so every
     ``config.change`` entry names the person and the revision, then clears
     them from the row's pending list. The caller has checked the person and
-    the stop; the revision is checked again on the row read here.
+    the stop; the revision is checked again on the row read here. ``held`` is
+    the registry's definition by tool name, pinned beside a declared hash it
+    matches; tool rows name ``principal`` as the route's writes do.
     """
     row = get_config_service(ACTOR).read_system_config(INTENT_APPLIED_KEY) or {}
     if row.get("revision") != revision or (digest and row.get("hash") != digest):
@@ -439,6 +581,18 @@ def accept_pending(
         # act.* and confidence.* both store on the ceiling row.
         group = "act" if key in _CEILING_ATTR else key.split(".", 1)[0]
         groups.setdefault(group, {})[key] = value
+
+    # A binding that would make a second carrier refuses the accept before any write.
+    try:
+        refuse_clashes(
+            {
+                _tool_name(k): w["binding"]
+                for k, w in (groups.get("tools") or {}).items()
+                if "binding" in w
+            }
+        )
+    except InvalidBinding as exc:
+        raise CeilingRefusal(409, str(exc)) from exc
 
     def summary(items: Dict[str, Any]) -> str:
         return ", ".join(f"{k}={v}" for k, v in sorted(items.items()))
@@ -493,6 +647,15 @@ def accept_pending(
 
         _locked_update(change_flows, user_id)
 
+    if "tools" in groups:
+        with unit_of_work() as session:
+            for key, want in groups["tools"].items():
+                name = _tool_name(key)
+                session.get(ToolEffectClass, name, with_for_update=True)
+                _write_tool(
+                    session, key, want, principal or user_id, (held or {}).get(name)
+                )
+
     if "investigate" in groups:
         service = get_config_service(user_id)
         current = service.read_system_config(ORCHESTRATOR_KEY) or _seed_orchestrator(
@@ -512,7 +675,7 @@ def accept_pending(
         k: v
         for k, v in declared.items()
         if k not in _CEILING_ATTR
-        and k.split(".", 1)[0] not in ("investigate", "workflows")
+        and k.split(".", 1)[0] not in ("investigate", "workflows", "tools")
     }
     # Re-read just before writing, so a poll since the first read is kept.
     row = get_config_service(ACTOR).read_system_config(INTENT_APPLIED_KEY) or row
