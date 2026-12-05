@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import os
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -54,6 +55,9 @@ KEYS = ("enabled", "fields", "instance_of")
 # The shared proxy block's non-secret fields (clients/web integrationSchema.ts).
 PROXY_FIELDS = ("proxy_type", "proxy_host", "proxy_port", "proxy_username")
 NOT_COPIED = "created from the declared directory"
+# skipped[<id>] while a person's accept is being applied; only then does the
+# accept stand in for the move test, so a later file with the same bytes asks again.
+ACCEPTED_APPLYING = "accepted; being applied"
 NOTHING_DECLARED = "Nothing is declared: VIGIL_INTENT_DIR is not set"
 
 IntegrationRejected = IntentRejected  # file, line, reason
@@ -252,7 +256,10 @@ def parse_file(name: str, content: str) -> Dict[str, Any]:
                     f"{field} is a secret: set it in Settings or the environment, "
                     "never in the declared directory",
                 )
-            if isinstance(value, (dict, list)) or value is None:
+            # A YAML date, binary or non-finite float would not store.
+            if not isinstance(value, (str, int, float, bool)) or (
+                isinstance(value, float) and not math.isfinite(value)
+            ):
                 raise IntegrationRejected(
                     name, where, f"{field} must be text, a number or true/false"
                 )
@@ -421,7 +428,9 @@ def plan(
     config = new_config(decl, current)
     if (
         accepted != decl["hash"]
-        and destination_moved(decl["id"], (current or {}).get("config") or {}, config)
+        and destination_moved(
+            decl["id"], (current or {}).get("config") or {}, config, cleared=True
+        )
         and credential_set(decl["id"])
     ):
         return "pending", (
@@ -499,7 +508,6 @@ def accept_integrations(
     from core.sources import SourcesRefused, delete_stored, record_credential_deletes
 
     wanted = sorted(set(ids))
-    applying = "accepted; being applied"
 
     def change(current: Dict[str, Any], session) -> Tuple[Dict[str, Any], str]:
         if current.get("revision") != revision or current.get("hash") != digest:
@@ -536,7 +544,7 @@ def accept_integrations(
             doomed += keys
             notes.append(f"{integration_id} ({len(keys)} credential(s) cleared)")
             pending.pop(integration_id)
-            skipped[integration_id] = applying
+            skipped[integration_id] = ACCEPTED_APPLYING
             accepted[integration_id] = {
                 "hash": decls[integration_id]["hash"],
                 "revision": revision,
@@ -567,6 +575,12 @@ def accept_integrations(
     done: Dict[str, Dict[str, Any]] = {}
     for integration_id in wanted:
         decl = decls[integration_id]
+        # A newer file since the accept is the daemon's to consider, not this one's.
+        now = (applied_integrations(fresh=True).get("integrations") or {}).get(
+            integration_id
+        ) or {}
+        if now.get("hash") != decl["hash"]:
+            continue
         is_new = bool(decl.get("instance_of")) and _stored(integration_id) is None
         try:
             with unit_of_work() as session:
@@ -605,6 +619,9 @@ def accept_integrations(
 
 
 def accepted_hash(row: Dict[str, Any], integration_id: str) -> Optional[str]:
+    """The file hash a person accepted and that is not applied yet, or None."""
+    if (row.get("skipped") or {}).get(integration_id) != ACCEPTED_APPLYING:
+        return None
     return ((row.get("accepted") or {}).get(integration_id) or {}).get("hash")
 
 

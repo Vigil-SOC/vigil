@@ -443,9 +443,13 @@ def destination_moved(
     integration_id: str,
     stored_config: Mapping[str, object],
     new_config: Mapping[str, object],
+    *,
+    cleared: bool = False,
 ) -> bool:
     """Whether ``new_config`` moves where the integration's credentials go: a
     destination field differs from the stored one, or TLS trust is loosened.
+    With ``cleared``, a stored destination ``new_config`` leaves out is one too
+    (a declared file replaces the settings; the resolver then reads the env).
 
     One test for the Settings save and the declared ``integrations/`` applier.
     """
@@ -460,11 +464,19 @@ def destination_moved(
             if _DESTINATION_KEY.search(f)
         },
     }
-    return _trust_widened(stored_config, new_config) or any(
-        _DESTINATION_KEY.search(key)
-        and (value or key not in secrets)  # a blank secret keeps the stored one
-        and not _same_destination(stored.get(key), value)
-        for key, value in new_config.items()
+    return (
+        _trust_widened(stored_config, new_config)
+        or any(
+            _DESTINATION_KEY.search(key)
+            and (value or key not in secrets)  # a blank secret keeps the stored one
+            and not _same_destination(stored.get(key), value)
+            for key, value in new_config.items()
+        )
+        or cleared
+        and any(
+            _DESTINATION_KEY.search(key) and value and key not in new_config
+            for key, value in stored_config.items()
+        )
     )
 
 

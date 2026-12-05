@@ -981,7 +981,13 @@ def integrations_apply_once(directory: Path) -> None:
                 **{i: p for i, p in was_pending.items() if i in keep},
                 **pending,
             },
-            "skipped": skipped,
+            # One a person's accept marked since the read above is kept.
+            "skipped": {
+                **{
+                    i: w for i, w in (current.get("skipped") or {}).items() if i in keep
+                },
+                **skipped,
+            },
             "accepted": {
                 i: a for i, a in (current.get("accepted") or {}).items() if i in decls
             },
