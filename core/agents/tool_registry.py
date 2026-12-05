@@ -717,6 +717,21 @@ def _lowering_refused(before: Any, after: str) -> Optional[Args]:
     return {"error": f"Priority not lowered to {after}: {held}"} if held else None
 
 
+def _run_capped() -> bool:
+    """Whether the bound run's workflow has a cap (#5793); a failed read counts as one."""
+    from core.response.ceiling import read_ceiling, workflow_cap, workflow_of
+
+    claims = current_claims()
+    run_id = claims.run_id if claims else None
+    if not run_id:
+        return False
+    try:
+        return workflow_cap(read_ceiling(), workflow_of(run_id)) is not None
+    except Exception:  # noqa: BLE001 — no answer is not permission
+        logger.exception("autonomy not read; run %s treated as capped", run_id)
+        return True
+
+
 def create_case(
     *,
     title: str,
@@ -733,16 +748,15 @@ def create_case(
     if assignee is not None and (refusal := permission_refusal("cases.assign")):
         return refusal
     _check_status(status)
+    # Under a cap the case opens at no lower than its findings, and unrated stays
+    # unrated, so a later close is judged on what the run could not pick (#5793).
+    if _run_capped():
+        opening = _stated_priority(priority or severity, finding_ids) or "unknown"
+    else:
+        opening = priority or severity or "medium"
     # Before the case is opened, so a held close leaves no case behind.
     closing = status == CLOSED
-    if closing and (
-        refusal := held_close(
-            finding_ids=finding_ids,
-            # The stated priority or the findings' bands, whichever is higher;
-            # the "medium" default below is no rating (#5770).
-            priority=lambda: _stated_priority(priority or severity, finding_ids),
-        )
-    ):
+    if closing and (refusal := held_close(finding_ids=finding_ids, priority=opening)):
         return refusal
     # A stated owner, including a clear, stands over the closer (#4983).
     named_owner = assignee is not None
@@ -766,7 +780,7 @@ def create_case(
         data,
         title=title,
         finding_ids=ids,
-        priority=priority or severity or "medium",
+        priority=opening,
         description=description,
         # A closed case is opened, then closed, so it gets its closure row.
         status="new" if closing else status,
@@ -1118,14 +1132,33 @@ async def _read_case_shell(args: Args) -> Args:
     }
 
 
+def _raise_to_finding(data: Any, case_id: str, finding_id: str) -> None:
+    """Under a cap, a case rated below a finding it now holds rises to it (#5793)."""
+    from core.response.ceiling import (
+        finding_priorities,
+        highest_priority,
+        priority_band,
+    )
+
+    case = data.get_case(case_id) or {}
+    stored = priority_band(case.get("priority"))
+    band = highest_priority(finding_priorities([finding_id]))
+    # An unrated case is already held as unrated; never lowered here.
+    if stored and band and highest_priority([stored, band]) != stored:
+        data.update_case(case_id, priority=band)
+
+
 def add_finding_to_case(*, case_id: str, finding_id: str) -> Args:
     if refusal := permission_refusal("cases.write"):
         return refusal
     from core.cases import case_journal_service
 
-    linked = case_journal_service.link_finding(_data(), case_id, finding_id)
+    data = _data()
+    linked = case_journal_service.link_finding(data, case_id, finding_id)
     if linked is None:
         return {"error": f"Failed to add {finding_id} to {case_id}"}
+    if _run_capped():
+        _raise_to_finding(data, case_id, finding_id)
     return {
         "success": True,
         "message": (
