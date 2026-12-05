@@ -13176,6 +13176,7 @@ export interface components {
             entity_keys: string[];
             /** Finding Id */
             finding_id: string;
+            rule_guide?: components["schemas"]["CaseRuleGuide"] | null;
             /** Source Link */
             source_link?: string | null;
             /** Title */
@@ -13583,6 +13584,19 @@ export interface components {
             version: number;
             /** Worst */
             worst: string;
+        };
+        /**
+         * CaseRuleGuide
+         * @description What a finding's rule author said to check: a note and known false positives.
+         */
+        CaseRuleGuide: {
+            /**
+             * False Positives
+             * @default []
+             */
+            false_positives: string[];
+            /** Note */
+            note?: string | null;
         };
         /**
          * CaseRulesResponse

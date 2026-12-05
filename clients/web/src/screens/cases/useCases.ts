@@ -4,6 +4,7 @@ import { casesApi } from '../../services/api'
 import { mapApiCase, mapQueueCase } from '../../data/mappers'
 import type { CaseRecord, CaseRow } from '../../data/data'
 import type { Schema } from '../../services/apiTypes'
+import { ruleGuideOf, type RuleGuideView } from '../../shared/ruleGuideOf'
 
 export type Phase = 'loading' | 'ready' | 'error'
 
@@ -55,6 +56,8 @@ export interface CaseLinkedFinding {
   entities: string[]
   /** The same, typed `type:value` as a run's recall keys, and IPs, hashes and domains too. */
   entity_keys: string[]
+  /** The rule's investigation guide; null when it has none. */
+  rule_guide: RuleGuideView | null
 }
 
 /** Matches ``CaseRepository`` page size. */
@@ -240,6 +243,7 @@ function asLinkedFindings(raw: unknown): CaseLinkedFinding[] {
       source_link: typeof o.source_link === 'string' && o.source_link ? o.source_link : null,
       entities: Array.isArray(o.entities) ? o.entities.filter((e): e is string => typeof e === 'string') : [],
       entity_keys: Array.isArray(o.entity_keys) ? o.entity_keys.filter((e): e is string => typeof e === 'string') : [],
+      rule_guide: ruleGuideOf(o.rule_guide),
     }]
   })
 }

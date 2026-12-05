@@ -69,6 +69,7 @@ from core.cases.linked_entities import finding_entities
 from core.deps import provide_workflows
 from core.detections.inventory import catalog
 from core.findings.arrival_counts import range_window
+from core.findings.source_evidence import stored_rule_guide
 from core.findings.source_link import resolve_source_link
 from core.integrations.elastic.ingestion import ElasticIngestion, elastic_alert_status
 from core.memory.entity_keys import finding_entity_keys
@@ -684,6 +685,7 @@ def _linked_findings(session, finding_ids: object) -> List[CaseLinkedFinding]:
                 entity_keys=finding_entity_keys(
                     [{"entity_context": row.entity_context}]
                 ),
+                rule_guide=stored_rule_guide(row.entity_context),
                 source_link=resolve_source_link(
                     {
                         "evidence_links": list(row.evidence_links or []),

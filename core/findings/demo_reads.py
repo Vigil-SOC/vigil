@@ -15,7 +15,10 @@ from core.cases.assignee import owner_states
 from core.cases.combined_state import QueueItem
 from core.cases.linked_entities import finding_entities
 from core.findings.arrival_counts import range_window
-from core.findings.source_evidence import project_finding_source_evidence_for_list
+from core.findings.source_evidence import (
+    project_finding_source_evidence_for_list,
+    stored_rule_guide,
+)
 from core.findings.source_link import resolve_source_link
 from core.platform.demo_data_service import DemoDataService
 
@@ -266,6 +269,7 @@ def linked_findings(finding_ids: object, findings: list[dict]) -> list[dict]:
                     else None
                 ),
                 "entities": finding_entities(finding.get("entity_context")),
+                "rule_guide": stored_rule_guide(finding.get("entity_context")),
                 "source_link": resolve_source_link(
                     {
                         "evidence_links": finding.get("evidence_links") or [],

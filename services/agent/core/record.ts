@@ -139,6 +139,8 @@ export function starved(
 export interface GuideItem {
   question: string;
   answered: boolean;
+  // The refs the item cites that are strings, so a reader can draw the results behind it.
+  refs: string[];
   open_because?: string;
 }
 
@@ -152,7 +154,8 @@ export function guideItems(value: unknown, calls: readonly CallPayload[]): Guide
     const refs = raw["refs"];
     const answered = Array.isArray(refs) && refs.every((ref) => typeof ref === "string") && refs.some((ref) => served.has(ref as string));
     const why = raw["open_because"];
-    return { question, answered, ...(typeof why === "string" && why.trim() !== "" ? { open_because: why } : {}) };
+    const cited = Array.isArray(refs) ? refs.filter((ref): ref is string => typeof ref === "string") : [];
+    return { question, answered, refs: cited, ...(typeof why === "string" && why.trim() !== "" ? { open_because: why } : {}) };
   });
 }
 

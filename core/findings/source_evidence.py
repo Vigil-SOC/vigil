@@ -139,6 +139,16 @@ def rule_guide(note: Any, false_positives: Any) -> Optional[Dict[str, Any]]:
     return guide or None
 
 
+def stored_rule_guide(entity_context: Any) -> Optional[Dict[str, Any]]:
+    """The ``rule_guide`` a finding's ``entity_context`` carries, read again as ``rule_guide`` reads one."""
+    stored = (
+        entity_context.get("rule_guide") if isinstance(entity_context, dict) else None
+    )
+    if not isinstance(stored, dict):
+        return None
+    return rule_guide(stored.get("note"), stored.get("false_positives"))
+
+
 def _json_safe(value: Any, *, depth: int = 0, cuts: Optional[List[bool]] = None) -> Any:
     """Convert common Parquet values into JSON-safe values.
 
