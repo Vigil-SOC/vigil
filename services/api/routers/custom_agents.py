@@ -332,7 +332,8 @@ def _stored_agent(session, agent_id: str) -> None:
         CustomAgent, agent_id
     ):
         raise HTTPException(
-            status_code=404, detail=f"No custom agent {agent_id}: only a saved custom agent has a route"
+            status_code=404,
+            detail=f"No custom agent {agent_id}: only a saved custom agent has a route",
         )
 
 
