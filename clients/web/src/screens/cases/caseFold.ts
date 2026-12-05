@@ -231,8 +231,18 @@ export interface HeldRow {
   reason: string
 }
 
+/** One rule guide question as the kernel judged it: answered only when a ref it cites is a served result the run holds. */
+export interface GuideRow {
+  question: string
+  answered: boolean
+  refs: string[]
+  open_because?: string
+}
+
 interface LeadFold {
   kind: 'lead'
+  /** The kernel's verdict on each rule guide question; null on a run whose conclusion carries no guide. */
+  guide: GuideRow[] | null
   /** As a hunt's: the answering turn's reasoning, '' for none, null before a conclusion. */
   answerReasoning: string | null
   /** A kernel investigation's record; null for a run that keeps none. */
@@ -514,6 +524,21 @@ function answerReasoningOf(raw: Record<string, unknown>): string | null {
   const conclusion = kernel?.conclusion && typeof kernel.conclusion === 'object' ? (kernel.conclusion as Record<string, unknown>) : null
   if (conclusion === null) return null
   return typeof conclusion.reasoning === 'string' ? conclusion.reasoning : ''
+}
+
+/** The projection's guide verdicts, as the kernel gave them; the console does not judge them again. */
+function guideOf(raw: unknown): GuideRow[] | null {
+  if (!Array.isArray(raw)) return null
+  return raw.flatMap((item) => {
+    if (!item || typeof item !== 'object') return []
+    const o = item as Record<string, unknown>
+    return [{
+      question: str(o.question),
+      answered: o.answered === true,
+      refs: Array.isArray(o.refs) ? o.refs.filter((ref): ref is string => typeof ref === 'string') : [],
+      ...(typeof o.open_because === 'string' && o.open_because ? { open_because: o.open_because } : {}),
+    }]
+  })
 }
 
 function callsOf(raw: unknown): CallRow[] {
@@ -824,6 +849,7 @@ function asLead(raw: Record<string, unknown>, run: RunMeta): LeadFold {
     nextSteps: nextStepsOf(Array.isArray(raw.findings) && raw.findings[0] ? (raw.findings[0] as Record<string, unknown>).answer : null),
     calls: callsOf(raw.calls),
     answerReasoning: answerReasoningOf(raw),
+    guide: guideOf(raw.guide),
     gaps,
     recall: recallOf(raw.recall),
     outcome: typeof raw.outcome === 'string' ? raw.outcome : null,

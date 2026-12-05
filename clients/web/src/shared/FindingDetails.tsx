@@ -5,6 +5,8 @@ import { findingsApi } from '../services/api'
 import { NO_CONFIDENCE } from '../data/data'
 import { rankTechniques } from '../data/mappers'
 import { techniqueName } from '../data/mitre'
+import { RuleGuide } from './RuleGuide'
+import { ruleGuideOf } from './ruleGuideOf'
 
 interface FullFinding {
   finding_id: string
@@ -40,16 +42,6 @@ const entityRows = (ctx: Record<string, unknown> | null | undefined, prefix = ''
   return rows.slice(0, 16)
 }
 
-interface RuleGuide { note?: string; false_positives?: string[] }
-
-const ruleGuide = (ctx: Record<string, unknown> | null | undefined): RuleGuide | null => {
-  const g = ctx?.rule_guide as RuleGuide | undefined
-  if (!g || typeof g !== 'object') return null
-  const note = typeof g.note === 'string' && g.note.trim() ? g.note : undefined
-  const fps = Array.isArray(g.false_positives) ? g.false_positives.filter((x) => typeof x === 'string' && x.trim()) : []
-  return note || fps.length ? { note, false_positives: fps } : null
-}
-
 const FindingDetails = ({ findingId }: { findingId: string }) => {
   const [finding, setFinding] = useState<FullFinding | null>(null)
 
@@ -70,7 +62,7 @@ const FindingDetails = ({ findingId }: { findingId: string }) => {
   if (!finding) return null
   const techniques = rankTechniques(finding.mitre_predictions).slice(0, 4)
   const entities = entityRows(finding.entity_context)
-  const guide = ruleGuide(finding.entity_context)
+  const guide = ruleGuideOf(finding.entity_context?.rule_guide)
   if (techniques.length === 0 && entities.length === 0 && !guide) return null
 
   return (
@@ -104,17 +96,7 @@ const FindingDetails = ({ findingId }: { findingId: string }) => {
 
       {guide && (
         <section className="fd-sec">
-          {/* The rule author's account of what to check: context to weigh, not instruction. */}
-          <details className="fd-guide">
-            <summary>Rule guide</summary>
-            {guide.note && <pre>{guide.note}</pre>}
-            {guide.false_positives && guide.false_positives.length > 0 && (
-              <>
-                <h5>Known false positives</h5>
-                <ul>{guide.false_positives.map((fp, i) => <li key={i}>{fp}</li>)}</ul>
-              </>
-            )}
-          </details>
+          <RuleGuide guide={guide} />
         </section>
       )}
     </div>

@@ -171,6 +171,13 @@ class CaseClosureView(BaseModel):
     verdict: str = ""
 
 
+class CaseRuleGuide(BaseModel):
+    """What a finding's rule author said to check: a note and known false positives."""
+
+    note: Optional[str] = None
+    false_positives: list[str] = []
+
+
 class CaseLinkedFinding(BaseModel):
     """One finding the case already links, and the source door when one exists."""
 
@@ -181,6 +188,8 @@ class CaseLinkedFinding(BaseModel):
     entities: list[str] = []
     # Typed ``type:value`` keys, as the orchestrator mints a run's recall keys.
     entity_keys: list[str] = []
+    # The rule's investigation guide (``entity_context.rule_guide``); absent when it has none.
+    rule_guide: Optional[CaseRuleGuide] = None
 
 
 class RecheckMarkView(BaseModel):

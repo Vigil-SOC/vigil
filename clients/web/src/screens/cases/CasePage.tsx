@@ -43,6 +43,7 @@ import { EvidenceCard, IOCsCard } from './CaseSections'
 import { CloseCaseDialog, type ClosureCategory } from './ClosureFields'
 import { CaseSide } from './CaseSide'
 import { caseCitations, evidenceInNote } from './caseCitations'
+import { GuideCard } from './GuideCard'
 import type { Citation } from '../../shell/citations'
 import { errorDetail, OWNER_CANNOT_READ_NOTE, runLabel, timeLeft, when } from './caseFormat'
 import {
@@ -2042,6 +2043,7 @@ export function CasePage({
                   )}
                 </section>
                 {report && <ReportCard key={runId} report={report} />}
+                <GuideCard fold={fold} runId={runId} linked={linkedFindings} />
                 {startedCard}
                 {disagree}
                 {doors}
@@ -2073,6 +2075,7 @@ export function CasePage({
                   </section>
                 )}
                 {report && <ReportCard key={runId} report={report} />}
+                <GuideCard fold={fold} runId={runId} linked={linkedFindings} />
                 {rootCauseNotStarted && (
                   <section className="case-stopped" aria-label="Root cause">
                     <div className="stopped-line">

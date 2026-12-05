@@ -1,6 +1,6 @@
 import { agentProjection, agentReplay, dispositionOf, failedTrailing, heldOf, modelCallsByTurn, modelStatusOf, type AgentProjection, type AgentReplay, type Held, type ModelCall, type ModelStatus } from "../../core/agent-view.js";
 import type { CallPayload, JoinKey } from "../../contracts/events.js";
-import { classOf, recordOf, recordRows, type RecordQuestion, type RecordStanding } from "../../core/record.js";
+import { classOf, guideItems, recordOf, recordRows, type GuideItem, type RecordQuestion, type RecordStanding } from "../../core/record.js";
 import { callViews } from "../../core/call-view.js";
 import type { EvidenceView } from "../hunt/projection.js";
 import { toolWords } from "../hunt/words.js";
@@ -62,7 +62,10 @@ function failedDecision(calls: readonly ModelCall[]) {
   return { action: "MODEL_CALL", rationale: "", worker: null, ...modelled(calls) };
 }
 
-export function investigateView(runId: string, events: readonly Envelope[]): LeadProjection & InvestigateRecord & { engine: "plugin"; kernel: AgentProjection } {
+export function investigateView(
+  runId: string,
+  events: readonly Envelope[],
+): LeadProjection & InvestigateRecord & { guide?: GuideItem[]; engine: "plugin"; kernel: AgentProjection } {
   const kernel = agentProjection(runId, events);
   const byTurn = groupByTurn(kernel.calls);
   const models = modelsOf(events, kernel.conclusion !== null);
@@ -118,9 +121,18 @@ export function investigateView(runId: string, events: readonly Envelope[]): Lea
     recall: kernel.recall,
     ...recordView(events, kernel.calls, citationsOf(kernel)),
     held,
+    ...guideOf(kernel),
     engine: "plugin",
     kernel,
   };
+}
+
+// The kernel's verdict on each rule guide item (plugin.yaml guide_field: guide), judged as the
+// terminal's guide_questions / guide_answered are. Absent when the conclusion has no guide key,
+// so a run from before the field shows nothing about guides.
+function guideOf(kernel: AgentProjection): { guide?: GuideItem[] } {
+  const value = kernel.conclusion?.value;
+  return value === undefined || !("guide" in value) ? {} : { guide: guideItems(value["guide"], kernel.calls) };
 }
 
 // Evidence is every call some link or join names, newest first as a hunt's is; neither
