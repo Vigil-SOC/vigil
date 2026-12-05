@@ -8764,6 +8764,14 @@
 .fd-kv > div { display: contents; }
 .fd-kv dt { color: var(--tx-3); }
 .fd-kv dd { margin: 0; color: var(--tx); font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
+.fd-guide summary { cursor: pointer; font-size: 11px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--tx3); }
+.fd-guide pre {
+  margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--ln1); border-radius: var(--radius-card-inner); background: var(--bg1);
+  color: var(--tx1); font-family: var(--font-mono); font-size: 11.5px; line-height: 1.5;
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto;
+}
+.fd-guide h5 { margin: 10px 0 4px; font-size: 11px; font-weight: 650; color: var(--tx2); }
+.fd-guide ul { margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.5; color: var(--tx1); overflow-wrap: anywhere; }
 
 /* What holds intake: the Overview board's notice strip, said on every screen that would otherwise read as work moving */
 .autoops-off {
