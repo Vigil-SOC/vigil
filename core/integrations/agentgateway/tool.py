@@ -38,10 +38,16 @@ PLACEHOLDER = "false"
 REQUIRED = ("server_url", "token", "namespace", "policy_name")
 
 _CLAIM = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# CEL reserved words: jwt.<word> does not parse, and an invalid expression
+# reads PartiallyValid and is dropped, so the Deny would never apply.
+_CEL_RESERVED = frozenset(
+    "as break const continue else false for function if import in let loop "
+    "namespace null package return true var void while".split()
+)
 _NAME = re.compile(r"[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?")
-# The one expression shape this server writes; the literal never holds ' " \.
+# The one expression shape this server writes: a lower-case literal without ' " \.
 _OURS = re.compile(
-    r"has\(jwt\.([A-Za-z_][A-Za-z0-9_]*)\) && jwt\.\1\.lowerAscii\(\) == '([ !#-&(-\[\]-~]+)'"
+    r"has\(jwt\.([A-Za-z_][A-Za-z0-9_]*)\) && jwt\.\1\.lowerAscii\(\) == '([ !#-&(-@\[\]-~]+)'"
 )
 
 
@@ -73,9 +79,22 @@ def literal_of(value) -> tuple[str | None, str | None]:
 
 def claim_of(config) -> tuple[str | None, str | None]:
     claim = str(config.get("claim") or "sub").strip()
-    if not _CLAIM.fullmatch(claim):
+    if not _CLAIM.fullmatch(claim) or claim in _CEL_RESERVED:
         return None, f"claim {claim!r} is not a bare identifier"
     return claim, None
+
+
+def held(entry) -> tuple[str, str] | None:
+    """A hold's (literal, claim), checked as a block checks them; None if not."""
+    if not isinstance(entry, dict):
+        return None
+    literal, _ = literal_of(entry.get("identity"))
+    claim = entry.get("claim")
+    if literal != entry.get("identity") or not isinstance(claim, str):
+        return None
+    if not _CLAIM.fullmatch(claim) or claim in _CEL_RESERVED:
+        return None
+    return literal, claim
 
 
 def policy_url(config) -> tuple[str, object]:
@@ -104,8 +123,8 @@ def _headers(config, **extra) -> dict:
 def refusal(resp: httpx.Response) -> str:
     """The API server's own Status message; it never echoes the token."""
     try:
-        msg = resp.json().get("message") or ""
-    except ValueError:
+        msg = str(resp.json().get("message") or "")
+    except (ValueError, AttributeError):
         msg = ""
     if resp.status_code == 409:
         return (
@@ -123,7 +142,14 @@ def get_policy(
     resp = httpx.get(url, headers=_headers(config), verify=verify, timeout=timeout)
     if resp.status_code != 200:
         return None, refusal(resp), resp.status_code
-    return resp.json(), None, 200
+    try:
+        policy = resp.json()
+    except ValueError:
+        policy = None
+    meta = policy.get("metadata") if isinstance(policy, dict) else None
+    if not isinstance(meta, dict) or not meta.get("resourceVersion"):
+        return None, "the API server answered with no policy object", 200
+    return policy, None, 200
 
 
 def write_policy(config, policy: dict, exprs: list, holds: dict) -> str | None:
@@ -163,13 +189,19 @@ def expressions(policy: dict) -> list:
     return list((_authz(policy).get("policy") or {}).get("matchExpressions") or [])
 
 
-def holds_of(policy: dict) -> dict:
+def holds_of(policy: dict) -> tuple[dict | None, str | None]:
+    """``(holds, None)``, or ``(None, why)`` when the annotation is unreadable:
+    never read as empty, which would drop holds and strand their Denies."""
     raw = ((policy.get("metadata") or {}).get("annotations") or {}).get(HOLDS)
+    if not raw:
+        return {}, None
     try:
-        holds = json.loads(raw) if raw else {}
+        holds = json.loads(raw)
     except ValueError:
-        holds = {}
-    return holds if isinstance(holds, dict) else {}
+        holds = None
+    if not isinstance(holds, dict):
+        return None, f"annotation {HOLDS} is not a JSON object; fix or remove it"
+    return holds, None
 
 
 def denied(exprs: list) -> list:
@@ -201,25 +233,33 @@ def setup_problem(policy: dict) -> str | None:
 
 def no_gateway(policy: dict) -> str | None:
     refs = (policy.get("spec") or {}).get("targetRefs") or []
-    if not any(r.get("kind") == "Gateway" for r in refs):
+    if not any(isinstance(r, dict) and r.get("kind") == "Gateway" for r in refs):
         return f"policy {policy['metadata'].get('name')!r} targets no Gateway"
     return None
+
+
+def _current(policy: dict) -> list:
+    """Each ancestor's conditions by type, those at the current generation only."""
+    gen = policy["metadata"].get("generation")
+    if gen is None:
+        return []
+    return [
+        {
+            c.get("type"): c
+            for c in a.get("conditions") or []
+            if isinstance(c, dict) and c.get("observedGeneration") == gen
+        }
+        for a in (policy.get("status") or {}).get("ancestors") or []
+        if isinstance(a, dict)
+    ]
 
 
 def enforcement(policy: dict) -> str:
     """blocked / failed / requested from the controller's conditions at the
     current generation. Accepted alone is not enough: an invalid expression
     reads Accepted=True, PartiallyValid and silently stops applying."""
-    gen = (policy.get("metadata") or {}).get("generation")
-    ancestors = (policy.get("status") or {}).get("ancestors") or []
-    current = []
-    for a in ancestors:
-        conds = {
-            c.get("type"): c
-            for c in a.get("conditions") or []
-            if c.get("observedGeneration") == gen
-        }
-        current.append(conds)
+    current = _current(policy)
+    for conds in current:
         acc = conds.get("Accepted")
         if acc and (
             acc.get("status") == "False" or acc.get("reason") == "PartiallyValid"
@@ -236,13 +276,12 @@ def enforcement(policy: dict) -> str:
 
 
 def conditions_line(policy: dict) -> str:
-    gen = policy["metadata"].get("generation")
     parts = [
         f"{c.get('type')}={c.get('status')} ({c.get('reason')})"
-        for a in (policy.get("status") or {}).get("ancestors") or []
-        for c in a.get("conditions") or []
-        if c.get("observedGeneration") == gen
+        for conds in _current(policy)
+        for c in conds.values()
     ]
+    gen = policy["metadata"].get("generation")
     return ", ".join(parts) or f"no conditions at generation {gen}"
 
 
@@ -256,14 +295,14 @@ def block(config, args) -> dict:
     policy, why, _ = get_policy(config)
     if policy is None:
         return {"error": why, "state": "failed"}
-    problem = setup_problem(policy)
+    holds, bad = holds_of(policy)
+    problem = setup_problem(policy) or bad
     if problem:
         return {"error": f"refused: {problem}", "state": "failed"}
     expr = expression(claim, literal)
     exprs = [e for e in expressions(policy) if e != PLACEHOLDER]
     if expr not in exprs:
         exprs.append(expr)
-    holds = holds_of(policy)
     hold = secrets.token_hex(6)
     holds[hold] = {
         "identity": literal,
@@ -293,9 +332,10 @@ def unblock(config, args) -> dict:
     policy, why, _ = get_policy(config)
     if policy is None:
         return {"error": why, "state": "failed", "hold": hold}
-    holds = holds_of(policy)
-    entry = holds.pop(hold, None)
-    if not isinstance(entry, dict):
+    holds, bad = holds_of(policy)
+    if bad:
+        return {"error": f"refused: {bad}", "state": "failed", "hold": hold}
+    if hold not in holds:
         return {
             "success": True,
             "state": "unblocked",
@@ -303,15 +343,19 @@ def unblock(config, args) -> dict:
             "entry_present": False,
             "message": f"hold {hold} was not on the policy; nothing to remove",
         }
-    literal, claim = entry.get("identity"), entry.get("claim")
+    entry = held(holds.pop(hold))
+    if entry is None:
+        return {
+            "error": f"hold {hold} on the policy is not one Vigil wrote; nothing changed",
+            "state": "failed",
+            "hold": hold,
+        }
+    literal, claim = entry
     expr = expression(claim, literal)
     exprs = expressions(policy)
     present = expr in exprs
     # Another open hold on the same identity keeps its Deny.
-    kept = any(
-        isinstance(h, dict) and (h.get("identity"), h.get("claim")) == (literal, claim)
-        for h in holds.values()
-    )
+    kept = any(held(h) == entry for h in holds.values())
     if not kept:
         exprs = [e for e in exprs if e != expr]
     why = write_policy(config, policy, [e for e in exprs if e != PLACEHOLDER], holds)
@@ -336,10 +380,13 @@ def read(config, args) -> dict:
     policy, why, _ = get_policy(config)
     if policy is None:
         return {"error": why, "state": "failed", "hold": hold}
-    entry = holds_of(policy).get(hold)
-    present = isinstance(entry, dict) and expression(
-        entry.get("claim"), entry.get("identity")
-    ) in expressions(policy)
+    holds, bad = holds_of(policy)
+    if bad:
+        return {"error": bad, "state": "failed", "hold": hold}
+    entry = held(holds.get(hold))
+    present = entry is not None and expression(entry[1], entry[0]) in expressions(
+        policy
+    )
     state = enforcement(policy)
     if state == "blocked" and not present:
         state = "requested"
@@ -347,7 +394,7 @@ def read(config, args) -> dict:
         "success": True,
         "state": state,
         "hold": hold,
-        "identity": entry.get("identity") if isinstance(entry, dict) else None,
+        "identity": entry[0] if entry else None,
         "entry_present": present,
         "generation": policy["metadata"].get("generation"),
         "conditions": conditions_line(policy),

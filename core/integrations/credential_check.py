@@ -723,7 +723,9 @@ async def _agentgateway(iid: Optional[str] = None) -> Outcome:
         return failed(
             f"agentgateway cannot read policy {where} ({reason})", status=status
         )
-    problem = agw.no_gateway(policy) or agw.setup_problem(policy)
+    problem = (
+        agw.no_gateway(policy) or agw.setup_problem(policy) or agw.holds_of(policy)[1]
+    )
     if problem:
         return False, f"agentgateway cannot enforce a block: {problem}"
     if agw.enforcement(policy) == "failed":
