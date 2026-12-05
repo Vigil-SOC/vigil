@@ -27,6 +27,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from sqlalchemy import bindparam, text
 
+from core.detections.gaps import read_late
 from core.detections.reconstruction import (
     LAG,
     _parse_time,
@@ -724,6 +725,16 @@ def _score(
             if was_cut:
                 start = _EPOCH + SLICE * index
                 cut.append(f"{_iso(start)} to {_iso(start + SLICE)}")
+        # Alerts created after the group's last slice whose activity falls in any
+        # of its slices; each step's own bound (created by its end + LAG) is
+        # applied when it is correlated. Earlier slices' late alerts are in later
+        # slices' reads.
+        first, last = _EPOCH + SLICE * span[0], _EPOCH + SLICE * (span[1] + 1)
+        late, late_cut = read_late(data, first, last, FINDINGS_LIMIT)
+        for f in late:
+            findings.setdefault(str(f.get("finding_id")), f)
+        if late_cut:
+            cut.append(f"late alerts on {_iso(first)} to {_iso(last)}")
         cut_off = (
             f"the Findings read for {', '.join(cut)} holds {FINDINGS_LIMIT}+ Findings "
             "and was cut off, so whether a rule alerted is unknown"

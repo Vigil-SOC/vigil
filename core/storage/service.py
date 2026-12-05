@@ -55,7 +55,13 @@ from core.storage.models import (
     Investigation,
     case_findings,
 )
-from core.storage.models.finding import EVENT_END_IS_NUMBER, EVENT_END_MS
+from core.storage.models.finding import (
+    ACTIVITY_FROM,
+    ACTIVITY_TO,
+    EVENT_END_IS_NUMBER,
+    EVENT_END_MS,
+    HAS_ACTIVITY,
+)
 from core.storage.schemas import FindingSchema
 from core.storage.shared_ioc_repository import reconcile_case_safely
 from core.storage.technique_confidence import rank_by_confidence
@@ -125,6 +131,13 @@ def _record_removals(session, case_id: str, *, added, removed) -> None:
                 CaseFindingRemoval.finding_id.in_(added),
             )
         )
+
+
+def _naive(value: datetime) -> datetime:
+    """A datetime as naive UTC, the way Finding.timestamp stores it."""
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def _is_connection_error(e: Exception) -> bool:
@@ -799,6 +812,7 @@ class DatabaseService:
         exclusions: str = "include",
         dated_only: bool = False,
         spanning: bool = False,
+        late_until: Optional[datetime] = None,
     ) -> List[Finding]:
         """
         Get findings with optional filters, search, and pagination.
@@ -822,6 +836,11 @@ class DatabaseService:
             dated_only: leave out findings whose source gave no timestamp
             spanning: also findings timestamped before ``timestamp_start`` whose
                 stored end (entity_context.event_end_time) is at or after it
+            late_until: instead, only findings timestamped after ``timestamp_end``
+                and at or before this whose stored activity window
+                (entity_context.first_activity_at / last_activity_at) overlaps
+                [timestamp_start, timestamp_end]: an alert created after the
+                activity it reports
 
         Returns:
             List of Finding objects
@@ -843,7 +862,25 @@ class DatabaseService:
                 in_window.append(Finding.timestamp >= timestamp_start)
             if timestamp_end is not None:
                 in_window.append(Finding.timestamp <= timestamp_end)
-            if spanning and timestamp_start is not None:
+            if (
+                late_until is not None
+                and timestamp_start is not None
+                and timestamp_end is not None
+            ):
+                # Overlap is filtered before LIMIT, so unrelated late rows never crowd it.
+                frm, to = literal_column(ACTIVITY_FROM), literal_column(ACTIVITY_TO)
+                lo, hi = _naive(timestamp_start), _naive(timestamp_end)
+                filters.extend(
+                    [
+                        Finding.timestamp > timestamp_end,
+                        Finding.timestamp <= late_until,
+                        text(HAS_ACTIVITY),
+                        frm <= hi,
+                        to >= lo,
+                        frm <= to,
+                    ]
+                )
+            elif spanning and timestamp_start is not None:
                 # Or began before the window and stores an end at or after its start.
                 start = timestamp_start
                 if start.tzinfo is None:

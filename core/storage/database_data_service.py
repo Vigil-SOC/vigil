@@ -175,6 +175,7 @@ class DatabaseDataService:
         exclusions: str = "include",
         dated_only: bool = False,
         spanning: bool = False,
+        late_until: Optional[datetime] = None,
     ) -> List[Dict]:
         if self._demo_mode and self._demo_service:
             return self._demo_service.get_findings(limit)
@@ -195,6 +196,7 @@ class DatabaseDataService:
                 exclusions=exclusions,
                 dated_only=dated_only,
                 spanning=spanning,
+                late_until=late_until,
             )
             return FindingSchema.dump_many(findings)
         return []

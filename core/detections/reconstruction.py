@@ -18,6 +18,9 @@ A step's own ``address`` (an engagement step, #5396) joins the same way, and its
 ``subject`` (one Entity Key, #5592) joins a Finding whose entity context mints it.
 A Finding that stores ``entity_context.event_end_time`` joins by its span (#5372):
 when [timestamp, end] overlaps the step's window, and its citation says ``span``.
+A Finding that stores ``first_activity_at`` / ``last_activity_at`` (a delayed
+Defender alert, #5803) joins instead when that activity overlaps the step's window
+and it was created no later than ``LAG`` after the step; its citation names them.
 """
 
 from __future__ import annotations
@@ -158,7 +161,16 @@ def _correlates(
     """Whether the Finding joins, and the listed address it joined by, if that
     is the only way it did."""
     span = _span(finding)
-    if span is not None:
+    activity = _activity(finding)
+    if activity is not None:
+        # An alert created after the activity it reports joins by that activity,
+        # when it was created no later than LAG after the step.
+        created = _parse_time(finding.get("timestamp"))
+        if activity[0] > end or activity[1] < start:
+            return False, None
+        if created is None or created > end + LAG:
+            return False, None
+    elif span is not None:
         # A Finding that stores its own end joins when its span touches the step.
         if span[0] > end or span[1] < start:
             return False, None
@@ -201,6 +213,30 @@ def _span(finding: Dict[str, Any]) -> Optional[Tuple[datetime, datetime]]:
     return start, end
 
 
+def _activity(finding: Dict[str, Any]) -> Optional[Tuple[datetime, datetime]]:
+    """When the activity a Finding reports happened (entity_context
+    first_activity_at / last_activity_at): both an interval, one a point. None
+    when neither is stored, either stored value does not parse, or they reverse."""
+    context = finding.get("entity_context")
+    if not isinstance(context, dict):
+        return None
+    bounds = []
+    for key in ("first_activity_at", "last_activity_at"):
+        value = context.get(key)
+        if value is None:
+            bounds.append(None)
+            continue
+        parsed = _parse_time(value)
+        if parsed is None:
+            return None
+        bounds.append(parsed)
+    first, last = bounds
+    first, last = first or last, last or first
+    if first is None or last is None or last < first:
+        return None
+    return first, last
+
+
 def _verdict(hits: List[Dict[str, Any]]) -> Verdict:
     has_loglm = False
     has_rule = False
@@ -237,6 +273,11 @@ def _cite(finding: Dict[str, Any], matched: Optional[str] = None) -> Dict[str, A
     if span is not None:
         citation["span"] = True
         citation["started_at"], citation["ended_at"] = (t.isoformat() for t in span)
+    activity = _activity(finding)
+    if activity is not None:
+        citation["activity_started_at"], citation["activity_ended_at"] = (
+            t.isoformat() for t in activity
+        )
     return citation
 
 
