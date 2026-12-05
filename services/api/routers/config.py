@@ -72,6 +72,7 @@ from core.integrations.integration_secrets import (
 from core.integrations.metrics_endpoint import client as metrics_client
 from core.integrations.metrics_endpoint.descriptor import METRICS_ENDPOINT
 from core.integrations.readiness import evaluate, sources_settled
+from core.intent import declared_dir
 from core.intent_report import intent_body
 from core.llm.defaults import DEFAULT_MODEL
 from core.llm.security import MAX_SYSTEM_PROMPT_BYTES
@@ -102,7 +103,17 @@ from core.skills.skill_library import (
     operator_skills_root,
     skill_roots,
 )
-from core.sources import SourcesRefused, accept_sources, applied_sources, sources_view
+from core.sources import (
+    SourceInvalid,
+    SourcesRefused,
+    accept_sources,
+    applied_sources,
+    credential_key,
+    put_console_source,
+    remove_console_source,
+    reserved_names,
+    sources_view,
+)
 from core.storage.config_service import get_config_service, write_config_audit
 from core.storage.models import (
     AIModelConfig,
@@ -2827,6 +2838,37 @@ def discard_site_proposal(
 
 
 @router.post(
+    "/site/proposal/apply",
+    response_model=SiteProposalResponse,
+    dependencies=_PLATFORM_WRITE,
+)
+def apply_site_proposal(
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """With no declared directory, a person applies the open proposal as the
+    site (revision ``console:<id>``). A token is 403; declared mode is 409."""
+    if is_machine_request(current_user):
+        raise HTTPException(
+            status_code=403, detail="A person applies the site proposal, not a token"
+        )
+    directory = declared_dir()
+    if directory is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"The site is declared in {directory / 'site'}/; commit the proposal there",
+        )
+    try:
+        site_proposal.apply(session, current_user.username)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except site_proposal.ProposalRefused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    session.flush()
+    return site_proposal.proposal_view(applied_site(fresh=True), session=session)
+
+
+@router.post(
     "/site/proposal/refresh",
     dependencies=[permission_gate("ai_chat.use")],
 )
@@ -2972,6 +3014,89 @@ def accept_sources_pending(
         )
     except SourcesRefused as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return sources_view()
+
+
+class ConsoleSourceBody(BaseModel):
+    """A console source (#5809). A header given as null keeps its current
+    template; ``values`` are credential values, stored only for declared
+    fields and never echoed. An empty value leaves the stored one."""
+
+    url: str
+    headers: Dict[str, Optional[str]] = Field(default_factory=dict)
+    credentials: List[str] = Field(default_factory=list)
+    values: Dict[str, str] = Field(default_factory=dict)
+
+
+def _source_refused(exc: Exception) -> HTTPException:
+    if isinstance(exc, SourceInvalid):
+        return HTTPException(status_code=422, detail=f"{exc.field}: {exc.reason}")
+    return HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
+@router.put("/sources/{name}")
+def put_source(
+    name: str,
+    body: ConsoleSourceBody,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Add or change a remote MCP source with no declared directory. Adding is
+    the accept, so a person holding integrations.install, never a machine."""
+    from core.response.ceiling import own_tool_names
+    from core.response.emulation import ATOMIC_TOOLS
+
+    if is_machine_request(current_user):
+        raise HTTPException(
+            status_code=403, detail="A service account or API token cannot add a source"
+        )
+    deny_unless(current_user.user_id, "integrations.install")
+    reserved = reserved_names((*own_tool_names(), *ATOMIC_TOOLS))
+    # the mirror of _new_instances: an integration's id is not a source's name
+    for iid in load_integrations_config()["integrations"]:
+        reserved.setdefault(iid, "an integration has this id")
+    who = current_user.username or str(current_user.user_id)
+    try:
+        put_console_source(
+            name,
+            body.url,
+            body.headers,
+            body.credentials,
+            reserved,
+            str(current_user.user_id),
+            who,
+            delete_tool_classes,
+        )
+    except (SourceInvalid, SourcesRefused) as exc:
+        raise _source_refused(exc) from exc
+    # after the row is accepted: source_secret_fields answers only then
+    not_stored = [
+        field
+        for field, value in body.values.items()
+        if value
+        and field in body.credentials
+        and not set_secret(credential_key(name, field), value)
+    ]
+    if not_stored:
+        raise HTTPException(
+            status_code=500,
+            detail=secret_write_failure_detail(
+                f"{name} was saved; its credentials were not ({', '.join(not_stored)})"
+            ),
+        )
+    return sources_view()
+
+
+@router.delete("/sources/{name}", dependencies=_INTEGRATIONS_WRITE)
+def delete_source(
+    name: str, current_user: User = Depends(get_current_active_user)
+) -> Dict[str, Any]:
+    """Remove a console source, its class rows and stored credentials. Only
+    tightens, so integrations.write is enough and a machine may call it."""
+    who = current_user.username or str(current_user.user_id)
+    try:
+        remove_console_source(name, str(current_user.user_id), who, delete_tool_classes)
+    except SourcesRefused as exc:
+        raise _source_refused(exc) from exc
     return sources_view()
 
 

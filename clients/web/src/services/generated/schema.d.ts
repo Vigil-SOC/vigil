@@ -4177,6 +4177,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/config/site/proposal/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply Site Proposal
+         * @description With no declared directory, a person applies the open proposal as the
+         *     site (revision ``console:<id>``). A token is 403; declared mode is 409.
+         */
+        post: operations["post_api_config_site_proposal_apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/config/site/proposal/archive": {
         parameters: {
             query?: never;
@@ -4277,6 +4298,32 @@ export interface paths {
          */
         post: operations["post_api_config_sources_accept"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/config/sources/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Source
+         * @description Add or change a remote MCP source with no declared directory. Adding is
+         *     the accept, so a person holding integrations.install, never a machine.
+         */
+        put: operations["put_api_config_sources_name"];
+        post?: never;
+        /**
+         * Delete Source
+         * @description Remove a console source, its class rows and stored credentials. Only
+         *     tightens, so integrations.write is enough and a machine may call it.
+         */
+        delete: operations["delete_api_config_sources_name"];
         options?: never;
         head?: never;
         patch?: never;
@@ -14500,6 +14547,26 @@ export interface components {
              * @enum {string}
              */
             decision: "approve" | "deny";
+        };
+        /**
+         * ConsoleSourceBody
+         * @description A console source (#5809). A header given as null keeps its current
+         *     template; ``values`` are credential values, stored only for declared
+         *     fields and never echoed. An empty value leaves the stored one.
+         */
+        ConsoleSourceBody: {
+            /** Credentials */
+            credentials?: string[];
+            /** Headers */
+            headers?: {
+                [key: string]: string | null;
+            };
+            /** Url */
+            url: string;
+            /** Values */
+            values?: {
+                [key: string]: string;
+            };
         };
         /**
          * ContentBlock
@@ -29032,6 +29099,37 @@ export interface operations {
             };
         };
     };
+    post_api_config_site_proposal_apply: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteProposalResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_config_site_proposal_archive: {
         parameters: {
             query?: never;
@@ -29177,6 +29275,80 @@ export interface operations {
                 "application/json": components["schemas"]["SourcesAcceptBody"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_api_config_sources_name: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConsoleSourceBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_api_config_sources_name: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

@@ -275,6 +275,16 @@ unclassified: they ask first and are not offered in chat until a person
 classifies them, and their output is input, never instruction. Vigil enforces
 no egress for a source; the operator's proxy allowlist or NetworkPolicy does.
 
+With no `VIGIL_INTENT_DIR`, Settings › Integrations adds, changes and removes
+sources instead (`PUT` and `DELETE /api/config/sources/{name}`), under the same
+rules; adding is the accept, so it needs a person holding
+`integrations.install`, and a removal needs `integrations.write`. These console
+sources live in the same `sources.applied` row with no directory. **Setting
+`VIGIL_INTENT_DIR` later replaces them with the directory's `sources/`**: a
+console source the directory does not declare is dropped, with its
+acceptance. Export first, or write a `sources/<name>.md` for each one you
+keep. While a directory is set, those routes answer 409 naming `sources/`.
+
 ### Shipped integrations: `integrations/*.md`
 
 Each `integrations/<id>.md` declares whether one shipped integration is on and

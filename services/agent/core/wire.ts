@@ -3,7 +3,7 @@ import { SpanKind } from "@opentelemetry/api";
 import OpenAI from "openai";
 import { ZERO_TOKENS, type ModelAttempt, type TokenCounts } from "../contracts/budget.js";
 import type { StopCause } from "../contracts/events.js";
-import { AnswerBroken, estimateTokens, Limiter, statusOf, unparsedCall } from "./limiter.js";
+import { AnswerBroken, estimateTokens, Limiter, sleep, statusOf, unparsedCall } from "./limiter.js";
 import {
   ProviderError,
   stopCauseOfStatus,
@@ -125,22 +125,6 @@ function named(error: unknown): unknown {
   if (error instanceof ProviderError) return error;
   const kind = causeOfCall(error);
   return kind === null ? error : new ProviderError(error instanceof Error ? error.message : String(error), ZERO_TOKENS, kind);
-}
-
-// Ends the pause early when the run is aborted, rather than waiting out the 8 s.
-function pauseFor(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", stop);
-      resolve();
-    }, ms);
-    function stop(): void {
-      clearTimeout(timer);
-      reject(signal?.reason);
-    }
-    if (signal?.aborted) return stop();
-    signal?.addEventListener("abort", stop, { once: true });
-  });
 }
 
 // A forced emit with no arguments counts as nothing: "{}" at zero output tokens is the
@@ -542,7 +526,7 @@ class OpenAiSurface implements Provider {
         throw new ModelSilent(`the model stopped answering: ${attempt + 1} empty replies in a row from ${this.wire_model}`, wasted);
       }
       log.warn("model returned an empty reply, asking again", { model: this.wire_model, attempt: attempt + 1, pause_ms: pause });
-      await pauseFor(pause, signal).catch((error: unknown) => {
+      await sleep(pause, signal).catch((error: unknown) => {
         throw cancelled(error);
       });
     }

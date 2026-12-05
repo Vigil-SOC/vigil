@@ -900,11 +900,16 @@ export const configApi = {
   getSiteProposalArchive: () => api.get<Blob>('/config/site/proposal/archive', { responseType: 'blob' }),
   discardSiteProposal: (reason: string) =>
     api.post<Schema<'SiteProposalResponse'>>('/config/site/proposal/discard', { reason }),
+  applySiteProposal: () => api.post<Schema<'SiteProposalResponse'>>('/config/site/proposal/apply'),
   refreshSiteProposal: () => api.post<{ status: string; message: string }>('/config/site/proposal/refresh'),
   // Declared remote MCP sources (#5304): read, and a person's accept of the pending ones
   getSources: () => api.get<DeclaredSources>('/config/sources'),
   acceptSources: (data: Schema<'SourcesAcceptBody'>) =>
     api.post<DeclaredSources>('/config/sources/accept', data),
+  /** add or change a console source (no declared directory); a null header keeps its template */
+  putSource: (name: string, data: Schema<'ConsoleSourceBody'>) =>
+    api.put<DeclaredSources>(`/config/sources/${encodeURIComponent(name)}`, data),
+  deleteSource: (name: string) => api.delete<DeclaredSources>(`/config/sources/${encodeURIComponent(name)}`),
   // Declared shipped integrations (#5812): read, and a person's accept of the pending ones
   getDeclaredIntegrations: () => api.get<DeclaredIntegrations>('/config/integrations/declared'),
   acceptIntegrations: (data: Schema<'IntegrationsAcceptBody'>) =>
@@ -2622,7 +2627,10 @@ export type IntegrationHealthState =
 /** GET /api/config/sources (core/sources.py sources_view); the schema leaves the body untyped. Never a value. */
 export interface DeclaredSources {
   directory: string | null
+  /** true only when a declared directory is applied */
   declared: boolean
+  /** console: Settings adds, changes and removes sources; directory: sources/ does */
+  owner: 'console' | 'directory'
   revision: string | null
   hash: string | null
   /** none, ok, rejected or degraded */
@@ -2637,7 +2645,8 @@ export interface DeclaredSource {
   name: string
   /** source-<name>: its credentials' integration id and its Integration Health row */
   integration_id: string
-  file: string
+  /** null for a source added in Settings */
+  file: string | null
   url: string
   /** header names only */
   headers: string[]

@@ -711,10 +711,10 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
         return None
     if not isinstance(raw, dict):
         raise InvalidBinding("a fact read is an object: label and kinds")
-    unknown = set(raw) - {"label", "kinds", "list"}
+    unknown = set(raw) - {"label", "kinds", "list", "grants"}
     if unknown:
         raise InvalidBinding(
-            f"the fact read has {sorted(unknown)[0]!r}; label, kinds or list"
+            f"the fact read has {sorted(unknown)[0]!r}; label, kinds, list or grants"
         )
     label = raw.get("label")
     if not isinstance(label, str) or not label.strip():
@@ -734,6 +734,20 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
     read: Dict[str, Any] = {"label": label.strip(), "kinds": out}
     if raw.get("list") is not None:
         read["list"] = _fact_list(raw["list"])
+    grants = raw.get("grants")
+    if grants is not None:
+        # The fields that are grants (#5806): labels some call already declares.
+        if not isinstance(grants, list) or not all(
+            isinstance(g, str) and g.strip() for g in grants
+        ):
+            raise InvalidBinding("grants lists field labels the fact read declares")
+        labels = {f for calls in out.values() for c in calls for f in c["fields"]}
+        for g in grants:
+            if g.strip() not in labels:
+                raise InvalidBinding(
+                    f"grants names {g!r}, a field label no call of the fact read declares"
+                )
+        read["grants"] = list(dict.fromkeys(g.strip() for g in grants))
     return read
 
 

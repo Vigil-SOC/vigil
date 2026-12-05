@@ -166,7 +166,9 @@ const factsText = (t: ToolClass) => {
       ...Object.fromEntries(Object.entries(list).filter(([, v]) => v != null)),
       calls: ((list.calls ?? []) as Facts[]).map(compactCall),
     }
-    return yamlText({ label: own.label, kinds, ...(listed ? { list: listed } : {}) })
+    // The grant marker (#5806) is kept too
+    const grants = own.grants as string[] | undefined
+    return yamlText({ label: own.label, kinds, ...(listed ? { list: listed } : {}), ...(grants ? { grants } : {}) })
   }
   const { server, tool } = splitTool(t.name)
   return [

@@ -95,6 +95,8 @@ azure-ad:
               account: {path: accountEnabled, map: {true: enabled, false: disabled}}
               manager: [manager.displayName, manager.userPrincipalName]
               groups: groups
+              directory roles: directoryRoles
+              not read: unread
           # Only when no user answered: an app identity (#5565). Optional, as
           # Application.Read.All is often not granted; a refusal leaves it out.
           - tool: aad_get_service_principal
@@ -109,9 +111,13 @@ azure-ad:
               owners: owners
               app permissions: appPermissions
               delegated grants: delegatedGrants
+              directory roles: directoryRoles
               created: created
               last rotated: lastRotated
+              not read: unread
         email: *entra
+      # The fields that are an identity's reach (#5806).
+      grants: [app permissions, delegated grants, directory roles]
   aad_get_service_principal:
     capability: identity_lookup
   aad_disable_user:

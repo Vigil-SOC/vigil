@@ -257,6 +257,11 @@ headers or credential names, connects nothing until a person holding
 `integrations.install` accepts it (Settings, or
 `POST /api/config/sources/accept`); a removal applies at once.
 
+Without a declared directory, sources are added in Settings instead and kept
+in the same row. Mounting the directory later replaces those with its
+`sources/`, so export them first (or write a `sources/<name>.md` for each you
+keep) before you set `VIGIL_INTENT_DIR`.
+
 - **No restart.** The backend and the daemon re-read `sources.applied` every
   10 seconds and connect an accepted source themselves, with or without the
   MCP runner; nothing is launched for it. A pending change or a removal
