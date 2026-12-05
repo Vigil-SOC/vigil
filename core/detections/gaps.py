@@ -33,7 +33,7 @@ from typing import (
 
 from sqlalchemy import String, cast
 
-from core.detections.reconstruction import _entities_from_context, reconstruct
+from core.detections.reconstruction import LAG, _entities_from_context, reconstruct
 from core.memory.entity_keys import normalise_keys
 from core.storage.connection import get_db_manager
 from core.storage.models import (
@@ -388,7 +388,8 @@ _STEP_KEYS = {"host": "hostnames", "ip": "src_ips", "user": "users"}
 # One Findings read per Verdict window; a full read may have been cut off.
 FINDINGS_LIMIT = 10000
 
-FindingsReader = Callable[[datetime, datetime], List[Dict[str, Any]]]
+# (start, end) -> (the window's Findings, whether a read was cut off).
+FindingsReader = Callable[[datetime, datetime], Tuple[List[Dict[str, Any]], bool]]
 
 
 def _naive_utc(value: datetime) -> datetime:
@@ -502,15 +503,45 @@ def verdict_row(v: EpisodicVerdict) -> Dict[str, Any]:
 
 def read_window_findings(
     start: Optional[datetime], end: Optional[datetime]
-) -> List[Dict[str, Any]]:
-    """The Findings a window is reconstructed against: those timestamped in it, and
-    those that began before it and store an end at or after its start. The one read
-    behind a run's report, Verdicts, Caught and the metrics."""
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """The Findings a window is reconstructed against, and whether a read was cut
+    off. The one read behind a run's report, Verdicts, Caught and the metrics."""
     from core.storage.database_data_service import DatabaseDataService
 
-    return DatabaseDataService().get_findings(
-        limit=FINDINGS_LIMIT, timestamp_start=start, timestamp_end=end, spanning=True
+    return read_candidates(DatabaseDataService(), start, end)
+
+
+def read_candidates(
+    data: Any,
+    start: Optional[datetime],
+    end: Optional[datetime],
+    limit: int = FINDINGS_LIMIT,
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """Two reads, each with its own ``limit``: Findings timestamped in the window or
+    spanning into it (#5372), then those created up to ``LAG`` after it whose
+    stored activity window overlaps it (a delayed alert). Merged by finding_id;
+    cut off when either read reached its limit."""
+    rows = data.get_findings(
+        limit=limit, timestamp_start=start, timestamp_end=end, spanning=True
     )
+    cut_off = len(rows) >= limit
+    if start is None or end is None:
+        return rows, cut_off
+    late, late_cut = read_late(data, start, end, limit)
+    seen = {str(f.get("finding_id")) for f in rows}
+    rows = rows + [f for f in late if str(f.get("finding_id")) not in seen]
+    return rows, cut_off or late_cut
+
+
+def read_late(
+    data: Any, start: datetime, end: datetime, limit: int = FINDINGS_LIMIT
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """Findings created up to ``LAG`` after the window whose stored activity window
+    overlaps it, and whether the read reached ``limit``."""
+    rows = data.get_findings(
+        limit=limit, timestamp_start=start, timestamp_end=end, late_until=end + LAG
+    )
+    return rows, len(rows) >= limit
 
 
 def _unreadable_runs(session: Any, verdicts: List[Dict[str, Any]]) -> set:
@@ -593,8 +624,8 @@ def reconstruct_verdict(
     it cannot be correlated, {}) or (None, the step's record with its citations)."""
     if not any(v["entities"].values()):
         return "names no host, IP or user, so no Finding can be joined to it", {}
-    findings = read_findings(v["first_seen"], v["last_seen"])
-    if len(findings) >= FINDINGS_LIMIT:
+    findings, cut_off = read_findings(v["first_seen"], v["last_seen"])
+    if cut_off:
         return (
             f"its window holds {FINDINGS_LIMIT}+ Findings and the read was "
             "cut off, so whether a rule alerted is unknown"

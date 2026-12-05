@@ -612,12 +612,12 @@ class SecurityDetectionsTools:
 
         span = span_for_steps(steps)
         emulation = await asyncio.to_thread(read_emulation)
-        findings = await asyncio.to_thread(
+        findings, cut_off = await asyncio.to_thread(
             read_window_findings, *(span or (None, None))
         )
         # A step on a listed host joins Findings naming its listed addresses too.
         out = reconstruct(steps, findings, emulation.addresses_of)
-        if len(findings) >= FINDINGS_LIMIT:
+        if cut_off:
             # coverage_report reads a step no rule cited as unknown, not missed.
             out["cut_off"] = (
                 f"the steps' window holds {FINDINGS_LIMIT}+ Findings and the read "
