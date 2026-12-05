@@ -2575,6 +2575,29 @@ class SiteTelemetry(BaseModel):
     line: int
 
 
+class SiteAgentReach(BaseModel):
+    """What a declared agent's identities hold on one grant source (#5807)."""
+
+    source: str
+    # The source's fact read label.
+    label: str
+    # Set when no unexpired read is held: the latest failure, or not read.
+    unobserved: Optional[str] = None
+    # The literal identities read, and the oldest of their reads.
+    identities: list[str] = Field(default_factory=list)
+    # Literal identities with no unexpired read on this source.
+    identities_unread: list[str] = Field(default_factory=list)
+    fetched_at: Optional[str] = None
+    # The fields the source marks as grants, as it states them.
+    grants: list[str] = Field(default_factory=list)
+    # The parts the source names as not read.
+    not_read: list[str] = Field(default_factory=list)
+    # Only when the declaration lists grants. Declared, not granted is empty
+    # while a part not read, or an identity unread, could hide one.
+    granted_not_declared: Optional[list[str]] = None
+    declared_not_granted: Optional[list[str]] = None
+
+
 class SiteAgent(BaseModel):
     """One agent of the agents read (#5660): declared, sighted, or both."""
 
@@ -2586,6 +2609,11 @@ class SiteAgent(BaseModel):
     selectors: list[str] = Field(default_factory=list)
     identities: list[str] = Field(default_factory=list)
     mcp_servers: list[str] = Field(default_factory=list)
+    # The grant patterns the agent is sanctioned to hold; None compares nothing.
+    grants: Optional[list[str]] = None
+    # Declared only: held grants per grant source, or why none are shown.
+    reach: list[SiteAgentReach] = Field(default_factory=list)
+    grants_unobserved: Optional[str] = None
     file: Optional[str] = None
     line: Optional[int] = None
     owners: list[SiteOwnerRef] = Field(default_factory=list)
@@ -2706,6 +2734,8 @@ class SiteContextResponse(BaseModel):
     agents_dropped: int = 0
     # Set when the agents read failed; the declared agents then carry no state.
     agents_unread: Optional[str] = None
+    # Set when the agents' held grants could not be read; the rest stands.
+    grants_unread: Optional[str] = None
     files: list[SiteFile] = Field(default_factory=list)
     # The latest Day 1 Report's site checks and evidence; None before one ran.
     report: Optional[Dict[str, Any]] = None

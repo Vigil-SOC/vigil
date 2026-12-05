@@ -20,7 +20,11 @@ Each file's YAML front matter may hold six lists:
   (``user:`` only), ``mcp_servers`` (``url:``/``host:`` only) (#5660) -- the
   AI agents the site sanctions, what they act as and what they call. Only
   ``selectors`` is matched; ``identities`` and ``mcp_servers`` are what an
-  agent is allowed, not what it is.
+  agent is allowed, not what it is. ``grants`` (#5807) is a list of text
+  patterns, not selectors: the grants the agent is sanctioned to hold, matched
+  whole and ignoring case with ``*`` the only wildcard against what its
+  identities hold (:func:`grant_differences`). Absent, nothing is compared;
+  ``[]``, no grants are expected.
 
 A Selector is ``cidr:<range>`` (matches ``ip:`` keys) or an Entity Key whose
 type is in ``ENTITY_KEY_TYPES``, normalised as ``normalise_key`` mints it,
@@ -76,9 +80,12 @@ KINDS: Dict[str, Dict[str, bool]] = {
         "selectors": True,
         "identities": False,
         "mcp_servers": False,
+        "grants": False,
     },
 }
 SELECTOR_LISTS = ("selectors", "identities", "mcp_servers")
+# Lists of plain text: no selector parsing, no kinds.
+TEXT_LISTS = ("grants",)
 # (list, field) -> the selector kinds it may hold; absent means any.
 SELECTOR_KINDS: Dict[Tuple[str, str], Tuple[str, ...]] = {
     ("agents", "selectors"): ("agent",),
@@ -285,6 +292,21 @@ def _parse_file(name: str, content: str) -> Dict[str, List[Dict[str, Any]]]:
                             )
                         selectors.append(parsed)
                     item[field] = list(dict.fromkeys(selectors))
+                elif field in TEXT_LISTS:
+                    if not isinstance(value, list):
+                        raise SiteRejected(
+                            name, where, f"{kind}.{field} must be a list"
+                        )
+                    texts: Dict[str, str] = {}  # matched ignoring case
+                    for i, raw in enumerate(value):
+                        if not isinstance(raw, str) or not raw.strip():
+                            raise SiteRejected(
+                                name,
+                                line(field_value.value[i]),
+                                f"{kind}.{field}: {raw!r} is not text",
+                            )
+                        texts.setdefault(raw.strip().lower(), raw.strip())
+                    item[field] = list(texts.values())
                 else:
                     if not isinstance(value, str) or not value.strip():
                         raise SiteRejected(
@@ -572,7 +594,11 @@ def site_view(
     ):
         try:
             if field == "agents":
-                extra["agents"], extra["agents_dropped"] = read()
+                (
+                    extra["agents"],
+                    extra["agents_dropped"],
+                    extra["grants_unread"],
+                ) = read()
             else:
                 extra[field] = read()
         except Exception as exc:  # noqa: BLE001 - the site still reads
@@ -703,9 +729,184 @@ def _agent_reads() -> Tuple[Dict[str, Tuple[Any, Any]], List[Tuple[str, List[str
     return keys, findings
 
 
+def _grant_matches(pattern: str, grant: str) -> bool:
+    return _pattern(pattern.lower()).fullmatch(grant.lower()) is not None
+
+
+def grant_differences(
+    patterns: Optional[Sequence[str]], held: Dict[str, Dict[str, Any]]
+) -> Dict[str, Dict[str, List[str]]]:
+    """Per source, a declared agent's ``grants`` patterns against what it holds.
+
+    ``held``: source -> ``grants`` (held, as the source states them),
+    ``not_read`` (the parts the source names as not read), ``fields`` (the
+    labels its fact read marks as grants) and ``labels`` (every label it
+    declares), and ``unread`` (identities of the agent it holds no read of).
+    Out: ``granted_not_declared``, grants no pattern matches, and
+    ``declared_not_granted``, patterns matching no grant, listed only when
+    nothing could hide one: no identity unread, and no ``not read`` entry naming
+    a grant field or naming no field the read declares. Patterns match whole, ignoring case, ``*`` the only
+    wildcard. ``patterns`` None (the field absent) compares nothing: ``{}``.
+    """
+    if patterns is None:
+        return {}
+    out: Dict[str, Dict[str, List[str]]] = {}
+    for source, h in held.items():
+        grants = h.get("grants") or []
+        harmless = {x.lower() for x in h.get("labels") or []} - {
+            x.lower() for x in h.get("fields") or []
+        }
+        hidden = bool(h.get("unread")) or any(
+            n.lower() not in harmless for n in h.get("not_read") or []
+        )
+        out[source] = {
+            "granted_not_declared": [
+                g for g in grants if not any(_grant_matches(p, g) for p in patterns)
+            ],
+            "declared_not_granted": (
+                []
+                if hidden
+                else [
+                    p for p in patterns if not any(_grant_matches(p, g) for g in grants)
+                ]
+            ),
+        }
+    return out
+
+
+def _texts(value: Any) -> List[str]:
+    """A held field as a list of strings: a fact read keeps a list or one value."""
+    if value in (None, "", [], {}):
+        return []
+    values = value if isinstance(value, list) else [value]
+    return [str(v) for v in values if v not in (None, "")]
+
+
+NO_GRANT_SOURCE = "no source marks grant fields"
+NO_LITERAL_IDENTITY = "no literal user: identity is declared"
+
+
+def _grant_reach(agents: List[Dict[str, Any]]) -> None:
+    """Add each declared agent's held grants per source (#5807), in place.
+
+    From unexpired caseless ``entity_facts`` rows of its literal ``user:``
+    identities (one query for every agent), the fields each source's fact read
+    marks as ``grants``. ``reach`` lists, per source, the grants with
+    ``fetched_at``, the ``not read`` parts, the identities with no read, and
+    :func:`grant_differences`; or ``unobserved`` with the reason: the source's
+    latest failure on the trail
+    (``entity_facts.read_trail``, as ``held`` reads it), else not read. With no
+    grant source or no literal identity, ``grants_unobserved`` says so instead.
+    """
+    from datetime import timedelta
+
+    from sqlalchemy import bindparam, text
+
+    from core.integrations import entity_facts
+    from core.storage.connection import get_db_manager
+    from core.time import utcnow
+
+    marked = [s for s in entity_facts.sources() if s.facts.get("grants")]
+    keys = sorted(
+        {i for a in agents for i in a.get("identities") or [] if "*" not in i}
+    )
+    rows: List[Any] = []
+    trail: Dict[str, Dict[str, Any]] = {}
+    if marked and keys:
+        limits = entity_facts.read_limits()
+        now = utcnow()
+        with get_db_manager().session_scope() as session:
+            rows = session.execute(
+                text("""
+                    SELECT entity_key, source, facts, fetched_at
+                    FROM public.entity_facts
+                    WHERE case_id IS NULL AND expires_at > :now
+                      AND entity_key IN :keys AND source IN :sources
+                """).bindparams(
+                    bindparam("keys", expanding=True),
+                    bindparam("sources", expanding=True),
+                ),
+                {"now": now, "keys": keys, "sources": [s.server for s in marked]},
+            ).all()
+            trail = entity_facts.read_trail(
+                session, now - timedelta(hours=limits.ttl_hours)
+            )
+    by_key: Dict[Tuple[str, str], Tuple[Dict[str, Any], Any]] = {
+        (k, src): (facts if isinstance(facts, dict) else {}, at)
+        for k, src, facts, at in rows
+    }
+    for agent in agents:
+        agent["reach"] = []
+        mine = [i for i in agent.get("identities") or [] if "*" not in i]
+        if not marked or not mine:
+            agent["grants_unobserved"] = (
+                NO_GRANT_SOURCE if not marked else NO_LITERAL_IDENTITY
+            )
+            continue
+        for source in marked:
+            fields = source.facts["grants"]
+            found = [
+                (i, *by_key[(i, source.server)])
+                for i in mine
+                if (i, source.server) in by_key
+            ]
+            entry: Dict[str, Any] = {"source": source.server, "label": source.label}
+            if not found:
+                failure = (trail.get(source.server) or {}).get("failure")
+                entry["unobserved"] = (
+                    f"last failure: {failure['reason']} at "
+                    f"{failure['at']:%Y-%m-%d %H:%M} UTC"
+                    if failure
+                    else (
+                        "not read: no hunt has sighted the agent"
+                        if agent.get("state") == UNOBSERVED
+                        else "not read since a hunt sighted the agent"
+                    )
+                )
+                agent["reach"].append(entry)
+                continue
+            grants = list(
+                dict.fromkeys(
+                    g for _, f, _ in found for fl in fields for g in _texts(f.get(fl))
+                )
+            )
+            not_read = list(
+                dict.fromkeys(n for _, f, _ in found for n in _texts(f.get("not read")))
+            )
+            unread = [i for i in mine if (i, source.server) not in by_key]
+            labels = {
+                fl
+                for calls in source.facts["kinds"].values()
+                for c in calls
+                for fl in c["fields"]
+            }
+            diff = grant_differences(
+                agent.get("grants"),
+                {
+                    source.server: {
+                        "grants": grants,
+                        "not_read": not_read,
+                        "fields": fields,
+                        "labels": labels,
+                        "unread": unread,
+                    }
+                },
+            ).get(source.server, {})
+            entry.update(
+                identities=[i for i, _, _ in found],
+                identities_unread=unread,
+                # The reach is no fresher than its oldest read.
+                fetched_at=min(at for _, _, at in found).isoformat(),
+                grants=grants,
+                not_read=not_read,
+                **diff,
+            )
+            agent["reach"].append(entry)
+
+
 def agents_read(
     view: Dict[str, Any], row: Dict[str, Any]
-) -> Tuple[List[Dict[str, Any]], int]:
+) -> Tuple[List[Dict[str, Any]], int, Optional[str]]:
     """Every agent the site declares or a kept Sighting carries, and how many
     undeclared agents were dropped past :data:`MAX_UNDECLARED_AGENTS`.
 
@@ -714,6 +915,9 @@ def agents_read(
     agent's ``selectors`` match. Each has its owners, first and last seen and
     open Findings. Computed from what is kept: it starts no hunt and queries no
     SIEM. Matching is :func:`selector_matches`, in Python, never SQL.
+
+    Each declared agent also carries its held grants (:func:`_grant_reach`). If
+    that part fails the rest stands, and the third value says why.
     """
     sighted, findings = _agent_reads()
     owners = view.get("owners") or []
@@ -763,6 +967,15 @@ def agents_read(
         key=lambda k: (sighted[k][1], k),
         reverse=True,
     )
+    grants_unread = None
+    try:
+        _grant_reach([a for a in out if a["state"] != UNDECLARED])
+    except Exception as exc:  # noqa: BLE001 - the agents read still stands
+        logger.error("agent grants not read: %s", type(exc).__name__)
+        for a in out:
+            a.pop("reach", None)
+            a.pop("grants_unobserved", None)
+        grants_unread = "Grants could not be read"
     for key in loose[:MAX_UNDECLARED_AGENTS]:
         out.append(
             {
@@ -776,7 +989,7 @@ def agents_read(
         for field in ("first_seen", "last_seen"):
             if entry[field] is not None:
                 entry[field] = entry[field].isoformat()
-    return out, max(0, len(loose) - MAX_UNDECLARED_AGENTS)
+    return out, max(0, len(loose) - MAX_UNDECLARED_AGENTS), grants_unread
 
 
 # --- Zone hunts (#5212) ------------------------------------------------------
