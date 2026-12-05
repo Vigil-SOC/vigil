@@ -7,6 +7,7 @@ Operates on a caller-provided ``Session``; it never opens or closes one.
 """
 
 import logging
+from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from sqlalchemy import ColumnElement, and_, delete, func, or_, select, tuple_, update
@@ -24,6 +25,7 @@ from core.storage.models import (
     Case,
     CaseIOC,
     Finding,
+    Investigation,
     SharedIOC,
     case_findings,
 )
@@ -338,3 +340,93 @@ class SharedIOCRepository:
                 and_(SharedIOC.ioc_type == pair[0], SharedIOC.value == pair[1])
             )
         return clauses
+
+
+# ---- storms -------------------------------------------------------------
+# A detection is ``(data_source, lower(btrim(title)))``, the key ``matching_cases``
+# reads as "the same alert"; a storm is one detection firing past a threshold in
+# one UTC clock hour of ``Finding.created_at``. No daemon imports: the processor
+# ranks findings with these too.
+
+STORM_TRIGGER = "storm"  # Investigation.trigger_type of the run a storm case opened on
+
+
+class Detection(NamedTuple):
+    source: str
+    title: str  # trimmed, lower-cased
+    hour: datetime  # naive UTC, on the hour
+
+
+def _norm_title():
+    return func.lower(func.btrim(Finding.title, " \t\r\n"))
+
+
+def _same_detection(d: Detection) -> List[ColumnElement[bool]]:
+    return [Finding.data_source == d.source, _norm_title() == d.title]
+
+
+def _in_detection(d: Detection) -> List[ColumnElement[bool]]:
+    return [
+        *_same_detection(d),
+        Finding.created_at >= d.hour,
+        Finding.created_at < d.hour + timedelta(hours=1),
+    ]
+
+
+def detection_rank(
+    session: Session, finding_id: str
+) -> Optional[Tuple[Detection, int]]:
+    """The finding's detection hour and its rank there: 1 + the findings of that
+    detection stored earlier in the hour, by ``(created_at, finding_id)``. Every
+    stored finding counts, excluded or not. None when the finding is missing or
+    has no source or title."""
+    row = session.execute(
+        select(Finding.data_source, _norm_title(), Finding.created_at).where(
+            Finding.finding_id == finding_id
+        )
+    ).first()
+    if row is None or not row[0] or not row[1] or row[2] is None:
+        return None
+    d = Detection(row[0], row[1], row[2].replace(minute=0, second=0, microsecond=0))
+    earlier = session.scalar(
+        select(func.count())
+        .select_from(Finding)
+        .where(
+            *_in_detection(d),
+            tuple_(Finding.created_at, Finding.finding_id) < tuple_(row[2], finding_id),
+        )
+    )
+    return d, (earlier or 0) + 1
+
+
+def _storm_cases(d: Detection, *, hour: bool):
+    held = (
+        select(case_findings.c.case_id)
+        .join(Finding, Finding.finding_id == case_findings.c.finding_id)
+        .where(*(_in_detection(d) if hour else _same_detection(d)))
+    )
+    return (
+        select(Case.case_id)
+        .where(
+            Case.case_id.in_(held),
+            Case.case_id.in_(
+                select(Investigation.case_id).where(
+                    Investigation.trigger_type == STORM_TRIGGER
+                )
+            ),
+        )
+        .order_by(Case.created_at.desc())
+        .limit(1)
+    )
+
+
+def open_storm_case(session: Session, d: Detection) -> Optional[str]:
+    """The not-closed storm case holding a finding of this detection and hour."""
+    return session.scalar(_storm_cases(d, hour=True).where(Case.status != "closed"))
+
+
+def earlier_storm_case(
+    session: Session, d: Detection, other_than: str
+) -> Optional[str]:
+    """The most recent storm case of this detection, any hour, open or closed."""
+    return session.scalar(_storm_cases(d, hour=False).where(Case.case_id != other_than))

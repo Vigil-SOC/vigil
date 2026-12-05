@@ -535,6 +535,7 @@ export interface OrchestratorConfig {
   max_total_hourly_cost: number
   loop_interval: number
   stale_threshold: number
+  storm_threshold: number
   workdir_base: string
 }
 
@@ -604,6 +605,7 @@ export const ORCHESTRATOR_DEFAULTS: OrchestratorConfig = {
   max_total_hourly_cost: 20.0,
   loop_interval: 60,
   stale_threshold: 300,
+  storm_threshold: 20,
   workdir_base: 'data/investigations',
 }
 

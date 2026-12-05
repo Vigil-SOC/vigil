@@ -17,7 +17,7 @@ import time
 import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
 import httpx
 from sqlalchemy import func, select
@@ -107,8 +107,13 @@ from core.storage.models import (
     Investigation,
 )
 from core.storage.shared_ioc_repository import (
+    STORM_TRIGGER,
     CaseMatch,
+    Detection,
     SharedIOCRepository,
+    detection_rank,
+    earlier_storm_case,
+    open_storm_case,
     reconcile_case_safely,
 )
 from core.threat_intel.mitre_lookup import (
@@ -809,9 +814,51 @@ def _removed_from(finding_id: str) -> set:
         )
 
 
+class Storm(NamedTuple):
+    """A finding's storm: its detection hour, and that hour's open storm case if any."""
+
+    detection: Detection
+    case_id: Optional[str]
+
+
+def _storm_of(finding: Dict, threshold: int) -> Optional[Storm]:
+    """The storm this finding is a member of, or None. Raises on a failed read.
+
+    A member is past the threshold and was never taken off a Case; that it is
+    not a lead is the caller's to check.
+    """
+    from core.storage.models import CaseFindingRemoval
+
+    finding_id = finding.get("finding_id")
+    if threshold <= 0 or not finding_id:
+        return None
+    with get_db_manager().session_scope() as session:
+        ranked = detection_rank(session, finding_id)
+        if ranked is None or ranked[1] <= threshold:
+            return None
+        if session.scalar(
+            select(CaseFindingRemoval.finding_id)
+            .where(CaseFindingRemoval.finding_id == finding_id)
+            .limit(1)
+        ):
+            return None
+        return Storm(ranked[0], open_storm_case(session, ranked[0]))
+
+
+def _storm_hour(d: Detection) -> str:
+    return f"{d.hour:%Y-%m-%d %H}:00 UTC"
+
+
+def _storm_match(case_id: str, d: Detection) -> CaseMatch:
+    """A storm join in the shape merge notes take."""
+    return CaseMatch(case_id, f"{STORM_TRIGGER}:{_storm_hour(d)}")
+
+
 def _link_note(match: CaseMatch) -> str:
     """What matched, without the key's kind prefix: the phrasing of attach notes and Triage."""
     kind, _, value = match.key.partition(":")
+    if kind == STORM_TRIGGER:
+        return f"the same detection past the storm threshold for {value}"
     if match.same_alert:
         return f"same alert on {value}"
     if kind == "src_ip":
@@ -1187,6 +1234,7 @@ class Orchestrator:
             "total_cost_usd": 0.0,
         }
         self._intake_surge_active = False
+        self._storm_rows: Dict[Detection, List[Dict]] = {}
         # Where the last look for lost start jobs stopped, and when it ran.
         self._lost_cursor: Optional[Cursor] = None
         self._lost_checked_at = 0.0
@@ -1305,6 +1353,9 @@ class Orchestrator:
         """Merge and expire every queued row, then, with AutoOps on, launch in rank order while a slot is free."""
         now = utcnow()
         launchable: List[Dict] = []
+        # This drain's storm members with no open storm case, by detection hour:
+        # the first to launch opens the case with the rest.
+        self._storm_rows: Dict[Detection, List[Dict]] = {}
         for row in self._queued_intake_triggers():
             kept = self._resolve_intake_row(row, now)
             if kept is not None:
@@ -1323,6 +1374,8 @@ class Orchestrator:
         if self._enabled and not self._hourly_budget_exhausted():
             schedule_runs = self._schedule_runs_in_flight()
             for row in launchable:
+                if row.get("_decided"):  # merged into a storm case this drain
+                    continue
                 # Read fresh: turning AutoOps off stops the next launch, not the next tick.
                 self._sync_enabled_from_db()
                 cap = self._max_agents()
@@ -1434,7 +1487,67 @@ class Orchestrator:
                     lead is None and self._merge_if_overlaps(finding, row.get("id"))
                 ):
                     return None
+                # An entity match wins; a storm member joins its storm case.
+                if lead is None:
+                    held, storm = self._join_storm(finding, row.get("id"))
+                    if held:
+                        return None
+                    if storm is not None:
+                        self._storm_rows.setdefault(storm.detection, []).append(row)
         return row
+
+    def _storm_threshold(self) -> int:
+        return self._live_setting("storm_threshold", int, self.config.storm_threshold)
+
+    def _join_storm(
+        self, finding: Dict, trigger_id: Optional[int]
+    ) -> tuple[bool, Optional[Storm]]:
+        """``(held, storm)``. ``held``: the row is not launching (it joined its
+        open storm case, or a read or attach failed and it stays queued).
+        ``storm``: a member with no open storm case, which opens one at launch.
+        A join tells nobody: one storm is one case, not a notice per alert."""
+        finding_id = finding.get("finding_id", "unknown")
+        try:
+            storm = _storm_of(finding, self._storm_threshold())
+        except Exception as e:
+            logger.error(
+                "Failed to rank finding %s for a storm; leaving queued: %s",
+                finding_id,
+                e,
+            )
+            return True, None
+        if storm is None or storm.case_id is None:
+            return False, storm
+        case_id = storm.case_id
+        if not _attach_finding(case_id, finding_id):
+            logger.warning(
+                "Finding %s belongs to storm case %s but could not be attached; leaving queued",
+                finding_id,
+                case_id,
+            )
+            return True, None
+        logger.info("Finding %s joined storm case %s", finding_id, case_id)
+        match = _storm_match(case_id, storm.detection)
+        review = self._queue_review_if_new(case_id, finding)
+        try:
+            _record_merge_activity(case_id, finding, match, review)
+        except Exception as e:
+            logger.exception(
+                "Finding %s joined storm case %s but could not note it",
+                finding_id,
+                case_id,
+            )
+            _record_failure(
+                case_id,
+                f"Alert `{finding.get('title') or finding_id}` was added "
+                f"({_link_note(match)}) but its note could not be written: {e}",
+                {"finding_id": finding_id, "matched_key": match.key},
+            )
+        self._count_dedup_prevented()
+        self._decide_trigger(
+            trigger_id, state="merged", reason=STORM_TRIGGER, merged_into=case_id
+        )
+        return True, None
 
     def _lead_or_attach(
         self, finding: Dict, trigger_id: Optional[int]
@@ -1849,6 +1962,15 @@ class Orchestrator:
         open_links: List[CaseMatch] = []
         if self._merge_if_overlaps(finding, trigger_id, open_links):
             return
+        # Asked again: a storm case may have opened since this row was resolved.
+        held, storm = self._join_storm(finding, trigger_id)
+        if held:
+            return
+        if storm is not None:
+            await self._open_storm_case(
+                finding, storm.detection, shutdown_event, trigger_id, open_links
+            )
+            return
 
         workflow_id, skipped = await asyncio.to_thread(_route_workflow, finding)
         finding_id = finding.get("finding_id")
@@ -1868,6 +1990,84 @@ class Orchestrator:
             open_links=open_links,
             trigger_reason="; ".join(skipped) or None,
         )
+
+    async def _open_storm_case(
+        self,
+        finding: Dict,
+        d: Detection,
+        shutdown_event: asyncio.Event,
+        trigger_id: Optional[int],
+        open_links: List[CaseMatch],
+    ) -> None:
+        """Open the storm case for this detection hour on one run holding the
+        launching finding and every other queued member this drain resolved."""
+        peers = [
+            r
+            for r in self._storm_rows.get(d, [])
+            if r.get("id") != trigger_id and r.get("_finding") and not r.get("_decided")
+        ]
+        members = [finding, *(r["_finding"] for r in peers)]
+        priority = min(
+            (
+                intake_severity_band("detection", finding_severity=f.get("severity"))
+                for f in members
+            ),
+            key=SEVERITY_BANDS.index,
+        )
+        # The launching finding's route, as a lone alert's would be.
+        workflow_id, skipped = await asyncio.to_thread(_route_workflow, finding)
+        note = "; ".join(skipped) or None
+        title = (finding.get("title") or "").strip()
+        inv = await self._create_investigation(
+            workflow_id=workflow_id,
+            findings=members,
+            trigger_type=STORM_TRIGGER,
+            priority=priority,
+            mint_case=CaseSpec(
+                title=f"Storm: {title} ({d.source}), {_storm_hour(d)}"[:200],
+                finding_ids=[f["finding_id"] for f in members if f.get("finding_id")],
+                priority=priority,
+                note=note,
+            ),
+            shutdown_event=shutdown_event,
+            trigger_id=trigger_id,
+            open_links=open_links,
+            trigger_reason=note,
+        )
+        if inv is None:
+            return
+        case_id = inv["case_id"]
+        logger.info(
+            "Opened storm case %s for %s with %d alerts", case_id, d, len(members)
+        )
+        # _decide_trigger keeps a row queued unless its finding is on the case.
+        for r in peers:
+            self._decide_trigger(
+                r.get("id"), state="merged", reason=STORM_TRIGGER, merged_into=case_id
+            )
+            r["_decided"] = True
+        try:
+
+            def earlier():
+                with get_db_manager().session_scope() as session:
+                    return earlier_storm_case(session, d, case_id)
+
+            prior = await asyncio.to_thread(earlier)
+            if prior:
+                await asyncio.to_thread(
+                    _link_cases,
+                    case_id,
+                    prior,
+                    f"storms of the same detection, `{title}` ({d.source})",
+                )
+        except Exception as e:
+            logger.warning("Failed to link storm case %s", case_id, exc_info=True)
+            await asyncio.to_thread(
+                _record_failure,
+                case_id,
+                f"Could not link to the earlier storm case: {e}",
+                {"finding_id": finding.get("finding_id")},
+            )
 
     async def _create_manual_investigation(
         self,
@@ -1927,8 +2127,8 @@ class Orchestrator:
         gap_proposal_ids: Optional[List[str]] = None,
         open_links: Optional[List[CaseMatch]] = None,
         trigger_reason: Optional[str] = None,
-    ):
-        """Core investigation creation logic."""
+    ) -> Optional[Dict]:
+        """Core investigation creation logic. The saved record, or None when not saved."""
         if mint_case is not None:
             case_id = case_id or mint_case.case_id or _new_case_id()
             mint_case = replace(mint_case, case_id=case_id)
@@ -2046,7 +2246,7 @@ class Orchestrator:
                 trigger_id,
                 inv_id,
             )
-            return
+            return None
 
         _reindex_case(case_id)
         self.stats["investigations_created"] += 1
@@ -2073,14 +2273,16 @@ class Orchestrator:
             f"Created investigation {inv_id} (workflow={workflow_id}, priority={priority})"
         )
 
-        if trigger_type == "finding" and inv_record.get("case_id"):
-            for finding in findings:
+        if trigger_type in ("finding", STORM_TRIGGER) and inv_record.get("case_id"):
+            # A storm links by its launching finding; its members share its detection.
+            for finding in findings if trigger_type == "finding" else findings[:1]:
                 await self._link_related_cases(
                     inv_record["case_id"], finding, open_links or []
                 )
 
         if not self.config.dry_run and not shutting_down:
             await self._enqueue_investigation(inv_record)
+        return inv_record
 
     async def _pickup_assigned_investigations(self, shutdown_event: asyncio.Event):
         """Re-enqueue assigned investigations after a restart."""
@@ -2948,7 +3150,7 @@ class Orchestrator:
             await self._create_investigation(
                 workflow_id=workflow_id,
                 findings=findings,
-                trigger_type="finding",
+                trigger_type=item.get("trigger_type") or "finding",
                 priority=item["priority"],
                 case_id=item["case_id"],
                 shutdown_event=self._shutdown_event,

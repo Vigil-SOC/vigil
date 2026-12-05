@@ -101,6 +101,9 @@ class OrchestratorConfig:
     stale_threshold: int = 300
     workdir_base: str = "data/investigations"
     dry_run: bool = False
+    # Findings of one detection per UTC hour that launch alone; past it they
+    # share a storm case. 0 turns storms off.
+    storm_threshold: int = 20
     # How long a queued trigger may wait, the last-quarter promotion
     # window, and the queued depth that warrants one human signal.
     # Constants, not settings: one policy, not an operator dial.

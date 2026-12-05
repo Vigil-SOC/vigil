@@ -2323,6 +2323,8 @@ class OrchestratorSettingsConfig(BaseModel):
     )
     loop_interval: int = Field(60, ge=10, le=600, json_schema_extra={"step": 10})
     stale_threshold: int = Field(300, ge=60, le=86400, json_schema_extra={"step": 60})
+    # Findings of one detection per UTC hour that launch alone; 0 turns storms off.
+    storm_threshold: int = Field(20, ge=0, le=1000, json_schema_extra={"step": 1})
     workdir_base: str = Field("data/investigations", min_length=1)
 
 
