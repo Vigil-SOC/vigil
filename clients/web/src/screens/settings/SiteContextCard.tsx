@@ -435,6 +435,11 @@ function Grants({ a }: { a: Agent }) {
                 Not read: <span className="mono">{r.not_read.join(', ')}</span>
               </span>
             ) : null}
+            {r.identities_unread?.length ? (
+              <span style={{ color: 'var(--fair)' }}>
+                Not read for <span className="mono">{r.identities_unread.join(', ')}</span>
+              </span>
+            ) : null}
             {r.granted_not_declared != null && (
               <span>
                 Granted, not declared:{' '}
@@ -455,7 +460,7 @@ function Grants({ a }: { a: Agent }) {
                     {r.declared_not_granted.join(', ')}
                   </span>
                 ) : (
-                  <span className="text-tx-3">{r.not_read?.length ? 'none listed, since a part was not read' : 'none'}</span>
+                  <span className="text-tx-3">{r.not_read?.length || r.identities_unread?.length ? 'none listed, since a part was not read' : 'none'}</span>
                 )}
               </span>
             )}

@@ -741,10 +741,11 @@ def grant_differences(
     ``held``: source -> ``grants`` (held, as the source states them),
     ``not_read`` (the parts the source names as not read), ``fields`` (the
     labels its fact read marks as grants) and ``labels`` (every label it
-    declares). Out: ``granted_not_declared``, grants no pattern matches, and
-    ``declared_not_granted``, patterns matching no grant, listed only when no
-    ``not read`` entry could hide one: one naming a grant field, or naming no
-    field the read declares. Patterns match whole, ignoring case, ``*`` the only
+    declares), and ``unread`` (identities of the agent it holds no read of).
+    Out: ``granted_not_declared``, grants no pattern matches, and
+    ``declared_not_granted``, patterns matching no grant, listed only when
+    nothing could hide one: no identity unread, and no ``not read`` entry naming
+    a grant field or naming no field the read declares. Patterns match whole, ignoring case, ``*`` the only
     wildcard. ``patterns`` None (the field absent) compares nothing: ``{}``.
     """
     if patterns is None:
@@ -755,7 +756,9 @@ def grant_differences(
         harmless = {x.lower() for x in h.get("labels") or []} - {
             x.lower() for x in h.get("fields") or []
         }
-        hidden = any(n.lower() not in harmless for n in h.get("not_read") or [])
+        hidden = bool(h.get("unread")) or any(
+            n.lower() not in harmless for n in h.get("not_read") or []
+        )
         out[source] = {
             "granted_not_declared": [
                 g for g in grants if not any(_grant_matches(p, g) for p in patterns)
@@ -789,8 +792,9 @@ def _grant_reach(agents: List[Dict[str, Any]]) -> None:
     From unexpired caseless ``entity_facts`` rows of its literal ``user:``
     identities (one query for every agent), the fields each source's fact read
     marks as ``grants``. ``reach`` lists, per source, the grants with
-    ``fetched_at``, the ``not read`` parts and :func:`grant_differences`; or
-    ``unobserved`` with the reason: the source's latest failure on the trail
+    ``fetched_at``, the ``not read`` parts, the identities with no read, and
+    :func:`grant_differences`; or ``unobserved`` with the reason: the source's
+    latest failure on the trail
     (``entity_facts.read_trail``, as ``held`` reads it), else not read. With no
     grant source or no literal identity, ``grants_unobserved`` says so instead.
     """
@@ -850,7 +854,7 @@ def _grant_reach(agents: List[Dict[str, Any]]) -> None:
             if not found:
                 failure = (trail.get(source.server) or {}).get("failure")
                 entry["unobserved"] = (
-                    f"the latest read failed: {failure['reason']} at "
+                    f"last failure: {failure['reason']} at "
                     f"{failure['at']:%Y-%m-%d %H:%M} UTC"
                     if failure
                     else (
@@ -869,6 +873,7 @@ def _grant_reach(agents: List[Dict[str, Any]]) -> None:
             not_read = list(
                 dict.fromkeys(n for _, f, _ in found for n in _texts(f.get("not read")))
             )
+            unread = [i for i in mine if (i, source.server) not in by_key]
             labels = {
                 fl
                 for calls in source.facts["kinds"].values()
@@ -883,11 +888,13 @@ def _grant_reach(agents: List[Dict[str, Any]]) -> None:
                         "not_read": not_read,
                         "fields": fields,
                         "labels": labels,
+                        "unread": unread,
                     }
                 },
             ).get(source.server, {})
             entry.update(
                 identities=[i for i, _, _ in found],
+                identities_unread=unread,
                 # The reach is no fresher than its oldest read.
                 fetched_at=min(at for _, _, at in found).isoformat(),
                 grants=grants,

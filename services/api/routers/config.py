@@ -2582,13 +2582,15 @@ class SiteAgentReach(BaseModel):
     unobserved: Optional[str] = None
     # The literal identities read, and the oldest of their reads.
     identities: list[str] = Field(default_factory=list)
+    # Literal identities with no unexpired read on this source.
+    identities_unread: list[str] = Field(default_factory=list)
     fetched_at: Optional[str] = None
     # The fields the source marks as grants, as it states them.
     grants: list[str] = Field(default_factory=list)
     # The parts the source names as not read.
     not_read: list[str] = Field(default_factory=list)
-    # Only when the declaration lists grants. Declared, not granted leaves out
-    # what a not read part could hide.
+    # Only when the declaration lists grants. Declared, not granted is empty
+    # while a part not read, or an identity unread, could hide one.
     granted_not_declared: Optional[list[str]] = None
     declared_not_granted: Optional[list[str]] = None
 

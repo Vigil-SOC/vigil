@@ -19487,6 +19487,8 @@ export interface components {
             grants?: string[];
             /** Identities */
             identities?: string[];
+            /** Identities Unread */
+            identities_unread?: string[];
             /** Label */
             label: string;
             /** Not Read */
