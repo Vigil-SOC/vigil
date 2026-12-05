@@ -262,6 +262,15 @@
       }
     },
 
+    "agentgateway": {
+      "command": "python3",
+      "args": ["core/integrations/agentgateway/tool.py"],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "_note": "In-repo: adds and removes one identity's Deny in the one AgentgatewayPolicy the operator created for Vigil (agentgateway v1.8.1). See docs/agentgateway.md."
+      }
+    },
+
     "slack": {
       "command": "python3",
       "args": ["core/integrations/slack/tool.py"],

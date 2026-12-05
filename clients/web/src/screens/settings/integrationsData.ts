@@ -58,6 +58,7 @@ export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   'amazon-security-lake': 'Amazon Security Lake',
   netbox: 'NetBox',
   'metrics-endpoint': 'Metrics endpoint',
+  agentgateway: 'agentgateway',
 }))
 
 interface McpCategory {
@@ -79,7 +80,7 @@ export const MCP_CATEGORIES: McpCategory[] = [
   { label: 'Cloud Security', icon: 'cloud', servers: ['aws-security', 'gcp-scc', 'palo-alto'] },
   { label: 'Identity & Access', icon: 'user', servers: ['okta', 'azure-ad'] },
   { label: 'Asset & CMDB', icon: 'folder', servers: ['netbox'] },
-  { label: 'Network Security', icon: 'globe', servers: ['vstrike', 'cloudflare'] },
+  { label: 'Network Security', icon: 'globe', servers: ['vstrike', 'cloudflare', 'agentgateway'] },
   { label: 'Observability', icon: 'chart', servers: ['metrics-endpoint'] },
   { label: 'Incident Management', icon: 'alert', servers: ['jira', 'pagerduty', 'slack', 'microsoft-teams'] },
   { label: 'Sandbox / Analysis', icon: 'eye', servers: ['joe-sandbox', 'hybrid-analysis', 'anyrun', 'url-analysis', 'ip-geolocation', 'cape-sandbox'] },
@@ -115,6 +116,7 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   'aws-security': 'AWS Security assessment covering GuardDuty, Security Hub, Inspector, and IAM Access Analyzer findings.',
   'gcp-scc': 'Google Cloud Security Command Center for cloud asset inventory, vulnerability findings, and threat detection.',
   'palo-alto': "Read threat logs from one Palo Alto firewall (vsys1) and block single IPs via the 'vigil-block' tag.",
+  agentgateway: "Deny one AI agent's JWT identity at agentgateway by an expression in the one policy you created for Vigil, and remove it again.",
   okta: 'Query Okta for user authentication events, suspicious sign-ins, and identity-based threat investigation.',
   'azure-ad': 'Query Microsoft Entra ID (Azure AD) for sign-in logs, risky users, and directory lookups.',
   netbox: 'Read-only NetBox lookups. Entity facts read a host\'s role, tenant, site, status and primary addresses, and an address\'s device, tenant and innermost prefix with its VLAN, role and site. Give it a read-only API token.',
