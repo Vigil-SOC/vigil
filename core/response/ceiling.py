@@ -89,6 +89,8 @@ class Ceiling:
     confidence_proven_detection: bool = False
     confidence_detector_score: bool = False
     confidence_seen_before: bool = False
+    # Added by #5782. Off unless stored on, as the three above.
+    confidence_rule_guide: bool = False
     # Proposals the ceiling releases in any 60 minutes (#5274). 0 releases none.
     released_per_hour: int = RELEASED_PER_HOUR
 
@@ -101,6 +103,7 @@ CONFIDENCE_SWITCHES = {
     "confidence_proven_detection": "confidence.proven_detection",
     "confidence_detector_score": "confidence.detector_score",
     "confidence_seen_before": "confidence.seen_before",
+    "confidence_rule_guide": "confidence.rule_guide",
 }
 
 # Switches a stored row without the key reads as on; the rest read off.
@@ -667,6 +670,7 @@ def update_ceiling(
     confidence_proven_detection: Optional[bool] = None,
     confidence_detector_score: Optional[bool] = None,
     confidence_seen_before: Optional[bool] = None,
+    confidence_rule_guide: Optional[bool] = None,
     released_per_hour: Optional[int] = None,
     lowers_only: bool = False,
     locked: Optional[bool] = None,
@@ -698,6 +702,7 @@ def update_ceiling(
             ("confidence_proven_detection", confidence_proven_detection),
             ("confidence_detector_score", confidence_detector_score),
             ("confidence_seen_before", confidence_seen_before),
+            ("confidence_rule_guide", confidence_rule_guide),
         )
         if value is not None
     }

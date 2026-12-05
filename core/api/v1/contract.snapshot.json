@@ -3613,6 +3613,17 @@
             ],
             "title": "Confidence Proven Detection"
           },
+          "confidence_rule_guide": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Rule Guide"
+          },
           "confidence_run_quality": {
             "anyOf": [
               {
@@ -3698,6 +3709,10 @@
           },
           "confidence_proven_detection": {
             "title": "Confidence Proven Detection",
+            "type": "boolean"
+          },
+          "confidence_rule_guide": {
+            "title": "Confidence Rule Guide",
             "type": "boolean"
           },
           "confidence_run_quality": {
@@ -3812,6 +3827,7 @@
           "confidence_proven_detection",
           "confidence_detector_score",
           "confidence_seen_before",
+          "confidence_rule_guide",
           "released_per_hour"
         ],
         "title": "CeilingResponse",
@@ -9071,6 +9087,7 @@
                 {
                   "enum": [
                     "today",
+                    "24h",
                     "all"
                   ],
                   "type": "string"

@@ -70,6 +70,9 @@ confidence:
   detector_score: false
   # Dismissals only: a person dismissed this kind on one of the case's entities before.
   seen_before: false
+  # Dismissals and blocked attempts on a case with a rule guide: the guide's
+  # questions the run answered with a result it holds.
+  rule_guide: false
 
 # Each investigate workflow's own tier, keyed by workflow id. Applied only from
 # a declared directory (VIGIL_INTENT_DIR); observe mode ignores this section.
@@ -229,10 +232,10 @@ switch beside Four-eyes, or `PUT /api/v1/autonomy`. Turning it off needs
 `ai_autonomy.write` and a person, and is refused while stopped or while the
 declared directory declares it on; turning it on needs only `ai_autonomy.stop`.
 
-A step score counts only the `confidence.*` factors switched on. There are six:
+A step score counts only the `confidence.*` factors switched on. There are seven:
 `precedent`, `blind_spots` and `run_quality` ship on, and `proven_detection`,
-`detector_score` and `seen_before` ship off. With all six off it reads "no
-factors in force" and holds nothing. Switching a factor off is a
+`detector_score`, `seen_before` and `rule_guide` ship off. With all seven off it
+reads "no factors in force" and holds nothing. Switching a factor off is a
 loosening, with the same rule as the hold: `ai_autonomy.write` and a person, not
 while stopped or while the declared directory declares it on; switching it on
 needs only `ai_autonomy.stop`. The switches sit beside the hold on Settings ›
