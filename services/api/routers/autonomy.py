@@ -207,6 +207,7 @@ def put_workflow_autonomy(
                 "tier": body.tier,
                 **({"floor": body.floor} if body.tier == ACT else {}),
                 **({"bar": bar} if bar is not None else {}),
+                **({"max_priority": cap} if cap is not None else {}),
             }
         )
         refused = managed_widening(key, requested, ceiling=current)
@@ -265,6 +266,11 @@ def _put_bar(
         "tier": entry.get("tier"),
         **({"floor": entry.get("floor")} if entry.get("tier") == ACT else {}),
         **({"bar": bar} if bar is not None else {}),
+        **(
+            {"max_priority": entry["max_priority"]}
+            if entry.get("max_priority") is not None
+            else {}
+        ),
     }
     refused = managed_widening(key, requested)
     if refused:
@@ -293,7 +299,10 @@ def _put_cap(
     current_user: User,
     session,
 ) -> CeilingResponse:
-    """Move the cap alone (#5770). Raising or clearing it loosens; anything else tightens."""
+    """Move the cap alone (#5770). Raising or clearing it loosens; anything else tightens.
+
+    On a workflow INTENT.md manages, a cap above the declared one, or none, is refused (409).
+    """
     if workflow_id not in current.workflows:
         raise HTTPException(
             status_code=422,
@@ -304,8 +313,21 @@ def _put_cap(
         _loosen_gate(current_user, session, "raise or clear a cap", current.stopped)
     else:
         deny_unless(current_user.user_id, "ai_autonomy.stop", session)
+    # The entry as it would be stored: a declared INTENT.md entry may only narrow.
+    entry = current.workflows[workflow_id]
+    key = f"workflows.{workflow_id}"
+    requested = {
+        "tier": entry.get("tier"),
+        **({"floor": entry.get("floor")} if entry.get("tier") == ACT else {}),
+        **({"bar": entry["bar"]} if entry.get("bar") is not None else {}),
+        **({"max_priority": cap} if cap is not None else {}),
+    }
+    refused = managed_widening(key, requested)
+    if refused:
+        raise HTTPException(status_code=409, detail=refused)
     try:
         set_workflow_cap(workflow_id, cap, str(current_user.user_id), loosens=loosens)
+        settle_pending({key: requested}, str(current_user.user_id))
         return _view()
     except CeilingRefusal as exc:
         raise _http(exc) from exc

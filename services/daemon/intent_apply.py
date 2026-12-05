@@ -59,7 +59,6 @@ from core.response.ceiling import (
     environment_locks_act,
     investigation_model,
     own_tool_names,
-    workflow_cap,
     workflow_entry,
     workflow_evidence,
 )
@@ -190,21 +189,22 @@ def _apply_workflows(wants: Dict[str, Any], revision: str, pending: Set[str]) ->
             pending.discard(key)
             if verdict == "same":
                 continue
-            # The declared bar, or none, replaces the stored one.
-            bar = want.get("bar")
-            at_bar = f" bar {bar}" if bar is not None else ""
+            # The declared bar and cap, or none, replace the stored ones.
+            bar, cap = want.get("bar"), want.get("max_priority")
+            at_bar = (f" bar {bar}" if bar is not None else "") + (
+                f" cap {cap}" if cap is not None else ""
+            )
             if want["tier"] == ASSIST:
-                # INTENT.md declares no cap yet (#5771): a console-set one stays.
-                cap = (have or {}).get("max_priority")
                 workflows[wid] = workflow_entry(
                     ASSIST, None, None, ACTOR, bar=bar, max_priority=cap
                 )
                 done.append(f"{wid}=assist{at_bar}")
-            else:  # a higher floor or bar: the record and model it was earned on stay
+            else:  # a higher floor or bar, or a lower cap: the record and model stay
                 workflows[wid] = {
                     **have,
                     "floor": want["floor"],
                     "bar": bar,
+                    "max_priority": cap,
                     "by": ACTOR,
                     "at": utcnow().isoformat(),
                 }
@@ -469,22 +469,23 @@ def accept_pending(
                     user_id,
                     model,
                     want.get("bar"),
+                    want.get("max_priority"),
                 )
                 if want.get("tier") == ACT
-                else workflow_entry(ASSIST, None, None, user_id, bar=want.get("bar"))
+                else workflow_entry(
+                    ASSIST,
+                    None,
+                    None,
+                    user_id,
+                    bar=want.get("bar"),
+                    max_priority=want.get("max_priority"),
+                )
             )
 
         def change_flows(current: Ceiling) -> tuple[Ceiling, str]:
             if current.stopped:
                 raise CeilingRefusal(409, "Stopped: resume first")
-            # INTENT.md declares no cap yet (#5771): a console-set one stays.
-            workflows = {
-                **current.workflows,
-                **{
-                    wid: {**e, "max_priority": workflow_cap(current, wid)}
-                    for wid, e in entries.items()
-                },
-            }
+            workflows = {**current.workflows, **entries}
             return (
                 replace(current, workflows=MappingProxyType(workflows)),
                 f"{reason}: {summary(flows)}",

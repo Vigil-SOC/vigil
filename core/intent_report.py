@@ -194,6 +194,8 @@ def _workflow_row(
             effective["floor"] = stored.get("floor")
         if stored.get("bar") is not None:
             effective["bar"] = stored.get("bar")
+        if stored.get("max_priority") is not None:
+            effective["max_priority"] = stored.get("max_priority")
         verdict = workflow_label(declared, stored)
     # Unread ceiling: a listed key stays pending, so the accept still offers it.
     pending = key in listed and verdict != "same"
