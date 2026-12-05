@@ -76,10 +76,12 @@ confidence:
 # tier is act or assist; floor is a whole number 1..100, required with act and
 # refused with assist. bar, optional under either tier, is the step score
 # (0..1) under which a step waits for a person; leaving it out declares no bar.
-# Assist, a higher floor and a higher bar are tighter. A workflow not listed
-# follows the console as today. For example:
+# max_priority, optional under either tier, is low, medium, high or critical: a
+# run may not close a case above it on its own; leaving it out declares no cap.
+# Assist, a higher floor, a higher bar and a lower cap are tighter. A workflow
+# not listed follows the console as today. For example:
 #   workflows:
-#     full-investigation: {tier: act, floor: 85, bar: 0.6}
+#     full-investigation: {tier: act, floor: 85, bar: 0.6, max_priority: medium}
 #     triage-deep-dive: {tier: assist}
 workflows: {}
 ---
@@ -138,14 +140,15 @@ token, accepts pending loosenings with `POST /api/config/intent/accept`
 (`{"revision": ...}`); each store write is audited under their name with the
 revision.
 
-The `workflows` section sets each listed investigate workflow's tier, floor
-and bar, as Limits & autonomy does. Assist, or a higher floor or bar on an Act
-workflow, is written on the next poll; Act, a lower floor, or a lower or
-removed bar on an Act entry is pending until
+The `workflows` section sets each listed investigate workflow's tier, floor,
+bar and priority cap (`max_priority`), as Limits & autonomy does. Assist, or a
+higher floor or bar or a new or lower cap on an Act workflow, is written on the
+next poll; Act, a lower floor, a lower or removed bar, or a higher or removed
+cap on an Act entry is pending until
 a person accepts it, and the accept stores the investigation model in force
 and its 30-day record, as a console raise does. An entry that loosens in any
-part waits whole. Under Assist the bar holds nothing, so a declared Assist
-entry writes its bar, or none, on the next poll. A console change that would
+part waits whole. Under Assist the bar and cap hold nothing, so a declared
+Assist entry writes its bar and cap, or none, on the next poll. A console change that would
 let a managed workflow act where the declared entry would not is refused with
 409; one that narrows it is stored and reported as drift ("narrowed locally"),
 and so is Vigil's own lowering of it, the floor drop or a model change
@@ -154,7 +157,9 @@ reset. An id this install does not have, or one that is not an investigate
 workflow, is listed as skipped with its line and the rest of the revision
 applies; a missing `tier`, a `floor` that is not a whole number from 1 to 100,
 a `floor` on Assist, a `bar` that is not a number from 0 to 1 (`true`, `"0.5"`
-and `null` included) or any other key in an entry rejects the revision.
+and `null` included), a `max_priority` that is not low, medium, high or
+critical (`unknown`, a number and `null` included) or any other key in an entry
+rejects the revision.
 
 A folder with no `INTENT.md` reads intent as `degraded` (the last applied
 revision stays), and an `INTENT.md` whose front matter is empty declares
