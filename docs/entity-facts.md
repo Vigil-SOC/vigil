@@ -24,7 +24,7 @@ A source is any tool binding that carries a **fact read**: how entity facts call
 
 The fact read's fields are the allowlist. Only those fields are stored; anything else the source returns is dropped before the row is written. An empty field is not stored, and a field keeps a value or a list of values, never a nested object.
 
-**Entra** (`azure-ad: aad_get_user`, bound as `identity_lookup`, for user and email entities), from Microsoft Graph `GET /users/{id}` and `/users/{id}/memberOf`:
+**Entra** (`azure-ad: aad_get_user`, bound as `identity_lookup`, for user and email entities), from Microsoft Graph `GET /users/{id}`, `/users/{id}/memberOf` and `/roleManagement/directory/roleAssignments` (read together):
 
 | Field | From |
 |---|---|
@@ -35,8 +35,10 @@ The fact read's fields are the allowlist. Only those fields are stored; anything
 | account | `accountEnabled`, as enabled or disabled |
 | manager | the manager's `displayName`, else `userPrincipalName` |
 | groups | the group display names |
+| directory roles | each directory role assignment as `Entra ID: role`, with ` (scope)` appended when its `directoryScopeId` is not the tenant (`/`) |
+| not read | the parts Graph refused, by label: `groups`, `directory roles` |
 
-When Graph knows no user by that value, the same read asks for an application identity: `aad_get_service_principal` (also bound as `identity_lookup`) looks the value up as a service principal object id, an app id or an exact display name, from `GET /servicePrincipals`, its `owners`, `appRoleAssignments` and `oauth2PermissionGrants`, and the app registration (`GET /applications(appId=…)`). The call is optional: a refusal, for example without `Application.Read.All`, leaves these fields out and the Entra source keeps answering. A person's key never reaches it.
+When Graph knows no user by that value, the same read asks for an application identity: `aad_get_service_principal` (also bound as `identity_lookup`) looks the value up as a service principal object id, an app id or an exact display name, from `GET /servicePrincipals`, its `owners`, `appRoleAssignments`, `oauth2PermissionGrants` and directory role assignments, and the app registration (`GET /applications(appId=…)`). The call is optional: a refusal, for example without `Application.Read.All`, leaves these fields out and the Entra source keeps answering. A person's key never reaches it.
 
 | Field | From |
 |---|---|
@@ -46,11 +48,13 @@ When Graph knows no user by that value, the same read asks for an application id
 | account | `accountEnabled`, as enabled or disabled |
 | owners | each owner's `userPrincipalName`, else `displayName` |
 | app permissions | each app role assignment as `resource: permission`, the permission read from the resource's `appRoles` |
-| delegated grants | each delegated grant as `resource: scopes (admin)`, or the consenting user in place of `admin` |
+| delegated grants | one entry per scope of each delegated grant, as `resource: scope (admin)`, or the consenting user in place of `admin` |
+| directory roles | each directory role assignment as `Entra ID: role`, with ` (scope)` appended when not tenant-wide |
 | created | the app registration's `createdDateTime`, when this tenant holds the registration |
 | last rotated | the latest `startDateTime` of a secret or certificate on the service principal or its registration; the credentials themselves, their ids and hints are never read out |
+| not read | the parts Graph refused, by label: `owners`, `app permissions`, `delegated grants`, `directory roles` |
 
-Each of owners, app permissions and delegated grants that Graph refuses is left out, as groups are for a user.
+A part Graph refuses is left out and named under **not read**, so a refused part never reads as one the identity does not hold. A part it answered empty is simply absent. App permissions, delegated grants and directory roles are this read's `grants`: each is `resource: permission`, so one pattern can name any grant.
 
 **Okta** (`okta: get_okta_user`, bound as `identity_lookup`, for user and email entities), from `get_okta_user` and `list_okta_user_groups`:
 
@@ -125,12 +129,14 @@ kinds:                            # Entity Key kind -> ordered calls
       args: {q: "name:'{value}'"}
       while_none: true            # tried only while nothing has been found
       fields: {role: role}
+grants: [role]                    # optional: the field labels that are grants
 ```
 
 - **Calls** run in order. `tool` names a bare tool of the bound tool's own server, never another server's. An argument that is exactly `{value}` is passed as the key's value. Inside a longer template, `{value}` is filled with quotes and backslashes escaped, as a single-quoted query string needs.
 - **Records.** With `rows`, the records are that list when the answer's first row holds it. Otherwise they are the rows themselves. Fields read the first record. A field with `each` and no `path` collects from every record.
 - **Field forms.** `map` takes a carrier's map form (`{value: shown}`); a value not in the map is not stored. `unless: <label>` reads the field only when that earlier field was empty.
 - **Not found** is no records, or a record stating `found: false`. Once a call finds nothing, later calls are skipped except those marked `while_none`, which run only then. `optional: true` marks a call whose failure, missing tool or empty answer only leaves its fields out. A call marked both that does find a record makes the entity found and keeps its fields, as Entra's service-principal lookup does after `/users/` answers 404.
+- **Grants.** `grants` lists the field labels whose values are an identity's reach: its permissions, consents and roles. Each must be a label some call of the same fact read declares; any other is refused, naming it (a shipped record fails to load, and `PUT` answers 422 with nothing stored). Entra's marks `app permissions`, `delegated grants` and `directory roles`. Any connected server becomes a grant source when a person binds a fact read that marks its grant fields.
 - **Address keys** (`ip`) are asked for only where a binding answers them. Users, emails and hosts take the per-finding key limit first, and addresses fill what is left.
 - **The tool's class** is checked before every call, for each tool a read would call. A tool classed reversible or irreversible is not called: the read records the source as unavailable with that reason (`classed_reversible`, `classed_irreversible`). A shipped fact read still reads through a tool nobody has classed, as the three sources always have. A fact read a person wrote does not (`unclassified`).
 
@@ -182,7 +188,7 @@ Vigil only reads. Give each source a credential that can do nothing else.
 
 | Source | Grant |
 |---|---|
-| Entra | Microsoft Graph application permissions `User.Read.All` (the user and their manager) and `GroupMember.Read.All` (group names). If `memberOf` is denied, the other fields still come back. Optionally `Application.Read.All` (service principals, their owners, app role assignments and delegated grants, and app registrations); without it, an app identity's key reads as not found and a person's facts are unaffected. |
+| Entra | Microsoft Graph application permissions `User.Read.All` (the user and their manager) and `GroupMember.Read.All` (group names). If `memberOf` is denied, the other fields still come back. Optionally `Application.Read.All` (service principals, their owners, app role assignments and delegated grants, and app registrations); without it, an app identity's key reads as not found and a person's facts are unaffected. Optionally `RoleManagement.Read.Directory` (directory role assignments); without it, `directory roles` is listed under `not read` and the other fields still come back. |
 | Okta | An API token of a **Read-only Administrator**, or, for OAuth, `okta.users.read` and `okta.groups.read`. |
 | NetBox | An API token with **Write enabled** unchecked, on a user whose permissions allow only the `view` action, on at least sites, devices, virtual machines, prefixes, IP addresses, VLANs, roles and tenants. Test lists one site. |
 | Falcon | **Hosts: Read** for host facts, and **Alerts: Read** for alert collection and the credential read. Hosts: Read is also optional for the Day 1 Report's counts of hosts CrowdStrike still lists, and it lets agents search Falcon hosts. |
