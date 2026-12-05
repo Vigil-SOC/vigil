@@ -3,31 +3,44 @@
 An operator agent is read, saved and deleted through /api/v1/agents. Here: the
 tool catalogue the drawer's needs picker reads, drafting a manifest from plain
 English, investigate's plugin file as a starting point, the check a save runs,
-and trying an unsaved manifest on a past case or alert.
+trying an unsaved manifest on a past case or alert, and the agent's alert route.
 """
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from core.agents.agent_ai_generator import AgentAIGenerator
-from core.agents.custom_agent_service import CustomAgentService, start_try
+from core.agents.custom_agent_service import (
+    CustomAgentService,
+    _start_at_assist,
+    request_via,
+    start_try,
+)
+from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
 from core.agents.operator_manifest import CheckUnavailable, ManifestRefused
 from core.auth import tool_principal
-from core.auth.permissions import permission_gate
+from core.auth.permissions import deny_unless, permission_gate
 from core.deps import provide_agent_ai, provide_mcp_registry, provide_workflows
 from core.integrations.mcp.registry import MCPRegistry, refresh_from_client
 from core.integrations.mcp.surface import VIGIL_SERVER
 from core.llm.tool_schemas import ALL_TOOLS
-from core.response.ceiling import asks_first
-from core.routing import Auth, RouterMeta
-from core.storage.models import User
+from core.response.ceiling import (
+    CeilingRefusal,
+    CeilingWriteError,
+    asks_first,
+    read_ceiling,
+)
+from core.routing import Auth, RouterMeta, UnitOfWorkSession
+from core.storage.models import CustomAgent, User
+from core.workflows import agent_routes
 from core.workflows.playbook_resolver import CAPABILITY_NAMES, candidates_for
 from core.workflows.start_case import StartRefused
-from core.workflows.workflows_service import WorkflowsService
+from core.workflows.workflows_service import AGENT_RUN_PREFIX, WorkflowsService
 from services.api.middleware.auth import get_current_active_user
+from services.api.routers.autonomy import _loosen_gate
 
 logger = logging.getLogger(__name__)
 
@@ -274,3 +287,238 @@ async def try_custom_agent(
             detail="The agent service could not check the agent; try again",
         ) from exc
     return {"run_id": run_id}
+
+
+# ---------------------------------------------------------------- alert routes
+# A route says which new alerts a custom agent takes (#5773). Saving one that is
+# off is automation.write. Turning it on, widening it, taking critical alerts or
+# moving a route that is on is a person's ai_autonomy.write, refused for a machine
+# and while stopped; turning it off or narrowing it is ai_autonomy.stop.
+
+
+class RouteBody(BaseModel):
+    on: bool = False
+    sources: List[str] = Field(default_factory=list)
+    techniques: List[str] = Field(default_factory=list)
+    severities: List[str] = Field(default_factory=list)
+    title_words: List[str] = Field(default_factory=list)
+    take_critical: bool = False
+    command: Optional[str] = None
+
+
+class RouteSwitch(BaseModel):
+    on: bool
+
+
+class RouteCritical(BaseModel):
+    take_critical: bool
+
+
+class RouteOrder(BaseModel):
+    agent_ids: List[str]
+
+
+def _stopped() -> bool:
+    try:
+        return read_ceiling().stopped
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail="Could not read the autonomy ceiling"
+        ) from exc
+
+
+def _stored_agent(session, agent_id: str) -> None:
+    if not agent_id.startswith(CUSTOM_AGENT_ID_PREFIX) or not session.get(
+        CustomAgent, agent_id
+    ):
+        raise HTTPException(
+            status_code=404, detail=f"No custom agent {agent_id}: only a saved custom agent has a route"
+        )
+
+
+def _save_route(
+    agent_id: str,
+    change: Callable[[Optional[Dict[str, Any]]], Optional[Dict[str, Any]]],
+    session,
+    current_user: User,
+    http_request: Request,
+) -> Optional[Dict[str, Any]]:
+    """Apply ``change`` to the agent's stored route (None: remove it), gated by
+    what it does, and store it. Returns the route as stored."""
+    routes = agent_routes.read_routes(session, lock=True)
+    old = agent_routes.route_of(routes, agent_id)
+    new = change(old)
+    if new is not None:
+        _stored_agent(session, agent_id)  # a stale route can still be removed
+        new = agent_routes.normalize({**new, "agent_id": agent_id})
+        refused = agent_routes.refusals(new)
+        if refused:
+            raise HTTPException(status_code=422, detail=" ".join(refused))
+    user_id = str(current_user.user_id)
+    was_on, is_on = bool(old and old["on"]), bool(new and new["on"])
+    if new is not None and agent_routes.widens(old, new):
+        what = (
+            "turn a route on"
+            if not was_on
+            else (
+                "let a route take critical alerts"
+                if new["take_critical"] and not old["take_critical"]
+                else "widen a route"
+            )
+        )
+        _loosen_gate(current_user, session, what, _stopped())
+    elif was_on:
+        deny_unless(current_user.user_id, "ai_autonomy.stop", session)
+    else:
+        deny_unless(current_user.user_id, "automation.write", session)
+    if new == old:
+        return new
+    if is_on and not was_on:
+        # Turning on starts the agent at assist, unless a person gave it a tier.
+        try:
+            if f"{AGENT_RUN_PREFIX}{agent_id}" not in read_ceiling().workflows:
+                _start_at_assist(session, agent_id, user_id)
+        except (CeilingRefusal, CeilingWriteError) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Its assist tier could not be written; the route is unchanged",
+            ) from exc
+    if new is None:
+        routes = [r for r in routes if r["agent_id"] != agent_id]
+        reason = f"Route for {agent_id} removed"
+    elif old is None:
+        routes = [*routes, new]  # a new route is tried last
+        reason = f"Route for {agent_id} saved {'on' if is_on else 'off'}"
+    else:
+        routes = [new if r["agent_id"] == agent_id else r for r in routes]
+        reason = (
+            f"Route for {agent_id} turned {'on' if is_on else 'off'}"
+            if is_on != was_on
+            else f"Route for {agent_id} changed"
+        )
+    # Turning off or narrowing only lowers autonomy: it lands in a restore's pause.
+    lowers = was_on and not (new is not None and agent_routes.widens(old, new))
+    if not agent_routes.write_routes(
+        routes, user_id, reason, request_via(http_request), session, gated=not lowers
+    ):
+        raise HTTPException(status_code=500, detail="Failed to save the route")
+    return new
+
+
+def _route_or_404(route: Optional[Dict[str, Any]], agent_id: str) -> Dict[str, Any]:
+    if route is None:
+        raise HTTPException(status_code=404, detail=f"{agent_id} has no route")
+    return route
+
+
+@router.get("/agents/custom/routes")
+def list_routes() -> Dict[str, Any]:
+    """Every custom agent's route, in the order they are tried."""
+    return {"routes": agent_routes.read_routes()}
+
+
+@router.put("/agents/custom/routes/order")
+def put_route_order(
+    body: RouteOrder,
+    http_request: Request,
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Set the order routes are tried in: every routed agent's id, once each.
+    Moving a route that is on, up or down, is a widening."""
+    routes = agent_routes.read_routes(session, lock=True)
+    by_id = {r["agent_id"]: r for r in routes}
+    if sorted(body.agent_ids) != sorted(by_id):
+        raise HTTPException(
+            status_code=422,
+            detail="Name every routed agent once: " + ", ".join(sorted(by_id)),
+        )
+    ordered = [by_id[i] for i in body.agent_ids]
+    if agent_routes.reorder_widens(routes, ordered):
+        _loosen_gate(current_user, session, "reorder routes that are on", _stopped())
+    else:
+        deny_unless(current_user.user_id, "automation.write", session)
+    if ordered != routes and not agent_routes.write_routes(
+        ordered,
+        str(current_user.user_id),
+        "Routes reordered",
+        request_via(http_request),
+        session,
+    ):
+        raise HTTPException(status_code=500, detail="Failed to save the order")
+    return {"routes": ordered}
+
+
+@router.get("/agents/custom/{agent_id}/route")
+def get_route(agent_id: str) -> Dict[str, Any]:
+    return _route_or_404(
+        agent_routes.route_of(agent_routes.read_routes(), agent_id), agent_id
+    )
+
+
+@router.put("/agents/custom/{agent_id}/route")
+def put_route(
+    agent_id: str,
+    body: RouteBody,
+    http_request: Request,
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Save the agent's whole route. A new route is tried after the others."""
+    return _save_route(
+        agent_id, lambda _old: body.model_dump(), session, current_user, http_request
+    )
+
+
+@router.put("/agents/custom/{agent_id}/route/on")
+def switch_route(
+    agent_id: str,
+    body: RouteSwitch,
+    http_request: Request,
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Turn the agent's route on or off."""
+    return _save_route(
+        agent_id,
+        lambda old: {**_route_or_404(old, agent_id), "on": body.on},
+        session,
+        current_user,
+        http_request,
+    )
+
+
+@router.put("/agents/custom/{agent_id}/route/take-critical")
+def set_take_critical(
+    agent_id: str,
+    body: RouteCritical,
+    http_request: Request,
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Let the route take critical and isolate/block alerts, or stop it."""
+    return _save_route(
+        agent_id,
+        lambda old: {
+            **_route_or_404(old, agent_id),
+            "take_critical": body.take_critical,
+        },
+        session,
+        current_user,
+        http_request,
+    )
+
+
+@router.delete("/agents/custom/{agent_id}/route", status_code=204)
+def delete_route(
+    agent_id: str,
+    http_request: Request,
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_active_user),
+) -> Response:
+    def remove(old):
+        _route_or_404(old, agent_id)
+        return None
+
+    _save_route(agent_id, remove, session, current_user, http_request)
+    return Response(status_code=204)

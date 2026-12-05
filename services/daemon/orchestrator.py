@@ -24,6 +24,7 @@ from sqlalchemy import func, select
 
 from core.agents.builtins import ORCHESTRATOR_ACTOR
 from core.agents.lost_runs import Cursor, end_lost_start_jobs
+from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
 from core.auth import sign_ins
 from core.cases.case_sla_service import case_title, open_case_holding
 from core.config import get_settings, is_integration_enabled
@@ -1004,10 +1005,50 @@ def _intake_payload(trigger_id: Optional[int]) -> Optional[Dict]:
         return None
 
 
-def _queue_case_review(case_id: str, finding: Dict) -> None:
+def _route_workflow(finding: Dict) -> tuple[str, List[str]]:
+    """The workflow for an alert: a custom agent's route first, then the built-in
+    rules (``select_workflow``, incident-response when that one is off). Also a
+    note for each route skipped because its agent can't run."""
+    from core.workflows import agent_routes
+
+    try:
+        routed, notes = agent_routes.match(finding)
+    except Exception:
+        logger.exception(
+            "Could not match finding %s to agent routes; using the built-in rules",
+            finding.get("finding_id"),
+        )
+        routed, notes = None, []
+    if routed:
+        return routed, notes
+    workflow_id = select_workflow(finding)
+    if not is_enabled(workflow_id):
+        logger.info(
+            "workflow %s is turned off; routing finding %s to %s",
+            workflow_id,
+            finding.get("finding_id"),
+            FALLBACK_WORKFLOW,
+        )
+        workflow_id = FALLBACK_WORKFLOW
+    return workflow_id, notes
+
+
+def _agent_cannot_run(agent_id: str) -> Optional[str]:
+    """Why a custom agent can't take a retried run; a read that fails lets it."""
+    from core.workflows.agent_routes import cannot_run
+
+    try:
+        return cannot_run(agent_id)
+    except Exception:
+        logger.exception("Could not check whether agent %s can run", agent_id)
+        return None
+
+
+def _queue_case_review(case_id: str, finding: Dict) -> List[str]:
     """Queue a second look at the Case for this alert, or add the alert to the one
     already queued. Raises on failure. Only the daemon's drain writes these rows,
-    so reading before inserting keeps one per Case."""
+    so reading before inserting keeps one per Case. Returns the notes of routes
+    skipped choosing its workflow."""
     from core.storage.intake_queue import insert_intake_trigger
 
     finding_id = finding.get("finding_id")
@@ -1035,10 +1076,8 @@ def _queue_case_review(case_id: str, finding: Dict) -> None:
             row.priority = min(
                 (row.priority or "unknown", priority), key=SEVERITY_BANDS.index
             )
-            return
-        workflow_id = select_workflow(finding)
-        if not is_enabled(workflow_id):
-            workflow_id = FALLBACK_WORKFLOW
+            return []
+        workflow_id, notes = _route_workflow(finding)
         insert_intake_trigger(
             kind="case_review",
             priority=priority,
@@ -1049,6 +1088,7 @@ def _queue_case_review(case_id: str, finding: Dict) -> None:
             },
             session=session,
         )
+    return notes
 
 
 def _attach_finding(case_id: str, finding_id: str) -> bool:
@@ -1679,7 +1719,7 @@ class Orchestrator:
         if not reasons:
             return None
         try:
-            _queue_case_review(case_id, finding)
+            skipped = _queue_case_review(case_id, finding)
         except Exception:
             logger.exception(
                 "Finding %s merged into case %s but its review could not be queued",
@@ -1687,7 +1727,8 @@ class Orchestrator:
                 case_id,
             )
             return None
-        review = " and ".join(reasons)
+        # A route skipped choosing the review's workflow rides in the merge note.
+        review = "; ".join([" and ".join(reasons), *skipped])
         logger.info(
             "Queued a review of case %s for finding %s: %s", case_id, finding_id, review
         )
@@ -1802,15 +1843,7 @@ class Orchestrator:
         if self._merge_if_overlaps(finding, trigger_id, open_links):
             return
 
-        workflow_id = select_workflow(finding)
-        if not is_enabled(workflow_id):
-            logger.info(
-                "workflow %s is turned off; routing finding %s to %s",
-                workflow_id,
-                finding.get("finding_id"),
-                FALLBACK_WORKFLOW,
-            )
-            workflow_id = FALLBACK_WORKFLOW
+        workflow_id, skipped = await asyncio.to_thread(_route_workflow, finding)
         finding_id = finding.get("finding_id")
         await self._create_investigation(
             workflow_id=workflow_id,
@@ -1821,10 +1854,12 @@ class Orchestrator:
                 title=_infer_title(finding, workflow_id)[:200],
                 finding_ids=[finding_id] if finding_id else [],
                 priority=priority,
+                note="; ".join(skipped) or None,
             ),
             shutdown_event=shutdown_event,
             trigger_id=trigger_id,
             open_links=open_links,
+            trigger_reason="; ".join(skipped) or None,
         )
 
     async def _create_manual_investigation(
@@ -2895,7 +2930,13 @@ class Orchestrator:
             if not findings:
                 continue
             workflow_id = item["workflow_id"]
-            if not is_enabled(workflow_id):
+            # A custom agent turned off or deleted is not a workflow is_enabled sees.
+            if not is_enabled(workflow_id) or (
+                workflow_id.startswith(f"{AGENT_RUN_PREFIX}{CUSTOM_AGENT_ID_PREFIX}")
+                and await asyncio.to_thread(
+                    _agent_cannot_run, workflow_id.removeprefix(AGENT_RUN_PREFIX)
+                )
+            ):
                 workflow_id = FALLBACK_WORKFLOW
             await self._create_investigation(
                 workflow_id=workflow_id,

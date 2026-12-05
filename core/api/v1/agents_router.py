@@ -27,6 +27,7 @@ from core.integrations.mcp.registry import MCPRegistry
 from core.response.ceiling import CeilingRefusal, CeilingWriteError
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
+from core.workflows.agent_routes import remove_route
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +143,7 @@ def put_agent(
 @router.delete("/{agent_id}", status_code=204, dependencies=_SETTINGS_WRITE)
 def delete_agent(
     agent_id: str,
+    request: Request,
     current_user: User = Depends(get_current_user),
 ):
     if not service.delete_agent(agent_id, changed_by=str(current_user.user_id)):
@@ -149,4 +151,13 @@ def delete_agent(
     # An id can be PUT again; a stale off entry would switch the new one off.
     if not set_agent_enabled(agent_id, True, str(current_user.user_id)):
         logger.warning("Could not clear disabled state for deleted agent %s", agent_id)
+    # Its route goes too: left behind, it would send alerts to a new agent of this id.
+    try:
+        removed = remove_route(
+            agent_id, str(current_user.user_id), request_via(request)
+        )
+    except Exception:
+        removed = False
+    if not removed:
+        logger.error("Could not remove the route of deleted agent %s", agent_id)
     return Response(status_code=204)
