@@ -1138,6 +1138,22 @@ export interface AgreementTally {
   false_close_rate: number | null
   wilson_low: number | null
   wilson_high: number | null
+  /** Agreed and disagreed by the run's stored step, then stored band; sums with no_step to agreed + disagreed. */
+  by_step_score?: Record<string, Record<StepBand, BandAgreement>>
+  /** Agreed and disagreed whose run named no step. */
+  no_step?: { agreed: number; disagreed: number }
+}
+
+/** A stored step-score band: none is no factors in force; unknown, none and unscored are counted apart. */
+export type StepBand = 'high' | 'medium' | 'low' | 'unknown' | 'none' | 'unscored'
+
+/** One band's judged closes, with the server's rate and 95% Wilson range (null with none judged). */
+export interface BandAgreement {
+  agreed: number
+  disagreed: number
+  rate: number | null
+  wilson_low: number | null
+  wilson_high: number | null
 }
 
 /** One model's tally within a workflow: the model its investigate runs' spend recorded. */
@@ -1165,7 +1181,7 @@ export interface AfterHold {
 
 /** One workflow's scored runs of one step in the window, from workflow_runs.step_score (#5276). */
 export interface StepScoreTally {
-  bands: { high: number; medium: number; low: number; unknown: number }
+  bands: Record<StepBand, number>
   held_by_bar: number
   /** Held by the workflow's priority cap (#5770). */
   held_by_cap: number

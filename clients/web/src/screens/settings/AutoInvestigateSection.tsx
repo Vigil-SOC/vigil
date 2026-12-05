@@ -37,6 +37,9 @@ import {
   type Ceiling,
   type InvestigationReplayResponse,
   type StepScoreTally,
+  type AgreementTally,
+  type BandAgreement,
+  type StepBand,
   type EffectClass,
   type OverlayOnlyRule,
   type ToolBindingBody,
@@ -554,24 +557,52 @@ function heldLine(label: string, n: number, after: AfterHold): string | null {
 const STEP_LABELS: Record<string, string> = { dismissal: 'Dismissals', blocked_attempt: 'Blocked attempts' }
 
 /** The workflow's 30 days per step (dismissals first, then blocked attempts, then any other): scores by band, then what each hold left for people. */
-function stepLines(steps: Record<string, StepScoreTally> | undefined): string[] {
-  if (!steps) return []
+function stepLines(steps: Record<string, StepScoreTally> | undefined, agreement: AgreementTally | undefined): string[] {
+  const split = agreement?.by_step_score ?? {}
+  // A step judged in the window may have no run started in it, and the reverse.
+  const all = [...new Set([...Object.keys(steps ?? {}), ...Object.keys(split)])]
   const order = Object.keys(STEP_LABELS)
   const rank = (step: string) => (order.includes(step) ? order.indexOf(step) : order.length)
-  return Object.keys(steps)
+  const lines = all
     .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
     .flatMap((step) => {
-      const tally = steps[step]
-      const { high, medium, low, unknown } = tally.bands
+      const tally = steps?.[step]
+      const label = STEP_LABELS[step] ?? wordDisplay(step)
+      const b = tally?.bands
       return [
-        `${STEP_LABELS[step] ?? wordDisplay(step)} in 30 days · ${high} high · ${medium} medium · ${low} low · ${unknown} unscored`,
-        tally.passed_bar || tally.held_by_bar ? `Passed the bar ${tally.passed_bar}` : null,
-        heldLine('Held by the bar', tally.held_by_bar, tally.after_hold.bar),
-        heldLine('Held by the cap', tally.held_by_cap, tally.after_hold.cap),
-        heldLine('Held by autonomy', tally.held_by_autonomy, tally.after_hold.autonomy),
+        b
+          ? `${label} in 30 days · ${b.high ?? 0} high · ${b.medium ?? 0} medium · ${b.low ?? 0} low · ${b.unknown ?? 0} unknown · ${b.none ?? 0} no factors in force · ${b.unscored ?? 0} unscored`
+          : null,
+        tally && (tally.passed_bar || tally.held_by_bar) ? `Passed the bar ${tally.passed_bar}` : null,
+        tally ? heldLine('Held by the bar', tally.held_by_bar, tally.after_hold.bar) : null,
+        tally ? heldLine('Held by the cap', tally.held_by_cap, tally.after_hold.cap) : null,
+        tally ? heldLine('Held by autonomy', tally.held_by_autonomy, tally.after_hold.autonomy) : null,
+        split[step] ? bandAgreementLine(label, split[step]) : null,
       ]
     })
-    .filter((line): line is string => line != null)
+  const noStep = (agreement?.no_step?.agreed ?? 0) + (agreement?.no_step?.disagreed ?? 0)
+  if (noStep) lines.push(`${noStep} judged on a run that named no step, in no band`)
+  return lines.filter((line): line is string => line != null)
+}
+
+const APART_LABELS: Partial<Record<StepBand, string>> = { unknown: 'unknown', none: 'no factors in force', unscored: 'unscored' }
+
+/** One step's agreement per stored band, in the Proof Report's words; the server's range from 20 judged. */
+function bandAgreementLine(label: string, bands: Partial<Record<StepBand, BandAgreement>>): string {
+  const shown = (['high', 'medium', 'low'] as const).map((band) => {
+    const c = bands[band]
+    const n = c ? c.agreed + c.disagreed : 0
+    if (!c || n === 0) return `${band} none judged`
+    if (n < 20 || c.rate == null || c.wilson_low == null || c.wilson_high == null)
+      return `${band} ${c.agreed} agreed of ${n} judged, not enough judged at this band`
+    return `${band} ${c.agreed} of ${n}, ${pct(c.rate)} (${Math.round(c.wilson_low * 100)}–${pct(c.wilson_high)})`
+  })
+  const apart = (Object.keys(APART_LABELS) as StepBand[]).flatMap((band) => {
+    const c = bands[band]
+    const n = c ? c.agreed + c.disagreed : 0
+    return n ? [`${n} ${APART_LABELS[band]}`] : []
+  })
+  return `${label} agreement by step score · ${shown.join(' · ')}${apart.length ? ` · counted apart: ${apart.join(', ')}` : ''}`
 }
 
 /** The ceiling stores a naive UTC stamp; without an offset a browser reads it as local. */
@@ -1486,7 +1517,7 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
     const change = lastChange(entry)
     const unattributed = w.agreement?.unattributed ?? 0
     const replayed = replayLine(replay, w.id)
-    const steps = stepLines(w.steps)
+    const steps = stepLines(w.steps, w.agreement)
     return (
       <div className={`lim-row lim-wf${choices.length < 2 ? ' lim-wf-static' : ''}`} key={w.id}>
         <span className="lim-row-title">

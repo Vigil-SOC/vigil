@@ -699,11 +699,11 @@ def get_cost_breakdown(db: Session, time_range: str) -> Dict[str, Any]:
 _CLOSURE_VERDICTS = text("""
     SELECT ci.case_id, ci.closure_category, ci.close_channel,
            ci.closed_at, ci.sampled_at, ci.evidence_opened,
-           t.run_id, t.workflow_id, t.disposition, t.confidence
+           t.run_id, t.workflow_id, t.disposition, t.confidence, t.step_score
     FROM case_closure_info ci
     JOIN cases c ON c.case_id = ci.case_id AND c.status = 'closed'
     JOIN LATERAL (
-        SELECT r.run_id, r.workflow_id,
+        SELECT r.run_id, r.workflow_id, r.step_score,
                e.payload->>'disposition' AS disposition,
                e.payload->>'confidence' AS confidence
         FROM workflow_runs r
@@ -734,6 +734,36 @@ _WILSON_Z = 1.959963984540054
 _REAL = {"malicious", "suspicious", "blocked_attempt"}
 _NOT_REAL = {"benign", "false_positive"}
 _CONFIDENCES = ("low", "medium", "high")
+# Step-score bands as stored (core.response.step_confidence): "none" is no factors
+# in force; unknown, none and unscored are counted apart from the three bands.
+_STEP_BANDS = ("high", "medium", "low", "unknown", "none", "unscored")
+_SCORED_STEPS = ("dismissal", "blocked_attempt")
+
+
+def _band_split() -> Dict[str, Dict[str, Any]]:
+    return {band: {"agreed": 0, "disagreed": 0} for band in _STEP_BANDS}
+
+
+def _stored_band(score: Any) -> str:
+    """The band stored on the run's score, never recomputed from its value."""
+    if not isinstance(score, dict) or score.get("unscored") or not score.get("band"):
+        return "unscored"
+    band = score["band"]
+    return band if band in _STEP_BANDS[:-1] else "unknown"
+
+
+def _step_band(score: Any, disposition: str) -> Tuple[Optional[str], str]:
+    """(step, band) of a scored close; step is None when neither the score nor the
+    disposition names one."""
+    from core.workflows.run_bridge_router import CLOSES
+
+    step = score.get("step") if isinstance(score, dict) else None
+    if not step:
+        close = CLOSES.get(disposition)
+        if close is None:
+            return None, "unscored"
+        step = close[2]
+    return step, _stored_band(score)
 
 
 def _agreement_tally() -> Dict[str, Any]:
@@ -759,6 +789,10 @@ def _agreement_tally() -> Dict[str, Any]:
             level: {"agreed": 0, "disagreed": 0}
             for level in (*_CONFIDENCES, "unstated")
         },
+        # Agreed and disagreed by the run's stored step and band; a close whose run
+        # names no step is no_step. Sums to agreed and disagreed above.
+        "by_step_score": {step: _band_split() for step in _SCORED_STEPS},
+        "no_step": {"agreed": 0, "disagreed": 0},
     }
 
 
@@ -793,6 +827,12 @@ def _finish(tally: Dict[str, Any]) -> None:
         bounds = _wilson(tally["false_closes"], answered)
         if bounds is not None:
             tally["wilson_low"], tally["wilson_high"] = bounds
+    for bands in tally["by_step_score"].values():
+        for cell in bands.values():
+            n = cell["agreed"] + cell["disagreed"]
+            cell["rate"] = round(cell["agreed"] / n, 4) if n else None
+            span = _wilson(cell["agreed"], n) or (None, None)
+            cell["wilson_low"], cell["wilson_high"] = span
 
 
 def _run_models(db: Session, run_ids: set) -> Dict[str, str]:
@@ -832,7 +872,8 @@ def step_score_tally(
     """Each workflow's scored steps in the window, from ``workflow_runs.step_score`` (#5276),
     keyed by the stored step (a row without one is an older dismissal).
 
-    ``bands``: scored runs by band, unscored as unknown. ``held_by_bar``
+    ``bands``: scored runs by stored band; ``none`` is no factors in force,
+    ``unscored`` a score that could not be worked out or carries no band. ``held_by_bar``
     and ``passed_bar``: those a bar held, and those that closed past one.
     ``held_by_cap``: those a priority cap held (#5770).
     ``held_by_autonomy``: held by the tier, stop, the lock or a crown jewel.
@@ -864,7 +905,7 @@ def step_score_tally(
         tally = steps.setdefault(
             score.get("step") or "dismissal",
             {
-                "bands": {"high": 0, "medium": 0, "low": 0, "unknown": 0},
+                "bands": {band: 0 for band in _STEP_BANDS},
                 "held_by_bar": 0,
                 "held_by_cap": 0,
                 "passed_bar": 0,
@@ -876,8 +917,7 @@ def step_score_tally(
                 },
             },
         )
-        band = score.get("band") if score.get("band") in tally["bands"] else "unknown"
-        tally["bands"][band] += 1
+        tally["bands"][_stored_band(score)] += 1
         check = score.get("check")
         if check == "closed":
             tally["passed_bar"] += score.get("bar") is not None
@@ -962,10 +1002,18 @@ def agent_agreement(
                 else:
                     key = "abstained"
             level = row.confidence if row.confidence in _CONFIDENCES else "unstated"
+            step, band = _step_band(
+                row.step_score, (row.disposition or "").strip().lower()
+            )
             for tally in tallies:
                 tally[key] += 1
                 if key in ("agreed", "disagreed"):
                     tally["by_confidence"][level][key] += 1
+                    if step is None:
+                        tally["no_step"][key] += 1
+                    else:
+                        split = tally["by_step_score"]
+                        split.setdefault(step, _band_split())[band][key] += 1
         if not _in_window(row.sampled_at, start_time, end_time):
             continue
         disposition = (row.disposition or "").strip().lower()
