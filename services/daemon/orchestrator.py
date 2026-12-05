@@ -2001,11 +2001,16 @@ class Orchestrator:
     ) -> None:
         """Open the storm case for this detection hour on one run holding the
         launching finding and every other queued member this drain resolved."""
-        peers = [
-            r
-            for r in self._storm_rows.get(d, [])
-            if r.get("id") != trigger_id and r.get("_finding") and not r.get("_decided")
-        ]
+        peers = []
+        for r in self._storm_rows.get(d, []):
+            if r.get("id") == trigger_id or not r.get("_finding") or r.get("_decided"):
+                continue
+            # Asked again, as the launching row was: a case opened earlier this
+            # drain may hold its entity, and an entity match wins.
+            if self._merge_if_overlaps(r["_finding"], r.get("id")):
+                r["_decided"] = True
+                continue
+            peers.append(r)
         members = [finding, *(r["_finding"] for r in peers)]
         priority = min(
             (
@@ -2035,6 +2040,10 @@ class Orchestrator:
             trigger_reason=note,
         )
         if inv is None:
+            # Not saved: the other members wait for the next drain rather than
+            # each retrying the same case now.
+            for r in self._storm_rows.get(d, []):
+                r["_decided"] = True
             return
         case_id = inv["case_id"]
         logger.info(

@@ -400,20 +400,15 @@ def detection_rank(
 
 
 def _storm_cases(d: Detection, *, hour: bool):
-    held = (
-        select(case_findings.c.case_id)
-        .join(Finding, Finding.finding_id == case_findings.c.finding_id)
-        .where(*(_in_detection(d) if hour else _same_detection(d)))
-    )
+    """Storm cases of this detection, newest first. Keyed by the storm run's
+    launching finding: one an entity merge later added names no storm."""
     return (
-        select(Case.case_id)
+        select(Investigation.case_id)
+        .join(Case, Case.case_id == Investigation.case_id)
+        .join(Finding, Finding.finding_id == Investigation.trigger_ids[0].astext)
         .where(
-            Case.case_id.in_(held),
-            Case.case_id.in_(
-                select(Investigation.case_id).where(
-                    Investigation.trigger_type == STORM_TRIGGER
-                )
-            ),
+            Investigation.trigger_type == STORM_TRIGGER,
+            *(_in_detection(d) if hour else _same_detection(d)),
         )
         .order_by(Case.created_at.desc())
         .limit(1)
