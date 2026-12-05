@@ -227,7 +227,7 @@ function BreakdownRow({ label, children }: { label: string; children: ReactNode 
 
 const NOT_TRIAGED = 'Not triaged'
 const TRIAGE_FAILED = 'Triage failed'
-const STORM_MEMBER = 'Not triaged: storm member'
+const STORM_MEMBER = `${NOT_TRIAGED}: storm member`
 const STORM_MEMBER_WHY = 'Past the storm threshold while AutoOps was on: left for the storm case, not triaged one by one'
 
 // category and confidence as saved; a part triage did not give is left out, not filled in
@@ -260,7 +260,12 @@ function Verdict({ verdict }: { verdict: TriageVerdict | null }) {
     )
   }
   if (verdict.state === 'skipped') {
-    return <span className="tq-verdict muted" title={STORM_MEMBER_WHY}>{STORM_MEMBER}</span>
+    // two lines in the verdict column's width rather than clipped
+    return (
+      <span className="tq-verdict muted wraps" title={STORM_MEMBER_WHY}>
+        {NOT_TRIAGED}: <span className="tq-nowrap">storm member</span>
+      </span>
+    )
   }
   const parts = verdictParts(verdict)
   if (!verdict.severity && parts.length === 0) return <>{BLANK}</>
