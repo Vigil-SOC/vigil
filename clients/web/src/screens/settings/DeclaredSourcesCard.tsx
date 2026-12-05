@@ -1,18 +1,22 @@
 // sources/*.md is edited in Git; this card shows each declared remote MCP
 // source, its acceptance and connection state, takes its credentials, and lets
-// a person with integrations.install accept the pending ones (#5304).
+// a person with integrations.install accept the pending ones (#5304). With no
+// declared directory the console owns sources: Add, Edit and Remove (#5809).
 import { useEffect, useState } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
 import { configApi, type DeclaredSource, type DeclaredSources, type IntegrationHealthSource } from '../../services/api'
 import { errorText } from '../../shared/errorText'
 import { LevelBadge } from '../../shared/LevelBadge'
 import { ConfirmDialog, PasswordInput, SettingsCard } from '../../shared/ui'
+import ConsoleSourceForm from './ConsoleSourceForm'
 import { healthLevel, healthPhrase } from './integrationHealth'
 import type { SectionProps } from './types'
 
 const TITLE = 'Declared sources'
 const DESC = 'Remote MCP servers declared in sources/ of the declared directory. Edited in Git, not here.'
 const STATE_COLOR: Record<string, string> = { ok: 'var(--good)', rejected: 'var(--poor)', degraded: 'var(--fair)' }
+const CONSOLE_TITLE = 'Remote MCP sources'
+const CONSOLE_DESC = 'Remote MCP servers added in Settings. Setting VIGIL_INTENT_DIR later replaces them with sources/ of the declared directory.'
 const MOVE_NOTE = 'A URL change, once accepted, deletes the stored credentials and asks for them again.'
 
 /** The daemon's reason without the revision and place the card already shows. */
@@ -65,8 +69,9 @@ function Connection({ row, failed }: { row?: IntegrationHealthSource; failed: bo
 }
 
 /** Credentials of an accepted source: set or not, and where from; never a value. */
-function Credentials({ source, canWrite, saving, onSave }: {
+function Credentials({ source, canWrite, saving, onSave, note = MOVE_NOTE }: {
   source: DeclaredSource
+  note?: string
   /** integrations.write: POST /api/config/integrations answers 403 without it */
   canWrite: boolean
   saving: boolean
@@ -117,7 +122,7 @@ function Credentials({ source, canWrite, saving, onSave }: {
             <button className="btn" type="submit" disabled={saving || !Object.keys(entered).length}>
               {saving ? 'Saving…' : 'Save credentials'}
             </button>
-            <span className="src-meta">{MOVE_NOTE}</span>
+            {note && <span className="src-meta">{note}</span>}
           </div>
         </form>
       )}
@@ -147,6 +152,9 @@ export default function DeclaredSourcesCard({
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [saving, setSaving] = useState<string | null>(null)
+  // console sources: the open form (a name, or '' for a new one) and the one asked to remove
+  const [editing, setEditing] = useState<string | null>(null)
+  const [removing, setRemoving] = useState<string | null>(null)
   const { hasPermission } = useAuth()
   const canAccept = hasPermission('integrations.install')
   const canWrite = hasPermission('integrations.write')
@@ -166,9 +174,12 @@ export default function DeclaredSourcesCard({
     }
   }, [reloadKey])
 
+  const title = view?.owner === 'console' ? CONSOLE_TITLE : TITLE
+  const desc = view?.owner === 'console' ? CONSOLE_DESC : DESC
+
   if (failed || !view) {
     return (
-      <SettingsCard title={TITLE} desc={DESC} wide>
+      <SettingsCard title={title} desc={desc} wide>
         <p className="text-sm text-tx-2">{failed ? 'Could not load declared sources.' : 'Loading declared sources…'}</p>
       </SettingsCard>
     )
@@ -223,14 +234,114 @@ export default function DeclaredSourcesCard({
     }
   }
 
+  const remove = () => {
+    if (!removing) return
+    setBusy(true)
+    configApi
+      .deleteSource(removing)
+      .then((res) => {
+        setView(res.data)
+        notify('ok', `${removing}: removed, with its tool classes and stored credentials.`)
+        onChanged()
+      })
+      .catch((e) => notify('err', errorText(e, `${removing} was not removed.`)))
+      .finally(() => {
+        setBusy(false)
+        setRemoving(null)
+      })
+  }
+
+  const saved = (next: DeclaredSources) => {
+    setView(next)
+    setEditing(null)
+    onChanged()
+  }
+
+  if (view.owner === 'console') {
+    return (
+      <SettingsCard
+        title={CONSOLE_TITLE}
+        desc={CONSOLE_DESC}
+        wide
+        actions={
+          canAccept && editing === null && (
+            <button className="btn" onClick={() => setEditing('')}>
+              Add source
+            </button>
+          )
+        }
+      >
+        <div className="src-stack">
+          {editing === '' && <ConsoleSourceForm notify={notify} onSaved={saved} onCancel={() => setEditing(null)} />}
+          {view.sources.map((s) =>
+            editing === s.name ? (
+              <ConsoleSourceForm key={s.name} source={s} notify={notify} onSaved={saved} onCancel={() => setEditing(null)} />
+            ) : (
+              <div key={s.name} className="src-row">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="mono text-tx">{s.name}</span>
+                  <span className="grow" />
+                  {canAccept && editing === null && (
+                    <button className="btn ghost" onClick={() => setEditing(s.name)}>
+                      Edit
+                    </button>
+                  )}
+                  {canWrite && (
+                    <button className="btn ghost" onClick={() => setRemoving(s.name)}>
+                      Remove
+                    </button>
+                  )}
+                </div>
+                <dl className="src-facts">
+                  <dt>URL</dt>
+                  <dd className="mono">{s.url}</dd>
+                  <dt>Headers</dt>
+                  <dd className="mono">{s.headers.length ? s.headers.join(', ') : '—'}</dd>
+                  <dt>Connection</dt>
+                  <dd>
+                    <Connection row={byId.get(s.integration_id)} failed={healthFailed} />
+                  </dd>
+                  {s.accepted && (
+                    <>
+                      <dt>Added</dt>
+                      <dd>by {s.accepted.by_name}</dd>
+                    </>
+                  )}
+                  <dt>Credentials</dt>
+                  <dd>
+                    <Credentials source={s} canWrite={canWrite} saving={saving === s.name} onSave={(v) => save(s, v)} note="" />
+                  </dd>
+                </dl>
+              </div>
+            ),
+          )}
+        </div>
+        {view.sources.length === 0 && editing === null && (
+          <p className="text-sm text-tx-3">No remote MCP source is added yet.</p>
+        )}
+        <ConfirmDialog
+          open={removing !== null}
+          title={`Remove ${removing ?? ''}?`}
+          body={
+            <>
+              <p className="mb-2">It disconnects. Its tool classes and bindings and its stored credentials are deleted.</p>
+              <p>Your name goes on the audit trail.</p>
+            </>
+          }
+          confirmLabel="Remove"
+          busy={busy}
+          onConfirm={remove}
+          onClose={() => setRemoving(null)}
+        />
+      </SettingsCard>
+    )
+  }
+
   if (!view.declared) {
     return (
       <SettingsCard title={TITLE} desc={DESC} wide>
-        {/* off (VIGIL_INTENT_DIR unset), or set and waiting for the daemon's first apply */}
-        <p className="text-sm text-tx-2">
-          {view.reason.includes('VIGIL_INTENT_DIR is not set') ? 'Sources are off. ' : ''}
-          {view.reason}.
-        </p>
+        {/* VIGIL_INTENT_DIR set and waiting for the daemon's first apply */}
+        <p className="text-sm text-tx-2">{view.reason}.</p>
       </SettingsCard>
     )
   }

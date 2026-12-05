@@ -3808,6 +3808,27 @@
       max-width: 720px;
    }
 
+   /* the console source form (#5809): name and URL, then name/value pairs */
+   .src-edit { gap: 10px; }
+   .src-edit-main {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+      gap: 10px;
+      max-width: 720px;
+   }
+   .src-edit-pair {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+      gap: 8px;
+      align-items: center;
+      max-width: 720px;
+   }
+   @media (max-width: 560px) {
+      .src-edit-main { grid-template-columns: minmax(0, 1fr); }
+      .src-edit-pair { grid-template-columns: minmax(0, 1fr) auto; }
+      .src-edit-pair > :nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+   }
+
    .src-flag,
    .src-rejected {
       font-size: 12px;

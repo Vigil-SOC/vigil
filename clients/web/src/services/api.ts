@@ -905,6 +905,10 @@ export const configApi = {
   getSources: () => api.get<DeclaredSources>('/config/sources'),
   acceptSources: (data: Schema<'SourcesAcceptBody'>) =>
     api.post<DeclaredSources>('/config/sources/accept', data),
+  /** add or change a console source (no declared directory); a null header keeps its template */
+  putSource: (name: string, data: Schema<'ConsoleSourceBody'>) =>
+    api.put<DeclaredSources>(`/config/sources/${encodeURIComponent(name)}`, data),
+  deleteSource: (name: string) => api.delete<DeclaredSources>(`/config/sources/${encodeURIComponent(name)}`),
   // A person's accept of the applied revision's pending loosenings (#5069)
   acceptIntent: (data: Schema<'IntentAcceptBody'>) =>
     api.post<Schema<'IntentReportResponse'>>('/config/intent/accept', data),
@@ -2618,7 +2622,10 @@ export type IntegrationHealthState =
 /** GET /api/config/sources (core/sources.py sources_view); the schema leaves the body untyped. Never a value. */
 export interface DeclaredSources {
   directory: string | null
+  /** true only when a declared directory is applied */
   declared: boolean
+  /** console: Settings adds, changes and removes sources; directory: sources/ does */
+  owner: 'console' | 'directory'
   revision: string | null
   hash: string | null
   /** none, ok, rejected or degraded */
@@ -2633,7 +2640,8 @@ export interface DeclaredSource {
   name: string
   /** source-<name>: its credentials' integration id and its Integration Health row */
   integration_id: string
-  file: string
+  /** null for a source added in Settings */
+  file: string | null
   url: string
   /** header names only */
   headers: string[]
