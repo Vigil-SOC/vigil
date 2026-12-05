@@ -14046,6 +14046,8 @@ export interface components {
             confidence_precedent?: boolean | null;
             /** Confidence Proven Detection */
             confidence_proven_detection?: boolean | null;
+            /** Confidence Rule Guide */
+            confidence_rule_guide?: boolean | null;
             /** Confidence Run Quality */
             confidence_run_quality?: boolean | null;
             /** Confidence Seen Before */
@@ -14071,6 +14073,8 @@ export interface components {
             confidence_precedent: boolean;
             /** Confidence Proven Detection */
             confidence_proven_detection: boolean;
+            /** Confidence Rule Guide */
+            confidence_rule_guide: boolean;
             /** Confidence Run Quality */
             confidence_run_quality: boolean;
             /** Confidence Seen Before */

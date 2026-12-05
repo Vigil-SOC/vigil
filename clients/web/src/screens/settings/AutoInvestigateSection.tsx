@@ -312,6 +312,12 @@ const SCORE_FACTORS = [
     label: 'Score: seen before',
     hint: 'A dismissal counts only if a person dismissed this kind on one of the case’s hosts, accounts or addresses before.',
   },
+  {
+    key: 'confidence.rule_guide',
+    attr: 'confidence_rule_guide',
+    label: 'Score: rule guide',
+    hint: 'A dismissal or blocked attempt on a case with a rule guide counts the guide’s questions the run answered with a result it holds.',
+  },
 ] as const
 const ON_TIGHTER_KEYS: string[] = ['act.hold_crown_jewels', ...SCORE_FACTORS.map((f) => f.key)]
 type HeldRow = Ceiling['held'][number]

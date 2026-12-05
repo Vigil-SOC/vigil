@@ -1938,7 +1938,8 @@ def get_autonomy_ceiling() -> str:
     the declared crown_jewels count, the step-score factor switches
     (confidence_precedent, confidence_blind_spots, confidence_run_quality,
     confidence_proven_detection, confidence_detector_score,
-    confidence_seen_before: on counts the factor), released_per_hour and each workflow's own tier. Read only.
+    confidence_seen_before, confidence_rule_guide: on counts the factor),
+    released_per_hour and each workflow's own tier. Read only.
     """
     try:
         return jdump(ceiling_read())
