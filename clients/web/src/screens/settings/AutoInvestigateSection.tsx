@@ -490,6 +490,7 @@ function WorkflowCap({
   canRaise,
   machine,
   stopped,
+  managed,
   save,
 }: {
   name: string
@@ -497,6 +498,8 @@ function WorkflowCap({
   canRaise: boolean
   machine: boolean
   stopped: boolean
+  // A declared INTENT.md cap and where it is declared; a higher or cleared one is refused.
+  managed?: { cap: CapLevel; where: string }
   save: (cap: CapLevel | null) => Promise<boolean>
 }) {
   const [draft, setDraft] = useState<CapLevel | null>(stored)
@@ -504,6 +507,8 @@ function WorkflowCap({
   useEffect(() => setDraft(stored), [stored])
   // Why the server would refuse ``to``, said before anyone saves.
   const refusal = (to: CapLevel | null): string | null => {
+    if (managed && capLoosens(managed.cap, to))
+      return `Managed by ${managed.where}, declared cap ${managed.cap}: a higher or cleared cap is refused. Change it in the declared directory.`
     if (!capLoosens(stored, to)) return null
     if (machine) return 'A service account cannot raise or clear a cap.'
     if (!canRaise) return 'Your role can set or lower the cap. Raising or clearing it needs permission to loosen autonomy.'
@@ -623,7 +628,7 @@ function stoppedBanner(ceil: Ceiling): string {
 
 type WorkflowChoice = 'fleet' | 'act' | 'assist'
 /** A workflow INTENT.md manages: its declared entry and where it is declared. */
-type ManagedFlow = { declared: { tier: 'act' | 'assist'; floor?: number; bar?: number }; file: string; line: number; revision: string }
+type ManagedFlow = { declared: { tier: 'act' | 'assist'; floor?: number; bar?: number; max_priority?: CapLevel }; file: string; line: number; revision: string }
 const WORKFLOW_CHOICES: { to: WorkflowChoice; label: string }[] = [
   { to: 'fleet', label: 'Follows fleet' },
   { to: 'act', label: 'Act' },
@@ -769,7 +774,8 @@ const PROFILE_SUMMARY: Partial<Record<string, string>> = {
 }
 
 interface LimitRow {
-  field: keyof OrchestratorConfig & keyof InvestigationProfileValues
+  // storm_threshold is a fleet row but no profile sets it
+  field: (keyof OrchestratorConfig & keyof InvestigationProfileValues) | 'storm_threshold'
   title: string
   hint: string
   label: string
@@ -785,6 +791,7 @@ const SCRUB_ROWS: LimitRow[] = [
 const FLEET_ROWS: LimitRow[] = [
   { field: 'max_concurrent_agents', title: 'Cases running at once, whole fleet', hint: 'More at once is faster but costs more per hour', label: 'Fleet', unit: 'at once' },
   { field: 'max_total_hourly_cost', title: 'Spend per hour, whole fleet', hint: 'Intake pauses when the last hour reaches this', label: 'Hourly cap', prefix: '$', unit: 'per hour' },
+  { field: 'storm_threshold', title: 'Alerts per detection each hour before a storm case', hint: 'Past this, the rest of that hour’s alerts from one detection share one case. 0 turns storms off', label: 'Storm', unit: 'per hour' },
 ]
 
 export default function AutoInvestigateSection({ notify, openChat }: SectionProps) {
@@ -1060,10 +1067,23 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
     return want != null && (have == null || have < want) ? want : null
   }
 
+  // Likewise its cap is brought down to the declared one.
+  const declaredCapLift = (w: InvestigateWorkflow): CapLevel | null => {
+    const want = flowManaged[w.id]?.declared.max_priority
+    const have = workflowTier(ceil, w.id)?.max_priority ?? null
+    return want != null && capLoosens(want, have) ? want : null
+  }
+
   const setWorkflow = async (w: InvestigateWorkflow, to: WorkflowChoice, floorPct?: number) => {
     const lift = to === 'act' ? declaredBarLift(w) : null
+    const capLift = to === 'act' ? declaredCapLift(w) : null
     try {
-      await ceiling.setWorkflow(w.id, { tier: to === 'fleet' ? null : to, floor: floorPct ?? null, ...(lift != null ? { bar: lift } : {}) })
+      await ceiling.setWorkflow(w.id, {
+        tier: to === 'fleet' ? null : to,
+        floor: floorPct ?? null,
+        ...(lift != null ? { bar: lift } : {}),
+        ...(capLift != null ? { max_priority: capLift } : {}),
+      })
       notify('ok', `${w.name} ${to === 'fleet' ? 'follows the fleet' : to === 'act' ? 'acts on its own' : 'asks first'}.`)
       setIntentRevision((n) => n + 1) // a managed workflow's narrowing shows as drift
     } catch (err) {
@@ -1161,7 +1181,7 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
     if (isOutside(field)) return { text: 'Outside the allowed range', fair: true }
     const d = defaults?.[field] as number | undefined
     if (d === undefined || d === config[field]) return { text: 'Default', fair: false }
-    const was = field.includes('cost') ? money(d) : field.endsWith('threshold') ? formatDuration(d / 3600) : d
+    const was = field.includes('cost') ? money(d) : field === 'stale_threshold' ? formatDuration(d / 3600) : d
     return { text: `Changed · default ${was}`, fair: false }
   }
 
@@ -1567,7 +1587,7 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
             <span
               title={`Declared ${managed.declared.tier === 'act' ? `Act · floor ${managed.declared.floor}` : 'Assist'}${
                 managed.declared.bar != null ? ` · bar ${barText(managed.declared.bar)}` : ''
-              }`}
+              }${managed.declared.max_priority ? ` · cap ${managed.declared.max_priority}` : ''}`}
             >
               Managed by {where}
             </span>
@@ -1636,6 +1656,12 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
               canRaise={canRaise}
               machine={machine}
               stopped={stopped}
+              // As with the bar: judged against the declared cap only under Act on both sides.
+              managed={
+                where && current === 'act' && managed.declared.tier === 'act' && managed.declared.max_priority
+                  ? { cap: managed.declared.max_priority, where }
+                  : undefined
+              }
               save={(to) => setCap(w, to)}
             />
           )}
@@ -2224,6 +2250,8 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
                   Managed by INTENT.md: at least {flowManaged[pending.workflow.id].declared.floor}%, the declared floor.
                   {declaredBarLift(pending.workflow) != null &&
                     ` The bar is raised to the declared ${barText(declaredBarLift(pending.workflow)!)}.`}
+                  {declaredCapLift(pending.workflow) != null &&
+                    ` The cap is lowered to the declared ${declaredCapLift(pending.workflow)}.`}
                 </p>
               )}
             </>

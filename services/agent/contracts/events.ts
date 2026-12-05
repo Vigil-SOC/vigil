@@ -229,6 +229,11 @@ export interface TerminalPayload {
   // those tools (#5275). Older ledgers carry neither.
   blind_spots?: number;
   unserved_tools?: string[];
+  // The rule guide's questions the conclusion accounted for, and how many of them
+  // cite a served estate call the run holds. Only a plugin naming a guide_field sets
+  // them, on a run with a conclusion. Older ledgers carry neither.
+  guide_questions?: number;
+  guide_answered?: number;
 }
 
 // How sure a run may say it is of its verdict.

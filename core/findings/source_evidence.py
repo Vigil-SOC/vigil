@@ -116,6 +116,29 @@ def _bound_text(text: str, cuts: List[bool]) -> str:
     return text[:SOURCE_EVIDENCE_RAW_TEXT_LIMIT]
 
 
+def rule_guide(note: Any, false_positives: Any) -> Optional[Dict[str, Any]]:
+    """A rule's investigation guide, bounded, or None when it has none.
+
+    ``note`` and each false positive are cut at the raw-text limit; at most
+    ``SOURCE_EVIDENCE_PREVIEW_LIMIT`` false positives are kept. A string
+    ``false_positives`` (Splunk ESCU ``known_false_positives``) is one item.
+    """
+    guide: Dict[str, Any] = {}
+    if isinstance(note, str) and note.strip():
+        guide["note"] = note[:SOURCE_EVIDENCE_RAW_TEXT_LIMIT]
+    if isinstance(false_positives, str):
+        false_positives = [false_positives]
+    if isinstance(false_positives, list):
+        items = [
+            item[:SOURCE_EVIDENCE_RAW_TEXT_LIMIT]
+            for item in false_positives
+            if isinstance(item, str) and item.strip()
+        ][:SOURCE_EVIDENCE_PREVIEW_LIMIT]
+        if items:
+            guide["false_positives"] = items
+    return guide or None
+
+
 def _json_safe(value: Any, *, depth: int = 0, cuts: Optional[List[bool]] = None) -> Any:
     """Convert common Parquet values into JSON-safe values.
 

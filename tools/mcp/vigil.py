@@ -2017,6 +2017,18 @@ def preview_route(
         return jdump({"error": refused.reason})
 
 
+@tool("List commands", reads=True)
+@requires("automation.read")
+def list_commands() -> str:
+    """The console command bar's commands, as GET /api/commands returns them:
+    ``{builtin, agents}``, the built-in names and ``{name, agent_id, agent_name}``
+    for each custom agent's command. Run one with start_run on
+    ``agent-run-<agent_id>``. Read only."""
+    from core.workflows import agent_routes
+
+    return _call(agent_routes.list_commands)
+
+
 @tool("Save an operator skill", destructive=True)
 @requires("automation.write")
 async def save_skill(
@@ -2941,7 +2953,9 @@ async def get_run(run_id: str) -> str:
     {left_ref, right_ref, key, value, cited}; ``cited`` means the conclusion's
     citations hold both refs. A run that filed none (any hunt) has [].
     ``proposed_actions`` lists the actions its conclusion proposed (a try's
-    included), [] when none."""
+    included), [] when none. ``guide`` lists the rule guide questions the
+    conclusion accounted for, as the run wrote them; the open ones are also in
+    declared_gaps, prefixed "Rule guide:". [] when none."""
     from core.agents.projections import read_projection
     from core.workflows.workflow_run_service import (
         IN_FLIGHT_STATUSES,
@@ -2996,6 +3010,7 @@ async def get_run(run_id: str) -> str:
             proposed_actions=[
                 p for p in value.get("proposed_actions") or [] if isinstance(p, dict)
             ],
+            guide=[g for g in value.get("guide") or [] if isinstance(g, dict)],
             step_score=row.get("step_score"),
         )
         # A completed run's reason is the report again, clamped by finalize_run

@@ -28,6 +28,11 @@ export interface StructuredConclusion {
   // Which field holds what the run could not settle, in its own words: its
   // declared gaps. Required of a plugin whose record is required.
   open_questions_field?: string;
+  // Which field accounts for the rule guide's questions, each {question, refs,
+  // open_because?}. The kernel decides which are answered (a cited ref the run holds
+  // as a served estate call); the rest join the declared gaps, and both counts go
+  // onto the terminal.
+  guide_field?: string;
   // Which field states how sure the run is, in CONFIDENCES. Carried onto the
   // terminal, where the backend scores the verdict against the case's closure.
   confidence_field?: string;

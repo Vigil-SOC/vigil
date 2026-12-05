@@ -46,6 +46,8 @@ export interface TerminalResult {
   grounded?: boolean;
   blind_spots?: number;
   unserved_tools?: string[];
+  guide_questions?: number;
+  guide_answered?: number;
 }
 
 // Where a run stands while it is still open. paused is a run waiting on someone

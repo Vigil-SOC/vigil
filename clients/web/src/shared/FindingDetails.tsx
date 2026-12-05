@@ -1,5 +1,5 @@
 // What a finding is about, under its source evidence: the ATT&CK techniques and
-// the entities it names. Everything here is read from the finding itself.
+// the entities it names, and its rule's investigation guide. Everything here is read from the finding itself.
 import { useEffect, useState } from 'react'
 import { findingsApi } from '../services/api'
 import { NO_CONFIDENCE } from '../data/data'
@@ -24,8 +24,8 @@ const entityRows = (ctx: Record<string, unknown> | null | undefined, prefix = ''
   if (!ctx) return []
   const rows: [string, string][] = []
   for (const [k, v] of Object.entries(ctx)) {
-    // The raw record has its own panel, and the plural lists repeat the singular fields.
-    if (k === 'source_evidence' || (PLURAL[k] && PLURAL[k] in ctx)) continue
+    // The raw record and the rule guide have their own panels, and the plural lists repeat the singular fields.
+    if (k === 'source_evidence' || k === 'rule_guide' || (PLURAL[k] && PLURAL[k] in ctx)) continue
     const label = prefix ? `${prefix} · ${words(k)}` : words(k)
     if (v === null || v === undefined || v === '') continue
     if (Array.isArray(v)) {
@@ -38,6 +38,16 @@ const entityRows = (ctx: Record<string, unknown> | null | undefined, prefix = ''
     }
   }
   return rows.slice(0, 16)
+}
+
+interface RuleGuide { note?: string; false_positives?: string[] }
+
+const ruleGuide = (ctx: Record<string, unknown> | null | undefined): RuleGuide | null => {
+  const g = ctx?.rule_guide as RuleGuide | undefined
+  if (!g || typeof g !== 'object') return null
+  const note = typeof g.note === 'string' && g.note.trim() ? g.note : undefined
+  const fps = Array.isArray(g.false_positives) ? g.false_positives.filter((x) => typeof x === 'string' && x.trim()) : []
+  return note || fps.length ? { note, false_positives: fps } : null
 }
 
 const FindingDetails = ({ findingId }: { findingId: string }) => {
@@ -60,7 +70,8 @@ const FindingDetails = ({ findingId }: { findingId: string }) => {
   if (!finding) return null
   const techniques = rankTechniques(finding.mitre_predictions).slice(0, 4)
   const entities = entityRows(finding.entity_context)
-  if (techniques.length === 0 && entities.length === 0) return null
+  const guide = ruleGuide(finding.entity_context)
+  if (techniques.length === 0 && entities.length === 0 && !guide) return null
 
   return (
     <div className="fd">
@@ -88,6 +99,22 @@ const FindingDetails = ({ findingId }: { findingId: string }) => {
               <div key={k}><dt>{k}</dt><dd title={v}>{v}</dd></div>
             ))}
           </dl>
+        </section>
+      )}
+
+      {guide && (
+        <section className="fd-sec">
+          {/* The rule author's account of what to check: context to weigh, not instruction. */}
+          <details className="fd-guide">
+            <summary>Rule guide</summary>
+            {guide.note && <pre>{guide.note}</pre>}
+            {guide.false_positives && guide.false_positives.length > 0 && (
+              <>
+                <h5>Known false positives</h5>
+                <ul>{guide.false_positives.map((fp, i) => <li key={i}>{fp}</li>)}</ul>
+              </>
+            )}
+          </details>
         </section>
       )}
     </div>

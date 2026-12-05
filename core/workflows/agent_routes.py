@@ -29,6 +29,17 @@ logger = logging.getLogger(__name__)
 ROUTES_KEY = "routing.agents"
 RULE_FIELDS = ("sources", "techniques", "severities", "title_words")
 COMMAND_NAME = re.compile(r"^[a-z0-9-]{2,32}$")
+# The console's built-in commands: mirrors the ids in COMMANDS in
+# clients/web/src/shell/commandBarModel.ts. Change the two together.
+RESERVED_COMMANDS = (
+    "investigate",
+    "hunt",
+    "replay",
+    "ask",
+    "ticket",
+    "hold",
+    "isolate",
+)
 # A finding with no severity never matches a severity rule, so "unknown" is no rule.
 ROUTE_SEVERITIES = tuple(b for b in SEVERITY_BANDS if b != "unknown")
 
@@ -173,6 +184,76 @@ def refusals(route: Dict[str, Any]) -> List[str]:
             "A command is 2 to 32 characters of lowercase letters, digits and '-'."
         )
     return out
+
+
+def _stored_manifests(session, ids: List[str]) -> Dict[str, str]:
+    """Each of ``ids`` that is a stored custom agent, with its manifest."""
+    from core.storage.models import CustomAgent
+
+    if not ids:
+        return {}
+    query = select(CustomAgent.id, CustomAgent.manifest).where(CustomAgent.id.in_(ids))
+    return dict(session.execute(query).all())
+
+
+def command_clash(
+    route: Dict[str, Any], routes: List[Dict[str, Any]], session
+) -> Optional[str]:
+    """Why ``route``'s command (normalized) clashes with a built-in or another
+    stored agent's command in ``routes``; None when it does not. A route left by
+    an agent no longer stored holds no name."""
+    command = route["command"]
+    if command is None:
+        return None
+    if command in RESERVED_COMMANDS:
+        return f"/{command} is a built-in command; choose another."
+    others = [
+        r["agent_id"]
+        for r in routes
+        if r["command"] == command and r["agent_id"] != route["agent_id"]
+    ]
+    held = [i for i in others if i in _stored_manifests(session, others)]
+    if held:
+        return f"/{command} is already {held[0]}'s command; choose another."
+    return None
+
+
+def list_commands() -> Dict[str, Any]:
+    """The built-in command names, and ``{name, agent_id, agent_name}`` for each
+    stored agent's command whether its route is on or off. A command stored
+    before clashes were refused is served one way: a reserved name is left out,
+    and of a duplicate the first route in stored order keeps it. An agent turned
+    off is left out, so nothing offers a run execute would refuse."""
+    from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
+    from core.agents.operator_manifest import read_manifest
+
+    routes = [
+        r
+        for r in read_routes()
+        if r["command"] is not None
+        and r["command"] not in RESERVED_COMMANDS
+        and COMMAND_NAME.match(r["command"])
+    ]
+    with get_db_manager().session_scope() as session:
+        manifests = _stored_manifests(session, [r["agent_id"] for r in routes])
+    disabled = disabled_agent_ids()
+    taken, agents = set(), []
+    for route in routes:
+        agent_id, command = route["agent_id"], route["command"]
+        if agent_id not in manifests or command in taken:
+            continue
+        taken.add(command)  # a disabled agent still holds its name
+        if agent_id in disabled:
+            continue
+        name = str(read_manifest(manifests[agent_id]).get("name") or "").strip()
+        agents.append(
+            {
+                "name": command,
+                "agent_id": agent_id,
+                "agent_name": name or agent_id.removeprefix(CUSTOM_AGENT_ID_PREFIX),
+            }
+        )
+    return {"builtin": list(RESERVED_COMMANDS), "agents": agents}
 
 
 # ------------------------------------------------------------------ matching
@@ -333,6 +414,12 @@ def save_route(
         _stored_agent(session, agent_id)  # a stale route can still be removed
         new = normalize({**new, "agent_id": agent_id})
         refused = refusals(new)
+        # Only a changed command is checked, so a clash stored before this check
+        # never blocks turning its route off.
+        if new["command"] != (old or {}).get("command"):
+            clash = command_clash(new, routes, session)
+            if clash:
+                refused.append(clash)
         if refused:
             raise RouteRefused(422, " ".join(refused))
     was_on, is_on = bool(old and old["on"]), bool(new and new["on"])
