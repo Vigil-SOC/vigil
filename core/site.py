@@ -416,8 +416,10 @@ def applied_site(*, fresh: bool = False, strict: bool = False) -> Dict[str, Any]
 
 
 def declared(row: Optional[Dict[str, Any]] = None) -> bool:
+    """A revision is applied: from the declared directory, or a console apply
+    (``console:<proposal id>``, no directory). A cleared row has no revision."""
     row = applied_site() if row is None else row
-    return bool(row.get("directory")) and bool(row.get("revision"))
+    return bool(row.get("revision"))
 
 
 def match(
@@ -610,7 +612,7 @@ def _site_items_view(row: Dict[str, Any], *, report: bool) -> Dict[str, Any]:
         "report": latest,
     }
     items = row.get("items") or {}
-    if not base["directory"]:
+    if not base["declared"]:
         return {**base, "state": "none", "files": [], **empty_items()}
     teams = _active_teams() if items.get("owners") else {}
     owners = [resolve_owner(o, teams) for o in items.get("owners") or []]

@@ -900,6 +900,7 @@ export const configApi = {
   getSiteProposalArchive: () => api.get<Blob>('/config/site/proposal/archive', { responseType: 'blob' }),
   discardSiteProposal: (reason: string) =>
     api.post<Schema<'SiteProposalResponse'>>('/config/site/proposal/discard', { reason }),
+  applySiteProposal: () => api.post<Schema<'SiteProposalResponse'>>('/config/site/proposal/apply'),
   refreshSiteProposal: () => api.post<{ status: string; message: string }>('/config/site/proposal/refresh'),
   // Declared remote MCP sources (#5304): read, and a person's accept of the pending ones
   getSources: () => api.get<DeclaredSources>('/config/sources'),

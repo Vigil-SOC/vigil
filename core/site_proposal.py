@@ -18,6 +18,7 @@ owners are ``core/site.py``'s; nothing here parses a selector or matches a key.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
@@ -31,6 +32,7 @@ from sqlalchemy import text
 
 from core.site import (
     KINDS,
+    SITE_APPLIED_KEY,
     SITE_DIR_NAME,
     SiteRejected,
     applied_site,
@@ -57,6 +59,9 @@ MAX_EVIDENCE = 10
 
 SAVE_ACTION = "site.proposal.save"
 DISCARD_ACTION = "site.proposal.discard"
+APPLY_ACTION = "site.proposal.apply"
+# The revision a console apply lands with: no directory, the proposal is the record.
+CONSOLE_REVISION = "console:{id}"
 REFRESH_ACTION = "site.proposal.refresh"
 
 # The field that names an item of each list in the diff and in provenance.
@@ -451,6 +456,54 @@ def discard(session, reason: str, username: Optional[str]) -> Dict[str, Any]:
     held["discarded"] = {"at": utcnow().isoformat(), "by": username, "reason": reason}
     _write(session, held, username or "unknown")
     _audit(session, DISCARD_ACTION, held["id"], username, reason)
+    return held
+
+
+def apply(session, username: Optional[str]) -> Dict[str, Any]:
+    """With no declared directory, apply the open proposal as ``site.applied``.
+
+    The route checks the person and the mode; here the proposal must be open
+    and its files must parse now. LookupError when there is none."""
+    from core.storage.config_service import get_config_service
+
+    held = _read(session, lock=True)
+    if not _is_proposal(held):
+        raise LookupError("there is no proposal")
+    state = status(held, applied_site(fresh=True))
+    if state != OPEN:
+        raise ProposalRefused(f"the proposal is {state}, not open")
+    files = [(f["file"], f["text"]) for f in held.get("files") or []]
+    try:
+        items = parse_site(files)
+    except SiteRejected as exc:
+        raise ProposalRefused(f"{exc.file}:{exc.line}: {exc.reason}") from None
+    digest = hashlib.sha256()
+    for name, body in files:
+        digest.update(name.encode() + b"\0" + body.encode("utf-8") + b"\0")
+    revision = CONSOLE_REVISION.format(id=held["id"])
+    count = sum(len(v) for v in items.values())
+    reason = f"site revision {revision} applied by {username} ({count} item(s) from {len(files)} file(s))"
+    ok = get_config_service(username or "unknown").set_system_config(
+        key=SITE_APPLIED_KEY,
+        value={
+            "directory": None,
+            "revision": revision,
+            "hash": digest.hexdigest(),
+            "state": "ok",
+            "reason": reason,
+            "applied_at": utcnow().isoformat(),
+            "items": items,
+            "files": [{"file": n, "text": t} for n, t in files],
+            "rejected": None,
+        },
+        description="Site revision applied from the console",
+        config_type="intent",
+        change_reason=reason,
+    )
+    if not ok:
+        raise RuntimeError(f"{SITE_APPLIED_KEY} was not written")
+    applied_site(fresh=True)
+    _audit(session, APPLY_ACTION, held["id"], username)
     return held
 
 

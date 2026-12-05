@@ -4132,6 +4132,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/config/site/proposal/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply Site Proposal
+         * @description With no declared directory, a person applies the open proposal as the
+         *     site (revision ``console:<id>``). A token is 403; declared mode is 409.
+         */
+        post: operations["post_api_config_site_proposal_apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/config/site/proposal/archive": {
         parameters: {
             query?: never;
@@ -28938,6 +28959,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SiteContextResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_config_site_proposal_apply: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteProposalResponse"];
                 };
             };
             /** @description Validation Error */
