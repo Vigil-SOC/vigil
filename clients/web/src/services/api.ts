@@ -852,6 +852,7 @@ export const configApi = {
     max_total_hourly_cost: number
     loop_interval: number
     stale_threshold: number
+    storm_threshold: number
     workdir_base: string
   }) => {
     // GET also carries profiles, defaults and bounds; none are stored

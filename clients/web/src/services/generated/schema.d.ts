@@ -17568,6 +17568,11 @@ export interface components {
              */
             stale_threshold: number;
             /**
+             * Storm Threshold
+             * @default 20
+             */
+            storm_threshold: number;
+            /**
              * Workdir Base
              * @default data/investigations
              */
@@ -17639,6 +17644,11 @@ export interface components {
              * @default 300
              */
             stale_threshold: number;
+            /**
+             * Storm Threshold
+             * @default 20
+             */
+            storm_threshold: number;
             /**
              * Workdir Base
              * @default data/investigations

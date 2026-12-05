@@ -774,7 +774,8 @@ const PROFILE_SUMMARY: Partial<Record<string, string>> = {
 }
 
 interface LimitRow {
-  field: keyof OrchestratorConfig & keyof InvestigationProfileValues
+  // storm_threshold is a fleet row but no profile sets it
+  field: (keyof OrchestratorConfig & keyof InvestigationProfileValues) | 'storm_threshold'
   title: string
   hint: string
   label: string
@@ -790,6 +791,7 @@ const SCRUB_ROWS: LimitRow[] = [
 const FLEET_ROWS: LimitRow[] = [
   { field: 'max_concurrent_agents', title: 'Cases running at once, whole fleet', hint: 'More at once is faster but costs more per hour', label: 'Fleet', unit: 'at once' },
   { field: 'max_total_hourly_cost', title: 'Spend per hour, whole fleet', hint: 'Intake pauses when the last hour reaches this', label: 'Hourly cap', prefix: '$', unit: 'per hour' },
+  { field: 'storm_threshold', title: 'Alerts per detection each hour before a storm case', hint: 'Past this, the rest of that hour’s alerts from one detection share one case. 0 turns storms off', label: 'Storm', unit: 'per hour' },
 ]
 
 export default function AutoInvestigateSection({ notify, openChat }: SectionProps) {
@@ -1179,7 +1181,7 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
     if (isOutside(field)) return { text: 'Outside the allowed range', fair: true }
     const d = defaults?.[field] as number | undefined
     if (d === undefined || d === config[field]) return { text: 'Default', fair: false }
-    const was = field.includes('cost') ? money(d) : field.endsWith('threshold') ? formatDuration(d / 3600) : d
+    const was = field.includes('cost') ? money(d) : field === 'stale_threshold' ? formatDuration(d / 3600) : d
     return { text: `Changed · default ${was}`, fair: false }
   }
 

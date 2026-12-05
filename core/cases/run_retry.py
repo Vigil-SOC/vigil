@@ -136,7 +136,7 @@ def retries_due(session, after: timedelta, attempts: int) -> List[Dict[str, Any]
         )
         if (
             investigation is None
-            or investigation.trigger_type != "finding"
+            or investigation.trigger_type not in ("finding", "storm")
             or not investigation.trigger_ids
         ):
             continue
@@ -146,6 +146,7 @@ def retries_due(session, after: timedelta, attempts: int) -> List[Dict[str, Any]
                 "run_id": run.run_id,
                 "investigation_id": investigation.investigation_id,
                 "workflow_id": investigation.workflow_id,
+                "trigger_type": investigation.trigger_type,
                 "finding_ids": list(investigation.trigger_ids),
                 "priority": investigation.priority,
                 "reason": run.error or run.reason,
