@@ -234,8 +234,8 @@ declared directory declares it on; turning it on needs only `ai_autonomy.stop`.
 
 A step score counts only the `confidence.*` factors switched on. There are seven:
 `precedent`, `blind_spots` and `run_quality` ship on, and `proven_detection`,
-`detector_score`, `seen_before` and `rule_guide` ship off. With all seven off it reads "no
-factors in force" and holds nothing. Switching a factor off is a
+`detector_score`, `seen_before` and `rule_guide` ship off. With all seven off it
+reads "no factors in force" and holds nothing. Switching a factor off is a
 loosening, with the same rule as the hold: `ai_autonomy.write` and a person, not
 while stopped or while the declared directory declares it on; switching it on
 needs only `ai_autonomy.stop`. The switches sit beside the hold on Settings ›
