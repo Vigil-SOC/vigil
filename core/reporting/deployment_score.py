@@ -15,6 +15,8 @@ from __future__ import annotations
 import ipaddress
 from typing import Any, Optional
 
+from core.reporting.deployment_survey import repository
+
 PASS = "pass"
 FAIL = "fail"
 NOT_CHECKED = "not_checked"
@@ -135,6 +137,8 @@ def ids(shape: Optional[str]) -> tuple[str, ...]:
         "deployment.privileges",
         "deployment.docker_socket",
         "deployment.exposure",
+        "deployment.release",
+        "deployment.image_signature",
         *HOST_IDS,
     )
     compose = ("deployment.secret_files", "deployment.env_credentials")
@@ -160,6 +164,8 @@ def score(survey: dict) -> list[dict[str, Any]]:
         *_privileges(survey, mode),
         *_docker_socket(survey, mode),
         _exposure(survey, mode),
+        *_release(survey, mode),
+        _res("deployment.image_signature", NOT_CHECKED, _NO_SIGNATURE),
     ]
     if mode in _HOST_SHAPES:
         out += [
@@ -493,6 +499,166 @@ def _proxy(c: dict) -> dict[str, Any]:
         "Documented exception: Medic's filtering proxy holds the socket read-only, with a read-only root, "
         "on internal-only networks. Only those three are checked here.",
         **extra,
+    )
+
+
+# ─── release ────────────────────────────────────────────────────────────────
+
+_NO_SIGNATURE = "not checked: no offline signature check yet."
+_SIGNATURE_LIMIT = "that list's signature isn't checked yet"
+
+
+def _list_fix(version: str, mode: str) -> str:
+    return (
+        f"Copy list.json out of the release image: `docker create --name vigil-release "
+        f"ghcr.io/vigil-soc/vigil-release:{version} none`, `docker cp "
+        "vigil-release:/list.json .`, `docker rm vigil-release`. Then run "
+        f"`{SURVEY_COMMANDS[mode]} --release-list list.json` and upload the file."
+    )
+
+
+def _short(digest: str) -> str:
+    return digest[:19] + "…"
+
+
+def _release(survey: dict, mode: str) -> list[dict[str, Any]]:
+    """The release check: what runs against the list the survey carries."""
+    cid = "deployment.release"
+    version = survey["vigil_version"]
+    lst = survey.get("release_list")
+    if lst is None:
+        return [
+            _res(
+                cid,
+                NOT_CHECKED,
+                "not checked: no release list.",
+                _list_fix(version, mode),
+            )
+        ]
+    if "state" in lst:
+        why = (
+            "the file was unreadable or not a release list"
+            if lst.get("reason") == "refused"
+            else _REASONS.get(lst.get("reason"), "it was not collected")
+        )
+        return [
+            _res(
+                cid,
+                NOT_CHECKED,
+                f"not checked: the release list could not be used: {why}.",
+                _list_fix(version, mode),
+            )
+        ]
+    if lst["version"] != version:
+        return [
+            _res(
+                cid,
+                NOT_CHECKED,
+                f"not checked: the list is for {lst['version']}, this install is {version}.",
+                _list_fix(version, mode),
+            )
+        ]
+    if mode == "native":
+        return [_release_checkout(survey.get("checkout"), lst)]
+    if (why := _unavailable(survey, "containers")) is not None:
+        return [_res(cid, NOT_CHECKED, why)]
+    containers = survey["containers"]
+    # Digests the list publishes per Vigil repository; the rest is third-party.
+    vigil: dict[str, set[str]] = {}
+    other: set[str] = set()
+    for img in lst["images"]:
+        repo = repository(img["name"])
+        if img["vigil"]:
+            vigil.setdefault(repo, set()).update(
+                [img["digest"], *(p["digest"] for p in img["platforms"])]
+            )
+        else:
+            other.add(repo)
+    out = []
+    for key, c in zip(_keys(containers, mode), containers):
+        image = c.get("image")
+        if image in other:
+            continue  # third-party: pinned by digest, not scored here
+        out.append(_release_one(f"{cid}.{key}", c, mode, vigil, lst))
+    return out or [
+        _res(cid, NOT_CHECKED, "not checked: the survey lists no Vigil container.")
+    ]
+
+
+def _release_one(
+    check_id: str, c: dict, mode: str, vigil: dict[str, set[str]], lst: dict
+) -> dict[str, Any]:
+    extra = {"workload": c["workload"]}
+    image = c.get("image")
+    if mode == "helm":
+        if "running_digests" not in c:
+            return _res(
+                check_id,
+                NOT_CHECKED,
+                "not checked: the survey does not record the running digests: "
+                "it is from an older collector.",
+                "Run the survey again with this version's support script.",
+                **extra,
+            )
+        digests = c["running_digests"]
+        if digests is not None and not digests:
+            return _res(check_id, NOT_CHECKED, "not checked: no running pod.", **extra)
+    else:
+        digests = [c["image_digest"]] if c.get("image_digest") else None
+    if digests is None:
+        return _res(
+            check_id,
+            NOT_CHECKED,
+            (
+                "not checked: the survey could not read a digest."
+                if mode == "helm"
+                else "not checked: no registry digest."
+            ),
+            **extra,
+        )
+    if image not in vigil:
+        return _res(
+            check_id, NOT_CHECKED, "not checked: not in the release list.", **extra
+        )
+    wrong = [d for d in digests if d not in vigil[image]]
+    if wrong:
+        return _res(
+            check_id,
+            FAIL,
+            f"{image} runs {_names([_short(d) for d in wrong])}, which release "
+            f"{lst['version']} does not publish for it.",
+            (
+                "Run the images the release published (pull them by tag or digest "
+                "rather than building or retagging them), or supply the list of the "
+                "version this install runs."
+                if mode != "helm"
+                else "Upgrade the release to the chart of this version, which names "
+                "the published images, and check no image override replaces them."
+            ),
+            **extra,
+        )
+    return _res(
+        check_id,
+        PASS,
+        f"{image} matches the release list supplied to the survey (version "
+        f"{lst['version']}, commit {lst['commit'][:12]}); {_SIGNATURE_LIMIT}.",
+        **extra,
+    )
+
+
+def _release_checkout(ck: Optional[dict], lst: dict) -> dict[str, Any]:
+    cid = "deployment.release"
+    if ck is None:
+        return _res(cid, NOT_CHECKED, "not checked: no git checkout.")
+    if ck["dirty"]:
+        return _res(cid, NOT_CHECKED, "not checked: local changes.")
+    if ck["commit"] != lst["commit"]:
+        return _res(cid, NOT_CHECKED, "not checked: not a release checkout.")
+    return _res(
+        cid,
+        PASS,
+        f"The checkout is at commit {ck['commit'][:12]}, which the release list "
+        f"supplied to the survey names (version {lst['version']}); {_SIGNATURE_LIMIT}.",
     )
 
 

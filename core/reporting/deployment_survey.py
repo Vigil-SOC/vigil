@@ -85,6 +85,15 @@ _ENV_FILES = ("checkout/.env", "state/.env")
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
 _SOURCE = re.compile(r"^[A-Za-z0-9._:-]{1,253}$")  # a time source: a host name or IP
 _CAP_ITEMS = 500  # no list of a real release comes near this
+# Release check: an image repository (host[:port]/path, no tag or digest), a
+# sha256 digest, a git commit, the list's version (X.Y.Z or X.Y.Z-beta.DATE.RUN,
+# no leading "v": the same string as Vigil's own version) and an OS/arch platform.
+_REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,253}$")
+_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,400}$")
+_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+_COMMIT = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+_VERSION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$")
+_PLATFORM = re.compile(r"^[a-z0-9]+(?:/[A-Za-z0-9._-]+){1,2}$")
 
 
 class Refused(Exception):
@@ -149,6 +158,13 @@ class _Bad(Exception):
     pass
 
 
+def repository(ref: str) -> str:
+    """An image reference without its digest and tag (a registry port is kept)."""
+    name = ref.split("@", 1)[0]
+    head, _, last = name.rpartition("/")
+    return f"{head}/{last.split(':', 1)[0]}" if head else last.split(":", 1)[0]
+
+
 def _text(value: Any, pattern: re.Pattern, field: str) -> str:
     if not isinstance(value, str) or not pattern.fullmatch(value):
         raise _Bad(field)
@@ -206,6 +222,9 @@ def _rebuild(doc: dict, mode: str) -> dict[str, Any]:
         if key not in doc:
             continue
         out[key] = _list(doc[key], key, build)
+    out["release_list"] = _release_list(doc.get("release_list"))
+    if mode == "native":
+        out["checkout"] = _checkout(doc.get("checkout"))
     if "ns_labels" in doc:
         out["ns_labels"] = _ns_labels(doc["ns_labels"])
     if mode != "helm":
@@ -232,6 +251,63 @@ def _list(value: Any, field: str, build) -> Any:
     return [build(_dict(item, field), field) for item in _items(value, field)]
 
 
+def _checkout(value: Any) -> Optional[dict]:
+    """start.sh: the checkout's commit and whether it has local changes, else None."""
+    if value is None:
+        return None
+    ck = _dict(value, "checkout")
+    return {
+        "commit": _text(ck.get("commit"), _COMMIT, "checkout.commit"),
+        "dirty": _bool(ck.get("dirty"), "checkout.dirty"),
+    }
+
+
+def _release_list(value: Any) -> Optional[dict]:
+    """The operator's release list, rebuilt, null when not passed. A list that is
+    malformed degrades to a refused marker and never refuses the upload."""
+    if value is None:
+        return None
+    try:
+        doc = _dict(value, "release_list")
+        if "state" in doc:
+            return _not_collected(doc, "release_list")
+        images = []
+        for item in _items(doc.get("images"), "release_list.images"):
+            item = _dict(item, "release_list.images")
+            platforms = []
+            for p in _items(item.get("platforms"), "release_list.platforms"):
+                p = _dict(p, "release_list.platforms")
+                platform = p.get("platform")
+                platforms.append(
+                    {
+                        "platform": (
+                            platform
+                            if isinstance(platform, str)
+                            and _PLATFORM.fullmatch(platform)
+                            else None
+                        ),
+                        "digest": _text(
+                            p.get("digest"), _DIGEST, "release_list.digest"
+                        ),
+                    }
+                )
+            images.append(
+                {
+                    "name": _text(item.get("name"), _REF, "release_list.name"),
+                    "vigil": _bool(item.get("vigil"), "release_list.vigil"),
+                    "digest": _text(item.get("digest"), _DIGEST, "release_list.digest"),
+                    "platforms": platforms,
+                }
+            )
+        return {
+            "version": _text(doc.get("version"), _VERSION, "release_list.version"),
+            "commit": _text(doc.get("commit"), _COMMIT, "release_list.commit"),
+            "images": images,
+        }
+    except _Bad:
+        return {"state": NOT_COLLECTED, "reason": "refused"}
+
+
 def _container(item: dict, field: str) -> dict:
     out: dict[str, Any] = {
         "workload": _text(item.get("workload"), _NAME, "containers.workload"),
@@ -241,6 +317,29 @@ def _container(item: dict, field: str) -> dict:
             else None
         ),
     }
+    # The image's repository and registry digest, for the release check; a value
+    # that is not a name or a digest reads as unknown, never a refused upload.
+    image = item.get("image")
+    out["image"] = (
+        repository(image)
+        if isinstance(image, str) and _REPO.fullmatch(repository(image))
+        else None
+    )
+    digest = item.get("image_digest")
+    out["image_digest"] = (
+        digest if isinstance(digest, str) and _DIGEST.fullmatch(digest) else None
+    )
+    # Helm: the digests its running pods hold. Absent from an older survey.
+    if "running_digests" in item:
+        running = item["running_digests"]
+        out["running_digests"] = (
+            None
+            if running is None
+            else [
+                _text(d, _DIGEST, "containers.running_digests")
+                for d in _items(running, "containers.running_digests")
+            ]
+        )
     # Only whether "user" names root is kept, never the string.
     user = item.get("user")
     out["user_root"] = isinstance(user, str) and user.split(":")[0].strip() in (
