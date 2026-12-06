@@ -777,6 +777,7 @@ _DECLARED_KIND = {
     "owners": "owner",
     "blind_spots": "blind spot",
     "agents": "agent",
+    "roles": "role",
 }
 
 
@@ -792,7 +793,10 @@ def declared_rows(pairs: List[Tuple[str, str]]) -> List[Fact]:
     """One Declared row per site item matching one of ``pairs`` (key, value):
     its kind, name, mission or what is unseen, zone, resolved owner, an agent's
     declared identities and MCP servers, selector,
-    file, line and revision. Blocking (the site row and teams): call off the loop."""
+    file, line and revision; a role's D3FEND class when its name is a shipped
+    one (#5839); and one row per crown jewel whose ``depends_on`` or
+    ``administered_by`` matches, as its dependency or administrator.
+    Blocking (the site row and teams): call off the loop."""
     from core import site
     from core.memory.entity_keys import normalise_key
 
@@ -800,7 +804,9 @@ def declared_rows(pairs: List[Tuple[str, str]]) -> List[Fact]:
     for key, value in pairs:
         original.setdefault(normalise_key(key), (key, value))
     row = site.applied_site()
-    matches = site.match(list(original), row)
+    matches = site.match(list(original), row) + site.jewel_relations(
+        list(original), row
+    )
     if not matches:
         return []
     teams = site._active_teams() if any(m["kind"] == "owners" for m in matches) else {}
@@ -820,17 +826,23 @@ def declared_rows(pairs: List[Tuple[str, str]]) -> List[Fact]:
     out = []
     for m in matches:
         kind = m["kind"]
+        relation = m.get("relation")
         key, value = original.get(m["key"], (m["key"], m["key"].partition(":")[2]))
         who = [owner(m)] if kind == "owners" else owners.get(m["key"], [])
+        # A relation row's zone and owner are the key's own, not the crown jewel's.
         where = (
             [m["zone"]]
-            if m.get("zone")
+            if m.get("zone") and not relation
             else [] if kind == "zones" else zones.get(m["key"], [])
         )
         fields = _clean(
             {
-                "declared": _DECLARED_KIND[kind],
+                "declared": (
+                    site.JEWEL_RELATIONS[relation] if relation else _DECLARED_KIND[kind]
+                ),
                 "name": m.get("name"),
+                "d3fend": site.role_class(m.get("name")) if kind == "roles" else None,
+                "also": ", ".join(m.get("also") or []),
                 "mission": m.get("mission"),
                 "what": m.get("what"),
                 "zone": ", ".join(dict.fromkeys(where)),

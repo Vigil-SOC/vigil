@@ -2944,6 +2944,8 @@ export type TriageRaisedBy =
       revision: string | null
       selector: string
       key: string
+      // set when a declared dependency or administrator of the crown jewel raised it (#5839)
+      relation?: 'depends_on' | 'administered_by'
     }
   | { source: 'enrichment'; criticality: 'critical' }
 

@@ -23,7 +23,7 @@ type Reach = Schema<'SiteAgentReach'>
 const SITE_AGENT = { id: 'site_context', name: 'Site context agent' }
 const PROPOSAL_COLOR: Record<string, string> = { open: 'var(--ac)', applied: 'var(--good)', outdated: 'var(--fair)', discarded: 'var(--tx3)' }
 const CHANGE_COLOR: Record<string, string> = { added: 'var(--good)', changed: 'var(--fair)', removed: 'var(--poor)' }
-const LIST_TITLE: Record<string, string> = { zones: 'Zones', crown_jewels: 'Crown jewels', owners: 'Owners', blind_spots: 'Blind spots', telemetry: 'Telemetry', agents: 'Agents' }
+const LIST_TITLE: Record<string, string> = { zones: 'Zones', crown_jewels: 'Crown jewels', owners: 'Owners', blind_spots: 'Blind spots', telemetry: 'Telemetry', agents: 'Agents', roles: 'Roles' }
 // Unobserved is never clean: it reads as a gap, not as good.
 const AGENT_COLOR: Record<string, string> = { seen: 'var(--good)', unobserved: 'var(--fair)', undeclared: 'var(--poor)' }
 const AGENT_TEXT: Record<string, string> = {
@@ -708,6 +708,9 @@ export default function SiteContextCard({
   const owners = site.owners ?? []
   const blind = site.blind_spots ?? []
   const telemetry = site.telemetry ?? []
+  const roles = site.roles ?? []
+  // A shipped name carries its D3FEND class; any other name is the operator's own.
+  const d3fend = new Map((site.role_names ?? []).map((r) => [r.name, r.d3fend]))
   const files = site.files ?? []
 
   return (
@@ -777,9 +780,37 @@ export default function SiteContextCard({
                 </span>
                 {j.why && <span>Why: {j.why}</span>}
                 <Selectors selectors={j.selectors} />
+                {!!j.depends_on?.length && (
+                  <span>
+                    Depends on: <Selectors selectors={j.depends_on} />
+                  </span>
+                )}
+                {!!j.administered_by?.length && (
+                  <span>
+                    Administered by: <Selectors selectors={j.administered_by} />
+                  </span>
+                )}
                 <span>
                   Owner: <Owners owners={j.owners} />
                 </span>
+              </Item>
+            ))}
+          </Group>
+          <Group title="Roles" count={roles.length}>
+            {roles.map((r) => (
+              <Item
+                key={`${r.file}:${r.line}`}
+                head={
+                  <>
+                    <span className="text-tx font-medium">{r.name}</span>
+                    {d3fend.has(r.name) && <span className="mono text-xs text-tx-3">{d3fend.get(r.name)}</span>}
+                  </>
+                }
+                at={r}
+              >
+                {r.description && <span>{r.description}</span>}
+                {!!r.also?.length && <span>Also known as: {r.also.join(', ')}</span>}
+                <Selectors selectors={r.selectors} />
               </Item>
             ))}
           </Group>
