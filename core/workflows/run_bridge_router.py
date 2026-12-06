@@ -601,6 +601,7 @@ PROPOSAL_TITLES = {
     "quarantine_file": "Quarantine file",
     "disable_user": "Disable user",
     "revoke_session": "Revoke sessions of",
+    "block_agent": "Block agent",
     "custom": "Act on",
 }
 

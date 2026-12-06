@@ -28,6 +28,8 @@ REASON_SENTENCES = {
     ),
     "target_not_a_path_or_hash": "the target is not an absolute path or a file hash",
     "target_not_a_user": "the target is not an account",
+    "target_not_an_agent": "the target is not an agent's Entity Key (agent:<name>)",
+    "target_is_a_pattern": "the target holds *, so it names no one agent",
 }
 
 # How each kind reads in "The run asked to ..." on the case.
@@ -38,6 +40,7 @@ ACTION_PHRASES = {
     "quarantine_file": "quarantine a file",
     "disable_user": "disable an account",
     "revoke_session": "end an account's sessions",
+    "block_agent": "block an agent",
     "custom": "take an action",
 }
 
@@ -125,6 +128,14 @@ def _user(t: str) -> Optional[str]:
     return "target_not_a_user"
 
 
+def _agent(t: str) -> Optional[str]:
+    # The agent's key with its prefix, as site/*.md declares it (#5815).
+    kind, _, value = t.partition(":")
+    if kind.strip().lower() != "agent" or not value.strip():
+        return "target_not_an_agent"
+    return "target_is_a_pattern" if "*" in value else None
+
+
 def _custom(t: str) -> Optional[str]:
     return None
 
@@ -137,6 +148,7 @@ TARGET_RULES: Dict[str, Tuple[int, Callable[[str], Optional[str]]]] = {
     "quarantine_file": (4096, _file),
     "disable_user": (256, _user),
     "revoke_session": (256, _user),
+    "block_agent": (256, _agent),
     "custom": (1000, _custom),
 }
 
@@ -177,6 +189,8 @@ def target_kind(target: Any) -> str:
         or not any(c.isalnum() for c in bare)
     ):
         return "placeholder"
+    if t.partition(":")[0].strip().lower() == "agent":
+        return "agent"
     if _URL.match(t):
         return "url"
     if _is_ip(t):
@@ -221,6 +235,7 @@ TARGET_KIND_NOUNS = {
     "text": "text",
     "not_an_address": "a malformed address",
     "token": "a bare token",
+    "agent": "an agent's key",
 }
 
 
@@ -236,6 +251,7 @@ DONE_STATE = {
     "block_domain": "blocked",
     "revoke_session": "revoked",
     "quarantine_file": "quarantined",
+    "block_agent": "blocked",
 }
 # The way back (#5060): what a row carrying ``undoes`` records once the vendor
 # reports it, and the lookup's word (a carrier's ``state``) for that state when
@@ -246,6 +262,7 @@ UNDONE_STATE = {
     "block_ip": "unblocked",
     "block_domain": "unblocked",
     "quarantine_file": "restored",
+    "block_agent": "unblocked",
 }
 UNDONE_LOOKUP = {"isolate_host": "not_contained", "disable_user": "enabled"}
 # The undo's verb on the case and in its row's title.
@@ -255,6 +272,7 @@ UNDO_VERBS = {
     "block_ip": "Unblock",
     "block_domain": "Unblock",
     "quarantine_file": "Restore",
+    "block_agent": "Unblock",
 }
 
 

@@ -179,8 +179,8 @@ conclusion:
           properties:
             action_type:
               type: string
-              enum: [isolate_host, block_ip, block_domain, quarantine_file, disable_user, revoke_session, custom]
-            target: { type: string, description: "The host, IP, domain, file or account the action acts on: a bare value, no URL scheme or placeholder." }
+              enum: [isolate_host, block_ip, block_domain, quarantine_file, disable_user, revoke_session, block_agent, custom]
+            target: { type: string, description: "The host, IP, domain, file or account the action acts on: a bare value, no URL scheme or placeholder. For block_agent, the agent's Entity Key with its prefix (agent:<name>), never a pattern." }
             reason: { type: string, description: Why the evidence calls for it. }
 
 # Dismissing a case is cheap to say and expensive to say wrongly: a run that
