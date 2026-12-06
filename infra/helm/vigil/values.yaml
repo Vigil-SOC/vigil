@@ -1407,10 +1407,14 @@ splunk:
     tag: "10.6.2"
     pullPolicy: IfNotPresent
   auth:
-    # Pre-created Secret with key SPLUNK_PASSWORD — overrides .password
+    # Pre-created Secret with key SPLUNK_PASSWORD — overrides .password.
+    # It may also hold SPLUNK_HEC_TOKEN (optional; unset = Splunk generates one).
+    # Set hecToken below only without this; with both the render fails. Editing
+    # your own Secret does not restart Splunk, as with every other existingSecret.
     existingSecret: ""
     password: "changeme123"
-  # Optional HEC token (empty = Splunk generates one)
+  # Optional HEC token (empty = Splunk generates one). Stored in the chart's
+  # Splunk Secret as SPLUNK_HEC_TOKEN; changing it restarts Splunk.
   hecToken: ""
   persistence:
     size: 50Gi
