@@ -898,6 +898,8 @@ export const configApi = {
   getSite: () => api.get<Schema<'SiteContextResponse'>>('/config/site'),
   // The open site proposal (#5229): its folder as a .tar.gz, its discard, and a refresh by the site agent (#5259).
   getSiteProposalArchive: () => api.get<Blob>('/config/site/proposal/archive', { responseType: 'blob' }),
+  // The install's effective settings as a declared directory (.tar.gz, #5813).
+  getDeclaredExport: () => api.get<Blob>('/config/declared/export', { responseType: 'blob' }),
   discardSiteProposal: (reason: string) =>
     api.post<Schema<'SiteProposalResponse'>>('/config/site/proposal/discard', { reason }),
   applySiteProposal: () => api.post<Schema<'SiteProposalResponse'>>('/config/site/proposal/apply'),

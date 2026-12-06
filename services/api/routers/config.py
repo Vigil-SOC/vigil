@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import time
 from contextlib import contextmanager
 from typing import Any, Dict, Iterable, List, Literal, Optional, Union
 from urllib.parse import urlsplit
@@ -2846,6 +2847,41 @@ def download_site_proposal() -> Response:
             "Content-Disposition": (
                 f'attachment; filename="{site_proposal.archive_name(value)}"'
             )
+        },
+    )
+
+
+@router.get(
+    "/declared/export",
+    dependencies=_PLATFORM_READ + _INTEGRATIONS_READ + _AUTONOMY_READ,
+    responses={200: {"content": {"application/gzip": {}}}},
+)
+def export_declared(
+    current_user: User = Depends(get_current_active_user),
+    registry: Any = Depends(provide_mcp_registry),
+) -> Response:
+    """The install's effective settings as a declared directory (.tar.gz):
+    INTENT.md, site/, sources/, integrations/ and a README naming each secret
+    to supply. No secret value and no REVISION. Writes only its audit entry."""
+    from core.declared_export import export_files
+    from core.tarball import tar_gz
+
+    files = export_files(registry.tool_servers())
+    now = time.time()
+    _for_user(current_user).record_audit(
+        config_type="intent",
+        config_key="declared.export",
+        action="export",
+        old_value=None,
+        new_value={"files": [name for name, _ in files]},
+        change_reason=f"declared directory exported by {current_user.username}",
+    )
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
+    return Response(
+        content=tar_gz(files, now),
+        media_type="application/gzip",
+        headers={
+            "Content-Disposition": f'attachment; filename="vigil-declared-{stamp}.tar.gz"'
         },
     )
 
