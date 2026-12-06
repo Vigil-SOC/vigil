@@ -1614,9 +1614,7 @@ def _why_none(
             context["emulations"] = asyncio.run(
                 _readable_emulations(gap_run.WINDOW_DAYS, window_start)
             )
-        counts.update(
-            _missed_runs(window_start, raised, wanted, context["emulations"])
-        )
+        counts.update(_missed_runs(window_start, raised, wanted, context["emulations"]))
     for t in unstamped:
         if counts[t][1]:
             kinds.setdefault("confirmed", set()).add(t)
