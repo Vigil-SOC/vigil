@@ -364,7 +364,13 @@ function SiteQuestions({ questions }: { questions: Question[] }) {
           at={q.file ? { file: q.file, line: q.line } : undefined}
         >
           <span className="text-xs">
-            {QUESTION_TEXT[q.question] ?? q.question}
+            {q.declared_role ? (
+              <>
+                Declared <span className="mono text-tx">{q.declared_role}</span>, but a source states another role
+              </>
+            ) : (
+              (QUESTION_TEXT[q.question] ?? q.question)
+            )}
             {q.investigations != null && (
               <>
                 {' · '}
@@ -373,7 +379,7 @@ function SiteQuestions({ questions }: { questions: Question[] }) {
             )}
             {q.latest && <> · latest {utcStamp(q.latest)}</>}
           </span>
-          {/* What a source states, as it states it (#5425). */}
+          {/* What a source states, as it states it (#5425); a role too (#5840). */}
           {(q.evidence ?? []).map((e) => (
             <span key={`${e.source}:${e.entity_key}:${e.field}`} className="text-xs text-tx-3">
               {e.label} states {e.field} <span className="text-tx">{e.value}</span>

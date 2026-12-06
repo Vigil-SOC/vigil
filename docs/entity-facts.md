@@ -148,21 +148,24 @@ A fact read may also carry a `list` part. Entity facts does not use it. The Day 
 - records that share no Entity Key, on name or address, with a host Wazuh, CrowdStrike or Defender lists. The report words this as "not matched to a host Wazuh, CrowdStrike or Defender lists", naming only the sensors it read;
 - records with nothing to match on, which are not counted as unmatched.
 
+With a `role` path bound, the site module also compares each record's stated role with the roles the site declares for its keys (the `site.role` check): it agrees when it equals the role's name or one of its `also` names, ignoring case, differs when it states another, and is not stated when it states none. A literal `host:` role selector no record holds counts as not stated; hosts the source does not list are not counted under a pattern. The role is dropped with the keys; the report stores only the three counts per source and the previous run's.
+
 A listed record is never a sighting for crown jewels heard from or placed. A source that could not be read, or that states it holds more than 10,000 records, reads not checked, never 0. With no sensor read, the match count reads not checked. Listing pages do not count against the calls-a-minute limit below. The tool's class is checked in the same way as for facts.
 
 ```yaml
 list:
   calls:                          # one per kind of record; tool optional, as above
-    - args: {object_type: dcim.device, filters: {}, fields: [name, primary_ip4, primary_ip6]}
-    - args: {object_type: virtualization.virtualmachine, filters: {}, fields: [name, primary_ip4, primary_ip6]}
+    - args: {object_type: dcim.device, filters: {}, fields: [name, primary_ip4, primary_ip6, role]}
+    - args: {object_type: virtualization.virtualmachine, filters: {}, fields: [name, primary_ip4, primary_ip6, role]}
   page: {limit: limit, offset: offset, size: 100}   # the paging arguments and the page size
   rows: results                   # where each page's records sit
   total: count                    # optional: how many records the answer says it holds
   names: name                     # paths to a record's names
   addresses: [primary_ip4.address, primary_ip6.address]   # a mask is dropped
+  role: role.name                 # optional: one path to the role the record states
 ```
 
-NetBox's shipped record carries this listing. netbox-mcp-server 1.3.1 serves at most 100 records a call. The `names` and `addresses` paths go through the never-stored check below.
+NetBox's shipped record carries this listing. netbox-mcp-server 1.3.1 serves at most 100 records a call. The `names`, `addresses` and `role` paths go through the never-stored check below.
 
 ### Never stored
 
@@ -179,6 +182,8 @@ NetBox ships bound. Any other CMDB or inventory is connected and bound by an ope
 3. **Bind it to `host_record`** (or `identity_lookup` for a directory) on the same row, with a fact read naming the key kinds it answers, its arguments and the fields to keep.
 
 **Criticality.** If the source states how critical a host is, keep it as a field labelled `criticality` on the `host` kind. In NetBox that is usually a custom field: rebind `netbox_get_objects` with a copy of the shipped fact read plus `criticality: custom_fields.criticality` (a person's fact read replaces the shipped one; it does not add to it). A held host row whose `criticality` reads `critical`, in any case, and that no declared crown jewel matches, is listed as a **contradicted** site question in the site proposal. That question is the only thing a stated criticality reaches. Vigil does not map it onto a scale of its own, and it never changes a rank, a verdict, a ceiling or a crown-jewel hold.
+
+**Role.** NetBox's shipped host read keeps a device's role as `role`. A held host row whose `role` matches neither the name nor any `also` name of the role the site declares for that host, ignoring case, is a **contradicted** site question once at least two investigations in the window touched the host. The question carries the source's words and the declared role. Nothing is mapped or written back.
 
 **Declared** rows come from no source. When a site is declared (`site/*.md` in the declared directory), each read also carries one row for every zone, crown jewel, owner or blind spot whose selector matches a key the finding or run names, `ip:` keys included: its kind, name, mission or what is unseen, zone, owner (resolved against active teams, or `unassigned: no team named …`), selector, file, line and revision. They are read from the applied revision each time, never stored in `entity_facts`, never counted against a source or the key limit, and a key the read would otherwise leave out joins it only when a declared item matched. A hunt reads these rows only (`read_entity_facts` with `declared_only`), and asks no source.
 
