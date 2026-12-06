@@ -620,19 +620,25 @@ bifrost:
 #     If the upgrade fails before a revision ran, the recorded scales come back
 #     and the previous release serves again. If it fails after, workloads stay
 #     at 0: restore your own database backup and run `helm rollback`.
-# The upgrade takes no Vigil restore point yet, scheduled backups (below) or
-# not. The acknowledgement below stands in for it, so both values are required
-# on install and on every upgrade.
+# With backups on (backups.destination.repo, below) the apply Job takes a Vigil
+# restore point after the scale-down and before the revision runs, and the
+# post-install Job takes one before the schema is created; the id is in the Job log.
+# No acknowledgement is needed then. A failed or timed-out snapshot
+# (backups.restorePointTimeoutSeconds) refuses the upgrade and the recorded
+# scales come back. With backups off the upgrade takes none: the acknowledgement
+# below stands in for it, and both values are required on install and on every
+# upgrade.
 upgrade:
   # false renders none of this: run `python -m core.upgrade` as the owner
   # yourself before app pods can start.
   enabled: true
   # This release's version (the chart appVersion; the backend image must be the
   # same version). A value left over from an earlier upgrade refuses, as does an
-  # empty one.
+  # empty one. Required with backups off.
   acknowledgeVersion: ""
   # Why you are upgrading without a Vigil restore point, e.g. "nightly RDS
-  # snapshot 2026-10-22". Recorded in history.jsonl. Required.
+  # snapshot 2026-10-22". Recorded in history.jsonl. Required with backups off.
+  # With backups on, a valid pair skips the restore point (the override).
   acknowledgeReason: ""
   # How long the stop waits for the release's pods to go before it gives up and
   # restores the scales it recorded.

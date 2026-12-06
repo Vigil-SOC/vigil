@@ -52,8 +52,8 @@ their image's revision. See [docs/upgrading.md](../../../docs/upgrading.md#helm)
 
 | Value | Default | |
 |---|---|---|
-| `upgrade.acknowledgeVersion` | `""` | Required on install and every upgrade: this release's version (`appVersion`). A value from an earlier upgrade refuses. |
-| `upgrade.acknowledgeReason` | `""` | Required: why there is no Vigil restore point. The upgrade takes none yet; scheduled backups (below) do not change that. |
+| `upgrade.acknowledgeVersion` | `""` | Required on install and every upgrade with backups off: this release's version (`appVersion`). A value from an earlier upgrade refuses. With backups on, a valid pair skips the restore point instead. |
+| `upgrade.acknowledgeReason` | `""` | Required with backups off: why there is no Vigil restore point. With backups on (`backups.destination.repo`) the upgrade takes one itself and needs no acknowledgement; a valid pair still overrides it and is recorded in `history.jsonl`. |
 | `upgrade.stopTimeoutSeconds` | `600` | How long the upgrade waits for the release's pods to stop. |
 | `upgrade.persistence.*` | 1Gi, cluster default class | `history.jsonl`, mounted on the upgrade Jobs only. Kept after `helm uninstall`. |
 | `upgrade.resources` | 100m / 256Mi requests | |
@@ -67,7 +67,8 @@ their image's revision. See [docs/upgrading.md](../../../docs/upgrading.md#helm)
   (weight 0) scales every Deployment and StatefulSet of the release except
   Postgres and Redis to 0, pauses KEDA, waits for the pods to go, ends leftover
   `vigil_app` sessions (a non-superuser owner needs `pg_signal_backend` for
-  that), and upgrades. Only that Job mounts a token, for a
+  that), takes the restore point when backups are on (see the values above),
+  and upgrades. Only that Job mounts a token, for a
   namespace Role that can scale and patch ScaledObjects. Nothing is
   cluster-scoped. Give `--timeout` enough time for the whole window.
 - **Hook leftovers.** The upgrade Jobs, ServiceAccount, Role, RoleBinding,
@@ -80,7 +81,8 @@ their image's revision. See [docs/upgrading.md](../../../docs/upgrading.md#helm)
 - **Network policies.** With `networkPolicies.enabled`, the upgrade Jobs reach
   the Kubernetes API through `medic.kubeApi.cidrs` and `medic.kubeApi.ports`,
   as Medic does. Set the CIDRs where `lookup` can't run (`helm template`, Argo
-  CD, Flux).
+  CD, Flux). With a network `backups.destination.repo` they also reach it
+  through `backups.egress`.
 
 ## Scheduled backups
 

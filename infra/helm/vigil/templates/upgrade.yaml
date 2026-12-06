@@ -4,8 +4,15 @@ The schema writer on Helm (docs/upgrading.md): `python -m core.upgrade` from the
 backend image, as the database owner. Services only check alembic_version.
 
   pre-upgrade  -10  --check, after the acknowledgement. Never scales: no token.
-  pre-upgrade    0  files/upgrade/helm_upgrade.py apply: stop the release, upgrade.
-  post-install   0  helm_upgrade.py install: an empty database to head.
+  pre-upgrade    0  files/upgrade/helm_upgrade.py apply: stop the release, take
+                    the restore point, upgrade.
+  post-install   0  helm_upgrade.py install: the restore point, then an empty
+                    database to head.
+
+With backups on (backups.destination.repo) the restore point stands in for the
+acknowledgement, and apply and install get what `python -m core.backup
+pre-upgrade` needs: backups.json, the destination's credentials, the State
+Directory and the destination egress. Only they hold the credentials.
 
 A failed pre-upgrade hook stops Helm before any manifest is applied, so the
 previous release keeps serving. Everything the Jobs need is a hook at -20, so
@@ -18,6 +25,7 @@ allows all egress (_medic.tpl, "the label trap").
 */}}
 {{- $up := dict "context" . "component" "upgrade" }}
 {{- $fn := printf "%s-upgrade" (include "vigil.medic.base" .) }}
+{{- $backups := include "vigil.backups.enabled" . }}
 {{- $hook := dict "helm.sh/hook" "pre-install,pre-upgrade" "helm.sh/hook-weight" "-20" "helm.sh/hook-delete-policy" "before-hook-creation" }}
 apiVersion: v1
 kind: ServiceAccount
@@ -165,6 +173,32 @@ spec:
           port: {{ . }}
         {{- end }}
     {{- include "vigil.medic.dnsEgress" . | nindent 4 }}
+    {{- if and $backups (include "vigil.backups.networkDestination" .) }}
+    {{- $eg := .Values.backups.egress }}
+    # The restore point's destination (backups.egress).
+    - to:
+        {{- range $eg.cidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+        {{- if or $eg.podSelector $eg.namespaceSelector }}
+        - {{- with $eg.podSelector }}
+          podSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $eg.namespaceSelector }}
+          namespaceSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+        {{- end }}
+      {{- with $eg.ports }}
+      ports:
+        {{- range . }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
 ---
 {{- if and .Values.postgresql.enabled (not .Values.postgresql.bitnami.enabled) }}
 {{- /* A hook beside the chart's Postgres policy rather than a peer in it: on the
@@ -236,7 +270,20 @@ spec:
           imagePullPolicy: {{ include "vigil.imagePullPolicy" (dict "context" . "component" "backend") }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
-          {{- if eq $job.name "check" }}
+          {{- if and (eq $job.name "check") $backups }}
+          # With backups on the restore point replaces the acknowledgement. --check
+          # exits 1 for needs_restore_point and refuse alike: the verdict says which.
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              code=0
+              out=$(python -m core.upgrade --check) || code=$?
+              printf '%s\n' "${out}"
+              if [ "${code}" -ne 0 ]; then
+                printf '%s' "${out}" | python -c 'import json, sys; sys.exit(json.load(sys.stdin).get("verdict") != "needs_restore_point")' || exit "${code}"
+              fi
+          {{- else if eq $job.name "check" }}
           command:
             - /bin/sh
             - -ec
@@ -300,9 +347,28 @@ spec:
             - name: VIGIL_UPGRADE_STOP_TIMEOUT
               value: {{ .Values.upgrade.stopTimeoutSeconds | toString | quote }}
             {{- /* The erasure list lives in the State Directory when that is durable. */}}
-            {{- if not (hasKey .Values.stateDirectory.volume "emptyDir") }}
+            {{- if and (not $backups) (not (hasKey .Values.stateDirectory.volume "emptyDir")) }}
             - name: VIGIL_ERASURE_DIR
               value: {{ .Values.stateDirectory.mountPath | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if and $backups (ne $job.name "check") }}
+            # What `python -m core.backup pre-upgrade` reads, as the scheduler's
+            # pod does. The State Directory is durable here (backups.yaml refuses
+            # the emptyDir): VIGIL_DIR and VIGIL_ERASURE_DIR.
+            - name: VIGIL_RESTORE_POINT_TIMEOUT
+              value: {{ .Values.backups.restorePointTimeoutSeconds | toString | quote }}
+            - name: VIGIL_BACKUP_OWNER_CONNECTION
+              value: "1"
+            {{- include "vigil.stateEnv" . | nindent 12 }}
+            {{- $keys := dict .Values.backups.destination.passphraseSecret true }}
+            {{- range $_, $k := .Values.backups.destination.env }}{{- $_ := set $keys $k true }}{{- end }}
+            {{- range $k := keys $keys | sortAlpha }}
+            - name: {{ $k }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.backups.existingSecret }}
+                  key: {{ $k }}
             {{- end }}
             {{- end }}
           volumeMounts:
@@ -313,8 +379,19 @@ spec:
               mountPath: /opt/vigil-upgrade
               readOnly: true
             {{- end }}
-            {{- if and (eq $job.name "apply") (not (hasKey .Values.stateDirectory.volume "emptyDir")) }}
+            {{- if or (and (eq $job.name "apply") (not (hasKey .Values.stateDirectory.volume "emptyDir"))) (and $backups (ne $job.name "check")) }}
             {{- include "vigil.stateVolumeMount" . | nindent 12 }}
+            {{- end }}
+            {{- if and $backups (ne $job.name "check") }}
+            - name: backups
+              mountPath: {{ .Values.stateDirectory.mountPath }}/backups.json
+              subPath: backups.json
+              readOnly: true
+            {{- if and .Values.backups.destination.volume (not (include "vigil.backups.networkDestination" .)) }}
+            # A local repository: the snapshot must land on the destination's volume.
+            - name: backups-repo
+              mountPath: {{ .Values.backups.destination.repo }}
+            {{- end }}
             {{- end }}
           resources:
             {{- toYaml .Values.upgrade.resources | nindent 12 }}
@@ -327,8 +404,17 @@ spec:
           configMap:
             name: {{ $fn }}
         {{- end }}
-        {{- if and (eq $job.name "apply") (not (hasKey .Values.stateDirectory.volume "emptyDir")) }}
+        {{- if or (and (eq $job.name "apply") (not (hasKey .Values.stateDirectory.volume "emptyDir"))) (and $backups (ne $job.name "check")) }}
         {{- include "vigil.stateVolume" . | nindent 8 }}
+        {{- end }}
+        {{- if and $backups (ne $job.name "check") }}
+        - name: backups
+          configMap:
+            name: {{ include "vigil.backups.fullname" . }}-hook
+        {{- if and .Values.backups.destination.volume (not (include "vigil.backups.networkDestination" .)) }}
+        - name: backups-repo
+          {{- toYaml .Values.backups.destination.volume | nindent 10 }}
+        {{- end }}
         {{- end }}
 ---
 {{- end }}
