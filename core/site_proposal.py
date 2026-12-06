@@ -19,11 +19,9 @@ owners are ``core/site.py``'s; nothing here parses a selector or matches a key.
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import logging
 import re
-import tarfile
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -40,6 +38,7 @@ from core.site import (
     match,
     parse_site,
 )
+from core.tarball import tar_gz
 from core.time import utcnow
 
 logger = logging.getLogger(__name__)
@@ -509,19 +508,12 @@ def apply(session, username: Optional[str]) -> Dict[str, Any]:
 
 def archive(value: Dict[str, Any]) -> bytes:
     """The proposed folder as a .tar.gz of ``site/*.md``, to unpack into the declared directory."""
-    out = io.BytesIO()
     try:
         saved = datetime.fromisoformat(value["saved_at"])  # naive UTC
         mtime = saved.replace(tzinfo=timezone.utc).timestamp()
     except (KeyError, TypeError, ValueError):
         mtime = 0
-    with tarfile.open(fileobj=out, mode="w:gz") as tar:
-        for entry in value.get("files") or []:
-            data = entry["text"].encode("utf-8")
-            info = tarfile.TarInfo(entry["file"])
-            info.size, info.mode, info.mtime = len(data), 0o644, mtime
-            tar.addfile(info, io.BytesIO(data))
-    return out.getvalue()
+    return tar_gz(((f["file"], f["text"]) for f in value.get("files") or []), mtime)
 
 
 # --- The read --------------------------------------------------------------------

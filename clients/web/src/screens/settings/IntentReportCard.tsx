@@ -95,8 +95,46 @@ export default function IntentReportCard({
   const [failed, setFailed] = useState(false)
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const { hasPermission } = useAuth()
   const canAccept = hasPermission('ai_autonomy.write')
+  const canExport = ['platform.read', 'integrations.read', 'ai_autonomy.read'].every((p) => hasPermission(p))
+
+  // Read-only: the server renders the directory and records one audit entry.
+  const download = async () => {
+    setExporting(true)
+    try {
+      const res = await configApi.getDeclaredExport().catch(async (e) => {
+        // a blob response carries its error body as a Blob
+        const data = e?.response?.data
+        if (data instanceof Blob) {
+          try { e.response.data = JSON.parse(await data.text()) } catch { /* not JSON */ }
+        }
+        throw e
+      })
+      const name = /filename="([^"]+)"/.exec(res.headers?.['content-disposition'] ?? '')?.[1]
+      const url = URL.createObjectURL(res.data)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = name ?? 'vigil-declared.tar.gz'
+      a.click()
+      URL.revokeObjectURL(url)
+    } catch (e) {
+      notify?.('err', errorText(e, 'Could not download the settings.'))
+    } finally {
+      setExporting(false)
+    }
+  }
+  const actions = canExport ? (
+    <button
+      className="btn"
+      onClick={download}
+      disabled={exporting}
+      title="INTENT.md, site/, sources/, integrations/ and a README, to commit and point VIGIL_INTENT_DIR at. No secret values."
+    >
+      {exporting ? 'Downloading…' : 'Download settings as a directory'}
+    </button>
+  ) : undefined
 
   useEffect(() => {
     let cancelled = false
@@ -135,7 +173,7 @@ export default function IntentReportCard({
 
   if (!report.readable) {
     return (
-      <SettingsCard title="Declared intent" wide>
+      <SettingsCard title="Declared intent" wide actions={actions}>
         <p className="text-sm text-tx-2">
           {report.path ? `Not read (${report.path}).` : 'Not read.'}
         </p>
@@ -167,7 +205,7 @@ export default function IntentReportCard({
   }
 
   return (
-    <SettingsCard title="Declared intent" wide>
+    <SettingsCard title="Declared intent" wide actions={actions}>
       {managed ? (
         <div className="text-xs text-tx-3 mb-3 flex flex-col gap-1 [overflow-wrap:anywhere]">
           <div>
