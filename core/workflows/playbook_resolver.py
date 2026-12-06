@@ -16,6 +16,7 @@ from core.config import get_settings
 from core.integrations import bindings
 from core.llm.defaults import DEFAULT_MODEL
 from core.response.ceiling import IRREVERSIBLE, REVERSIBLE, gated_tools, tool_classes
+from core.workflows.routing import DETECTION_GAPS_WORKFLOW
 
 if TYPE_CHECKING:
     from core.integrations.mcp.registry import MCPRegistry
@@ -35,6 +36,16 @@ WALL_SECONDS_MIN = 60
 WALL_SECONDS_MAX = 86_400
 WALL_SETTING = "WORKFLOW_DEFAULT_WALL_SECONDS"
 DEFAULT_RUNTIME = {"max_turns": 8, "result_cap": 20_000, "recall_limit": 3}
+# Compose runs whose one phase needs more rounds than DEFAULT_RUNTIME's 8. The
+# gaps/Emulate analyst identifies, reconstructs, pulls telemetry, checks and saves
+# in one run: investigate's 24.
+COMPOSE_MAX_TURNS = {DETECTION_GAPS_WORKFLOW: 24}
+
+
+def compose_runtime(workflow_id: str) -> Dict[str, Any]:
+    """The runtime a compose run of this workflow resolves with."""
+    turns = COMPOSE_MAX_TURNS.get(workflow_id)
+    return {**DEFAULT_RUNTIME, "max_turns": turns} if turns else DEFAULT_RUNTIME
 
 
 def deployment_wall_ms() -> int:
@@ -446,8 +457,10 @@ def _tools_of(
 
 # Derived, not a constant: max_turns bounds a phase and this bounds the run, so a
 # flat ceiling would starve a long playbook part-way through. Cost and wall bind.
-def _budgets(phases: List[Dict[str, Any]]) -> Dict[str, Any]:
-    per_phase = int(DEFAULT_RUNTIME["max_turns"]) + EMIT_ATTEMPTS
+def _budgets(
+    phases: List[Dict[str, Any]], runtime: Dict[str, Any] = DEFAULT_RUNTIME
+) -> Dict[str, Any]:
+    per_phase = int(runtime["max_turns"]) + EMIT_ATTEMPTS
     return _with_deployment_wall(
         {"max_calls": max(len(phases), 1) * per_phase, **DEFAULT_SPEND}
     )
@@ -600,6 +613,8 @@ def resolve(
         "narrative": definition.body,
     }
 
+    investigate = definition.run_kind == "investigate"
+    runtime = DEFAULT_RUNTIME if investigate else compose_runtime(definition.id)
     config = {
         "model": model or DEFAULT_MODEL,
         **({"provider": provider} if provider else {}),
@@ -607,10 +622,10 @@ def resolve(
         **_instructions(),
         "budgets": (
             _with_deployment_wall(dict(INVESTIGATE_BUDGETS))
-            if definition.run_kind == "investigate"
-            else _budgets(phases)
+            if investigate
+            else _budgets(phases, runtime)
         ),
-        "runtime": DEFAULT_RUNTIME,
+        "runtime": runtime,
         "tools": tools,
         # Direct-action tools park until a person approves the call. A phase
         # checkpoint (approval_required on the step) is a separate gate and is
