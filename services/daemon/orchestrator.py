@@ -303,21 +303,28 @@ def intake_raised_by(row: Dict) -> Optional[Dict[str, Any]]:
     """What raises a detection row ahead of older ones in its band, or None.
 
     A crown jewel the applied site declares over one of the finding's Entity
-    Keys, else vStrike enrichment that says ``criticality: critical``. Schedule
-    and ask rows, and a row with no finding loaded, are never raised.
+    Keys, else a crown jewel one of them is a declared dependency or
+    administrator of (``relation``, #5839), else vStrike enrichment that says
+    ``criticality: critical``. Schedule and ask rows, and a row with no finding
+    loaded, are never raised.
     """
     finding = row.get("_finding")
     if row.get("kind") != "detection" or not isinstance(finding, dict):
         return None
     from core.memory.entity_keys import entity_context_candidates, entity_key
-    from core.site import match
+    from core.site import applied_site, jewel_relations, match
 
     keys = [
         entity_key(kind, value) for kind, value in entity_context_candidates(finding)
     ]
-    jewel = next((m for m in match(keys) if m["kind"] == "crown_jewels"), None)
+    site_row = applied_site()
+    jewel = next(
+        (m for m in match(keys, site_row) if m["kind"] == "crown_jewels"), None
+    )
+    if jewel is None:
+        jewel = next(iter(jewel_relations(keys, site_row)), None)
     if jewel is not None:
-        return {
+        raised = {
             "source": "crown_jewel",
             "name": jewel.get("name"),
             "file": jewel.get("file"),
@@ -326,6 +333,9 @@ def intake_raised_by(row: Dict) -> Optional[Dict[str, Any]]:
             "selector": jewel.get("selector"),
             "key": jewel.get("key"),
         }
+        if jewel.get("relation"):
+            raised["relation"] = jewel["relation"]
+        return raised
     context = finding.get("entity_context")
     vstrike = context.get("vstrike") if isinstance(context, dict) else None
     if isinstance(vstrike, dict) and vstrike.get("criticality") == "critical":

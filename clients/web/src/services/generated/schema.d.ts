@@ -19651,6 +19651,10 @@ export interface components {
             } | null;
             /** Revision */
             revision?: string | null;
+            /** Role Names */
+            role_names?: components["schemas"]["SiteRoleName"][];
+            /** Roles */
+            roles?: components["schemas"]["SiteRole"][];
             /** Site Questions */
             site_questions?: components["schemas"]["SiteQuestion"][];
             /** State */
@@ -19662,6 +19666,10 @@ export interface components {
         };
         /** SiteCrownJewel */
         SiteCrownJewel: {
+            /** Administered By */
+            administered_by?: string[];
+            /** Depends On */
+            depends_on?: string[];
             /** File */
             file: string;
             /** Line */
@@ -19851,6 +19859,34 @@ export interface components {
             source: string;
             /** Value */
             value: string;
+        };
+        /**
+         * SiteRole
+         * @description What an entity is (#5839); every role an entity matches applies.
+         */
+        SiteRole: {
+            /** Also */
+            also?: string[];
+            /** Description */
+            description?: string | null;
+            /** File */
+            file: string;
+            /** Line */
+            line: number;
+            /** Name */
+            name: string;
+            /** Selectors */
+            selectors: string[];
+        };
+        /**
+         * SiteRoleName
+         * @description A shipped preferred role name and its MITRE D3FEND class identifier.
+         */
+        SiteRoleName: {
+            /** D3Fend */
+            d3fend: string;
+            /** Name */
+            name: string;
         };
         /** SiteTelemetry */
         SiteTelemetry: {

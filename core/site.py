@@ -5,10 +5,14 @@ matcher every reader calls, owner resolution against active teams, and the
 cached read of the ``site.applied`` row the daemon writes all live here;
 readers import from this module and keep no second model of the site.
 
-Each file's YAML front matter may hold six lists:
+Each file's YAML front matter may hold seven lists:
 
 - ``zones``: ``name``, ``selectors``, ``description``
-- ``crown_jewels``: ``name``, ``mission``, ``selectors``, ``zone``, ``why``
+- ``crown_jewels``: ``name``, ``mission``, ``selectors``, ``zone``, ``why``,
+  ``depends_on``, ``administered_by`` (#5839) -- what the crown jewel rests on
+  and who administers it, as selectors. Read only by :func:`jewel_relations`,
+  for ranking and Declared rows; :func:`match`, :func:`crown_jewel` and the
+  hold read ``selectors`` alone.
 - ``owners``: ``selectors``, ``team``
 - ``blind_spots``: ``selectors``, ``what`` (what Vigil cannot see there)
 - ``telemetry``: ``name``, ``covers`` (#5291) -- telemetry this site carries
@@ -25,6 +29,10 @@ Each file's YAML front matter may hold six lists:
   whole and ignoring case with ``*`` the only wildcard against what its
   identities hold (:func:`grant_differences`). Absent, nothing is compared;
   ``[]``, no grants are expected.
+- ``roles``: ``name``, ``selectors``, ``also`` (the names a system of record
+  uses for it), ``description`` (#5839) -- what an entity is. Every role an
+  entity matches applies. Preferred names, with their MITRE D3FEND class, ship
+  in ``core/site_roles.yaml`` (:func:`role_names`); any other name is accepted.
 
 A Selector is ``cidr:<range>`` (matches ``ip:`` keys) or an Entity Key whose
 type is in ``ENTITY_KEY_TYPES``, normalised as ``normalise_key`` mints it,
@@ -39,6 +47,7 @@ import ipaddress
 import logging
 import re
 import time
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import yaml
@@ -71,6 +80,8 @@ KINDS: Dict[str, Dict[str, bool]] = {
         "selectors": True,
         "zone": False,
         "why": False,
+        "depends_on": False,
+        "administered_by": False,
     },
     "owners": {"selectors": True, "team": True},
     "blind_spots": {"selectors": True, "what": True},
@@ -82,10 +93,23 @@ KINDS: Dict[str, Dict[str, bool]] = {
         "mcp_servers": False,
         "grants": False,
     },
+    "roles": {"name": True, "selectors": True, "also": False, "description": False},
 }
-SELECTOR_LISTS = ("selectors", "identities", "mcp_servers")
+SELECTOR_LISTS = (
+    "selectors",
+    "identities",
+    "mcp_servers",
+    "depends_on",
+    "administered_by",
+)
 # Lists of plain text: no selector parsing, no kinds.
-TEXT_LISTS = ("grants",)
+TEXT_LISTS = ("grants", "also")
+# A crown jewel's relations (#5839): field -> how Declared rows name it.
+JEWEL_RELATIONS = {
+    "depends_on": "crown jewel dependency",
+    "administered_by": "crown jewel administrator",
+}
+ROLES_FILE = Path(__file__).with_name("site_roles.yaml")
 # (list, field) -> the selector kinds it may hold; absent means any.
 SELECTOR_KINDS: Dict[Tuple[str, str], Tuple[str, ...]] = {
     ("agents", "selectors"): ("agent",),
@@ -540,6 +564,61 @@ def crown_jewel(
     return None
 
 
+# --- Roles and crown-jewel relations (#5839) ---------------------------------
+
+
+@functools.lru_cache(maxsize=1)
+def role_names() -> Tuple[Dict[str, str], ...]:
+    """The shipped preferred role names, each ``{name, d3fend}``."""
+    doc = yaml.safe_load(ROLES_FILE.read_text()) or {}
+    return tuple(
+        {"name": str(r["name"]), "d3fend": str(r["d3fend"])}
+        for r in doc.get("roles") or []
+    )
+
+
+def role_class(name: Optional[str]) -> Optional[str]:
+    """The D3FEND class identifier of a shipped role name, else None."""
+    return next((r["d3fend"] for r in role_names() if r["name"] == name), None)
+
+
+def jewel_relations(
+    keys: Iterable[str], row: Optional[Dict[str, Any]] = None
+) -> List[Dict[str, Any]]:
+    """Each crown jewel whose ``depends_on`` or ``administered_by`` matches one
+    of ``keys``, shaped as :func:`match` shapes a match plus ``relation``.
+
+    The only reader of those fields: ranking and Declared rows. The hold and
+    :func:`crown_jewel` stay on a crown jewel's own selectors.
+    """
+    row = applied_site() if row is None else row
+    if not declared(row):
+        return []
+    jewels = (row.get("items") or {}).get("crown_jewels") or []
+    found: List[Dict[str, Any]] = []
+    for key in dict.fromkeys(normalise_key(str(k)) for k in keys):
+        if not key:
+            continue
+        for jewel in jewels:
+            for relation in JEWEL_RELATIONS:
+                selector = next(
+                    (s for s in jewel.get(relation) or [] if selector_matches(s, key)),
+                    None,
+                )
+                if selector:
+                    found.append(
+                        {
+                            "key": key,
+                            "kind": "crown_jewels",
+                            "relation": relation,
+                            "selector": selector,
+                            "revision": row.get("revision"),
+                            **jewel,
+                        }
+                    )
+    return found
+
+
 # --- Owners, resolved when read ----------------------------------------------
 
 
@@ -639,7 +718,13 @@ def _site_items_view(row: Dict[str, Any], *, report: bool) -> Dict[str, Any]:
     }
     items = row.get("items") or {}
     if not base["declared"]:
-        return {**base, "state": "none", "files": [], **empty_items()}
+        return {
+            **base,
+            "state": "none",
+            "files": [],
+            **empty_items(),
+            "role_names": list(role_names()),
+        }
     teams = _active_teams() if items.get("owners") else {}
     owners = [resolve_owner(o, teams) for o in items.get("owners") or []]
 
@@ -667,6 +752,8 @@ def _site_items_view(row: Dict[str, Any], *, report: bool) -> Dict[str, Any]:
         "blind_spots": list(items.get("blind_spots") or []),
         "telemetry": list(items.get("telemetry") or []),
         "agents": [owned(a) for a in items.get("agents") or []],
+        "roles": list(items.get("roles") or []),
+        "role_names": list(role_names()),
     }
 
 
