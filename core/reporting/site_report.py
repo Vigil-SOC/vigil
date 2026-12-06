@@ -1,8 +1,9 @@
 """The site module (#5213): the declared site against what Wazuh, CrowdStrike
 and Defender list.
 
-Four checks: crown jewels heard from, crown jewels in their zone, owners that
-resolve to a team, and how many listed hosts no zone covers. Each declared
+Five checks: crown jewels and their declared dependencies heard from, crown
+jewels in their zone, owners that resolve to a team, how many listed hosts no
+zone covers, and declared roles against what systems of record state. Each declared
 item is stored with its state (matched, declared but not observed, not
 evaluated), its file and line, and the source and time behind it. No agent
 name, address or id is stored, logged or put in a reason: hosts are turned
@@ -15,6 +16,8 @@ Systems of record (#5426): every binding in force whose fact read carries a
 into Entity Keys there, and counted in the undeclared check: records in no
 zone, records sharing no key with a host a sensor listed, and records with
 nothing to match on. A listed record is never a sighting for crown jewels.
+A listing with a ``role`` path (#5840) also gives each record's stated role,
+compared with the declared roles in ``_evaluate`` and dropped with the keys.
 """
 
 from __future__ import annotations
@@ -55,7 +58,8 @@ SEEN = "site.crown_jewel_seen"
 PLACE = "site.crown_jewel_place"
 OWNER = "site.owner"
 UNDECLARED = "site.undeclared"
-CHECK_IDS = (SEEN, PLACE, OWNER, UNDECLARED)
+ROLE = "site.role"
+CHECK_IDS = (SEEN, PLACE, OWNER, UNDECLARED, ROLE)
 
 PASS = "pass"
 FAIL = "fail"
@@ -100,6 +104,7 @@ CITATIONS = {
     PLACE: _cite((_CSF_NAME, "ID.AM-05", _CSF), (_SP53_NAME, "CM-8", _SP53)),
     OWNER: _cite((_SP53_NAME, "CM-8(4)", _SP53)),
     UNDECLARED: _cite((_CSF_NAME, "ID.AM-01", _CSF), (_SP53_NAME, "CM-8(3)", _SP53)),
+    ROLE: _cite((_CSF_NAME, "ID.AM-05", _CSF), (_SP53_NAME, "CM-8", _SP53)),
 }
 
 # (source id, name, the noun its estate checks use for a host), in read order.
@@ -138,7 +143,7 @@ def _check(
 def produce(
     sources: Optional[list], health_failed: bool, listings: Optional[list] = None
 ) -> tuple[list, dict]:
-    """The module's four checks and its evidence body. ``listings`` is
+    """The module's five checks and its evidence body. ``listings`` is
     :func:`read_listings`' answer, read on the event loop."""
     stamp = _stamp(utcnow())
     row = site.applied_site(fresh=True)
@@ -331,7 +336,8 @@ async def _listing(source, blocked: dict) -> dict:
         "checked_at": _stamp(utcnow()),
     }
     deadline = time.monotonic() + _BUDGET_S
-    keyed: list[list[str]] = []
+    # (keys, the role the record states): both dropped by _evaluate.
+    keyed: list[tuple[list[str], Optional[str]]] = []
     nothing = claimed = 0
     try:
         async for first, records, total in entity_facts.list_pages(
@@ -339,10 +345,12 @@ async def _listing(source, blocked: dict) -> dict:
         ):
             claimed += total if first and total is not None else 0
             for record in records:
-                names, addresses = bindings.list_keys(source.facts["list"], record)
+                names, addresses, role = bindings.list_keys(
+                    source.facts["list"], record
+                )
                 keys = _host(names, addresses, None)["keys"]
                 if keys:
-                    keyed.append(keys)
+                    keyed.append((keys, role))
                 else:
                     nothing += 1
             del records  # nothing from a record outlives its page
@@ -360,6 +368,7 @@ async def _listing(source, blocked: dict) -> dict:
             state="read", listed=len(keyed) + nothing, nothing_to_match=nothing
         )
         entry["keys"] = keyed  # dropped by _evaluate before anything is stored
+    entry["role_bound"] = bool(source.facts["list"].get("role"))
     if entry["state"] != "read":
         logger.error("day1 site listing %s: %s", name, entry["reason"])
     return entry
@@ -449,13 +458,20 @@ def _evaluate(
         f" Not read: {', '.join(unread)}." if unread else ""
     )
 
-    # Which hosts (by index) each declared item matches.
+    # Which hosts (by index) each declared item matches; a crown jewel's
+    # dependency (#5840) by (crown jewel, selector). administered_by is not read.
     hits: dict[tuple[str, int], list[int]] = {}
+    dep_hits: dict[tuple[tuple[str, int], str], list[int]] = {}
     for index, host in enumerate(hosts):
         for found in site.match(host["keys"], row):
             mine = hits.setdefault(_id(found), [])
             if index not in mine:
                 mine.append(index)
+        for found in site.jewel_relations(host["keys"], row):
+            if found["relation"] == "depends_on":
+                mine = dep_hits.setdefault((_id(found), found["selector"]), [])
+                if index not in mine:
+                    mine.append(index)
 
     def seen(index: int) -> bool:
         at = hosts[index]["heard"]
@@ -514,6 +530,22 @@ def _evaluate(
                     place_count += 1
         listed.append(_item("crown_jewel", jewel["name"], jewel, body, view))
 
+    # Each crown jewel's dependencies, counted as the crown jewel itself is.
+    deps = deps_unseen = 0
+    for jewel in jewels:
+        for selector in jewel.get("depends_on") or []:
+            label = f"{selector}, a dependency of {jewel['name']} ({_where(jewel)})"
+            reason = why or _unread_reason({"selectors": [selector]}, spots)
+            if reason:
+                skipped.append(f"{label}: {reason.removeprefix('not checked: ')}")
+                continue
+            deps += 1
+            if any(seen(i) for i in dep_hits.get((_id(jewel), selector), [])):
+                seen_count += 1
+            else:
+                deps_unseen += 1
+                unseen.append(label)
+
     # Per source: hosts it lists that no declared zone matches.
     zoned = {i for z in zones for i in hits.get(_id(z), [])}
     for entry in read_sources:
@@ -531,9 +563,9 @@ def _evaluate(
     against = [] if why else read
     records: list[dict] = []
     for listing in listings:
-        entry = {k: v for k, v in listing.items() if k != "keys"}
+        entry = {k: v for k, v in listing.items() if k not in ("keys", "role_bound")}
         if entry["state"] == "read":
-            keyed = listing.get("keys") or []
+            keyed = [keys for keys, _role in listing.get("keys") or []]
             entry["undeclared"] = entry["nothing_to_match"] + sum(
                 1
                 for keys in keyed
@@ -549,10 +581,20 @@ def _evaluate(
         records.append(entry)
 
     checks = [
-        _seen_check(jewels, unseen, seen_count, skipped, why, stamp, sources_line),
+        _seen_check(
+            jewels,
+            unseen,
+            seen_count,
+            skipped,
+            why,
+            stamp,
+            sources_line,
+            (deps, deps_unseen),
+        ),
         _place_check(jewels, outside, place_count, why, stamp, sources_line),
         _owner_check(view),
         _undeclared_check(read_sources, why, stamp, records),
+        _role_check(row, listings, stamp),
     ]
     evidence = {
         "revision": row.get("revision"),
@@ -625,7 +667,9 @@ def _item(
     return out
 
 
-def _seen_check(jewels, unseen, seen_count, skipped, why, stamp, sources) -> dict:
+def _seen_check(
+    jewels, unseen, seen_count, skipped, why, stamp, sources, deps=(0, 0)
+) -> dict:
     if not jewels:
         return _check(SEEN, NOT_CHECKED, "not checked: no crown jewel is declared", {})
     if why:
@@ -635,12 +679,16 @@ def _seen_check(jewels, unseen, seen_count, skipped, why, stamp, sources) -> dic
         "unseen": len(unseen),
         "checked_at": stamp,
     }
+    what = "Crown jewels"
+    if deps[0]:
+        evidence.update(dependencies=deps[0], dependencies_unseen=deps[1])
+        what = "Crown jewels and their dependencies"
     tail = f" Not checked: {_named(skipped)}." if skipped else ""
     if unseen:
         return _check(
             SEEN,
             FAIL,
-            f"Crown jewels not heard from within 7 days: {len(unseen)} of "
+            f"{what} not heard from within 7 days: {len(unseen)} of "
             f"{evidence['checked']}: {_named(unseen)}.{sources}{tail}",
             evidence,
         )
@@ -649,7 +697,7 @@ def _seen_check(jewels, unseen, seen_count, skipped, why, stamp, sources) -> dic
     return _check(
         SEEN,
         PASS,
-        f"Crown jewels heard from within 7 days: {seen_count} of {seen_count}."
+        f"{what} heard from within 7 days: {seen_count} of {seen_count}."
         f"{sources}{tail}",
         evidence,
     )
@@ -720,6 +768,122 @@ def _owner_check(view: Optional[dict]) -> dict:
         f"Zones and crown jewels with an active team: {len(owned)} of {len(owned)}.",
         evidence,
     )
+
+
+_COUNTS = ("agrees", "differs", "not_stated")
+_COUNT_WORDS = {"agrees": "agree", "differs": "differ", "not_stated": "not stated"}
+_PATTERNS = (
+    "Hosts a source does not list are not counted under a role's pattern; a "
+    "literal host: selector no record holds counts as not stated."
+)
+
+
+def _role_check(row: dict, listings: list[dict], stamp: str) -> dict:
+    """Declared roles against the role each system of record's listed records
+    state (#5840). Counts per source only; no host name or role value is kept."""
+    roles = (row.get("items") or {}).get("roles") or []
+    if not roles:
+        return _check(ROLE, NOT_CHECKED, "not checked: no role is declared", {})
+    bound = [listing for listing in listings if listing.get("role_bound")]
+    if not bound:
+        return _check(
+            ROLE,
+            NOT_CHECKED,
+            "not checked: no system of record with a role path is bound",
+            {"checked_at": stamp},
+        )
+    literals = list(
+        dict.fromkeys(
+            sel
+            for r in roles
+            for sel in r.get("selectors") or []
+            if sel.startswith("host:") and "*" not in sel
+        )
+    )
+    by_source: dict[str, dict[str, Any]] = {}
+    unread: list[str] = []
+    for listing in bound:
+        if listing["state"] != "read":
+            unread.append(listing["reason"])
+            continue
+        counts = dict.fromkeys(_COUNTS, 0)
+        held: set[str] = set()
+        for keys, stated in listing.get("keys") or []:
+            held.update(keys)
+            mine = [m for m in site.match(keys, row) if m["kind"] == "roles"]
+            if not mine:
+                continue
+            names = {
+                n.casefold() for m in mine for n in [m["name"], *(m.get("also") or [])]
+            }
+            if not stated:
+                counts["not_stated"] += 1
+            elif stated.casefold() in names:
+                counts["agrees"] += 1
+            else:
+                counts["differs"] += 1
+        counts["not_stated"] += sum(1 for sel in literals if sel not in held)
+        by_source[listing["source"]] = {**counts, "checked_at": listing["checked_at"]}
+    tail = "".join(f" {r.removeprefix('not checked: ')}." for r in unread)
+    if not by_source:
+        return _check(
+            ROLE, NOT_CHECKED, "not checked:" + tail.rstrip("."), {"checked_at": stamp}
+        )
+    totals = {c: sum(s[c] for s in by_source.values()) for c in _COUNTS}
+    evidence: dict[str, Any] = {**totals, "by_source": by_source, "checked_at": stamp}
+    before = _role_before()
+    if before:
+        evidence["before"] = before
+    counts = "; ".join(
+        f"{name}: " + ", ".join(f"{s[c]} {_COUNT_WORDS[c]}" for c in _COUNTS)
+        for name, s in by_source.items()
+    )
+    against = ""
+    if before:
+        against = (
+            " Against the run before: "
+            + ", ".join(
+                f"{_COUNT_WORDS[c]} {totals[c]} (was {before[c]})" for c in _COUNTS
+            )
+            + "."
+        )
+    body = f"{counts}.{against} {_PATTERNS}{tail}"
+    if totals["differs"]:
+        return _check(
+            ROLE,
+            FAIL,
+            f"Hosts whose stated role differs from the declared one: {body}",
+            evidence,
+        )
+    if totals["agrees"]:
+        return _check(
+            ROLE, PASS, f"Stated roles agree with the declared ones: {body}", evidence
+        )
+    return _check(
+        ROLE,
+        NOT_CHECKED,
+        f"not checked: no listed record states a role for a host with a declared "
+        f"role. {body}",
+        evidence,
+    )
+
+
+def _role_before() -> Optional[dict[str, Any]]:
+    """The three counts on the previous Day 1 record's role check, if it had them."""
+    try:
+        prior = latest()
+    except Exception as exc:  # noqa: BLE001 - the check stands without it
+        logger.error("day1 site check %s: %s", ROLE, type(exc).__name__)
+        return None
+    for check in (prior or {}).get("checks") or []:
+        found = check.get("evidence") or {}
+        if check.get("id") == ROLE and all(c in found for c in _COUNTS):
+            return {
+                **{c: found[c] for c in _COUNTS},
+                "record_id": prior["record_id"],
+                "recorded_at": prior["recorded_at"],
+            }
+    return None
 
 
 def _against(names: list[str]) -> str:

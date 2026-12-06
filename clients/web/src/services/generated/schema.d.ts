@@ -14783,6 +14783,8 @@ export interface components {
         };
         /** Day1Evidence */
         Day1Evidence: {
+            /** Agrees */
+            agrees?: number | null;
             /** Also Applies */
             also_applies?: string[];
             /** Brings */
@@ -14803,6 +14805,12 @@ export interface components {
             days_7_to_30?: number | null;
             /** Degraded */
             degraded?: number | null;
+            /** Dependencies */
+            dependencies?: number | null;
+            /** Dependencies Unseen */
+            dependencies_unseen?: number | null;
+            /** Differs */
+            differs?: number | null;
             /** Exception */
             exception?: string | null;
             /** Fix */
@@ -14815,6 +14823,8 @@ export interface components {
             listed?: number | null;
             /** Never Connected */
             never_connected?: number | null;
+            /** Not Stated */
+            not_stated?: number | null;
             /** Nothing To Match */
             nothing_to_match?: number | null;
             /** Outside */
@@ -19825,6 +19835,8 @@ export interface components {
          * @description Computed on read: unplaced, unowned or contradicted.
          */
         SiteQuestion: {
+            /** Declared Role */
+            declared_role?: string | null;
             /** Entity Key */
             entity_key?: string | null;
             /** Evidence */
