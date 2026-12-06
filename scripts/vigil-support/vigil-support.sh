@@ -6,7 +6,7 @@
 #                    [--release NAME] [--namespace NS]   (the last two: --mode helm only)
 #                    [--medic]
 #   vigil-support.sh survey [--mode native|compose|helm] [--release NAME --namespace NS]
-#                                               (a deployment survey, no bundle)
+#                    [--release-list FILE]      (a deployment survey, no bundle)
 #
 # Exit 0: a bundle (survey: a survey file) was written. Exit 1: none was.
 
@@ -84,6 +84,7 @@ MODE_ARG=
 STATE_ARG=
 REL_ARG=
 NS_ARG=
+RL_ARG=
 SINCE=7
 SINCE_SET=0
 MEDIC=0
@@ -104,13 +105,13 @@ while [ $# -gt 0 ]; do
         shift
         continue
         ;;
-    --mode | --state-dir | --since | --release | --namespace)
+    --mode | --state-dir | --since | --release | --namespace | --release-list)
         [ $# -ge 2 ] || die "$1 needs a value"
         _opt=$1
         _val=$2
         shift 2
         ;;
-    --mode=* | --state-dir=* | --since=* | --release=* | --namespace=*)
+    --mode=* | --state-dir=* | --since=* | --release=* | --namespace=* | --release-list=*)
         _opt=${1%%=*}
         _val=${1#*=}
         shift
@@ -125,6 +126,10 @@ while [ $# -gt 0 ]; do
         esac
         ;;
     --state-dir) STATE_ARG=$_val ;;
+    --release-list)
+        [ -n "$_val" ] || die "--release-list takes a file"
+        RL_ARG=$_val
+        ;;
     --release | --namespace)
         case $_val in '' | *[!A-Za-z0-9._-]*) die "$_opt takes a Kubernetes name" ;; esac
         if [ "$_opt" = --release ]; then REL_ARG=$_val; else NS_ARG=$_val; fi
@@ -145,8 +150,9 @@ if [ "$HELM_REQ" = 0 ] && { [ -n "$REL_ARG" ] || [ -n "$NS_ARG" ]; }; then
     die "--release and --namespace need --mode helm"
 fi
 [ "$HELM_REQ" = 1 ] && [ -n "$STATE_ARG" ] && die "--state-dir does not apply to --mode helm"
+[ "$SURVEY" = 0 ] && [ -n "$RL_ARG" ] && die "--release-list needs survey"
 if [ "$SURVEY" = 1 ]; then
-    { [ -n "$STATE_ARG" ] || [ "$SINCE_SET" = 1 ] || [ "$MEDIC" = 1 ]; } && die "survey takes --mode only"
+    { [ -n "$STATE_ARG" ] || [ "$SINCE_SET" = 1 ] || [ "$MEDIC" = 1 ]; } && die "survey takes --mode and --release-list only (--release and --namespace with --mode helm)"
     case $MODE_ARG in '' | native | compose | helm) ;; *) die "survey does not cover --mode $MODE_ARG yet (start.sh, Compose and Helm only)" ;; esac
 fi
 
@@ -617,6 +623,35 @@ survey_reason() { # failure_reason text
     esac
 }
 
+# --release-list FILE: the release's list.json, compacted to one line in
+# $WORK/release-list and embedded unparsed (no jq here; reading it is the
+# scorer's job). RL_STATE: none (no flag), ok, or refused (unreadable, empty,
+# control characters, too big for the upload cap, or not an object with a
+# non-empty "images" array).
+RL_MAX=786432 # of the 1 MiB upload cap; the rest is the survey's own
+release_list() {
+    RL_STATE=none
+    RL_FILE=$WORK/release-list
+    [ -n "$RL_ARG" ] || return 0
+    RL_STATE=refused
+    if [ ! -f "$RL_ARG" ] || [ ! -r "$RL_ARG" ]; then
+        _w="not a readable file"
+    elif [ "$(wc -c <"$RL_ARG" | tr -d ' ')" -gt $((RL_MAX * 4)) ]; then
+        _w="too large"
+    else
+        # Newlines and indentation only: a JSON string holds no raw newline.
+        sed 's/^[[:space:]]*//;s/[[:space:]]*$//' "$RL_ARG" | tr -d '\n' >"$RL_FILE"
+        _n=$(wc -c <"$RL_FILE" | tr -d ' ')
+        if [ "$_n" = 0 ]; then _w="empty"
+        elif [ "$_n" -gt "$RL_MAX" ]; then _w="too large for the upload"
+        elif grep -q '[[:cntrl:]]' "$RL_FILE"; then _w="holds control characters"
+        elif ! grep -Eq '^\{.*"images"[ ]*:[ ]*\[[ ]*[^] ].*\}$' "$RL_FILE"; then _w="not a list (an object with an images array)"
+        else _w=
+        fi
+    fi
+    if [ -z "$_w" ]; then RL_STATE=ok; else echo "survey: --release-list $RL_ARG: $_w; release_list is not_collected" >&2; fi
+}
+
 # docker compose config, reduced to rows: svc, key, values... (tab separated).
 # Only the keys listed here are read; environment and secrets never are.
 SURVEY_ROWS='
@@ -658,6 +693,9 @@ function q(s) { gsub(/[^ -~]/, "?", s); gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"",
 function qn(s) { return s == "" ? "null" : q(s) }
 function tf(x) { return x ? "true" : "false" }
 function absent(st) { return "{\"state\": \"not_collected\", \"reason\": " q(st) "}" }
+# the release list, embedded as the shell checked it; the commit of a start.sh checkout
+function rlist(   l) { if (ENVIRON["S_RLSTATE"] == "ok") { getline l < ENVIRON["S_RLIST"]; return l } return ENVIRON["S_RLSTATE"] == "refused" ? absent("refused") : "null" }
+function checkout() { return ENVIRON["S_MODE"] == "native" ? sprintf("  \"checkout\": %s,\n", ENVIRON["S_CKOUT"]) : "" }
 '
 
 SURVEY_JSON='
@@ -687,6 +725,7 @@ BEGIN {
     printf "{\n  \"format\": \"vigil-deployment-survey\",\n  \"format_version\": 1,\n  \"vigil_version\": %s,\n", q(ENVIRON["S_VERSION"])
     printf "  \"mode\": %s,\n", q(ENVIRON["S_MODE"])
     printf "  \"collected_utc\": %s,\n  \"elevated\": %s,\n  \"host\": %s,\n  \"wsl2\": %s,\n", q(ENVIRON["S_UTC"]), ENVIRON["S_ELEV"], q(ENVIRON["S_HOST"]), ENVIRON["S_WSL"]
+    printf "  \"release_list\": %s,\n%s", rlist(), checkout()
     printf "  \"containers\": "
     if (ENVIRON["S_CSTATE"] != "ok") printf "%s", absent(ENVIRON["S_CSTATE"])
     else {
@@ -1046,6 +1085,37 @@ host_listeners() {
         }' "$_stem.out" | sort -u
 }
 
+# Native: the commit of the start.sh checkout and whether a tracked file differs
+# from it, as CK_JSON ({"commit", "dirty"}, or null). Untracked files do not count:
+# the survey file itself lands in the current directory, often the checkout root.
+# No safe.directory override: a checkout another user owns (under sudo) gives null.
+survey_checkout() {
+    CK_JSON=null
+    [ -n "$CHECKOUT" ] || return 0
+    has git || { echo "survey: git not found; checkout is null" >&2; return 0; }
+    # --show-toplevel: a tree unpacked inside some other repository is no checkout
+    hrun 10 env GIT_OPTIONAL_LOCKS=0 git -C "$CHECKOUT" rev-parse --show-toplevel HEAD
+    _top=$(sed -n 1p "$_stem.out")
+    _sha=$(sed -n 2p "$_stem.out")
+    if [ "$RC" != 0 ]; then
+        echo "survey: git could not read $CHECKOUT ($(err_line "$_stem")); checkout is null" >&2
+        return 0
+    fi
+    [ "$_top" = "$CHECKOUT" ] || { echo "survey: $CHECKOUT is not the top of a git checkout; checkout is null" >&2; return 0; }
+    case $_sha in
+    *[!0-9a-f]* | '') return 0 ;;
+    esac
+    [ "${#_sha}" = 40 ] || [ "${#_sha}" = 64 ] || return 0
+    hrun 20 env GIT_OPTIONAL_LOCKS=0 git -C "$CHECKOUT" status --porcelain --untracked-files=no
+    if [ "$RC" != 0 ]; then
+        echo "survey: git status failed in $CHECKOUT ($(err_line "$_stem")); checkout is null" >&2
+        return 0
+    fi
+    _dirty=false
+    [ -s "$_stem.out" ] && _dirty=true
+    CK_JSON="{\"commit\": \"$_sha\", \"dirty\": $_dirty}"
+}
+
 survey() {
     has docker || die "docker is not installed; the survey reads Compose through it"
     S=$WORK/survey
@@ -1170,6 +1240,8 @@ survey() {
     [ "$MODE" = native ] && [ "$C_STATE" = ok ] && [ "$N_RUNNING" = 0 ] && C_STATE=$P_STATE
 
     survey_host
+    CK_JSON=null
+    [ "$MODE" = native ] && survey_checkout
 
     _host=$(uname -n 2>/dev/null)
     case $_host in '' | *[!A-Za-z0-9._-]*) _host=unknown ;; esac
@@ -1182,6 +1254,7 @@ survey() {
     S_VERSION=$VERSION S_MODE=$MODE S_UTC=$CREATED S_ELEV=$_elev S_HOST=$_host S_WSL=$_wsl \
         S_ROWS=$S/rows S_IMG=$S/img S_NAMES=$S/names S_NETS=$S/nets S_PORTS=$S/ports S_EXCL=$S/excl \
         S_CSTATE=$C_STATE S_PSTATE=$P_STATE S_XSTATE=$X_STATE S_FILES=$S/files S_ENVC=$S/envc S_HOSTF=$S/hostf \
+        S_RLSTATE=$RL_STATE S_RLIST=$RL_FILE S_CKOUT=$CK_JSON \
         awk "$SURVEY_FNS$SURVEY_JSON" </dev/null >"$S/out.json" || die "cannot build the survey"
     cp "$S/out.json" "$OUT" || die "cannot write $OUT"
     # under sudo the file goes to the invoking user, as the bundle does
@@ -1261,6 +1334,13 @@ HELM_TPL_SCS='{{range .items}}K~~{{.metadata.name}}~~{{.provisioner}}~~
 {{with .metadata.annotations}}{{index . "storageclass.kubernetes.io/is-default-class"}}{{index . "storageclass.beta.kubernetes.io/is-default-class"}}{{end}}~~
 {{with .parameters}}{{index . "encrypted"}}~~{{index . "kmsKeyId"}}~~{{index . "disk-encryption-kms-key"}}~~{{index . "diskEncryptionSetID"}}~~{{index . "diskEncryptionType"}}{{else}}~~~~~~~~{{end}}{{"\n"}}{{end}}'
 HELM_TPL_PODS='{{range .items}}O~~{{index .metadata.labels "app.kubernetes.io/component"}}~~{{.status.phase}}{{"\n"}}{{end}}'
+# D a container status of a pod: its controller (a Deployment's pod names its
+# ReplicaSet, which ends in the pod-template-hash), the hash, the phase, the
+# container name and the imageID. Status only, init containers included.
+HELM_TPL_RUNNING='{{range .items}}{{$o := ""}}{{range .metadata.ownerReferences}}{{if .controller}}{{$o = .name}}{{end}}{{end}}
+{{$h := index .metadata.labels "pod-template-hash"}}{{$ph := .status.phase}}
+{{range .status.containerStatuses}}D~~{{$o}}~~{{$h}}~~{{$ph}}~~{{.name}}~~{{.imageID}}{{"\n"}}{{end}}
+{{range .status.initContainerStatuses}}D~~{{$o}}~~{{$h}}~~{{$ph}}~~{{.name}}~~{{.imageID}}{{"\n"}}{{end}}{{end}}'
 HELM_TPL_NS='{{range $k, $v := .metadata.labels}}{{$k}}~~{{$v}}{{"\n"}}{{end}}'
 
 # kget NAME TEMPLATE kubectl-args...   Runs `kubectl get ... -o go-template-file` into
@@ -1313,8 +1393,26 @@ BEGIN {
     for (i = 1; i <= nlab; i++) lab_ok[lab_ex[i]] = 1
     # pod phases of the lab components
     while ((getline l < ENVIRON["S_PODS"]) > 0) { split(l, f, "\t"); if (f[1] == "O") { if (!(f[2] in ph) || f[3] == "Running") ph[f[2]] = f[3] } }
+    # digests of running pods: each pod goes to the workload that owns it, by container name
+    for (j = 1; j <= nw; j++) isw[worder[j]] = 1
+    while ((getline l < ENVIRON["S_RUNDIG"]) > 0) {
+        split(l, f, "\t")
+        if (f[1] != "D" || f[4] == "Succeeded" || f[4] == "Failed") continue
+        o = f[2]; d = f[6]
+        if (sub(/^[^@]*@/, "", d) == 0 || d !~ /^sha256:[0-9a-f]+$/ || length(d) != 71) continue # a bare sha256: is the config digest
+        # the owner itself, a Deployment behind its ReplicaSet, a CronJob behind its Job
+        np = 0; po[++np] = o
+        if (f[3] != "" && index(o, "-" f[3]) == length(o) - length(f[3])) po[++np] = substr(o, 1, length(o) - length(f[3]) - 1)
+        cn = o; if (sub(/-[0-9]+$/, "", cn)) po[++np] = cn
+        for (i = 1; i <= np; i++) {
+            w = po[i]
+            if (!(w in isw) || ((w, f[5], d) in rseen)) continue
+            rseen[w, f[5], d] = 1; rd[w, f[5]] = rd[w, f[5]] (rd[w, f[5]] == "" ? "" : ", ") q(d)
+        }
+    }
     printf "{\n  \"format\": \"vigil-deployment-survey\",\n  \"format_version\": 1,\n  \"vigil_version\": %s,\n", q(ENVIRON["S_VERSION"])
     printf "  \"mode\": \"helm\",\n  \"collected_utc\": %s,\n  \"elevated\": false,\n  \"cluster\": %s,\n  \"namespace\": %s,\n", q(ENVIRON["S_UTC"]), q(ENVIRON["S_CLUSTER"]), q(ns)
+    printf "  \"release_list\": %s,\n", rlist()
     body = ""; c = 0; xb = ""; xc = 0
     for (j = 1; j <= nw; j++) {
         w = worder[j]
@@ -1340,7 +1438,7 @@ BEGIN {
                 if (src ~ /(docker|podman)\.sock$/) sock = 1
             }
             dg = f[3] ~ /@sha256:[0-9a-f]+/ ? f[3] : ""; if (dg != "") { sub(/^[^@]*@/, "", dg); sub(/[^0-9a-f:].*$/, "", dg) }
-            body = body (c++ ? sep : "") "{\"workload\": " q(w) ", \"container\": " q(f[2]) ", \"image\": " qn(f[3]) ", \"image_digest\": " qn(dg) ", \"user\": " q(u) ", \"run_as_non_root\": " rn ", "
+            body = body (c++ ? sep : "") "{\"workload\": " q(w) ", \"container\": " q(f[2]) ", \"image\": " qn(f[3]) ", \"image_digest\": " qn(dg) ", \"running_digests\": " (ENVIRON["S_DSTATE"] == "ok" ? "[" rd[w, f[2]] "]" : "null") ", \"user\": " q(u) ", \"run_as_non_root\": " rn ", "
             body = body "\"privileged\": " tf(f[6] == "true") ", \"allow_privilege_escalation\": " tf(f[7] != "false") ", \"caps_add\": " gl(f[9]) ", \"caps_drop\": " gl(f[10]) ", \"seccomp\": " q(seccomp(stp, stl)) ", \"read_only_root\": " tf(f[8] == "true") ", "
             body = body "\"host_network\": " tf(hn[w] == "true") ", \"host_pid\": " tf(hp[w] == "true") ", \"host_ipc\": " tf(hi[w] == "true") ", \"host_mounts\": [" mounts "], \"docker_socket_mount\": " tf(sock) ", \"networks\": null, \"labels\": " lmap(lab[w]) ", \"automount_token\": " at "}"
         }
@@ -1463,6 +1561,9 @@ survey_helm() {
     # Lab pods only name the state of the excluded workloads.
     kget pods "$HELM_TPL_PODS" -n "$HELM_NS" get pods -l "$_sel,app.kubernetes.io/component in ($_lab)"
     P_STATE=$K_STATE
+    # The digests the release's pods run, by their imageID; null when unread.
+    kget rundig "$HELM_TPL_RUNNING" -n "$HELM_NS" get pods -l "$_sel"
+    D_STATE=$K_STATE
     # Bindings: both kinds or neither.
     R_STATE=ok
     kget rb "$HELM_TPL_BINDINGS" -n "$HELM_NS" get rolebindings
@@ -1495,14 +1596,15 @@ survey_helm() {
         S_WORK=$S/work S_SVC=$S/svc S_NP=$S/np S_PODS=$S/pods S_RB=$S/rb S_CRB=$S/crb S_NSL=$S/nsl \
         S_ING=$S/ing S_SA=$S/sa S_PVC=$S/pvc S_SC=$S/sc \
         S_CSTATE=$C_STATE S_SSTATE=$S_STATE S_NSTATE=$N_STATE S_PSTATE=$P_STATE S_RSTATE=$R_STATE S_LSTATE=$L_STATE \
-        S_ISTATE=$I_STATE S_ASTATE=$A_STATE S_VSTATE=$V_STATE \
+        S_ISTATE=$I_STATE S_ASTATE=$A_STATE S_VSTATE=$V_STATE S_RUNDIG=$S/rundig S_DSTATE=$D_STATE \
+        S_RLSTATE=$RL_STATE S_RLIST=$RL_FILE \
         awk "$SURVEY_FNS$SURVEY_HELM_JSON" </dev/null >"$S/out.json" || die "cannot build the survey"
     cp "$S/out.json" "$OUT" || die "cannot write $OUT"
     [ -n "${SUDO_UID:-}" ] && [ -n "${SUDO_GID:-}" ] && { chown "$SUDO_UID:$SUDO_GID" "$OUT" 2>/dev/null || echo "survey: the file is root-owned; read it with sudo"; }
 
     echo "Survey written: $OUT"
     echo "It lists how this release's pods are declared and which Services are reachable, an attack-surface map: keep it as private as a credential. No environment value, secret or ConfigMap content is in it. Nothing is uploaded."
-    case "$C_STATE $S_STATE $N_STATE $R_STATE $L_STATE $I_STATE $A_STATE $V_STATE" in
+    case "$C_STATE $S_STATE $N_STATE $R_STATE $L_STATE $I_STATE $A_STATE $V_STATE $D_STATE" in
     *refused* | *timed_out*) echo "The cluster refused this user some reads: those lists are marked not_collected. Sudo does not help; a cluster role that can read them does." ;;
     esac
     return 0
@@ -1523,6 +1625,7 @@ if [ "$N_INSTALLS" -gt 1 ]; then
     exit 1
 fi
 if [ "$SURVEY" = 1 ]; then
+    release_list
     if [ "$HELM_REQ" = 1 ]; then
         survey_helm
         exit 0

@@ -8,7 +8,7 @@ format.
 ```
 sh scripts/vigil-support/vigil-support.sh [--mode native|compose|desktop|helm] [--state-dir DIR] [--since DAYS]
                                            [--release NAME] [--namespace NS] [--medic]
-sh scripts/vigil-support/vigil-support.sh survey [--mode native|compose|helm]   # see "Deployment survey"
+sh scripts/vigil-support/vigil-support.sh survey [--mode native|compose|helm] [--release-list FILE]   # see "Deployment survey"
 ```
 
 | Option | Meaning |
@@ -16,6 +16,7 @@ sh scripts/vigil-support/vigil-support.sh survey [--mode native|compose|helm]   
 | `--mode` | Only look for that kind of install. `native` and `compose` mean a checkout, `desktop` means Desktop standalone, `helm` means a Helm release read from the administrator's machine (see [Helm](#helm)). |
 | `--state-dir` | Vigil's State Directory. Default `$VIGIL_DIR`, else `~/.vigil` (Desktop: its app-data directory). |
 | `--release`, `--namespace` | `--mode helm` only: pick the Helm release and its namespace. Either one without `--mode helm` is an error. |
+| `--release-list FILE` | `survey` only: embed a release's `list.json` in the survey (see [Deployment survey](#deployment-survey)). Without `survey` it is an error. |
 | `--since DAYS` | How far back journal and macOS log sources reach, and the window of the Medic section. Default 7. macOS `log show` uses 24 h unless `--since` is given. |
 | `--medic` | Also collect Medic's section. See [Medic section](#medic-section). Without this flag the bundle is unchanged. |
 
@@ -299,7 +300,7 @@ sh scripts/vigil-support/vigil-support.sh survey --mode native
 sh scripts/vigil-support/vigil-support.sh survey --mode helm [--release NAME --namespace NS]
 ```
 
-`survey` writes `vigil-survey-<UTC yyyymmddThhmmssZ>.json` to the current
+Each takes `--release-list FILE` (below). `survey` writes `vigil-survey-<UTC yyyymmddThhmmssZ>.json` to the current
 directory: how the containers of a Compose install or a Helm release are declared
 and which ports are reachable. The running app cannot see this (Medic's Docker
 proxy strips users, capabilities, privileges, mounts and ports from what it
@@ -311,6 +312,27 @@ found by the bundle's detection ("Detection"); `--mode compose` or
 survey" below. Helm is chosen with `--mode helm` only, never probed (a stray
 kubeconfig on a Docker host would be contacted), and is described in "Helm
 survey" below; the rest of this section is the shared format and the Compose side.
+
+**`--release-list FILE`** (any mode) records the release's list of images for a
+later check of what runs against what was released. The file is the `list.json`
+that `scripts/release-image-list.sh` writes and the `vigil-release:<version>`
+image carries (a scratch image with no shell: it is copied out, never run).
+Online:
+
+```
+id=$(docker create ghcr.io/vigil-soc/vigil-release:1.2.0 none)
+docker cp "$id":/list.json ./list.json && docker rm "$id"
+```
+
+Air-gapped, use the `list.json` that travels with the release's image bundle (or
+the `vigil-release` image, loaded and copied the same way) and pass its path. The
+collector fetches nothing and does not interpret the list: it embeds the file's text, compacted
+(newlines and indentation dropped), as `release_list`, for the reader of the
+survey to use. Without the flag `release_list` is `null`. A file that cannot be
+read, is empty, holds control characters, is larger than 768 KiB (the upload
+takes 1 MiB) or is not an object with a non-empty `images` array is not
+embedded: `release_list` is `{"state": "not_collected", "reason": "refused"}`
+and the survey says why on stderr. That is a textual check, not a JSON parse.
 
 The survey is not a support bundle and never goes into one. A bundle is for
 sharing with support; this file is a list of what an attacker would want to know
@@ -343,6 +365,7 @@ never a whole inspect dump. Nothing goes over the network.
   "elevated": false,
   "host": "vigil-host",
   "wsl2": false,
+  "release_list": {"version": "1.2.0", "commit": "2c96af0...", "images": [{"ref": "ghcr.io/vigil-soc/vigil-backend:1.2.0@sha256:...", "...": "..."}]},
   "containers": [
     {"workload": "medic-dockerproxy", "container": "deeptempo-medic-dockerproxy",
      "image": "vigil-medic-dockerproxy:local", "image_digest": null, "user": "10003:10003",
@@ -366,6 +389,18 @@ Format version 1 is a contract for the tools that read the file.
   `wsl2` is true inside WSL2 (`WSL_DISTRO_NAME` set, or "microsoft" in
   `/proc/version`: the two probes of `is_wsl` in `scripts/lib.sh`, which is not in
   the support tarball). Every string is stripped of control characters and escaped.
+- **Additive: `release_list`** is `null` without `--release-list`, else the file's
+  JSON as given (compacted, not parsed or rewritten), else
+  `{"state": "not_collected", "reason": "refused"}`. See `--release-list` above.
+  Helm has it too.
+- **Additive: `checkout`** (native only; absent in the other modes) is
+  `{"commit": "<40 hex>", "dirty": false}`: `git rev-parse HEAD` in the
+  `start.sh` checkout, and whether `git status --porcelain` shows a change to a
+  tracked file (untracked files are ignored: the survey file itself lands in the
+  current directory). `null` when there is no git checkout, `git` is missing or
+  fails, the checkout is not the top of its repository, or another user owns it
+  (git's "dubious ownership" under `sudo`: no `safe.directory` override is made,
+  so run the survey as the user who owns the checkout).
 - **`containers[]`** has one entry per service of the release's image set: the
   default Compose set plus the `daemon` and `medic` profiles, one-shot services
   included, read from the declared settings whether or not the service runs.
@@ -533,7 +568,7 @@ more than one release stops the run, as the bundle does). It is a separate
 collector from the Compose one; neither needs the other's tool.
 
 **What is never read.** The workload, Service, NetworkPolicy, RoleBinding,
-namespace, Ingress, ServiceAccount, PersistentVolumeClaim and StorageClass reads are `kubectl get -o go-template` with templates that name only the
+namespace, Ingress, ServiceAccount, PersistentVolumeClaim, StorageClass and pod-status reads are `kubectl get -o go-template` with templates that name only the
 fields below, so an env value, a Secret or ConfigMap name, and the `env`,
 `envFrom` and non-hostPath `volumes` of a pod never reach the script. It never
 runs `kubectl get secrets`, `helm get values` or `helm get manifest` (the
@@ -543,10 +578,11 @@ manifest holds rendered Secret contents). No image is pulled.
 {
   "format": "vigil-deployment-survey", "format_version": 1, "vigil_version": "1.2.0",
   "mode": "helm", "collected_utc": "2026-12-01T19:31:12Z", "elevated": false,
-  "cluster": "kind-vigil", "namespace": "vigil",
+  "cluster": "kind-vigil", "namespace": "vigil", "release_list": null,
   "containers": [
     {"workload": "vigil-backend", "container": "backend",
-     "image": "ghcr.io/vigil-soc/vigil-backend:1.2.0", "image_digest": null, "user": "1000",
+     "image": "ghcr.io/vigil-soc/vigil-backend:1.2.0", "image_digest": null,
+     "running_digests": ["sha256:9f0c...64 hex digits"], "user": "1000",
      "run_as_non_root": true, "privileged": false, "allow_privilege_escalation": false,
      "caps_add": [], "caps_drop": ["ALL"], "seccomp": "default", "read_only_root": false,
      "host_network": false, "host_pid": false, "host_ipc": false,
@@ -591,6 +627,17 @@ manifest holds rendered Secret contents). No image is pulled.
   spec. `host_mounts[]` is the container's volume mounts of `hostPath` volumes,
   `{source, read_only}` with the host path as `source`; `docker_socket_mount` is
   true when one is a `docker.sock` or `podman.sock`. `networks` is `null`.
+  - **Additive:** `running_digests[]` are the distinct `sha256:<64 hex>` digests
+    the workload's pods run this container's image at, from the `imageID` in
+    each pod's status (the part after `@`; a bare `sha256:` imageID is the image
+    config, not a registry digest, so it is left out). A pod belongs to the
+    workload that owns it (a Deployment through its ReplicaSet, a CronJob through
+    its Job); Succeeded and Failed pods and init containers that have not run
+    are not counted. `[]` when no pod runs (scaled to 0); `null` when the pods
+    could not be read (`kubectl` refused or timed out), and a `containers` list
+    that is itself `not_collected` stays so. The read is `kubectl get pods -l
+    app.kubernetes.io/instance=<release>` with a template that prints only the
+    owner, phase, container name and `imageID`.
   - **Additive:** `labels`, the pod template's labels, a string map: a later
     scorer matches NetworkPolicy selectors against it.
   - **Additive:** `seccomp` is `default` for `RuntimeDefault`, `unconfined`, the
