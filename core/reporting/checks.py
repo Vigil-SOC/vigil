@@ -324,6 +324,8 @@ DEPLOYMENT_SURVEY_IDS: tuple[str, ...] = (
     "deployment.privileges",
     "deployment.docker_socket",
     "deployment.exposure",
+    "deployment.release",
+    "deployment.image_signature",
     "deployment.netpol",
     "deployment.netpol_enforced",
     "deployment.roles",
@@ -341,6 +343,7 @@ _DEPLOYMENT_RULE = (
 )
 _SURVEY_RULE = "Vigil's own reading of {sources}, checked 2026-12-02. {rule}"
 _SURVEY_RULE_1204 = _SURVEY_RULE.replace("2026-12-02", "2026-12-04")
+_SURVEY_RULE_1206 = _SURVEY_RULE.replace("2026-12-02", "2026-12-06")
 _PSS = "Kubernetes Pod Security Standards, Restricted profile"
 _SP190 = "NIST SP 800-190 (Application Container Security Guide)"
 _DISA = (
@@ -360,6 +363,22 @@ _DISA_VALUE = _cited(
     clause="SRG-APP-000243-CTR-000595 (V-233127)",
     link=_DISA,
     date_checked="2026-12-02",
+)
+# The DISA item asks for signature verification, which waits on #5144; the release
+# check below compares digests only.
+_DISA_SIGNED = _cited(
+    "dod_it",
+    direction="statement",
+    bound="restricted",
+    cited_value=(
+        "The container platform must be capable of validating that container "
+        "images are signed and that the signature is from a source the "
+        "organization approves"
+    ),
+    source_id="DISA Container Platform SRG (2025-09-10)",
+    clause="SRG-APP-000131-CTR-000285 (V-233065)",
+    link=_DISA.replace("V-233127", "V-233065"),
+    date_checked="2026-12-06",
 )
 _NOT_ENFORCED = "Reads the survey, not the cluster."
 _NSA_K8S = "the NSA/CISA Kubernetes Hardening Guidance (v1.2, August 2022)"
@@ -970,6 +989,26 @@ CHECKS: tuple[ReportCheck, ...] = (
             sources=f"NIST SP 800-53 Rev. 5 SC-7 (Boundary Protection) and CM-7, and {_SP190} 3.4.2",
             rule="Only the console port (6987) and the daemon webhook (8081, where the daemon runs) listen beyond loopback. On start.sh the survey reads the host's listeners on Vigil's own ports and the dependency containers' published ports. On Helm that is the Service type: only the console and webhook Services may be NodePort or LoadBalancer.",
         ),
+    ),
+    ReportCheck(
+        "deployment.release",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE_1206.format(
+            sources="NIST SP 800-53 Rev. 5 SI-7 (Software, Firmware, and Information Integrity), SI-7(1) and CM-14 (Signed Components), and NIST SP 800-190 4.1.5 and 4.2.2",
+            rule="Compose and Helm: every digest a Vigil container runs is the index digest or a platform digest the supplied release list publishes for that image (Compose: the local image's registry digest; Helm: the digests its running pods hold). Only images the list marks as Vigil's are scored, matched by repository. A digest the list does not publish fails and names the image. A list for another version than the survey's, no list, an image not in the list, no registry digest (built from source, or loaded) and no running pod are not checked. start.sh: the checkout is at the list's commit with no local changes. The list is the operator's own upload: this compares against it, and its signature isn't checked yet.",
+        ),
+        (_DISA_SIGNED,),
+    ),
+    ReportCheck(
+        "deployment.image_signature",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE_1206.format(
+            sources="NIST SP 800-53 Rev. 5 SI-7 and CM-14, and NIST SP 800-190 4.1.5",
+            rule="Whether the images and the release list carry a valid signature is not checked: Vigil has no offline signature check yet. No image is called signed here.",
+        ),
+        (_DISA_SIGNED,),
     ),
     ReportCheck(
         "deployment.netpol",
