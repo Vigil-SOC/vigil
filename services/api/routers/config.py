@@ -2635,6 +2635,11 @@ class SiteTelemetry(BaseModel):
     line: int
 
 
+class SiteAgentGrantHolders(BaseModel):
+    field: str
+    identities: list[str] = Field(default_factory=list)
+
+
 class SiteAgentReach(BaseModel):
     """What a declared agent's identities hold on one grant source (#5807)."""
 
@@ -2650,6 +2655,8 @@ class SiteAgentReach(BaseModel):
     fetched_at: Optional[str] = None
     # The fields the source marks as grants, as it states them.
     grants: list[str] = Field(default_factory=list)
+    # Per grant: the field it was read from and the identities holding it.
+    held_by: dict[str, SiteAgentGrantHolders] = Field(default_factory=dict)
     # The parts the source names as not read.
     not_read: list[str] = Field(default_factory=list)
     # Only when the declaration lists grants. Declared, not granted is empty

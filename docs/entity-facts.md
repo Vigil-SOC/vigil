@@ -2,7 +2,7 @@
 
 When triage looks at a finding, Vigil asks the identity provider, the EDR and any system of record bound to answer who its users, hosts and addresses are: name, title, groups, manager, account state, the host's platform and containment, and, from a CMDB such as NetBox, a host's role, tenant and site and the subnet an address sits in. The answers are kept for a short time so the next finding about the same user or host does not ask again. This page says what is fetched, from where, how long it is kept, what you can see of it, and what outlives it.
 
-Facts inform triage. Nothing branches on them: they go into the triage prompt and its stored result, never into a gate, a ceiling or a verdict.
+Facts inform triage. Nothing branches on them: they go into the triage prompt and its stored result, never into a gate, a ceiling or a verdict. The one exception is the fields a fact read marks as `grants`: after a hunt sights a declared agent that lists `grants`, the Distil files each held grant the declaration does not list as one `agent-grant` Finding (#5808). They reach that Finding and nothing else, and are never a gate, a ceiling, a verdict or a closure.
 
 ## Seeing what is held
 

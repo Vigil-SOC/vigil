@@ -136,6 +136,15 @@ or MCP server outside the declaration against the declaration, with numbers:
 "acted as <principal>, not among its declared identities, 14 calls between
 <first> and <last>".
 
+**Reach.** Read the reach of each identity an agent acts as -- its app
+permissions, delegated grants and directory roles -- with the identity tools
+this run holds. Report reach outside the declaration's grants with numbers:
+"holds <grant> as <principal>, not among its declared grants; acted as
+<principal> 14 times between <first> and <last>". Do not file a Finding for
+it: after your run the Distil reads the grants of each declared agent you
+sighted and files each undeclared one, once. When no tool answers for an
+identity, report its reach as unobserved, never as none.
+
 An agent the site does not declare, when the site declares at least one, is
 raised as a Finding by the Distil after your run, once per agent. Report it
 as undeclared, with what you saw it do; do not file a Finding for it.
