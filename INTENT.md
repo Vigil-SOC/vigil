@@ -337,6 +337,50 @@ console source the directory does not declare is dropped, with its
 acceptance. Export first, or write a `sources/<name>.md` for each one you
 keep. While a directory is set, those routes answer 409 naming `sources/`.
 
+### Shipped integrations: `integrations/*.md`
+
+Each `integrations/<id>.md` declares whether one shipped integration is on and
+its non-secret settings. The file stem is the integration's id: a descriptor id
+(`azure-ad`, `splunk`, ...), an instance id (`wazuh-sandbox`), or a catalogue
+server with no descriptor, which takes `enabled` alone. The front matter holds
+only these keys; the body is for people:
+
+```yaml
+---
+enabled: true                 # required: the integration and its MCP servers
+fields:                       # optional; replaces its saved settings when present
+  tenant_id: 2f4c1e9a-...     # non-secret fields its descriptor names
+  client_id: 9b7d03c1-...     # client_secret stays in Settings or the environment
+---
+```
+
+An instance adds `instance_of: <base>` and is created as one a service account
+adds: its base's tool classes and bindings are not copied, so its tools ask
+first. A secret field, an unknown field or id, `instance_of` on a non-instance,
+the audit feed, a `source-` id, a duplicate key or an anchor refuses the whole
+revision with file and line, and the last one stays.
+
+The daemon applies `integrations/` in the same poll to `integrations.applied`.
+Only files whose content changed are considered, so a console switch-off stands
+until a commit changes that file; a removed file leaves its integration as it
+is, no longer managed. A changed file applies unless it moves where a set
+credential goes (a destination field such as a URL, host or tenant, or looser
+TLS trust; a credential in the environment counts as set). That one waits for
+a person holding `integrations.install`, who accepts it in Settings →
+Integrations → Declared integrations (`POST /api/config/integrations/accept`);
+the accept deletes the stored credentials, each with a trail entry, then
+applies. An instance that cannot be created yet (its base not connected) is
+skipped and retried every poll.
+
+While a file manages an integration, a Settings save that switches it on while
+the file says off, or changes a field the file sets, answers 409 naming the
+file and line; so does switching on one of its MCP servers. A switch-off, a row
+re-sent unchanged and a secret always save. The backend and the daemon connect a
+server the file switches on, and drop one it switches off, within about ten
+seconds, with no restart. With
+`VIGIL_INTENT_DIR` unset, the daemon clears the row at start and every
+integration is the console's again. Custom integrations are not declared here.
+
 ## Editing
 
 Change a value here when the intended autonomy changes, and say why in the

@@ -36,6 +36,7 @@ import api, {
 import type { ApiWorkflow } from '../../data/mappers'
 import type { Schema } from '../../services/apiTypes'
 import { loadCustomIntegrations } from '../../config/integrations'
+import { errorText } from '../../shared/errorText'
 import type { LastTest } from './integrationHealth'
 import { notifyAgentModelsChanged } from './modelPrompt'
 import type { IntegrationMetadata } from '../../config/integrationSchema'
@@ -1197,7 +1198,8 @@ export function useMcpServers() {
         fetchAll(false)
         return { ok: true }
       } catch (e) {
-        return { ok: false, error: (e as { message?: string })?.message }
+        // the server's reason, e.g. the 409 naming the integrations/<id>.md that keeps it off
+        return { ok: false, error: errorText(e, 'request failed') }
       }
     },
     [fetchAll],
