@@ -92,7 +92,7 @@ redis>=5.0.0
 bullmq==2.15.0
 
 # Kafka ingestion (optional; only used when KAFKA_ENABLED=true)
-aiokafka>=0.14.0
+aiokafka>=0.15.0
 
 # TAXII threat-intel feed ingestion for the Cloudforce One integration.
 taxii2-client>=2.3.0
