@@ -225,48 +225,56 @@ async def set_enabled(
     return {"id": workflow_id, "enabled": body.enabled}
 
 
-class InsiderLeadsBody(BaseModel):
+class LeadListBody(BaseModel):
     sources: List[str] = Field(default_factory=list, max_length=200)
     rule_names: List[str] = Field(default_factory=list, max_length=200)
     readers: List[str] = Field(default_factory=list, max_length=200)
     teams: List[str] = Field(default_factory=list, max_length=200)
 
 
+class InsiderLeadsBody(LeadListBody):
+    # Absent: the decoy list is left as saved, so an older client never wipes it.
+    decoy: Optional[LeadListBody] = None
+
+
 @router.get("/workflows/threat-hunt/insider-leads")
 async def get_insider_leads():
-    """Which findings are insider leads and who reads the cases they open:
-    ``{sources, rule_names, readers, teams}``. With no source or rule name,
-    automatic start is off."""
+    """Which findings are leads and who reads the cases they open: the insider
+    list's ``{sources, rule_names, readers, teams}`` and the same for the decoy
+    list under ``decoy``. With no source or rule name, that kind is off."""
     from core.workflows.insider_lead import leads
 
-    return leads()
+    return {**leads(), "decoy": leads("decoy")}
 
 
 @router.put("/workflows/threat-hunt/insider-leads", dependencies=_SETTINGS_WRITE)
 async def set_insider_leads(
     body: InsiderLeadsBody, current_user: User = Depends(get_current_user)
 ):
-    """Replace the lead list. Adding anything is a person's own act, not a token's;
-    a list left on needs a reader or team, each checked as for a restricted case."""
+    """Replace the insider list, and the decoy list when ``decoy`` is given.
+    Adding anything is a person's own act, not a token's; a list left on needs a
+    reader or team, each checked as for a restricted case; one matcher is on one
+    kind only. Both rows are checked before either is written."""
     from core.cases.case_readers import ReadersRefused, http_restricter
     from core.storage.unit_of_work import unit_of_work
-    from core.workflows.insider_lead import LeadRefused, save_leads
+    from core.workflows.insider_lead import LeadRefused, save_lists
 
+    rows = {"insider": body.model_dump(exclude={"decoy"})}
+    if body.decoy is not None:
+        rows["decoy"] = body.decoy.model_dump()
     try:
         with unit_of_work() as session:
-            return save_leads(
+            saved = save_lists(
                 session,
                 http_restricter(session, current_user),
                 str(current_user.user_id),
-                body.sources,
-                body.rule_names,
-                body.readers,
-                body.teams,
+                rows,
             )
     except ReadersRefused as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from None
     except LeadRefused as refused:
         raise HTTPException(status_code=refused.status, detail=refused.detail) from None
+    return {**saved["insider"], "decoy": saved["decoy"]}
 
 
 # -----------------------------------------------------------------------------
@@ -425,9 +433,10 @@ async def propose_feed_hunts(limit: int = 200):
 
 @router.get("/workflows/threat-hunt/lead-proposal", dependencies=_CHAT)
 async def propose_lead_hunt(finding_id: str):
-    """An execute body hunting the data movement of each account a finding
-    names, on a restricted case. Read-only; 404 for an unknown finding, 400 for
-    one that names no account."""
+    """An execute body on a restricted case, of the kind the lead list puts the
+    finding on: a decoy finding hunts the agent or account that read the decoy,
+    any other the data movement of each account it names. Read-only; 404 for an
+    unknown finding, 400 for one naming no key its kind can hunt."""
     from core.workflows.insider_lead import LeadRefused, lead_proposal
 
     try:

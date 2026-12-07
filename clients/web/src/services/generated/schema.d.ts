@@ -11478,15 +11478,17 @@ export interface paths {
         };
         /**
          * Get Insider Leads
-         * @description Which findings are insider leads and who reads the cases they open:
-         *     ``{sources, rule_names, readers, teams}``. With no source or rule name,
-         *     automatic start is off.
+         * @description Which findings are leads and who reads the cases they open: the insider
+         *     list's ``{sources, rule_names, readers, teams}`` and the same for the decoy
+         *     list under ``decoy``. With no source or rule name, that kind is off.
          */
         get: operations["get_api_workflows_threat-hunt_insider-leads"];
         /**
          * Set Insider Leads
-         * @description Replace the lead list. Adding anything is a person's own act, not a token's;
-         *     a list left on needs a reader or team, each checked as for a restricted case.
+         * @description Replace the insider list, and the decoy list when ``decoy`` is given.
+         *     Adding anything is a person's own act, not a token's; a list left on needs a
+         *     reader or team, each checked as for a restricted case; one matcher is on one
+         *     kind only. Both rows are checked before either is written.
          */
         put: operations["put_api_workflows_threat-hunt_insider-leads"];
         post?: never;
@@ -11505,9 +11507,10 @@ export interface paths {
         };
         /**
          * Propose Lead Hunt
-         * @description An execute body hunting the data movement of each account a finding
-         *     names, on a restricted case. Read-only; 404 for an unknown finding, 400 for
-         *     one that names no account.
+         * @description An execute body on a restricted case, of the kind the lead list puts the
+         *     finding on: a decoy finding hunts the agent or account that read the decoy,
+         *     any other the data movement of each account it names. Read-only; 404 for an
+         *     unknown finding, 400 for one naming no key its kind can hunt.
          */
         get: operations["get_api_workflows_threat-hunt_lead-proposal"];
         put?: never;
@@ -16489,6 +16492,7 @@ export interface components {
         };
         /** InsiderLeadsBody */
         InsiderLeadsBody: {
+            decoy?: components["schemas"]["LeadListBody"] | null;
             /** Readers */
             readers?: string[];
             /** Rule Names */
@@ -17127,6 +17131,17 @@ export interface components {
             counts: components["schemas"]["LayerCounts"];
             /** Moves */
             moves?: components["schemas"]["LayerMove"][];
+        };
+        /** LeadListBody */
+        LeadListBody: {
+            /** Readers */
+            readers?: string[];
+            /** Rule Names */
+            rule_names?: string[];
+            /** Sources */
+            sources?: string[];
+            /** Teams */
+            teams?: string[];
         };
         /** LedgerCountOut */
         LedgerCountOut: {
