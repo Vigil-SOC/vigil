@@ -10,8 +10,8 @@ from sqlalchemy import text
 
 from core.upgrade.revision import stash_report
 
-revision = "0153_admin_notices"
-down_revision = "0152_internetdata_classes"
+revision = "0154_admin_notices"
+down_revision = "0153_drop_unseen_comment_notices"
 
 
 def upgrade() -> None:

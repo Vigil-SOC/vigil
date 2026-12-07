@@ -23,9 +23,11 @@ from core.webhook_rejections import (
     BAD_TOKEN,
     DISABLED,
     NO_SECRET,
+    PUSH_SOURCE,
     record_rejection,
     rejection_counts,
 )
+from services.daemon.push import PushIntake
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +163,25 @@ class DataPoller:
                 # Support batch or single finding
                 findings = data if isinstance(data, list) else [data]
 
+                # A declared push source's name is Vigil's to set (#5877): the
+                # shared token must not post as one. 400: a retry cannot pass.
+                from core.integrations.http_push.descriptor import is_push_source
+
+                forged = {
+                    s
+                    for f in findings
+                    if isinstance(s := f.get("data_source"), str) and is_push_source(s)
+                }
+                if forged:
+                    reject(request, PUSH_SOURCE, f"sources={sorted(forged)[:10]}")
+                    return web.json_response(
+                        {
+                            "error": "data_source names a push source; post to "
+                            f"/ingest/<source-id> instead: {sorted(forged)[:10]}"
+                        },
+                        status=400,
+                    )
+
                 # Block pushes for a disabled integration: 503 the whole batch so
                 # the connector holds its cursor and retries (nothing dropped; feed
                 # resumes on re-enable). Only registered-but-disabled sources are
@@ -260,8 +281,18 @@ class DataPoller:
         app.router.add_post("/ingest", handle_webhook)
         app.router.add_post("/webhook", handle_webhook)
         app.router.add_get("/health", health_check)
+        # Declared push sources (services/daemon/push.py). The second form
+        # carries the secret in the path, so this server keeps no access log.
+        push = PushIntake(
+            lambda: self._output_queue,
+            on_reject=lambda: self.stats.update(
+                webhook_rejections=rejection_counts("daemon/")
+            ),
+        )
+        app.router.add_post("/ingest/{source}", push.handle)
+        app.router.add_post("/ingest/{source}/{secret}", push.handle)
 
-        runner = web.AppRunner(app)
+        runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         site = web.TCPSite(
             runner, get_settings().daemon_webhook_bind_host, self.config.webhook_port

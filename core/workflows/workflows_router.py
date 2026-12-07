@@ -241,10 +241,12 @@ class InsiderLeadsBody(LeadListBody):
 async def get_insider_leads():
     """Which findings are leads and who reads the cases they open: the insider
     list's ``{sources, rule_names, readers, teams}`` and the same for the decoy
-    list under ``decoy``. With no source or rule name, that kind is off."""
-    from core.workflows.insider_lead import leads
+    list under ``decoy``. With no source or rule name, that kind is off.
+    ``lead_yield`` is, per kind and entry, what its leads came to, read as the
+    caller: an entry they may not see all of is ``not_shown_to_you``."""
+    from core.workflows.insider_lead import lead_yield, leads
 
-    return {**leads(), "decoy": leads("decoy")}
+    return {**leads(), "decoy": leads("decoy"), "lead_yield": lead_yield()}
 
 
 @router.put("/workflows/threat-hunt/insider-leads", dependencies=_SETTINGS_WRITE)

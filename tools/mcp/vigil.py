@@ -764,7 +764,9 @@ def add_case_comment(
         return refused
     try:
         from core.cases.case_collaboration_service import CaseCollaborationService
+        from core.platform.notices import send_notices
 
+        notice_ids: list = []
         with service_session() as session:
             comment = CaseCollaborationService().add_comment(
                 case_id=case_id,
@@ -772,6 +774,7 @@ def add_case_comment(
                 content=content,
                 parent_comment_id=parent_comment_id,
                 session=session,
+                notice_ids=notice_ids,
             )
             if comment is None:
                 return jdump({"error": f"Could not comment on {case_id}"})
@@ -780,6 +783,7 @@ def add_case_comment(
             session.flush()
             payload = CaseCommentSchema.dump(comment)
 
+        send_notices(notice_ids)  # mail only once the comment has committed
         return jdump(
             {
                 "success": True,
@@ -2889,10 +2893,13 @@ def insider_leads() -> str:
     """Which sources and rule names are leads, and the readers and teams of the
     cases they open: the insider list's ``{sources, rule_names, readers, teams}``
     and the same for the decoy list under ``decoy``. With no source or rule name,
-    that kind is off. A person sets it in the console."""
-    from core.workflows.insider_lead import leads
+    that kind is off. A person sets it in the console. ``lead_yield`` is, per
+    kind and entry, how many leads it produced, how their hunts ended and which
+    matching findings started nothing, read as the caller: an entry they may not
+    see all of is ``not_shown_to_you``."""
+    from core.workflows.insider_lead import lead_yield, leads
 
-    return jdump({**leads(), "decoy": leads("decoy")})
+    return jdump({**leads(), "decoy": leads("decoy"), "lead_yield": lead_yield()})
 
 
 @tool("List runs", reads=True)

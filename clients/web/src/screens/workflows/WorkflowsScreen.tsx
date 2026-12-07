@@ -10,7 +10,7 @@ import { Markdown } from '../../shared/Markdown'
 import { type Workflow, type AgentTemplate, type Skill, prettyHandle, skillUsageText } from '../../data/appData'
 import { useWorkflows, useAgents, useAgentMeta, AgentRowsProvider, useSkills, workflowsOffered, modelSource, type Phase } from './useWorkflowsData'
 import { TITLES } from '../../data/data'
-import { approvalsApi, configApi, workflowApi, type InsiderLeads, type LeadList, agentsApi, findingsApi, casesApi, detectionEngineeringApi, type GeneratedDraft, type HuntDetections as HuntDetectionsRead, type ReplayReport } from '../../services/api'
+import { approvalsApi, configApi, workflowApi, type InsiderLeads, type InsiderLeadsRead, type LeadList, type LeadOutcome, type LeadYieldRow, agentsApi, findingsApi, casesApi, detectionEngineeringApi, type GeneratedDraft, type HuntDetections as HuntDetectionsRead, type ReplayReport } from '../../services/api'
 import { HuntDetections } from './HuntDetections'
 import DescribeDialog from './DescribeDialog'
 import WorkflowReaderPane from './WorkflowReaderPane'
@@ -386,6 +386,54 @@ type LeadKind = 'insider' | 'decoy'
 type LeadDraft = { sources: string; rule_names: string; readers: string[]; teams: string[] }
 const toDraft = (l: LeadList): LeadDraft => ({ sources: l.sources.join('\n'), rule_names: l.rule_names.join('\n'), readers: l.readers, teams: l.teams })
 const fromDraft = (d: LeadDraft): LeadList => ({ sources: lines(d.sources), rule_names: lines(d.rule_names), readers: d.readers, teams: d.teams })
+const OUTCOME_WORDS: [LeadOutcome, string][] = [
+  ['proven', 'proven'], ['disproven', 'disproven'], ['inconclusive', 'inconclusive'],
+  ['handed_off', 'handed off'], ['running', 'still running'], ['none', 'no outcome'],
+]
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+/** What each source and rule name of one kind yielded (#5874): leads, how their hunts ended, how
+ *  many a person changed, and matching findings that started nothing. The server decides what the
+ *  caller may see; "Not shown to you" is never a zero. */
+function LeadYield({ rows }: { rows: LeadYieldRow[] }) {
+  if (rows.length === 0) return null
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-[11px] uppercase tracking-[0.06em] text-tx-3">What each entry yielded</span>
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {rows.map((r) => (
+          <li key={`${r.by}:${r.value}`} className="flex min-w-0 flex-col gap-0.5 rounded-[9px] border border-line-soft bg-bg px-3 py-2 text-[12.5px] leading-[1.45]">
+            <span className="min-w-0 break-words text-tx">
+              <span className="text-tx-3">{r.by === 'source' ? 'Source' : 'Rule name'} </span>
+              <span className={r.by === 'source' ? 'font-mono break-all' : ''}>{r.value}</span>
+            </span>
+            {r.shown === 'not_shown_to_you' && <span className="text-tx-3">Not shown to you</span>}
+            {r.shown === 'no_leads' && <span className="text-tx-3">No leads yet</span>}
+            {r.shown === 'counted' && (
+              <span className="text-tx-2">
+                {plural(r.leads.opened + r.leads.joined, 'lead')} ({r.leads.opened} opened, {r.leads.joined} joined)
+                {' · '}{OUTCOME_WORDS.filter(([k]) => r.outcomes[k] > 0).map(([k, w]) => `${r.outcomes[k]} ${w}`).join(', ')}
+                {r.changed > 0 && ` · ${r.changed} changed by a person`}
+              </span>
+            )}
+            {r.shown !== 'not_shown_to_you' && r.not_starts.count > 0 && (
+              <div className="flex flex-col gap-0.5 text-[12px] text-tx-3">
+                <span>{plural(r.not_starts.count, 'matching finding')} started no hunt{r.not_starts.count > r.not_starts.recent.length ? `; the newest ${r.not_starts.recent.length}` : ''}:</span>
+                <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4">
+                  {r.not_starts.recent.map((n, i) => (
+                    <li key={i} className="min-w-0 break-words">
+                      <span className="font-mono">{n.finding_id ?? 'unknown finding'}</span>, {ago(n.at)}: {n.reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
 
 /** The threat-hunt workflow's lead list (#4778, #5872): which findings are insider or decoy leads
  *  and who reads the cases each kind opens. Anyone who can read workflows sees it; automation.write
@@ -394,6 +442,7 @@ function InsiderLeadsPanel() {
   const canWrite = useAuth().hasPermission('automation.write')
   const { names } = useReaderNames()
   const [saved, setSaved] = useState<InsiderLeads | null>(null)
+  const [yields, setYields] = useState<InsiderLeadsRead['lead_yield'] | null>(null)
   const [draft, setDraft] = useState<Record<LeadKind, LeadDraft>>({ insider: toDraft(EMPTY_LIST), decoy: toDraft(EMPTY_LIST) })
   const [loadErr, setLoadErr] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
@@ -404,14 +453,14 @@ function InsiderLeadsPanel() {
   }
   const load = () => {
     setLoadErr(null)
-    workflowApi.insiderLeads().then((r) => take(r.data), (e) => setLoadErr(errMsg(e)))
+    workflowApi.insiderLeads().then((r) => { take(r.data); setYields(r.data.lead_yield) }, (e) => setLoadErr(errMsg(e)))
   }
   useEffect(load, [])
   const save = () => {
     setBusy(true)
     setErr(null)
     workflowApi.setInsiderLeads({ ...fromDraft(draft.insider), decoy: fromDraft(draft.decoy) })
-      .then((r) => take(r.data), (e) => setErr(errMsg(e))).finally(() => setBusy(false))
+      .then(load, (e) => setErr(errMsg(e))).finally(() => setBusy(false))
   }
   const text = (list: string[]) => (list.length ? list.join(', ') : 'None')
   const edit = (kind: LeadKind, patch: Partial<LeadDraft>) => setDraft((d) => ({ ...d, [kind]: { ...d[kind], ...patch } }))
@@ -449,12 +498,16 @@ function InsiderLeadsPanel() {
           Which findings count as insider leads, and who reads the restricted cases they open. With no sources or rule names, automatic start is off.
           A restricted hunt started by hand opens its case to you and these readers. Hunt memory on a restricted case stays with the case’s readers.
         </p>
+        <p className="m-0 text-[12px] leading-[1.45] text-tx-3">
+          Beside each entry is what it yielded, if you read that kind’s cases. Counts start with this release: leads from before it are not counted.
+        </p>
       </div>
       {loadErr && <p role="alert" className="m-0 text-[12px] text-[var(--poor)]">Couldn’t load the lead list: {loadErr} <button className="btn ghost" onClick={load}>Retry</button></p>}
       {!loadErr && !saved && <p className="m-0 text-[12px] text-tx-3">Loading…</p>}
       {saved && (
         <>
           {list('insider')}
+          {yields && <LeadYield rows={yields.insider} />}
           <div className="flex flex-col gap-1 border-t border-line pt-3" role="group" aria-labelledby="decoy-leads-title">
             <h3 id="decoy-leads-title" className="m-0 text-[13px] leading-[1.35] text-tx" style={{ fontWeight: 650 }}>Decoy leads</h3>
             <p className="m-0 text-[12px] leading-[1.45] text-tx-3">
@@ -467,6 +520,7 @@ function InsiderLeadsPanel() {
             </ul>
           </div>
           {list('decoy')}
+          {yields && <LeadYield rows={yields.decoy} />}
           {!canWrite && <p className="m-0 text-[12.5px] text-tx-3">Changing this needs automation.write.</p>}
           {canWrite && (
             <>

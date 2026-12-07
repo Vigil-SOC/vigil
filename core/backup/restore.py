@@ -1379,9 +1379,10 @@ def _settle_restored(
     if from_env and new_secret:
         lines.append(
             "the new JWT_SECRET_KEY is in "
-            f"{EncryptedFileBackend(data_dir=vigil_path()).secrets_path}; clear or "
-            "replace JWT_SECRET_KEY in the environment Compose reads before `up`, "
-            "because an environment value outranks secrets.enc"
+            f"{EncryptedFileBackend(data_dir=vigil_path()).secrets_path} (the State "
+            "Directory); remove JWT_SECRET_KEY from the environment the app "
+            "starts with (the Compose environment, or the Secret on Helm, before "
+            "`helm rollback`), because an environment value outranks secrets.enc"
         )
     return lines
 

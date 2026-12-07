@@ -456,3 +456,248 @@ def save_leads(
         "teams": teams,
     }
     return save_lists(session, actor, user_id, {kind: row})[kind]
+
+
+# ---------------------------------------------------------------------------
+# What each entry yielded (#5874)
+# ---------------------------------------------------------------------------
+
+# How a lead's hunts ended; ``none`` is a lead whose runs left no outcome (failed,
+# stopped, or never ran).
+OUTCOMES = ("proven", "disproven", "inconclusive", "handed_off", "running", "none")
+NOT_STARTS_SHOWN = 5
+
+
+def _is_reader(kind: str, row: Dict[str, List[str]]) -> bool:
+    """A current reader of ``kind``: named on it, on one of its teams, or the
+    built-in reader. No person reads every restricted Case."""
+    from core.auth.permissions import current_case_reader, teams_of
+
+    reader = current_case_reader()
+    if reader.builtin:
+        return True
+    if not reader.principal_id:
+        return False
+    if reader.principal_id in row["readers"]:
+        return True
+    held = (
+        reader.team_ids
+        if reader.team_ids is not None
+        else teams_of(reader.principal_id)
+    )
+    return any(t in held for t in row["teams"])
+
+
+def _fold(by: Any, value: Any) -> Tuple[str, str]:
+    value = str(value or "")
+    return str(by or ""), value.lower() if by == "rule_name" else value
+
+
+def _case_outcomes(
+    session: Any, case_ids: Sequence[str]
+) -> Dict[str, Tuple[str, bool]]:
+    """``case_id -> (outcome, changed)``: a hunt still going, or assigned and not
+    yet launched, is ``running``, else the newest hunt check's outcome (``hunt_coverage._checks``), else ``none``.
+    ``changed`` is a person's entry after an agent's on the same key."""
+    from sqlalchemy import String, and_, cast, or_, select
+
+    from core.memory.hunt_coverage import _checks
+    from core.storage.models import Investigation, WorkflowRun
+    from core.storage.models.episodic import EpisodicCoverageEntry as E
+    from core.storage.models.workflow import LIVE_INVESTIGATION_STATUSES
+    from core.workflows.workflow_run_service import IN_FLIGHT_STATUSES
+
+    if not case_ids:
+        return {}
+    run_case = WorkflowRun.trigger_context["case_id"].astext
+    # A run going, or a hunt the daemon has assigned but not yet launched.
+    running = set(
+        session.scalars(
+            select(run_case).where(
+                run_case.in_(case_ids), WorkflowRun.status.in_(IN_FLIGHT_STATUSES)
+            )
+        )
+    ) | set(
+        session.scalars(
+            select(Investigation.case_id).where(
+                Investigation.case_id.in_(case_ids),
+                Investigation.status.in_(LIVE_INVESTIGATION_STATUSES),
+            )
+        )
+    )
+    # A hunt entry's Case is its run's, as the daemon's lead attachment reads it;
+    # a Case entry names its Case.
+    entries: Dict[str, List[Any]] = {c: [] for c in case_ids}
+    for entry, run in session.execute(
+        select(E, run_case)
+        .outerjoin(WorkflowRun, WorkflowRun.run_id == cast(E.run_id, String))
+        .where(
+            or_(
+                run_case.in_(case_ids),
+                and_(E.investigation_kind == "case", E.investigation_id.in_(case_ids)),
+            )
+        )
+        .order_by(E.concluded_at.desc(), E.id.desc())
+    ):
+        entries[run or entry.investigation_id].append(entry)
+    out: Dict[str, Tuple[str, bool]] = {}
+    for case_id, rows in entries.items():
+        checks = _checks(
+            [e for e in rows if e.investigation_kind == "hunt" and e.outcome]
+        )
+        outcome = (
+            "running"
+            if case_id in running
+            else (checks[0].outcome if checks else "none")
+        )
+        agent_at: Dict[str, Any] = {}
+        for e in reversed(rows):  # oldest first
+            if e.trust == "agent":
+                agent_at.setdefault(e.key, e.concluded_at)
+        changed = any(
+            e.trust == "analyst"
+            and e.key in agent_at
+            and e.concluded_at > agent_at[e.key]
+            for e in rows
+        )
+        out[case_id] = (outcome, changed)
+    return out
+
+
+def _not_starts(session: Any, kinds: Sequence[str]) -> Dict[Tuple[str, str, str], Dict]:
+    """``(kind, by, folded value) -> {count, recent}``: intake rows whose lead
+    started no hunt, newest ``NOT_STARTS_SHOWN`` per entry with the reason."""
+    from sqlalchemy import func, select
+
+    from core.storage.models import IntakeTrigger as T
+
+    lead = T.payload["lead"]
+    entry = (lead["kind"].astext, lead["by"].astext, lead["value"].astext)
+    ranked = (
+        select(
+            entry[0].label("kind"),
+            entry[1].label("by"),
+            entry[2].label("value"),
+            T.finding_id,
+            lead["not_started"].astext.label("reason"),
+            T.created_at,
+            func.row_number()
+            .over(partition_by=entry, order_by=(T.created_at.desc(), T.id.desc()))
+            .label("n"),
+            func.count().over(partition_by=entry).label("total"),
+        )
+        .where(lead["not_started"].astext.isnot(None), entry[0].in_(kinds))
+        .subquery()
+    )
+    out: Dict[Tuple[str, str, str], Dict] = {}
+    for row in session.execute(
+        select(ranked).where(ranked.c.n <= NOT_STARTS_SHOWN).order_by(ranked.c.n)
+    ).mappings():
+        key = (row["kind"], *_fold(row["by"], row["value"]))
+        held = out.setdefault(key, {"count": 0, "recent": []})
+        if row["n"] == 1:
+            held["count"] += row["total"]
+        at = row["created_at"]
+        held["recent"].append(
+            {
+                "finding_id": row["finding_id"],
+                "reason": row["reason"],
+                "at": at.isoformat() + "Z" if at else None,  # stored as naive UTC
+            }
+        )
+    # Rule names differing only in case fold into one entry: newest first again.
+    for held in out.values():
+        held["recent"].sort(key=lambda r: r["at"] or "", reverse=True)
+        del held["recent"][NOT_STARTS_SHOWN:]
+    return out
+
+
+def _hidden(by: str, value: str) -> Dict[str, Any]:
+    return {"by": by, "value": value, "shown": "not_shown_to_you"}
+
+
+def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
+    """Per kind, one row per source and rule name on its list, read as the caller
+    (#5863 decision 9). ``shown`` is ``not_shown_to_you`` for every entry of a
+    kind the caller is not a current reader of, and for an entry with any lead
+    Case they cannot read; ``no_leads`` when no Case carries the entry; else
+    ``counted`` with ``leads`` (opened, joined), ``outcomes`` per lead (one of
+    ``OUTCOMES``), ``changed`` (leads a person later changed) and ``not_starts``
+    (matching findings that started no hunt: count and the newest few). Counts
+    start with the release that writes ``lead`` Case activity entries."""
+    from sqlalchemy import select
+
+    from core.auth.permissions import case_read_clause
+    from core.storage.models import Case
+    from core.storage.unit_of_work import unit_of_work
+
+    rows = {kind: leads(kind) for kind in LIST_KEYS}
+    entries = {
+        kind: [("rule_name", v) for v in row["rule_names"]]
+        + [("source", v) for v in row["sources"]]
+        for kind, row in rows.items()
+    }
+    readable_kinds = [k for k, row in rows.items() if entries[k] and _is_reader(k, row)]
+    out: Dict[str, List[Dict[str, Any]]] = {
+        kind: [_hidden(by, v) for by, v in entries[kind]] for kind in LIST_KEYS
+    }
+    if not readable_kinds:
+        return out
+    with unit_of_work() as session:
+        # Every lead entry on every Case, each flagged readable to the caller.
+        found: Dict[Tuple[str, str, str], List[Tuple[str, bool, bool]]] = {}
+        for case_id, activities, readable in session.execute(
+            select(
+                Case.case_id, Case.activities, case_read_clause().label("readable")
+            ).where(Case.activities.contains([{"activity_type": "lead"}]))
+        ):
+            for a in activities or []:
+                if not isinstance(a, dict) or a.get("activity_type") != "lead":
+                    continue
+                d = a.get("details")
+                d = d if isinstance(d, dict) else {}
+                key = (d.get("kind") or "insider", *_fold(d.get("by"), d.get("value")))
+                found.setdefault(key, []).append(
+                    (case_id, bool(readable), bool(d.get("joined")))
+                )
+        wanted = {
+            (kind, *_fold(by, v)) for kind in readable_kinds for by, v in entries[kind]
+        }
+        cases = sorted(
+            {
+                c
+                for key, held in found.items()
+                if key in wanted and all(r for _, r, _ in held)
+                for c, _, _ in held
+            }
+        )
+        outcomes = _case_outcomes(session, cases)
+        not_starts = _not_starts(session, readable_kinds)
+    for kind in readable_kinds:
+        shown = []
+        for by, value in entries[kind]:
+            key = (kind, *_fold(by, value))
+            held = found.get(key, [])
+            if not all(r for _, r, _ in held):
+                shown.append(_hidden(by, value))
+                continue
+            tally = {o: 0 for o in OUTCOMES}
+            changed = 0
+            for case_id, _, _ in held:
+                outcome, person = outcomes.get(case_id, ("none", False))
+                tally[outcome] += 1
+                changed += person
+            joined = sum(j for _, _, j in held)
+            shown.append(
+                {
+                    "by": by,
+                    "value": value,
+                    "shown": "counted" if held else "no_leads",
+                    "leads": {"opened": len(held) - joined, "joined": joined},
+                    "outcomes": tally,
+                    "changed": changed,
+                    "not_starts": not_starts.get(key, {"count": 0, "recent": []}),
+                }
+            )
+        out[kind] = shown
+    return out

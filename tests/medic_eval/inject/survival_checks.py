@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass, field
 
 from services.medic.app.heartbeat import STALE_AFTER_S
+from services.medic_gateway.session import TOKEN_RETRY
 from tests.medic_eval.inject.stack import Stack
 
 # Longer than STALE_AFTER_S, so a dead Medic would show as a stale heartbeat.
@@ -56,9 +57,13 @@ else:
     print("null")
 """
 # What an admin's Disable plus the sign-out-everywhere the backend does on a role or
-# email change or a delete: the account is off and its open sign-ins end.
+# email change or a delete: the account is off and its open sign-ins end. Not the
+# Deactivate route: it also revokes the gateway's API token for good, which a
+# reactivation can't give back. Sign-ins live in the database since #4185, so the
+# process opens it first, as `core.auth.service_account` does.
 SIGN_OUT = (
-    "import sys; from core.auth import sign_ins; "
+    "import sys; from core.auth import sign_ins; from core.storage.connection import get_db_manager; "
+    "m = get_db_manager(); m.engine is None and m.initialize(); "
     "sign_ins.end_all_for_user(sys.argv[1], sign_ins.ACCOUNT_CHANGED)"
 )
 # Refused whatever the Viewer session's state: every write, and reads off the list.
@@ -209,8 +214,16 @@ def check_viewer_revoked(s: Stack) -> dict:
     name = (s.secrets_dir / "viewer_username").read_text().strip()
     refused = lambda: [gateway(s, m, p)[0] for m, p in REFUSED]  # noqa: E731
     state = lambda: json.loads(gateway(s, "GET", "/_gw/status")[1])["state"]  # noqa: E731
+    # The outages before this check can leave the gateway on a refused token (Redis down
+    # fails closed): it isn't tried again for TOKEN_RETRY, and the state moves only when
+    # Medic's next read asks for a token. So wait for ok, as long as that takes.
+    status = lambda: gateway(s, "GET", "/_gw/status")[1]  # noqa: E731
+    try:
+        s.wait(state, lambda v: v == "ok", timeout=TOKEN_RETRY + 120)
+    except AssertionError:
+        raise AssertionError(f"the gateway's session isn't ok before the revocation: {status()}") from None
     before, held, probes = snapshot(s), incidents(s), refused()
-    assert before and state() == "ok", "the gateway's session isn't ok before the revocation"
+    assert before, "Medic's snapshot couldn't be read before the revocation"
     assert all(c and not 200 <= c < 300 for c in probes), f"a non-read path answered: {probes}"
     s.sql(f"UPDATE users SET is_active = false WHERE username = '{name}'")
     try:
