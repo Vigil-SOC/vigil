@@ -52,6 +52,8 @@ from core.integrations.declared import (
     integrations_view,
 )
 from core.integrations.extension import session_service as extension_sessions
+from core.integrations.http_push.descriptor import HTTP_PUSH
+from core.integrations.http_push.fields import field_refusal
 from core.integrations.integration_bridge_service import (
     INSTANCE_OF,
     MAX_TOOL_NAME,
@@ -1595,6 +1597,12 @@ def set_integrations_config(
                 )
                 if reason:
                     raise HTTPException(status_code=400, detail=reason)
+        if HTTP_PUSH.id in (integration_id, base_of(integration_id)):
+            for field, value in (raw_config or {}).items():
+                if why := field_refusal(field, value):
+                    raise HTTPException(
+                        status_code=400, detail=f"HTTP Push: {field} {why}."
+                    )
         missing = credentials_to_resupply(
             integration_id, stored.get("config") or {}, raw_config or {}
         )

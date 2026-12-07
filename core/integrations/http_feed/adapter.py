@@ -78,6 +78,75 @@ def _mitre(value: Any) -> Tuple[bool, Dict[str, Any]]:
     return False, {}
 
 
+def feed_finding(
+    rec: Any, prefix: str, instance: Optional[str], data_source: str
+) -> Optional[Dict[str, Any]]:
+    """One contract-1 record as a finding, or None when it breaks the contract.
+
+    Shared by the polled feed (``feed-``) and push sources (``push-``): Vigil
+    sets ``data_source`` and builds the finding id under ``prefix``.
+    """
+    if not isinstance(rec, dict):
+        return None
+    feed_id, ts = rec.get("id"), rec.get("timestamp")
+    if not isinstance(feed_id, str) or not feed_id.strip() or len(feed_id) > MAX_ID:
+        return None
+    if not isinstance(ts, str) or parse_alert_time(ts) is None:
+        return None
+    ok_t, title = _text(rec.get("title"), TITLE_MAX)
+    ok_d, description = _text(rec.get("description"), DESCRIPTION_MAX)
+    severity = rec.get("severity")
+    if severity is not None:
+        if not isinstance(severity, str) or severity.lower() not in SEVERITIES:
+            return None
+        severity = severity.lower()
+    score = rec.get("anomaly_score")
+    if score is not None and not (_number(score) and 0 <= score <= 1):
+        return None
+    ok_m, mitre = _mitre(rec.get("mitre_predictions"))
+    context, links = rec.get("entity_context"), rec.get("evidence_links")
+    if not (ok_t and ok_d and ok_m):
+        return None
+    if context is not None and not isinstance(context, dict):
+        return None
+    if links is not None and not isinstance(links, list):
+        return None
+
+    context = dict(context or {})
+    # Vigil computes the digest; a feed's own is never trusted.
+    context.pop("netflow_digest", None)
+    evidence = rec.get("source_evidence", context.pop("source_evidence", None))
+    if evidence is not None:
+        if isinstance(evidence, dict) and "status" not in evidence:
+            evidence = {**evidence, "status": "available"}
+        envelope, digest = evidence_with_digest(evidence)
+        context["source_evidence"] = envelope  # invalid is kept as invalid
+        if digest is not None:
+            context["netflow_digest"] = digest
+            title = title or netflow_describe.title(digest, None, None)
+            description = description or netflow_describe.description(
+                digest, None, None
+            )
+
+    feed_id = feed_id.strip()
+    # On the base row an id led by "<label>-" would read as an instance's
+    # (feed-alpha-1); "_" never starts a label, so the two cannot collide.
+    local = f"_{feed_id}" if not instance and _LABEL_LED.match(feed_id) else feed_id
+    return {
+        "finding_id": fit_id(instance_prefix(prefix, instance), local, FINDING_ID_MAX),
+        "external_id": feed_id,
+        "data_source": data_source,
+        "timestamp": ts,
+        "severity": severity,
+        "title": title,
+        "description": description,
+        "anomaly_score": score,
+        "mitre_predictions": mitre,
+        "entity_context": context,
+        "evidence_links": links,
+    }
+
+
 class HTTPFeedAdapter:
     def __init__(self, instance: Optional[str] = None) -> None:
         self._instance = instance
@@ -152,74 +221,6 @@ class HTTPFeedAdapter:
             raise FeedError("has_more must be a boolean")
         return page
 
-    def _finding(self, rec: Any) -> Optional[Dict[str, Any]]:
-        """One feed record as a finding, or None when it breaks the contract."""
-        if not isinstance(rec, dict):
-            return None
-        feed_id, ts = rec.get("id"), rec.get("timestamp")
-        if not isinstance(feed_id, str) or not feed_id.strip() or len(feed_id) > MAX_ID:
-            return None
-        if not isinstance(ts, str) or parse_alert_time(ts) is None:
-            return None
-        ok_t, title = _text(rec.get("title"), TITLE_MAX)
-        ok_d, description = _text(rec.get("description"), DESCRIPTION_MAX)
-        severity = rec.get("severity")
-        if severity is not None:
-            if not isinstance(severity, str) or severity.lower() not in SEVERITIES:
-                return None
-            severity = severity.lower()
-        score = rec.get("anomaly_score")
-        if score is not None and not (_number(score) and 0 <= score <= 1):
-            return None
-        ok_m, mitre = _mitre(rec.get("mitre_predictions"))
-        context, links = rec.get("entity_context"), rec.get("evidence_links")
-        if not (ok_t and ok_d and ok_m):
-            return None
-        if context is not None and not isinstance(context, dict):
-            return None
-        if links is not None and not isinstance(links, list):
-            return None
-
-        context = dict(context or {})
-        # Vigil computes the digest; a feed's own is never trusted.
-        context.pop("netflow_digest", None)
-        evidence = rec.get("source_evidence", context.pop("source_evidence", None))
-        if evidence is not None:
-            if isinstance(evidence, dict) and "status" not in evidence:
-                evidence = {**evidence, "status": "available"}
-            envelope, digest = evidence_with_digest(evidence)
-            context["source_evidence"] = envelope  # invalid is kept as invalid
-            if digest is not None:
-                context["netflow_digest"] = digest
-                title = title or netflow_describe.title(digest, None, None)
-                description = description or netflow_describe.description(
-                    digest, None, None
-                )
-
-        feed_id = feed_id.strip()
-        # On the base row an id led by "<label>-" would read as an instance's
-        # (feed-alpha-1); "_" never starts a label, so the two cannot collide.
-        local = (
-            f"_{feed_id}"
-            if not self._instance and _LABEL_LED.match(feed_id)
-            else feed_id
-        )
-        return {
-            "finding_id": fit_id(
-                instance_prefix("feed-", self._instance), local, FINDING_ID_MAX
-            ),
-            "external_id": feed_id,
-            "data_source": self.name,
-            "timestamp": ts,
-            "severity": severity,
-            "title": title,
-            "description": description,
-            "anomaly_score": score,
-            "mitre_predictions": mitre,
-            "entity_context": context,
-            "evidence_links": links,
-        }
-
     async def fetch(self, *, cursor: Dict[str, Any], max_items: int) -> FetchResult:
         # Config and store reads, and the URL's one DNS check, are blocking.
         config, url, proxy = await asyncio.to_thread(self._settings)
@@ -249,7 +250,7 @@ class HTTPFeedAdapter:
                 page = await self._page(client, url, stored, limit)
                 for rec in page["findings"]:
                     try:
-                        finding = self._finding(rec)
+                        finding = feed_finding(rec, "feed-", self._instance, self.name)
                     except Exception:  # noqa: BLE001 - one record never fails the page
                         finding = None
                     if finding is None:
