@@ -382,7 +382,8 @@ jobs:
             kubectl -n vigil exec "$api" -- cat /var/lib/vigil/backup_status.json > "$WORK/backup_status.json" 2>/dev/null && break
             sleep 5
           done
-          cat "$WORK/backup_status.json" || die "1: backup_status.json never appeared in the State Directory (read from $api)"
+          [[ -s $WORK/backup_status.json ]] || die "1: backup_status.json never appeared in the State Directory (read from $api)"
+          cat "$WORK/backup_status.json"
           when=$(jq -r .last_success_at "$WORK/backup_status.json")
           snap=$(jq -r .snapshot_id "$WORK/backup_status.json")
           # A verified scheduled snapshot, in the repository on its own claim.
