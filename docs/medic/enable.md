@@ -1,6 +1,8 @@
 # Turning Medic on
 
-Medic (the System Watcher) watches this install's own health. On Compose and Helm it can restart soc-daemon: when a `medic.admin` clicks Run fix, or, on Compose, on its own once a `medic.admin` has raised the dead-daemon fix type to L2. It changes nothing else in Vigil (see [What Medic can change](#what-medic-can-change)). Medic itself connects to nothing outside the install; Vigil's backend emails Medic's notices to `medic.admin` holders where the site has set up mail. It is **off by default** on every install shape.
+Medic (the System Watcher) watches this install's own health. On Compose and Helm it can restart soc-daemon: when a `medic.admin` clicks Run fix, or, on Compose, on its own once a `medic.admin` has raised the dead-daemon fix type to L2. It changes nothing else in Vigil (see [What Medic can change](#what-medic-can-change)). It is **off by default** on every install shape.
+
+What Medic reads, keeps and sends, and how to delete it, is on [What Medic reads, keeps and sends](data-handling.md). This page is the setup.
 
 `VIGIL_MEDIC_ENABLED` is the master switch everywhere (Helm: `medic.enabled`). Medic exits at start when the switch is false. The backend reads the same switch, so the console shows a Medic you turned off as **Off**, not **Down**. Only `true`, `1`, `yes` or `on` turn it on. Anything else counts as off.
 
@@ -89,7 +91,7 @@ To rotate the token and API key, run `scripts/medic/enable-compose.sh --rotate`.
 
 **After a restore.** A database restored from before the token was minted doesn't know it, and a restore from before the move brings the password back. Mint again: delete `medic_gateway_token` from the secrets directory and re-run `scripts/medic/enable-compose.sh` (or run it with `--rotate`, which also rotates the API key).
 
-To turn Medic off, delete `compose.env` (that file is what makes `start.sh` and the console add Medic's overlay), then run `up` without Medic's files. The backend then reads the switch as false and shows **Off**. Medic's volume and data stay.
+To turn Medic off, delete `compose.env` (that file is what makes `start.sh` and the console add Medic's overlay), then run `up` without Medic's files. The backend then reads the switch as false and shows **Off**. Medic's volume and data stay; [Deleting it](data-handling.md#deleting-it) says how to remove them.
 
 ## Helm (PROVISIONAL)
 
@@ -126,11 +128,11 @@ The gateway reads its API token from the Secret `<release>-medic-gateway-token` 
 
 ## Host-native (`start.sh`)
 
-Host-native Medic is opt-in only. It can reach the backend, Redis and Bifrost on loopback, so it doesn't meet the isolation rule (K1 T-14). `./start.sh -d` prints that warning every time Medic is on.
+Host-native Medic is opt-in only. It can reach the backend, Redis and Bifrost on loopback, so it doesn't meet the isolation rule. `./start.sh -d` prints that warning every time Medic is on.
 
 **Before you start, check the host:**
 
-- **Not under DEV_MODE.** With `DEV_MODE` on, every backend request is an admin with no login, so `./start.sh -d` refuses to start Medic (K1 T-37) and says so. Vigil itself still starts.
+- **Not under DEV_MODE.** With `DEV_MODE` on, every backend request is an admin with no login, so `./start.sh -d` refuses to start Medic and says so. Vigil itself still starts.
 - **A supported OS.** Medic builds its own venv from `services/medic/uv.lock`. Its regex library (`google-re2`) ships prebuilt wheels only for **glibc 2.28 or later** (RHEL 8, Debian 10, Ubuntu 20.04 and later; the locked wheels are tagged `manylinux_2_27` x86_64 and `manylinux_2_26` aarch64) and **macOS 13 or later**, Python 3.12. There are no musl (Alpine) wheels. Elsewhere `uv` falls back to building from source, which needs a C++ compiler and the RE2/Abseil headers, and Medic usually doesn't start ("building its venv … failed").
 - **`./start.sh -d`, not foreground.** Only daemon mode runs Medic's restart loop.
 
@@ -150,7 +152,7 @@ Host-native Medic is opt-in only. It can reach the backend, Redis and Bifrost on
 
    On macOS the user is created with `dscl` instead (a hidden user and group with a free id below 500, shell `/usr/bin/false`, home `/var/empty`), and the data directory is `/Library/Application Support/vigil-medic`. Use the block `start.sh` prints: it picks the free id on your machine, and it skips the user lines if `vigil-medic` already exists, so an existing user is never re-numbered.
 
-   The sudo rule lets `<you>` run exactly one program as `vigil-medic`: Medic's restart loop. It also means that anyone who controls `<you>` can act as `vigil-medic` (disclosed in K4).
+   The sudo rule lets `<you>` run exactly one program as `vigil-medic`: Medic's restart loop. It also means that anyone who controls `<you>` can act as `vigil-medic` (see [Limits](data-handling.md#limits)).
 3. Run `./start.sh -d` again. Before starting Medic it checks, as `vigil-medic`, that Medic can't read Vigil's secrets: `~/.vigil/master.key`, `secrets.enc`, `jwt_secret` and the repo `.env`. If it can read any of them, Medic isn't started and the exact fix is printed, for example:
 
    ```
