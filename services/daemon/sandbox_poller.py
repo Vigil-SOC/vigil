@@ -21,6 +21,7 @@ from typing import Any, Dict, Optional
 import httpx
 
 from core.config import get_integration_config, get_settings
+from core.integrations.hybrid_analysis import API as HYBRID_API
 from core.secrets import get_secret
 from core.time import utcnow
 from services.daemon.vendor_errors import (
@@ -239,7 +240,7 @@ class SandboxPoller:
             return None
         resp = await asyncio.to_thread(
             httpx.get,
-            f"https://www.hybrid-analysis.com/api/v2/report/{task_id}/summary",
+            f"{HYBRID_API}/report/{task_id}/summary",
             headers={"api-key": api_key, "User-Agent": "Falcon Sandbox"},
             timeout=30,
             follow_redirects=True,
