@@ -18,7 +18,7 @@ from sqlalchemy import exists, func, select
 
 from core.auth import tool_principal
 from core.auth.current_user import get_current_user
-from core.auth.permissions import permission_gate
+from core.auth.permissions import RUN_CONTENT_GATES, permission_gate
 from core.response.ceiling import stop_ceiling
 from core.routing import Auth, RouterMeta
 from core.storage.config_service import get_config_service
@@ -45,6 +45,8 @@ logger = logging.getLogger(__name__)
 # disabling it ai_autonomy.stop, both with that read. Kill is only the ceiling
 # gate. Wiping investigations is platform.
 _AREA_READ = [permission_gate("automation.read")]
+# An investigation's record holds the findings it was started on and what it read.
+_INVESTIGATION_READ = [*_AREA_READ, *RUN_CONTENT_GATES]
 _ENABLE = [permission_gate("ai_autonomy.write"), *_AREA_READ]
 _DISABLE = [permission_gate("ai_autonomy.stop"), *_AREA_READ]
 _PLATFORM_WRITE = [permission_gate("platform.write"), *_AREA_READ]
@@ -348,7 +350,7 @@ async def purge_investigations(
 # ---- Investigations ----
 
 
-@router.get("/investigations", dependencies=_AREA_READ)
+@router.get("/investigations", dependencies=_INVESTIGATION_READ)
 def list_investigations(status: Optional[str] = Query(None)):
     """List all investigations with optional status filter."""
     orch = _get_orchestrator()
@@ -362,7 +364,7 @@ def list_investigations(status: Optional[str] = Query(None)):
     }
 
 
-@router.get("/investigations/{investigation_id}", dependencies=_AREA_READ)
+@router.get("/investigations/{investigation_id}", dependencies=_INVESTIGATION_READ)
 def get_investigation(investigation_id: str):
     """Get detailed information about a specific investigation."""
     _require_readable(investigation_id)
@@ -388,7 +390,7 @@ def get_investigation(investigation_id: str):
 
 @router.get(
     "/investigations/{investigation_id}/files/{filename:path}",
-    dependencies=_AREA_READ,
+    dependencies=_INVESTIGATION_READ,
 )
 def get_investigation_file(investigation_id: str, filename: str):
     """Read a file from an investigation's working directory."""
@@ -783,7 +785,8 @@ def _assemble_chain_of_custody(investigation_id: str) -> Dict[str, Any]:
 
 
 @router.get(
-    "/investigations/{investigation_id}/chain-of-custody", dependencies=_AREA_READ
+    "/investigations/{investigation_id}/chain-of-custody",
+    dependencies=_INVESTIGATION_READ,
 )
 def get_chain_of_custody(investigation_id: str):
     """Return a unified audit document for an investigation.
@@ -794,7 +797,9 @@ def get_chain_of_custody(investigation_id: str):
     return _assemble_chain_of_custody(investigation_id)
 
 
-@router.get("/investigations/{investigation_id}/export", dependencies=_AREA_READ)
+@router.get(
+    "/investigations/{investigation_id}/export", dependencies=_INVESTIGATION_READ
+)
 def export_investigation(investigation_id: str):
     """Export the complete chain-of-custody package as a downloadable JSON file."""
     payload = _assemble_chain_of_custody(investigation_id)
