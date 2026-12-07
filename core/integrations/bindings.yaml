@@ -210,7 +210,7 @@ netbox:
       # page (the server's most), read as Entity Keys and never stored.
       list:
         calls:
-          - args: &nb_list {object_type: dcim.device, filters: {}, fields: [name, primary_ip4, primary_ip6]}
+          - args: &nb_list {object_type: dcim.device, filters: {}, fields: [name, primary_ip4, primary_ip6, role]}
           - args: {<<: *nb_list, object_type: virtualization.virtualmachine}
         page: {limit: limit, offset: offset, size: 100}
         rows: results
@@ -218,6 +218,8 @@ netbox:
         names: name
         # Given with the mask, read without it.
         addresses: [primary_ip4.address, primary_ip6.address]
+        # Compared with the declared roles (#5840), then dropped with the keys.
+        role: role.name
 
 # Sandboxes, split by question. Reads only: no submit tool is bound.
 cape-sandbox:

@@ -2,7 +2,9 @@
 
 - A named case the caller can't read is not found, as one that isn't there.
 - ``restricted``: a named case must already be restricted; with none, a new case
-  is opened restricted to the starter and the insider lead readers (#4778). The open case already holding the finding
+  is opened restricted to the starter and the lead readers of the kind the
+  finding's list entry is, insider when on none (#4778, #5872), and a finding on
+  an entry gets the ``lead`` activity entry. The open case already holding the finding
   is never used, so a restricted run's notes don't land where anyone can read them.
 - Otherwise, with none: the newest not-closed case holding the finding, else a new one.
 
@@ -93,24 +95,29 @@ def check_finding_open(finding_id: str) -> None:
             )
 
 
-def _readers(restricter: Callable[[Any], Any]) -> Tuple[list, list]:
-    """The new case's lists: the starter, plus the insider lead readers and teams
-    (#4778). A reader or team gone since the list was written is left off."""
+def _readers(
+    restricter: Callable[[Any], Any], finding: Dict[str, Any]
+) -> Tuple[list, list, Optional[Dict[str, str]]]:
+    """The new case's lists: the starter, plus the lead readers and teams of the
+    kind the finding's list entry is, insider when it is on none (#4778, #5863
+    decision 10), and that entry. A reader or team gone since the list was
+    written is left off."""
     from sqlalchemy import select
 
     from core.cases import case_readers
     from core.storage.models import Team
     from core.storage.unit_of_work import unit_of_work
-    from core.workflows.insider_lead import configured_readers
+    from core.workflows.insider_lead import configured_readers, lead_entry
 
     if _data().is_demo_mode():
         raise StartRefused(409, "Demo cases can't be restricted")
-    configured, team_ids = configured_readers()
+    entry = lead_entry(finding) if finding else None
+    configured, team_ids = configured_readers(entry["kind"] if entry else "insider")
     try:
         with unit_of_work() as session:
             actor = restricter(session)
             if not configured and not team_ids:
-                return case_readers.readers_for_new_case(session, None, actor)
+                return (*case_readers.readers_for_new_case(session, None, actor), entry)
             names = case_readers._checked(
                 session,
                 [*case_readers.default_readers(session, None, actor), *configured],
@@ -129,7 +136,7 @@ def _readers(restricter: Callable[[Any], Any]) -> Tuple[list, list]:
             ]
             if not names and not teams:
                 raise case_readers.ReadersRefused(case_readers.NAME_ONE)
-            return names, [t for t in team_ids if t in teams]
+            return names, [t for t in team_ids if t in teams], entry
     except case_readers.ReadersRefused as exc:
         raise StartRefused(exc.status_code, exc.message) from None
 
@@ -151,15 +158,23 @@ def case_for_start(
         check_named(case_id, restricted)
         return case_id, None
 
-    readers = reader_teams = None
-    if restricted:
-        readers, reader_teams = _readers(restricter)
+    readers = reader_teams = entry = None
     finding_id = parameters.get("finding_id")
+    if restricted:
+        try:
+            finding = (_data().get_finding(finding_id) if finding_id else None) or {}
+        except Exception:
+            logger.exception(
+                "could not read finding %s for a restricted start", finding_id
+            )
+            raise StartRefused(500, "Could not open a case for this run") from None
+        readers, reader_teams, entry = _readers(restricter, finding)
     try:
         if not restricted and finding_id and (holding := open_case_holding(finding_id)):
             return holding, None
         data = _data()
-        finding = (data.get_finding(finding_id) if finding_id else None) or {}
+        if not restricted:
+            finding = (data.get_finding(finding_id) if finding_id else None) or {}
         text = (
             parameters.get("hypothesis")
             or parameters.get("context")
@@ -191,7 +206,27 @@ def case_for_start(
         opened = None
     if not opened:
         raise StartRefused(500, "Could not open a case for this run")
+    if entry:
+        _record_lead(opened["case_id"], finding_id, entry)
     return opened["case_id"], opened["case_id"]
+
+
+def _record_lead(case_id: str, finding_id: str, entry: Dict[str, str]) -> None:
+    """The ``lead`` activity entry on a case a person opened restricted for a
+    finding on the list (#5863 decision 7). The case stands if it isn't written."""
+    from core.cases.case_journal_service import append_activity
+
+    by = entry["by"].replace("_", " ")
+    try:
+        append_activity(
+            _data(),
+            case_id,
+            "lead",
+            f"Opened as a {entry['kind']} lead: {by} {entry['value']}",
+            {**entry, "finding_id": finding_id, "joined": False},
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("could not record the lead entry on case %s", case_id)
 
 
 def drop_case(case_id: Optional[str]) -> None:

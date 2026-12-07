@@ -3,7 +3,7 @@
 # Core
 numpy>=2.5.5
 pyarrow>=26.0.0
-ijson>=3.5.1
+ijson>=3.6.0
 anthropic>=0.45.0
 # In-repo servers use the 2.x lowlevel Server(on_list_tools=..., on_call_tool=...)
 # surface. Cap below 3 so a 3.x drop does not repeat the 1.x→2.x break.
@@ -41,7 +41,7 @@ liteparse>=2.19.0
 
 # Database
 sqlalchemy>=2.1.8
-psycopg2-binary>=2.9.12
+psycopg2-binary>=2.9.13
 # Schema revisions (core/upgrade): runs SQL files, no autogenerate.
 alembic>=1.20.1
 
@@ -67,9 +67,9 @@ socksio>=1.0.0
 uv>=0.13.10
 
 # Authentication
-bcrypt>=5.0.0
+bcrypt>=5.1.0
 pyjwt>=2.15.1
-pyotp>=2.10.0
+pyotp>=2.12.4
 cryptography>=50.0.2
 # Security keys (WebAuthn): BSD-3-Clause, server side only.
 webauthn>=3.0.1
@@ -92,7 +92,7 @@ redis>=5.0.0
 bullmq==2.15.0
 
 # Kafka ingestion (optional; only used when KAFKA_ENABLED=true)
-aiokafka>=0.14.0
+aiokafka>=0.15.0
 
 # TAXII threat-intel feed ingestion for the Cloudforce One integration.
 taxii2-client>=2.3.0

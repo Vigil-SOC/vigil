@@ -33,6 +33,9 @@ WINDOW_DAYS = 30
 # is a standing state, not a count of sightings: it is raised once whatever it
 # starves, and ranked by that.
 GAP_FLOOR = 2
+# Rule gaps (all but blind spots) one run is handed, biggest first: about five tool
+# calls each in the analyst's 24-turn run. The rest wait for a later batch, unraised.
+MAX_RULE_GAPS = 5
 
 # Recent threat intel read each run: the newest-updated intrusion sets and
 # reports in OpenCTI, and the ATT&CK techniques each uses or holds.
@@ -55,8 +58,9 @@ _KIND_ORDER = {MISSED: 0, PAPER: 1, INTEL: 2, BLIND: 3}
 
 @dataclass(frozen=True)
 class Raised:
-    """What earlier runs raised: run keys ("kind:id") and alert ids, each with when,
-    and the blind spots raised and still open."""
+    """What earlier runs raised: run keys ("kind:id") and alert ids, each per
+    technique ("T1016|kind:id"; see ``raised_key``) with when, and the blind spots
+    raised and still open."""
 
     runs: Mapping[str, str] = field(default_factory=dict)
     alerts: Mapping[str, str] = field(default_factory=dict)
@@ -211,6 +215,17 @@ def _run_key(run: Mapping[str, Any]) -> str:
     return f"{run['investigation_kind']}:{run['investigation_id']}"
 
 
+def raised_key(technique: str, key: str) -> str:
+    """A run key or alert id as stamped for one technique: evidence shared with a
+    technique a run deferred stays new for it."""
+    return f"{technique.strip().upper()}|{key}"
+
+
+def is_raised(stamps: Mapping[str, str], technique: str, key: str) -> bool:
+    # A bare key is a stamp from before per-technique keys; it ages out of the window.
+    return raised_key(technique, key) in stamps or key in stamps
+
+
 def gaps_in(
     report: Dict[str, Any],
     alerts: Mapping[str, List[str]],
@@ -221,11 +236,16 @@ def gaps_in(
     each technique recent intel names that ``techniques_checked`` calls a gap."""
     gaps = []
     for group in report["runs_rules_missed"]["groups"]:
-        new = [_run_key(r) for r in group["runs"] if _run_key(r) not in raised.runs]
+        t = group["technique"]
+        new = [
+            k
+            for k in (_run_key(r) for r in group["runs"])
+            if not is_raised(raised.runs, t, k)
+        ]
         confirmed = [
             k
             for k in (_run_key(r) for r in group.get("confirmed_runs") or ())
-            if k not in raised.runs
+            if not is_raised(raised.runs, t, k)
         ]
         gaps.append(
             Gap(MISSED, group["technique"], len(new), len(confirmed), tuple(new))
@@ -233,7 +253,9 @@ def gaps_in(
     for technique in report["covered_on_paper_only"]:
         new = tuple(
             sorted(
-                f for f in alerts.get(technique.upper(), ()) if f not in raised.alerts
+                f
+                for f in alerts.get(technique.upper(), ())
+                if not is_raised(raised.alerts, technique, f)
             )
         )
         gaps.append(Gap(PAPER, technique, len(new), 0, new))
@@ -256,7 +278,9 @@ def to_raise(
     floor: int = GAP_FLOOR,
     window_start: Optional[datetime] = None,
 ) -> Tuple[List[Gap], List[Gap]]:
-    """(the gaps to raise, biggest first; the technique gaps held back).
+    """(the gaps to raise, biggest first; the technique gaps held back). Every blind
+    spot, and at most MAX_RULE_GAPS rule gaps: the rest are in neither list, so
+    nothing of theirs is stamped and a later batch raises them.
     ``covered`` is the techniques a rule is already proposed or in shadow for
     (proposals.worked_techniques): a gap on one is held back, its evidence kept.
     A technique is raised at or above the floor of new evidence (or one new
@@ -276,7 +300,8 @@ def to_raise(
         elif gap.kind == INTEL or gap.count >= floor or gap.confirmed:
             to.append(gap)
     to.sort(key=lambda g: (-g.count, _KIND_ORDER[g.kind], g.subject))
-    return to, held
+    rules = [g for g in to if g.kind != BLIND][MAX_RULE_GAPS:]
+    return [g for g in to if g not in rules], held
 
 
 def after_run(
@@ -296,11 +321,12 @@ def after_run(
     runs = {k: v for k, v in raised.runs.items() if v >= start}
     alerts = {k: v for k, v in raised.alerts.items() if v >= start}
     intel = {k: v for k, v in raised.intel.items() if v >= start}
-    buckets = {MISSED: runs, PAPER: alerts, INTEL: intel}
     for gap in list(to) + list(held):
-        bucket = buckets.get(gap.kind)
-        if bucket is not None:
-            bucket.update({e: at for e in gap.evidence})
+        if gap.kind == INTEL:
+            intel.update({e: at for e in gap.evidence})
+        elif gap.kind in (MISSED, PAPER):
+            bucket = runs if gap.kind == MISSED else alerts
+            bucket.update({raised_key(gap.subject, e): at for e in gap.evidence})
     still_open = {g.subject for g in gaps if g.kind == BLIND}
     blind = (
         raised.blind_spots | {g.subject for g in to if g.kind == BLIND}

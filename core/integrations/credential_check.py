@@ -821,6 +821,9 @@ _READ_ONLY: Dict[str, FixedCall] = {
     "ip-geolocation": FixedCall(
         "ip-geolocation", "geolocate_ip", {"ip": _BENIGN_IP}, "IP Geolocation"
     ),
+    "internetdata": FixedCall(
+        "internetdata", "lookup_ip", {"ip": _BENIGN_IP}, "InternetData"
+    ),
     "hybrid-analysis": FixedCall(
         "hybrid-analysis", "ha_search_hash", {"hash": _BENIGN_SHA256}, "Hybrid Analysis"
     ),

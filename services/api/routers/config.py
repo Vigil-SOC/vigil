@@ -2780,7 +2780,7 @@ class SiteQuestionEvidence(BaseModel):
     # The server id; label is its fact read's, or the id when none is bound.
     source: str
     label: str
-    # criticality | owner
+    # criticality | owner | role
     field: str
     value: str
 
@@ -2797,8 +2797,10 @@ class SiteQuestion(BaseModel):
     name: Optional[str] = None
     file: Optional[str] = None
     line: Optional[int] = None
-    # Contradicted: the stated criticality; unowned: a stated owner it covers.
+    # Contradicted: the stated criticality or role; unowned: a stated owner it covers.
     evidence: list[SiteQuestionEvidence] = Field(default_factory=list)
+    # Contradicted by a stated role (#5840): the declared role name(s) it differs from.
+    declared_role: Optional[str] = None
 
 
 class SiteContextResponse(BaseModel):

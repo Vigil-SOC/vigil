@@ -1207,7 +1207,7 @@ SITE_TOOLS = [
     {
         "name": "save_site_proposal",
         "description": (
-            "Save a proposed site/ folder (zones, crown_jewels, owners, "
+            "Save a proposed site/ folder (zones, roles, crown_jewels, owners, "
             "blind_spots in each file's YAML front matter, as get_site_context "
             "shows the applied one) as the one open site proposal, replacing any "
             "earlier one. A person downloads it and commits it; nothing is applied "
@@ -1216,11 +1216,13 @@ SITE_TOOLS = [
             "file it would refuse, naming file and line. Every item the folder "
             "adds, changes or removes against the applied revision needs one "
             "provenance entry naming it by list (kind) and by its name (zones, "
-            "crown_jewels), team (owners) or what (blind_spots): either ref, the "
+            "roles, crown_jewels), team (owners) or what (blind_spots): either "
+            "ref, the "
             "ref of a successful tool call earlier in this conversation that shows "
             "it, or answer, the person's own words in this conversation, quoted. "
-            "A zone may rest on either; a crown jewel, owner or blind spot only on "
-            "a person's answer, never on a call. An item unchanged from the open "
+            "A zone or a role may rest on either; a crown jewel (its depends_on "
+            "and administered_by included), owner or blind spot only on a "
+            "person's answer, never on a call. An item unchanged from the open "
             "proposal keeps the provenance it was saved with. Put anything only a "
             "person can settle in questions."
         ),
@@ -1254,6 +1256,7 @@ SITE_TOOLS = [
                                 "type": "string",
                                 "enum": [
                                     "zones",
+                                    "roles",
                                     "crown_jewels",
                                     "owners",
                                     "blind_spots",
@@ -1261,7 +1264,7 @@ SITE_TOOLS = [
                             },
                             "item": {
                                 "type": "string",
-                                "description": "The item's name (zones, crown_jewels), team (owners) or what (blind_spots)",
+                                "description": "The item's name (zones, roles, crown_jewels), team (owners) or what (blind_spots)",
                             },
                             "ref": {
                                 "type": "string",

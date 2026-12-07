@@ -905,7 +905,7 @@ CHECKS: tuple[ReportCheck, ...] = (
         "site.crown_jewel_seen",
         SITE.id,
         SITE.permission,
-        "Every crown jewel a read source can see was heard from within 7 days of the read. A never-connected agent is listed, not heard.",
+        "Every crown jewel a read source can see, and every host a crown jewel declares it depends on, was heard from within 7 days of the read. A never-connected agent is listed, not heard.",
     ),
     ReportCheck(
         "site.crown_jewel_place",
@@ -924,6 +924,12 @@ CHECKS: tuple[ReportCheck, ...] = (
         SITE.id,
         SITE.permission,
         "Every host a read source lists falls in some zone. A fail gives a count per source, never a host.",
+    ),
+    ReportCheck(
+        "site.role",
+        SITE.id,
+        SITE.permission,
+        "Where a system of record states a role for a host with a declared role, the two agree: the role's name or one of its also names, ignoring case. A fail gives counts per source and against the run before, never a host.",
     ),
     ReportCheck(
         "deployment.environment",
