@@ -731,6 +731,8 @@ jobs:
           done
           helm history vigil -n vigil > "$WORK/logs/helm-history.txt" 2>&1 || true
           kubectl get events -A --sort-by=.lastTimestamp > "$WORK/logs/events.txt" || true
+          # TEMPORARY diagnostic
+          kubectl -n vigil exec deploy/vigil-backup -- sh -c 'for p in /proc/[0-9]*; do echo "${p#/proc/} wchan=$(cat $p/wchan 2>/dev/null) state=$(sed -n "s/^State:\t//p" $p/status) $(tr "\0" " " < $p/cmdline)"; done; ls -la /var/lib/vigil /backups; mount | grep -E "vigil|backups"' > "$WORK/logs/backup-procs.txt" 2>&1 || true
 
       - name: Upload the logs
         if: failure()
