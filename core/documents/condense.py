@@ -36,7 +36,12 @@ def _chunks(text: str) -> List[str]:
 
 
 async def _condense_chunk(
-    provider, model: str, chunk: str, limit: int, effort: Optional[str] = None
+    provider,
+    model: str,
+    chunk: str,
+    limit: int,
+    effort: Optional[str] = None,
+    served: Optional[str] = None,
 ) -> str:
     from core.llm.router.router import LLMRouter
 
@@ -53,6 +58,8 @@ async def _condense_chunk(
             ],
             max_tokens=max(limit // 3, 256),
             effort=effort,
+            caller="condense",
+            served=served,
         )
     except Exception as exc:  # noqa: BLE001 -- the reason is the operator's to read
         logger.warning("condensing with %s failed: %s", model, exc)
@@ -63,8 +70,9 @@ async def _condense_chunk(
     return (result.get("content") or "").strip()
 
 
-async def condense(text: str, pages: int) -> str:
-    """``text`` cut to the cap, headed by the line that says so."""
+async def condense(text: str, pages: int, served: Optional[str] = None) -> str:
+    """``text`` cut to the cap, headed by the line that says so. ``served``
+    (``document:<name>``) goes on each call's ``llm_interaction_logs`` row."""
     from core.llm.target import resolve_dispatch, resolve_effort
 
     resolved = resolve_dispatch(COMPONENT)
@@ -84,7 +92,7 @@ async def condense(text: str, pages: int) -> str:
 
     async def one(chunk: str, limit: int) -> str:
         async with slots:
-            return await _condense_chunk(provider, model, chunk, limit, effort)
+            return await _condense_chunk(provider, model, chunk, limit, effort, served)
 
     body = text
     for _ in range(MAX_ROUNDS):

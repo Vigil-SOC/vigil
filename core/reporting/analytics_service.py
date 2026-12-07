@@ -9,7 +9,7 @@ import math
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import and_, func, literal, select, text
+from sqlalchemy import and_, func, literal, or_, select, text
 from sqlalchemy.orm import Session, noload
 
 from core.auth.permissions import CaseReader, case_read_clause
@@ -579,9 +579,11 @@ def _cache_hit_rate(input_tokens: int, cache_read_tokens: int) -> float:
 
 
 # Rows stored as unpriced (#1115). ``sum`` skips them, so ``cost_usd`` beside
-# this is the total over priced calls only.
+# this is the total over priced calls only. A failed or stopped call (#5903) has
+# no price because it has no answer, so it is not counted as unpriced.
 _UNPRICED_CALLS = func.count(LLMInteractionLog.id).filter(
-    LLMInteractionLog.cost_usd.is_(None)
+    LLMInteractionLog.cost_usd.is_(None),
+    or_(LLMInteractionLog.outcome.is_(None), LLMInteractionLog.outcome == "ok"),
 )
 
 

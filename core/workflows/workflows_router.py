@@ -414,7 +414,9 @@ async def read_hunt_document(file: UploadFile = File(...)):
         text = extracted.text.strip()
         condensed = len(text) > MAX_DOCUMENT_CHARS
         if condensed:
-            text = await condense(text, extracted.pages)
+            text = await condense(
+                text, extracted.pages, served=f"document:{file.filename or 'upload'}"
+            )
     except DocumentRefused as refused:
         raise HTTPException(status_code=refused.status, detail=refused.reason) from None
     return {"text": text, "pages": extracted.pages, "condensed": condensed}

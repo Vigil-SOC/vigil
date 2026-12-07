@@ -241,7 +241,10 @@ async def draft(
             except Exception as exc:  # closing must not hide the draft
                 logger.warning("draft with Vigil: closing %s: %s", source.siem, exc)
     reply = await oneshot.complete(
-        message=prompt(facts, events, notes), system_prompt=SYSTEM_PROMPT
+        message=prompt(facts, events, notes),
+        system_prompt=SYSTEM_PROMPT,
+        caller="detection_drafting",
+        served=f"case:{case_id}",
     )
     sigma = rule_from_reply(reply)
     return await asyncio.to_thread(

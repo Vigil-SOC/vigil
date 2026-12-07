@@ -166,6 +166,7 @@ class CustomIntegrationService:
                         message=last_message,
                         context=context,
                         system_prompt=system_prompt,
+                        caller="integration_generator",
                     )
                 else:
                     # Initial generation - create the analysis prompt
@@ -173,7 +174,9 @@ class CustomIntegrationService:
                         documentation, integration_name, category
                     )
                     response = await complete(
-                        message=prompt, system_prompt=system_prompt
+                        message=prompt,
+                        system_prompt=system_prompt,
+                        caller="integration_generator",
                     )
             except NoProviderConfigured as e:
                 return {"success": False, "error": str(e)}
