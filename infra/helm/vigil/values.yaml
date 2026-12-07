@@ -619,10 +619,13 @@ bifrost:
 #     events are not queued meanwhile. Set --timeout to cover it (default 5m).
 #     If the upgrade fails before a revision ran, the recorded scales come back
 #     and the previous release serves again. If it fails after, workloads stay
-#     at 0: restore your own database backup and run `helm rollback`.
+#     at 0. With backups on, restore the restore point with Vigil's restore
+#     (docs/upgrading.md, "Restoring after a failed upgrade") and run
+#     `helm rollback`; with backups off, restore your own database backup first.
 # With backups on (backups.destination.repo, below) the apply Job takes a Vigil
 # restore point after the scale-down and before the revision runs, and the
-# post-install Job takes one before the schema is created; the id is in the Job log.
+# post-install Job takes one before the schema is created; the id is in the Job log
+# (`restore point <id>`), and the failed-upgrade message repeats it.
 # No acknowledgement is needed then. A failed or timed-out snapshot
 # (backups.restorePointTimeoutSeconds) refuses the upgrade and the recorded
 # scales come back. With backups off the upgrade takes none: the acknowledgement
@@ -677,6 +680,9 @@ upgrade:
 # create (or External Secrets materialises), name it in existingSecret, and name
 # the keys below. Each key must be a valid environment variable name.
 #
+# The restore is a one-shot Job from docs/upgrading.md, not part of this chart; it
+# reads this block's repo, passphrase Secret and credentials, and the same claims.
+#
 # keep_last (keepLast) prunes local repositories only. On s3:, gs:, azure: and
 # other remote repositories retention is yours, set by bucket rules. A repository
 # on an in-cluster volume shares the cluster's failure.
@@ -706,8 +712,9 @@ backups:
     keepLast: null
   # With networkPolicies.enabled and a network destination, one rule is
   # required here or the chart refuses to render. The scheduler's own egress is
-  # open (the -deny-all policy allows it); these are what the pre-upgrade restore
-  # point's restricted-egress policy takes. A local path needs none.
+  # open (the -deny-all policy allows it); these are what the upgrade Jobs'
+  # restricted-egress policy takes, for the restore point and the restore. A local
+  # path needs none.
   egress:
     cidrs: []               # addresses outside the cluster (ipBlock)
     ports: []               # TCP ports at those addresses, e.g. [443]

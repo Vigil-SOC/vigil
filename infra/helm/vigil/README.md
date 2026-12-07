@@ -82,7 +82,19 @@ their image's revision. See [docs/upgrading.md](../../../docs/upgrading.md#helm)
   the Kubernetes API through `medic.kubeApi.cidrs` and `medic.kubeApi.ports`,
   as Medic does. Set the CIDRs where `lookup` can't run (`helm template`, Argo
   CD, Flux). With a network `backups.destination.repo` they also reach it
-  through `backups.egress`.
+  through `backups.egress`. With backups on they also reach Redis, and a hook
+  policy admits them to the in-chart Redis, for the restore below.
+- **Restore.** A failed upgrade that ran a revision leaves the workloads at 0 and
+  the snapshot id in the apply Job's log (`restore point <id>`). With backups on,
+  restore it with Vigil's own restore, then `helm rollback`: a one-shot Job
+  whose manifest and ordered steps are in
+  [docs/upgrading.md](../../../docs/upgrading.md#restoring-after-a-failed-upgrade-backups-on),
+  not a chart template. It uses the upgrade Jobs' labels (their policies admit
+  it), the State Directory without `backups.json`, the passphrase as a file, the
+  destination's credentials, Redis, and `JWT_SECRET_KEY` from the release's
+  Secret. `helm rollback` runs none of the upgrade hooks and takes no restore
+  point. On a chart-rendered Secret it also puts `secrets.jwtSecretKey` back;
+  the steps say what to do about that.
 
 ## Scheduled backups
 
@@ -113,6 +125,9 @@ records them as skipped); your values file and Secrets are yours to keep.
   wrapping-key snapshot needs it), mounts no Kubernetes token, and is admitted
   to Postgres, not Redis, by the NetworkPolicy.
 - A repository on an in-cluster volume shares the cluster's failure.
+- The upgrade Jobs take the pre-upgrade restore point from the same repository
+  and need `backups.restorePointTimeoutSeconds` inside Helm's `--timeout`; see
+  [docs/upgrading.md](../../../docs/upgrading.md#gitops-and-the-time-an-upgrade-takes).
 
 ## Agent shell
 

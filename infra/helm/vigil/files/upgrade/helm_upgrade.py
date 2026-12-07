@@ -460,10 +460,16 @@ def apply() -> int:
         return code
     forget_record(upgrade_dir)
     # KEDA stays paused too: un-paused, it would start the old pods now.
+    if point:  # the documented restore takes this id, never "latest"
+        how = (
+            f"Restore snapshot {point} (the restore point above) as "
+            "docs/upgrading.md describes under Helm, then run `helm rollback`."
+        )
+    else:
+        how = "Restore your own backup of the database, then run `helm rollback`."
     say(
         f"upgrade exited {code} after alembic_version moved from {before}: "
-        "workloads stay at 0. Restore your own backup of the database, then run "
-        "`helm rollback`. Scales before the upgrade: " + describe(record)
+        f"workloads stay at 0. {how} Scales before the upgrade: " + describe(record)
     )
     for so in record["keda"]:
         say(
