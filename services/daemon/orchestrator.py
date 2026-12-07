@@ -1129,6 +1129,40 @@ def _notify_joined(case_id: str, finding: Dict, match: CaseMatch) -> None:
     send_notices(sent)
 
 
+def _notify_holders(
+    permission: str,
+    kind: str,
+    title: str,
+    message: str,
+    priority: str,
+    metadata: Dict[str, Any],
+    case_id: Optional[str] = None,
+) -> None:
+    """Write a notice for each active person holding ``permission``. A notice
+    ``case_id`` is about goes only to that case's readers (``notify``'s
+    ``about_case``). The case id stays in the metadata: a row with a case column
+    is hidden from the bell. Blocking: call from a thread."""
+    from core.auth.permissions import holders
+    from core.platform.notices import notify, send_notices
+
+    with get_db_manager().session_scope() as session:
+        sent = [
+            notify(
+                principal,
+                kind,
+                title,
+                message,
+                priority=priority,
+                metadata=metadata,
+                session=session,
+                about_case=case_id,
+            )
+            for principal in holders(permission)
+        ]
+    # Mail goes out only once the rows have committed.
+    send_notices([i for i in sent if i is not None])
+
+
 def _raise_case_priority(case_id: str, severity: Optional[str]) -> bool:
     """Raise the Case to the alert's severity when that is higher; never lowers it.
     True when it raised it."""
@@ -1518,7 +1552,7 @@ class Orchestrator:
 
         depth = self._queued_intake_depth()
         if depth is not None:
-            self._record_intake_depth(depth)
+            await self._record_intake_depth(depth)
 
     def _case_run_live(self, case_id: Optional[str]) -> bool:
         """Whether a run on the Case is live, as ``run_liveness`` reads it. Read
@@ -1549,33 +1583,26 @@ class Orchestrator:
             logger.error(f"Failed to count intake queue: {e}")
             return None
 
-    def _record_intake_depth(self, depth: int) -> None:
+    async def _record_intake_depth(self, depth: int) -> None:
         """Notify once when queued depth crosses the surge constant."""
         threshold = self.config.intake_surge_depth
         was_active = getattr(self, "_intake_surge_active", False)
         now_active = depth > threshold
         self._intake_surge_active = now_active
         if now_active and not was_active:
-            self._write_intake_surge_notification(depth)
+            await self._write_intake_surge_notification(depth)
 
-    def _write_intake_surge_notification(self, depth: int) -> None:
+    async def _write_intake_surge_notification(self, depth: int) -> None:
         try:
-            from core.storage.connection import get_db_manager
-            from core.storage.models import CaseNotification
-
-            with get_db_manager().session_scope() as session:
-                session.add(
-                    CaseNotification(
-                        case_id=None,
-                        user_id="admin",
-                        notification_type="intake_surge",
-                        title="Intake queue surge",
-                        message=f"Intake queue depth is {depth}",
-                        delivery_channel="ui",
-                        priority="high",
-                        notification_metadata={"queue_depth": depth},
-                    )
-                )
+            await asyncio.to_thread(
+                _notify_holders,
+                "automation.read",
+                "intake_surge",
+                "Intake queue surge",
+                f"Intake queue depth is {depth}",
+                "high",
+                {"queue_depth": depth},
+            )
             logger.info("Intake surge notification written at depth %s", depth)
         except Exception as e:
             logger.error(f"Failed to create intake surge notification: {e}")
@@ -2565,11 +2592,12 @@ class Orchestrator:
                         self._notified_approvals: set = set()
                     if notified_key not in self._notified_approvals:
                         self._notified_approvals.add(notified_key)
-                        self._send_notification(
+                        await self._send_notification(
                             w_inv_id,
                             "approval_required",
                             f"Approval required: {w_inv_id}",
                             f"Investigation {w_inv_id} is waiting for human approval of a restricted tool.",
+                            "ai_decisions.approve",
                             priority="high",
                         )
                         await self._send_slack_for_notification(
@@ -3100,7 +3128,9 @@ class Orchestrator:
     async def _notify_parked(self, inv_id: str, reason: str) -> None:
         title = f"Run paused: {inv_id}"
         body = f"Investigation {inv_id} is paused and waiting on a person: {reason}"
-        self._send_notification(inv_id, "run_paused", title, body, priority="high")
+        await self._send_notification(
+            inv_id, "run_paused", title, body, "ai_decisions.approve", priority="high"
+        )
         await self._send_slack_for_notification(inv_id, title, body)
 
     # The heartbeat. A failure here is logged loudly on purpose (#147): swallowed
@@ -3476,11 +3506,12 @@ class Orchestrator:
 
         logger.info(f"Investigation {inv_id} COMPLETED")
 
-        self._send_notification(
+        await self._send_notification(
             inv_id,
             "investigation_complete",
             f"Investigation {inv_id} completed",
             "Investigation completed.",
+            "automation.read",
             priority="normal",
         )
 
@@ -3535,18 +3566,19 @@ class Orchestrator:
     # Notifications
     # -------------------------------------------------------------------------
 
-    def _send_notification(
+    async def _send_notification(
         self,
         inv_id: str,
         notification_type: str,
         title: str,
         message: str,
+        permission: str,
         priority: str = "normal",
     ):
-        """Create a CaseNotification record for the investigation."""
-        try:
-            from core.storage.connection import get_db_manager
-            from core.storage.models import CaseNotification, Investigation
+        """Notify the holders of ``permission`` about the investigation."""
+
+        def write() -> None:
+            from core.storage.models import Investigation
 
             with get_db_manager().session_scope() as session:
                 inv = (
@@ -3555,26 +3587,21 @@ class Orchestrator:
                     .first()
                 )
                 case_id = inv.case_id if inv else None
-                from core.cases.case_notification_service import may_receive
-                from core.storage.models import Case
+            metadata = {"investigation_id": inv_id}
+            if case_id:
+                metadata["case_id"] = case_id
+            _notify_holders(
+                permission,
+                notification_type,
+                title,
+                message,
+                priority,
+                metadata,
+                case_id,
+            )
 
-                # A restricted case's notices go only to its readers.
-                if case_id and not may_receive(
-                    session, session.get(Case, case_id), "admin"
-                ):
-                    return
-
-                notif = CaseNotification(
-                    case_id=case_id,
-                    user_id="admin",
-                    notification_type=notification_type,
-                    title=title,
-                    message=message,
-                    delivery_channel="ui",
-                    priority=priority,
-                    notification_metadata={"investigation_id": inv_id},
-                )
-                session.add(notif)
+        try:
+            await asyncio.to_thread(write)
             logger.debug(f"Notification created for {inv_id}: {notification_type}")
         except Exception as e:
             logger.error(f"Failed to create notification for {inv_id}: {e}")
@@ -3855,11 +3882,12 @@ class Orchestrator:
         self.stats["stuck_agents_killed"] += 1
         if _stuck_agents is not None:
             _stuck_agents.add(1)
-        self._send_notification(
+        await self._send_notification(
             inv_id,
             "agent_stuck",
             f"Agent stuck: {inv_id}",
             f"Agent for investigation {inv_id} {detail} and has been terminated.",
+            "ai_decisions.approve",
             priority="high",
         )
         await self._send_slack_for_notification(
