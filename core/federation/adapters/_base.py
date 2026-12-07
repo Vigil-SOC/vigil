@@ -20,7 +20,8 @@ CURSOR_STEP = timedelta(milliseconds=1)
 
 # Fractional seconds beyond microseconds: Defender emits seven digits, which
 # datetime.fromisoformat rejects.
-_EXTRA_FRACTION = re.compile(r"^(.*?\.\d{6})\d+(.*)$")
+# The first fraction past six digits; no leading wildcard, so linear on any input.
+_EXTRA_FRACTION = re.compile(r"(\.\d{6})\d+")
 
 
 def parse_cursor_since(cursor: Dict[str, Any]) -> Optional[datetime]:
@@ -135,7 +136,7 @@ def parse_alert_time(raw: Any) -> Optional[datetime]:
         text = raw.strip()
         if text[-1] in "Zz":
             text = text[:-1] + "+00:00"
-        text = _EXTRA_FRACTION.sub(r"\1\2", text)
+        text = _EXTRA_FRACTION.sub(r"\1", text, count=1)
         try:
             parsed = datetime.fromisoformat(text)
         except ValueError:
