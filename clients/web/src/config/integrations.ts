@@ -1411,6 +1411,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         helpText: 'A path, as for ID Path. A single value becomes a one-item list.',
       },
     ],
+    docs_url: 'https://github.com/Vigil-SOC/vigil/blob/main/docs/http-push.md',
   },
   {
     id: 'cloudforce_one',
