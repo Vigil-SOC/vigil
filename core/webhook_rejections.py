@@ -25,6 +25,8 @@ BAD_TOKEN = "bad_token"
 DISABLED = "disabled"
 NO_SECRET = "no_secret"
 SECRET_LOOKUP_FAILED = "secret_lookup_failed"
+UNKNOWN_SOURCE = "unknown_source"  # no push source by that id
+PUSH_SOURCE = "push_source"  # a push source's name on the shared /ingest
 
 LOG_WINDOW_SECONDS = 60.0
 

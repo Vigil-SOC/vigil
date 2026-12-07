@@ -25,15 +25,16 @@ metadata:
   labels:
     {{- include "vigil.labels" . | nindent 4 }}
 spec:
-  {{- /* Not the agent shell: policies add up, so this one's open egress would
-         undo the shell's own deny-all (agent-shell-networkpolicy.yaml). */}}
+  {{- /* Not the agent shell or the MCP runner: policies add up, so this one's
+         open egress would undo their own (agent-shell-networkpolicy.yaml,
+         mcp-runner-networkpolicy.yaml). */}}
   podSelector:
     matchLabels:
       {{- include "vigil.selectorLabels" . | nindent 6 }}
     matchExpressions:
       - key: app.kubernetes.io/component
         operator: NotIn
-        values: [agent-shell]
+        values: [agent-shell, mcp-runner]
   policyTypes:
     - Ingress
     - Egress
@@ -203,39 +204,6 @@ spec:
     {{- include "vigil.networkPolicy.probeRule" (dict "context" . "port" .Values.agentServe.service.port) | nindent 4 }}
 ---
 {{- end }}
-{{- if .Values.mcpRunner.enabled }}
-{{- /*
-The runner's control and MCP routes answer the backend and daemon only. No
-probe rule: its probes are exec, so the kubelet never dials the port. No egress
-rule either: the Postgres and Redis policies below admit named components, and
-the runner is not one. With the Bitnami subcharts, enable their own
-networkPolicy to keep it that way.
-*/ -}}
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "vigil.fullname" . }}-mcp-runner
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "vigil.componentLabels" (dict "context" . "component" "mcp-runner") | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      {{- include "vigil.componentSelectorLabels" (dict "context" . "component" "mcp-runner") | nindent 6 }}
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              {{- include "vigil.componentSelectorLabels" (dict "context" . "component" "backend") | nindent 14 }}
-        - podSelector:
-            matchLabels:
-              {{- include "vigil.componentSelectorLabels" (dict "context" . "component" "daemon") | nindent 14 }}
-      ports:
-        - protocol: TCP
-          port: 6991
----
-{{- end }}
 {{- if .Values.bifrost.enabled }}
 {{- /* In-namespace pods only, never the ingress controller: its inference route
        takes no credential, and /api/* holds the provider keys. */ -}}
@@ -287,6 +255,12 @@ spec:
             matchLabels:
               {{- include "vigil.componentSelectorLabels" (dict "context" . "component" "llm-worker") | nindent 14 }}
         {{- /* The upgrade Jobs get their own policy, a hook: templates/upgrade.yaml. */}}
+        {{- /* The scheduler: Postgres only, never Redis (`core.backup run` has no use for it). */}}
+        {{- if include "vigil.backups.enabled" . }}
+        - podSelector:
+            matchLabels:
+              {{- include "vigil.componentSelectorLabels" (dict "context" . "component" "backup") | nindent 14 }}
+        {{- end }}
         {{- /* Both: serve's readiness probe is a query, so omitting it here does
                not degrade the Deployment, it stops it rolling out. */}}
         {{- if .Values.agentWorker.enabled }}

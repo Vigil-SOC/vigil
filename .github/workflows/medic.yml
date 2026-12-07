@@ -317,6 +317,7 @@ jobs:
             --group-add "$(stat -c %g /var/run/docker.sock)" \
             -v /var/run/docker.sock:/var/run/docker.sock:ro \
             -e VIGIL_MEDIC_DOCKERPROXY_BIND=127.0.0.1:8472 \
+            --label com.docker.compose.project=ci \
             vigil-medic-dockerproxy:ci
           for _ in $(seq 1 20); do
             if docker exec dp python -m services.medic_dockerproxy check; then
@@ -331,7 +332,9 @@ jobs:
           assert get("/containers/dp/export")[0] == 403
           assert get("/containers/dp/archive?path=/")[0] == 403
           st, body = get("/containers/dp/json")
-          assert st == 200 and b"Env" not in body and b"Cmd" not in body, body'
+          assert st == 200 and b"Env" not in body and b"Cmd" not in body, body
+          st, body = get("/containers/json?all=1")
+          assert st == 200 and body.count(b"\"Id\"") == 1, body  # its own project only'
               exit 0
             fi
             sleep 1

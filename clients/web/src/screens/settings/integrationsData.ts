@@ -19,6 +19,10 @@ export type Instances = Record<string, string>
 export const baseServerOf = (serverName: string, instances?: Instances) =>
   instances?.[serverName] ? serverForIntegration(instances[serverName]) : serverName
 
+/** Integrations that launch no server: a row per saved config, read by a collector, with no MCP switch. */
+const SERVERLESS = new Set(['metrics-endpoint', 'http-feed', 'http-push'])
+export const isServerless = (name: string, instances?: Instances) => SERVERLESS.has(instances?.[name] ?? name)
+
 /** A row's title; an instance reads `<integration> · <label>`. */
 export function serverTitle(serverName: string, instances?: Instances): string {
   const base = instances?.[serverName]
@@ -46,12 +50,17 @@ export const logoForServer = (serverName: string) =>
  *  registration, persisted enabled-state store). */
 export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   loglm: 'LogLM',
-  'gcp-scc': 'GCP Security Command Center',
+  'http-feed': 'HTTP Feed',
+  'http-push': 'HTTP Push',
+  'gcp-scc': 'Google Security Command Center',
   splunk: 'Splunk (Official MCP)',
   'splunk-selfhosted': 'Splunk (Self-Hosted)',
   opencti: 'OpenCTI',
   'amazon-security-lake': 'Amazon Security Lake',
   netbox: 'NetBox',
+  'metrics-endpoint': 'Metrics endpoint',
+  agentgateway: 'agentgateway',
+  internetdata: 'InternetData',
 }))
 
 interface McpCategory {
@@ -68,14 +77,15 @@ export const MCP_CATEGORIES: McpCategory[] = [
   { label: 'DeepTempo', icon: 'brain', servers: ['loglm'] },
   { label: 'Reference Servers', icon: 'doc', servers: ['github'] },
   { label: 'EDR / XDR', icon: 'shield', servers: ['crowdstrike', 'sentinelone', 'carbon-black', 'microsoft-defender'] },
-  { label: 'SIEM / Data Lake', icon: 'search', servers: ['splunk', 'splunk-selfhosted', 'elastic', 'opensearch', 'amazon-security-lake', 'wazuh', 'azure-sentinel', 'gcp-secops', 'cribl-stream'] },
+  { label: 'SIEM / Data Lake', icon: 'search', servers: ['splunk', 'splunk-selfhosted', 'elastic', 'opensearch', 'amazon-security-lake', 'wazuh', 'azure-sentinel', 'gcp-secops', 'cribl-stream', 'http-feed', 'http-push'] },
   { label: 'Threat Intelligence', icon: 'target', servers: ['virustotal', 'gcp-threat-intel', 'shodan', 'alienvault-otx', 'misp', 'opencti', 'firecrawl', 'cloudforce_one'] },
   { label: 'Cloud Security', icon: 'cloud', servers: ['aws-security', 'gcp-scc', 'palo-alto'] },
   { label: 'Identity & Access', icon: 'user', servers: ['okta', 'azure-ad'] },
   { label: 'Asset & CMDB', icon: 'folder', servers: ['netbox'] },
-  { label: 'Network Security', icon: 'globe', servers: ['vstrike', 'cloudflare'] },
+  { label: 'Network Security', icon: 'globe', servers: ['vstrike', 'cloudflare', 'agentgateway'] },
+  { label: 'Observability', icon: 'chart', servers: ['metrics-endpoint'] },
   { label: 'Incident Management', icon: 'alert', servers: ['jira', 'pagerduty', 'slack', 'microsoft-teams'] },
-  { label: 'Sandbox / Analysis', icon: 'eye', servers: ['joe-sandbox', 'hybrid-analysis', 'anyrun', 'url-analysis', 'ip-geolocation', 'cape-sandbox'] },
+  { label: 'Sandbox / Analysis', icon: 'eye', servers: ['joe-sandbox', 'hybrid-analysis', 'anyrun', 'url-analysis', 'ip-geolocation', 'internetdata', 'cape-sandbox'] },
   { label: 'Adversary Emulation', icon: 'bolt', servers: ['atomic-red-team'] },
 ]
 
@@ -108,6 +118,7 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   'aws-security': 'AWS Security assessment covering GuardDuty, Security Hub, Inspector, and IAM Access Analyzer findings.',
   'gcp-scc': 'Google Cloud Security Command Center for cloud asset inventory, vulnerability findings, and threat detection.',
   'palo-alto': "Read threat logs from one Palo Alto firewall (vsys1) and block single IPs via the 'vigil-block' tag.",
+  agentgateway: "Deny one AI agent's JWT identity at agentgateway by an expression in the one policy you created for Vigil, and remove it again.",
   okta: 'Query Okta for user authentication events, suspicious sign-ins, and identity-based threat investigation.',
   'azure-ad': 'Query Microsoft Entra ID (Azure AD) for sign-in logs, risky users, and directory lookups.',
   netbox: 'Read-only NetBox lookups. Entity facts read a host\'s role, tenant, site, status and primary addresses, and an address\'s device, tenant and innermost prefix with its VLAN, role and site. Give it a read-only API token.',
@@ -120,6 +131,7 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   anyrun: 'Interactive malware sandbox for real-time analysis with process monitoring and network capture.',
   'url-analysis': 'Analyze suspicious URLs for phishing indicators, redirects, and malicious content.',
   'ip-geolocation': 'Each looked-up address is sent to ip-api.com. Look up geographic location, ISP, and organization info for IP addresses during investigations.',
+  'internetdata': 'Each looked-up address is sent to internetdata.io. Look up the country, AS, hostname and Tor or relay flags of IP addresses during investigations, with region, city and company on a paid key.',
   'atomic-red-team': 'Invoke one Atomic Red Team technique on a host the operator has listed. Disabled until toggled; saving config does not run the runner.',
 }))
 

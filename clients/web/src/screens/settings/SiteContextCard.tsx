@@ -1,6 +1,7 @@
 // site/*.md is edited where it lives; this card shows the revision the daemon
 // applied, any refusal, each item with its file, line and owner, the open site
-// proposal for a person to download or discard, and the site questions.
+// proposal for a person to download or discard, the site questions, and the
+// agents read: every AI agent declared or sighted, with its state.
 import { useEffect, useState, type ReactNode } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
 import { configApi } from '../../services/api'
@@ -16,11 +17,20 @@ type OwnerRef = Schema<'SiteOwnerRef'>
 type Proposal = Schema<'SiteProposalResponse'>
 type Provenance = Schema<'SiteProposalProvenance'>
 type Question = Schema<'SiteQuestion'>
+type Agent = Schema<'SiteAgent'>
+type Reach = Schema<'SiteAgentReach'>
 
 const SITE_AGENT = { id: 'site_context', name: 'Site context agent' }
 const PROPOSAL_COLOR: Record<string, string> = { open: 'var(--ac)', applied: 'var(--good)', outdated: 'var(--fair)', discarded: 'var(--tx3)' }
 const CHANGE_COLOR: Record<string, string> = { added: 'var(--good)', changed: 'var(--fair)', removed: 'var(--poor)' }
-const LIST_TITLE: Record<string, string> = { zones: 'Zones', crown_jewels: 'Crown jewels', owners: 'Owners', blind_spots: 'Blind spots', telemetry: 'Telemetry' }
+const LIST_TITLE: Record<string, string> = { zones: 'Zones', crown_jewels: 'Crown jewels', owners: 'Owners', blind_spots: 'Blind spots', telemetry: 'Telemetry', agents: 'Agents', roles: 'Roles' }
+// Unobserved is never clean: it reads as a gap, not as good.
+const AGENT_COLOR: Record<string, string> = { seen: 'var(--good)', unobserved: 'var(--fair)', undeclared: 'var(--poor)' }
+const AGENT_TEXT: Record<string, string> = {
+  seen: 'Declared and seen',
+  unobserved: 'Declared, no Sighting: what it does is not seen',
+  undeclared: 'Seen, but no declared agent matches it',
+}
 const QUESTION_TEXT: Record<string, string> = {
   unplaced: 'In no zone',
   contradicted: 'Stated critical, but no crown jewel covers it',
@@ -159,17 +169,26 @@ function RestsOn({ p, openChat }: { p?: Provenance; openChat?: ConsoleScreenProp
 function ProposalBlock({
   proposal,
   canChat,
+  canApply,
+  directory,
+  revision,
   openChat,
   onDiscard,
+  onApplied,
   notify,
 }: {
   proposal: Proposal
   canChat: boolean
+  canApply: boolean
+  directory?: string | null
+  revision?: string | null
   openChat?: ConsoleScreenProps['openChat']
   onDiscard: () => void
+  onApplied: () => void
   notify?: SectionProps['notify']
 }) {
   const [downloading, setDownloading] = useState(false)
+  const [applying, setApplying] = useState(false)
   const discarded = proposal.discarded as { at?: string; by?: string; reason?: string } | null
   const by = proposal.saved_by.username ?? proposal.saved_by.person_id ?? proposal.saved_by.agent_id ?? 'unknown'
   const diff = proposal.diff ?? []
@@ -201,6 +220,20 @@ function ProposalBlock({
     }
   }
 
+  // No declared directory: a person's Apply makes the open proposal the site (console:<id>).
+  const apply = async () => {
+    setApplying(true)
+    try {
+      await configApi.applySiteProposal()
+      notify?.('ok', 'Site proposal applied.')
+      onApplied()
+    } catch (e) {
+      notify?.('err', errorText(e, 'Could not apply the site proposal.'))
+    } finally {
+      setApplying(false)
+    }
+  }
+
   return (
     <div className="mb-4 px-3 py-2.5 rounded border border-line [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 mb-2">
@@ -221,7 +254,17 @@ function ProposalBlock({
           {discarded.at && <> · {utcStamp(discarded.at)}</>}: {discarded.reason}
         </p>
       )}
-      {proposal.status === 'applied' && <p className="text-sm text-tx-2 mb-2">The revision applied now holds every item it proposed.</p>}
+      {proposal.status === 'applied' && (
+        <p className="text-sm text-tx-2 mb-2">
+          The revision applied now
+          {!directory && revision && (
+            <>
+              , <span className="mono">{revision}</span>,
+            </>
+          )}{' '}
+          holds every item it proposed.
+        </p>
+      )}
       {proposal.status === 'outdated' && (
         <p className="text-sm text-tx-2 mb-2">A newer revision was applied since it was saved; the diff is against that revision.</p>
       )}
@@ -230,15 +273,26 @@ function ProposalBlock({
           <button className="btn" onClick={download} disabled={downloading}>
             {downloading ? 'Downloading…' : 'Download'}
           </button>
+          {canApply && !directory && proposal.status === 'open' && (
+            <button className="btn primary" onClick={apply} disabled={applying}>
+              {applying ? 'Applying…' : 'Apply'}
+            </button>
+          )}
           {canChat && (proposal.status === 'open' || proposal.status === 'outdated') && (
             <button className="btn" onClick={onDiscard}>
               Discard…
             </button>
           )}
-          <span className="text-xs text-tx-3">
-            Unpack the archive over <span className="mono">site/</span> in the declared directory and commit it with a new{' '}
-            <span className="mono">REVISION</span>; Vigil applies it from there.
-          </span>
+          {directory ? (
+            <span className="text-xs text-tx-3">
+              Unpack the archive over <span className="mono">site/</span> in the declared directory and commit it with a new{' '}
+              <span className="mono">REVISION</span>; Vigil applies it from there.
+            </span>
+          ) : (
+            proposal.status === 'open' && (
+              <span className="text-xs text-tx-3">No declared directory: applying makes this proposal the site.</span>
+            )
+          )}
         </div>
       )}
       {proposal.status !== 'applied' &&
@@ -310,7 +364,13 @@ function SiteQuestions({ questions }: { questions: Question[] }) {
           at={q.file ? { file: q.file, line: q.line } : undefined}
         >
           <span className="text-xs">
-            {QUESTION_TEXT[q.question] ?? q.question}
+            {q.declared_role ? (
+              <>
+                Declared <span className="mono text-tx">{q.declared_role}</span>, but a source states another role
+              </>
+            ) : (
+              (QUESTION_TEXT[q.question] ?? q.question)
+            )}
             {q.investigations != null && (
               <>
                 {' · '}
@@ -319,7 +379,7 @@ function SiteQuestions({ questions }: { questions: Question[] }) {
             )}
             {q.latest && <> · latest {utcStamp(q.latest)}</>}
           </span>
-          {/* What a source states, as it states it (#5425). */}
+          {/* What a source states, as it states it (#5425); a role too (#5840). */}
           {(q.evidence ?? []).map((e) => (
             <span key={`${e.source}:${e.entity_key}:${e.field}`} className="text-xs text-tx-3">
               {e.label} states {e.field} <span className="text-tx">{e.value}</span>
@@ -332,6 +392,145 @@ function SiteQuestions({ questions }: { questions: Question[] }) {
           ))}
         </Item>
       ))}
+    </Group>
+  )
+}
+
+const Texts = ({ items, none }: { items?: string[] | null; none: string }) =>
+  items?.length ? <span className="mono text-tx-2">{items.join(', ')}</span> : <span className="text-tx-3">{none}</span>
+
+// A declared agent's grants: the declaration, then per source what is held (#5807).
+// Unobserved reads as a gap, never as "holds none".
+function Grants({ a }: { a: Agent }) {
+  return (
+    <>
+      <span className="text-xs">
+        Grants:{' '}
+        {a.grants == null ? (
+          <span className="text-tx-3">not declared, so held grants are shown and not compared</span>
+        ) : (
+          <Texts items={a.grants} none="none expected" />
+        )}
+      </span>
+      {a.grants_unobserved && (
+        <span className="text-xs" style={{ color: 'var(--fair)' }}>
+          Grants unobserved: {a.grants_unobserved}
+        </span>
+      )}
+      {a.reach?.map((r: Reach) =>
+        r.unobserved ? (
+          <span key={r.source} className="text-xs" style={{ color: 'var(--fair)' }}>
+            {r.label}: grants unobserved: {r.unobserved}
+          </span>
+        ) : (
+          <span key={r.source} className="text-xs flex flex-col gap-0.5 pl-3 border-l border-line">
+            <span>
+              <span className="text-tx">{r.label}</span>
+              {r.fetched_at && <> · read {utcStamp(r.fetched_at)}</>}
+              {r.identities?.length ? (
+                <>
+                  {' '}as <span className="mono">{r.identities.join(', ')}</span>
+                </>
+              ) : null}
+            </span>
+            <span>
+              Held: <Texts items={r.grants} none="none held" />
+            </span>
+            {r.not_read?.length ? (
+              <span style={{ color: 'var(--fair)' }}>
+                Not read: <span className="mono">{r.not_read.join(', ')}</span>
+              </span>
+            ) : null}
+            {r.identities_unread?.length ? (
+              <span style={{ color: 'var(--fair)' }}>
+                Not read for <span className="mono">{r.identities_unread.join(', ')}</span>
+              </span>
+            ) : null}
+            {r.granted_not_declared != null && (
+              <span>
+                Granted, not declared:{' '}
+                {r.granted_not_declared.length ? (
+                  <span className="mono" style={{ color: 'var(--poor)' }}>
+                    {r.granted_not_declared.join(', ')}
+                  </span>
+                ) : (
+                  <span className="text-tx-3">none</span>
+                )}
+              </span>
+            )}
+            {r.declared_not_granted != null && (
+              <span>
+                Declared, not granted:{' '}
+                {r.declared_not_granted.length ? (
+                  <span className="mono" style={{ color: 'var(--fair)' }}>
+                    {r.declared_not_granted.join(', ')}
+                  </span>
+                ) : (
+                  <span className="text-tx-3">{r.not_read?.length || r.identities_unread?.length ? 'none listed, since a part was not read' : 'none'}</span>
+                )}
+              </span>
+            )}
+          </span>
+        ),
+      )}
+    </>
+  )
+}
+
+// Declared and sighted agents, computed on read from kept Sightings (#5660).
+function Agents({ agents, dropped, unread, grantsUnread }: { agents: Agent[]; dropped: number; unread?: string | null; grantsUnread?: string | null }) {
+  return (
+    <Group title="Agents" count={agents.length} empty={unread ? `${unread}.` : 'None declared or seen.'}>
+      {unread && <li className="text-xs" style={{ color: 'var(--fair)' }}>{unread}; the declared agents show without a state.</li>}
+      {grantsUnread && <li className="text-xs" style={{ color: 'var(--fair)' }}>{grantsUnread}; the declared agents show without their held grants.</li>}
+      {agents.map((a) => (
+        <Item
+          key={a.file ? `${a.file}:${a.line}` : a.keys?.[0] ?? a.name}
+          head={
+            <>
+              {a.state && (
+                <span className="chip" style={{ color: AGENT_COLOR[a.state] ?? 'var(--tx2)' }}>
+                  {a.state}
+                </span>
+              )}
+              <span className={a.file ? 'text-tx font-medium' : 'mono text-tx'}>{a.name}</span>
+            </>
+          }
+          at={a.file ? a : undefined}
+        >
+          {a.state && (
+            <span className="text-xs">
+              {AGENT_TEXT[a.state] ?? a.state}
+              {a.first_seen && <> · first seen {utcStamp(a.first_seen)}</>}
+              {a.last_seen && <> · last seen {utcStamp(a.last_seen)}</>}
+            </span>
+          )}
+          {a.selectors?.length ? <Selectors selectors={a.selectors} /> : null}
+          {a.file && a.keys?.length ? (
+            <span className="text-xs text-tx-3">
+              Seen as <span className="mono">{a.keys.join(', ')}</span>
+            </span>
+          ) : null}
+          {a.file && (
+            <span className="text-xs">
+              Identities: {a.identities?.length ? <span className="mono text-tx-2">{a.identities.join(', ')}</span> : <span className="text-tx-3">none declared</span>}
+              {' · '}MCP servers: {a.mcp_servers?.length ? <span className="mono text-tx-2">{a.mcp_servers.join(', ')}</span> : <span className="text-tx-3">none declared</span>}
+            </span>
+          )}
+          {a.file && <Grants a={a} />}
+          <span>
+            Owner: <Owners owners={a.owners} />
+          </span>
+          {(a.open_findings ?? 0) > 0 && (
+            <span className="text-xs">
+              {a.open_findings} open finding{a.open_findings === 1 ? '' : 's'}:{' '}
+              <span className="mono text-tx-2">{a.finding_ids?.join(', ')}</span>
+              {a.open_findings! > (a.finding_ids?.length ?? 0) && <span className="text-tx-3"> and {a.open_findings! - (a.finding_ids?.length ?? 0)} more</span>}
+            </span>
+          )}
+        </Item>
+      ))}
+      {dropped > 0 && <li className="text-xs text-tx-3">{dropped} more undeclared agent{dropped === 1 ? '' : 's'} not listed.</li>}
     </Group>
   )
 }
@@ -400,7 +599,9 @@ export default function SiteContextCard({
   const [discarding, setDiscarding] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [refreshNote, setRefreshNote] = useState<{ text: string; refused: boolean } | null>(null)
-  const canChat = useAuth().hasPermission('ai_chat.use')
+  const { hasPermission } = useAuth()
+  const canChat = hasPermission('ai_chat.use')
+  const canApply = hasPermission('platform.write')
 
   const refresh = async () => {
     setRefreshing(true)
@@ -469,12 +670,17 @@ export default function SiteContextCard({
         <ProposalBlock
           proposal={site.proposal}
           canChat={canChat}
+          canApply={canApply}
+          directory={site.directory}
+          revision={site.revision}
           openChat={openChat}
           onDiscard={() => setDiscarding(true)}
+          onApplied={() => setReread((n) => n + 1)}
           notify={notify}
         />
       )}
       <SiteQuestions questions={site.site_questions ?? []} />
+      <Agents agents={site.agents ?? []} dropped={site.agents_dropped ?? 0} unread={site.agents_unread} grantsUnread={site.grants_unread} />
       <DiscardDialog
         open={discarding}
         onClose={() => setDiscarding(false)}
@@ -508,6 +714,9 @@ export default function SiteContextCard({
   const owners = site.owners ?? []
   const blind = site.blind_spots ?? []
   const telemetry = site.telemetry ?? []
+  const roles = site.roles ?? []
+  // A shipped name carries its D3FEND class; any other name is the operator's own.
+  const d3fend = new Map((site.role_names ?? []).map((r) => [r.name, r.d3fend]))
   const files = site.files ?? []
 
   return (
@@ -524,7 +733,13 @@ export default function SiteContextCard({
             ) : (
               'No revision applied yet'
             )}{' '}
-            from <span className="mono">{site.directory}</span>. Change it there, not here.
+            {site.directory ? (
+              <>
+                from <span className="mono">{site.directory}</span>. Change it there, not here.
+              </>
+            ) : (
+              'from the console, by applying the site proposal.'
+            )}
           </span>
         </div>
         {site.reason !== rejected?.reason && <div>{site.reason}</div>}
@@ -571,9 +786,37 @@ export default function SiteContextCard({
                 </span>
                 {j.why && <span>Why: {j.why}</span>}
                 <Selectors selectors={j.selectors} />
+                {!!j.depends_on?.length && (
+                  <span>
+                    Depends on: <Selectors selectors={j.depends_on} />
+                  </span>
+                )}
+                {!!j.administered_by?.length && (
+                  <span>
+                    Administered by: <Selectors selectors={j.administered_by} />
+                  </span>
+                )}
                 <span>
                   Owner: <Owners owners={j.owners} />
                 </span>
+              </Item>
+            ))}
+          </Group>
+          <Group title="Roles" count={roles.length}>
+            {roles.map((r) => (
+              <Item
+                key={`${r.file}:${r.line}`}
+                head={
+                  <>
+                    <span className="text-tx font-medium">{r.name}</span>
+                    {d3fend.has(r.name) && <span className="mono text-xs text-tx-3">{d3fend.get(r.name)}</span>}
+                  </>
+                }
+                at={r}
+              >
+                {r.description && <span>{r.description}</span>}
+                {!!r.also?.length && <span>Also known as: {r.also.join(', ')}</span>}
+                <Selectors selectors={r.selectors} />
               </Item>
             ))}
           </Group>

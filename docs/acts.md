@@ -2,11 +2,11 @@
 
 An act is a containment Vigil carries out once a person, or the autonomy
 ceiling, approves it: isolate a host, disable an account, block an address or a
-domain, end an account's sessions, quarantine a file. Which integration carries
+domain, end an account's sessions, quarantine a file, block an AI agent. Which integration carries
 an act is a **carrier**, a binding on the act tool's own row. A person sets it
 with `PUT /api/v1/autonomy/tools/{name}` (`binding`); Vigil ships the carriers
-for Defender, Carbon Black, Entra ID, Cloudflare (WAF, Gateway, Access) and Palo
-Alto in `core/integrations/bindings.yaml`. A person's binding replaces the
+for Defender, Carbon Black, Entra ID, Cloudflare (WAF, Gateway, Access), Palo
+Alto and agentgateway in `core/integrations/bindings.yaml`. A person's binding replaces the
 shipped one for that tool; `{}` binds nothing.
 
 The ceiling, the crown-jewel hold, a person's reversal hold, the hourly cap and
@@ -49,7 +49,7 @@ and has no lookup:
 
 | Field | | |
 |---|---|---|
-| `takes` | list of strings | The target kinds the act takes: `address`, `network`, `domain`, `email`, `url`, `hash`, `path`, `account`, `object_id`, `single_label`, `text`, `not_an_address`, `token`. Any other target is refused on the row, in a sentence made from the label. |
+| `takes` | list of strings | The target kinds the act takes: `address`, `network`, `domain`, `email`, `url`, `hash`, `path`, `account`, `object_id`, `single_label`, `text`, `not_an_address`, `token`, `agent` (an `agent:` key). Any other target is refused on the row, in a sentence made from the label. |
 
 ### A reading
 
@@ -81,9 +81,46 @@ on it, `failed` when it refused, or the act's own words below.
 | `block_domain` | `blocked` | `unblocked` | `unblocked` | Unblock |
 | `revoke_session` | `revoked` | none | none | none |
 | `quarantine_file` | `quarantined` | `restored` | `restored` | Restore |
+| `block_agent` | `blocked` | `unblocked` | `unblocked` | Unblock |
 
 `quarantine_file` ships with no carrier: until one is bound, a proposed
 quarantine stays a proposal for a person.
+
+`block_agent` takes an agent's Entity Key, prefix included (`agent:svc/bot`),
+never one holding `*`. Its target is not the vendor's key: each literal
+`user:` identity the declared site lists for that agent (`site/*.md`
+`agents`) is one candidate, its vendor ID the identity without `user:`, its
+name saying which other declared agents share it. With several, a person
+picks; the ceiling releases only a row with one. With none, the row says why
+(no site declared, the agent undeclared, no identities, only patterns) and
+points at declaring the agent or at `disable_user` / `revoke_session` on its
+account. The crown-jewel hold and a person's reversal hold read both the
+agent's key and the identity. agentgateway carries it
+(docs/agentgateway.md).
+
+## When an act is done
+
+A carrier's `act_state` reads the act's answer. Only an answer of `requested`
+is read again: once just after the act, then whenever the row is read, at most
+every ten seconds, until it reads something else. How it is read again depends
+on the carrier:
+
+- **With `state_read`**, that tool is called with its `arg` set to the act
+  answer's field of the same name, and `read_state` reads its answer. Defender
+  ships one: it reads the machine action's status again with
+  `mde_get_machine_action` on the act's `action_id`. agentgateway ships one
+  too: its block always answers `requested` with a `hold`, and
+  `agw_read_block` on that hold reads `blocked` once the controller has
+  accepted and attached the policy at the current generation, or `failed`
+  when it rejected it.
+- **With no `state_read` but a `lookup`**, the lookup is called for the target
+  and the record with the act's vendor ID is read with `state` until it reads
+  the act's done word (for an undo, the lookup's word once undone). Carbon
+  Black and Entra ID ship this way; both acts always answer `requested`, so
+  the lookup alone says when they hold.
+- **With neither**, the act's own answer is final and nothing reads it again.
+  Cloudflare WAF, Gateway and Access, and Palo Alto ship this way: their
+  readings answer only done or `failed`.
 
 ## Already in force
 

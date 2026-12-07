@@ -31,6 +31,7 @@ Ported from 1.x's core/detections/engineering/proposals.py (#4157). On main:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
@@ -97,7 +98,10 @@ def _normal_technique(technique: Optional[str]) -> Optional[str]:
     if not value:
         return None
     if not sigma_text.TECHNIQUE_ID.match(value):
-        raise Refused(f"{technique!r} is not an ATT&CK technique id such as T1059.001.")
+        raise Refused(
+            f"{technique!r} is not an ATT&CK or ATLAS technique id such as "
+            "T1059.001 or AML.T0051."
+        )
     return value
 
 
@@ -1165,7 +1169,7 @@ _REVISABLE = (ProposalState.LINTED, ProposalState.REPLAYED)
 def attach_saved(
     run_id: str, actor: str, saved: Sequence[Mapping[str, Any]]
 ) -> List[str]:
-    """Attach the copies a run saved to the gaps it was handed, by ATT&CK technique.
+    """Attach the copies a run saved to the gaps it was handed, by ATT&CK or ATLAS technique.
 
     ``run_id`` comes from the save's signed claims, and the proposals are the ones the
     gaps run put on that run's ``trigger_context``, never ones the model named. Each
@@ -1480,17 +1484,25 @@ def _gap_proposals_naming(session: Session, keys: Sequence[str]):
 
 
 def _missed_runs(
-    window_start: datetime, raised: Mapping[str, str], techniques: Set[str]
+    window_start: datetime,
+    raised: Mapping[str, str],
+    techniques: Set[str],
+    emulations: Iterable[Dict[str, Any]] = (),
 ) -> Dict[str, Tuple[Set[str], Set[str]]]:
     """Each technique's new missed runs as the gaps run counts them: proven Verdicts in
-    its window, by run key, that no run raised yet and that reconstruct as missed (or
-    LogLM only), as ``missed_runs_report`` groups them; and those a person confirmed.
+    its window, by run key, that no run raised for it yet and that reconstruct as
+    missed (or LogLM only), as ``missed_runs_report`` groups them, plus scored
+    emulation misses; and those confirmed (by a person, or an emulation miss).
     Only Verdicts on ``techniques`` are reconstructed."""
     out: Dict[str, Tuple[Set[str], Set[str]]] = {t: (set(), set()) for t in techniques}
     for v in gaps.read_ledger(gap_run.WINDOW_DAYS):
         key = gap_run._run_key(v)
-        on = techniques & v["techniques"]
-        if not on or v["outcome"] != "proven" or key in raised:
+        on = {
+            t
+            for t in techniques & v["techniques"]
+            if not gap_run.is_raised(raised, t, key)
+        }
+        if not on or v["outcome"] != "proven":
             continue
         if gaps._naive_utc(v["concluded_at"]) < gaps._naive_utc(window_start):
             continue
@@ -1500,6 +1512,19 @@ def _missed_runs(
         for t in on:
             out[t][0].add(key)
             if v["trust"] == "analyst":
+                out[t][1].add(key)
+    # As missed_runs_report counts them: a missed or LogLM-only step is a confirmed run.
+    for e in emulations:
+        at = gaps._instant(e.get("concluded_at"))
+        if at is None or gaps._naive_utc(at) < gaps._naive_utc(window_start):
+            continue
+        key = f"{gaps.EMULATION}:{e['investigation_id']}"
+        for row in (e.get("payload") or {}).get("techniques") or []:
+            t = str(row.get("technique_id") or "").strip().upper()
+            if t not in techniques or row.get("verdict") not in ("missed", "loglm"):
+                continue
+            if not gap_run.is_raised(raised, t, key):
+                out[t][0].add(key)
                 out[t][1].add(key)
     return out
 
@@ -1511,76 +1536,144 @@ def _why_none(
     window_start: datetime,
     named: bool,
     context: Dict[str, Any],
-) -> Tuple[str, str]:
-    """One reason a proven Verdict got no proposal, and its detail. ``techniques`` are
-    its listable techniques no proposal for this hunt covers; ``named`` is whether any
-    proposal names the hunt; ``context`` caches the reads shared across Verdicts."""
+) -> List[Tuple[str, str, Set[str]]]:
+    """Why a proven Verdict got no proposal: (reason, detail, techniques) per reason.
+    ``techniques`` are its listable techniques no proposal for this hunt covers, each
+    judged on its own once the Verdict counts; ``named`` is whether any proposal names
+    the hunt; ``context`` caches the reads shared across Verdicts."""
     if gaps._naive_utc(v["concluded_at"]) < gaps._naive_utc(window_start):
-        return OUTSIDE_WINDOW, (
-            f"Concluded more than {gap_run.WINDOW_DAYS} days ago, before the window "
-            "the daily gaps run reads."
-        )
+        return [
+            (
+                OUTSIDE_WINDOW,
+                f"Concluded more than {gap_run.WINDOW_DAYS} days ago, before the "
+                "window the daily gaps run reads.",
+                techniques,
+            )
+        ]
     if not techniques:
-        return NO_TECHNIQUE, (
-            "It names no ATT&CK technique a rule could be drafted for."
-            if not v["techniques"]
-            else "It names no active ATT&CK technique: "
-            + ", ".join(sorted(v["techniques"]))
-            + "."
-        )
+        return [
+            (
+                NO_TECHNIQUE,
+                (
+                    "It names no ATT&CK or ATLAS technique a rule could be drafted for."
+                    if not v["techniques"]
+                    else "It names no active ATT&CK or ATLAS technique: "
+                    + ", ".join(sorted(v["techniques"]))
+                    + "."
+                ),
+                techniques,
+            )
+        ]
     reason, record = gaps.reconstruct_verdict(v, gaps.read_window_findings)
     if reason:
-        return UNKNOWN, f"{reason[:1].upper()}{reason[1:]}."
+        return [(UNKNOWN, f"{reason[:1].upper()}{reason[1:]}.", techniques)]
     if record["verdict"] in ("rule", "both"):
         names = sorted(
             {c["rule_name"] for c in record["citations"] if c.get("rule_name")}
         )
         alerts = len(record["citations"])
-        return CAUGHT, (
-            f"A rule alerted on it: {alerts} alert{'' if alerts == 1 else 's'} in its "
-            "window name its hosts, IPs or users"
-            + (f" ({', '.join(names)})." if names else ".")
-        )
+        return [
+            (
+                CAUGHT,
+                f"A rule alerted on it: {alerts} alert{'' if alerts == 1 else 's'} in "
+                "its window name its hosts, IPs or users"
+                + (f" ({', '.join(names)})." if names else "."),
+                techniques,
+            )
+        ]
     if "enabled" not in context:
         context["enabled"] = is_enabled(DETECTION_GAPS_WORKFLOW)
     if not context["enabled"]:
-        return WORKFLOW_OFF, "The daily detection gaps run is turned off."
+        return [
+            (WORKFLOW_OFF, "The daily detection gaps run is turned off.", techniques)
+        ]
     if "raised" not in context:
         context["raised"] = gap_run.read_raised().runs
-    listed = ", ".join(sorted(techniques))
-    if gap_run._run_key(v) in context["raised"]:
-        if "worked" not in context:
-            context["worked"] = worked_techniques()
-        if not named or techniques & context["worked"]:
-            return HELD, (
-                f"The gaps run held it back: a rule for {listed} was already proposed "
-                "or in shadow."
-            )
-        # Counted once, for another technique's proposal: a run is never counted twice.
-        return BELOW_FLOOR, (
-            "The gaps run counted this hunt once, for the proposal that names it, and "
-            f"{listed} was below the floor then; it does not count a hunt twice."
-        )
+    raised = context["raised"]
+    key = gap_run._run_key(v)
+    # Each technique's reason, under a detail of its kind.
+    kinds: Dict[str, Set[str]] = {}
+    unstamped = set()
+    for t in techniques:
+        if gap_run.raised_key(t, key) in raised:
+            kinds.setdefault("handled", set()).add(t)
+        elif key in raised:  # a legacy bare stamp
+            if "worked" not in context:
+                context["worked"] = worked_techniques()
+            legacy = "held" if not named or t in context["worked"] else "counted"
+            kinds.setdefault(legacy, set()).add(t)
+        else:
+            unstamped.add(t)
     counts = context.setdefault("counts", {})
-    wanted = techniques - counts.keys()
+    wanted = unstamped - counts.keys()
     if wanted:
-        counts.update(_missed_runs(window_start, context["raised"], wanted))
-    counted = max(len(counts[t][0]) for t in techniques)
-    if any(counts[t][1] for t in techniques):
-        return WAITING, (
-            "A person confirmed a run on it that no rule caught, so the next daily "
-            "gaps run raises it."
-        )
-    if counted >= gap_run.GAP_FLOOR:
-        return WAITING, (
-            f"{counted} runs on it in the window that no rule caught: the next daily "
-            "gaps run raises it."
-        )
-    return BELOW_FLOOR, (
-        f"{counted} run{'' if counted == 1 else 's'} on it in the window that no rule "
-        "caught, none confirmed by a person: the gaps run raises a technique at "
-        f"{gap_run.GAP_FLOOR} runs, or one a person confirmed."
-    )
+        if "emulations" not in context:
+            from core.detections.tools import _readable_emulations
+
+            # A sync handler's thread: no running loop.
+            context["emulations"] = asyncio.run(
+                _readable_emulations(gap_run.WINDOW_DAYS, window_start)
+            )
+        counts.update(_missed_runs(window_start, raised, wanted, context["emulations"]))
+    for t in unstamped:
+        if counts[t][1]:
+            kinds.setdefault("confirmed", set()).add(t)
+        elif len(counts[t][0]) >= gap_run.GAP_FLOOR:
+            kinds.setdefault("floor", set()).add(t)
+        else:
+            kinds.setdefault("below", set()).add(t)
+
+    def listed(kind: str) -> str:
+        return ", ".join(sorted(kinds[kind]))
+
+    def most(kind: str) -> int:
+        return max(len(counts[t][0]) for t in kinds[kind])
+
+    details = {
+        "handled": lambda: (
+            HELD,
+            f"This run was already handled for {listed('handled')} in a prior gaps "
+            "run.",
+        ),
+        "held": lambda: (
+            HELD,
+            f"The gaps run held it back: a rule for {listed('held')} was already "
+            "proposed or in shadow.",
+        ),
+        # Counted once, for another technique's proposal (stamped before keys
+        # were per technique).
+        "counted": lambda: (
+            BELOW_FLOOR,
+            "The gaps run counted this hunt once, for the proposal that names it, "
+            f"and {listed('counted')} was below the floor then; it does not count a "
+            "hunt twice.",
+        ),
+        "confirmed": lambda: (
+            WAITING,
+            f"A confirmed run or emulation miss on {listed('confirmed')} that no rule "
+            "caught: eligible for a later gaps batch.",
+        ),
+        "floor": lambda: (
+            WAITING,
+            f"{most('floor')} runs on {listed('floor')} in the window that no rule "
+            "caught: eligible for a later gaps batch.",
+        ),
+        "below": lambda: (
+            BELOW_FLOOR,
+            f"{most('below')} run{'' if most('below') == 1 else 's'} on "
+            f"{listed('below')} in the window that no rule caught, none confirmed: "
+            f"the gaps run raises a technique at {gap_run.GAP_FLOOR} runs, or one "
+            "with a confirmed run or emulation miss.",
+        ),
+    }
+    out: Dict[str, Tuple[List[str], Set[str]]] = {}
+    for kind, make in details.items():
+        if kind in kinds:
+            code, detail = make()
+            group = out.setdefault(code, ([], set()))
+            group[0].append(detail)
+            group[1].update(kinds[kind])
+    return [(code, " ".join(d), ts) for code, (d, ts) in out.items()]
 
 
 def for_hunt(run_id: str) -> Dict[str, Any]:
@@ -1628,25 +1721,29 @@ def for_hunt(run_id: str) -> Dict[str, Any]:
         if listable and listable <= covered:
             continue
         v["entities"] = gaps._subject_entities(v["subjects"])
-        code, detail = _why_none(
+        reasons = _why_none(
             v,
             listable - covered,
             window_start=window_start,
             named=v["investigation_id"] in named,
             context=context,
         )
-        without.append(
-            {
-                "hunt_id": v["investigation_id"],
-                "hypothesis_id": v["hypothesis_id"],
-                "statement": v["statement"],
-                "techniques": sorted(v["techniques"]),
-                "trust": v["trust"],
-                "concluded_at": v["concluded_at"].isoformat(),
-                "reason": code,
-                "detail": detail,
-            }
-        )
+        # One row per reason; one reason keeps the Verdict's techniques, as before.
+        for code, detail, techniques in reasons:
+            without.append(
+                {
+                    "hunt_id": v["investigation_id"],
+                    "hypothesis_id": v["hypothesis_id"],
+                    "statement": v["statement"],
+                    "techniques": sorted(
+                        v["techniques"] if len(reasons) == 1 else techniques
+                    ),
+                    "trust": v["trust"],
+                    "concluded_at": v["concluded_at"].isoformat(),
+                    "reason": code,
+                    "detail": detail,
+                }
+            )
     return {
         "run_id": run_id,
         "hunt_ids": hunt_ids,

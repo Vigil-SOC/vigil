@@ -16,6 +16,12 @@ never the socket. Built from the Python standard library alone (asyncio).
 Everything else is refused (403 off the list, 405 other methods, 400 for an
 ambiguous shape) and never reaches Docker. Medic off refuses every POST.
 
+Every route but `_ping` sees only the proxy's own Compose project (the
+`com.docker.compose.project` label of its own container): list and events get
+that label added to their filters (Docker ANDs labels, so a caller's own can
+only narrow it); inspect and logs check the container first and answer
+`404 no_such_container` for one elsewhere, then go to Docker by its resolved ID.
+
 Rules:
 - The raw path is matched segment by segment; `%`, `..`, `//`, `;`, `\`, `#`,
   a trailing `/`, absolute-form, HTTP ≠ 1.1, unknown or repeated query names,

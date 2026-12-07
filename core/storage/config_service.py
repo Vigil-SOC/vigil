@@ -112,13 +112,15 @@ class ConfigService:
         *,
         gated: bool = True,
         session: Optional[Session] = None,
+        via: Optional[str] = None,
     ) -> bool:
         """
         Set a system configuration value.
 
         ``gated=False`` is for a change that only stops autonomy: it must land
         during a restore's write pause too. With ``session``, the write and its
-        audit row join that transaction and the caller commits.
+        audit row join that transaction and the caller commits. ``via`` (console,
+        api, mcp) is recorded on the audit entry.
 
         Args:
             key: Configuration key
@@ -132,13 +134,13 @@ class ConfigService:
         """
         if session is not None:
             self._put_system_config(
-                session, key, value, description, config_type, change_reason, gated
+                session, key, value, description, config_type, change_reason, gated, via
             )
             session.flush()
             return True
         with get_session() as own:
             action = self._put_system_config(
-                own, key, value, description, config_type, change_reason, gated
+                own, key, value, description, config_type, change_reason, gated, via
             )
             own.commit()
             logger.info(f"System config '{key}' {action}d by {self.user_id}")
@@ -153,6 +155,7 @@ class ConfigService:
         config_type: str,
         change_reason: Optional[str],
         gated: bool,
+        via: Optional[str] = None,
     ) -> str:
         """Write the row and its audit entry in ``session``; returns the action."""
         config = session.query(SystemConfig).filter_by(key=key).first()
@@ -187,6 +190,7 @@ class ConfigService:
             new_value=value,
             change_reason=change_reason,
             gated=gated,
+            via=via,
         )
         return action
 
@@ -403,6 +407,7 @@ class ConfigService:
         change_reason: Optional[str] = None,
         *,
         gated: bool = True,
+        via: Optional[str] = None,
     ):
         """Record one config change on the caller's session.
 
@@ -420,6 +425,7 @@ class ConfigService:
             changed_by=self.user_id,
             change_reason=change_reason,
             gated=gated,
+            via=via,
         )
 
     def record_audit(
@@ -498,8 +504,12 @@ def write_config_audit(
     changed_by: str,
     change_reason: Optional[str] = None,
     gated: bool = True,
+    via: Optional[str] = None,
 ) -> None:
     """Append a trail entry, or insert ``config_audit_log`` when the trail is absent.
+
+    ``via`` (console, api, mcp) names where the change came from: a trail field,
+    or ``via <name>`` as the change reason in the fallback, which has no column.
 
     One or the other, never both. The trail path does not catch ``append``:
     a failure rolls the caller's transaction back. Secret copies are redacted
@@ -518,6 +528,7 @@ def write_config_audit(
                 "change_reason": change_reason,
                 "old_value": redacted_config_copy(config_type, config_key, old_value),
                 "new_value": redacted_config_copy(config_type, config_key, new_value),
+                **({"via": via} if via else {}),
             },
             gated=gated,
         )
@@ -530,7 +541,7 @@ def write_config_audit(
             old_value=old_value,
             new_value=new_value,
             changed_by=changed_by,
-            change_reason=change_reason,
+            change_reason=change_reason or (f"via {via}" if via else None),
         )
     )
 

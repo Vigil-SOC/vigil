@@ -3,6 +3,9 @@
 Splunk Enterprise single-node, for testing the Splunk MCP integration
 without a real SIEM. Do NOT run this in production.
 */ -}}
+{{- if and .Values.splunk.auth.existingSecret .Values.splunk.hecToken }}
+{{- fail "splunk.hecToken cannot be set with splunk.auth.existingSecret: put the HEC key in that Secret under key SPLUNK_HEC_TOKEN and clear splunk.hecToken" }}
+{{- end }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -20,6 +23,11 @@ spec:
     metadata:
       labels:
         {{- include "vigil.componentLabels" (dict "context" . "component" "splunk") | nindent 8 }}
+      {{- with .Values.splunk.hecToken }}
+      annotations:
+        {{- /* The set value, not the rendered Secret: restarts Splunk when the key changes. */}}
+        checksum/hec-token: {{ . | sha256sum }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "vigil.serviceAccountName" . }}
       {{- include "vigil.imagePullSecrets" . | nindent 6 }}
@@ -37,9 +45,15 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.splunk.auth.existingSecret | default (printf "%s-splunk" (include "vigil.fullname" .)) }}
                   key: SPLUNK_PASSWORD
-            {{- with .Values.splunk.hecToken }}
+            {{- if or .Values.splunk.hecToken .Values.splunk.auth.existingSecret }}
             - name: SPLUNK_HEC_TOKEN
-              value: {{ . | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.splunk.auth.existingSecret | default (printf "%s-splunk" (include "vigil.fullname" .)) }}
+                  key: SPLUNK_HEC_TOKEN
+                  {{- if .Values.splunk.auth.existingSecret }}
+                  optional: true
+                  {{- end }}
             {{- end }}
           ports:
             - name: web
@@ -117,5 +131,8 @@ metadata:
 type: Opaque
 stringData:
   SPLUNK_PASSWORD: {{ required "splunk.auth.password or splunk.auth.existingSecret is required" .Values.splunk.auth.password | quote }}
+  {{- with .Values.splunk.hecToken }}
+  SPLUNK_HEC_TOKEN: {{ . | quote }}
+  {{- end }}
 {{- end }}
 {{- end }}

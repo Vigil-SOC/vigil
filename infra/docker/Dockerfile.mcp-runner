@@ -7,7 +7,7 @@
 # Exposes port:      6991
 #
 # Runs as root on purpose: setpriv needs it to drop each child to its own uid.
-# Compose grants only SETUID, SETGID and KILL; the HOME dirs and the uid map
+# Compose grants only SETUID, SETGID, KILL and NET_ADMIN (egress filter); the HOME dirs and the uid map
 # are created here, at build, so no CHOWN is needed at runtime.
 # =============================================================================
 
@@ -51,9 +51,10 @@ ARG VIGIL_VERSION=
 LABEL org.opencontainers.image.version="${VIGIL_VERSION}"
 
 # libpq5: psycopg imports through core.*. git: SentinelOne's uv tool installs
-# from its git tag. setpriv is util-linux, already in the slim image.
+# from its git tag. setpriv is util-linux, already in the slim image. iptables:
+# the servers' egress filter (services/mcp_runner/egress.py, Compose only).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      libpq5 git ca-certificates \
+      libpq5 git ca-certificates iptables \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

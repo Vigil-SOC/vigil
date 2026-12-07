@@ -1,10 +1,12 @@
 // What a finding is about, under its source evidence: the ATT&CK techniques and
-// the entities it names. Everything here is read from the finding itself.
+// the entities it names, and its rule's investigation guide. Everything here is read from the finding itself.
 import { useEffect, useState } from 'react'
 import { findingsApi } from '../services/api'
 import { NO_CONFIDENCE } from '../data/data'
 import { rankTechniques } from '../data/mappers'
 import { techniqueName } from '../data/mitre'
+import { RuleGuide } from './RuleGuide'
+import { ruleGuideOf } from './ruleGuideOf'
 
 interface FullFinding {
   finding_id: string
@@ -24,8 +26,8 @@ const entityRows = (ctx: Record<string, unknown> | null | undefined, prefix = ''
   if (!ctx) return []
   const rows: [string, string][] = []
   for (const [k, v] of Object.entries(ctx)) {
-    // The raw record has its own panel, and the plural lists repeat the singular fields.
-    if (k === 'source_evidence' || (PLURAL[k] && PLURAL[k] in ctx)) continue
+    // The raw record and the rule guide have their own panels, and the plural lists repeat the singular fields.
+    if (k === 'source_evidence' || k === 'rule_guide' || (PLURAL[k] && PLURAL[k] in ctx)) continue
     const label = prefix ? `${prefix} · ${words(k)}` : words(k)
     if (v === null || v === undefined || v === '') continue
     if (Array.isArray(v)) {
@@ -60,7 +62,8 @@ const FindingDetails = ({ findingId }: { findingId: string }) => {
   if (!finding) return null
   const techniques = rankTechniques(finding.mitre_predictions).slice(0, 4)
   const entities = entityRows(finding.entity_context)
-  if (techniques.length === 0 && entities.length === 0) return null
+  const guide = ruleGuideOf(finding.entity_context?.rule_guide)
+  if (techniques.length === 0 && entities.length === 0 && !guide) return null
 
   return (
     <div className="fd">
@@ -88,6 +91,12 @@ const FindingDetails = ({ findingId }: { findingId: string }) => {
               <div key={k}><dt>{k}</dt><dd title={v}>{v}</dd></div>
             ))}
           </dl>
+        </section>
+      )}
+
+      {guide && (
+        <section className="fd-sec">
+          <RuleGuide guide={guide} />
         </section>
       )}
     </div>

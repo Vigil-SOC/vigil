@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Mapping, Optional
 
+from core.findings.source_evidence import rule_guide
 from core.ingestion.siem_ingestion_service import SIEMIngestionService
 from core.integrations._base.config import resolve
 from core.integrations._base.config_gap import (
@@ -122,6 +123,28 @@ def _as_list(value: Any) -> List[Any]:
 def _add(bucket: List[str], value: Any) -> None:
     if value and str(value) not in bucket:
         bucket.append(str(value))
+
+
+def _rule_guide(source: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """The alert's rule note and false positives: flat-dotted, nested, then legacy signal."""
+    kibana = source.get("kibana")
+    nested = kibana.get("alert") if isinstance(kibana, dict) else None
+    nested = nested.get("rule") if isinstance(nested, dict) else None
+    signal = source.get("signal")
+    legacy = signal.get("rule") if isinstance(signal, dict) else None
+    forms = [
+        {
+            "note": source.get("kibana.alert.rule.note"),
+            "false_positives": source.get("kibana.alert.rule.false_positives"),
+        },
+        nested if isinstance(nested, dict) else {},
+        legacy if isinstance(legacy, dict) else {},
+    ]
+    note = next((f.get("note") for f in forms if f.get("note")), None)
+    fps = next(
+        (f.get("false_positives") for f in forms if f.get("false_positives")), None
+    )
+    return rule_guide(note, fps)
 
 
 class ElasticIngestion(SIEMIngestionService):
@@ -292,7 +315,7 @@ class ElasticIngestion(SIEMIngestionService):
             severity = self.normalize_severity(raw_severity)
 
             # Entities
-            entity_context: Dict[str, List[str]] = {
+            entity_context: Dict[str, Any] = {
                 "src_ips": [],
                 "dest_ips": [],
                 "hostnames": [],
@@ -330,6 +353,11 @@ class ElasticIngestion(SIEMIngestionService):
                             tid = t.get("id")
                             if tid:
                                 mitre_predictions[tid] = None
+
+            # The rule author's investigation guide, read before raw_data is bounded.
+            guide = _rule_guide(source)
+            if guide:
+                entity_context["rule_guide"] = guide
 
             return {
                 "finding_id": finding_id,

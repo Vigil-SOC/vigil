@@ -238,7 +238,7 @@ def _budgets(definition: WorkflowDefinition) -> Dict[str, Any]:
         return resolver._with_deployment_wall(dict(resolver.INVESTIGATE_BUDGETS))
     # Only the count of phases sizes a budget, so a compose whose phases do not
     # resolve is still told its ceiling.
-    return resolver._budgets(definition.phases)
+    return resolver._budgets(definition.phases, resolver.compose_runtime(definition.id))
 
 
 def _compose_pause_note(definition: WorkflowDefinition) -> str:

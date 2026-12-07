@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { parseDocument } from 'yaml'
 import { Icon } from '../../shared/icons'
-import { ConfirmDialog, OverlayPortal } from '../../shared/ui'
+import { ConfirmDialog, OverlayPortal, Toggle } from '../../shared/ui'
 import { TabStrip } from '../../shared/TabStrip'
-import { agentsApi } from '../../services/api'
+import { useAuth } from '../../contexts/AuthContext'
+import { agentsApi, type AgentRoute, type RoutePreview, type RoutePreviewFinding } from '../../services/api'
 import { skillsApi, type ApiSkill } from '../../services/skillsApi'
 import type { ToolChange } from '../../data/appData'
 import { errMsg } from './runRead'
@@ -144,19 +146,13 @@ function intOrNone(raw: string): number | undefined {
   return raw.trim() === '' ? undefined : Number(raw)
 }
 
-/** A built-in, read only: what it is, and a fork into a manifest of your own. */
-function BuiltIn({ agentId, onForked }: { agentId: string; onForked: (id: string) => void }) {
+/** A built-in, read only: what it is and the tools it may use. */
+function BuiltIn({ agentId }: { agentId: string }) {
   const [agent, setAgent] = useState<{ name?: string; description?: string; manifest?: string; recommended_tools?: string[] } | null>(null)
   const [err, setErr] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
   useEffect(() => {
     agentsApi.getAgent(agentId).then((r) => setAgent(r.data)).catch((e) => setErr(errMsg(e)))
   }, [agentId])
-  const fork = () => {
-    setBusy(true)
-    setErr(null)
-    agentsApi.forkAgent(agentId).then((r) => onForked(r.data.id)).catch((e) => { setErr(errMsg(e)); setBusy(false) })
-  }
   if (!agent) return err ? <div className="vg-side-err">Couldn’t load agent: {err}</div> : <p className="text-[13px] text-tx-3">Loading agent…</p>
   return (
     <>
@@ -170,22 +166,300 @@ function BuiltIn({ agentId, onForked }: { agentId: string; onForked: (id: string
         {(agent.recommended_tools ?? []).length === 0 && <span className="vg-side-hint">No tools.</span>}
         {(agent.recommended_tools ?? []).map((t) => <div key={t} className="vg-side-tool"><span className="vg-side-tool-name">{t}</span></div>)}
       </div>
-      {err && <div className="vg-side-err">{err}</div>}
-      <div className="vg-side-foot">
-        <button type="button" className="vg-side-btn primary" disabled={busy} onClick={fork}>{busy ? 'Forking…' : 'Fork into my own agent'}</button>
+    </>
+  )
+}
+
+/** Sentences from the check or a save, shown word for word. */
+function Said({ title, lines, tone }: { title: string; lines: string[]; tone?: 'err' }) {
+  if (!lines.length) return null
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="vg-side-label">{title}</span>
+      {lines.map((l, i) => <div key={i} className={tone === 'err' ? 'vg-side-err' : 'vg-side-note'}>{l}</div>)}
+    </div>
+  )
+}
+
+const VIA_LABEL: Record<string, string> = { console: 'console', api: 'API', mcp: 'MCP' }
+
+/** Run the open text on one case or finding, then link to the run it started. */
+function TryOnCase({ manifest }: { manifest: string }) {
+  const [kind, setKind] = useState<'case_id' | 'finding_id'>('case_id')
+  const [target, setTarget] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [runId, setRunId] = useState<string | null>(null)
+  const go = () => {
+    const tid = target.trim()
+    if (!tid) return
+    setBusy(true)
+    setErr(null)
+    setRunId(null)
+    agentsApi.tryManifest(manifest, kind === 'case_id' ? { case_id: tid } : { finding_id: tid })
+      .then((r) => setRunId(r.data.run_id))
+      .catch((e) => setErr(errMsg(e)))
+      .finally(() => setBusy(false))
+  }
+  return (
+    <div className="vg-side-card">
+      <span className="vg-side-title">Try it on a case</span>
+      <span className="vg-side-hint">Runs the text as it stands, saved or not. It files nothing on the case, and anything that would change something is not taken.</span>
+      <div className="vg-side-try">
+        <select className="vg-side-input" aria-label="Try on a" value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}>
+          <option value="case_id">Case</option>
+          <option value="finding_id">Finding</option>
+        </select>
+        <input
+          className="vg-side-input mono"
+          aria-label={kind === 'case_id' ? 'Case id' : 'Finding id'}
+          value={target}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder={kind === 'case_id' ? 'case-…' : 'f-…'}
+          onChange={(e) => setTarget(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') go() }}
+        />
+        <button type="button" className="vg-side-btn line" disabled={busy || !target.trim()} onClick={go}>{busy ? 'Starting…' : 'Try'}</button>
       </div>
+      {err && <div className="vg-side-err" role="alert">{err}</div>}
+      {runId && (
+        <span className="vg-side-hint">
+          Started <span className="mono">{runId}</span>.{' '}
+          {/* a new tab, so the drawer keeps what is not saved */}
+          <Link className="vg-side-link" to={`/workflows?run=${encodeURIComponent(runId)}`} target="_blank" rel="noopener">Open it in the run view</Link>
+        </span>
+      )}
+    </div>
+  )
+}
+
+const RULES: [keyof AgentRoute, string][] = [['sources', 'Sources'], ['techniques', 'Techniques'], ['severities', 'Severities'], ['title_words', 'Title words']]
+
+/** Where a previewed finding actually went, in a few words. */
+function wentText(f: RoutePreviewFinding): string {
+  const inCase = f.case_id ? ` in ${f.case_id}` : ''
+  if (f.went === 'investigation') return `Investigated by ${f.workflow_id ?? 'a workflow'}${inCase}`
+  if (f.went === 'case_review') return `Review by ${f.workflow_id ?? 'a workflow'}${f.review_state ? ` (${f.review_state})` : ''}${inCase}`
+  if (f.went === 'nowhere') return `No case${f.intake_state ? ` · intake ${f.intake_state}` : ''}`
+  return f.went ? `${f.went[0].toUpperCase()}${f.went.slice(1)}${inCase}` : 'Not known'
+}
+
+/** One switch with its label, and why it will not move, said before the click. */
+function RouteSwitchRow({ label, hint, checked, blocked, busy, onChange }: {
+  label: string
+  hint: string
+  checked: boolean
+  blocked: string | null
+  busy: boolean
+  onChange: (v: boolean) => void
+}) {
+  return (
+    <div className="vg-side-switch">
+      <span className="flex flex-col gap-[2px] grow min-w-0">
+        <span className="vg-side-label">{label}</span>
+        <span className="vg-side-hint">{blocked ?? hint}</span>
+      </span>
+      <Toggle checked={checked} label={label} title={blocked ?? undefined} disabled={busy || !!blocked} onChange={onChange} />
+    </div>
+  )
+}
+
+/** A custom agent's alert route: its rules read only, its place in the order, the two switches, and what it
+ *  would have taken lately. Changes go to the server at once; a refusal is shown as the server words it. */
+function RouteSection({ agentId }: { agentId: string }) {
+  const { hasPermission } = useAuth()
+  const canRaise = hasPermission('ai_autonomy.write')
+  const canLower = canRaise || hasPermission('ai_autonomy.stop')
+  // undefined while loading, null when the agent has none
+  const [route, setRoute] = useState<AgentRoute | null | undefined>(undefined)
+  const [order, setOrder] = useState<string[] | null>(null)
+  const [loadErr, setLoadErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [days, setDays] = useState('7')
+  const [preview, setPreview] = useState<RoutePreview | null>(null)
+  const [previewErr, setPreviewErr] = useState<string | null>(null)
+  const [previewing, setPreviewing] = useState(false)
+
+  const runPreview = useCallback((n: number) => {
+    setPreviewing(true)
+    setPreviewErr(null)
+    agentsApi.previewRoute(agentId, n)
+      .then((r) => setPreview(r.data))
+      .catch((e) => { setPreview(null); setPreviewErr(errMsg(e)) })
+      .finally(() => setPreviewing(false))
+  }, [agentId])
+
+  useEffect(() => {
+    let cancelled = false
+    agentsApi.getRoute(agentId)
+      .then((r) => { if (!cancelled) { setRoute(r.data); runPreview(7) } })
+      .catch((e) => { if (!cancelled) { if (e?.response?.status === 404) setRoute(null); else setLoadErr(errMsg(e)) } })
+    agentsApi.listRoutes().then((r) => !cancelled && setOrder(r.data.routes.map((x) => x.agent_id))).catch(() => {})
+    return () => { cancelled = true }
+  }, [agentId, runPreview])
+
+  const change = (req: Promise<{ data: AgentRoute }>, rerun: boolean) => {
+    setBusy(true)
+    setErr(null)
+    req
+      .then((r) => { setRoute(r.data); if (rerun && preview) runPreview(preview.days) })
+      .catch((e) => setErr(errMsg(e)))
+      .finally(() => setBusy(false))
+  }
+
+  const daysN = Number(days)
+  const daysOk = Number.isInteger(daysN) && daysN >= 1 && daysN <= 90
+  const place = order && order.indexOf(agentId)
+
+  return (
+    <div className="vg-side-card" aria-label="Route">
+      <span className="vg-side-title">Route</span>
+      {route === undefined && !loadErr && <span className="vg-side-hint">Loading the route…</span>}
+      {loadErr && <div className="vg-side-err">Couldn’t load the route: {loadErr}</div>}
+      {route === null && <span className="vg-side-hint">No route: set one over the API or MCP.</span>}
+      {route && (
+        <>
+          <span className="vg-side-hint">
+            Which new alerts this agent takes. The rules are set over the API or MCP.
+            {place != null && place >= 0 && order && <> It is tried <b className="text-tx-1">{place + 1} of {order.length}</b> in the order.</>}
+          </span>
+          <div className="flex flex-col gap-2">
+            {/* an unset field is any value, but a route that sets none takes nothing */}
+            {!RULES.some(([key]) => (route[key] as string[]).length) && <span className="vg-side-note">It sets no rules, so it takes nothing.</span>}
+            {RULES.map(([key, label]) => {
+              const vals = route[key] as string[]
+              return (
+                <div key={key} className="vg-side-rule">
+                  <span className="vg-side-label">{label}</span>
+                  <span className="vg-side-chips">
+                    {vals.length ? vals.map((v) => <span key={v} className="vg-side-chip mono">{v}</span>) : <span className="vg-side-hint">Any</span>}
+                  </span>
+                </div>
+              )
+            })}
+            <div className="vg-side-rule">
+              <span className="vg-side-label">Command</span>
+              <span className={route.command ? 'vg-side-note' : 'vg-side-hint'}>{route.command ?? 'None'}</span>
+            </div>
+          </div>
+          <div className="flex flex-col">
+            <RouteSwitchRow
+              label="Route on"
+              hint={route.on ? 'New alerts that match go to this agent.' : 'Off: alerts go to the built-in rules.'}
+              checked={route.on}
+              busy={busy}
+              blocked={route.on
+                ? (canLower ? null : 'Turning it off needs ai_autonomy.stop, which you do not have.')
+                : (canRaise ? null : 'Turning it on needs ai_autonomy.write, which you do not have.')}
+              onChange={(v) => change(agentsApi.switchRoute(agentId, v), false)}
+            />
+            <RouteSwitchRow
+              label="Take critical and containment alerts"
+              hint={route.take_critical ? 'Critical alerts and isolate or block calls go to this agent too.' : 'Off: critical alerts and isolate or block calls go elsewhere.'}
+              checked={route.take_critical}
+              busy={busy}
+              blocked={route.take_critical
+                ? (canLower ? null : 'Opting out needs ai_autonomy.stop, which you do not have.')
+                : (canRaise ? null : 'Opting in needs ai_autonomy.write, which you do not have.')}
+              onChange={(v) => change(agentsApi.setTakeCritical(agentId, v), true)}
+            />
+          </div>
+          {err && <div className="vg-side-err" role="alert">{err}</div>}
+
+          <div className="vg-side-preview">
+            <label htmlFor="vg-a-days" className="vg-side-label">What it would have taken over the last</label>
+            <div className="vg-side-try">
+              <input
+                id="vg-a-days"
+                className="vg-side-input vg-side-days"
+                type="number"
+                min={1}
+                max={90}
+                value={days}
+                onChange={(e) => setDays(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && daysOk) runPreview(daysN) }}
+              />
+              <span className="vg-side-hint">days</span>
+              <button type="button" className="vg-side-btn small line" disabled={previewing || !daysOk} onClick={() => runPreview(daysN)}>
+                {previewing ? 'Previewing…' : 'Preview'}
+              </button>
+            </div>
+            {!daysOk && <span className="vg-side-err">Days is 1 to 90.</span>}
+            {previewErr && <div className="vg-side-err">Couldn’t preview: {previewErr}</div>}
+            {preview && <PreviewBody p={preview} agentId={agentId} />}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+/** The preview reply laid out: counts, other routes, check notes, then each finding (the server sends at most 200). */
+function PreviewBody({ p, agentId }: { p: RoutePreview; agentId: string }) {
+  const crit = p.critical_or_containment
+  return (
+    <>
+      <div className="vg-side-stats">
+        <span><b>{p.matched}</b> matched</span>
+        <span><b>{p.taken}</b> taken</span>
+        <span><b>{p.won}</b> won</span>
+        <span><b>{crit.count}</b> critical or containment{crit.count > 0 && `, ${crit.taken} taken`}</span>
+        <span><b>{p.no_severity}</b> with no severity</span>
+      </div>
+      <span className="vg-side-hint">
+        Over {p.days} day{p.days === 1 ? '' : 's'}, tried as on{p.saved ? '' : ', last in the order'}. Taken is what its rules would
+        take; won is what it would get once the routes ahead of it in the order have had theirs.
+      </span>
+      {p.other_routes.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <span className="vg-side-label">Other routes that match</span>
+          {p.other_routes.map((o) => (
+            <span key={o.agent_id} className="vg-side-note"><span className="mono">{o.agent_id}</span>: {o.matches} match{o.matches === 1 ? '' : 'es'}, {o.wins} won ahead of this one</span>
+          ))}
+        </div>
+      )}
+      {p.check_notes
+        ? <Said title="Check notes" lines={p.check_notes} />
+        : p.check_unavailable && <span className="vg-side-hint">No check notes: {p.check_unavailable}.</span>}
+      {p.findings.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <span className="vg-side-label">
+            Findings{p.findings_shown < p.matched ? ` (the newest ${p.findings_shown} of ${p.matched})` : ''}
+          </span>
+          <div className="vg-side-findings" role="list" aria-label="Matching findings">
+            {p.findings.map((f) => (
+              <div key={f.finding_id} role="listitem" className="vg-side-finding">
+                <span className="vg-side-finding-head">
+                  <span className="vg-side-finding-title">{f.title || f.finding_id}</span>
+                  <span className={`vg-side-mark${f.critical_or_containment ? ' poor' : ' none'}`}>{f.severity || 'no severity'}</span>
+                </span>
+                <span className="vg-side-hint">
+                  <span className="mono">{f.finding_id}</span>{f.data_source ? ` · ${f.data_source}` : ''}
+                  {' · '}{!f.taken ? 'not taken: critical' : f.winner === agentId ? 'this agent wins' : f.winner ? <>won by <span className="mono">{f.winner}</span></> : 'no route wins'}
+                </span>
+                <span className="vg-side-hint">Went: {wentText(f)}</span>
+                {f.skipped.map((s) => <span key={s} className="vg-side-hint">{s}</span>)}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </>
   )
 }
 
 /** The drawer over the Agents tab. It edits one operator manifest: the YAML text is its only state, and the
  *  fields read from and write into that text. `agentId` null builds a new agent; `describe` opens it with the
- *  describe box; `seedFrom` starts a new one from a copy of that agent's manifest. `builtIn` shows a built-in. */
+ *  describe box; `seedFrom` starts a new one from a copy of that agent's manifest; `starter` from the investigation
+ *  agent's. `builtIn` shows a built-in. Once saved, the drawer stays open on the agent with what the save noted. */
 export function AgentDrawer({
   agentId,
   builtIn = false,
   describe = false,
   seedFrom = null,
+  starter = false,
   toolChanges = {},
   onClose,
   onSaved,
@@ -195,18 +469,22 @@ export function AgentDrawer({
   builtIn?: boolean
   describe?: boolean
   seedFrom?: string | null
+  starter?: boolean
   /** marks from the agent's list row, shown until the connected-tools list arrives */
   toolChanges?: Record<string, ToolChange>
   onClose: () => void
-  /** gets the saved agent's id, so the screen can reopen on it */
+  /** gets the saved agent's id, so the screen can read the list again */
   onSaved: (saved: { id?: string }) => void
   /** opens Ask Vigil under this agent; absent while the agent is off */
   onAsk?: () => void
 }) {
-  const isCreate = agentId === null
+  // a new agent, once created, is edited under its id from then on
+  const [createdId, setCreatedId] = useState<string | null>(null)
+  const openId = agentId ?? createdId
+  const isCreate = openId === null
   const [text, setText] = useState(BLANK)
   const [opened, setOpened] = useState(BLANK)
-  const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>(isCreate && !seedFrom ? 'ready' : 'loading')
+  const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>(agentId === null && !seedFrom && !starter ? 'ready' : 'loading')
   const [loadErr, setLoadErr] = useState<string | null>(null)
   const [view, setView] = useState<'fields' | 'yaml'>('fields')
   const [confirmClose, setConfirmClose] = useState(false)
@@ -217,6 +495,16 @@ export function AgentDrawer({
   const [skills, setSkills] = useState<ApiSkill[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // who saved it last and from where; by null shows nothing
+  const [saved, setSaved] = useState<{ by: string | null; via: string | null }>({ by: null, via: null })
+  // the last Check ('unavailable' on a 503) and the last save's notes, both of the text as it then stood
+  const [check, setCheck] = useState<{ refusals: string[]; notes: string[] } | 'unavailable' | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [saveNotes, setSaveNotes] = useState<string[] | null>(null)
+  useEffect(() => { setCheck(null); setSaveNotes(null) }, [text])
+  // a reply about text since edited is dropped
+  const textNow = useRef(text)
+  textNow.current = text
 
   const [aiText, setAiText] = useState('')
   const [aiFeedback, setAiFeedback] = useState('')
@@ -252,23 +540,27 @@ export function AgentDrawer({
     return () => { cancelled = true }
   }, [builtIn])
 
-  // an agent opens on its stored text; a copy opens on the source's, under a new id
+  // an agent opens on its stored text; a copy opens on the source's, under a new id; the starter under its own
   useEffect(() => {
     const source = agentId ?? seedFrom
-    if (builtIn || source === null) return
+    if (builtIn || (source === null && !starter)) return
     let cancelled = false
-    agentsApi.getManifest(source)
-      .then((res) => {
+    const load = source === null
+      ? agentsApi.starterManifest().then((r) => r.data.manifest)
+      : agentsApi.getManifest(source).then((res) => {
+        if (agentId && !cancelled) setSaved({ by: res.data.saved_by ?? null, via: res.data.saved_via ?? null })
+        return agentId ? res.data.manifest : withKey(res.data.manifest, 'id', `${source}-copy`)
+      })
+    load
+      .then((loaded) => {
         if (cancelled) return
-        const stored = res.data.manifest
-        const loaded = agentId ? stored : withKey(stored, 'id', `${source}-copy`)
         setText(loaded)
         setOpened(agentId ? loaded : BLANK)
         setPhase('ready')
       })
       .catch((e) => { if (!cancelled) { setLoadErr(errMsg(e)); setPhase('error') } })
     return () => { cancelled = true }
-  }, [agentId, seedFrom, builtIn])
+  }, [agentId, seedFrom, starter, builtIn])
 
   const read = useMemo(() => readText(text), [text])
   const doc = read.doc ?? {}
@@ -306,8 +598,19 @@ export function AgentDrawer({
       .finally(() => setAiBusy(false))
   }
 
-  const target = agentId ?? (id || PREFIX)
+  const runCheck = () => {
+    const sent = text
+    setChecking(true)
+    setError(null)
+    agentsApi.checkManifest(sent)
+      .then((r) => textNow.current === sent && setCheck({ refusals: r.data.refusals, notes: r.data.notes }))
+      .catch((e) => (e?.response?.status === 503 ? setCheck('unavailable') : setError(errMsg(e))))
+      .finally(() => setChecking(false))
+  }
+
+  const target = openId ?? (id || PREFIX)
   const save = async () => {
+    const sent = text
     setBusy(true)
     setError(null)
     try {
@@ -316,15 +619,21 @@ export function AgentDrawer({
         const taken = await agentsApi.getManifest(target).then(() => true, () => false)
         if (taken) throw new Error(`${target} already exists. Choose another id.`)
       }
-      const res = await agentsApi.putManifest(target, text)
+      const res = await agentsApi.putManifest(target, sent)
+      setOpened(sent)
+      setCreatedId(res.data.id)
+      setSaved({ by: res.data.saved_by ?? null, via: res.data.saved_via ?? null })
+      // the save's notes replace the last Check's: the same check, run again
+      setCheck(null)
+      if (textNow.current === sent) setSaveNotes(res.data.notes ?? [])
       onSaved({ id: res.data.id })
     } catch (e) {
       setError(errMsg(e))
-      setBusy(false)
     }
+    setBusy(false)
   }
 
-  const title = builtIn ? `Agent · ${agentId}` : isCreate ? 'New agent' : `Edit agent · ${agentId!.replace(PREFIX, '')}`
+  const title = builtIn ? `Agent · ${agentId}` : isCreate ? 'New agent' : `Edit agent · ${openId!.replace(PREFIX, '')}`
   const skillOptions = (skills ?? []).filter((s) => !chosenSkills.includes(s.name))
 
   return (
@@ -341,9 +650,12 @@ export function AgentDrawer({
               <span className="text-[20px] font-bold leading-[1.25] tracking-[-0.2px] text-tx break-words">{title}</span>
               <span className="vg-side-hint">
                 {builtIn
-                  ? 'Built in. Forking stores it as a manifest of your own to edit; the original stays available.'
+                  ? 'Built in, and read only. To build your own, start a new agent from the investigation agent.'
                   : 'An agent is its manifest. The fields and the YAML edit the same text.'}
               </span>
+              {!builtIn && saved.by && (
+                <span className="vg-side-hint">Saved by {saved.by}{saved.via ? ` from ${VIA_LABEL[saved.via] ?? saved.via}` : ''}</span>
+              )}
             </span>
             {onAsk && (
               <button
@@ -362,7 +674,7 @@ export function AgentDrawer({
               </svg>
             </button>
           </div>
-          {builtIn && agentId && <BuiltIn agentId={agentId} onForked={(newId) => onSaved({ id: newId })} />}
+          {builtIn && agentId && <BuiltIn agentId={agentId} />}
           {!builtIn && phase === 'loading' && <p className="text-[13px] text-tx-3">Loading agent…</p>}
           {!builtIn && phase === 'error' && <div className="vg-side-err">Couldn’t load agent: {loadErr}</div>}
           {!builtIn && phase === 'ready' && (
@@ -462,7 +774,7 @@ export function AgentDrawer({
                         onChange={(e) => set('id', `${PREFIX}${e.target.value}`)}
                       />
                     </div>
-                    {!isCreate && <span className="vg-side-hint">The id names the agent; fork it to use another.</span>}
+                    {!isCreate && <span className="vg-side-hint">The id names the agent; copy it to use another.</span>}
                   </div>
                   <div className="vg-side-field">
                     <label htmlFor="vg-a-name" className="vg-side-label">Name</label>
@@ -598,9 +910,28 @@ export function AgentDrawer({
                 </>
               )}
 
+              {!isCreate && openId!.startsWith(PREFIX) && <RouteSection key={openId} agentId={openId!} />}
+
+              <TryOnCase manifest={text} />
+
+              {check === 'unavailable' && <div className="vg-side-err" role="alert">Couldn’t check: the agent service did not answer. Try again.</div>}
+              {check && check !== 'unavailable' && (
+                <div className="vg-side-card" aria-label="Check">
+                  {check.refusals.length === 0 && <span className="vg-side-hint">The check refuses nothing.</span>}
+                  <Said title="Refused" lines={check.refusals} tone="err" />
+                  <Said title="Notes" lines={check.notes} />
+                </div>
+              )}
+              {saveNotes && (
+                <div className="vg-side-card" aria-label="Saved">
+                  <span className="vg-side-hint">Saved.</span>
+                  <Said title="Notes" lines={saveNotes} />
+                </div>
+              )}
               {error && <div className="vg-side-err" role="alert">{error}</div>}
               <div className="vg-side-foot">
-                <button type="button" className="vg-side-btn" onClick={close}>Cancel</button>
+                <button type="button" className="vg-side-btn" onClick={close}>{dirty ? 'Cancel' : 'Close'}</button>
+                <button type="button" className="vg-side-btn line" disabled={checking} onClick={runCheck}>{checking ? 'Checking…' : 'Check'}</button>
                 <button type="button" className="vg-side-btn primary" disabled={busy || (!isCreate && text === opened)} onClick={save}>
                   {busy ? (isCreate ? 'Creating…' : 'Saving…') : isCreate ? 'Create agent' : 'Save'}
                 </button>
@@ -612,7 +943,7 @@ export function AgentDrawer({
       <ConfirmDialog
         open={confirmClose}
         title="Discard changes?"
-        body={`Your changes to ${agentId ? agentId.replace(PREFIX, '') : 'this agent'} are not saved.`}
+        body={`Your changes to ${openId ? openId.replace(PREFIX, '') : 'this agent'} are not saved.`}
         confirmLabel="Discard changes"
         onConfirm={onClose}
         onClose={() => setConfirmClose(false)}

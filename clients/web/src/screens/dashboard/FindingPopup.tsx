@@ -18,6 +18,8 @@ import SourceChip from '../../shared/SourceChip'
 import type { Phase } from '../cases/useCases'
 import { parseSourceEvidence } from '../../data/sourceEvidence'
 import { SourceEvidenceSection } from './SourceEvidenceSection'
+import { RuleGuide } from '../../shared/RuleGuide'
+import { ruleGuideOf } from '../../shared/ruleGuideOf'
 
 /** core.detections.inventory.catalog.rule_for_finding */
 interface DetectionRuleRef {
@@ -175,6 +177,7 @@ export default function FindingPopup({
   const preds = rankTechniques(raw?.mitre_predictions)
   const ec = raw?.entity_context || {}
   const sourceEvidence = parseSourceEvidence(ec.source_evidence)
+  const guide = ruleGuideOf((ec as Record<string, unknown>).rule_guide)
   const ips = findingIps(ec)
   const ipRoles = ipRoleLabels(ec)
   const excludedSet = new Set((raw?.excluded_ips ?? []).map((ip) => ip.toLowerCase()))
@@ -335,6 +338,12 @@ export default function FindingPopup({
           )}
 
           <SourceEvidenceSection evidence={sourceEvidence} />
+
+          {guide && (
+            <div className="modal-section">
+              <RuleGuide guide={guide} />
+            </div>
+          )}
 
           {/* actions */}
           <div className="fp-actions">

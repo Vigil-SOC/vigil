@@ -3,12 +3,13 @@ import { Link } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import { LevelBadge, type Level } from '../../shared/LevelBadge'
 import { configApi, federationApi, type IntegrationTestResult } from '../../services/api'
-import { Field, NumberInput, OverlayPortal, PasswordInput, Select, TextInput, ToggleRow } from '../../shared/ui'
+import { Field, NumberInput, OverlayPortal, PasswordInput, SecretTextArea, Select, TextInput, ToggleRow } from '../../shared/ui'
 import { Banner, extractApiError } from '../../shared/formKit'
 import { healthId, relativeTime, type LastTest } from './integrationHealth'
-import { LABEL_RULE, validLabel } from './integrationsData'
+import { LABEL_RULE, isServerless, validLabel } from './integrationsData'
 import {
   SECTION_LABELS,
+  fieldValueError,
   fieldsWithProxy,
   type IntegrationField,
   type IntegrationMetadata,
@@ -35,6 +36,8 @@ interface Props {
   // a saved integration's drawer: whether it offers another instance, and why not
   instancesAllowed?: { allowed: boolean; reason?: string | null }
   onAddAnother?: () => void
+  // integrations/<id>.md that manages it in declared mode (#5812)
+  managedBy?: string
 }
 
 const STEPS = ['Add connection', 'Verify a read', 'Collect alerts', 'Automatic investigations'] as const
@@ -62,6 +65,7 @@ export default function IntegrationWizard({
   savedIds = [],
   instancesAllowed,
   onAddAnother,
+  managedBy,
 }: Props) {
   const [label, setLabel] = useState('')
   // the server's refusal of the label (a collision, the base not connected, a long tool name)
@@ -146,12 +150,13 @@ export default function IntegrationWizard({
     }
     if (f.type === 'password') {
       const saved = secretsSet[f.name] === true
+      const Input = f.multiline ? SecretTextArea : PasswordInput
       return (
-        <Field key={f.name} label={f.label} hint={f.helpText}>
-          <PasswordInput
+        <Field key={f.name} label={f.label} hint={f.helpText} error={fieldValueError(f, value)}>
+          <Input
             value={String(value)}
             placeholder={saved ? '•••••••• saved — leave blank to keep' : f.placeholder}
-            onChange={(e) => set(f.name, e.target.value)}
+            onChange={(e: { target: { value: string } }) => set(f.name, e.target.value)}
           />
         </Field>
       )
@@ -203,6 +208,8 @@ export default function IntegrationWizard({
       setError(`Please fill in: ${missingRequired.map((f) => f.label).join(', ')}`)
       return
     }
+    // the field already says why, live
+    if (fields.some((f) => fieldValueError(f, config[f.name]))) return
     setSaving(true)
     setError(null)
     try {
@@ -277,6 +284,17 @@ export default function IntegrationWizard({
                 </a>
               )}
               {error && <Banner kind="err">{error}</Banner>}
+              {managedBy && (
+                <div className="int-sec">
+                  <span className="int-sec-h">Managed in the declared directory</span>
+                  <span className="int-sec-row">
+                    {/* one inline run: the row is a flex container */}
+                    <span className="min-w-0 [overflow-wrap:anywhere]">
+                      Managed by <span className="mono">{managedBy}</span>. Its switch and the fields the file sets change there; a save here that changes them is refused. Secrets are set here or in the environment.
+                    </span>
+                  </span>
+                </div>
+              )}
 
               {newInstance && (
                 <Field label="Label" hint={`Names this instance ${integration.id}-${label || '<label>'}. ${LABEL_RULE}`} error={labelError}>
@@ -315,7 +333,7 @@ export default function IntegrationWizard({
                   <span className="int-sec-h">Another instance</span>
                   {instancesAllowed.allowed ? (
                     <>
-                      <span className="int-sec-row">Connect a second tenant or account under its own name, credentials and server.</span>
+                      <span className="int-sec-row">Connect a second tenant or account under its own name and credentials{isServerless(integration.id) ? '.' : ' and server.'}</span>
                       <div>
                         <button type="button" className="btn" onClick={onAddAnother} disabled={!onAddAnother}>
                           <Icon name="plus" /> Add another

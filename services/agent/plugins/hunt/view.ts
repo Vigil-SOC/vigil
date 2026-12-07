@@ -1,5 +1,4 @@
-import { agentProjection, agentReplay, dispositionOf, heldOf, type AgentProjection, type AgentReplay, type Held } from "../../core/agent-view.js";
-import type { SpendPayload } from "../../contracts/budget.js";
+import { agentProjection, agentReplay, dispositionOf, failedTrailing, heldOf, modelCallsByTurn, modelStatusOf, trailingKey, type AgentProjection, type AgentReplay, type Held, type ModelCall, type ModelStatus } from "../../core/agent-view.js";
 import { RECORD_TOOLS } from "../../core/record.js";
 import { callViews } from "../../core/call-view.js";
 import { HUNT_TOOLS, operatorOf } from "./hooks.js";
@@ -59,6 +58,8 @@ export function huntView(
               arguments: call.arguments,
               ...(call.class === undefined ? {} : { class: call.class }),
               ...(turn.thought ? { thought: turn.thought } : {}),
+              // The Checked tab's alone: never a move's rationale (#5664).
+              ...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
               ...(call.duration_ms === undefined ? {} : { duration_ms: call.duration_ms }),
             },
           ],
@@ -108,7 +109,7 @@ export function huntKernelReplay(runId: string, events: readonly Envelope[], dec
     if (decisionId !== null && turn.ref !== decisionId) continue;
     const move = moveOf(turn);
     const board = boardAt(events.slice(0, turn.index), turn.turn, move.target_hypothesis_id);
-    const mismatch = checked.get(turn.turn);
+    const mismatch = checked.get(turn.frame ?? turn.turn);
     const reproduced = mismatch === null;
     decisions.push({
       decision_id: turn.ref,
@@ -148,29 +149,18 @@ interface Turn {
   calls: CallPayload[];
   cost_usd: number | null;
   model_ms: number | null;
+  model: ModelStatus | null;
+  // The frame a replay checks the turn against, where it is not the turn's own number.
+  frame?: number;
 }
 
-// The agent's model call is framed, then priced, then its calls journaled, so the agent's
-// spend and frame-to-spend time since the previous turn are this turn's. A call made under
-// another role (a subagent's step) is not the agent's move.
+// The agent's model calls since the previous turn are this turn's: its cost, time and status.
+// A call made under another role (a subagent's step) is not the agent's move. A model call
+// that failed with no call after it is a turn of its own, with no calls.
 function turnsOf(events: readonly Envelope[]): Turn[] {
+  const { turns: models, trailing } = modelCallsByTurn(events);
   const turns: Turn[] = [];
-  let cost: number | null = null;
-  let took: number | null = null;
-  let framed: number | null = null;
   for (const [index, event] of events.entries()) {
-    if (event.kind === "frame" && (event.payload as { role?: string }).role === "agent") {
-      framed = Date.parse(event.ts);
-      continue;
-    }
-    if (event.kind === "spend" && (event.payload as SpendPayload).role === "agent") {
-      const spent = (event.payload as SpendPayload).cost_usd;
-      if (spent !== null) cost = (cost ?? 0) + spent;
-      const ms = framed === null ? Number.NaN : Date.parse(event.ts) - framed;
-      if (Number.isFinite(ms) && ms >= 0) took = (took ?? 0) + ms;
-      framed = null;
-      continue;
-    }
     if (event.kind !== "call") continue;
     const call = event.payload as CallPayload;
     if (call.role !== undefined) continue;
@@ -180,20 +170,24 @@ function turnsOf(events: readonly Envelope[]): Turn[] {
       if (!current.thought && call.thought) current.thought = call.thought;
       continue;
     }
-    turns.push({
-      turn: call.turn,
-      ref: call.ref,
-      index,
-      at: event.ts,
-      thought: call.thought ?? "",
-      calls: [call],
-      cost_usd: cost === null ? null : Number(cost.toFixed(6)),
-      model_ms: took,
-    });
-    cost = null;
-    took = null;
+    turns.push({ turn: call.turn, ref: call.ref, index, at: event.ts, thought: call.thought ?? "", calls: [call], ...modelOf(models.get(call.turn) ?? []) });
+  }
+  const ended = trailing.at(-1);
+  if (failedTrailing(events, trailing) !== null && ended !== undefined) {
+    const turn = (turns.at(-1)?.turn ?? 0) + 1;
+    turns.push({ turn, ref: trailingKey(trailing), index: events.length, at: ended.at, thought: "", calls: [], frame: ended.call ?? turn, ...modelOf(trailing) });
   }
   return turns;
+}
+
+function modelOf(calls: readonly ModelCall[]): Pick<Turn, "cost_usd" | "model_ms" | "model"> {
+  const priced = calls.map((one) => one.spend.cost_usd).filter((one): one is number => one !== null);
+  const timed = calls.map((one) => one.ms).filter((one): one is number => one !== null);
+  return {
+    cost_usd: priced.length === 0 ? null : Number(priced.reduce((sum, one) => sum + one, 0).toFixed(6)),
+    model_ms: timed.length === 0 ? null : timed.reduce((sum, one) => sum + one, 0),
+    model: modelStatusOf(calls),
+  };
 }
 
 const EVIDENCE_SHOWN = 8;
@@ -239,7 +233,8 @@ function boardAt(before: readonly Envelope[], iteration: number, focus: string |
 // One turn as a move. query_intent is the turn in words, never a tool call's JSON;
 // cost_usd and duration_ms are the turn's model call, absent where nothing recorded them.
 function moveOf(turn: Turn): MoveView {
-  const { action, words } = turnWords(turn.calls);
+  // A model call nobody acted on says so, rather than "Read the board".
+  const { action, words } = turn.calls.length === 0 ? { action: "MODEL_CALL", words: turn.model?.error ?? "The model call failed" } : turnWords(turn.calls);
   const args = turn.calls.map((call) => parsedArgs(call.arguments));
   const hypothesis = args.map((one) => one["hypothesis_id"]).find((one): one is string => typeof one === "string") ?? null;
   const said = args.map((one) => one["reason"] ?? one["rationale"]).filter((one): one is string => typeof one === "string" && one.trim() !== "");
@@ -256,6 +251,7 @@ function moveOf(turn: Turn): MoveView {
     cost_usd: turn.cost_usd,
     rejected_attempts: turn.calls.filter((call) => !call.ok).map((call) => call.result.slice(0, 500)),
     ...(turn.model_ms === null ? {} : { duration_ms: turn.model_ms }),
+    ...(turn.model === null ? {} : { model: turn.model }),
     created_at: turn.at,
   };
 }

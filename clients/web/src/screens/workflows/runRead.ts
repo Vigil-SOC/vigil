@@ -32,8 +32,9 @@ export interface WfRun {
   workflow_name?: string | null
   workflow_version?: number | null
   trigger_context?: Record<string, unknown> | null
-  /** A dismissal's whole score with its close check: closed (with bar), held (with reason), or
-   *  held_by_bar (with reason and bar). Null on a run that never dismissed. */
+  /** A dismissal's whole score with its close check: closed (with bar), held (with reason),
+   *  held_by_bar (with reason and bar), or held_by_cap (with reason, cap and priority, #5770).
+   *  Null on a run that never dismissed. */
   step_score?: Record<string, unknown> | null
 }
 
@@ -151,7 +152,22 @@ export interface HuntMove {
   cost_usd?: number
   rejected_attempts?: string[]
   duration_ms?: number
+  model?: ModelStatus
   created_at?: string
+}
+
+/** One request of a model call: a limiter retry, an empty reply asked again, a corrective re-ask. */
+export interface ModelAttempt { attempt: number; outcome: 'ok' | 'failed' | 'empty'; status?: number; message?: string; duration_ms?: number }
+/** The model call(s) behind a step (agent-view.ts ModelStatus). `unrecorded` is a run journaled
+ *  before spends carried an outcome: not known to be ok. */
+export interface ModelStatus {
+  outcome: 'ok' | 'failed' | 'unrecorded'
+  calls: number
+  duration_ms?: number
+  tokens: { input: number; output: number }
+  retries: number
+  attempts?: ModelAttempt[]
+  error?: string
 }
 /** The account of the run, as data. next_steps arrive already normalised to
  *  strings, so this side never has two shapes to read. */
@@ -257,6 +273,8 @@ interface HuntCall {
   iteration?: number
   /** How the call failed; absent when it did not, and from an older agent service. */
   failed?: CallFailure
+  /** The exit code a shell tool's command reported; absent when the result says none. */
+  exit_code?: number
 }
 interface HuntBudgets {
   max_iterations: number
@@ -365,6 +383,7 @@ export interface InvestigateDecisionView {
   at?: string
   worker?: string | null
   duration_ms?: number
+  model?: ModelStatus
 }
 
 /** One entry of a root-cause replay, in ledger order. `recorded_at` is when the
@@ -403,11 +422,12 @@ function decisionsOf(raw: unknown[]): InvestigateDecisionView[] {
       ...(typeof row.at === 'string' ? { at: row.at } : {}),
       ...(typeof row.worker === 'string' ? { worker: row.worker } : {}),
       ...(typeof row.duration_ms === 'number' ? { duration_ms: row.duration_ms } : {}),
+      ...(typeof row.model === 'object' && row.model !== null && typeof row.model.outcome === 'string' ? { model: row.model } : {}),
     }
   })
 }
 
-const FAILURES: readonly string[] = ['timeout', 'unavailable', 'backend_error', 'refused', 'invalid_args']
+const FAILURES: readonly string[] = ['timeout', 'unavailable', 'backend_error', 'refused', 'denied', 'invalid_args']
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 
 /** Unknown entry kinds are dropped, so a newer agent service cannot break the page. */
@@ -503,12 +523,24 @@ export function callLine(call: unknown): { tool: string; rest: string } {
 
 /** How a journaled call failed, if it did. No status is stored: a failed call's
  *  result is the wrapped text `failed: <kind> -- <detail>` (core/security.ts). */
-export type CallFailure = 'timeout' | 'unavailable' | 'backend_error' | 'refused' | 'invalid_args'
-const FAILED_CALL = /^(?:<vigil:tool_result[^>]*>\s*)?failed: (timeout|unavailable|backend_error|refused|invalid_args) -- /
+export type CallFailure = 'timeout' | 'unavailable' | 'backend_error' | 'refused' | 'denied' | 'invalid_args'
+const FAILED_CALL = /^(?:<vigil:tool_result[^>]*>\s*)?failed: (timeout|unavailable|backend_error|refused|denied|invalid_args) -- /
 
 export function callFailure(call: unknown): CallFailure | null {
   const result = (call as { result?: unknown } | null)?.result
   return typeof result === 'string' ? ((FAILED_CALL.exec(result)?.[1] as CallFailure | undefined) ?? null) : null
+}
+
+/** The exit code a shell tool's command reported, when the journaled result says one: the call
+ *  itself is ok, only the command it ran may have failed. read_case_shell answers one row that
+ *  opens {"case_id": ..., "exit_code": ...} (core/agents/tool_registry.py), rendered under the
+ *  "N row(s) from" header (core/security.ts); the match reads that opening, so a result cut at
+ *  the cap still says it. Null when the record says none, or is not a shell result. */
+const EXIT_CODE = /^(?:<vigil:tool_result[^>]*>\s*)?1 rows?\b[^\n]*\n\[\{"case_id":"(?:[^"\\]|\\.)*","exit_code":(-?\d+)[,}]/
+export function exitCodeOf(call: unknown): number | null {
+  const result = (call as { result?: unknown } | null)?.result
+  const code = typeof result === 'string' ? EXIT_CODE.exec(result)?.[1] : undefined
+  return code === undefined ? null : Number(code)
 }
 
 /** What a run reads as: a step a person rejected ends it failed, which is a decision, not a fault. */

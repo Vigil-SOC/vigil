@@ -8,8 +8,8 @@ list of at most one alert, or one fixed read-only MCP call. Nothing is written
 to the external system.
 
 Each source that federation pulls alerts from has a direct check, built on the
-client and credentials its adapter uses, and so does Palo Alto, whose Test
-reads the running config for the setup a block needs. Anything else with a read-only call
+client and credentials its adapter uses, and so do Palo Alto and agentgateway,
+whose Tests read the setup a block needs. Anything else with a read-only call
 is one row in ``_READ_ONLY``: a fixed tool and fixed arguments, called through
 ``execute_mcp_tool``. An id in ``_NO_READ_ONLY``, or a fixed call with no
 credential saved, is not checked: Test says so and stores nothing, and the
@@ -32,12 +32,15 @@ from core.federation.error_kind import kind_of
 from core.integrations._base.config import missing, resolve
 from core.integrations._base.descriptor import TaxiiFeed
 from core.integrations._base.proxy import integration_proxy
+from core.integrations.agentgateway.descriptor import AGENTGATEWAY
 from core.integrations.amazon_security_lake.descriptor import AMAZON_SECURITY_LAKE
 from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
 from core.integrations.azure_sentinel.descriptor import AZURE_SENTINEL
 from core.integrations.cloudforce_one.descriptor import CLOUDFORCE_ONE
 from core.integrations.crowdstrike.descriptor import CROWDSTRIKE
 from core.integrations.elastic.descriptor import ELASTIC
+from core.integrations.http_feed.descriptor import HTTP_FEED
+from core.integrations.metrics_endpoint.descriptor import METRICS_ENDPOINT
 from core.integrations.microsoft_defender.descriptor import MICROSOFT_DEFENDER
 from core.integrations.opencti.descriptor import OPENCTI, OPENCTI_REQUIRED
 from core.integrations.opensearch.descriptor import OPENSEARCH
@@ -621,6 +624,29 @@ async def _cloudforce_one(iid: Optional[str] = None) -> Outcome:
     return await _taxii_check("Cloudforce One", iid or CLOUDFORCE_ONE.id, feed)
 
 
+async def _http_feed(iid: Optional[str] = None) -> Outcome:
+    """The poller's own first fetch (``cursor=latest``): stores nothing."""
+    from core.integrations.http_feed.adapter import FeedError, HTTPFeedAdapter
+
+    config = resolve(HTTP_FEED, iid)
+    absent = missing(config, "url", "token")
+    if absent:
+        return _absent(absent)
+    try:
+        await HTTPFeedAdapter(iid).fetch(cursor={}, max_items=1)
+    except FeedError as exc:
+        return failed(f"HTTP feed: {exc}", kind=exc.error_kind)
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status in (401, 403):
+            return failed("HTTP feed rejected the token", status=status, exc=exc)
+        return failed(f"HTTP feed answered {status}", status=status, exc=exc)
+    except httpx.HTTPError as exc:
+        logger.warning("Credential check for %s failed (%s)", iid, type(exc).__name__)
+        return failed("HTTP feed could not be reached", exc=exc)
+    return True, "HTTP feed answered with contract 1"
+
+
 async def _palo_alto(iid: Optional[str] = None) -> Outcome:
     """Reads the running config only: blocking works once a dynamic address
     group on the vigil-block tag is used by an enabled deny/drop rule."""
@@ -669,6 +695,70 @@ async def _palo_alto(iid: Optional[str] = None) -> Outcome:
     return True, f"Palo Alto can block: {detail}"
 
 
+async def _agentgateway(iid: Optional[str] = None) -> Outcome:
+    """Reads Vigil's one AgentgatewayPolicy: a block can be written once it
+    targets a Gateway, carries jwtAuthentication, denies, and holds only
+    Vigil's own expressions or the placeholder."""
+    from core.integrations.agentgateway import tool as agw
+
+    config = resolve(AGENTGATEWAY, iid)
+    absent = missing(config, *agw.REQUIRED)
+    if absent:
+        return _absent(absent)
+    where = f"{config['namespace']}/{config['policy_name']}"
+    try:
+        policy, reason, status = await asyncio.to_thread(
+            agw.get_policy, config, timeout=_REQUEST_TIMEOUT
+        )
+    except httpx.HTTPError as exc:
+        return failed(
+            f"agentgateway: the API server could not be reached ({type(exc).__name__})",
+            exc=exc,
+        )
+    except (ValueError, OSError) as exc:
+        return failed(f"agentgateway: {exc}", exc=exc)
+    if policy is None:
+        if status == 404:
+            return False, f"agentgateway: policy {where} does not exist ({reason})"
+        return failed(
+            f"agentgateway cannot read policy {where} ({reason})", status=status
+        )
+    problem = (
+        agw.no_gateway(policy) or agw.setup_problem(policy) or agw.holds_of(policy)[1]
+    )
+    if problem:
+        return False, f"agentgateway cannot enforce a block: {problem}"
+    if agw.enforcement(policy) == "failed":
+        return False, (
+            f"agentgateway: the controller rejects policy {where}: "
+            f"{agw.conditions_line(policy)}"
+        )
+    ids = agw.denied(agw.expressions(policy))
+    return True, (
+        f"agentgateway can block: policy {where} denies {len(ids)} identit"
+        f"{'y' if len(ids) == 1 else 'ies'}; {agw.conditions_line(policy)}"
+    )
+
+
+async def _metrics_endpoint(iid: Optional[str] = None) -> Outcome:
+    from core.integrations.metrics_endpoint import client
+
+    config = resolve(METRICS_ENDPOINT, iid)
+    absent = missing(config, "url", "metric_names")
+    if absent:
+        return _absent(absent)
+    try:
+        samples = await client.read(config)
+    except Exception as exc:  # noqa: BLE001
+        # A fixed line: the endpoint's own text is never shown.
+        if isinstance(exc, client.MetricsError):
+            return failed(f"Metrics endpoint: {exc}", exc=exc)
+        return failed(
+            f"Metrics endpoint could not be read ({type(exc).__name__})", exc=exc
+        )
+    return True, f"Metrics endpoint answered with {len(samples)} listed sample(s)"
+
+
 _CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Outcome]]] = {
     SPLUNK.id: _splunk,
     ELASTIC.id: _elastic,
@@ -681,7 +771,10 @@ _CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Outcome]]] = {
     MICROSOFT_DEFENDER.id: _defender,
     CROWDSTRIKE.id: _crowdstrike,
     CLOUDFORCE_ONE.id: _cloudforce_one,
+    HTTP_FEED.id: _http_feed,
+    METRICS_ENDPOINT.id: _metrics_endpoint,
     PALO_ALTO.id: _palo_alto,
+    AGENTGATEWAY.id: _agentgateway,
 }
 
 
@@ -727,6 +820,9 @@ _READ_ONLY: Dict[str, FixedCall] = {
     ),
     "ip-geolocation": FixedCall(
         "ip-geolocation", "geolocate_ip", {"ip": _BENIGN_IP}, "IP Geolocation"
+    ),
+    "internetdata": FixedCall(
+        "internetdata", "lookup_ip", {"ip": _BENIGN_IP}, "InternetData"
     ),
     "hybrid-analysis": FixedCall(
         "hybrid-analysis", "ha_search_hash", {"hash": _BENIGN_SHA256}, "Hybrid Analysis"

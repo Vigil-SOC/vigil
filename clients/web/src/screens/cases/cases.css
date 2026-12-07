@@ -942,12 +942,16 @@
   gap: 1px;
   border-radius: 10px;
   overflow: hidden;
+  overflow-x: auto; /* below a row's min-width the table scrolls in the card, never clips */
   background: var(--ln0);
 }
 
+/* Fixed tracks plus their gaps and padding; the action column keeps --col-main-min. */
 .case-page .agent-row {
+  --agent-tracks: 526px;
   display: grid;
-  grid-template-columns: 96px minmax(0, 1fr) 150px 64px 100px;
+  grid-template-columns: 140px minmax(0, 1fr) 150px 64px 100px;
+  min-width: calc(var(--agent-tracks) + var(--col-main-min, 200px));
   gap: 12px;
   align-items: center;
   padding: 9px 12px;
@@ -1113,6 +1117,11 @@
 }
 
 .case-page .ev-sub { margin-top: 2px; color: var(--tx3); font-size: 11.5px; }
+
+/* A join line (#5563): the text is cut, never the cited marker, which takes the accent as a citation does. */
+.case-page .ev-join { display: flex; gap: 4px; min-width: 0; }
+.case-page .ev-join .ev-line { min-width: 0; }
+.case-page .ev-cited { flex: none; color: var(--ac); font-weight: 650; }
 
 .case-page .ev-stance { font-size: 12px; font-weight: 650; color: var(--tx2); }
 .case-page .ev-stance.supports { color: var(--good); }
@@ -1935,6 +1944,11 @@
 .case-page .checked-turn { display: flex; flex-direction: column; gap: 4px; }
 .case-page .checked-turn-head { display: flex; gap: 10px; align-items: baseline; font-size: 12px; color: var(--tx2); padding: 0 2px; }
 .case-page .checked-turn-head p { margin: 0; color: var(--tx1); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; flex: 1; min-width: 0; }
+/* The turn's reasoning (#5664): apart from its words, folded since it runs long, said in words when absent. */
+.case-page .checked-reasoning { margin: 0; padding: 0 2px; font-size: 12px; color: var(--tx2); min-width: 0; }
+.case-page .checked-reasoning.none { color: var(--tx3); }
+.case-page .checked-reasoning summary { cursor: pointer; width: max-content; }
+.case-page .checked-reasoning p { margin: 4px 0 2px; padding: 8px 10px; max-width: var(--text-max); max-height: 240px; overflow: auto; border-radius: 4px; background: var(--bg0); color: var(--tx1); font-size: 12px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .case-page .checked-calls { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--stack-gap); background: var(--stack-bg); border-radius: var(--stack-radius); overflow: hidden; }
 .case-page .checked-calls li { display: flex; flex-direction: column; align-items: stretch; background: var(--stack-row-bg); }
 .case-page .checked-calls li.open { padding-bottom: 10px; }
@@ -2230,3 +2244,19 @@
 .reader-pick-sync { flex: 1 1 100%; padding-left: 22px; font-size: 12px; line-height: 1.4; color: var(--tx2); overflow-wrap: anywhere; }
 .reader-pick-note { margin: 0; padding: 6px 10px; font-size: 12px; color: var(--tx2); }
 p.reader-pick-note { padding: 0; }
+
+/* Rule guide (#5781): the alert's guide, then its questions answered with the calls behind them, or open with why. */
+.case-page .case-guide .fd-guide summary { overflow-wrap: anywhere; }
+.case-page .guide-none { margin: 0; font-size: 12.5px; color: var(--tx2); }
+.case-page .guide-group { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.case-page .guide-group h4 { margin: 0; font-size: 11px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--tx3); }
+.case-page .guide-items { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; }
+.case-page .guide-items > li { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.case-page .guide-q { margin: 0; max-width: var(--text-max); font-size: 13px; line-height: 1.45; color: var(--tx0); overflow-wrap: anywhere; }
+.case-page .guide-why { margin: 0; max-width: var(--text-max); font-size: 12.5px; line-height: 1.45; color: var(--tx2); overflow-wrap: anywhere; }
+.case-page .guide-calls .checked-call { grid-template-columns: 40px 168px minmax(0, 1fr) 84px 14px; }
+@container (max-width: 720px) {
+  .case-page .guide-calls .checked-call { grid-template-columns: 34px minmax(0, 1fr) 84px 14px; }
+  .case-page .guide-calls .checked-call .tool { display: block; }
+  .case-page .guide-calls .checked-call .query { display: none; }
+}

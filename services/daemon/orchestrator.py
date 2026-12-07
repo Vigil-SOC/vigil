@@ -17,13 +17,14 @@ import time
 import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
 import httpx
 from sqlalchemy import func, select
 
 from core.agents.builtins import ORCHESTRATOR_ACTOR
 from core.agents.lost_runs import Cursor, end_lost_start_jobs
+from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
 from core.auth import sign_ins
 from core.cases.case_sla_service import case_title, open_case_holding
 from core.config import get_settings, is_integration_enabled
@@ -87,6 +88,7 @@ except Exception:
     _inv_created = _inv_completed = _inv_failed = _dedup_prevented = _stuck_agents = (
         _intake_queue_depth
     ) = None  # type: ignore[assignment]
+from core.agents import projections as _projections
 from core.agents.operator_manifest import added_request, operator_request
 from core.agents.projections import (
     THREAT_HUNT_WORKFLOW_ID,
@@ -95,7 +97,7 @@ from core.agents.projections import (
 )
 from core.agents.queue import RUN_KINDS, build_start_job, enqueue_run
 from core.findings.exclusions import cached_active_ips, excluded_ips_of
-from core.memory.entity_keys import finding_entity_keys, normalise_keys
+from core.memory.entity_keys import finding_entity_keys, normalise_keys, well_formed
 from core.response.checkpoints import raise_for_checkpoint
 from core.storage.connection import get_db_manager
 from core.storage.models import (
@@ -105,8 +107,13 @@ from core.storage.models import (
     Investigation,
 )
 from core.storage.shared_ioc_repository import (
+    STORM_TRIGGER,
     CaseMatch,
+    Detection,
     SharedIOCRepository,
+    detection_rank,
+    earlier_storm_case,
+    open_storm_case,
     reconcile_case_safely,
 )
 from core.threat_intel.mitre_lookup import (
@@ -153,6 +160,17 @@ LOST_CHECK_EVERY = 60
 def _parked_on_a_person(projection: Dict[str, Any]) -> bool:
     reason = projection.get("reason") or ""
     return projection.get("status") == "parked" and not reason.startswith("awaiting ")
+
+
+# What a running run is doing, as its row shows it: the tool of its newest call
+# (both views list calls oldest first), else its newest move; None when neither.
+def _activity_of(projection: Dict[str, Any]) -> Optional[str]:
+    for key, field in (("calls", "tool"), ("decisions", "action")):
+        rows = projection.get(key) or []
+        newest = rows[-1] if rows and isinstance(rows[-1], dict) else {}
+        if newest.get(field):
+            return str(newest[field])[:200]
+    return None
 
 
 def _count_investigations_in_flight() -> int:
@@ -202,6 +220,24 @@ MAX_CLOSED_LINKS = 5
 MAX_OPEN_LINKS = (
     5  # counted apart, so a long closed history can't crowd out an open Case
 )
+
+
+# Whether an investigation's case is restricted, for a forward no reader check
+# can gate. Unreadable counts as restricted: a missed post beats a leaked one.
+def _on_restricted_case(inv_id: str) -> bool:
+    from core.auth.permissions import case_restricted
+    from core.storage.models import Case
+
+    try:
+        with get_db_manager().session_scope() as session:
+            inv = (
+                session.query(Investigation).filter_by(investigation_id=inv_id).first()
+            )
+            case = session.get(Case, inv.case_id) if inv and inv.case_id else None
+            return case_restricted(case)
+    except Exception:  # noqa: BLE001
+        logger.warning("could not read the case of %s", inv_id, exc_info=True)
+        return True
 
 
 # related_to: the type the case screen labels and an analyst's link defaults to.
@@ -267,21 +303,28 @@ def intake_raised_by(row: Dict) -> Optional[Dict[str, Any]]:
     """What raises a detection row ahead of older ones in its band, or None.
 
     A crown jewel the applied site declares over one of the finding's Entity
-    Keys, else vStrike enrichment that says ``criticality: critical``. Schedule
-    and ask rows, and a row with no finding loaded, are never raised.
+    Keys, else a crown jewel one of them is a declared dependency or
+    administrator of (``relation``, #5839), else vStrike enrichment that says
+    ``criticality: critical``. Schedule and ask rows, and a row with no finding
+    loaded, are never raised.
     """
     finding = row.get("_finding")
     if row.get("kind") != "detection" or not isinstance(finding, dict):
         return None
     from core.memory.entity_keys import entity_context_candidates, entity_key
-    from core.site import match
+    from core.site import applied_site, jewel_relations, match
 
     keys = [
         entity_key(kind, value) for kind, value in entity_context_candidates(finding)
     ]
-    jewel = next((m for m in match(keys) if m["kind"] == "crown_jewels"), None)
+    site_row = applied_site()
+    jewel = next(
+        (m for m in match(keys, site_row) if m["kind"] == "crown_jewels"), None
+    )
+    if jewel is None:
+        jewel = next(iter(jewel_relations(keys, site_row)), None)
     if jewel is not None:
-        return {
+        raised = {
             "source": "crown_jewel",
             "name": jewel.get("name"),
             "file": jewel.get("file"),
@@ -290,6 +333,9 @@ def intake_raised_by(row: Dict) -> Optional[Dict[str, Any]]:
             "selector": jewel.get("selector"),
             "key": jewel.get("key"),
         }
+        if jewel.get("relation"):
+            raised["relation"] = jewel["relation"]
+        return raised
     context = finding.get("entity_context")
     vstrike = context.get("vstrike") if isinstance(context, dict) else None
     if isinstance(vstrike, dict) and vstrike.get("criticality") == "critical":
@@ -545,7 +591,13 @@ def _note_gap_run(proposal_ids: List[str], run_id: str) -> None:
         logger.warning("could not record run %s on its gap proposals: %s", run_id, exc)
 
 
-def insert_not_offered(*, finding_id: str, priority: str, reason: str) -> None:
+def insert_not_offered(
+    *,
+    finding_id: str,
+    priority: str,
+    reason: str,
+    payload: Optional[Dict[str, Any]] = None,
+) -> None:
     """Put the gate's no on the ledger. The row is never queued, so nothing drains it.
 
     An alert with a row already keeps it: Triage reads the latest row, and a person
@@ -565,6 +617,7 @@ def insert_not_offered(*, finding_id: str, priority: str, reason: str) -> None:
                     reason=reason,
                     finding_id=finding_id,
                     priority=priority,
+                    payload=payload or {},
                     decided_at=utcnow(),
                 )
             )
@@ -585,18 +638,33 @@ class CaseSpec:
     readers: Optional[List[str]] = None
     reader_teams: Optional[List[str]] = None
     note: Optional[str] = None
+    # One activity entry it opens with, ``(type, description, details)``.
+    activity: Optional[tuple] = None
 
 
-# What the lead list's findings run under: their own trigger type, so the shadow
-# run and the related-case links, which key on "finding", skip them.
+# What the lead list's findings run under: their own trigger type per kind, so
+# the shadow run and the related-case links, which key on "finding", skip them.
 LEAD_TRIGGER = "insider_lead"
+DECOY_TRIGGER = "decoy_lead"
+LEAD_TRIGGERS = {"insider": LEAD_TRIGGER, "decoy": DECOY_TRIGGER}
+
+# Why a finding on the lead list started no hunt (#5873), kept on its intake row.
+NOT_ON = "threat hunting is off"
+ON_OPEN_CASE = "already on an open Case"
+NO_READER = "no reader left"
+CHECK_FAILED = "check failed"
+NO_KEY = "no usable key"
 
 
 @dataclass(frozen=True)
-class InsiderLead:
-    """A finding the lead list says to hunt on: what the hunt asks, who reads the case."""
+class Lead:
+    """A finding the lead list says to hunt on: its kind and matched entry
+    (``{kind, by, value}``), the keys it hunts (accounts, or a decoy's subjects),
+    what the hunt asks, who reads the case."""
 
-    accounts: List[str]
+    kind: str
+    entry: Dict[str, str]
+    keys: List[str]
     hypothesis: str
     subjects: Dict[str, List[str]]
     readers: List[str]
@@ -604,13 +672,13 @@ class InsiderLead:
     why: str
 
 
-def _lead_readers() -> tuple[List[str], List[str]]:
-    """The list's readers and teams still there. No actor is re-checked: nobody acts."""
+def _lead_readers(kind: str = "insider") -> tuple[List[str], List[str]]:
+    """The kind's readers and teams still there. No actor is re-checked: nobody acts."""
     from core.auth import principals
     from core.storage.models import Principal, Team
     from core.workflows.insider_lead import configured_readers
 
-    names, team_ids = configured_readers()
+    names, team_ids = configured_readers(kind)
     with get_db_manager().session_scope() as session:
         live = set(
             session.scalars(
@@ -631,6 +699,68 @@ def _lead_readers() -> tuple[List[str], List[str]]:
             )
         )
     return [n for n in names if n in live], [t for t in team_ids if t in teams]
+
+
+def _matched(entry: Dict[str, str]) -> str:
+    return f"{entry['by'].replace('_', ' ')} {entry['value']}"
+
+
+def _lead_activity(
+    entry: Dict[str, str], finding_id: Optional[str], joined: bool
+) -> tuple[str, str, Dict]:
+    """The ``lead`` Case activity entry: ``(type, description, details)``."""
+    verb = "Joined" if joined else "Opened"
+    return (
+        "lead",
+        f"{verb} as {'an' if entry['kind'] == 'insider' else 'a'} {entry['kind']} "
+        f"lead: {_matched(entry)} (finding {finding_id})",
+        {**entry, "finding_id": finding_id, "joined": joined},
+    )
+
+
+def _case_lead_kind(case: Any) -> str:
+    """The kind of the newest ``lead`` entry on a Case; none is insider."""
+    for activity in reversed(case.activities or []):
+        if isinstance(activity, dict) and activity.get("activity_type") == "lead":
+            return (activity.get("details") or {}).get("kind") or "insider"
+    return "insider"
+
+
+def _lead_note(payload: Optional[Dict], reason: Optional[str]) -> Optional[str]:
+    """``reason`` prefixed with why the row's lead started no hunt, when it didn't."""
+    lead = (payload or {}).get("lead") or {}
+    if not lead.get("not_started"):
+        return reason
+    note = (
+        f"Not started as {'an' if lead.get('kind') == 'insider' else 'a'} "
+        f"{lead.get('kind')} lead ({_matched(lead)}): {lead['not_started']}"
+    )
+    return f"{note}; {reason}" if reason else note
+
+
+def _note_lead(
+    trigger_id: Optional[int], entry: Dict[str, str], not_started: Optional[str]
+) -> None:
+    """Merge ``{lead: {kind, by, value, not_started}}`` into a queued row's payload.
+    Written only when it changes, so a row held queued is noted once. A start
+    clears a note left by an earlier tick. Never raises."""
+    if trigger_id is None:
+        return
+    try:
+        with get_db_manager().session_scope() as session:
+            row = session.get(IntakeTrigger, trigger_id)
+            if row is None or row.state != "queued":
+                return
+            payload = dict(row.payload or {})
+            old = payload.get("lead")
+            new = {k: entry[k] for k in ("kind", "by", "value")}
+            if not_started:
+                new["not_started"] = not_started
+            if old == new or (old is None and not not_started):
+                return
+            row.payload = {**payload, "lead": new}
+    except Exception as e:
+        logger.error("Failed to note the lead on intake row %s: %s", trigger_id, e)
 
 
 def _new_case_id() -> str:
@@ -697,6 +827,8 @@ def _shadow_hypothesis(findings: List[Dict]) -> str:
 
 def _mint_case(session, spec: CaseSpec) -> str:
     """Insert a Case and its finding links on the caller's session. Does not commit."""
+    from core.cases.agent_closure import activity_actor
+
     case_id = spec.case_id or _new_case_id()
     now = utcnow()
     case = insert_case(
@@ -714,6 +846,19 @@ def _mint_case(session, spec: CaseSpec) -> str:
                 else []
             ),
         ],
+        activities=(
+            [
+                {
+                    "timestamp": now.isoformat() + "Z",
+                    "activity_type": spec.activity[0],
+                    "description": spec.activity[1],
+                    "details": spec.activity[2],
+                    **activity_actor(ORCHESTRATOR_ACTOR, session),
+                }
+            ]
+            if spec.activity
+            else None
+        ),
         finding_ids=spec.finding_ids,
         readers=spec.readers,
         reader_teams=spec.reader_teams,
@@ -771,9 +916,71 @@ def _removed_from(finding_id: str) -> set:
         )
 
 
+class Storm(NamedTuple):
+    """A finding's storm: its detection hour, and that hour's open storm case if any."""
+
+    detection: Detection
+    case_id: Optional[str]
+
+
+def _storm_detection(
+    session, finding_id: Optional[str], threshold: int
+) -> Optional[Detection]:
+    """The detection hour this finding is a storm member of, or None.
+
+    A member is past the threshold and was never taken off a Case; that it is
+    not a lead is the caller's to check.
+    """
+    from core.storage.models import CaseFindingRemoval
+
+    if threshold <= 0 or not finding_id:
+        return None
+    ranked = detection_rank(session, finding_id)
+    if ranked is None or ranked[1] <= threshold:
+        return None
+    if session.scalar(
+        select(CaseFindingRemoval.finding_id)
+        .where(CaseFindingRemoval.finding_id == finding_id)
+        .limit(1)
+    ):
+        return None
+    return ranked[0]
+
+
+def is_storm_member(finding_id: Optional[str], threshold: int) -> bool:
+    """Whether the finding is a storm member (triage skips these). Raises on a failed read."""
+    if threshold <= 0 or not finding_id:
+        return False
+    with get_db_manager().session_scope() as session:
+        return _storm_detection(session, finding_id, threshold) is not None
+
+
+def _storm_of(finding: Dict, threshold: int) -> Optional[Storm]:
+    """The storm this finding is a member of, or None. Raises on a failed read."""
+    finding_id = finding.get("finding_id")
+    if threshold <= 0 or not finding_id:
+        return None
+    with get_db_manager().session_scope() as session:
+        detection = _storm_detection(session, finding_id, threshold)
+        if detection is None:
+            return None
+        return Storm(detection, open_storm_case(session, detection))
+
+
+def _storm_hour(d: Detection) -> str:
+    return f"{d.hour:%Y-%m-%d %H}:00 UTC"
+
+
+def _storm_match(case_id: str, d: Detection) -> CaseMatch:
+    """A storm join in the shape merge notes take."""
+    return CaseMatch(case_id, f"{STORM_TRIGGER}:{_storm_hour(d)}")
+
+
 def _link_note(match: CaseMatch) -> str:
     """What matched, without the key's kind prefix: the phrasing of attach notes and Triage."""
     kind, _, value = match.key.partition(":")
+    if kind == STORM_TRIGGER:
+        return f"the same detection past the storm threshold for {value}"
     if match.same_alert:
         return f"same alert on {value}"
     if kind == "src_ip":
@@ -823,17 +1030,22 @@ def _record_case_activity(
         ]
 
 
-def _record_merge_activity(case_id: str, finding: Dict, match: CaseMatch) -> None:
-    """Note on the Case that an alert joined it. Raises on failure."""
+def _record_merge_activity(
+    case_id: str, finding: Dict, match: CaseMatch, review: Optional[str] = None
+) -> None:
+    """Note on the Case that an alert joined it, and why a new look was queued
+    when one was. Raises on failure."""
     title = finding.get("title") or finding.get("finding_id") or "alert"
+    queued = f"; a new look was queued ({review})" if review else ""
     _record_case_activity(
         case_id,
         "alert_added",
-        f"Alert `{title}` added: {_link_note(match)}",
+        f"Alert `{title}` added: {_link_note(match)}{queued}",
         {
             "finding_id": finding.get("finding_id"),
             "matched_key": match.key,
             "same_alert": match.same_alert,
+            **({"review_queued": review} if review else {}),
         },
     )
 
@@ -917,8 +1129,43 @@ def _notify_joined(case_id: str, finding: Dict, match: CaseMatch) -> None:
     send_notices(sent)
 
 
-def _raise_case_priority(case_id: str, severity: Optional[str]) -> None:
-    """Raise the Case to the alert's severity when that is higher; never lowers it."""
+def _notify_holders(
+    permission: str,
+    kind: str,
+    title: str,
+    message: str,
+    priority: str,
+    metadata: Dict[str, Any],
+    case_id: Optional[str] = None,
+) -> None:
+    """Write a notice for each active person holding ``permission``. A notice
+    ``case_id`` is about goes only to that case's readers (``notify``'s
+    ``about_case``). The case id stays in the metadata: a row with a case column
+    is hidden from the bell. Blocking: call from a thread."""
+    from core.auth.permissions import holders
+    from core.platform.notices import notify, send_notices
+
+    with get_db_manager().session_scope() as session:
+        sent = [
+            notify(
+                principal,
+                kind,
+                title,
+                message,
+                priority=priority,
+                metadata=metadata,
+                session=session,
+                about_case=case_id,
+            )
+            for principal in holders(permission)
+        ]
+    # Mail goes out only once the rows have committed.
+    send_notices([i for i in sent if i is not None])
+
+
+def _raise_case_priority(case_id: str, severity: Optional[str]) -> bool:
+    """Raise the Case to the alert's severity when that is higher; never lowers it.
+    True when it raised it."""
     from core.cases.case_workflow_service import preferred_merge_priority
     from core.storage.models import Case
 
@@ -926,9 +1173,132 @@ def _raise_case_priority(case_id: str, severity: Optional[str]) -> None:
     with get_db_manager().session_scope() as session:
         case = session.get(Case, case_id)
         if case is None:
-            return
+            return False
         current = (case.priority or "").strip().lower() or "unknown"
         case.priority = preferred_merge_priority(current, rated)
+        return case.priority != current
+
+
+def _repeats_a_detection(case_id: str, finding: Dict) -> bool:
+    """Whether another finding on the Case has this one's ``data_source`` and
+    trimmed, case-insensitive ``title``, as ``matching_cases`` compares them."""
+    from core.storage.models import Finding, case_findings
+
+    title = (finding.get("title") or "").strip().lower()
+    with get_db_manager().session_scope() as session:
+        return (
+            session.scalar(
+                select(case_findings.c.finding_id)
+                .join(Finding, Finding.finding_id == case_findings.c.finding_id)
+                .where(
+                    case_findings.c.case_id == case_id,
+                    case_findings.c.finding_id != finding.get("finding_id"),
+                    Finding.data_source == finding.get("data_source"),
+                    func.lower(func.btrim(Finding.title, " \t\r\n")) == title,
+                )
+                .limit(1)
+            )
+            is not None
+        )
+
+
+def _intake_payload(trigger_id: Optional[int]) -> Optional[Dict]:
+    """A queued row's payload as stored now; None when it is gone, decided, or unreadable."""
+    try:
+        with get_db_manager().session_scope() as session:
+            row = session.get(IntakeTrigger, trigger_id)
+            if row is None or row.state != "queued":
+                return None
+            return dict(row.payload or {})
+    except Exception as e:
+        logger.error(f"Failed to read intake row {trigger_id}: {e}")
+        return None
+
+
+def _route_workflow(finding: Dict) -> tuple[str, List[str]]:
+    """The workflow for an alert: a custom agent's route first, then the built-in
+    rules (``select_workflow``, incident-response when that one is off). Also a
+    note for each route skipped because its agent can't run."""
+    from core.workflows import agent_routes
+
+    try:
+        routed, notes = agent_routes.match(finding)
+    except Exception:
+        logger.exception(
+            "Could not match finding %s to agent routes; using the built-in rules",
+            finding.get("finding_id"),
+        )
+        routed, notes = None, []
+    if routed:
+        return routed, notes
+    workflow_id = select_workflow(finding)
+    if not is_enabled(workflow_id):
+        logger.info(
+            "workflow %s is turned off; routing finding %s to %s",
+            workflow_id,
+            finding.get("finding_id"),
+            FALLBACK_WORKFLOW,
+        )
+        workflow_id = FALLBACK_WORKFLOW
+    return workflow_id, notes
+
+
+def _agent_cannot_run(agent_id: str) -> Optional[str]:
+    """Why a custom agent can't take a retried run; a read that fails lets it."""
+    from core.workflows.agent_routes import cannot_run
+
+    try:
+        return cannot_run(agent_id)
+    except Exception:
+        logger.exception("Could not check whether agent %s can run", agent_id)
+        return None
+
+
+def _queue_case_review(case_id: str, finding: Dict) -> List[str]:
+    """Queue a second look at the Case for this alert, or add the alert to the one
+    already queued. Raises on failure. Only the daemon's drain writes these rows,
+    so reading before inserting keeps one per Case. Returns the notes of routes
+    skipped choosing its workflow."""
+    from core.storage.intake_queue import insert_intake_trigger
+
+    finding_id = finding.get("finding_id")
+    priority = intake_severity_band(
+        "detection", finding_severity=finding.get("severity")
+    )
+    with get_db_manager().session_scope() as session:
+        row = (
+            session.query(IntakeTrigger)
+            .filter(
+                IntakeTrigger.kind == "case_review",
+                IntakeTrigger.state == "queued",
+                IntakeTrigger.payload["case_id"].astext == case_id,
+            )
+            .order_by(IntakeTrigger.id)
+            .first()
+        )
+        if row is not None:
+            payload = dict(row.payload or {})
+            ids = list(payload.get("finding_ids") or [])
+            if finding_id not in ids:
+                ids.append(finding_id)
+            # A new dict, so SQLAlchemy sees the change.
+            row.payload = {**payload, "finding_ids": ids}
+            row.priority = min(
+                (row.priority or "unknown", priority), key=SEVERITY_BANDS.index
+            )
+            return []
+        workflow_id, notes = _route_workflow(finding)
+        insert_intake_trigger(
+            kind="case_review",
+            priority=priority,
+            payload={
+                "case_id": case_id,
+                "finding_ids": [finding_id],
+                "workflow_id": workflow_id,
+            },
+            session=session,
+        )
+    return notes
 
 
 def _attach_finding(case_id: str, finding_id: str) -> bool:
@@ -1020,6 +1390,7 @@ class Orchestrator:
             "total_cost_usd": 0.0,
         }
         self._intake_surge_active = False
+        self._storm_rows: Dict[Detection, List[Dict]] = {}
         # Where the last look for lost start jobs stopped, and when it ran.
         self._lost_cursor: Optional[Cursor] = None
         self._lost_checked_at = 0.0
@@ -1138,6 +1509,9 @@ class Orchestrator:
         """Merge and expire every queued row, then, with AutoOps on, launch in rank order while a slot is free."""
         now = utcnow()
         launchable: List[Dict] = []
+        # This drain's storm members with no open storm case, by detection hour:
+        # the first to launch opens the case with the rest.
+        self._storm_rows: Dict[Detection, List[Dict]] = {}
         for row in self._queued_intake_triggers():
             kept = self._resolve_intake_row(row, now)
             if kept is not None:
@@ -1156,16 +1530,21 @@ class Orchestrator:
         if self._enabled and not self._hourly_budget_exhausted():
             schedule_runs = self._schedule_runs_in_flight()
             for row in launchable:
+                if row.get("_decided"):  # merged into a storm case this drain
+                    continue
                 # Read fresh: turning AutoOps off stops the next launch, not the next tick.
                 self._sync_enabled_from_db()
-                if (
-                    not self._enabled
-                    or self._running() >= self.config.max_concurrent_agents
-                ):
+                cap = self._max_agents()
+                if not self._enabled or self._running(cap) >= cap:
                     break
                 is_schedule = row.get("kind") == "schedule"
                 # Skipped, not a break: rows behind it may be detections.
                 if is_schedule and schedule_runs >= SCHEDULE_RUN_CEILING:
+                    continue
+                # A second look waits for the run already on its Case to end.
+                if row.get("kind") == "case_review" and self._case_run_live(
+                    (row.get("payload") or {}).get("case_id")
+                ):
                     continue
                 await self._process_intake_row(row, shutdown_event)
                 if is_schedule:
@@ -1173,7 +1552,21 @@ class Orchestrator:
 
         depth = self._queued_intake_depth()
         if depth is not None:
-            self._record_intake_depth(depth)
+            await self._record_intake_depth(depth)
+
+    def _case_run_live(self, case_id: Optional[str]) -> bool:
+        """Whether a run on the Case is live, as ``run_liveness`` reads it. Read
+        per row, so a run launched earlier this drain counts. Unreadable is live."""
+        from core.cases.case_records_service import run_liveness
+
+        if not case_id:
+            return False
+        try:
+            with get_db_manager().session_scope() as session:
+                return run_liveness(session, [case_id]).get(case_id, False)
+        except Exception as e:
+            logger.error(f"Failed to read live runs on case {case_id}: {e}")
+            return True
 
     def _schedule_runs_in_flight(self) -> int:
         try:
@@ -1190,33 +1583,26 @@ class Orchestrator:
             logger.error(f"Failed to count intake queue: {e}")
             return None
 
-    def _record_intake_depth(self, depth: int) -> None:
+    async def _record_intake_depth(self, depth: int) -> None:
         """Notify once when queued depth crosses the surge constant."""
         threshold = self.config.intake_surge_depth
         was_active = getattr(self, "_intake_surge_active", False)
         now_active = depth > threshold
         self._intake_surge_active = now_active
         if now_active and not was_active:
-            self._write_intake_surge_notification(depth)
+            await self._write_intake_surge_notification(depth)
 
-    def _write_intake_surge_notification(self, depth: int) -> None:
+    async def _write_intake_surge_notification(self, depth: int) -> None:
         try:
-            from core.storage.connection import get_db_manager
-            from core.storage.models import CaseNotification
-
-            with get_db_manager().session_scope() as session:
-                session.add(
-                    CaseNotification(
-                        case_id=None,
-                        user_id="admin",
-                        notification_type="intake_surge",
-                        title="Intake queue surge",
-                        message=f"Intake queue depth is {depth}",
-                        delivery_channel="ui",
-                        priority="high",
-                        notification_metadata={"queue_depth": depth},
-                    )
-                )
+            await asyncio.to_thread(
+                _notify_holders,
+                "automation.read",
+                "intake_surge",
+                "Intake queue surge",
+                f"Intake queue depth is {depth}",
+                "high",
+                {"queue_depth": depth},
+            )
             logger.info("Intake surge notification written at depth %s", depth)
         except Exception as e:
             logger.error(f"Failed to create intake surge notification: {e}")
@@ -1250,64 +1636,134 @@ class Orchestrator:
                     lead is None and self._merge_if_overlaps(finding, row.get("id"))
                 ):
                     return None
+                # An entity match wins; a storm member joins its storm case.
+                if lead is None:
+                    held, storm = self._join_storm(finding, row.get("id"))
+                    if held:
+                        return None
+                    if storm is not None:
+                        self._storm_rows.setdefault(storm.detection, []).append(row)
         return row
+
+    def _storm_threshold(self) -> int:
+        return self._live_setting("storm_threshold", int, self.config.storm_threshold)
+
+    def _join_storm(
+        self, finding: Dict, trigger_id: Optional[int]
+    ) -> tuple[bool, Optional[Storm]]:
+        """``(held, storm)``. ``held``: the row is not launching (it joined its
+        open storm case, or a read or attach failed and it stays queued).
+        ``storm``: a member with no open storm case, which opens one at launch.
+        A join tells nobody: one storm is one case, not a notice per alert."""
+        finding_id = finding.get("finding_id", "unknown")
+        try:
+            storm = _storm_of(finding, self._storm_threshold())
+        except Exception as e:
+            logger.error(
+                "Failed to rank finding %s for a storm; leaving queued: %s",
+                finding_id,
+                e,
+            )
+            return True, None
+        if storm is None or storm.case_id is None:
+            return False, storm
+        case_id = storm.case_id
+        if not _attach_finding(case_id, finding_id):
+            logger.warning(
+                "Finding %s belongs to storm case %s but could not be attached; leaving queued",
+                finding_id,
+                case_id,
+            )
+            return True, None
+        logger.info("Finding %s joined storm case %s", finding_id, case_id)
+        match = _storm_match(case_id, storm.detection)
+        review = self._queue_review_if_new(case_id, finding)
+        try:
+            _record_merge_activity(case_id, finding, match, review)
+        except Exception as e:
+            logger.exception(
+                "Finding %s joined storm case %s but could not note it",
+                finding_id,
+                case_id,
+            )
+            _record_failure(
+                case_id,
+                f"Alert `{finding.get('title') or finding_id}` was added "
+                f"({_link_note(match)}) but its note could not be written: {e}",
+                {"finding_id": finding_id, "matched_key": match.key},
+            )
+        self._count_dedup_prevented()
+        self._decide_trigger(
+            trigger_id, state="merged", reason=STORM_TRIGGER, merged_into=case_id
+        )
+        return True, None
 
     def _lead_or_attach(
         self, finding: Dict, trigger_id: Optional[int]
-    ) -> tuple[bool, Optional[InsiderLead]]:
+    ) -> tuple[bool, Optional[Lead]]:
         """Whether the lead list makes this finding a lead: ``(held, lead)``.
 
         ``held`` is True when the row is not launching this tick (attached to a
-        hunt already running on the account, or a read failed and the row stays
-        queued). ``(False, None)`` is an ordinary finding. A lead matches the
-        list and names a ``user`` Entity Key, with ``threat-hunt`` on, the finding
-        on no open case, and a reader left to open the case to.
+        hunt already running on its keys, or to a decoy Case that still covers
+        them, or a read failed and the row stays queued). ``(False, None)`` is an
+        ordinary finding. A lead matches an entry of either kind and names a key
+        that kind hunts, with ``threat-hunt`` on, the finding on no open case, and
+        a reader of that kind left to open the case to. A match that starts
+        nothing says why on its intake row.
         """
         from core.workflows import insider_lead
 
         finding_id = finding.get("finding_id", "unknown")
+        entry = None
         try:
-            if not insider_lead.matches(finding):
+            entry = insider_lead.lead_entry(finding)
+            if entry is None:
                 return False, None
-            if not is_enabled(THREAT_HUNT_WORKFLOW_ID):
+            kind = entry["kind"]
+
+            def not_started(why: str) -> tuple[bool, None]:
                 logger.info(
-                    "Finding %s matches the lead list; %s is off",
+                    "Finding %s matches the %s lead list; not started: %s",
                     finding_id,
-                    THREAT_HUNT_WORKFLOW_ID,
+                    kind,
+                    why,
                 )
+                _note_lead(trigger_id, entry, why)
                 return False, None
-            if not insider_lead.account_keys(finding):
-                logger.info("Finding %s %s", finding_id, insider_lead.NO_ACCOUNT)
-                return False, None
-            if open_case_holding(finding_id):
-                return False, None  # already held: the merge path says so
-            lead = insider_lead.lead_for(finding_id, finding)
-            keys = lead["accounts"]
-            if self._attach_if_hunting(finding, keys, trigger_id):
-                return True, None
-            readers, teams = _lead_readers()
-            if not readers and not teams:
-                logger.warning(
-                    "Finding %s matches the lead list but none of its readers is left; "
-                    "not opening an unrestricted case",
-                    finding_id,
-                )
-                return False, None
-            row = insider_lead.leads()
-            source = finding.get("data_source")
-            by = (
-                f"source {source}"
-                if source in row["sources"]
-                else f"rule name {finding.get('title')}"
+
+            if not is_enabled(THREAT_HUNT_WORKFLOW_ID):
+                return not_started(NOT_ON)
+            keys = (
+                insider_lead.decoy_subjects(finding)
+                if kind == "decoy"
+                else insider_lead.account_keys(finding)
             )
+            if not keys:
+                return not_started(NO_KEY)
+            if open_case_holding(finding_id):
+                return not_started(ON_OPEN_CASE)  # the merge path decides it
+            lead = insider_lead.lead_for(finding_id, finding, kind, entry)
+            if self._attach_if_hunting(finding, keys, trigger_id, entry):
+                return True, None
+            if kind == "decoy" and self._attach_if_covered(
+                finding, keys, trigger_id, entry
+            ):
+                return True, None
+            readers, teams = _lead_readers(kind)
+            if not readers and not teams:
+                # Not an unrestricted case: the row goes on as an ordinary finding.
+                return not_started(NO_READER)
+            _note_lead(trigger_id, entry, None)
             proposal = lead["proposal"]
-            return False, InsiderLead(
-                accounts=keys,
+            return False, Lead(
+                kind=kind,
+                entry=entry,
+                keys=keys,
                 hypothesis=proposal["hypothesis"],
                 subjects=proposal["hypothesis_subjects"],
                 readers=readers,
                 reader_teams=teams,
-                why=f"The insider lead list opened this: its {by} matched",
+                why=f"The {kind} lead list opened this: its {_matched(entry)} matched",
             )
         except Exception as e:
             logger.error(
@@ -1315,15 +1771,54 @@ class Orchestrator:
                 finding_id,
                 e,
             )
+            if entry is not None:
+                _note_lead(trigger_id, entry, CHECK_FAILED)
             return True, None
 
-    def _attach_if_hunting(
-        self, finding: Dict, keys: List[str], trigger_id: Optional[int]
+    def _join_lead_case(
+        self,
+        case_id: str,
+        finding: Dict,
+        trigger_id: Optional[int],
+        entry: Dict[str, str],
+        reason: str,
     ) -> bool:
-        """Put a lead on the restricted case whose hunt is already running on one of
-        its accounts, and start nothing. True: the row is not launching (a failed
-        read or attach leaves it queued). Asked again at launch, so two leads on one
-        account in one drain start one hunt."""
+        """Attach a lead's finding to ``case_id``, write its ``lead`` entry and
+        decide the row merged. False when the attach failed (the row stays queued)."""
+        finding_id = finding.get("finding_id", "unknown")
+        if not _attach_finding(case_id, finding_id):
+            logger.warning(
+                "Finding %s leads to case %s but could not be attached; leaving queued",
+                finding_id,
+                case_id,
+            )
+            _note_lead(trigger_id, entry, CHECK_FAILED)
+            return False
+        _note_lead(trigger_id, entry, None)  # a join is no non-start
+        logger.info("Finding %s joined case %s: %s", finding_id, case_id, reason)
+        try:
+            _record_case_activity(case_id, *_lead_activity(entry, finding_id, True))
+        except Exception:
+            logger.exception(
+                "Finding %s joined case %s but could not note it", finding_id, case_id
+            )
+        self._count_dedup_prevented()
+        self._decide_trigger(
+            trigger_id, state="merged", reason=reason, merged_into=case_id
+        )
+        return True
+
+    def _attach_if_hunting(
+        self,
+        finding: Dict,
+        keys: List[str],
+        trigger_id: Optional[int],
+        entry: Dict[str, str],
+    ) -> bool:
+        """Put a lead on the restricted case of its kind whose hunt is already
+        running on one of its keys, and start nothing. True: the row is not
+        launching (a failed read or attach leaves it queued). Asked again at
+        launch, so two leads on one key in one drain start one hunt."""
         from core.auth.permissions import builtin_reader, case_restricted
         from core.memory.prior_hunts import list_prior_hunts
         from core.storage.models import Case
@@ -1346,6 +1841,8 @@ class Orchestrator:
                             and h["case_id"] not in removed
                             and (case := session.get(Case, h["case_id"])) is not None
                             and case_restricted(case)
+                            # An insider lead never joins a decoy hunt, nor the reverse.
+                            and _case_lead_kind(case) == entry["kind"]
                         ),
                         None,
                     )
@@ -1356,33 +1853,83 @@ class Orchestrator:
                 finding_id,
                 e,
             )
+            _note_lead(trigger_id, entry, CHECK_FAILED)
             return True
         if case_id is None:
             return False
-        if not _attach_finding(case_id, finding_id):
-            logger.warning(
-                "Finding %s leads to the hunt on case %s but could not be attached; leaving queued",
-                finding_id,
-                case_id,
-            )
-            return True
-        logger.info("Finding %s attached to the hunt on case %s", finding_id, case_id)
-        why = f"Alert `{finding.get('title') or finding_id}` added: a hunt on {', '.join(keys)} is already running"
-        try:
-            _record_case_activity(
-                case_id,
-                "alert_added",
-                why,
-                {"finding_id": finding_id, "accounts": keys},
-            )
-        except Exception:
-            logger.exception(
-                "Finding %s joined case %s but could not note it", finding_id, case_id
-            )
-        self._count_dedup_prevented()
-        self._decide_trigger(
-            trigger_id, state="merged", reason=why, merged_into=case_id
+        reason = (
+            f"Alert `{finding.get('title') or finding_id}` added: a hunt on "
+            f"{', '.join(keys)} is already running"
         )
+        self._join_lead_case(case_id, finding, trigger_id, entry, reason)
+        return True
+
+    def _attach_if_covered(
+        self,
+        finding: Dict,
+        keys: List[str],
+        trigger_id: Optional[int],
+        entry: Dict[str, str],
+    ) -> bool:
+        """A decoy lead on subjects a decoy hunt recently concluded: attach it to
+        the newest such Case and start nothing. Only coverage from runs on Cases
+        with a decoy ``lead`` entry counts; any subject due starts the hunt on all.
+        True: the row is not launching. Raises on a failed read."""
+        from sqlalchemy import String, cast
+
+        from core.auth.permissions import builtin_reader
+        from core.memory.hunt_coverage import due_at
+        from core.storage.models import Case, WorkflowRun
+        from core.storage.models.episodic import EpisodicCoverageEntry as E
+
+        finding_id = finding.get("finding_id", "unknown")
+        removed = _removed_from(finding_id) if finding.get("finding_id") else set()
+        run_case = WorkflowRun.trigger_context["case_id"].astext
+        with builtin_reader(), get_db_manager().session_scope() as session:
+            # A hunt entry's Case is its run's; a Case entry names its Case; a
+            # reopen entry names none and counts wherever it lands.
+            rows = [
+                (
+                    row,
+                    run
+                    or (
+                        row.investigation_id
+                        if row.investigation_kind == "case"
+                        else None
+                    ),
+                )
+                for row, run in session.execute(
+                    select(E, run_case)
+                    .outerjoin(
+                        WorkflowRun, WorkflowRun.run_id == cast(E.run_id, String)
+                    )
+                    .where(E.key.in_(keys))
+                    .order_by(E.concluded_at.desc(), E.id.desc())
+                )
+            ]
+            cases = list(
+                session.scalars(
+                    select(Case).where(Case.case_id.in_({c for _, c in rows if c}))
+                )
+            )
+            decoy = {c.case_id: c for c in cases if _case_lead_kind(c) == "decoy"}
+            by_key: Dict[str, List[Any]] = {key: [] for key in keys}
+            for row, case_id in rows:
+                if case_id in decoy or row.method == "reopen":
+                    by_key[row.key].append(row)
+            due = [due_at(key, by_key[key]) for key in keys]
+            if not decoy or any(until is None for until in due):
+                return False
+            newest = max(
+                (c for c in decoy.values() if c.case_id not in removed),
+                key=lambda c: c.created_at,
+                default=None,
+            )
+        if newest is None:
+            return False
+        until = min(due)
+        reason = f"covered until {until.date().isoformat()}"
+        self._join_lead_case(newest.case_id, finding, trigger_id, entry, reason)
         return True
 
     def _open_case_matched(self, row: Dict) -> Optional[str]:
@@ -1479,14 +2026,11 @@ class Orchestrator:
             _link_note(match),
         )
         # The merge stands whatever happens below: the finding is on the Case.
+        review = self._queue_review_if_new(match.case_id, finding)
         for what, write in (
             (
                 "note it on the case",
-                lambda: _record_merge_activity(match.case_id, finding, match),
-            ),
-            (
-                "raise the case priority",
-                lambda: _raise_case_priority(match.case_id, finding.get("severity")),
+                lambda: _record_merge_activity(match.case_id, finding, match, review),
             ),
             (
                 "tell the people on it",
@@ -1518,6 +2062,48 @@ class Orchestrator:
         )
         return True
 
+    def _queue_review_if_new(self, case_id: str, finding: Dict) -> Optional[str]:
+        """Raise the Case's priority to the merged alert's, and queue a second look
+        when the alert is a new detection there or raised it. Why it was queued, or
+        None. Never raises: the merge stands either way."""
+        finding_id = finding.get("finding_id", "unknown")
+        reasons = []
+        try:
+            if not _repeats_a_detection(case_id, finding):
+                reasons.append("new detection")
+        except Exception:
+            logger.exception(
+                "Finding %s merged into case %s but its rule could not be compared",
+                finding_id,
+                case_id,
+            )
+        try:
+            if _raise_case_priority(case_id, finding.get("severity")):
+                reasons.append("severity above the Case")
+        except Exception:
+            logger.exception(
+                "Finding %s merged into case %s but could not raise the case priority",
+                finding_id,
+                case_id,
+            )
+        if not reasons:
+            return None
+        try:
+            skipped = _queue_case_review(case_id, finding)
+        except Exception:
+            logger.exception(
+                "Finding %s merged into case %s but its review could not be queued",
+                finding_id,
+                case_id,
+            )
+            return None
+        # A route skipped choosing the review's workflow rides in the merge note.
+        review = "; ".join([" and ".join(reasons), *skipped])
+        logger.info(
+            "Queued a review of case %s for finding %s: %s", case_id, finding_id, review
+        )
+        return review
+
     def _count_dedup_prevented(self) -> None:
         self.stats["dedup_prevented"] += 1
         if _dedup_prevented is not None:
@@ -1543,13 +2129,29 @@ class Orchestrator:
                 held, lead = self._lead_or_attach(finding, trigger_id)
                 if held:
                     return
-            # An earlier row this drain may have started the hunt on its account.
+            # An earlier row this drain may have started the hunt on its keys.
             if lead is not None and self._attach_if_hunting(
-                finding, lead.accounts, trigger_id
+                finding, lead.keys, trigger_id, lead.entry
             ):
                 return
             await self._create_investigation_for_finding(
                 finding, shutdown_event, trigger_id=trigger_id, lead=lead
+            )
+        elif kind == "case_review":
+            # Read again: this drain's merges may have added alerts to it.
+            payload = _intake_payload(trigger_id)
+            if payload is None:
+                return
+            await self._create_manual_investigation(
+                {
+                    "case_id": payload.get("case_id"),
+                    "finding_ids": payload.get("finding_ids") or [],
+                    "workflow_id": payload.get("workflow_id") or FALLBACK_WORKFLOW,
+                    "trigger_type": "case_review",
+                    "priority": row.get("priority") or "medium",
+                },
+                shutdown_event,
+                trigger_id=trigger_id,
             )
         elif kind in ("schedule", "human_ask"):
             item = dict(row.get("payload") or {})
@@ -1573,10 +2175,10 @@ class Orchestrator:
         finding: Dict,
         shutdown_event: asyncio.Event,
         trigger_id: Optional[int] = None,
-        lead: Optional[InsiderLead] = None,
+        lead: Optional[Lead] = None,
     ):
         """Create an investigation for a finding, with dedup checks. A ``lead`` (the
-        row's, checked before any merge) hunts on its account in a case of its own."""
+        row's, checked before any merge) hunts on its keys in a case of its own."""
         # Same band the ranker uses: empty or a name that is not a rating
         # is unknown, not an invented medium. A detection can arrive from
         # Gate 1 or from a live feed hit; neither path invents a medium.
@@ -1589,7 +2191,7 @@ class Orchestrator:
             await self._create_investigation(
                 workflow_id=THREAT_HUNT_WORKFLOW_ID,
                 findings=[finding],
-                trigger_type=LEAD_TRIGGER,
+                trigger_type=LEAD_TRIGGERS[lead.kind],
                 priority=priority,
                 mint_case=CaseSpec(
                     title=_infer_title(finding, THREAT_HUNT_WORKFLOW_ID)[:200],
@@ -1598,6 +2200,7 @@ class Orchestrator:
                     readers=lead.readers,
                     reader_teams=lead.reader_teams,
                     note=lead.why,
+                    activity=_lead_activity(lead.entry, finding_id, False),
                 ),
                 hypothesis=lead.hypothesis,
                 hypothesis_subjects=lead.subjects,
@@ -1610,16 +2213,17 @@ class Orchestrator:
         open_links: List[CaseMatch] = []
         if self._merge_if_overlaps(finding, trigger_id, open_links):
             return
-
-        workflow_id = select_workflow(finding)
-        if not is_enabled(workflow_id):
-            logger.info(
-                "workflow %s is turned off; routing finding %s to %s",
-                workflow_id,
-                finding.get("finding_id"),
-                FALLBACK_WORKFLOW,
+        # Asked again: a storm case may have opened since this row was resolved.
+        held, storm = self._join_storm(finding, trigger_id)
+        if held:
+            return
+        if storm is not None:
+            await self._open_storm_case(
+                finding, storm.detection, shutdown_event, trigger_id, open_links
             )
-            workflow_id = FALLBACK_WORKFLOW
+            return
+
+        workflow_id, skipped = await asyncio.to_thread(_route_workflow, finding)
         finding_id = finding.get("finding_id")
         await self._create_investigation(
             workflow_id=workflow_id,
@@ -1630,11 +2234,100 @@ class Orchestrator:
                 title=_infer_title(finding, workflow_id)[:200],
                 finding_ids=[finding_id] if finding_id else [],
                 priority=priority,
+                note="; ".join(skipped) or None,
             ),
             shutdown_event=shutdown_event,
             trigger_id=trigger_id,
             open_links=open_links,
+            trigger_reason="; ".join(skipped) or None,
         )
+
+    async def _open_storm_case(
+        self,
+        finding: Dict,
+        d: Detection,
+        shutdown_event: asyncio.Event,
+        trigger_id: Optional[int],
+        open_links: List[CaseMatch],
+    ) -> None:
+        """Open the storm case for this detection hour on one run holding the
+        launching finding and every other queued member this drain resolved."""
+        peers = []
+        for r in self._storm_rows.get(d, []):
+            if r.get("id") == trigger_id or not r.get("_finding") or r.get("_decided"):
+                continue
+            # Asked again, as the launching row was: a case opened earlier this
+            # drain may hold its entity, and an entity match wins.
+            if self._merge_if_overlaps(r["_finding"], r.get("id")):
+                r["_decided"] = True
+                continue
+            peers.append(r)
+        members = [finding, *(r["_finding"] for r in peers)]
+        priority = min(
+            (
+                intake_severity_band("detection", finding_severity=f.get("severity"))
+                for f in members
+            ),
+            key=SEVERITY_BANDS.index,
+        )
+        # The launching finding's route, as a lone alert's would be.
+        workflow_id, skipped = await asyncio.to_thread(_route_workflow, finding)
+        note = "; ".join(skipped) or None
+        title = (finding.get("title") or "").strip()
+        inv = await self._create_investigation(
+            workflow_id=workflow_id,
+            findings=members,
+            trigger_type=STORM_TRIGGER,
+            priority=priority,
+            mint_case=CaseSpec(
+                title=f"Storm: {title} ({d.source}), {_storm_hour(d)}"[:200],
+                finding_ids=[f["finding_id"] for f in members if f.get("finding_id")],
+                priority=priority,
+                note=note,
+            ),
+            shutdown_event=shutdown_event,
+            trigger_id=trigger_id,
+            open_links=open_links,
+            trigger_reason=note,
+        )
+        if inv is None:
+            # Not saved: the other members wait for the next drain rather than
+            # each retrying the same case now.
+            for r in self._storm_rows.get(d, []):
+                r["_decided"] = True
+            return
+        case_id = inv["case_id"]
+        logger.info(
+            "Opened storm case %s for %s with %d alerts", case_id, d, len(members)
+        )
+        # _decide_trigger keeps a row queued unless its finding is on the case.
+        for r in peers:
+            self._decide_trigger(
+                r.get("id"), state="merged", reason=STORM_TRIGGER, merged_into=case_id
+            )
+            r["_decided"] = True
+        try:
+
+            def earlier():
+                with get_db_manager().session_scope() as session:
+                    return earlier_storm_case(session, d, case_id)
+
+            prior = await asyncio.to_thread(earlier)
+            if prior:
+                await asyncio.to_thread(
+                    _link_cases,
+                    case_id,
+                    prior,
+                    f"storms of the same detection, `{title}` ({d.source})",
+                )
+        except Exception as e:
+            logger.warning("Failed to link storm case %s", case_id, exc_info=True)
+            await asyncio.to_thread(
+                _record_failure,
+                case_id,
+                f"Could not link to the earlier storm case: {e}",
+                {"finding_id": finding.get("finding_id")},
+            )
 
     async def _create_manual_investigation(
         self,
@@ -1694,8 +2387,8 @@ class Orchestrator:
         gap_proposal_ids: Optional[List[str]] = None,
         open_links: Optional[List[CaseMatch]] = None,
         trigger_reason: Optional[str] = None,
-    ):
-        """Core investigation creation logic."""
+    ) -> Optional[Dict]:
+        """Core investigation creation logic. The saved record, or None when not saved."""
         if mint_case is not None:
             case_id = case_id or mint_case.case_id or _new_case_id()
             mint_case = replace(mint_case, case_id=case_id)
@@ -1717,6 +2410,8 @@ class Orchestrator:
                 document,
                 # One agent on its own has no board; its goal rides in the brief.
                 goal=hypothesis if workflow_id.startswith(AGENT_RUN_PREFIX) else None,
+                # A decoy read can be staged to draw a hunt: no description.
+                metadata_only=trigger_type == DECOY_TRIGGER,
             ),
         )
         # What this run is about, so the harness's keyed read has something to ask
@@ -1813,7 +2508,7 @@ class Orchestrator:
                 trigger_id,
                 inv_id,
             )
-            return
+            return None
 
         _reindex_case(case_id)
         self.stats["investigations_created"] += 1
@@ -1840,14 +2535,16 @@ class Orchestrator:
             f"Created investigation {inv_id} (workflow={workflow_id}, priority={priority})"
         )
 
-        if trigger_type == "finding" and inv_record.get("case_id"):
-            for finding in findings:
+        if trigger_type in ("finding", STORM_TRIGGER) and inv_record.get("case_id"):
+            # A storm links by its launching finding; its members share its detection.
+            for finding in findings if trigger_type == "finding" else findings[:1]:
                 await self._link_related_cases(
                     inv_record["case_id"], finding, open_links or []
                 )
 
         if not self.config.dry_run and not shutting_down:
             await self._enqueue_investigation(inv_record)
+        return inv_record
 
     async def _pickup_assigned_investigations(self, shutdown_event: asyncio.Event):
         """Re-enqueue assigned investigations after a restart."""
@@ -1860,10 +2557,8 @@ class Orchestrator:
                 continue
             # Read fresh: the loop outlives the switch, so off stops the next enqueue.
             self._sync_enabled_from_db()
-            if (
-                not self._enabled
-                or self._running() >= self.config.max_concurrent_agents
-            ):
+            cap = self._max_agents()
+            if not self._enabled or self._running(cap) >= cap:
                 return
 
             self._update_investigation_status(inv_id, "assigned")
@@ -1897,14 +2592,16 @@ class Orchestrator:
                         self._notified_approvals: set = set()
                     if notified_key not in self._notified_approvals:
                         self._notified_approvals.add(notified_key)
-                        self._send_notification(
+                        await self._send_notification(
                             w_inv_id,
                             "approval_required",
                             f"Approval required: {w_inv_id}",
                             f"Investigation {w_inv_id} is waiting for human approval of a restricted tool.",
+                            "ai_decisions.approve",
                             priority="high",
                         )
                         await self._send_slack_for_notification(
+                            w_inv_id,
                             f"Approval required: {w_inv_id}",
                             f"Investigation {w_inv_id} is paused pending human approval.",
                         )
@@ -1934,37 +2631,49 @@ class Orchestrator:
 
                     # Dump dicts carry "+00:00" strings; `now` is naive UTC.
                     last_activity = _as_naive_utc(inv_dict.get("last_activity_at"))
+                    started_at = _as_naive_utc(
+                        inv_dict.get("started_at")
+                    ) or _as_naive_utc(inv_dict.get("created_at"))
+                    age = (now - started_at).total_seconds() if started_at else 0.0
+                    max_runtime = inv_dict.get("max_runtime_seconds")
+                    if max_runtime is None:
+                        max_runtime = self._max_runtime()
+                    # Grace lets the worker's own wall refusal end the run first.
+                    ceiling = max_runtime + self.config.stale_threshold
                     if last_activity:
                         idle_seconds = (now - last_activity).total_seconds()
                         if idle_seconds > self.config.stale_threshold:
-                            logger.warning(
-                                "supervisor.kill stale inv_id=%s idle_s=%.0f "
-                                "iteration=%s current_activity=%r cost_usd=%.4f "
-                                "stale_threshold=%s",
-                                inv_id,
-                                idle_seconds,
-                                inv_dict.get("iteration_count"),
-                                inv_dict.get("current_activity"),
-                                inv_dict.get("cost_usd", 0.0),
-                                self.config.stale_threshold,
+                            await self._kill_stuck(
+                                inv_dict,
+                                "stale",
+                                "Stale: no activity",
+                                f"was idle for {idle_seconds:.0f}s",
+                                idle_s=idle_seconds,
                             )
-                            self._update_investigation_status(
-                                inv_id, "failed", "Stale: no activity"
-                            )
-                            self.stats["stuck_agents_killed"] += 1
-                            if _stuck_agents is not None:
-                                _stuck_agents.add(1)
-                            self._send_notification(
-                                inv_id,
-                                "agent_stuck",
-                                f"Agent stuck: {inv_id}",
-                                f"Agent for investigation {inv_id} was idle for {idle_seconds:.0f}s and has been terminated.",
-                                priority="high",
-                            )
-                            await self._send_slack_for_notification(
-                                f"Agent stuck: {inv_id}",
-                                f"Agent idle for {idle_seconds:.0f}s, terminated.",
-                            )
+                            continue
+                    # A run that never reported: nothing ever moved last_activity_at.
+                    elif age > self.config.stale_threshold:
+                        await self._kill_stuck(
+                            inv_dict,
+                            "never_reported",
+                            "Stale: no activity since start",
+                            f"never reported in {age:.0f}s since start",
+                            age_s=age,
+                        )
+                        continue
+                    # The reconcile heartbeat keeps a hung ledgered run "fresh";
+                    # its runtime ceiling is what catches it.
+                    if age > ceiling:
+                        await self._kill_stuck(
+                            inv_dict,
+                            "runtime",
+                            f"Runtime ceiling exceeded: {age:.0f}s > "
+                            f"{max_runtime}s max runtime",
+                            f"ran {age:.0f}s, past its {max_runtime}s runtime ceiling",
+                            age_s=age,
+                            ceiling_s=ceiling,
+                        )
+                        continue
 
                     cost = inv_dict.get("cost_usd", 0.0)
                     max_cost = inv_dict.get("max_cost_usd")
@@ -2013,21 +2722,22 @@ class Orchestrator:
         except Exception as e:
             # Unknown reads as full: a failed count must not lift the cap.
             logger.error("Failed to count in-flight investigations: %s", e)
-            return self.config.max_concurrent_agents
+            return self._max_agents()
 
-    def _running(self) -> int:
+    def _running(self, cap: int | None = None) -> int:
         """Rows holding a slot by actually running, for admission checks.
 
         `assigned` rows are excluded: resuming one does not change its
         in-flight count, so gating pickup or intake on `_in_flight()` lets
-        stranded `assigned` rows hold every slot forever (#1874).
+        stranded `assigned` rows hold every slot forever (#1874). ``cap`` is
+        the gate's own read of the cap, so a failure doesn't read it again.
         """
         try:
             return _count_investigations_running()
         except Exception as e:
             # Unknown reads as full: a failed count must not lift the cap.
             logger.error("Failed to count running investigations: %s", e)
-            return self.config.max_concurrent_agents
+            return self._max_agents() if cap is None else cap
 
     # A run belongs to the worker, so nothing here stops one. The record is marked
     # and the run finishes or hits its ceiling; reaping a stalled worker is #633.
@@ -2229,7 +2939,7 @@ class Orchestrator:
             )
             return
 
-        self._update_investigation_status(inv_id, "executing")
+        self._update_investigation_status(inv_id, "executing", started=True)
         logger.info("enqueued investigation %s as run %s", inv_id, run_id)
 
         # After the real run is queued and its row says so: a shadow that fails
@@ -2282,7 +2992,19 @@ class Orchestrator:
         )
         shadow["hypotheses"] = [hypothesis]
         # Stated, not guessed: the claim names these very entities.
-        keys = list(request.get("recall_keys") or [])
+        # Only keys the hunt can read: one it cannot would refuse the whole run
+        # (#5668). recall_keys keeps them all.
+        keys = []
+        for key in request.get("recall_keys") or []:
+            if well_formed(*key.partition(":")[::2]):
+                keys.append(key)
+            else:
+                logger.info(
+                    "shadow run for %s: %s left out of its subjects, "
+                    "not a well-formed entity key",
+                    inv_id,
+                    key,
+                )
         shadow["hypothesis_subjects"] = {hypothesis: keys} if keys else {}
 
         runs = WorkflowRunService()
@@ -2355,9 +3077,10 @@ class Orchestrator:
     async def _reconcile(self, inv_id: str) -> None:
         projection = await read_projection(run_id_for(inv_id))
         if projection is None:
+            await self._reconcile_unledgered(inv_id)
             return
 
-        self._record_progress(inv_id, projection)
+        activity = self._record_progress(inv_id, projection)
         checkpoint = projection.get("open_checkpoint")
         if checkpoint:
             self._raise_run_approval(inv_id, checkpoint)
@@ -2374,7 +3097,8 @@ class Orchestrator:
             return
 
         if projection.get("status") != "terminal":
-            self._update_investigation_status(inv_id, "executing")
+            # Passed through so the refresh does not wipe what progress just wrote.
+            self._update_investigation_status(inv_id, "executing", activity=activity)
             return
 
         outcome = projection.get("outcome")
@@ -2384,19 +3108,41 @@ class Orchestrator:
         else:
             self._update_investigation_status(inv_id, "failed", reason or str(outcome))
 
+    # A run that ended before its ledger opened (a refused spec, a missing workflow)
+    # has no projection, only its finalised workflow_runs row (#5669). A row still
+    # running is a run not started yet, and a failed read of the agent layer is no
+    # answer, so both are left as they are.
+    async def _reconcile_unledgered(self, inv_id: str) -> None:
+        if _projections._read_failing is not False:
+            return
+        run = await asyncio.to_thread(WorkflowRunService().get_run, run_id_for(inv_id))
+        status = (run or {}).get("status")
+        if status not in ("completed", "failed", "cancelled"):
+            return
+        reason = run.get("reason") or run.get("error") or ""
+        if status == "completed":
+            await self._complete_investigation(inv_id, reason or None)
+        else:
+            self._update_investigation_status(inv_id, "failed", reason or status)
+
     async def _notify_parked(self, inv_id: str, reason: str) -> None:
         title = f"Run paused: {inv_id}"
         body = f"Investigation {inv_id} is paused and waiting on a person: {reason}"
-        self._send_notification(inv_id, "run_paused", title, body, priority="high")
-        await self._send_slack_for_notification(title, body)
+        await self._send_notification(
+            inv_id, "run_paused", title, body, "ai_decisions.approve", priority="high"
+        )
+        await self._send_slack_for_notification(inv_id, title, body)
 
     # The heartbeat. A failure here is logged loudly on purpose (#147): swallowed
     # quietly, last_activity_at stops moving and the supervisor stale-kills a run
     # that is perfectly healthy. A run parked on a person is not stamped, with or
     # without a checkpoint, so what it spent leaves the hourly window instead of
     # pausing intake until someone answers. The first reconcile after a resume
-    # stamps it again.
-    def _record_progress(self, inv_id: str, projection: Dict[str, Any]) -> None:
+    # stamps it again. Returns the activity it wrote, for the status refresh to keep.
+    def _record_progress(
+        self, inv_id: str, projection: Dict[str, Any]
+    ) -> Optional[str]:
+        activity = None
         try:
             from core.storage.connection import get_db_manager
             from core.storage.models import Investigation
@@ -2409,7 +3155,7 @@ class Orchestrator:
                 )
                 if inv is None:
                     logger.warning("progress for %s: row not found", inv_id)
-                    return
+                    return None
                 # Hunt folds report `iteration`; lead folds report `iterations`.
                 counted = projection.get("iterations")
                 inv.iteration_count = (
@@ -2419,12 +3165,15 @@ class Orchestrator:
                     _parked_on_a_person(projection) or projection.get("open_checkpoint")
                 ):
                     inv.last_activity_at = utcnow()
+                    activity = _activity_of(projection) or inv.current_activity
+                    inv.current_activity = activity
                 # Null is "the gateway priced nothing", which is not zero spent.
                 cost = projection.get("cost_usd")
                 if cost is not None:
                     inv.cost_usd = float(cost)
         except Exception:
             logger.error("DB update for %s failed", inv_id, exc_info=True)
+        return activity
 
     def _raise_run_approval(self, inv_id: str, checkpoint: Dict[str, Any]) -> None:
         question = checkpoint.get("question") or "Approve this action?"
@@ -2487,6 +3236,11 @@ class Orchestrator:
     def _hourly_cost_limit(self) -> float:
         return self._live_setting(
             "max_total_hourly_cost", float, self.config.max_total_hourly_cost
+        )
+
+    def _max_agents(self) -> int:
+        return self._live_setting(
+            "max_concurrent_agents", int, self.config.max_concurrent_agents
         )
 
     def _max_cost(self) -> float:
@@ -2635,7 +3389,8 @@ class Orchestrator:
 
         launched = 0
         for item in await asyncio.to_thread(due):
-            if self._running() >= self.config.max_concurrent_agents:
+            cap = self._max_agents()
+            if self._running(cap) >= cap:
                 break
             if self._hourly_budget_exhausted():
                 break
@@ -2649,12 +3404,18 @@ class Orchestrator:
             if not findings:
                 continue
             workflow_id = item["workflow_id"]
-            if not is_enabled(workflow_id):
+            # A custom agent turned off or deleted is not a workflow is_enabled sees.
+            if not is_enabled(workflow_id) or (
+                workflow_id.startswith(f"{AGENT_RUN_PREFIX}{CUSTOM_AGENT_ID_PREFIX}")
+                and await asyncio.to_thread(
+                    _agent_cannot_run, workflow_id.removeprefix(AGENT_RUN_PREFIX)
+                )
+            ):
                 workflow_id = FALLBACK_WORKFLOW
             await self._create_investigation(
                 workflow_id=workflow_id,
                 findings=findings,
-                trigger_type="finding",
+                trigger_type=item.get("trigger_type") or "finding",
                 priority=item["priority"],
                 case_id=item["case_id"],
                 shutdown_event=self._shutdown_event,
@@ -2745,11 +3506,12 @@ class Orchestrator:
 
         logger.info(f"Investigation {inv_id} COMPLETED")
 
-        self._send_notification(
+        await self._send_notification(
             inv_id,
             "investigation_complete",
             f"Investigation {inv_id} completed",
             "Investigation completed.",
+            "automation.read",
             priority="normal",
         )
 
@@ -2804,18 +3566,19 @@ class Orchestrator:
     # Notifications
     # -------------------------------------------------------------------------
 
-    def _send_notification(
+    async def _send_notification(
         self,
         inv_id: str,
         notification_type: str,
         title: str,
         message: str,
+        permission: str,
         priority: str = "normal",
     ):
-        """Create a CaseNotification record for the investigation."""
-        try:
-            from core.storage.connection import get_db_manager
-            from core.storage.models import CaseNotification, Investigation
+        """Notify the holders of ``permission`` about the investigation."""
+
+        def write() -> None:
+            from core.storage.models import Investigation
 
             with get_db_manager().session_scope() as session:
                 inv = (
@@ -2824,36 +3587,35 @@ class Orchestrator:
                     .first()
                 )
                 case_id = inv.case_id if inv else None
-                from core.cases.case_notification_service import may_receive
-                from core.storage.models import Case
+            metadata = {"investigation_id": inv_id}
+            if case_id:
+                metadata["case_id"] = case_id
+            _notify_holders(
+                permission,
+                notification_type,
+                title,
+                message,
+                priority,
+                metadata,
+                case_id,
+            )
 
-                # A restricted case's notices go only to its readers.
-                if case_id and not may_receive(
-                    session, session.get(Case, case_id), "admin"
-                ):
-                    return
-
-                notif = CaseNotification(
-                    case_id=case_id,
-                    user_id="admin",
-                    notification_type=notification_type,
-                    title=title,
-                    message=message,
-                    delivery_channel="ui",
-                    priority=priority,
-                    notification_metadata={"investigation_id": inv_id},
-                )
-                session.add(notif)
+        try:
+            await asyncio.to_thread(write)
             logger.debug(f"Notification created for {inv_id}: {notification_type}")
         except Exception as e:
             logger.error(f"Failed to create notification for {inv_id}: {e}")
 
     async def _send_slack_for_notification(
-        self, title: str, message: str, severity: str = "high"
+        self, inv_id: str, title: str, message: str, severity: str = "high"
     ):
         """Optionally forward urgent notifications to Slack."""
         try:
             if get_settings().daemon_slack_enabled is not True:
+                return
+            # No reader check is possible on a channel: a restricted case's
+            # notices stay on its readers' bell (#4357).
+            if await asyncio.to_thread(_on_restricted_case, inv_id):
                 return
             # resolve returns secrets even when the integration is disabled.
             if not is_integration_enabled("slack"):
@@ -2946,6 +3708,8 @@ class Orchestrator:
                 if trigger_id is None:
                     return True
                 session.flush()
+                trigger = session.get(IntakeTrigger, trigger_id)
+                reason = _lead_note(trigger.payload if trigger else None, reason)
                 claimed = session.execute(
                     update(IntakeTrigger)
                     .where(
@@ -3015,6 +3779,7 @@ class Orchestrator:
                 row = session.get(IntakeTrigger, trigger_id)
                 if row is None or row.state != "queued":
                     return
+                reason = _lead_note(row.payload, reason)
                 # Record a merge only while this transaction still sees the
                 # alert on that Case. The removal locks the same link row, so
                 # one of the two commits first (#4850).
@@ -3086,6 +3851,49 @@ class Orchestrator:
             )
             return InvestigationSchema.dump(inv) if inv else None
 
+    # Ends an executing row the supervisor judged stuck, and asks its run to stop
+    # so a wedged worker stops spending (a no-op for a run with no ledger).
+    async def _kill_stuck(
+        self, inv_dict: Dict, kind: str, reason: str, detail: str, **facts: float
+    ) -> None:
+        inv_id = inv_dict["investigation_id"]
+        logger.warning(
+            "supervisor.kill %s inv_id=%s %s iteration=%s current_activity=%r "
+            "cost_usd=%.4f stale_threshold=%s",
+            kind,
+            inv_id,
+            " ".join(f"{k}={v:.0f}" for k, v in facts.items()),
+            inv_dict.get("iteration_count"),
+            inv_dict.get("current_activity"),
+            inv_dict.get("cost_usd") or 0.0,
+            self.config.stale_threshold,
+        )
+        # Ended by someone else since the row was read: not ours to stop.
+        if self._update_investigation_status(inv_id, "failed", reason) != "executing":
+            return
+        from core.workflows.run_cancel import stop_run
+
+        try:
+            await asyncio.to_thread(
+                stop_run, run_id_for(inv_id), reason, "orchestrator"
+            )
+        except Exception:  # noqa: BLE001 - the row is already ended
+            logger.exception("could not stop run for %s", inv_id)
+        self.stats["stuck_agents_killed"] += 1
+        if _stuck_agents is not None:
+            _stuck_agents.add(1)
+        await self._send_notification(
+            inv_id,
+            "agent_stuck",
+            f"Agent stuck: {inv_id}",
+            f"Agent for investigation {inv_id} {detail} and has been terminated.",
+            "ai_decisions.approve",
+            priority="high",
+        )
+        await self._send_slack_for_notification(
+            inv_id, f"Agent stuck: {inv_id}", f"Agent {detail}, terminated."
+        )
+
     # Returns the status the row had, or None when it was not read. Activity is
     # the park reason a paused row shows; any other status clears it.
     def _update_investigation_status(
@@ -3094,6 +3902,7 @@ class Orchestrator:
         status: str,
         notes: Optional[str] = None,
         activity: Optional[str] = None,
+        started: bool = False,
     ) -> Optional[str]:
         try:
             from core.storage.connection import get_db_manager
@@ -3114,8 +3923,19 @@ class Orchestrator:
                 inv.current_activity = activity
                 if notes:
                     inv.master_review_notes = notes
-                if status == "completed":
+                    # A failed row's reason is its last_error too, as the API reads it.
+                    if status == "failed":
+                        inv.last_error = notes
+                # On the transition only, so a second fail keeps the first end time.
+                if (
+                    status in FINISHED_INVESTIGATION_STATUSES
+                    and was not in FINISHED_INVESTIGATION_STATUSES
+                ):
                     inv.completed_at = utcnow()
+                # First enqueue only: a re-enqueue or resume keeps the run's clock,
+                # as the worker's wall budget does.
+                if started and inv.started_at is None:
+                    inv.started_at = utcnow()
                 # Counted on the transition only, so a second kill of the same
                 # row (stale and budget in one tick) adds nothing.
                 newly_failed = (

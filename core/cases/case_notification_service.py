@@ -1,19 +1,11 @@
-"""
-Case Notification Service - Multi-channel notification management.
+"""Who a case notice is for: resolving names, and reading a comment's @mentions."""
 
-Handles notifications for case events via UI, email, Slack, Teams, and PagerDuty.
-"""
-
-import logging
 import re
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
-from core.storage.models import Case, CaseNotification, CaseWatcher, User
-from core.storage.unit_of_work import unit_of_work
-
-logger = logging.getLogger(__name__)
+from core.storage.models import Case, User
 
 
 def principal_of(session: Session, name: str) -> Optional[str]:
@@ -38,207 +30,21 @@ def may_receive(session: Session, case: Optional[Case], name: str) -> bool:
 
 # The notification types a watcher can switch off via
 # ``case_watchers.notification_preferences``. This is the whole vocabulary:
-# ``notify_watchers`` reads the column with ``prefs.get(notification_type, True)``,
-# so a key outside this set is stored but never consulted — it looks like a
+# each sender reads the column with ``prefs.get(notification_type, True)``, so a
+# key outside this set is stored but never consulted — it looks like a
 # suppression switch and silently is not one. Register a type here when you add
-# a ``notify_watchers`` call site. See #553.
+# a sender that reads it. See #553.
 #
-# Types delivered by calling ``create_notification`` directly (``comment_mention``,
-# ``stale_case``) never reach this lookup and so are deliberately absent.
+# Types that never read a watcher's preferences (``comment_mention``,
+# ``stale_case``) are deliberately absent.
 WATCHER_NOTIFICATION_TYPES = frozenset(
     {
-        "new_comment",  # core/cases/case_collaboration_service.py
+        "new_comment",  # case_collaboration_service, through notices.notify
         "alert_joined",  # services/daemon/orchestrator.py, through notices.notify
     }
 )
 
 
-class CaseNotificationService:
-    """Service for managing case notifications."""
-
-    def __init__(self):
-        """Initialize the notification service."""
-
-    def create_notification(
-        self,
-        user_id: str,
-        notification_type: str,
-        title: str,
-        message: str,
-        case_id: Optional[str] = None,
-        delivery_channel: str = "ui",
-        priority: str = "normal",
-        metadata: Optional[Dict] = None,
-        session: Optional[Session] = None,
-    ) -> Optional[CaseNotification]:
-        """
-        Create a notification for a user.
-
-        Args:
-            user_id: User ID to notify
-            notification_type: Type of notification
-            title: Notification title
-            message: Notification message
-            case_id: Associated case ID
-            delivery_channel: Delivery channel (ui, email, slack, teams, pagerduty)
-            priority: Priority (low, normal, high, urgent)
-            metadata: Additional metadata
-            session: Database session (optional)
-
-        Returns:
-            Created CaseNotification or None
-        """
-        try:
-            with unit_of_work(session) as session:
-                notification = CaseNotification(
-                    case_id=case_id,
-                    user_id=user_id,
-                    notification_type=notification_type,
-                    title=title,
-                    message=message,
-                    delivery_channel=delivery_channel,
-                    priority=priority,
-                    # Must be notification_metadata: the column was renamed
-                    # to avoid SQLAlchemy's reserved name, and `metadata=`
-                    # lands on the declarative MetaData, not a column.
-                    # See #559.
-                    notification_metadata=metadata or {},
-                    is_read=False,
-                    is_sent=False,
-                )
-
-                session.add(notification)
-
-                logger.info(f"Created notification for {user_id}: {notification_type}")
-                return notification
-
-        except Exception as e:
-            logger.error(f"Error creating notification: {e}")
-            return None
-
-    def notify_comment_mention(
-        self,
-        case_id: str,
-        mentioned_user: str,
-        comment_author: str,
-        comment_content: str,
-        session: Optional[Session] = None,
-    ) -> bool:
-        """
-        Notify user about being mentioned in a comment.
-
-        Args:
-            case_id: Case ID
-            mentioned_user: User who was mentioned
-            comment_author: Author of the comment
-            comment_content: Comment content
-            session: Database session (optional)
-
-        Returns:
-            True if successful
-        """
-        with unit_of_work(session) as session:
-            case = session.query(Case).filter(Case.case_id == case_id).first()
-            if not case or not may_receive(session, case, mentioned_user):
-                return False
-
-            # Truncate comment for notification
-            truncated_comment = (
-                comment_content[:100] + "..."
-                if len(comment_content) > 100
-                else comment_content
-            )
-
-            self.create_notification(
-                user_id=mentioned_user,
-                notification_type="comment_mention",
-                title="Mentioned in Comment",
-                message=f'{comment_author} mentioned you in case "{case.title}": {truncated_comment}',
-                case_id=case_id,
-                delivery_channel="ui",
-                priority="normal",
-                metadata={
-                    "comment_author": comment_author,
-                    "comment_content": comment_content,
-                },
-                session=session,
-            )
-
-            return True
-
-    def notify_watchers(
-        self,
-        case_id: str,
-        notification_type: str,
-        title: str,
-        message: str,
-        priority: str = "normal",
-        session: Optional[Session] = None,
-    ) -> int:
-        """
-        Notify all watchers of a case.
-
-        Args:
-            case_id: Case ID
-            notification_type: Type of notification
-            title: Notification title
-            message: Notification message
-            priority: Priority level
-            session: Database session (optional)
-
-        Returns:
-            Number of notifications created
-        """
-        if notification_type not in WATCHER_NOTIFICATION_TYPES:
-            # Warn rather than raise: the new_comment call site runs inside
-            # add_comment's try/except, which rolls back and returns None, so
-            # raising would turn a registration slip into a silently dropped
-            # comment. Fail open — send, matching the absent-key default.
-            logger.warning(
-                "notify_watchers called with unregistered notification type %r; "
-                "watcher preferences cannot suppress it. Add it to "
-                "WATCHER_NOTIFICATION_TYPES.",
-                notification_type,
-            )
-
-        with unit_of_work(session) as session:
-            watchers = (
-                session.query(CaseWatcher).filter(CaseWatcher.case_id == case_id).all()
-            )
-            case = session.get(Case, case_id)
-
-            count = 0
-            for watcher in watchers:
-                if not may_receive(session, case, watcher.user_id):
-                    continue
-                # Check if user wants this type of notification
-                prefs = watcher.notification_preferences or {}
-                if prefs.get(notification_type, True):  # Default to True
-                    self.create_notification(
-                        user_id=watcher.user_id,
-                        notification_type=notification_type,
-                        title=title,
-                        message=message,
-                        case_id=case_id,
-                        delivery_channel="ui",
-                        priority=priority,
-                        session=session,
-                    )
-                    count += 1
-
-            return count
-
-    def extract_mentions(self, text: str) -> List[str]:
-        """
-        Extract @mentions from text.
-
-        Args:
-            text: Text to parse
-
-        Returns:
-            List of mentioned usernames
-        """
-        # Pattern: @username (alphanumeric, underscore, hyphen, period)
-        pattern = r"@([\w.-]+)"
-        mentions = re.findall(pattern, text)
-        return list(set(mentions))  # Remove duplicates
+def extract_mentions(text: str) -> List[str]:
+    """The distinct ``@name`` mentions in text (alphanumeric, ``_``, ``-``, ``.``)."""
+    return list(set(re.findall(r"@([\w.-]+)", text)))

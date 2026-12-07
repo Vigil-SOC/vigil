@@ -224,11 +224,19 @@ class RunnerServer:
         if response.status_code != 200:
             raise RunnerError(_detail(response))
 
+    @property
+    def mcp_url(self) -> str:
+        return f"{self.url}/servers/{self.name}/mcp"
+
     @asynccontextmanager
-    async def streams(self) -> AsyncIterator[tuple]:
+    async def streams(self, on_response=()) -> AsyncIterator[tuple]:
         from mcp.client.streamable_http import streamable_http_client
 
-        async with _http() as http, streamable_http_client(
-            f"{self.url}/servers/{self.name}/mcp", http_client=http
-        ) as (read, write):
-            yield read, write
+        async with _http() as http:
+            # Only this client: the PUT/DELETE clients carry no MCP session.
+            http.event_hooks = {**http.event_hooks, "response": list(on_response)}
+            async with streamable_http_client(self.mcp_url, http_client=http) as (
+                read,
+                write,
+            ):
+                yield read, write

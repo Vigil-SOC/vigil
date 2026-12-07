@@ -3,6 +3,7 @@ import functools
 import inspect
 import json
 import logging
+import re
 from datetime import datetime
 from typing import Annotated, Any, Awaitable, Callable, Literal, Optional
 
@@ -12,6 +13,7 @@ from pydantic import Field
 
 from core.agents import tool_registry
 from core.agents.custom_agent_service import CustomAgentService
+from core.agents.custom_agent_service import start_try as start_try_run
 from core.audit import reads, trail
 from core.auth.permissions import permission_refusal
 from core.cases.agent_closure import acting_principal, actor, service_session
@@ -27,7 +29,7 @@ from core.cases.case_handoff import move_case as move_case_row
 from core.cases.case_status import CaseStatus
 from core.cases.closure import FalsePositiveCause, false_positive_cause_value
 from core.response.approval_service import ActionStatus, ActionType, ApprovalService
-from core.response.ceiling import ceiling_read
+from core.response.ceiling import CeilingRefusal, CeilingWriteError, ceiling_read
 from core.storage.connection import get_db_session
 from core.storage.schemas.case import CaseSchema
 from core.storage.schemas.case_entities import (
@@ -91,6 +93,7 @@ FROZEN_TOOLS = frozenset(
         "get_workflow",
         "list_operator_agents",
         "get_operator_agent",
+        "save_agent",
         "get_autonomy_ceiling",
         "list_audit_entries",
         "get_entity_facts",
@@ -293,14 +296,18 @@ def list_cases(
     severity: Optional[str] = None,
     priority: Optional[str] = None,
     limit: int = 50,
+    offset: int = 0,
 ) -> str:
-    """List cases. Filters apply to the full case list."""
+    """List cases, a page of compact rows; filters apply to the full case list.
+    ``limit`` is at most 100, and a page can stop short to stay small: page on
+    ``next_offset`` while ``has_more``. get_case returns one case in full."""
     return _call(
         tool_registry.list_cases,
         status=status,
         severity=severity,
         priority=priority,
         limit=limit,
+        offset=offset,
     )
 
 
@@ -757,7 +764,9 @@ def add_case_comment(
         return refused
     try:
         from core.cases.case_collaboration_service import CaseCollaborationService
+        from core.platform.notices import send_notices
 
+        notice_ids: list = []
         with service_session() as session:
             comment = CaseCollaborationService().add_comment(
                 case_id=case_id,
@@ -765,6 +774,7 @@ def add_case_comment(
                 content=content,
                 parent_comment_id=parent_comment_id,
                 session=session,
+                notice_ids=notice_ids,
             )
             if comment is None:
                 return jdump({"error": f"Could not comment on {case_id}"})
@@ -773,6 +783,7 @@ def add_case_comment(
             session.flush()
             payload = CaseCommentSchema.dump(comment)
 
+        send_notices(notice_ids)  # mail only once the comment has committed
         return jdump(
             {
                 "success": True,
@@ -1521,7 +1532,9 @@ async def create_approval_action(
 
     ``action_type`` is one of isolate_host, block_ip, block_domain,
     quarantine_file, disable_user, revoke_session (end an account's sessions;
-    the account stays usable), custom.
+    the account stays usable), block_agent (deny a declared AI agent at
+    agentgateway; the target is its key, ``agent:<name>``, with no ``*``),
+    custom.
 
     The row waits in the queue for a person, unless a run no person
     started proposed a kind Vigil carries and the autonomy ceiling lets that
@@ -1724,6 +1737,345 @@ def get_operator_agent(agent_id: str) -> str:
     return jdump(_agent(row))
 
 
+# --- Building an operator agent (#5675) ----------------------------------------
+
+# The API that serves /mcp hands in its MCP registry, so a check here sees the
+# tools the console's check sees, and the skill sweep a save wakes (services/
+# can't be imported from here: core reaches this module).
+_builder: dict[str, Any] = {"registry": None, "skill_saved": None}
+
+
+def serve_agent_builder(registry: Any, skill_saved: Callable[[], None]) -> None:
+    _builder.update(registry=registry, skill_saved=skill_saved)
+
+
+def _caller_user():
+    """The bound caller's User row, or None when no person is bound."""
+    from core.storage.models import User
+
+    _, username = _person()
+    with service_session() as session:
+        user = session.query(User).filter(User.username == username).one_or_none()
+        if user is not None:
+            session.expunge(user)
+        return user
+
+
+@tool("Operator agent starter", reads=True)
+@requires("automation.write")
+def get_agent_starter() -> str:
+    """investigate's plugin file to start an operator agent from, as GET
+    /api/agents/custom/_starter does: ``{id, manifest}``, the id the first free
+    ``custom-investigate[-n]``, its roles block cut and comments kept. Edit it,
+    check it with check_agent, try it with try_agent, then save_agent. Saves
+    nothing."""
+    try:
+        return jdump(CustomAgentService().starter_manifest())
+    except (OSError, RuntimeError) as e:
+        logger.warning("could not read the starter agent: %s", e)
+        return jdump({"error": "The investigation agent's file could not be read"})
+
+
+@tool("Check an operator agent", reads=True)
+@requires("automation.write")
+def check_agent(manifest: Annotated[str, Field(min_length=1)]) -> str:
+    """The check save_agent runs, as POST /api/agents/custom/check does:
+    ``{ok, refusals, notes}``, each a sentence. A new id notes it starts at
+    assist. Saves nothing."""
+    from core.agents.operator_manifest import CheckUnavailable
+
+    user = _caller_user()
+    try:
+        check = CustomAgentService().check_manifest(
+            manifest, _builder["registry"], str(user.user_id) if user else None
+        )
+    except CheckUnavailable as e:
+        logger.warning("could not check a manifest: %s", e)
+        return jdump({"error": "The agent service could not check the manifest"})
+    return jdump({"ok": check.ok, "refusals": check.refusals, "notes": check.notes})
+
+
+@tool("Try an operator agent")
+@requires("automation.write")
+@requires("ai_chat.use")
+async def try_agent(
+    manifest: Annotated[str, Field(min_length=1)],
+    case_id: Optional[str] = None,
+    finding_id: Optional[str] = None,
+) -> str:
+    """Run an unsaved manifest on one open past case (``case_id``) or alert
+    (``finding_id``), as POST /api/agents/custom/try does. The try files nothing
+    on the case; every call that would change something is refused as not taken
+    in a try. Returns ``run_id``; poll get_run for its disposition, declared_gaps
+    and proposed_actions."""
+    from core.agents.operator_manifest import CheckUnavailable, ManifestRefused
+    from core.auth import tool_principal
+    from core.workflows.start_case import StartRefused
+
+    if tool_principal.current_claims() is not None:
+        return jdump(_OUTSIDE_ONLY)
+    principal, username = _person()
+    try:
+        run_id = await start_try_run(
+            manifest,
+            case_id,
+            finding_id,
+            _builder["registry"],
+            WorkflowsService(),
+            username,
+            # No session to tie the run to, as start_run has none.
+            tool_principal.mint(
+                username,
+                person_id=principal,
+                origin="person",
+                ttl=tool_principal.RUN_TTL,
+            ),
+        )
+    except (StartRefused, ManifestRefused) as refused:
+        return jdump({"error": str(refused)})
+    except CheckUnavailable as e:
+        logger.warning("could not check a manifest to try: %s", e)
+        return jdump(
+            {"error": "The agent service could not check the agent; try again"}
+        )
+    return jdump({"run_id": run_id})
+
+
+@tool("Save an operator agent", destructive=True)
+@requires("automation.write")
+def save_agent(agent_id: str, manifest: Annotated[str, Field(min_length=1)]) -> str:
+    """Create or replace the operator agent ``agent_id``, as PUT
+    /api/v1/agents/{agent_id} does: the same check first, refused with its first
+    refusal. Returns the agent with ``notes``, ``saved_by``, ``saved_via`` (mcp)
+    and ``created``. A new agent starts at assist; start it with start_run on
+    ``agent-run-<agent_id>``."""
+    from sqlalchemy.exc import IntegrityError
+
+    from core.agents.operator_manifest import CheckUnavailable, ManifestRefused
+
+    user = _caller_user()
+    if user is None:
+        return jdump({"error": "Saving an agent needs a signed-in person"})
+    try:
+        row, created = CustomAgentService().save_manifest(
+            agent_id, manifest, user, "mcp", _builder["registry"]
+        )
+    except ManifestRefused as e:
+        return jdump({"error": str(e)})
+    except CheckUnavailable as e:
+        logger.warning("could not check the manifest for %s: %s", agent_id, e)
+        return jdump({"error": "The agent service could not check the manifest"})
+    except IntegrityError:
+        return jdump({"error": f"{agent_id} was saved at the same moment; try again"})
+    except (CeilingRefusal, CeilingWriteError) as e:
+        # The new agent's assist tier was not written, so neither was the agent.
+        logger.warning("could not start %s at assist: %s", agent_id, e)
+        return jdump(
+            {"error": "Its assist tier could not be written; nothing was saved"}
+        )
+    return jdump(
+        {
+            **_agent(row),
+            **{k: row.get(k) for k in ("notes", "saved_by", "saved_via")},
+            "created": created,
+        }
+    )
+
+
+def _mcp_route_save(agent_id: str, change) -> str:
+    """``agent_routes.save_route`` from MCP, as the bound person. A widening is
+    refused outright, before any gate: only a person in the console turns a
+    route on or widens it. Narrowing or turning off a route that is on is
+    ``ai_autonomy.stop``; saving one that is off is ``automation.write``."""
+    from core.workflows import agent_routes
+
+    user = _caller_user()
+    if user is None:
+        return jdump({"error": "Changing a route needs a signed-in person"})
+
+    def gate(permission: str, what: Optional[str]) -> None:
+        if permission == "ai_autonomy.write":
+            raise agent_routes.RouteRefused(
+                403,
+                f"Refused: this would {what}, which widens what it takes. Over MCP "
+                "a route is only saved off, narrowed or turned off; a person turns "
+                "it on or widens it in the console.",
+            )
+        refusal = permission_refusal(permission)
+        if refusal is not None:
+            raise agent_routes.RouteRefused(403, refusal["error"])
+
+    def refuse_wider(old):
+        # Refused before the route is checked, so the reason is the widening.
+        new = change(old)
+        if new is not None and agent_routes.widens(
+            old, agent_routes.normalize({**new, "agent_id": agent_id})
+        ):
+            gate(
+                "ai_autonomy.write",
+                "turn a route on" if not (old or {}).get("on") else "widen a route",
+            )
+        return new
+
+    try:
+        with service_session() as session:
+            route = agent_routes.save_route(
+                agent_id, refuse_wider, session, str(user.user_id), "mcp", gate
+            )
+    except agent_routes.RouteRefused as refused:
+        return jdump({"error": refused.reason})
+    return jdump({"route": route})
+
+
+@tool("Save an agent's alert route", destructive=True)
+@requires("automation.read")
+def save_route(
+    agent_id: str,
+    on: bool = False,
+    sources: Optional[list[str]] = None,
+    techniques: Optional[list[str]] = None,
+    severities: Optional[list[str]] = None,
+    title_words: Optional[list[str]] = None,
+    take_critical: bool = False,
+    command: Optional[str] = None,
+) -> str:
+    """Save the custom agent's whole alert route, as PUT
+    /api/agents/custom/{agent_id}/route does; a new route is tried after the
+    others. Every field set must match; within a field any value does. A route
+    that is off is saved with automation.write. A route that is on may only be
+    narrowed (ai_autonomy.stop). Anything that widens it, turning it on
+    included, is refused with the reason: a person does that in the console.
+    Preview first with preview_route. Returns ``{route}``."""
+    body = {
+        "on": on,
+        "sources": sources or [],
+        "techniques": techniques or [],
+        "severities": severities or [],
+        "title_words": title_words or [],
+        "take_critical": take_critical,
+        "command": command,
+    }
+    return _mcp_route_save(agent_id, lambda _old: body)
+
+
+@tool("Turn off an agent's alert route", destructive=True)
+@requires("ai_autonomy.stop")
+def turn_off_route(agent_id: str) -> str:
+    """Turn the custom agent's alert route off, as PUT
+    /api/agents/custom/{agent_id}/route/on with on false does; alerts it took go
+    through the built-in rules again. There is no tool to turn one on. Returns
+    ``{route}``."""
+    from core.workflows.agent_routes import RouteRefused
+
+    def off(old):
+        if old is None:
+            raise RouteRefused(404, f"{agent_id} has no route")
+        return {**old, "on": False}
+
+    return _mcp_route_save(agent_id, off)
+
+
+@tool("Preview an agent's alert route", reads=True)
+@requires("automation.write")
+def preview_route(
+    agent_id: str,
+    days: Annotated[int, Field(ge=1, le=90)] = 7,
+    sources: Optional[list[str]] = None,
+    techniques: Optional[list[str]] = None,
+    severities: Optional[list[str]] = None,
+    title_words: Optional[list[str]] = None,
+    take_critical: Optional[bool] = None,
+) -> str:
+    """What the custom agent's route would have taken over the last ``days``
+    (1-90), as POST /api/agents/custom/{agent_id}/route/preview does. Each rule
+    field given replaces the saved route's; with none, the saved route is tried
+    (an agent with no route needs at least one). It is tried
+    as on, at its place in the order (last when unsaved). Returns the matching
+    findings with where each went (a run's case and workflow, a case review,
+    "joined an open case with no review", or nowhere) and which route wins it,
+    the critical and containment count and whether take_critical takes them,
+    findings with no severity, the other routes that match, and the agent's
+    check notes. Runs and stores nothing."""
+    from core.workflows import agent_routes
+    from core.workflows import route_preview as rp
+
+    given = {
+        "sources": sources,
+        "techniques": techniques,
+        "severities": severities,
+        "title_words": title_words,
+        "take_critical": take_critical,
+    }
+    # The fields given replace the saved route's; none given tries it as saved.
+    rules = {k: v for k, v in given.items() if v is not None} or None
+    user = _caller_user()
+    try:
+        return jdump(
+            rp.preview_route(
+                agent_id,
+                rules,
+                days,
+                _builder["registry"],
+                str(user.user_id) if user else None,
+            )
+        )
+    except (agent_routes.RouteRefused, rp.PreviewRefused) as refused:
+        return jdump({"error": refused.reason})
+
+
+@tool("List commands", reads=True)
+@requires("automation.read")
+def list_commands() -> str:
+    """The console command bar's commands, as GET /api/commands returns them:
+    ``{builtin, agents}``, the built-in names and ``{name, agent_id, agent_name}``
+    for each custom agent's command. Run one with start_run on
+    ``agent-run-<agent_id>``. Read only."""
+    from core.workflows import agent_routes
+
+    return _call(agent_routes.list_commands)
+
+
+@tool("Save an operator skill", destructive=True)
+@requires("automation.write")
+async def save_skill(
+    name: str,
+    description: str,
+    body: str,
+    version: Optional[int] = None,
+) -> str:
+    """Write the operator skill ``name`` (its SKILL.md), as POST /api/skills
+    does. Overwriting an existing one needs the ``version`` it is at now; a
+    bundled skill's name, or operator skills switched off, is refused with why.
+    Returns ``{name, description, version}``."""
+    from core.skills.skill_library import SkillError, skill_version
+    from core.skills.skill_save import save_operator_skill
+
+    # As the route's request model refuses it; skills on disk may still lack one.
+    if not body.strip():
+        return jdump({"error": "Steps cannot be empty"})
+    user = await asyncio.to_thread(_caller_user)
+    if user is None:
+        return jdump({"error": "Saving a skill needs a signed-in person"})
+
+    def write() -> dict:
+        skill = save_operator_skill(
+            str(user.user_id), name, description, body, version=version
+        )
+        return {
+            "name": skill.name,
+            "description": skill.description,
+            "version": skill_version(skill),
+        }
+
+    try:
+        saved = await asyncio.to_thread(write)
+    except SkillError as e:
+        return jdump({"error": str(e)})
+    if _builder["skill_saved"] is not None:
+        _builder["skill_saved"]()
+    return jdump(saved)
+
+
 @tool("Autonomy ceiling", reads=True)
 @requires("ai_autonomy.read")
 def get_autonomy_ceiling() -> str:
@@ -1733,7 +2085,8 @@ def get_autonomy_ceiling() -> str:
     the declared crown_jewels count, the step-score factor switches
     (confidence_precedent, confidence_blind_spots, confidence_run_quality,
     confidence_proven_detection, confidence_detector_score,
-    confidence_seen_before: on counts the factor), released_per_hour and each workflow's own tier. Read only.
+    confidence_seen_before, confidence_rule_guide: on counts the factor),
+    released_per_hour and each workflow's own tier. Read only.
     """
     try:
         return jdump(ceiling_read())
@@ -1785,9 +2138,19 @@ def get_site_context() -> str:
     """Read the declared site (site/*.md beside INTENT.md), as GET
     /api/config/site does: the applied revision, its state (ok, rejected,
     degraded or none), any refusal with file and line, each zone, crown jewel,
-    owner and blind spot with its selectors, file, line and resolved owner, the
-    applied files' text, and the latest Day 1 Report's site checks and item
-    states. Read only; a change is a commit."""
+    owner, blind spot and role with its selectors, file, line and resolved
+    owner, each crown jewel's ``depends_on`` and ``administered_by`` selectors,
+    ``role_names`` (the shipped preferred role names with their MITRE D3FEND
+    class; other names are accepted), the applied files' text, and the latest Day 1 Report's site checks and item
+    states. ``agents`` lists every AI agent declared or sighted: state (seen,
+    unobserved: declared with no Sighting, never clean; undeclared: sighted
+    with no declaration), owners, declared identities, MCP servers and grant
+    patterns, first and last seen, and open Findings; ``agents_dropped`` counts
+    undeclared agents past the cap. Each declared agent's ``reach`` lists, per
+    grant source, the grants its identities hold, when read, the parts not
+    read, and the differences from its declared ``grants`` (granted, not
+    declared; declared, not granted), or ``unobserved`` with why; unobserved is
+    never "holds none". Read only; a change is a commit."""
     from core.site import site_view
 
     try:
@@ -1975,8 +2338,8 @@ async def get_detection_coverage(
     record_id: Optional[str] = None,
     history: bool = False,
 ) -> str:
-    """ATT&CK coverage by technique and SIEM: each technique an active rule
-    declares or an alert shows, proven (an active SIEM copy passes Runs and
+    """ATT&CK and ATLAS coverage by technique and SIEM (one map; an ATLAS row sits
+    in its tactic's column): each technique an active rule declares or an alert shows, proven (an active SIEM copy passes Runs and
     Sees), unproven or with no rule. A rule failing lint, or a repo rule the
     import check holds (``held`` on each row counts those), is no coverage.
 
@@ -2213,13 +2576,17 @@ def end_engagement(engagement_id: str) -> str:
 @requires("detections.write")
 def import_engagement_steps(engagement_id: str, steps: list[dict[str, Any]]) -> str:
     """Import the attacker's own record of what it did, in the published step shape
-    (docs/emulators.md): ``id``, ``technique_id``, ``hostname`` and/or ``address``,
-    ``started_at``/``ended_at``, ``exit``, ``campaign``; ``parent``, ``agent`` and
-    ``action`` are kept as evidence. Up to 2,000 per call and 20,000 per engagement,
-    refused whole over either; a step reported again under its ``id`` replaces the
-    stored one. A step outside the window or scope, or with a technique that is not
-    an ATT&CK id, is set aside with its reason; a step with no ``exit`` reads
-    unknown. Answers how many were taken, set aside and refused. Audited as you."""
+    (docs/emulators.md): ``id``, ``technique_id`` (ATT&CK or ATLAS), ``hostname``,
+    ``address`` and/or ``subject`` (one Entity Key the step targets, such as an
+    agent's ``user:svc-agent@corp`` or its MCP server's ``url:https://…``; no
+    wildcard), ``started_at``/``ended_at``, ``exit``, ``campaign``; ``parent``,
+    ``agent`` (the attacker's) and ``action`` are kept as evidence. Up to 2,000 per
+    call and 20,000 per engagement, refused whole over either; a step reported again
+    under its ``id`` replaces the stored one. A step outside the window or scope,
+    naming no hostname, address or subject, or with a technique that is neither an
+    ATT&CK nor an ATLAS id, is set aside with its reason; a step with no ``exit``
+    reads unknown. Answers how many were taken, set aside and refused. Audited as
+    you."""
     return _engagement_call("import_steps", engagement_id, steps)
 
 
@@ -2508,9 +2875,10 @@ def _queue_caseless(hypothesis: Optional[str], context: Optional[str]) -> dict:
 @tool("Propose an insider lead hunt", reads=True)
 @requires("ai_chat.use")
 def propose_lead_hunt(finding_id: str) -> str:
-    """For a finding that names an account: a ``start_run`` body (with
-    ``workflow_id`` threat-hunt) hunting each account's data movement on a new
-    restricted case. Starts nothing."""
+    """A ``start_run`` body (with ``workflow_id`` threat-hunt) on a new restricted
+    case, of the kind the lead list puts the finding on: a decoy finding hunts
+    the agent or account that read the decoy, any other each account's data
+    movement. Starts nothing."""
     from core.workflows.insider_lead import LeadRefused, lead_proposal
 
     try:
@@ -2522,12 +2890,16 @@ def propose_lead_hunt(finding_id: str) -> str:
 @tool("Insider lead list", reads=True)
 @requires("automation.read")
 def insider_leads() -> str:
-    """Which sources and rule names are insider leads, and the readers and teams of
-    the cases they open: ``{sources, rule_names, readers, teams}``. With no source
-    or rule name, automatic start is off. A person sets it in the console."""
-    from core.workflows.insider_lead import leads
+    """Which sources and rule names are leads, and the readers and teams of the
+    cases they open: the insider list's ``{sources, rule_names, readers, teams}``
+    and the same for the decoy list under ``decoy``. With no source or rule name,
+    that kind is off. A person sets it in the console. ``lead_yield`` is, per
+    kind and entry, how many leads it produced, how their hunts ended and which
+    matching findings started nothing, read as the caller: an entry they may not
+    see all of is ``not_shown_to_you``."""
+    from core.workflows.insider_lead import lead_yield, leads
 
-    return jdump(leads())
+    return jdump({**leads(), "decoy": leads("decoy"), "lead_yield": lead_yield()})
 
 
 @tool("List runs", reads=True)
@@ -2574,12 +2946,34 @@ def list_runs(
     return _call(runs)
 
 
+# The marker finalize_run's _clamp_reason appends.
+_REASON_CLAMP = re.compile(
+    r"\s*\.\.\. \[truncated \d+ chars; full report in result_summary\]$"
+)
+
+
+def _head_tail(text: str) -> str:
+    """Verbatim up to 12k chars; above that the opening 9k and closing 3k, where
+    a report's verdict and recommendations sit, with the omitted count between."""
+    if len(text) <= 12_000:
+        return text
+    omitted = len(text) - 12_000
+    return f"{text[:9_000]}\n\n... [truncated {omitted} chars] ...\n\n{text[-3_000:]}"
+
+
 @tool("Get run", reads=True)
 @requires("ai_chat.use")
 async def get_run(run_id: str) -> str:
     """A run's status. While paused, the pending approval ids it waits on; once
-    ended, its conclusion, citation refs, declared gaps and, for a dismissal, its
-    step_score: the whole score with its close check (closed, held or held_by_bar)."""
+    ended, its conclusion, citation refs, declared gaps, joins and, for a dismissal,
+    its step_score: the whole score with its close check (closed, held or
+    held_by_bar). ``joins`` lists a case investigation's evidence joins as
+    {left_ref, right_ref, key, value, cited}; ``cited`` means the conclusion's
+    citations hold both refs. A run that filed none (any hunt) has [].
+    ``proposed_actions`` lists the actions its conclusion proposed (a try's
+    included), [] when none. ``guide`` lists the rule guide questions the
+    conclusion accounted for, as the run wrote them; the open ones are also in
+    declared_gaps, prefixed "Rule guide:". [] when none."""
     from core.agents.projections import read_projection
     from core.workflows.workflow_run_service import (
         IN_FLIGHT_STATUSES,
@@ -2613,21 +3007,37 @@ async def get_run(run_id: str) -> str:
         conclusion = kernel.get("conclusion") or {}
         value = conclusion.get("value") or {}
         summary = (
-            kernel.get("summary")
+            row.get("result_summary")
+            or kernel.get("summary")
             or next(
                 (value[k] for k in ("summary", "text", "note") if value.get(k)), None
             )
             or row.get("error")
         )
+        text = str(summary) if summary else ""
         out.update(
             outcome=row.get("outcome") or folded.get("outcome"),
-            conclusion=str(summary)[:2000] if summary else None,
+            conclusion=_head_tail(text) if text else None,
+            conclusion_chars=len(text),
+            conclusion_truncated=len(text) > 12_000,
             disposition=folded.get("disposition") or value.get("disposition"),
             citations=[c for c in value.get("citations") or [] if isinstance(c, str)],
             declared_gaps=conclusion.get("declared_gaps"),
+            # On the investigate view itself, not the nested kernel fold.
+            joins=[j for j in folded.get("joins") or [] if isinstance(j, dict)],
+            proposed_actions=[
+                p for p in value.get("proposed_actions") or [] if isinstance(p, dict)
+            ],
+            guide=[g for g in value.get("guide") or [] if isinstance(g, dict)],
             step_score=row.get("step_score"),
         )
-        if out["reason"] == out["conclusion"]:
+        # A completed run's reason is the report again, clamped by finalize_run
+        # (or, on older rows, cut at 5k); keep it only when it says more.
+        reason = out["reason"]
+        head = _REASON_CLAMP.sub("", reason or "")
+        if reason == out["conclusion"] or (
+            reason and (head != reason or len(reason) >= 5_000) and head in text
+        ):
             del out["reason"]
         return out
 

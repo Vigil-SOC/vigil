@@ -35,6 +35,34 @@ def _partial(body: Dict[str, Any]) -> List[str]:
     return [f"{i}: {r}" for i, r in sorted(out.items())]
 
 
+def search_failure(
+    exc: Optional[BaseException], index: str, default_index: str
+) -> Dict[str, Any]:
+    """Why a search failed, for the agent: the status and Elasticsearch's own
+    ``error.type`` / ``reason``, plus the index tried and the default.
+
+    Shared by the Elastic and OpenSearch tools (same error body shape)."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        resp = exc.response
+        try:
+            err = resp.json().get("error")
+        except Exception:
+            err = None
+        if isinstance(err, dict) and not err.get("reason") and err.get("root_cause"):
+            err = err["root_cause"][0]
+        if isinstance(err, dict) and err.get("reason"):
+            msg = f"{resp.status_code} {err.get('type') or 'error'}: {err['reason']}"
+        elif isinstance(err, str) and err:
+            msg = f"{resp.status_code}: {err}"
+        else:
+            msg = f"{resp.status_code} {resp.reason_phrase}: {resp.text[:300]}"
+    elif exc is not None:  # connect, timeout, undecodable body
+        msg = f"{type(exc).__name__}: {exc}"
+    else:
+        msg = "Search failed"
+    return {"error": msg, "index": index, "default_index": default_index}
+
+
 class ElasticService:
     """Service for interacting with Elasticsearch and Kibana Security APIs."""
 
@@ -535,6 +563,11 @@ class ElasticService:
 
     async def field_caps(self, index: str, fields: List[str]) -> set:
         """Which of ``fields`` the mapping of ``index`` has. Metadata, not a search."""
+        return set(await self.field_types(index, fields))
+
+    async def field_types(self, index: str, fields: List[str]) -> Dict[str, List[str]]:
+        """Each field ``fields`` (patterns allowed) matches in ``index``, with its
+        mapped types. From ``_field_caps``: no document is read."""
         resp = await self.es_client.get(
             f"/{validate_index(index)}/_field_caps",
             params={
@@ -544,7 +577,8 @@ class ElasticService:
             },
         )
         resp.raise_for_status()
-        return set(resp.json().get("fields") or {})
+        caps = resp.json().get("fields") or {}
+        return {name: sorted(types) for name, types in caps.items()}
 
     async def unreadable(self, patterns: List[str]) -> List[str]:
         """Which of ``patterns`` this user lacks ``read`` on, from

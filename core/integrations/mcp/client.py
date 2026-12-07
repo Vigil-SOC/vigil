@@ -1,6 +1,7 @@
 """MCP client service for connecting to MCP servers and using their tools with persistent connections."""
 
 import asyncio
+import contextlib
 import logging
 import ssl
 import threading
@@ -36,6 +37,7 @@ from core.integrations._base.config import resolve
 from core.integrations.cribl_stream.descriptor import CRIBL_STREAM, cribl_missing
 from core.integrations.crowdstrike.descriptor import CROWDSTRIKE
 from core.integrations.elastic.descriptor import ELASTIC, ELASTIC_REQUIRED
+from core.integrations.gcp_secops.descriptor import GCP_SECOPS, GCP_SECOPS_REQUIRED
 from core.integrations.integration_bridge_service import launched_server
 from core.integrations.mcp.child_env import ca_bundle_env, proxy_env, stdio_env
 from core.integrations.mcp.runner import (
@@ -57,8 +59,10 @@ from core.sources import TEMPLATE, credential_key
 logger = logging.getLogger(__name__)
 
 # Servers whose tool.py reads its config through resolve(), so there is no
-# ${VAR} placeholder to gate on. Not keyed off descriptor.mcp_server_names: a
-# remote entry such as the official "splunk" gates on its ${VAR} placeholders.
+# ${VAR} placeholder to gate on, or whose placeholders a Settings save fills
+# from the integration row rather than the secret store (gcp-secops). Not
+# keyed off descriptor.mcp_server_names: a remote entry such as the official
+# "splunk" gates on its ${VAR} placeholders.
 _DESCRIPTOR_GATED = {
     "splunk-selfhosted": (SPLUNK, SPLUNK_SELFHOSTED_REQUIRED),
     "elastic": (ELASTIC, ELASTIC_REQUIRED),
@@ -67,6 +71,7 @@ _DESCRIPTOR_GATED = {
     "opencti": (OPENCTI, OPENCTI_REQUIRED),
     "netbox": (NETBOX, NETBOX_REQUIRED),
     "sentinelone": (SENTINELONE, SENTINELONE_REQUIRED),
+    "gcp-secops": (GCP_SECOPS, GCP_SECOPS_REQUIRED),
 }
 
 
@@ -106,6 +111,17 @@ def _missing_cribl() -> List[str]:
     except Exception as exc:  # noqa: BLE001 - a lookup failure is not configured
         logger.warning("Config lookup for cribl-stream failed: %s", type(exc).__name__)
     return [env_var_for(CRIBL_STREAM.id, f) for f in cribl_missing(fields)]
+
+
+def _missing_gcp_threat_intel() -> List[str]:
+    """GTI takes its card's key, else the VirusTotal key the launch falls back to.
+
+    Either/or, so not the placeholder rule: that reads only the nested
+    ``VIRUSTOTAL_API_KEY`` and would call a card-only install not set up.
+    """
+    if get_secret("GCP_THREAT_INTEL_API_KEY") or get_secret("VIRUSTOTAL_API_KEY"):
+        return []
+    return ["GCP_THREAT_INTEL_API_KEY"]
 
 
 # The last HTTP error status a remote server answered, by server name: the SDK
@@ -150,7 +166,7 @@ class RemoteParams:
     headers: Dict[str, str]
 
 
-def _remote_http_client(params: RemoteParams):
+def _remote_http_client(params: RemoteParams, on_response=()):
     """An HTTP client carrying only the entry's headers.
 
     ``trust_env`` off, so TLS trust and the proxy come only from what a spawned
@@ -197,7 +213,7 @@ def _remote_http_client(params: RemoteParams):
     _remote_refusals.pop(params.name, None)
     return httpx2.AsyncClient(
         headers=params.headers,
-        event_hooks={"response": [note_refusal]},
+        event_hooks={"response": [note_refusal, *on_response]},
         timeout=httpx2.Timeout(MCP_DEFAULT_TIMEOUT, read=MCP_DEFAULT_SSE_READ_TIMEOUT),
         verify=verify,
         proxy=proxy,
@@ -207,20 +223,28 @@ def _remote_http_client(params: RemoteParams):
 
 @asynccontextmanager
 async def open_transport(
-    server_params, runner: Optional[RunnerServer] = None, *, recheck: bool = False
+    server_params,
+    runner: Optional[RunnerServer] = None,
+    *,
+    recheck: bool = False,
+    on_response=(),
 ):
     """The (read, write) streams to one server: remote, the runner's, or a stdio child's.
 
     In runner mode this PUTs the server first, so a reconnect also restarts one
     that stopped. ``recheck`` refuses a server disabled since the session opened:
     a reconnect must not start what another process turned off.
+    ``on_response`` hooks see every HTTP response (not a stdio child's).
     """
     if isinstance(server_params, RemoteParams):
         from mcp.client.streamable_http import streamable_http_client
 
-        async with _remote_http_client(server_params) as http, streamable_http_client(
-            server_params.url, http_client=http
-        ) as (read, write):
+        async with _remote_http_client(
+            server_params, on_response
+        ) as http, streamable_http_client(server_params.url, http_client=http) as (
+            read,
+            write,
+        ):
             yield read, write
         return
     if runner is None:
@@ -230,8 +254,39 @@ async def open_transport(
     if recheck and not runner.enabled():
         raise RunnerError(f"{runner.name} is disabled")
     await runner.start()
-    async with runner.streams() as (read, write):
+    async with runner.streams(on_response) as (read, write):
         yield read, write
+
+
+def _annotate_span(span: Any, url: Optional[str], session_id: Optional[str]) -> None:
+    """``server.address``/``server.port`` and ``mcp.session.id``, HTTP only."""
+    if span is None:
+        return
+    try:
+        parts = urlsplit(url or "")
+        if parts.hostname:
+            span.set_attribute("server.address", parts.hostname)
+            port = parts.port or {"https": 443, "http": 80}.get(parts.scheme)
+            if port:
+                span.set_attribute("server.port", port)
+        if url and session_id:
+            span.set_attribute("mcp.session.id", session_id)
+    except Exception:  # noqa: BLE001 - telemetry never fails a tool call
+        pass
+
+
+def _current(span: Any):
+    """``span`` as the current span, for the SDK's own ``MCP send`` span to nest
+    under. The SDK writes that span's ``traceparent`` into ``params._meta``
+    (SEP-414), replacing any ``meta`` passed in, and sends none untraced."""
+    try:
+        from opentelemetry import trace
+
+        if span is not None and span.get_span_context().is_valid:
+            return trace.use_span(span, end_on_exit=False)
+    except Exception:  # noqa: BLE001 - no SDK, or a no-op span
+        pass
+    return contextlib.nullcontext()
 
 
 class PersistentServerSession:
@@ -254,6 +309,17 @@ class PersistentServerSession:
         self.is_connected = False
         self.last_error: Optional[str] = None
         self.lock = asyncio.Lock()
+        # The server's mcp-session-id for the open transport; new on each reconnect.
+        self.mcp_session_id: Optional[str] = None
+
+    @property
+    def url(self) -> Optional[str]:
+        """The streamable-HTTP endpoint, or None for a stdio child."""
+        if isinstance(self.server_params, RemoteParams):
+            return self.server_params.url
+        if self.runner is not None:
+            return self.runner.mcp_url
+        return None
 
     async def connect(self) -> bool:
         """Establish persistent connection to the server."""
@@ -285,11 +351,19 @@ class PersistentServerSession:
         """
         ready = asyncio.get_running_loop().create_future()
         closing = asyncio.Event()
+        self.mcp_session_id = None
+
+        async def note_session(response) -> None:
+            if sid := response.headers.get("mcp-session-id"):
+                self.mcp_session_id = sid
 
         async def hold():
             try:
                 async with open_transport(
-                    self.server_params, self.runner, recheck=recheck
+                    self.server_params,
+                    self.runner,
+                    recheck=recheck,
+                    on_response=[note_session],
                 ) as (read, write), ClientSession(read, write) as session:
                     await session.initialize()
                     self.session = session
@@ -348,9 +422,13 @@ class PersistentServerSession:
             logger.debug(f"Error during cleanup of {self.server_name}: {e}")
 
     async def call_tool(
-        self, tool_name: str, arguments: Dict[str, Any]
+        self, tool_name: str, arguments: Dict[str, Any], span: Any = None
     ) -> Dict[str, Any]:
-        """Call a tool using the persistent session."""
+        """Call a tool using the persistent session.
+
+        ``span`` (the ``mcp.call_tool`` span) gets the server's address and
+        session id, and is current for the SDK call (see ``_current``).
+        """
         async with self.lock:
             if not self.is_connected or not self.session:
                 # Try to reconnect
@@ -360,8 +438,11 @@ class PersistentServerSession:
                 if not await self._reconnect_internal():
                     raise RuntimeError(f"Failed to connect to {self.server_name}")
 
+            # Read now: a reconnect above has a new session id.
+            _annotate_span(span, self.url, self.mcp_session_id)
             try:
-                result = await self.session.call_tool(tool_name, arguments)
+                with _current(span):
+                    result = await self.session.call_tool(tool_name, arguments)
 
                 # Convert result to dictionary
                 content_list = []
@@ -683,6 +764,8 @@ class MCPClient:
             return _missing_crowdstrike()
         if getattr(server, "name", None) == CRIBL_STREAM.id:
             return _missing_cribl()
+        if getattr(server, "name", None) == "gcp-threat-intel":
+            return _missing_gcp_threat_intel()
         gated = _DESCRIPTOR_GATED.get(getattr(server, "name", None))
         if gated:
             descriptor, required = gated
@@ -842,6 +925,8 @@ class MCPClient:
                         else "stdio"
                     ),
                     "vigil.tool.name": tool_name,
+                    "mcp.method.name": "tools/call",
+                    "gen_ai.tool.name": tool_name,
                     "vigil.tool.input_size": len(_json.dumps(arguments, default=str)),
                 },
             )
@@ -878,7 +963,9 @@ class MCPClient:
 
         async def _call_tool_persistent():
             try:
-                return await persistent_session.call_tool(tool_name, arguments)
+                return await persistent_session.call_tool(
+                    tool_name, arguments, span=_mcp_span
+                )
             except Exception as e:
                 logger.error(f"Error in tool call {tool_name} on {server_name}: {e}")
                 raise

@@ -12,6 +12,7 @@ import { HistorySections } from './HistorySections'
 import { CoverageLayers, comparisonLine, layerNamer, layersBody, measureLines, nameMasker } from './CoverageLayers'
 import { ProductionFigures } from './ProductionFigures'
 import { DeliverySection } from './DeliverySection'
+import { DeploymentSection } from './DeploymentSection'
 import { PairingSection, SIDE } from './PairingSection'
 import { SpendSection } from './ProductionSpend'
 import { CappedRecheckSection, directionWord, groupWord } from './CappedRecheckSection'
@@ -109,6 +110,7 @@ const MODULE_TITLE: Record<string, string> = {
   settings: "Vigil's own settings",
   coverage: 'Detection coverage',
   estate: 'What CrowdStrike, Defender and Wazuh still list',
+  deployment: 'Deployment Hardening',
   site: 'The declared site against what Wazuh, CrowdStrike and Defender list',
   'history.before': 'Your "before"',
   'history.recheck': 'Re-check list',
@@ -137,6 +139,7 @@ const MODULE_PERMISSION: Record<string, string> = {
   coverage: 'detections.read',
   estate: 'integrations.read',
   site: 'platform.read',
+  deployment: 'platform.write',
   'history.before': 'findings.read',
   'history.recheck': 'findings.read',
   'history.capped_recheck': 'findings.read',
@@ -381,7 +384,7 @@ function ofGroup(checks: Check[], id: string): Check[] {
 }
 
 /** Host-count integers the estate module stored. Zero is a count; an unset field is not. */
-const ESTATE_COUNTS: { key: keyof Evidence; label: string }[] = [
+const ESTATE_COUNTS: { key: keyof Evidence; label: string; one?: string }[] = [
   { key: 'listed', label: 'listed' },
   { key: 'days_7_to_30', label: 'in the last 7–30 days' },
   { key: 'over_30_days', label: 'over 30 days' },
@@ -394,13 +397,22 @@ const ESTATE_COUNTS: { key: keyof Evidence; label: string }[] = [
   { key: 'undeclared', label: 'in no zone' },
   { key: 'unmatched', label: 'not matched to a host Wazuh, CrowdStrike or Defender lists' },
   { key: 'nothing_to_match', label: 'with nothing to match on' },
+  { key: 'dependencies', label: 'dependencies checked', one: 'dependency checked' },
+  {
+    key: 'dependencies_unseen',
+    label: 'dependencies not heard from within 7 days',
+    one: 'dependency not heard from within 7 days',
+  },
+  { key: 'agrees', label: 'agree' },
+  { key: 'differs', label: 'differ' },
+  { key: 'not_stated', label: 'not stated' },
 ]
 
 function countParts(evidence: Evidence): string[] {
   const parts: string[] = []
-  for (const { key, label } of ESTATE_COUNTS) {
+  for (const { key, label, one } of ESTATE_COUNTS) {
     const value = evidence[key]
-    if (typeof value === 'number') parts.push(`${value} ${label}`)
+    if (typeof value === 'number') parts.push(`${value} ${value === 1 && one ? one : label}`)
   }
   return parts
 }
@@ -1768,6 +1780,9 @@ export default function ReportScreen() {
   const showEstate = estateRan && !withheld.includes('estate')
   const siteRan = (report?.modules ?? []).includes('site')
   const showSite = siteRan && !withheld.includes('site')
+  // Without platform.write the section is left out, with no "not included" card
+  const showDeployment = day1 !== null && (day1.modules ?? []).includes('deployment') && !withheld.includes('deployment')
+  const deploymentChecks = checks.filter((check) => check.module === 'deployment')
   const coverageGrouped = COVERAGE_GROUPS.map((group) => ({
     ...group,
     checks: ofGroup(coverageChecks, group.id),
@@ -2116,6 +2131,15 @@ export default function ReportScreen() {
               </div>
             )}
           </section>
+        )}
+        {day1 && showDeployment && (
+          <DeploymentSection
+            checks={deploymentChecks}
+            header={recordOf(day1.evidence?.deployment)?.survey}
+            canUpload={hasPermission('platform.write')}
+            onUploaded={run}
+            notify={notify}
+          />
         )}
         {produced && (produced.modules ?? []).includes('production.changes') && (
           <ChangesSection evidence={changesBody} tip={CHANGES_TIP} />

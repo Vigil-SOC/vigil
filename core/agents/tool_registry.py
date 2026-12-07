@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 import inspect
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -210,10 +213,17 @@ def _page_limit(limit: Any) -> int:
 FINDING_STATES = ("open", "dismissed", "resolved")
 
 
-def _bad_state(state: Optional[str]) -> Optional[Args]:
-    if state is None or state in FINDING_STATES:
+# A refused argument raises invalid_args, so a run records a defect in the call
+# and not a blind spot (#5683). Blank is unset: the filter is skipped.
+def _finding_state(state: Optional[str]) -> Optional[str]:
+    if not state:
         return None
-    return {"error": f"state must be one of {', '.join(FINDING_STATES)}"}
+    if state not in FINDING_STATES:
+        raise MCPFailure(
+            "invalid_args",
+            f"state must be one of {', '.join(FINDING_STATES)}, got {state!r}",
+        )
+    return state
 
 
 def _data():
@@ -240,8 +250,7 @@ def list_findings(
     offset: int = 0,
     limit: int = 20,
 ) -> Args:
-    if (bad := _bad_state(state)) is not None:
-        return bad
+    state = _finding_state(state)
     filters = {
         "severity": severity,
         "data_source": data_source,
@@ -279,8 +288,7 @@ def _excluded_note(data: Any, filters: Args, shown: int) -> Args:
 # result keeps them (#2312). Findings on an excluded IP are left out of both.
 def search_findings(**args: Any) -> Args:
     filters = {key: args.get(key) for key in ("severity", "data_source", "state")}
-    if (bad := _bad_state(filters["state"])) is not None:
-        return bad
+    filters["state"] = _finding_state(filters["state"])
     filters["search_query"] = args.get("query", "")
     filters["exclusions"] = "hide"
     limit = _page_limit(args.get("limit", 20))
@@ -499,14 +507,15 @@ def dismiss_finding(
 
     reason = (reason or "").strip()
     if not reason:
-        return {"error": "A reason is required to dismiss a finding"}
+        raise MCPFailure("invalid_args", "A reason is required to dismiss a finding")
     try:
         cause = false_positive_cause_value(noise_cause)
     except ValueError:
-        return {
-            "error": f"{noise_cause!r} is not a false-positive cause",
-            "causes": [member.value for member in FalsePositiveCause],
-        }
+        causes = ", ".join(member.value for member in FalsePositiveCause)
+        raise MCPFailure(
+            "invalid_args",
+            f"{noise_cause!r} is not a false-positive cause; use one of {causes}",
+        ) from None
     with service_session() as session:
         finding = session.get(Finding, finding_id)
         if finding is None:
@@ -526,19 +535,66 @@ def dismiss_finding(
         }
 
 
+# The case fields a list row carries; the full record stays behind get_case.
+CASE_ROW_FIELDS = (
+    "case_id",
+    "title",
+    "status",
+    "priority",
+    "assignee",
+    "owner_state",
+    "team",
+    "tags",
+    "created_at",
+    "updated_at",
+    "restricted",
+)
+CASE_PAGE_LIMIT = 100
+
+
 def list_cases(
     *,
     status: Optional[str] = None,
     severity: Optional[str] = None,
     priority: Optional[str] = None,
     limit: int = 50,
-) -> Any:
+    offset: int = 0,
+) -> Args:
+    try:
+        limit = min(max(int(limit), 1), CASE_PAGE_LIMIT)
+    except (TypeError, ValueError):
+        limit = 50
+    offset = max(int(offset or 0), 0)
     # Cases have no severity column: severity names a priority, so both
     # filters, and the cap, run in SQL. Two different priorities match nothing.
     if severity and priority and severity != priority:
-        return []
-    cases = _data().get_cases(limit=limit, status=status, priority=priority or severity)
-    return _with_owner_state([dict(case) for case in cases])
+        cases = []
+    else:
+        # One row past the page says whether another page exists.
+        cases = _data().get_cases(
+            limit=limit + 1,
+            offset=offset,
+            status=status,
+            priority=priority or severity,
+        )
+    rows, used = [], 0
+    for case in _with_owner_state([dict(c) for c in cases[:limit]]):
+        row = {k: case.get(k) for k in CASE_ROW_FIELDS}
+        row["finding_count"] = len(case.get("finding_ids") or [])
+        used += len(_compact_json(row)) + 1
+        if rows and used > PAGE_CHARS:
+            break
+        rows.append(row)
+    end = offset + len(rows)
+    more = len(rows) < len(cases)
+    return {
+        "offset": offset,
+        "limit": limit,
+        "returned": len(rows),
+        "has_more": more,
+        **({"next_offset": end} if more else {}),
+        "cases": rows,
+    }
 
 
 def get_case(*, case_id: str) -> Any:
@@ -557,12 +613,12 @@ def _with_owner_state(cases: list) -> list:
         return with_owner_state(session, cases)
 
 
-def _status_refusal(status: str) -> Optional[Args]:
-    if status in CASE_STATUSES:
-        return None
-    return {
-        "error": f"Unknown case status {status!r}; use one of {list(CASE_STATUSES)}"
-    }
+def _check_status(status: str) -> None:
+    if status not in CASE_STATUSES:
+        raise MCPFailure(
+            "invalid_args",
+            f"Unknown case status {status!r}; use one of {list(CASE_STATUSES)}",
+        )
 
 
 def held_close(
@@ -570,33 +626,46 @@ def held_close(
     *,
     finding_ids: Optional[list] = None,
     left_open: bool = True,
+    priority: Any = None,
 ) -> Optional[Args]:
     """The refusal when autonomy holds a model's close (#4819), else None.
 
     The run is the bound one, never an argument; none (an /mcp caller) or one
     with no workflow (chat) follows the fleet. The case's findings, or for a
     case not yet opened those ``finding_ids`` names, are checked for a declared
-    crown jewel (#5227). A close here has no step score, so a workflow with a
-    bar holds it as unknown (#5276), with one trail entry. A held close of an
+    crown jewel (#5227). A workflow with a cap holds a case whose ``priority``
+    (a callable, read only under a cap) is above it or unrated (#5770). A close
+    here has no step score, so a workflow with a bar holds it as unknown
+    (#5276). A cap or bar hold writes one trail entry. A held close of an
     existing case leaves a "Left open for a person" activity, unless
     ``left_open`` is False, and writes nothing else.
     """
     from core.cases import case_journal_service
-    from core.response.ceiling import BarHeld, close_held, finding_keys, record_bar_hold
+    from core.response.ceiling import (
+        BarHeld,
+        CapHeld,
+        close_held,
+        finding_keys,
+        record_hold,
+    )
 
     claims = current_claims()
     run_id = claims.run_id if claims else None
     held = close_held(
         run_id,
         lambda: finding_keys(case_id=case_id, finding_ids=finding_ids or ()),
+        priority=priority,
     )
     if not held:
         return None
     message = f"Left open for a person: {held}"
+    if not case_id and isinstance(held, CapHeld):
+        # A case not yet opened: nothing on a case, so the trail says it.
+        record_hold(held, "close", None, run_id)
     if case_id and left_open:
         # Once per hold, where the case says so; not on each retried call.
-        if isinstance(held, BarHeld):
-            record_bar_hold(held, "close", case_id, run_id)
+        if isinstance(held, (BarHeld, CapHeld)):
+            record_hold(held, "close", case_id, run_id)
         details = {"reason": held, **({"run_id": run_id} if run_id else {})}
         case_journal_service.append_activity(
             _data(), case_id, "case_left_open", message, details
@@ -618,6 +687,51 @@ def _resolve_assignee(
         return None, {"error": exc.message}
 
 
+def _stated_priority(
+    stated: Optional[str], finding_ids: Optional[list]
+) -> Optional[str]:
+    from core.response.ceiling import finding_priorities, highest_priority
+
+    return highest_priority([stated, *finding_priorities(finding_ids or ())])
+
+
+def _closing_priority(stored: Any, requested: Optional[str]) -> Optional[str]:
+    from core.response.ceiling import highest_priority, priority_band
+
+    return highest_priority([stored, requested]) if priority_band(stored) else None
+
+
+def _lowering_refused(before: Any, after: str) -> Optional[Args]:
+    """The refusal when the bound run's cap forbids this priority change (#5770)."""
+    from core.response.ceiling import lowers_capped, read_ceiling, workflow_of
+
+    claims = current_claims()
+    run_id = claims.run_id if claims else None
+    if not run_id:
+        return None
+    try:
+        held = lowers_capped(read_ceiling(), workflow_of(run_id), before, after)
+    except Exception as exc:  # noqa: BLE001 — no answer is not permission
+        logger.exception("autonomy not read; priority change for run %s held", run_id)
+        held = f"the autonomy setting could not be read ({type(exc).__name__})"
+    return {"error": f"Priority not lowered to {after}: {held}"} if held else None
+
+
+def _run_capped() -> bool:
+    """Whether the bound run's workflow has a cap (#5793); a failed read counts as one."""
+    from core.response.ceiling import read_ceiling, workflow_cap, workflow_of
+
+    claims = current_claims()
+    run_id = claims.run_id if claims else None
+    if not run_id:
+        return False
+    try:
+        return workflow_cap(read_ceiling(), workflow_of(run_id)) is not None
+    except Exception:  # noqa: BLE001 — no answer is not permission
+        logger.exception("autonomy not read; run %s treated as capped", run_id)
+        return True
+
+
 def create_case(
     *,
     title: str,
@@ -633,11 +747,16 @@ def create_case(
         return refusal
     if assignee is not None and (refusal := permission_refusal("cases.assign")):
         return refusal
-    if refusal := _status_refusal(status):
-        return refusal
+    _check_status(status)
+    # Under a cap the case opens at no lower than its findings, and unrated stays
+    # unrated, so a later close is judged on what the run could not pick (#5793).
+    if _run_capped():
+        opening = _stated_priority(priority or severity, finding_ids) or "unknown"
+    else:
+        opening = priority or severity or "medium"
     # Before the case is opened, so a held close leaves no case behind.
     closing = status == CLOSED
-    if closing and (refusal := held_close(finding_ids=finding_ids)):
+    if closing and (refusal := held_close(finding_ids=finding_ids, priority=opening)):
         return refusal
     # A stated owner, including a clear, stands over the closer (#4983).
     named_owner = assignee is not None
@@ -661,7 +780,7 @@ def create_case(
         data,
         title=title,
         finding_ids=ids,
-        priority=priority or severity or "medium",
+        priority=opening,
         description=description,
         # A closed case is opened, then closed, so it gets its closure row.
         status="new" if closing else status,
@@ -713,8 +832,9 @@ def update_case(
 ) -> Args:
     if refusal := permission_refusal("cases.write"):
         return refusal
-    if status is not None and (refusal := _status_refusal(status)):
-        return refusal
+    status = status or None  # blank is no change
+    if status is not None:
+        _check_status(status)
     from core.time import utcnow
 
     data = _data()
@@ -723,7 +843,16 @@ def update_case(
         return {"error": f"Case {case_id} not found"}
     change = status_change(case.get("status"), status)
     # Before anything is written, so a held close leaves the case as it was.
-    if change is StatusChange.CLOSE and (refusal := held_close(case_id)):
+    if change is StatusChange.CLOSE and (
+        refusal := held_close(
+            case_id,
+            # A raise in the same call counts; unrated stays unrated (#5770).
+            priority=lambda: _closing_priority(case.get("priority"), priority),
+        )
+    ):
+        return refusal
+    # A run under a cap may not lower a case above it, or unrated, to it or under.
+    if priority and (refusal := _lowering_refused(case.get("priority"), priority)):
         return refusal
 
     updates: Args = {}
@@ -925,12 +1054,18 @@ async def _read_case_shell(args: Args) -> Args:
     import httpx
 
     from core.cases.case_view import render_case_view, shell_address, shell_token
+    from core.memory.recall import _run_case
 
-    case_id = str(args.get("case_id") or "")
     command = str(args.get("command") or "")
-    if not case_id or not command.strip():
+    if not command.strip():
+        raise MCPFailure("invalid_args", "read_case_shell needs a command")
+    # A run started on a case reads it without retyping its id (#5708).
+    own_case = await asyncio.to_thread(_run_case, current_claims())
+    case_id = str(args.get("case_id") or "").strip() or own_case or ""
+    if not case_id:
         raise MCPFailure(
-            "invalid_args", "read_case_shell needs a case_id and a command"
+            "invalid_args",
+            "read_case_shell needs a case_id: this run isn't tied to a case",
         )
     socket, url = shell_address()
     if not socket and not url:
@@ -939,7 +1074,9 @@ async def _read_case_shell(args: Args) -> Args:
         )
     view = await render_case_view(case_id)
     if view is None:
-        raise MCPFailure("invalid_args", f"case {case_id} not found")
+        # An id that exists is always honoured; a wrong one names the run's case.
+        hint = f"; this run's case is {own_case}" if own_case else ""
+        raise MCPFailure("invalid_args", f"case {case_id} not found{hint}")
     transport = httpx.AsyncHTTPTransport(uds=socket) if socket else None
     token = shell_token()
     try:
@@ -995,14 +1132,33 @@ async def _read_case_shell(args: Args) -> Args:
     }
 
 
+def _raise_to_finding(data: Any, case_id: str, finding_id: str) -> None:
+    """Under a cap, a case rated below a finding it now holds rises to it (#5793)."""
+    from core.response.ceiling import (
+        finding_priorities,
+        highest_priority,
+        priority_band,
+    )
+
+    case = data.get_case(case_id) or {}
+    stored = priority_band(case.get("priority"))
+    band = highest_priority(finding_priorities([finding_id]))
+    # An unrated case is already held as unrated; never lowered here.
+    if stored and band and highest_priority([stored, band]) != stored:
+        data.update_case(case_id, priority=band)
+
+
 def add_finding_to_case(*, case_id: str, finding_id: str) -> Args:
     if refusal := permission_refusal("cases.write"):
         return refusal
     from core.cases import case_journal_service
 
-    linked = case_journal_service.link_finding(_data(), case_id, finding_id)
+    data = _data()
+    linked = case_journal_service.link_finding(data, case_id, finding_id)
     if linked is None:
         return {"error": f"Failed to add {finding_id} to {case_id}"}
+    if _run_capped():
+        _raise_to_finding(data, case_id, finding_id)
     return {
         "success": True,
         "message": (
@@ -1232,7 +1388,9 @@ def _propose_feed_hunts(args: Args) -> Any:
     try:
         limit = int(args.get("limit", RECENT_INDICATOR_LIMIT))
     except (TypeError, ValueError):
-        return {"error": f"limit must be an integer, got {args.get('limit')!r}"}
+        raise MCPFailure(
+            "invalid_args", f"limit must be an integer, got {args.get('limit')!r}"
+        ) from None
     return propose_hunts_from_recent_indicators(limit=limit)
 
 
@@ -1408,6 +1566,35 @@ _OWNED = frozenset(
     }
 )
 
+# The owned tools that only read. Each is a plain function over blocking
+# database reads, and one slow read on the event loop holds every other
+# request on the worker, so these run in threads. The tools that write stay
+# on the loop: they are short, and what they start may need it.
+_READS = frozenset(
+    {
+        "list_findings",
+        "search_findings",
+        "get_findings_stats",
+        "get_finding",
+        "list_cases",
+        "get_technique_rollup",
+        "list_pending_approvals",
+        "get_approval_stats",
+    }
+)
+
+
+# Their own few threads, so a slow read that outlives its caller's timeout
+# holds one of these and its database connection, not a thread the rest of
+# the app shares. A read waiting for a free thread is dropped when its caller
+# gives up.
+_READ_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tool-read")
+
+
+async def _run_read(fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+    call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
+    return await asyncio.get_running_loop().run_in_executor(_READ_POOL, call)
+
 
 # Returns (result, handled). handled is False only when the name is no backend
 # tool at all, which is the caller's cue to try MCP.
@@ -1439,6 +1626,9 @@ async def execute_backend_tool(
             **{k: args.get(k) for k in fields}, registry=registry
         )
         return saved, True
+
+    if tool_name in _READS:
+        return await _run_read(globals()[tool_name], **args), True
 
     if tool_name in _OWNED:
         result = globals()[tool_name](**args)

@@ -720,8 +720,9 @@ async function bringUpStandalone(): Promise<boolean> {
     (await runCompose(
       composeArgs(
         "exec", "-T", "postgres", "sh", "-c",
-        `printf '%s\\n' "ALTER ROLE deeptempo PASSWORD :'pw';" | ` +
-          `psql -q -v ON_ERROR_STOP=1 -U deeptempo -d deeptempo_soc --set=pw="$POSTGRES_PASSWORD"`,
+        // \getenv, so the password is never on psql's command line.
+        `printf '%s\\n' '\\getenv pw POSTGRES_PASSWORD' "ALTER ROLE deeptempo PASSWORD :'pw';" | ` +
+          `psql -X -q -v ON_ERROR_STOP=1 -U deeptempo -d deeptempo_soc`,
       ),
     )) !== 0
   ) {

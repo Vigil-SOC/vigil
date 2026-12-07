@@ -25,7 +25,16 @@ Each snapshot, the pre-upgrade one included, is followed by a second one in the 
 
 ## Helm
 
-The chart runs the command as Jobs of the backend image, logged in as the database owner, with `/var/lib/vigil-upgrade` on a 1Gi PVC that is kept across upgrades and after `helm uninstall`. Helm takes no Vigil backup. Instead, set both acknowledgement values on `helm install` and on every `helm upgrade`:
+The chart runs the command as Jobs of the backend image, logged in as the database owner, with `/var/lib/vigil-upgrade` on a 1Gi PVC that is kept across upgrades and after `helm uninstall`. What stands between an upgrade and a lost database depends on `backups.destination.repo` ([values](../infra/helm/vigil/README.md#scheduled-backups)).
+
+**Backups on.** Set `backups.destination.repo` and the chart takes the backup itself. The apply Job takes a *restore point* (`python -m core.backup pre-upgrade`) after it has stopped the release and before a revision runs, and the post-install Job takes one before it creates the schema. The Job's log names the snapshot: `restore point <id>`. `no restore point due` means none was needed: a restart of the same version, or a valid acknowledgement. The restore point stands in for the acknowledgement, so neither value below is needed. A valid pair still overrides it, skips the snapshot and is recorded in `history.jsonl`. A snapshot that fails or outlasts `backups.restorePointTimeoutSeconds` refuses the upgrade, and the recorded scales come back.
+
+- **What is in it.** The database, the erasure list and the State Directory, verified before the snapshot counts. Bifrost's data and `.env` are not in it. Each snapshot is followed by a second one tagged `wrapping-key`, holding only `JWT_SECRET_KEY` (see above). The upgrade Jobs do not hold that key, so a restore point logs `JWT_SECRET_KEY is not set here; no wrapping-key snapshot`. That is a warning and the restore point still counts; the scheduler pod does hold the key and takes the pair.
+- **Durable State Directory.** `stateDirectory.volume` must be a ReadWriteMany claim. The chart refuses to render backups on the default emptyDir, which belongs to one pod: the erasure list and the backup status would reach no other pod, and a restore could not replace what a pod-local directory holds. On the default emptyDir there is no scheduled backup and no restore point, so use the acknowledgement below.
+- **Postgres client.** The backend image's `pg_dump` is version 16 and refuses a server of a newer major version (`pg_dump 16 is older than the server (17)`). On such a server the restore point fails, and so does the upgrade, with the scales put back. Move the backend image to a newer client first.
+- **Retention.** `backups.destination.keepLast` prunes a local repository only. On `s3:` and other remote repositories retention is yours, set by bucket rules; Vigil never deletes there.
+
+**Backups off.** Helm takes no Vigil backup. Instead, set both acknowledgement values on `helm install` and on every `helm upgrade`:
 
 ```bash
 helm upgrade vigil infra/helm/vigil -n vigil --reuse-values --timeout 30m \
@@ -39,21 +48,21 @@ helm upgrade vigil infra/helm/vigil -n vigil --reuse-values --timeout 30m \
 
 **Upgrade.** Two pre-upgrade Jobs run before Helm changes any manifest:
 
-1. Weight -10 checks the acknowledgement, then runs `python -m core.upgrade --check`. When it refuses, Helm stops. Nothing has been stopped, and the previous release keeps serving.
-2. Weight 0 records the replica count of every Deployment and StatefulSet in the release, and the KEDA pause annotation on their ScaledObjects. Postgres and Redis are left out. It pauses KEDA (`autoscaling.keda.sh/paused-replicas: "0"`) and scales the workloads to 0. That covers the API, daemon, workers, agent processes, MCP runner, Medic and its gateway, pgAdmin and Splunk. An HPA stops acting on a target at 0 replicas, so HPAs are not changed. The Job waits until those pods are gone (`upgrade.stopTimeoutSeconds`), terminates the remaining `vigil_app` sessions in the database, and runs the upgrade. Where the owner is not a superuser (Bitnami, most managed databases), ending another role's session needs `pg_signal_backend`. Without that grant, an upgrade that finds a leftover session refuses and restores. Then Helm applies the new manifests, and the new pods start at head.
+1. Weight -10 checks the acknowledgement (not with backups on), then runs `python -m core.upgrade --check`. When it refuses, Helm stops. Nothing has been stopped, and the previous release keeps serving.
+2. Weight 0 records the replica count of every Deployment and StatefulSet in the release, and the KEDA pause annotation on their ScaledObjects. Postgres and Redis are left out. It pauses KEDA (`autoscaling.keda.sh/paused-replicas: "0"`) and scales the workloads to 0. That covers the API, daemon, workers, agent processes, MCP runner, Medic and its gateway, pgAdmin and Splunk. An HPA stops acting on a target at 0 replicas, so HPAs are not changed. The Job waits until those pods are gone (`upgrade.stopTimeoutSeconds`), terminates the remaining `vigil_app` sessions in the database, takes the restore point when backups are on, and runs the upgrade. Where the owner is not a superuser (Bitnami, most managed databases), ending another role's session needs `pg_signal_backend`. Without that grant, an upgrade that finds a leftover session refuses and restores. Then Helm applies the new manifests, and the new pods start at head.
 
 From the scale-down until the new pods are Ready, nothing is served. Plan this as a maintenance window and give `--timeout` enough time for it. Source events are not queued. When the release is back, pollers re-read their lookback.
 
 When the upgrade fails:
 
 - **`alembic_version` unchanged.** The Job puts back the replica counts and KEDA annotations it recorded, and exits non-zero. The previous release serves again. A refusal does this, and so does an adoption that rolled back.
-- **`alembic_version` changed.** A revision has run, so the workloads stay at 0 and KEDA stays paused. Restore your own backup of the database, then run `helm rollback`. Then remove the pause annotation from each ScaledObject; the Job's log prints the `kubectl annotate` command for each one. `helm rollback` does not remove an annotation it never set.
+- **`alembic_version` changed.** A revision has run, so the workloads stay at 0 and KEDA stays paused. With backups on, the Job's log ends by naming the restore point's snapshot id: restore it as [below](#restoring-after-a-failed-upgrade-backups-on), then run `helm rollback`. With backups off, restore your own backup of the database first. Then remove the pause annotation from each ScaledObject; the Job's log prints the `kubectl annotate` command for each one. `helm rollback` does not remove an annotation it never set.
 
 A 0.7.0 or 0.8.0 Helm database is adopted by the command, as described below. A database with any other stamp refuses at the weight -10 check, and the previous release keeps serving.
 
 Rotating `AGENT_INTERNAL_TOKEN` is not an upgrade step. Finish that rotation, or undo it completely, before an upgrade or a rollback. A rollback of a chart-rendered Secret restores that revision's value. The procedure is [Rotating AGENT_INTERNAL_TOKEN](agent-internal-token.md).
 
-A rollback restores the pre-upgrade database, so it loses the reservations of erased people's usernames and emails written since. Vigil's restore re-applies the erasures themselves and reserves those names again from the erasure list.
+A rollback restores the pre-upgrade database, so it loses the reservations of erased people's usernames and emails written since. Vigil's restore re-applies the erasures themselves and reserves those names again from the erasure list. With a database backup of your own that is yours to redo.
 
 **Check only.** To see what an upgrade would do, run `--check` once as a Job of the new backend image, logged in as the owner. Do not use `helm upgrade` for this. Without the acknowledgement, a pending upgrade answers `needs_restore_point` and exits 1. With it, the answer is `apply`. For the in-chart Postgres, with release `vigil` in namespace `vigil`:
 
@@ -94,6 +103,127 @@ until kubectl -n vigil get job/vigil-upgrade-check-only \
     -o jsonpath='{.status.succeeded}{.status.failed}' | grep -q 1; do sleep 2; done
 kubectl -n vigil logs job/vigil-upgrade-check-only
 ```
+
+### Restoring after a failed upgrade (backups on)
+
+Use this when the apply Job failed after a revision ran (`alembic_version` changed). Its log ends with `Restore snapshot <id>`. With backups off, restore your own backup instead; nothing here applies. The restore is Vigil's own (`python -m core.backup restore`), run as a one-shot Job, not a chart template. It puts back the database, the erasure list and the State Directory as they were at the restore point, ends every sign-in, stops restored runs, discards queued ones, expires pending approvals and re-applies erasures. Run the steps in this order, and do not skip one:
+
+1. **Read the snapshot id and the image.** Do it first: the apply Job's pod is deleted 15 minutes after it ends (`ttlSecondsAfterFinished`). The restore must run the image that took the snapshot, which is the one the apply Job ran, because a restore refuses a snapshot taken by a newer version than its own.
+
+   ```bash
+   SNAPSHOT=$(kubectl -n vigil logs job/vigil-upgrade-apply | sed -n 's/^vigil-upgrade: restore point //p')
+   IMAGE=$(kubectl -n vigil get job vigil-upgrade-apply -o jsonpath='{.spec.template.spec.containers[0].image}')
+   ACTOR="your name"   # recorded as changed_by on the restore's audit row
+   echo "$SNAPSHOT $IMAGE"
+   ```
+
+   Restore this snapshot and no other: never `latest`. The restore swaps the whole State Directory, the erasure list in it too, so the list that comes back is the snapshot's. The restore point holds today's list because nothing was running when it was taken; an older snapshot would lose erasures made since.
+2. **Suspend GitOps sync.** Argo CD: turn the application's automated sync off (`argocd app set vigil --sync-policy none`). Flux: `flux suspend helmrelease vigil -n vigil`. A controller that syncs now starts the release again, or runs the upgrade again. Resume it only when Git names the release you roll back to, or the fix.
+3. **Keep KEDA paused.** The failed Job left each ScaledObject paused at 0. Leave the annotation until the last step.
+4. **Scale every client to 0, with Redis up.** The Job already did, but a controller, an HPA or a person may have started something since. This includes the backup scheduler, Medic and pgAdmin. Postgres and Redis stay up: the restore needs Postgres, and needs Redis to discard queued runs.
+
+   ```bash
+   kubectl -n vigil scale deployment,statefulset --replicas=0 \
+     -l 'app.kubernetes.io/instance=vigil,app.kubernetes.io/component notin (postgres,redis),app.kubernetes.io/name notin (postgresql,redis)'
+   kubectl -n vigil get pods
+   ```
+
+   Anything else that holds a connection to the database must stop too (a `psql` session, a tool outside the release). The restore refuses while any other client is connected: `refusing restore: 1 other connection(s) on deeptempo_soc`. Nothing has been changed then; disconnect it and run the Job again after deleting the failed one.
+5. **Run the restore.** It has the apply Job's database settings and State Directory (without the ConfigMap's `backups.json`: the restore swaps directory entries and cannot replace a mountpoint), the destination's volume or credentials, the passphrase as a file, Redis, and `JWT_SECRET_KEY` from the release's Secret (the restore rotates the key when it must). It mounts no Kubernetes token, and carries the upgrade Jobs' labels so their NetworkPolicies admit it to Postgres, Redis and a network destination. For the in-chart Postgres and Redis, release `vigil` in namespace `vigil`, with a local repository on the claim `vigil-backups`:
+
+   ```bash
+   kubectl -n vigil apply -f - <<EOF
+   apiVersion: batch/v1
+   kind: Job
+   metadata:
+     name: vigil-restore
+   spec:
+     backoffLimit: 0
+     ttlSecondsAfterFinished: 86400
+     template:
+       metadata:
+         # The upgrade Jobs' labels, so their NetworkPolicies admit this pod.
+         labels:
+           app.kubernetes.io/name: vigil-upgrade
+           app.kubernetes.io/instance: vigil
+           app.kubernetes.io/component: upgrade
+       spec:
+         restartPolicy: Never
+         automountServiceAccountToken: false
+         securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
+         containers:
+           - name: restore
+             image: ${IMAGE}
+             securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+             command:
+               - python
+               - -m
+               - core.backup
+               - restore
+               - --repo=/backups                        # backups.destination.repo
+               - --passphrase-file=/run/vigil-backup/passphrase
+               - --snapshot=${SNAPSHOT}
+               - --actor=${ACTOR}
+               - --reason=failed upgrade, restored before helm rollback
+             envFrom:
+               - configMapRef: {name: vigil-config, optional: true}
+             env:
+               - {name: HOME, value: /home/vigil}
+               - {name: POSTGRES_HOST, value: vigil-postgres}
+               - {name: POSTGRES_DB, value: deeptempo_soc}
+               - {name: POSTGRES_USER, value: deeptempo}   # the owner, not vigil_app
+               - name: POSTGRES_PASSWORD
+                 valueFrom: {secretKeyRef: {name: vigil-postgres, key: POSTGRES_PASSWORD}}
+               - {name: VIGIL_BACKUP_OWNER_CONNECTION, value: "1"}
+               - {name: REDIS_URL, value: "redis://vigil-redis:6379/0"}
+               - name: REDIS_PASSWORD
+                 valueFrom: {secretKeyRef: {name: vigil-redis-auth, key: REDIS_PASSWORD}}
+               - name: JWT_SECRET_KEY
+                 valueFrom: {secretKeyRef: {name: vigil-secrets, key: JWT_SECRET_KEY, optional: true}}
+               - {name: VIGIL_DIR, value: /var/lib/vigil}
+               - {name: VIGIL_ERASURE_DIR, value: /var/lib/vigil}
+               # A network destination: one entry per backups.destination.env, e.g.
+               # - name: AWS_ACCESS_KEY_ID
+               #   valueFrom: {secretKeyRef: {name: vigil-backups-creds, key: AWS_ACCESS_KEY_ID}}
+             volumeMounts:
+               - {name: vigil-state, mountPath: /var/lib/vigil}
+               - {name: passphrase, mountPath: /run/vigil-backup, readOnly: true}
+               - {name: backups-repo, mountPath: /backups}   # a local repository only
+         volumes:
+           - name: vigil-state
+             persistentVolumeClaim: {claimName: vigil-state}   # stateDirectory.volume
+           - name: passphrase
+             secret:
+               secretName: vigil-backups-creds                # backups.existingSecret
+               items: [{key: RESTIC_PASSWORD, path: passphrase}]   # backups.destination.passphraseSecret
+           - name: backups-repo
+             persistentVolumeClaim: {claimName: vigil-backups}   # backups.destination.volume
+   EOF
+   until kubectl -n vigil get job/vigil-restore -o jsonpath='{.status.succeeded}{.status.failed}' | grep -q 1; do sleep 3; done
+   kubectl -n vigil logs job/vigil-restore
+   ```
+
+   Where your release differs (another name or namespace, Bitnami or external Postgres and Redis, a `secrets.existingSecret`), take the `POSTGRES_*` entries from `kubectl -n vigil get job vigil-upgrade-apply -o yaml`, `REDIS_*` from the backend Deployment, and `JWT_SECRET_KEY` from the Secret the backend reads. The claim names are the chart's `stateDirectory.volume` and `backups.destination.volume` values. The Secret entry is optional because a Secret may hold no `JWT_SECRET_KEY`.
+
+   A good run ends with the settle lines: `backup date`, `approvals expired`, `sign-ins ended`, `runs stopped`, and `queued jobs discarded`. It also keeps what it moved aside: the database as `deeptempo_soc_pre_restore_<stamp>` and the previous State Directory in `.vigil-pre-restore-<stamp>` inside it. Drop them when you no longer need them. The log may also say `restored orchestrator_workdir`: a location outside the State Directory is restored into this Pod's own filesystem and goes with it. A failed run says why, and a refusal before the swap changes nothing.
+6. **Set `JWT_SECRET_KEY` right.** When the restore prints `the new JWT_SECRET_KEY is in …/secrets.enc (the State Directory); remove JWT_SECRET_KEY from the environment …`, the restore re-encrypted the secrets store under a new key it wrote into `secrets.enc` in the State Directory. An environment value outranks that file, so the key in the Secret would make the older release read the restored database with the wrong key. Remove `JWT_SECRET_KEY` from the Secret the pods read. The restore can only say it, not do it. Where the line is not printed, the key in the Secret stays as it is. How the removal meets `helm rollback` depends on who owns the Secret:
+   - **`secrets.existingSecret` or an ExternalSecret.** Helm does not render it, so remove the key before the rollback and it stays removed. For a plain Secret: `kubectl -n vigil patch secret <name> --type=json -p '[{"op":"remove","path":"/data/JWT_SECRET_KEY"}]'`. With an ExternalSecret, remove it from the store it reads.
+   - **The chart's own Secret (`secrets.jwtSecretKey` set).** `helm rollback` renders the Secret again from the revision you roll back to, and puts the old `JWT_SECRET_KEY` back, edit or not. So roll back first, remove the key as above, and restart what reads it at once: `kubectl -n vigil rollout restart deployment -l 'app.kubernetes.io/instance=vigil,app.kubernetes.io/component notin (postgres,redis)'`. The pods that came up with the old key hold it until then. Also drop `secrets.jwtSecretKey` from your values (or Git), or the next `helm upgrade` puts the old key back.
+7. **`helm rollback`.** `helm rollback` runs none of the upgrade hooks, so it stops nothing and takes no restore point: it applies the earlier manifests to whatever database is there, and the pods start. That is why the restore comes first. Pick the last revision that was `deployed`:
+
+   ```bash
+   helm history vigil -n vigil
+   helm rollback vigil <revision> -n vigil --timeout 15m
+   ```
+8. **Un-pause KEDA, then resume sync.** Run the `kubectl annotate` command the apply Job's log prints for each ScaledObject, or remove the annotation: `kubectl -n vigil annotate scaledobject <name> autoscaling.keda.sh/paused-replicas-`. Resume Argo CD or Flux only once Git names the revision you are now running.
+
+Afterwards the old release serves the database as it was at the restore point. Everyone signs in again, and the restore's audit row and upgrade-history line say why. Restricted cases keep the reader list they had then (see [Restricted cases and restores](#restricted-cases-and-restores)).
+
+### GitOps and the time an upgrade takes
+
+- **Size the timeout.** The hooks run inside the tool's timeout: Helm's `--timeout`, a Flux HelmRelease's `spec.timeout`. With backups on, the worst case adds up as the stop wait (`upgrade.stopTimeoutSeconds`, 600), the restore point (`backups.restorePointTimeoutSeconds`, 1800), the time the revisions take on your data, and the rollout until the pods are Ready. With the defaults, that is 40 minutes before the first revision starts. Set `--timeout 60m` or more for a large database, and lower the two values if you want the upgrade to give up sooner. Once the timeout passes, Helm marks the release failed while the Job may still be running; do not start a second upgrade until it has ended.
+- **Argo CD.** It runs the chart's pre-install and pre-upgrade hooks as `PreSync` on every sync, not only on a new version. Each sync scales the release to 0 and takes a restore point, and a retried sync does both again. Turn automated sync and self-heal off for this release, or accept the stop on every sync.
+- **Flux.** A HelmRelease runs the hooks as Helm does, on each upgrade it performs.
 
 ## Adopting a 0.7.0 or 0.8.0 database
 
@@ -303,7 +433,7 @@ A run whose principal names it and is still live is left alone and resumes after
 **Rolling back.**
 
 - Compose, desktop and `start.sh` roll back by Vigil's restore, which already stops every run (#4272) and discards agent runs still queued.
-- Helm rolls back by restoring the operator's own database backup and running `helm rollback` (see [Helm](#helm)). Vigil's run-stopping restore doesn't run, and the restored runs carry on under the older release, which doesn't check principals.
+- Helm with backups on rolls back by Vigil's restore of the restore point and then `helm rollback` ([Restoring after a failed upgrade](#restoring-after-a-failed-upgrade-backups-on)), which stops every run, as Compose does. With backups off, Helm rolls back by restoring the operator's own database backup and running `helm rollback`. Vigil's run-stopping restore doesn't run then, and the restored runs carry on under the older release, which doesn't check principals.
 
 ## Restricted cases and restores
 
@@ -351,6 +481,10 @@ From this release `confidence` on an approval, in `/api/v1` and in `/mcp`, carri
 
 This release adds three `confidence.*` switches beside `precedent`, `blind_spots` and `run_quality` (#5387): `proven_detection`, `detector_score` and `seen_before`. Each ships off, and a stored ceiling from before the upgrade, which has no key for them, reads them off, so a step score is unchanged until someone turns one on. Turn one on in Settings › Limits & autonomy, with `PUT /api/v1/autonomy`, or in a declared `INTENT.md`. The usual rule applies: on needs only `ai_autonomy.stop`; off is a loosening and needs `ai_autonomy.write` and a person.
 
+## A rule-guide step-score factor, off
+
+This release adds `confidence.rule_guide` (#5782). On a dismissal or blocked attempt whose case has a finding carrying a rule investigation guide, it scores the share of the guide's questions the run answered with a result it holds. It ships off, and a stored ceiling without the key reads it off, so a step score is unchanged until someone turns it on; turning it on follows the same rule as the three above. Every score now records `rule_version` 4 and stores the factor's counts (`guide_present`, `questions`, `answered`) whether it is on or not.
+
 ## Defender alerts come from Microsoft Graph
 
 From this release the Microsoft Defender integration reads alerts from Microsoft Graph `/security/alerts_v2` instead of the Defender for Endpoint `/api/alerts` (#5446). That covers polling and federation, the closed-alert history import, a re-decision's re-read of one alert, the `mde_get_alerts` tool and Settings › Integrations › Test.
@@ -359,6 +493,16 @@ From this release the Microsoft Defender integration reads alerts from Microsoft
 - **Keep the existing Defender API permissions.** Machine reads, isolate and release, the estate counts and the Day 1 Report still use the Defender for Endpoint API (`Machine.Read.All`, and `Machine.Isolate` for containment); Graph has no equivalent. Test now probes both and names each one that fails. `Alert.Read.All` on the Defender API is no longer read and can be removed.
 - **More alerts arrive.** `alerts_v2` carries the whole Defender XDR stream: Defender for Identity, for Office 365 and for Cloud Apps, Entra ID Protection and the rest, not only Defender for Endpoint. Sentinel alerts are left out; the Sentinel integration owns them.
 - **Nothing else changes.** Alert ids keep the same form, so stored findings, portal links and dedup are unaffected. Graph's classification values (`truePositive`, `falsePositive`, `informationalExpectedActivity`) fold to the same labels as before. No migration.
+
+## Alert collection is on, and it is the only way Vigil polls a source
+
+From this release the federation runner is the only thing that polls a source (#5638). The daemon's own per-source loops for Splunk, CrowdStrike, Azure Sentinel, AWS Security Hub, Microsoft Defender, Elastic and OpenSearch are gone, and **Alert collection** is on by default. Revision `0147_federation_default_on` turns it on for an existing install and enables the row of every source whose integration is switched on, creating a missing row. A row that was already on keeps its settings; it keeps its cursor only when Alert collection was already on, and takes the catch-up cursor below when it was off, since the daemon's own loop was the one polling that source.
+
+- **Collection resumes from the newest stored finding.** Each row the revision switches on starts from the newest finding stored from that source, no more than an hour back and never later than now, so the time the daemon was down is read. Revision `0149_federation_cursor_cap` pulls back to now any cursor already set later than now (a finding stamped in the future by its vendor), so a source that was reading empty windows resumes. With none stored it starts from now. Alerts already stored are not stored twice.
+- **Turning "Alert collection" off now stops all polling.** Before, off meant the older loops took over. The revision turns it on even where it was saved off, since nobody could have chosen "collect nothing" before. `POST /ingest` still accepts pushes while it is off. With no processing queue the webhook answers 503 instead of storing a finding directly, so the sender retries.
+- **A source's severity floor and cap now apply to every source**, as do its interval and instances. A row the revision creates has no floor.
+- **`DAEMON_SPLUNK_POLL_INTERVAL` and `DAEMON_CROWDSTRIKE_POLL_INTERVAL` are removed.** Nothing reads them. If you had changed either, set the interval on that source in Settings › Alert collection; the defaults, 300 and 60 seconds, are what each source starts with.
+- **`/status` is unchanged for federation** (`federation.polls`, `findings`, `errors`, `dropped`, `loops`), but `poller` no longer carries the per-source `*_polls`, `*_findings`, `errors`, `dropped` and `sources` keys; it keeps `webhook_findings` and `webhook_rejections`.
 
 ## One image registry for the Helm chart
 

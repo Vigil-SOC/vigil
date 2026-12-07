@@ -65,7 +65,10 @@ import {
 } from './statusLine'
 
 // what a collapsed vertical tile shows under its icon, where the full label would not fit
-const TILE_LABELS: Record<string, string> = { triage: 'Triage', metrics: 'Metrics', workflows: 'Agents' }
+const TILE_LABELS: Record<string, string> = { triage: 'Triage', metrics: 'Metrics', workflows: 'Agents', supervisory: 'Calibrate' }
+// what a bar button shows (top bar, or the expanded side bar) where the full label would be cut off;
+// the tooltip, page title and More keep the full one
+const BAR_LABELS: Record<string, string> = { supervisory: 'Calibrate' }
 
 const AUTONOMY_ACT = 'Act · reversible changes on its own'
 const AUTONOMY_ASSIST = 'Assist · asks before changes'
@@ -583,7 +586,7 @@ function SocConsoleInner() {
             <span className="vg-nav-desc">{desc}</span>
           </span>
         ) : (
-          <span className="vg-nav-label">{navCollapsed && !inMenu ? TILE_LABELS[key] ?? label : label}</span>
+          <span className="vg-nav-label">{inMenu ? label : navCollapsed ? TILE_LABELS[key] ?? label : BAR_LABELS[key] ?? label}</span>
         ))}
         {!bare && count > 0 && (
           <span className={`vg-nav-count${key === 'home' ? '' : ' quiet'}`}>{count > 99 ? '99+' : count}</span>

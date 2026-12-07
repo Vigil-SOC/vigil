@@ -75,7 +75,7 @@ export interface AgentTemplate {
   successPct: number | null
   successLevel: 'good' | 'fair' | 'poor' | null
   enabled: boolean
-  /** true for DB-backed forked copies (handle starts with "custom-") */
+  /** true for operator agents, stored as manifests (handle starts with "custom-") */
   custom: boolean
 }
 

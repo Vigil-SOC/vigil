@@ -95,7 +95,31 @@ azure-ad:
               account: {path: accountEnabled, map: {true: enabled, false: disabled}}
               manager: [manager.displayName, manager.userPrincipalName]
               groups: groups
+              directory roles: directoryRoles
+              not read: unread
+          # Only when no user answered: an app identity (#5565). Optional, as
+          # Application.Read.All is often not granted; a refusal leaves it out.
+          - tool: aad_get_service_principal
+            args: {principal: "{value}"}
+            while_none: true
+            optional: true
+            fields:
+              display name: displayName
+              app id: appId
+              service principal type: servicePrincipalType
+              account: {path: accountEnabled, map: {true: enabled, false: disabled}}
+              owners: owners
+              app permissions: appPermissions
+              delegated grants: delegatedGrants
+              directory roles: directoryRoles
+              created: created
+              last rotated: lastRotated
+              not read: unread
         email: *entra
+      # The fields that are an identity's reach (#5806).
+      grants: [app permissions, delegated grants, directory roles]
+  aad_get_service_principal:
+    capability: identity_lookup
   aad_disable_user:
     act: disable_user
     id_arg: user_id
@@ -186,7 +210,7 @@ netbox:
       # page (the server's most), read as Entity Keys and never stored.
       list:
         calls:
-          - args: &nb_list {object_type: dcim.device, filters: {}, fields: [name, primary_ip4, primary_ip6]}
+          - args: &nb_list {object_type: dcim.device, filters: {}, fields: [name, primary_ip4, primary_ip6, role]}
           - args: {<<: *nb_list, object_type: virtualization.virtualmachine}
         page: {limit: limit, offset: offset, size: 100}
         rows: results
@@ -194,6 +218,8 @@ netbox:
         names: name
         # Given with the mask, read without it.
         addresses: [primary_ip4.address, primary_ip6.address]
+        # Compared with the declared roles (#5840), then dropped with the keys.
+        role: role.name
 
 # Sandboxes, split by question. Reads only: no submit tool is bound.
 cape-sandbox:
@@ -304,3 +330,23 @@ palo-alto:
     note_arg: reason
     act_state: {read: [{field: success, map: {true: blocked}}], default: failed}
     undo: pan_unblock_ip
+# One declared agent's identity denied in Vigil's own AgentgatewayPolicy
+# (docs/agentgateway.md). The block answers requested with a hold; the read
+# says blocked once the controller has accepted and attached the policy. The
+# unblock takes the same hold and answers unblocked, read by act_state too.
+agentgateway:
+  agw_block_identity:
+    act: block_agent
+    carrier: agentgateway
+    takes: [agent]
+    id_arg: identity
+    note_arg: note
+    act_state:
+      read: [{field: state, map: {requested: requested, unblocked: unblocked}}]
+      default: failed
+    state_read: {tool: agw_read_block, arg: hold}
+    read_state:
+      read: [{field: state, map: {blocked: blocked, failed: failed, requested: requested}}]
+      default: failed
+    undo: agw_unblock_identity
+    undo_from: hold

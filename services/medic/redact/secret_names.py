@@ -5,6 +5,7 @@ excludes `*.txt`); keep it in step with the original.
 """
 
 NAMES = (
+    "AGENTGATEWAY_TOKEN",
     "AGENT_INTERNAL_TOKEN",
     "AGENT_INTERNAL_TOKEN_PREVIOUS",
     "ALIENVAULT_OTX_API_KEY",
@@ -37,6 +38,7 @@ NAMES = (
     "GCP_THREAT_INTEL_API_KEY",
     "GITHUB_TOKEN",
     "HYBRID_ANALYSIS_API_KEY",
+    "INTERNETDATA_API_KEY",
     "IP_GEOLOCATION_API_KEY",
     "JIRA_API_TOKEN",
     "JOE_SANDBOX_API_KEY",

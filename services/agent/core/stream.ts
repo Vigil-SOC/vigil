@@ -22,7 +22,7 @@ import {
 import { ProviderError, stopCauseOf, type Message, type ToolCall, type ToolSchema, type Turn, type TurnRequest } from "./provider.js";
 import { assemble, canonical, DEFAULT_FOLD, prefixOf, renderFacts, withInstructions, windowCeiling, type FoldPolicy, type Prefix } from "./context.js";
 import { createHash } from "node:crypto";
-import { redactCredentials, scannerFor, scrub, wrap } from "./security.js";
+import { reasoned, redactCredentials, scannerFor, scrub, wrap } from "./security.js";
 import type { State } from "./seams.js";
 
 // Journaled from record without a checkpoint. An approvals entry would park
@@ -310,8 +310,11 @@ class Run<T, Kinds extends Record<string, unknown>> {
       const refusal = await this.harness.budget.beginCall();
       if (refusal !== null) return this.exhausted(refusal);
 
-      const tail = closing && prose ? LOOKUPS_SPENT : this.nudge;
+      const said = closing && prose ? LOOKUPS_SPENT : this.nudge;
       this.nudge = null;
+      // One tail message: the record board, then whatever this call is asked.
+      const board = (await this.cfg.board?.()) ?? "";
+      const tail = [board, said ?? ""].filter((part) => part !== "").join("\n\n") || null;
       const messages = this.assembled(tail ?? "");
       if (this.lastFold > 0) yield { type: "folded", folded: this.lastFold, remaining: messages.length };
 
@@ -359,11 +362,11 @@ class Run<T, Kinds extends Record<string, unknown>> {
       for (const call of asked) {
         const tool = this.tools.find((granted) => granted.id === call.tool);
         if (tool === undefined) {
-          yield* this.record(call, refused(`${call.tool} is not granted to ${this.cfg.role}`));
+          yield* this.record(call, refused(this.unknown(call.tool)));
           continue;
         }
         const gate = this.gate(tool, call.args, fold);
-        if (gate.kind === "park") return await this.park(gate.checkpoint_id, tool.id, call.args);
+        if (gate.kind === "park") return await this.park(gate.checkpoint_id, tool.id, call.args, turn.reasoning);
         if (gate.kind === "rejected") {
           yield* this.record(call, refused("a reviewer rejected this call"));
           continue;
@@ -393,11 +396,10 @@ class Run<T, Kinds extends Record<string, unknown>> {
   // The submit call as the answer when it holds to the schema. When it does not, the
   // emission turn is asked with what was wrong, as it would be of an emission.
   private accepted(call: ToolCall): Outcome<T> | null {
-    const schema = this.cfg.schema!;
-    const validate = compile(schema);
     const parsed = tryParse(call.args === "" ? "{}" : call.args);
-    if (parsed !== undefined && validate(parsed)) return this.done("completed", parsed as T, "the role answered");
-    const reason = parsed === undefined ? "the response was not valid JSON" : errorsOf(validate);
+    const held = parsed === undefined ? undefined : conform(this.cfg.schema!, parsed);
+    if (held !== undefined && held.problems.length === 0) return this.done("completed", held.value as T, "the role answered");
+    const reason = held === undefined ? "the response was not valid JSON" : refusalOf(held);
     this.rejected.push(`${reason}: ${call.args.slice(0, 400)}`);
     this.refusedSubmit = { content: call.args, parsed, reason };
     return null;
@@ -412,6 +414,14 @@ class Run<T, Kinds extends Record<string, unknown>> {
 
   // Results from tools outside this process: what the run has looked at. A playbook or a
   // record write is not looking; a resumed run's history counts whole.
+  // A registered tool outside the grant keeps its wording; a name that matches nothing
+  // says so, and names the granted tool it was plainly meant to be. Never run under it.
+  private unknown(name: string): string {
+    if (this.harness.registry.registered(name)) return `${name} is not granted to ${this.cfg.role}`;
+    const meant = closestTool(name, this.tools.map((tool) => tool.id));
+    return `there is no tool named ${name}` + (meant === null ? "" : `; did you mean ${meant}?`);
+  }
+
   private gathered(): number {
     const local = new Set(this.tools.filter((tool) => tool.local).map((tool) => tool.id));
     const prior = (this.cfg.history ?? []).filter((message) => message.role === "tool").length;
@@ -454,9 +464,29 @@ class Run<T, Kinds extends Record<string, unknown>> {
       duration_ms: Math.max(0, Math.round(performance.now() - started)),
       ...(redacted === 0 ? {} : { redacted }),
     });
-    const args = parseArgs(tool.local ? rawArgs : (this.cfg.guards?.resolve(rawArgs) ?? rawArgs));
-    if (args === null) {
+    const parsed = parseArgs(tool.local ? rawArgs : (this.cfg.guards?.resolve(rawArgs) ?? rawArgs));
+    if (parsed === null) {
       return finish({ ok: false, failure: { kind: "invalid_args", detail: "arguments were not valid JSON" } });
+    }
+    // A local tool's arguments are held to the schema it declares, with whatever else the
+    // tool checks before it writes, in one refusal. A server owns its own schema, so an
+    // MCP tool's go as sent.
+    let args = parsed;
+    let dropped: string[] = [];
+    if (tool.local) {
+      const held = conform(tool.parameters, parsed);
+      let more: string[];
+      try {
+        more = (await tool.check?.(held.value)) ?? [];
+      } catch (error) {
+        // The tool's own reads failing is the estate not answering, as it would be inside the call.
+        return finish({ ok: false, failure: { kind: "backend_error", detail: error instanceof Error ? error.message : String(error) } });
+      }
+      if (held.problems.length + more.length > 0) {
+        const kind = more.length > 0 ? "refused" : "invalid_args";
+        return finish({ ok: false, failure: { kind, detail: refusalOf(held, more) } });
+      }
+      ({ value: args, dropped } = held);
     }
     // Masked where it enters the run, so the model, the ledger and every plugin hold one
     // value, and before a cap that could cut a credential past recognising.
@@ -470,6 +500,8 @@ class Run<T, Kinds extends Record<string, unknown>> {
         callId,
       ),
     );
+    // The model is told what it sent that was not taken.
+    if (value.ok && dropped.length > 0) return finish({ ...value, rows: [...value.rows, { ignored: dropped }], rowCount: value.rowCount + 1 }, redacted);
     return finish(value, redacted);
   }
 
@@ -535,7 +567,6 @@ class Run<T, Kinds extends Record<string, unknown>> {
   }
 
   private async *emit(schema: Record<string, unknown>): AsyncGenerator<StreamEvent<T>, Outcome<T>> {
-    const validate = compile(schema);
     // The ask and any correction are the transient tail: they belong to this
     // attempt, so they are re-rendered rather than written into the transcript.
     const refused = this.refusedSubmit;
@@ -568,8 +599,9 @@ class Run<T, Kinds extends Record<string, unknown>> {
       }
 
       const parsed = tryParse(turn.content);
-      if (parsed !== undefined && validate(parsed)) {
-        return this.done("completed", parsed as T, "the role answered");
+      const held = parsed === undefined ? undefined : conform(schema, parsed);
+      if (held !== undefined && held.problems.length === 0) {
+        return this.done("completed", held.value as T, "the role answered");
       }
 
       // Pasting the body back is the right correction for a model that got the
@@ -591,9 +623,13 @@ class Run<T, Kinds extends Record<string, unknown>> {
         continue;
       }
 
-      const reason = parsed === undefined ? "the response was not valid JSON" : errorsOf(validate);
-      rejectedValue = parsed;
-      this.rejected.push(`${reason}: ${turn.content.slice(0, 400)}`);
+      // A call in place of an answer has no body to quote, so the reason names the call.
+      const called = turn.content === "" && turn.tool_calls.length > 0;
+      const reason = called
+        ? `the model called ${turn.tool_calls.map((call) => call.tool).join(", ")} instead of answering`
+        : held === undefined ? "the response was not valid JSON" : refusalOf(held);
+      rejectedValue = held?.value;
+      this.rejected.push(called ? reason : `${reason}: ${turn.content.slice(0, 400)}`);
       // The rejected emission goes back as the assistant turn it was, or the model
       // is asked to correct something it cannot see.
       tail = corrected(turn.content, reason, false);
@@ -631,6 +667,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
     const signal = this.cfg.signal ? { signal: this.cfg.signal } : {};
     const tool_calls: ToolCall[] = [];
     let content = "";
+    let reasoning = "";
     let billed = false;
     let settled = false;
     // Flagged between the record and the write, because those are two failures with
@@ -639,8 +676,9 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // finally below would hand the same call back twice. Math.max keeps the pool
     // non-negative, so the symptom is not a crash but a ceiling that quietly shrinks
     // -- the overrun this release exists to prevent, arriving by the other door.
-    const settle = async (tokens: TokenCounts): Promise<SpendPayload> => {
-      const payload = await this.priced(tokens);
+    // The call's outcome and its requests ride on its one spend, so the cost folds stay as they are.
+    const settle = async (tokens: TokenCounts, how: Pick<SpendPayload, "outcome" | "error" | "attempts">): Promise<SpendPayload> => {
+      const payload = { ...(await this.priced(tokens)), ...how };
       settled = true;
       await this.journal(payload);
       return payload;
@@ -652,16 +690,26 @@ class Run<T, Kinds extends Record<string, unknown>> {
         else if (event.type === "text_delta") {
           content += event.text;
           yield event;
-        } else if (event.type === "reasoning_delta") yield event;
+        } else if (event.type === "reasoning_delta") {
+          reasoning += event.text;
+          yield event;
+        }
         else {
           billed = true;
-          yield { type: "usage", payload: await settle(event.tokens) };
+          yield { type: "usage", payload: await settle(event.tokens, { outcome: "ok", ...(event.attempts === undefined ? {} : { attempts: event.attempts }) }) };
         }
       }
     } catch (error) {
       // Only when the provider died without reporting: it carries what it burned
       // precisely so a failure before the usage event is not spend the pool loses.
-      if (!billed) await settle(error instanceof ProviderError ? error.tokens : ZERO_TOKENS);
+      if (!billed) {
+        const attempts = error instanceof ProviderError ? error.attempts : undefined;
+        await settle(error instanceof ProviderError ? error.tokens : ZERO_TOKENS, {
+          outcome: "failed",
+          error: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+          ...(attempts === undefined ? {} : { attempts }),
+        });
+      }
       throw error;
     } finally {
       // beginCall held this call against the ceiling and nothing else hands it back:
@@ -669,7 +717,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
       if (!settled) this.harness.budget.release();
     }
 
-    return { content, tool_calls };
+    return { content, tool_calls, ...(reasoning === "" ? {} : { reasoning }) };
   }
 
   private frame(request: Omit<TurnRequest, "signal">, tail: string | null): FrameSeen {
@@ -730,7 +778,9 @@ class Run<T, Kinds extends Record<string, unknown>> {
     await this.harness.state.append(to.run_id, [event]);
   }
 
-  private async park(checkpoint_id: string, tool: string, args: string): Promise<Outcome<T>> {
+  // The parking turn's reasoning goes on the checkpoint: the approved call is recorded by
+  // the resumed process, which never saw that turn.
+  private async park(checkpoint_id: string, tool: string, args: string, reasoning?: string): Promise<Outcome<T>> {
     const payload: CheckpointPayload = {
       checkpoint_id,
       checkpoint_class: TOOL_APPROVAL,
@@ -739,6 +789,8 @@ class Run<T, Kinds extends Record<string, unknown>> {
       // Carried onto the approval row, so the invoke door can require this
       // call and these arguments rather than any approved checkpoint.
       context: { tool, args },
+      // Not a conversation's: its reader saw the reasoning live, and chat keeps none (#5664).
+      ...(reasoning === undefined || this.cfg.live === true ? {} : { reasoning: reasoned(reasoning) }),
     };
     await this.write({ run_id: this.cfg.run_id, run_kind: this.cfg.run_kind, kind: "checkpoint", payload });
     const outcome = this.done("waiting_approval", null, `parked on approval for ${tool}`);
@@ -1041,7 +1093,8 @@ function fenceless(content: string): string {
   return fenced === null ? content : fenced[1]!;
 }
 
-const ajv = new Ajv({ allErrors: true, strict: false });
+// verbose: a required field's own schema is read off the error, to list what it may be.
+const ajv = new Ajv({ allErrors: true, strict: false, verbose: true });
 const compiled = new Map<string, ValidateFunction>();
 
 function compile(schema: Record<string, unknown>): ValidateFunction {
@@ -1066,10 +1119,129 @@ export function schemaIssues(schema: Record<string, unknown>, value: unknown): E
   return validate(value) ? [] : [...(validate.errors ?? [])];
 }
 
-// An enum error names the values it would take, or the model is asked to correct a field blind.
+export interface Conformed<V = unknown> {
+  value: V;
+  // JSON pointers of the keys the schema does not know, removed rather than refused.
+  dropped: string[];
+  // Every other problem, one `<path> <message>` entry each; empty when the value holds.
+  problems: string[];
+}
+
+// A refusal names everything wrong at once: the problems, any the caller found beside
+// them, and the unknown keys that were dropped, so a retry fixes them all.
+export function refusalOf(held: Conformed, more: readonly string[] = []): string {
+  const unknown = held.dropped.map((at) => `${at.slice(0, at.lastIndexOf("/")) || "/"} has unknown field ${fieldName(at.slice(at.lastIndexOf("/") + 1).replace(/~1/g, "/").replace(/~0/g, "~"))}`);
+  return [...held.problems, ...more, ...unknown].join("; ");
+}
+
+// A key as a refusal names it: never holding the separator between entries.
+const fieldName = (key: string): string => key.replaceAll("; ", ";");
+
+// Alike but for letter case, surrounding space, and _, - or space between words.
+const folded = (text: string): string => text.trim().toLowerCase().replace(/[-_ ]/g, " ");
+
+// What an agent produced, held to the schema it was given. The one check on every path
+// an answer or a local tool's arguments take: an allowed value in another spelling is
+// given its listed one when exactly one matches, an unknown key is dropped and named, and
+// every other problem is reported at once. The input is never changed.
+export function conform<V = unknown>(schema: Record<string, unknown>, raw: V): Conformed<V> {
+  const validate = compile(schema);
+  // Boxed, so a value at the root is rewritten the same way as one inside it.
+  const box = { v: structuredClone(raw) as unknown };
+  const dropped: string[] = [];
+  for (let pass = 0; pass < 8 && !validate(box.v); pass += 1) {
+    let changed = false;
+    for (const error of validate.errors ?? []) {
+      const path = pointer(error.instancePath);
+      const params = error.params as { allowedValues?: unknown[]; allowedValue?: unknown; additionalProperty?: string };
+      if (error.keyword === "enum" || error.keyword === "const") {
+        const parent = holder(box, path.slice(0, -1));
+        const key = path.at(-1)!;
+        const given = parent?.[key];
+        if (typeof given !== "string") continue;
+        const allowed = error.keyword === "enum" ? (params.allowedValues ?? []) : [params.allowedValue];
+        const matches = allowed.filter((one): one is string => typeof one === "string" && folded(one) === folded(given));
+        if (matches.length === 1 && matches[0] !== given) {
+          parent![key] = matches[0];
+          changed = true;
+        }
+      } else if (error.keyword === "additionalProperties" && !/(?:any|one)Of\//.test(error.schemaPath)) {
+        // A key one branch of a union rejects may be another's.
+        const parent = holder(box, path);
+        const key = params.additionalProperty!;
+        if (parent === null || !(key in parent)) continue;
+        delete parent[key];
+        dropped.push(`${error.instancePath}/${key.replace(/~/g, "~0").replace(/\//g, "~1")}`);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  const problems = validate(box.v) ? [] : entriesOf(validate);
+  return { value: box.v as V, dropped, problems };
+}
+
+// A JSON pointer's segments, under the box's own key.
+function pointer(instancePath: string): string[] {
+  return ["v", ...instancePath.split("/").slice(1).map((part) => part.replace(/~1/g, "/").replace(/~0/g, "~"))];
+}
+
+function holder(root: unknown, path: readonly string[]): Record<string, unknown> | null {
+  let at: unknown = root;
+  for (const part of path) at = at !== null && typeof at === "object" ? (at as Record<string, unknown>)[part] : undefined;
+  return at !== null && typeof at === "object" ? (at as Record<string, unknown>) : null;
+}
+
 function errorsOf(validate: ValidateFunction): string {
+  return entriesOf(validate).join("; ");
+}
+
+// One `<path> <message>` entry per problem, "; " only between them (rootcause splits on it).
+// An unknown key is named, and a field with a fixed set lists it, also when it is missing,
+// or the model is asked to correct a field blind.
+function entriesOf(validate: ValidateFunction): string[] {
   return (validate.errors ?? []).map((error) => {
-    const allowed = error.keyword === "enum" ? (error.params as { allowedValues?: unknown[] }).allowedValues : undefined;
-    return `${error.instancePath || "/"} ${error.message ?? ""}${allowed ? `: ${allowed.join(", ")}` : ""}`;
-  }).join("; ");
+    const path = error.instancePath || "/";
+    const params = error.params as { allowedValues?: unknown[]; allowedValue?: unknown; additionalProperty?: string; missingProperty?: string };
+    if (error.keyword === "additionalProperties") return `${path} has unknown field ${fieldName(String(params.additionalProperty))}`;
+    const own =
+      error.keyword === "required"
+        ? (error.parentSchema as { properties?: Record<string, { enum?: unknown[]; const?: unknown }> } | undefined)?.properties?.[params.missingProperty!]
+        : undefined;
+    const allowed =
+      error.keyword === "enum"
+        ? params.allowedValues
+        : error.keyword === "const"
+          ? [params.allowedValue]
+          : (own?.enum ?? (own !== undefined && "const" in own ? [own.const] : undefined));
+    return `${path} ${error.message ?? ""}${allowed ? `: ${allowed.join(", ")}` : ""}`;
+  });
+}
+
+// The one granted id a garbled name plainly meant, or null. Trailing junk is dropped,
+// case and underscores ignored; a candidate scores by its edit distance to the name over
+// its own leading characters (so a prefix scores 0), then over its whole id. Only a unique
+// best within a small distance wins: a short or ambiguous name suggests nothing.
+export function closestTool(name: string, granted: readonly string[]): string | null {
+  const norm = (id: string): string => id.toLowerCase().replace(/_/g, "");
+  const cleaned = norm(name.replace(/[^A-Za-z0-9]+$/, ""));
+  if (cleaned.length < 4 || /[^a-z0-9]/.test(cleaned)) return null;
+  const allowed = cleaned.length < 8 ? 0 : 2;
+  const scored = granted
+    .map((id) => ({ id, head: editDistance(cleaned, norm(id).slice(0, cleaned.length)), whole: editDistance(cleaned, norm(id)) }))
+    .filter((c) => c.head <= allowed)
+    .sort((a, b) => a.head - b.head || a.whole - b.whole);
+  const [best, next] = scored;
+  if (best === undefined) return null;
+  return next !== undefined && next.head === best.head && next.whole === best.whole ? null : best.id;
+}
+
+function editDistance(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j]! + 1, next[j - 1]! + 1, row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length]!;
 }

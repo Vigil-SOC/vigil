@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 import yaml
+from pydantic import BaseModel, ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -711,10 +712,10 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
         return None
     if not isinstance(raw, dict):
         raise InvalidBinding("a fact read is an object: label and kinds")
-    unknown = set(raw) - {"label", "kinds", "list"}
+    unknown = set(raw) - {"label", "kinds", "list", "grants"}
     if unknown:
         raise InvalidBinding(
-            f"the fact read has {sorted(unknown)[0]!r}; label, kinds or list"
+            f"the fact read has {sorted(unknown)[0]!r}; label, kinds, list or grants"
         )
     label = raw.get("label")
     if not isinstance(label, str) or not label.strip():
@@ -734,18 +735,43 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
     read: Dict[str, Any] = {"label": label.strip(), "kinds": out}
     if raw.get("list") is not None:
         read["list"] = _fact_list(raw["list"])
+    grants = raw.get("grants")
+    if grants is not None:
+        # The fields that are grants (#5806): labels some call already declares.
+        if not isinstance(grants, list) or not all(
+            isinstance(g, str) and g.strip() for g in grants
+        ):
+            raise InvalidBinding("grants lists field labels the fact read declares")
+        labels = {f for calls in out.values() for c in calls for f in c["fields"]}
+        for g in grants:
+            if g.strip() not in labels:
+                raise InvalidBinding(
+                    f"grants names {g!r}, a field label no call of the fact read declares"
+                )
+        read["grants"] = list(dict.fromkeys(g.strip() for g in grants))
     return read
 
 
 def _fact_list(raw: Any) -> Dict[str, Any]:
     """The listing part (#5426): what the Day 1 site module pages through to
     count a system of record's records. {calls: [{tool?, args}], page: {limit,
-    offset, size}, rows, total?, names, addresses}; names and addresses are
-    paths into each record, read as Entity Keys and never stored."""
+    offset, size}, rows, total?, names, addresses, role?}; names and addresses
+    are paths into each record, read as Entity Keys and never stored; role
+    (#5840) is one path, compared with the declared roles and never stored."""
     where = "list"
     if not isinstance(raw, dict):
-        raise InvalidBinding("list is an object: calls, page, rows, names, addresses")
-    unknown = set(raw) - {"calls", "page", "rows", "total", "names", "addresses"}
+        raise InvalidBinding(
+            "list is an object: calls, page, rows, names, addresses, role"
+        )
+    unknown = set(raw) - {
+        "calls",
+        "page",
+        "rows",
+        "total",
+        "names",
+        "addresses",
+        "role",
+    }
     if unknown:
         raise InvalidBinding(f"list has {sorted(unknown)[0]!r}")
     calls = raw.get("calls")
@@ -785,14 +811,20 @@ def _fact_list(raw: Any) -> Dict[str, Any]:
         raise InvalidBinding(f"{where}.total must be a dotted path")
     out: Dict[str, Any] = {"calls": out_calls, "page": dict(page), "rows": rows}
     out["total"] = total
-    for part in ("names", "addresses"):
+    # role (#5840) is optional: one path, compared by the site module, never kept.
+    for part in ("names", "addresses", "role"):
+        if part == "role" and raw.get(part) is None:
+            out[part] = None
+            continue
+        if part == "role" and not _name(raw[part]):
+            raise InvalidBinding(f"{where}.role must be one dotted path")
         paths = _paths(raw.get(part), f"{where}.{part}")
         for text in paths:
             if word := never_stored(text):
                 raise InvalidBinding(
                     f"{where}.{part} names {text!r}, and entity facts never stores {word}"
                 )
-        out[part] = paths
+        out[part] = paths[0] if part == "role" else paths
     return out
 
 
@@ -809,9 +841,12 @@ def list_tools(facts: Dict[str, Any], tool: str) -> List[str]:
     return list(dict.fromkeys(c["tool"] or tool for c in calls))
 
 
-def list_keys(listing: Dict[str, Any], record: Any) -> Tuple[List[str], List[str]]:
-    """A listed record's names and addresses; an address with a mask is read
-    without it."""
+def list_keys(
+    listing: Dict[str, Any], record: Any
+) -> Tuple[List[str], List[str], Optional[str]]:
+    """A listed record's names, addresses and stated role (None when the
+    listing binds no role path or the record states none); an address with a
+    mask is read without it."""
 
     def values(paths: List[str]) -> List[str]:
         out: List[str] = []
@@ -824,9 +859,12 @@ def list_keys(listing: Dict[str, Any], record: Any) -> Tuple[List[str], List[str
             ]
         return out
 
-    return values(listing["names"]), [
-        a.split("/", 1)[0] for a in values(listing["addresses"])
-    ]
+    role = _kept(_at(record, listing["role"])) if listing.get("role") else None
+    return (
+        values(listing["names"]),
+        [a.split("/", 1)[0] for a in values(listing["addresses"])],
+        role.strip() or None if isinstance(role, str) else None,
+    )
 
 
 def fact_args(call: Dict[str, Any], value: str) -> Dict[str, Any]:
@@ -909,3 +947,159 @@ def fact_fields(call: Dict[str, Any], records: List[Any]) -> Dict[str, Any]:
         if value not in (None, "", []):
             out[label] = value
     return out
+
+
+# --- A requested binding (#5312, #5313), one copy for the route and INTENT.md ---
+
+
+class BindingBody(BaseModel):
+    """A binding as ``PUT /api/v1/autonomy/tools/{name}`` and INTENT.md's
+    ``tools`` section spell it."""
+
+    # One of GET /capabilities; null or omitted binds nothing.
+    capability: Optional[str] = None
+    # Beside a capability: how entity facts reads the tool (#5422,
+    # docs/entity-facts.md). Omitted on a tool shipped with one keeps the shipped;
+    # null reads no facts from it.
+    facts: Optional[Dict[str, Any]] = None
+    # True binds the tool as an emulator (#5315), as capability "emulation" does.
+    # A tool has one binding: not with another capability.
+    emulation: Optional[bool] = None
+    # An act carrier on the act tool's own row (#5313, docs/acts.md): the act
+    # kind, then the parts that act needs. Its tools are bare names of the
+    # tool's own server; a reading is {read: [{field, map}], default}.
+    act: Optional[str] = None
+    carrier: Optional[str] = None
+    id_arg: Optional[str] = None
+    note_arg: Optional[str] = None
+    lookup: Optional[str] = None
+    lookup_arg: Optional[str] = None
+    address_arg: Optional[str] = None
+    rows: Optional[str] = None
+    id: Optional[str] = None
+    name: Optional[str] = None
+    state: Optional[Dict[str, Any]] = None
+    takes: Optional[List[str]] = None
+    act_state: Optional[Dict[str, Any]] = None
+    state_read: Optional[Dict[str, Any]] = None
+    read_state: Optional[Dict[str, Any]] = None
+    undo: Optional[str] = None
+    undo_from: Optional[str] = None
+
+
+class Unbound(ValueError):
+    """The tool's server is not known, so nothing can be bound to it."""
+
+
+def binding_body(raw: Any) -> BindingBody:
+    """``raw`` as a :class:`BindingBody`, or InvalidBinding naming what is not
+    one; an unknown key is refused, not dropped."""
+    if not isinstance(raw, dict):
+        raise InvalidBinding(f"{raw!r} is not a mapping")
+    unknown = sorted(set(raw) - set(BindingBody.model_fields))
+    if unknown:
+        raise InvalidBinding(f"unknown key {unknown[0]!r}")
+    try:
+        return BindingBody.model_validate(raw)
+    except ValidationError as exc:
+        err = exc.errors()[0]
+        where = ".".join(str(p) for p in err.get("loc", ()))
+        raise InvalidBinding(f"{where}: {err.get('msg')}") from exc
+
+
+def binding_loosens(name: str, after: Optional[dict]) -> bool:
+    """Binding something loosens; {} clears; null loosens when the file binds it."""
+    if after is None:
+        return name in shipped()
+    return bool(after)
+
+
+def requested_binding(
+    name: str,
+    body: Optional[BindingBody],
+    server: Optional[str],
+    listed: Dict[str, str],
+) -> Optional[dict]:
+    """The stored form of a requested binding, or InvalidBinding; Unbound when
+    it binds something and ``server`` is None. ``server`` is the one the tool is
+    listed under, never split from its name; ``listed`` is the live catalogue
+    name -> server, empty where there is none (its checks are then skipped)."""
+    if body is None:
+        return None
+    if body.facts is not None and (
+        body.act or body.emulation or body.capability in (None, EMULATION)
+    ):
+        raise InvalidBinding("facts, the fact read, goes beside a capability only")
+    # Sent as null: no fact read, not the shipped one (#5423).
+    no_facts = "facts" in body.model_fields_set and body.facts is None
+    if body.emulation:
+        if body.capability not in (None, EMULATION) or body.act:
+            raise InvalidBinding(
+                "A tool has one binding: an emulator, a capability or a carrier"
+            )
+        body = BindingBody(capability=EMULATION)
+    if body.act is None and body.capability is None:
+        return {}
+    capability = None if body.act else validate(body.capability)
+    if not server:
+        raise Unbound("Its server is not connected; connect it to bind the tool")
+    if capability:
+        facts = requested_facts(name, server, body.facts, listed)
+        return stored_form(capability, server, facts, no_facts=no_facts)
+    return requested_carrier(name, server, body, listed)
+
+
+def requested_facts(
+    name: str, server: str, raw: Optional[Dict[str, Any]], listed: Dict[str, str]
+) -> Optional[dict]:
+    """A fact read as stored, or InvalidBinding naming the part or field refused;
+    every tool it calls its server's own while the server is connected."""
+    found = fact_read(raw)
+    if found is None:
+        return None
+    if not name.startswith(f"{server}_"):
+        raise InvalidBinding(f"{name} is not a tool of {server}")
+    connected = server in set(listed.values())
+    for tool in fact_tools(found, name[len(server) + 1 :]):
+        if connected and listed.get(catalogue_name(server, tool)) != server:
+            raise InvalidBinding(f"{tool} is not a tool of {server}")
+    return found
+
+
+def requested_carrier(
+    name: str, server: str, body: BindingBody, listed: Dict[str, str]
+) -> dict:
+    """An act carrier as stored, or InvalidBinding: every part its act needs,
+    every tool its server's own, and no other carrier of that act there."""
+    if not name.startswith(f"{server}_"):
+        raise InvalidBinding(f"{name} is not a tool of {server}")
+    raw = body.model_dump(exclude_none=True, exclude={"capability", "emulation"})
+    found = carrier(raw, server, name[len(server) + 1 :])
+    named = [found["lookup"], found["undo"], (found["state_read"] or {}).get("tool")]
+    # Checked against the server's own list while it is connected.
+    connected = server in set(listed.values())
+    for tool in filter(None, named):
+        if connected and listed.get(catalogue_name(server, tool)) != server:
+            raise InvalidBinding(f"{tool} is not a tool of {server}")
+    return {"server": server, **stored_carrier(found)}
+
+
+def refuse_clash(name: str, after: Optional[dict]) -> None:
+    """InvalidBinding when ``name``'s binding after the change, the shipped one
+    put back included, makes a second carrier of one act kind on its server."""
+    refuse_clashes({name: after})
+
+
+def refuse_clashes(changes: Dict[str, Optional[dict]]) -> None:
+    """:func:`refuse_clash` for several bindings changed together."""
+    if not changes:
+        return
+    rows = dict(stored(fresh=True))
+    for name, after in changes.items():
+        rows.pop(name, None)
+        if after is not None:
+            rows[name] = after
+    found = merged(rows)
+    for name in changes:
+        if clash := carrier_clash(found, involving=name):
+            raise InvalidBinding(clash)

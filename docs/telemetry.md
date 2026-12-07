@@ -45,7 +45,11 @@ is turned off so a request is not traced twice.
 
 Trace context crosses processes as W3C `traceparent`: on the run job (so a
 run's spans continue the request that started it), on tool calls from the agent
-layer back to the backend, and on llm-worker jobs.
+layer back to the backend, and on llm-worker jobs. It also leaves Vigil: on
+each model call to the gateway (headers of the `chat` span's request) and on
+each MCP `tools/call` (`params._meta`, written by the MCP SDK from its own
+`MCP send tools/call` span, which nests under `mcp.call_tool`). None of it is
+sent when no endpoint is set.
 
 ## Spans
 
@@ -59,7 +63,7 @@ one applies.
 | `invoke_agent narrate`    | agent serve                 | server   | Writing a run's narrative. |
 | `chat <model>`            | agent worker and serve      | client   | One model call, including time queued behind the rate limiter (an `admitted` event marks the end of the wait). |
 | `execute_tool <tool id>`  | agent worker and serve      | internal | One tool call, local or remote. |
-| `mcp.call_tool`           | backend (MCP client)        | client   | The backend's call to an MCP server, under the `execute_tool` span that asked for it. |
+| `mcp.call_tool`           | backend (MCP client)        | client   | The backend's call to an MCP server, under the `execute_tool` span that asked for it. The MCP SDK's own `MCP send tools/call` span nests under it. |
 | `investigation`           | daemon                      | internal | One daemon investigation. |
 | `llm_worker.execute`      | llm-worker                  | consumer | One queued LLM job. |
 
@@ -83,7 +87,7 @@ after the call, under an id minted there.
 | `gen_ai.response.finish_reasons`  | `chat` |
 | `gen_ai.usage.input_tokens`       | `chat` |
 | `gen_ai.usage.output_tokens`      | `chat` |
-| `gen_ai.tool.name`                | `execute_tool` |
+| `gen_ai.tool.name`                | `execute_tool`, `mcp.call_tool` |
 | `gen_ai.tool.call.id`             | `execute_tool`: the `call_id` of the call in the run's ledger |
 | `gen_ai.system`                   | `llm_worker.execute` |
 
@@ -102,7 +106,18 @@ after the call, under an id minted there.
 | `vigil.tool.success`    | `mcp.call_tool` | Whether the call succeeded. |
 | `vigil.investigation.*` | `investigation` | `id`, `workflow_id`, `trigger_type`, `priority`, `finding_count`. |
 
-`mcp.call_tool` also carries `mcp.server.name` and `mcp.transport`.
+### MCP attributes
+
+On `mcp.call_tool`, after the OpenTelemetry MCP conventions:
+
+| Attribute         | Value | Joins to |
+|-------------------|-------|----------|
+| `mcp.server.name` | The catalog entry. | Settings › MCP servers. |
+| `mcp.transport`   | `streamable-http` or `stdio`. | |
+| `mcp.method.name` | `tools/call`. | The server's or a gateway's span for the request. |
+| `gen_ai.tool.name`| The MCP tool. | The server's `tools/call` span. |
+| `server.address`, `server.port` | The remote server's host and port, or the MCP runner's for a server run there. The scheme's default port when the URL names none. HTTP only. | The server or gateway's own records, by host. |
+| `mcp.session.id`  | The server's `mcp-session-id` header for the session that carried the call; new on each reconnect. HTTP only, and only when the server issues one. | The server's or gateway's session log. |
 
 ## Joining a span to a run, a case and the trail
 
@@ -115,6 +130,18 @@ after the call, under an id minted there.
   definition (`vigil.workflow_id`).
 - the `run_id` in the payload of the audit-trail entries for that run
   (`agent.run.start` and the rest, under Settings › Audit).
+- `get_run` over `/mcp`, whose `joins` are the evidence joins an ended case
+  investigation filed, each `cited` when its conclusion cites both refs.
+
+Outside Vigil, W3C trace context is the join key:
+
+- An MCP server or gateway that reads `params._meta.traceparent` (and
+  `tracestate`) on `tools/call` can continue the trace under `mcp.call_tool`
+  (its parent is the SDK's `MCP send tools/call` span, one level down).
+  Without it, `mcp.session.id` plus the time still narrows the match.
+- The model gateway receives `traceparent` as an HTTP header on each model
+  call, from the `chat` span. Whether it keeps it depends on the gateway: no
+  vendor-specific header is sent.
 
 The JSON log lines of the Python processes carry `trace_id` and `span_id` of the
 span active when they were written.

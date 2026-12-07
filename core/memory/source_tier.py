@@ -144,6 +144,10 @@ _HUNT_TIERS: Dict[str, SourceTier] = {
     "agent_spans": SourceTier.TELEMETRY,
     "llm_gateway": SourceTier.TELEMETRY,
     "agent_sandbox": SourceTier.TELEMETRY,
+    # A guardrail, content filter or evaluator running as its own service
+    # (#5634): its verdicts on an agent's inputs and outputs. One inside a
+    # gateway files as `llm_gateway`, one inside the agent as `agent_spans`.
+    "ai_guardrail": SourceTier.TELEMETRY,
     # The collapse already decided this source could not be vouched for, so it
     # takes the default rather than the tier of the domains around it.
     "undeclared": SourceTier.FEED,
@@ -232,6 +236,8 @@ def _integration_tiers() -> Dict[str, SourceTier]:
     """
     tiers: Dict[str, SourceTier] = {}
     for descriptor in iter_descriptors():
+        if not descriptor.mcp_server_names:
+            continue  # launches no server: no source to grade
         tier = _CATEGORY_TIERS.get(descriptor.category)
         if tier is None:
             logger.warning(

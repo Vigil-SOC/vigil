@@ -186,6 +186,16 @@ async def set_server_enabled(
         await run_in_threadpool(mcp_service.reload_server_configs)
     _validate_known_server(server_name)
 
+    # Declared mode (#5812): a server whose integrations/<id>.md says off stays off.
+    if request.enabled:
+        from core.integrations.declared import server_refusal
+
+        refused = await run_in_threadpool(
+            server_refusal, server_name, mcp_service.is_server_enabled(server_name)
+        )
+        if refused:
+            raise HTTPException(status_code=409, detail=refused)
+
     # On the trail before the switch: a refused entry leaves the switch as it was.
     if server_name in mcp_service.servers:
         from core.storage.config_service import get_config_service

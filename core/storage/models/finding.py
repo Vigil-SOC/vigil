@@ -38,6 +38,28 @@ EVENT_END_MS = (
     "THEN (entity_context ->> 'event_end_time')::numeric END)"
 )
 
+
+def _activity_at(key: str) -> str:
+    # NULL unless the stored value is ISO-shaped, so a stray value is not cast.
+    value = f"(entity_context ->> '{key}')"
+    return (
+        f"(CASE WHEN {value} ~ '^\\d{{4}}-\\d{{2}}-\\d{{2}}T' "
+        f"THEN ({value})::timestamptz AT TIME ZONE 'UTC' END)"
+    )
+
+
+# A Finding's activity window (entity_context.first_activity_at / last_activity_at,
+# UTC ISO-8601) as naive UTC; one stored bound is a point. NULL when neither is set.
+HAS_ACTIVITY = (
+    "(entity_context ? 'first_activity_at' OR entity_context ? 'last_activity_at')"
+)
+ACTIVITY_FROM = (
+    f"COALESCE({_activity_at('first_activity_at')}, {_activity_at('last_activity_at')})"
+)
+ACTIVITY_TO = (
+    f"COALESCE({_activity_at('last_activity_at')}, {_activity_at('first_activity_at')})"
+)
+
 if TYPE_CHECKING:
     from core.storage.models.case import Case
 

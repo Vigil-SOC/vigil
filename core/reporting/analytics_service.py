@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 _NOT_PROBE = Finding.data_source != "probe"
 
 
-async def collect_insights_inputs(
+def collect_insights_inputs(
     db: Session, time_range: str
 ) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """Collect the metrics + time_series inputs that the insights model needs."""
@@ -44,16 +44,14 @@ async def collect_insights_inputs(
     # The insights are cached for every caller, so they count open cases only:
     # the read rule for a reader named on no restricted case (#4356).
     readable = case_read_clause(CaseReader())
-    metrics = await calculate_metrics(
+    metrics = calculate_metrics(
         db, start_time, end_time, prev_start, start_time, readable
     )
-    time_series = await get_time_series_data(
-        db, start_time, end_time, time_range, readable
-    )
+    time_series = get_time_series_data(db, start_time, end_time, time_range, readable)
     return metrics, time_series
 
 
-async def calculate_metrics(
+def calculate_metrics(
     db: Session,
     start_time: datetime,
     end_time: datetime,
@@ -256,7 +254,7 @@ async def calculate_metrics(
 _BUCKET_COUNTS = {"24h": 24, "7d": 28}
 
 
-async def get_time_series_data(
+def get_time_series_data(
     db: Session,
     start_time: datetime,
     end_time: datetime,
@@ -317,7 +315,7 @@ async def get_time_series_data(
     return time_series
 
 
-async def get_severity_distribution(
+def get_severity_distribution(
     db: Session, start_time: datetime, end_time: datetime
 ) -> List[Dict[str, Any]]:
     """Get distribution of findings by severity."""
@@ -347,7 +345,7 @@ async def get_severity_distribution(
     ]
 
 
-async def get_top_alert_sources(
+def get_top_alert_sources(
     db: Session, start_time: datetime, end_time: datetime, limit: int = 10
 ) -> List[Dict[str, Any]]:
     """Get top alert sources by finding count."""
@@ -366,7 +364,7 @@ async def get_top_alert_sources(
     ]
 
 
-async def get_affected_entities(
+def get_affected_entities(
     db: Session, start_time: datetime, end_time: datetime, limit: int = 15
 ) -> List[Dict[str, Any]]:
     """Get top affected entities/devices from findings."""
@@ -455,7 +453,7 @@ async def get_affected_entities(
     return entities_list[:limit]
 
 
-async def get_attack_time_heatmap(
+def get_attack_time_heatmap(
     db: Session, start_time: datetime, end_time: datetime
 ) -> List[Dict[str, Any]]:
     """Get attack time heatmap data (hour of day x day of week).
@@ -528,7 +526,7 @@ async def get_attack_time_heatmap(
     return heatmap_data
 
 
-async def get_mitre_technique_distribution(
+def get_mitre_technique_distribution(
     db: Session, start_time: datetime, end_time: datetime, limit: int = 10
 ) -> List[Dict[str, Any]]:
     """Get distribution of MITRE ATT&CK techniques from findings.
@@ -677,7 +675,7 @@ def _cost_group_by_model(db: Session, base_filter) -> List[Dict[str, Any]]:
     ]
 
 
-async def get_cost_breakdown(db: Session, time_range: str) -> Dict[str, Any]:
+def get_cost_breakdown(db: Session, time_range: str) -> Dict[str, Any]:
     """LLM cost + token breakdown for the window named by ``time_range``."""
     start_time, end_time = get_time_range(time_range)
     base_filter = and_(
@@ -701,11 +699,11 @@ async def get_cost_breakdown(db: Session, time_range: str) -> Dict[str, Any]:
 _CLOSURE_VERDICTS = text("""
     SELECT ci.case_id, ci.closure_category, ci.close_channel,
            ci.closed_at, ci.sampled_at, ci.evidence_opened,
-           t.run_id, t.workflow_id, t.disposition, t.confidence
+           t.run_id, t.workflow_id, t.disposition, t.confidence, t.step_score
     FROM case_closure_info ci
     JOIN cases c ON c.case_id = ci.case_id AND c.status = 'closed'
     JOIN LATERAL (
-        SELECT r.run_id, r.workflow_id,
+        SELECT r.run_id, r.workflow_id, r.step_score,
                e.payload->>'disposition' AS disposition,
                e.payload->>'confidence' AS confidence
         FROM workflow_runs r
@@ -736,6 +734,36 @@ _WILSON_Z = 1.959963984540054
 _REAL = {"malicious", "suspicious", "blocked_attempt"}
 _NOT_REAL = {"benign", "false_positive"}
 _CONFIDENCES = ("low", "medium", "high")
+# Step-score bands as stored (core.response.step_confidence): "none" is no factors
+# in force; unknown, none and unscored are counted apart from the three bands.
+_STEP_BANDS = ("high", "medium", "low", "unknown", "none", "unscored")
+_SCORED_STEPS = ("dismissal", "blocked_attempt")
+
+
+def _band_split() -> Dict[str, Dict[str, Any]]:
+    return {band: {"agreed": 0, "disagreed": 0} for band in _STEP_BANDS}
+
+
+def _stored_band(score: Any) -> str:
+    """The band stored on the run's score, never recomputed from its value."""
+    if not isinstance(score, dict) or score.get("unscored") or not score.get("band"):
+        return "unscored"
+    band = score["band"]
+    return band if band in _STEP_BANDS[:-1] else "unknown"
+
+
+def _step_band(score: Any, disposition: str) -> Tuple[Optional[str], str]:
+    """(step, band) of a scored close; step is None when neither the score nor the
+    disposition names one."""
+    from core.workflows.run_bridge_router import CLOSES
+
+    step = score.get("step") if isinstance(score, dict) else None
+    if not step:
+        close = CLOSES.get(disposition)
+        if close is None:
+            return None, "unscored"
+        step = close[2]
+    return step, _stored_band(score)
 
 
 def _agreement_tally() -> Dict[str, Any]:
@@ -761,6 +789,10 @@ def _agreement_tally() -> Dict[str, Any]:
             level: {"agreed": 0, "disagreed": 0}
             for level in (*_CONFIDENCES, "unstated")
         },
+        # Agreed and disagreed by the run's stored step and band; a close whose run
+        # names no step is no_step. Sums to agreed and disagreed above.
+        "by_step_score": {step: _band_split() for step in _SCORED_STEPS},
+        "no_step": {"agreed": 0, "disagreed": 0},
     }
 
 
@@ -795,6 +827,12 @@ def _finish(tally: Dict[str, Any]) -> None:
         bounds = _wilson(tally["false_closes"], answered)
         if bounds is not None:
             tally["wilson_low"], tally["wilson_high"] = bounds
+    for bands in tally["by_step_score"].values():
+        for cell in bands.values():
+            n = cell["agreed"] + cell["disagreed"]
+            cell["rate"] = round(cell["agreed"] / n, 4) if n else None
+            span = _wilson(cell["agreed"], n) or (None, None)
+            cell["wilson_low"], cell["wilson_high"] = span
 
 
 def _run_models(db: Session, run_ids: set) -> Dict[str, str]:
@@ -813,7 +851,7 @@ def _run_models(db: Session, run_ids: set) -> Dict[str, str]:
     }
 
 
-async def get_agent_agreement(
+def get_agent_agreement(
     db: Session, start_time: datetime, end_time: datetime
 ) -> Dict[str, Any]:
     # Shown to a person: closures of cases they may not read are not scored.
@@ -834,8 +872,10 @@ def step_score_tally(
     """Each workflow's scored steps in the window, from ``workflow_runs.step_score`` (#5276),
     keyed by the stored step (a row without one is an older dismissal).
 
-    ``bands``: scored runs by band, unscored as unknown. ``held_by_bar``
+    ``bands``: scored runs by stored band; ``none`` is no factors in force,
+    ``unscored`` a score that could not be worked out or carries no band. ``held_by_bar``
     and ``passed_bar``: those a bar held, and those that closed past one.
+    ``held_by_cap``: those a priority cap held (#5770).
     ``held_by_autonomy``: held by the tier, stop, the lock or a crown jewel.
     ``after_hold``: how each kind of hold's cases stand now: still open, or
     closed by a person as not real, real or neither, or closed by an agent.
@@ -865,20 +905,24 @@ def step_score_tally(
         tally = steps.setdefault(
             score.get("step") or "dismissal",
             {
-                "bands": {"high": 0, "medium": 0, "low": 0, "unknown": 0},
+                "bands": {band: 0 for band in _STEP_BANDS},
                 "held_by_bar": 0,
+                "held_by_cap": 0,
                 "passed_bar": 0,
                 "held_by_autonomy": 0,
-                "after_hold": {"bar": _after_hold(), "autonomy": _after_hold()},
+                "after_hold": {
+                    "bar": _after_hold(),
+                    "cap": _after_hold(),
+                    "autonomy": _after_hold(),
+                },
             },
         )
-        band = score.get("band") if score.get("band") in tally["bands"] else "unknown"
-        tally["bands"][band] += 1
+        tally["bands"][_stored_band(score)] += 1
         check = score.get("check")
         if check == "closed":
             tally["passed_bar"] += score.get("bar") is not None
             continue
-        kind = "bar" if check == "held_by_bar" else "autonomy"
+        kind = {"held_by_bar": "bar", "held_by_cap": "cap"}.get(check, "autonomy")
         tally[f"held_by_{kind}"] += 1
         if status != "closed":
             key = "open"
@@ -958,10 +1002,18 @@ def agent_agreement(
                 else:
                     key = "abstained"
             level = row.confidence if row.confidence in _CONFIDENCES else "unstated"
+            step, band = _step_band(
+                row.step_score, (row.disposition or "").strip().lower()
+            )
             for tally in tallies:
                 tally[key] += 1
                 if key in ("agreed", "disagreed"):
                     tally["by_confidence"][level][key] += 1
+                    if step is None:
+                        tally["no_step"][key] += 1
+                    else:
+                        split = tally["by_step_score"]
+                        split.setdefault(step, _band_split())[band][key] += 1
         if not _in_window(row.sampled_at, start_time, end_time):
             continue
         disposition = (row.disposition or "").strip().lower()

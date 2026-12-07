@@ -1,0 +1,37 @@
+# P-3.f · one soc-daemon scheduled task raises on every run while the scheduler
+# loop itself keeps going, so pipeline.daemon-component-failed and -hung stay
+# quiet. The scheduler counts consecutive failures per task and backs it off (60 s,
+# 120 s, 240 s ... up to the task's interval); /status scheduler.tasks carries the
+# count, which drops to 0 on the next success. Only a task's own raise counts: the
+# threat feed poll and the rule sync catch each feed's or repo's error themselves.
+# Lane 3: the task may call a vendor (threat feeds, rule repos) or Postgres
+# (cleanup, MFA coverage, the supervisory check), and which can't be told from the
+# count; the soc-daemon log names the error.
+apiVersion: medic.rules/v1
+kind: Rule
+id: pipeline.scheduled-task-failing
+title: A scheduled soc-daemon task keeps failing
+revision: 1
+fault: {class: pipeline, mode: P-3, causes: [P-3.f]}
+lane: 3
+detection: event
+signals:
+  failures: {sample: {signal: daemon_status.scheduler, key: consecutive_failures, by: [task]}}
+group_by: [task]
+when: {fn: latest, signal: failures, op: ">=", value: {param: min_failures}}
+for: 15m
+keep_firing_for: 10m
+params:
+  min_failures: {type: number, default: 1, min: 1, max: 50}
+advice:
+  summary: This scheduled soc-daemon task has failed on every run for at least 15 minutes. The scheduler retries it less often after each failure and the other tasks keep running.
+  fix: >-
+    Find the task named in this incident and read the soc-daemon log for its
+    "Scheduled task <name> failed" line, which carries the error. The threat feed
+    poll and the detection rules sync call outside services (TAXII feeds, rule
+    repositories): check the URL, credential and network from the Vigil host.
+    Cleanup, MFA coverage, the breached-password check, the supervisory check and
+    the hunt and gaps queueing write to Postgres: check the database is reachable
+    and migrated. If the cause isn't one of these, report it as a Vigil defect with
+    this incident and the soc-daemon log. The count clears on the task's next
+    successful run.

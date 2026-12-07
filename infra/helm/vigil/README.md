@@ -52,8 +52,8 @@ their image's revision. See [docs/upgrading.md](../../../docs/upgrading.md#helm)
 
 | Value | Default | |
 |---|---|---|
-| `upgrade.acknowledgeVersion` | `""` | Required on install and every upgrade: this release's version (`appVersion`). A value from an earlier upgrade refuses. |
-| `upgrade.acknowledgeReason` | `""` | Required: why there is no Vigil restore point. Helm takes no backup. |
+| `upgrade.acknowledgeVersion` | `""` | Required on install and every upgrade with backups off: this release's version (`appVersion`). A value from an earlier upgrade refuses. With backups on, a valid pair skips the restore point instead. |
+| `upgrade.acknowledgeReason` | `""` | Required with backups off: why there is no Vigil restore point. With backups on (`backups.destination.repo`) the upgrade takes one itself and needs no acknowledgement; a valid pair still overrides it and is recorded in `history.jsonl`. |
 | `upgrade.stopTimeoutSeconds` | `600` | How long the upgrade waits for the release's pods to stop. |
 | `upgrade.persistence.*` | 1Gi, cluster default class | `history.jsonl`, mounted on the upgrade Jobs only. Kept after `helm uninstall`. |
 | `upgrade.resources` | 100m / 256Mi requests | |
@@ -67,7 +67,8 @@ their image's revision. See [docs/upgrading.md](../../../docs/upgrading.md#helm)
   (weight 0) scales every Deployment and StatefulSet of the release except
   Postgres and Redis to 0, pauses KEDA, waits for the pods to go, ends leftover
   `vigil_app` sessions (a non-superuser owner needs `pg_signal_backend` for
-  that), and upgrades. Only that Job mounts a token, for a
+  that), takes the restore point when backups are on (see the values above),
+  and upgrades. Only that Job mounts a token, for a
   namespace Role that can scale and patch ScaledObjects. Nothing is
   cluster-scoped. Give `--timeout` enough time for the whole window.
 - **Hook leftovers.** The upgrade Jobs, ServiceAccount, Role, RoleBinding,
@@ -80,7 +81,53 @@ their image's revision. See [docs/upgrading.md](../../../docs/upgrading.md#helm)
 - **Network policies.** With `networkPolicies.enabled`, the upgrade Jobs reach
   the Kubernetes API through `medic.kubeApi.cidrs` and `medic.kubeApi.ports`,
   as Medic does. Set the CIDRs where `lookup` can't run (`helm template`, Argo
-  CD, Flux).
+  CD, Flux). With a network `backups.destination.repo` they also reach it
+  through `backups.egress`. With backups on they also reach Redis, and a hook
+  policy admits them to the in-chart Redis, for the restore below.
+- **Restore.** A failed upgrade that ran a revision leaves the workloads at 0 and
+  the snapshot id in the apply Job's log (`restore point <id>`). With backups on,
+  restore it with Vigil's own restore, then `helm rollback`: a one-shot Job
+  whose manifest and ordered steps are in
+  [docs/upgrading.md](../../../docs/upgrading.md#restoring-after-a-failed-upgrade-backups-on),
+  not a chart template. It uses the upgrade Jobs' labels (their policies admit
+  it), the State Directory without `backups.json`, the passphrase as a file, the
+  destination's credentials, Redis, and `JWT_SECRET_KEY` from the release's
+  Secret. `helm rollback` runs none of the upgrade hooks and takes no restore
+  point. On a chart-rendered Secret it also puts `secrets.jwtSecretKey` back;
+  the steps say what to do about that.
+
+## Scheduled backups
+
+Set `backups.destination.repo` to any restic repository and one pod runs
+`python -m core.backup run`: an encrypted snapshot of the database, the erasure
+list and the state locations every `intervalHours` (default 24), verified before
+it counts. Unset, nothing renders and the last-backup gauge and `/api/storage`
+line stay absent. Bifrost's data and `.env` are not in the pod (the manifest
+records them as skipped); your values file and Secrets are yours to keep.
+
+| Value | Default | |
+|---|---|---|
+| `backups.destination.repo` | `""` | The restic repository. Empty turns backups off. An absolute path is local; anything else (`s3:`, `rest:`) is a network destination. |
+| `backups.destination.volume` | `{}` | A volume spec mounted at a local `repo`. Never under `stateDirectory`. |
+| `backups.destination.passphraseSecret` | `""` | Key in `backups.existingSecret` holding the passphrase. Required. |
+| `backups.destination.env` | `{}` | restic variable → key in `backups.existingSecret`, e.g. `AWS_ACCESS_KEY_ID: AWS_ACCESS_KEY_ID`. |
+| `backups.destination.intervalHours`, `keepLast` | unset | Left out of `backups.json` when unset: 24 and 14. `keepLast` prunes local repositories only; remote retention is yours, by bucket rules. |
+| `backups.existingSecret` | `""` | The Secret you create (or External Secrets materialises). Required with `repo`. |
+| `backups.egress.*` | empty | `cidrs` and `ports` for a network destination, `podSelector` / `namespaceSelector` for an in-cluster one. Required with `networkPolicies.enabled` and a network destination, or the chart refuses to render. |
+| `backups.restorePointTimeoutSeconds` | `1800` | For the pre-upgrade restore point; the scheduler ignores it. |
+
+- Credentials are environment variables on the backup pod, not files. Keys must
+  be valid environment variable names.
+- The pod needs a ReadWriteMany `stateDirectory.volume`; the chart refuses the
+  default emptyDir. A ReadWriteOnce claim cannot be told apart and is not
+  supported.
+- The pod holds the database owner password and `JWT_SECRET_KEY` (the paired
+  wrapping-key snapshot needs it), mounts no Kubernetes token, and is admitted
+  to Postgres, not Redis, by the NetworkPolicy.
+- A repository on an in-cluster volume shares the cluster's failure.
+- The upgrade Jobs take the pre-upgrade restore point from the same repository
+  and need `backups.restorePointTimeoutSeconds` inside Helm's `--timeout`; see
+  [docs/upgrading.md](../../../docs/upgrading.md#gitops-and-the-time-an-upgrade-takes).
 
 ## Agent shell
 
@@ -116,8 +163,11 @@ the catalogue.
 
 `mcpRunner` (on by default) runs the catalog's MCP servers in their own pod,
 each under its own uid, and serves them on port 6991. The backend and daemon
-get `MCP_RUNNER_URL` and `MCP_RUNNER_TOKEN`; ingress to the runner is limited
-to those two pods when `networkPolicies.enabled` is set.
+get `MCP_RUNNER_URL` and `MCP_RUNNER_TOKEN`. Its NetworkPolicy renders whatever
+`networkPolicies.enabled` says: ingress from those two pods only, and egress to
+DNS and public addresses only (plus the EKS Pod Identity agent), so no server
+reaches Bifrost, the daemon or anything else in-cluster or on a private network.
+It needs a network plugin that enforces NetworkPolicy.
 
 | Value | Default | |
 |---|---|---|
@@ -125,6 +175,9 @@ to those two pods when `networkPolicies.enabled` is set.
 | `mcpRunner.image.*` | `<registry>/<namespace>-mcp-runner:<appVersion>` | Built from `infra/docker/Dockerfile.mcp-runner`. |
 | `mcpRunner.resources` | 100m / 256Mi requests | |
 | `mcpRunner.podSecurityContext`, `mcpRunner.securityContext` | root; `drop: [ALL]`, `add: [SETUID, SETGID, KILL]` | |
+| `mcpRunner.networkPolicy.extraEgress` | `[]` | Egress rules appended as-is, for a private destination an enabled server must reach (a SIEM, an egress proxy). |
+| `mcpRunner.networkPolicy.exceptCidrs`, `exceptCidrs6` | `[]` | Pod, Service or node ranges on public addresses, blocked in addition to the private ranges. |
+| `mcpRunner.networkPolicy.dns` | `kube-system`, `k8s-app: kube-dns` | Where the runner resolves names. NodeLocal DNSCache needs an `extraEgress` rule. |
 | `secrets.mcpRunnerToken` | generated | The runner's bearer, in `<fullname>-mcp-runner`. |
 | `detectionRules.volume` | unset | Volume for detection rule repositories: read-write on the backend, read-only on the runner, at `/home/vigil/security-detections`. |
 
@@ -221,6 +274,11 @@ headers or credential names, connects nothing until a person holding
 `integrations.install` accepts it (Settings, or
 `POST /api/config/sources/accept`); a removal applies at once.
 
+Without a declared directory, sources are added in Settings instead and kept
+in the same row. Mounting the directory later replaces those with its
+`sources/`, so export them first (or write a `sources/<name>.md` for each you
+keep) before you set `VIGIL_INTENT_DIR`.
+
 - **No restart.** The backend and the daemon re-read `sources.applied` every
   10 seconds and connect an accepted source themselves, with or without the
   MCP runner; nothing is launched for it. A pending change or a removal
@@ -255,6 +313,26 @@ daemon:
 secrets:
   existingSecret: vigil-secrets   # carries SOURCE_ACME_TOKEN beside the rest
 ```
+
+### Outside tools in `INTENT.md`
+
+The `tools` section of the declared `INTENT.md` spells each outside tool's
+effect class and binding, so a redeploy or a second install comes up with the
+same tool roles once a person accepts what loosens (Settings › Declared intent,
+or `POST /api/config/intent/accept`). Rules are in the repo's `INTENT.md`.
+
+```yaml
+tools:
+  acme:                       # sources/acme.md, or a catalogue server
+    lookup_user:
+      class: read
+      binding: {capability: identity_lookup}
+      definition_hash: 3f1c…  # required on a remote server's tool
+```
+
+A stricter class applies on the next poll; anything that widens waits for a
+person, and a console change that widens a managed tool answers 409 naming
+`INTENT.md` and the line.
 
 ### Skills in the declared directory
 

@@ -14,7 +14,11 @@ from typing import Optional
 from core.cases.assignee import owner_states
 from core.cases.combined_state import QueueItem
 from core.cases.linked_entities import finding_entities
-from core.findings.source_evidence import project_finding_source_evidence_for_list
+from core.findings.arrival_counts import range_window
+from core.findings.source_evidence import (
+    project_finding_source_evidence_for_list,
+    stored_rule_guide,
+)
 from core.findings.source_link import resolve_source_link
 from core.platform.demo_data_service import DemoDataService
 
@@ -109,6 +113,13 @@ def _when(finding: dict) -> Optional[datetime]:
     return parse_utc(finding.get("timestamp") or finding.get("created_at"))
 
 
+def in_window(when: Optional[datetime], window) -> bool:
+    """True when ``when`` falls in ``[start, end)``, or always when ``window`` is None."""
+    if window is None:
+        return True
+    return when is not None and window[0] <= when < window[1]
+
+
 def _noise(finding: dict) -> bool:
     return bool(finding.get("noise_marked") or finding.get("noise_marked_at"))
 
@@ -163,10 +174,10 @@ def overview_parts(
     findings: list[dict],
     cases: list[dict],
     *,
-    day,
+    window,
     feed_limit: int,
 ) -> dict:
-    """Arrivals, the day's states (every finding when ``day`` is None), and the feed.
+    """Arrivals, the states of findings created in ``window`` (every finding when None), and the feed.
 
     Agents and outcome nodes stay with Overview.
     """
@@ -175,7 +186,7 @@ def overview_parts(
     states = []
     for finding in findings:
         when = _when(finding)
-        if day is not None and (when is None or when.date() != day):
+        if not in_window(when, window):
             continue
         source = (
             finding.get("data_source")
@@ -258,6 +269,7 @@ def linked_findings(finding_ids: object, findings: list[dict]) -> list[dict]:
                     else None
                 ),
                 "entities": finding_entities(finding.get("entity_context")),
+                "rule_guide": stored_rule_guide(finding.get("entity_context")),
                 "source_link": resolve_source_link(
                     {
                         "evidence_links": finding.get("evidence_links") or [],
@@ -402,17 +414,14 @@ def case_queue(
         if isinstance(finding.get("finding_id"), str)
     }
     # Cases holding an alert from the span; None leaves the filter off.
+    window = None if alerts_from is None else range_window(alerts_from, now)
     alerts_from_ids = (
         None
         if alerts_from is None
         else {
             finding_id
             for finding_id, finding in findings_by_id.items()
-            if not _noise(finding)
-            and (
-                alerts_from == "all"
-                or ((when := _when(finding)) is not None and when.date() == now.date())
-            )
+            if not _noise(finding) and in_window(_when(finding), window)
         }
     )
     team_ids = set(teams) if teams else None

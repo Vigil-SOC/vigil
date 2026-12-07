@@ -44,7 +44,10 @@ export function clearSetupHidden(): string[] {
   return saveSetupHidden([])
 }
 
-/** Steps still to do: not done and not hidden with Not now. */
+/** Steps that are offered but never counted as setup left: the Finish setup chip and "N of M done" skip them. */
+export const OPTIONAL_STEPS = ['deployment_survey']
+
+/** Steps still to do: not done and not hidden with Not now. An optional step is never one. */
 export function openSetupSteps<T extends { id: string; done: boolean }>(steps: T[], hidden: string[]): T[] {
-  return steps.filter((step) => !step.done && !hidden.includes(step.id))
+  return steps.filter((step) => !step.done && !hidden.includes(step.id) && !OPTIONAL_STEPS.includes(step.id))
 }

@@ -1,16 +1,18 @@
 """The Helm side of ``python -m core.upgrade``: stop this release, then upgrade.
 
-``apply`` is the weight-0 pre-upgrade hook. It checks the acknowledgement,
-records the scale of every Deployment and StatefulSet of this release (not
-Postgres or Redis) and the KEDA pause annotation on their ScaledObjects, pauses
-KEDA, scales them to 0, waits until their pods are gone, terminates leftover
-``vigil_app`` sessions, and runs ``python -m core.upgrade``. On success it
+``apply`` is the weight-0 pre-upgrade hook. It checks the acknowledgement (not
+needed with backups on: it takes a restore point instead), records the scale of
+every Deployment and StatefulSet of this release (not Postgres or Redis) and the
+KEDA pause annotation on their ScaledObjects, pauses KEDA, scales them to 0,
+waits until their pods are gone, terminates leftover ``vigil_app`` sessions,
+takes the restore point and runs ``python -m core.upgrade``. On success it
 un-pauses KEDA and leaves the scaling to the upgraded manifests Helm applies
 next. On failure with ``alembic_version`` unchanged it restores what it
 recorded; once a revision has run it leaves everything at 0.
 
-``install`` is the post-install hook: the acknowledgement check and the
-upgrade command only. Nothing old is running, so nothing is scaled.
+``install`` is the post-install hook: the acknowledgement check (or the restore
+point, with backups on) and the upgrade command only. Nothing old is running,
+so nothing is scaled.
 
 The Kubernetes API is plain HTTPS with the pod's token: no client package.
 """
@@ -19,9 +21,11 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -39,6 +43,8 @@ KEDA_PAUSE = "autoscaling.keda.sh/paused-replicas"
 KEEP = ("postgres", "redis", "bifrost", "upgrade")
 KINDS = (("deployments", "Deployment"), ("statefulsets", "StatefulSet"))
 RECORD = "helm-scale.json"
+# core/backup/create.py SKIPPED_MESSAGE: the scheduler's snapshot holds the lock.
+SKIPPED = "skipped: a backup is already running"
 
 
 def say(msg: str) -> None:
@@ -321,9 +327,61 @@ def set_app_password() -> None:
     )
 
 
-def upgrade() -> int:
+def restore_point(upgrade_dir: Path) -> Optional[str]:
+    """``python -m core.backup pre-upgrade``: the snapshot id, None when none is due.
+
+    The CLI decides (a restart or a valid acknowledgement takes none). Bounded
+    by the restore-point timeout, the process group killed at the end of it. A
+    snapshot the scale-down stopped may leave the backup lock held for a moment:
+    that skip is waited out inside the same budget. Raises on any other failure.
+    """
+    timeout = float(os.environ["VIGIL_RESTORE_POINT_TIMEOUT"])
+    deadline = time.monotonic() + timeout
+    while True:
+        say("taking a restore point (python -m core.backup pre-upgrade)")
+        with tempfile.TemporaryFile("w+") as out:
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "core.backup", "pre-upgrade"],
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            try:
+                code = proc.wait(timeout=max(deadline - time.monotonic(), 0))
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                code = None
+            out.seek(0)
+            text = out.read()
+        print(text, end="", flush=True)
+        if code is None:
+            raise RuntimeError(
+                f"the restore point did not finish in {timeout:.0f}s "
+                "(backups.restorePointTimeoutSeconds)"
+            )
+        if code == 0:
+            point = upgrade_dir / "restore-point"
+            snapshot = point.read_text().strip() if point.is_file() else ""
+            say(f"restore point {snapshot}" if snapshot else "no restore point due")
+            return snapshot or None
+        if SKIPPED in text and time.monotonic() + 5 < deadline:
+            say("a scheduled backup holds the lock; waiting")
+            time.sleep(5)
+            continue
+        lines = text.strip().splitlines()
+        raise RuntimeError(
+            f"the restore point failed (exit {code}): "
+            f"{lines[-1] if lines else 'no output'}"
+        )
+
+
+def upgrade(point: Optional[str] = None) -> int:
     """``python -m core.upgrade`` with the acknowledgement, then the app password."""
-    code = subprocess.run([sys.executable, "-m", "core.upgrade"]).returncode
+    cmd = [sys.executable, "-m", "core.upgrade"]
+    if point:
+        cmd += ["--restore-point", point]
+    code = subprocess.run(cmd).returncode
     if code != 0:
         return code
     try:
@@ -337,7 +395,14 @@ def upgrade() -> int:
 # --- entry points ----------------------------------------------------------------
 
 
+def backups_on() -> bool:
+    """Set by the chart on the Jobs that take the restore point."""
+    return bool(os.environ.get("VIGIL_RESTORE_POINT_TIMEOUT"))
+
+
 def ack_error() -> Optional[str]:
+    if backups_on():
+        return None  # the restore point stands in for the acknowledgement
     expected = os.environ["VIGIL_CHART_APP_VERSION"]
     version = os.environ.get("VIGIL_UPGRADE_ACK_VERSION", "")
     if version != expected:
@@ -367,7 +432,17 @@ def apply() -> int:
         forget_record(upgrade_dir)
         return 1
 
-    code = upgrade()
+    point = None
+    if backups_on():
+        try:
+            point = restore_point(upgrade_dir)
+        except Exception as e:  # noqa: BLE001 - restored, then non-zero exit
+            say(f"ERROR before the upgrade ran: {e}")
+            restore(kube, record)
+            forget_record(upgrade_dir)
+            return 1
+
+    code = upgrade(point)
     if code == 0:
         unpause_keda(kube, record)
         forget_record(upgrade_dir)
@@ -385,10 +460,16 @@ def apply() -> int:
         return code
     forget_record(upgrade_dir)
     # KEDA stays paused too: un-paused, it would start the old pods now.
+    if point:  # the documented restore takes this id, never "latest"
+        how = (
+            f"Restore snapshot {point} (the restore point above) as "
+            "docs/upgrading.md describes under Helm, then run `helm rollback`."
+        )
+    else:
+        how = "Restore your own backup of the database, then run `helm rollback`."
     say(
         f"upgrade exited {code} after alembic_version moved from {before}: "
-        "workloads stay at 0. Restore your own backup of the database, then run "
-        "`helm rollback`. Scales before the upgrade: " + describe(record)
+        f"workloads stay at 0. {how} Scales before the upgrade: " + describe(record)
     )
     for so in record["keda"]:
         say(
@@ -401,7 +482,9 @@ def apply() -> int:
 
 def install() -> int:
     wait_for_db(float(os.environ.get("VIGIL_UPGRADE_DB_WAIT", "600")))
-    return upgrade()
+    # An empty database still needs a restore point (or the acknowledgement).
+    point = restore_point(Path(os.environ["VIGIL_UPGRADE_DIR"])) if backups_on() else None
+    return upgrade(point)
 
 
 def main(argv: list[str]) -> int:

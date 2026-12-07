@@ -44,7 +44,11 @@ _MEASURE = (
     "The words follow the agreement count over scored closes, with its range"
     f" from {MIN_JUDGED}. Under {MIN_JUDGED} scored closes nothing is judged."
     " A sampled false-close rate is not read here."
+    " Each step's bands are the step-score bands stored when each run ended."
 )
+_BAND_SAME_SIDE = "closes at this step and band where the investigation and the closure took the same side"
+_BANDS = ("high", "medium", "low")
+_APART = ("unknown", "none", "unscored")
 _NO_RUN = "No frozen Parallel Run was paired in this report."
 _SETS = (
     {"where": "This report", "cases": "Cases that name no readers"},
@@ -190,6 +194,8 @@ def _workflow(
         "unattributed": int((whole or {}).get("unattributed") or 0),
         "figure": figure,
     }
+    if tally:
+        out["step_bands"], out["no_step"] = _step_bands(tally, start, end)
     if tier == ACT:
         out.update(_held(entry))
     elif scored < MIN_JUDGED:
@@ -214,3 +220,26 @@ def _held(entry: Optional[dict]) -> dict[str, Any]:
             evidence.get("replay_started_at") if source == "replay" else None
         ),
     }
+
+
+def _step_bands(
+    tally: dict, start: datetime, end: datetime
+) -> tuple[dict[str, Any], int]:
+    """Per step, a figure per stored band and the counted-apart judged closes;
+    and the judged closes whose run named no step."""
+    out: dict[str, Any] = {}
+    for step, bands in (tally.get("by_step_score") or {}).items():
+        judged = {
+            band: (int(c.get("agreed") or 0), int(c.get("disagreed") or 0))
+            for band, c in bands.items()
+        }
+        out[step] = {
+            "bands": {
+                band: _figure(band, a, a + d, _BAND_SAME_SIDE, start, end)
+                for band in _BANDS
+                for a, d in [judged.get(band, (0, 0))]
+            },
+            "apart": {band: sum(judged.get(band, (0, 0))) for band in _APART},
+        }
+    no_step = tally.get("no_step") or {}
+    return out, int(no_step.get("agreed") or 0) + int(no_step.get("disagreed") or 0)

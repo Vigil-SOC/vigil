@@ -34,7 +34,13 @@ from core.auth.permissions import case_read_clause
 from core.daemon_config import OrchestratorConfig
 from core.federation.lag import source_collection_lag
 from core.findings.alert_outcomes import _cases_for, alert_group
-from core.findings.arrival_counts import arrivals_today_by_source, utc_day_bounds
+from core.findings.arrival_counts import (
+    Window,
+    arrivals_today_by_source,
+    range_window,
+    utc_day_bounds,
+    window_fields,
+)
 from core.findings.source_evidence import project_finding_source_evidence_for_list
 from core.findings.source_link import resolve_source_link
 from core.storage.connection import get_db_manager
@@ -65,6 +71,7 @@ RESTRICTED_LABEL = "Added to a restricted case"
 # What a non-reader of a row's restricted case is not shown (#4359).
 _CASE_FIELDS = ("case_id", "merged_into", "linked_case", "merge_note", "run_id")
 
+ARRIVAL_INFO_24H = "Findings created in the last 24 hours with this data source. The list is one row per alert."
 ARRIVAL_INFO_ALL = "Arrivals count every finding stored. The list is one row per alert."
 _TRUST_FLOOR_INFO = {
     "source": "Not recorded yet: Vigil keeps no per-source trust score.",
@@ -87,6 +94,21 @@ STRIP_INFO = {
     },
     "trust_floor": _TRUST_FLOOR_INFO,
 }
+STRIP_INFO_24H = {
+    "picked_up": {
+        "source": "Intake rows, all kinds, created in the last 24 hours. Alerts triage did not offer are left out.",
+        "calculation": "Rows that launched a workflow or merged into a case, divided by rows created in the last 24 hours.",
+    },
+    "waiting": {
+        "source": "Alerts that arrived in the last 24 hours and are waiting for triage.",
+        "calculation": STRIP_INFO["waiting"]["calculation"],
+    },
+    "cases_created_today": {
+        "source": "Intake rows launched in the last 24 hours that opened a case.",
+        "calculation": "The number of distinct cases across those rows.",
+    },
+    "trust_floor": _TRUST_FLOOR_INFO,
+}
 STRIP_INFO_ALL = {
     "picked_up": {
         "source": "Intake rows, all kinds, from any day. Alerts triage did not offer are left out.",
@@ -102,11 +124,18 @@ STRIP_INFO_ALL = {
     },
     "trust_floor": _TRUST_FLOOR_INFO,
 }
+_ARRIVAL_INFOS = {
+    "today": ARRIVAL_INFO,
+    "24h": ARRIVAL_INFO_24H,
+    "all": ARRIVAL_INFO_ALL,
+}
+_STRIP_INFOS = {"today": STRIP_INFO, "24h": STRIP_INFO_24H, "all": STRIP_INFO_ALL}
 
 _KIND_LABELS = {
     "detection": "Alert",
     "schedule": "Schedule",
     "human_ask": "Ask",
+    "case_review": "Review",
 }
 
 # One sentence each for the figures a row's breakdown does not have yet.
@@ -190,6 +219,8 @@ def _workflow(payload: dict, investigation_workflow: Optional[str]) -> str:
 
 
 _DOCUMENT_KEYS = {"human_ask": "document", "schedule": "hypothesis"}
+# Payload keys a row returns (#5772): services/daemon/processor.py DISMISS_PRECEDENT_KEY.
+_PUBLIC_PAYLOAD_KEYS = ("dismiss_precedent",)
 
 
 def _document_line(kind: str, payload: dict) -> Optional[str]:
@@ -218,11 +249,10 @@ def _ranking(row: dict, now: datetime, config: OrchestratorConfig) -> dict:
     }
 
 
-def _sources(day: Optional[date], now: datetime) -> list[dict]:
-    """Arrivals in range (all time when ``day`` is None) already keep enabled sources. Lag only annotates those."""
+def _sources(window: Window, now: datetime) -> list[dict]:
+    """Arrivals in ``window`` (all time when None) already keep enabled sources. Lag only annotates those."""
     arrivals = {
-        row["data_source"]: row["count"]
-        for row in arrivals_today_by_source(day, all_time=day is None)
+        row["data_source"]: row["count"] for row in arrivals_today_by_source(window)
     }
     lags = {row["source_id"]: row for row in source_collection_lag(now)}
     sources = []
@@ -239,27 +269,37 @@ def _sources(day: Optional[date], now: datetime) -> list[dict]:
     return sources
 
 
+# The source name of a row that is not an alert.
+_OTHER_SOURCES = {
+    "schedule": "Schedule",
+    "human_ask": "Ask",
+    "case_review": "Review",
+}
+
+
 def _finding_source(data_source):
     return func.coalesce(func.nullif(data_source, ""), literal(UNKNOWN_SOURCE))
 
 
 def _other_source():
-    """The source name of a schedule or ask row: it has no alert."""
+    """The source name of a schedule, ask or case review row: it has no alert of its own."""
     return case(
-        (IntakeTrigger.kind == "schedule", literal("Schedule")),
-        (IntakeTrigger.kind == "human_ask", literal("Ask")),
+        *(
+            (IntakeTrigger.kind == kind, literal(name))
+            for kind, name in _OTHER_SOURCES.items()
+        ),
         else_=literal(UNKNOWN_SOURCE),
     )
 
 
-def _rows(session, day: Optional[date]):
+def _rows(session, window: Window):
     """Every alert in range as one row, plus the schedule and ask rows.
 
     An alert's ``state`` comes from ``alert_group``. ``intake_id`` is its latest
     intake row, null when it has none: a queued row is always the latest, since
     only one may be queued per alert and a new row waits for the old to be decided.
     ``arrived_at`` is when the alert arrived (an Ask or schedule row's own
-    creation); with ``day`` set only rows that arrived that UTC day are kept.
+    creation); with ``window`` set only rows that arrived in it are kept.
     """
     newer = aliased(IntakeTrigger)
     alert = session.query(
@@ -269,8 +309,8 @@ def _rows(session, day: Optional[date]):
         Finding.created_at.label("arrived_at"),
         alert_group().label("grp"),
     )
-    if day is not None:
-        start, end = utc_day_bounds(day)
+    if window is not None:
+        start, end = window
         alert = alert.filter(Finding.created_at >= start, Finding.created_at < end)
     # OFFSET 0 keeps Postgres from inlining ``grp`` into each CASE and filter that
     # reads it, so the group (and its exclusion scan) is computed once per alert.
@@ -332,7 +372,7 @@ def _rows(session, day: Optional[date]):
         IntakeTrigger.decided_at,
         IntakeTrigger.created_at,
     ).filter(IntakeTrigger.kind != "detection")
-    if day is not None:
+    if window is not None:
         others = others.filter(
             IntakeTrigger.created_at >= start, IntakeTrigger.created_at < end
         )
@@ -353,6 +393,8 @@ def _filtered(
 
 # (intake_id, finding_id, state): an alert may have no intake row, and its state is the shared rule's.
 RowKey = tuple[Optional[int], Optional[str], str]
+# (kind, state, source, rows): one group of the triage rows.
+Group = tuple[str, str, str, int]
 
 
 def _page_keys(
@@ -363,27 +405,41 @@ def _page_keys(
     state: Optional[str],
     now: datetime,
     config: OrchestratorConfig,
+    groups: list[Group],
 ) -> tuple[list[RowKey], int]:
     """``(intake_id, finding_id, state)`` of the rows shown, in order, and how many rows match."""
-    matched = _filtered(
-        session.query(func.count()).select_from(rows), rows, kind, source, state
-    ).scalar()
+    # The filters are equalities on the grouped columns, so the grouped counts
+    # already hold how many rows match; counting again would read every row.
+    matching = [
+        (row_state, n)
+        for row_kind, row_state, row_source, n in groups
+        if (not kind or row_kind == kind)
+        and (not state or row_state == state)
+        and (not source or row_source == source)
+    ]
+    matched = sum(n for _, n in matching)
     # Every queued row, with only what rank_intake_row reads; never ORDER BY severity.
+    # Not read at all when the counts say no matching row is queued.
+    queued_rows = (
+        _filtered(
+            session.query(
+                rows.c.intake_id,
+                rows.c.kind,
+                rows.c.priority,
+                rows.c.created_at,
+                rows.c.finding_id,
+                rows.c.severity,
+            ).filter(rows.c.state == "queued"),
+            rows,
+            kind,
+            source,
+            state,
+        ).order_by(rows.c.intake_id)
+        if any(row_state == "queued" for row_state, _ in matching)
+        else ()
+    )
     queued = []
-    for row_id, row_kind, priority, created, finding_id, severity in _filtered(
-        session.query(
-            rows.c.intake_id,
-            rows.c.kind,
-            rows.c.priority,
-            rows.c.created_at,
-            rows.c.finding_id,
-            rows.c.severity,
-        ).filter(rows.c.state == "queued"),
-        rows,
-        kind,
-        source,
-        state,
-    ).order_by(rows.c.intake_id):
+    for row_id, row_kind, priority, created, finding_id, severity in queued_rows:
         row = {
             "id": row_id,
             "kind": row_kind,
@@ -598,9 +654,6 @@ def _hide_restricted(row: dict, hidden: set[str]) -> dict:
     return row
 
 
-_OTHER_SOURCES = {"schedule": "Schedule", "human_ask": "Ask"}
-
-
 def _finding_name(finding: Optional[dict]) -> str:
     data_source = (finding or {}).get("data_source")
     return (
@@ -635,6 +688,8 @@ def _merge_note(row, case_activities: list) -> Optional[str]:
         return None
     if row.reason == "finding_on_open_case":
         return "already on this case"
+    if row.reason == "storm":
+        return f"joined storm case {row.merged_into}"
     if row.reason != "entity_on_open_case":
         return None
     for activity in case_activities:
@@ -676,7 +731,8 @@ def _triage(finding: Optional[dict]) -> dict:
 
     ``done`` carries the saved severity, category, confidence and reasoning; a
     field triage did not give, or gave out of range, is null rather than a
-    default. ``failed`` is a recorded error with no saved result. ``none`` is no
+    default. ``failed`` is a recorded error with no saved result. ``skipped`` is
+    a storm member the daemon left untriaged for its storm case. ``none`` is no
     result at all: not triaged yet, or it arrived while triage was off.
     """
     enrichment = (finding or {}).get("ai_enrichment")
@@ -708,6 +764,13 @@ def _triage(finding: Optional[dict]) -> dict:
     error = enrichment.get("ai_triage_error")
     if isinstance(error, str) and error:
         return {"state": "failed", "error": error}
+    if enrichment.get("ai_triage_skipped") == "storm":
+        when = enrichment.get("ai_triage_skipped_at")
+        return {
+            "state": "skipped",
+            "reason": "storm",
+            "skipped_at": when if isinstance(when, str) else None,
+        }
     return {"state": "none"}
 
 
@@ -772,6 +835,10 @@ def _present(
         "run_id": row.get("run_id"),
         "merge_note": row.get("merge_note"),
         "reason": row.get("reason"),
+        # Only what the Triage breakdown reads: the precedent a dismissal was weighed on.
+        "payload": {
+            k: v for k, v in row["payload"].items() if k in _PUBLIC_PAYLOAD_KEYS
+        },
         "document": _document_line(kind, row["payload"]),
         "source_link": (
             resolve_source_link(finding, configs=link_configs)
@@ -791,15 +858,23 @@ def _present(
     }
 
 
-def _counts(session, rows) -> dict:
+def _groups(session, rows) -> list[Group]:
+    """Row counts by kind, state, and source: the one read every count comes from."""
+    return [
+        (kind, state, name, n)
+        for kind, state, name, n in session.query(
+            rows.c.kind, rows.c.state, rows.c.source, func.count()
+        ).group_by(rows.c.kind, rows.c.state, rows.c.source)
+    ]
+
+
+def _counts(groups: list[Group]) -> dict:
     """Every row by kind, source, and state, before filters and the cap."""
     kinds: dict[str, int] = {}
     sources: dict[str, int] = {}
     states: dict[str, int] = {}
     total = 0
-    for kind, state, name, n in session.query(
-        rows.c.kind, rows.c.state, rows.c.source, func.count()
-    ).group_by(rows.c.kind, rows.c.state, rows.c.source):
+    for kind, state, name, n in groups:
         total += n
         kinds[kind] = kinds.get(kind, 0) + n
         states[state] = states.get(state, 0) + n
@@ -807,8 +882,8 @@ def _counts(session, rows) -> dict:
     return {"total": total, "kind": kinds, "source": sources, "state": states}
 
 
-def _strip(session, rows, counts: dict, day: Optional[date]) -> dict:
-    """The strip for one UTC day, or every row when ``day`` is None."""
+def _strip(session, groups: list[Group], counts: dict, window: Window) -> dict:
+    """The strip for ``window``, or every row when it is None."""
     # A row the gate wrote down and never offered is not an offer it could pick up.
     picked = session.query(
         func.count(IntakeTrigger.id),
@@ -819,8 +894,8 @@ def _strip(session, rows, counts: dict, day: Optional[date]) -> dict:
         IntakeTrigger.case_id.isnot(None),
         IntakeTrigger.case_id != "",
     )
-    if day is not None:
-        start, end = utc_day_bounds(day)
+    if window is not None:
+        start, end = window
         picked = picked.filter(
             IntakeTrigger.created_at >= start, IntakeTrigger.created_at < end
         )
@@ -830,11 +905,8 @@ def _strip(session, rows, counts: dict, day: Optional[date]) -> dict:
     denominator, numerator = picked.one()
     cases = cases.scalar()
     # Alerts only, as Overview counts them; queued schedule and ask rows go in the sub-line.
-    waiting = (
-        session.query(func.count())
-        .select_from(rows)
-        .filter(rows.c.kind == "detection", rows.c.state == "queued")
-        .scalar()
+    waiting = sum(
+        n for kind, state, _, n in groups if kind == "detection" and state == "queued"
     )
     return {
         "picked_up": {
@@ -872,18 +944,20 @@ def _demo_triage(
     kind: Optional[str],
     source: Optional[str],
     state: Optional[str],
-    day: Optional[date],
+    range: str,
+    window: Window,
     now: datetime,
 ) -> dict:
     """One detection row per demo finding, in Overview's groups: dismissed, a linked case counts as launched, else not picked up.
 
-    With ``day`` set only findings that arrived that UTC day are rows.
+    With ``window`` set only findings that arrived in it are rows.
     """
     from core.findings.demo_reads import (
         _noise,
         _ord,
         _when,
         best_case_by_finding,
+        in_window,
         parse_utc,
     )
     from services.daemon.orchestrator import rank_intake_row
@@ -904,7 +978,7 @@ def _demo_triage(
             continue
         case = linked.get(finding_id)
         created = _when(finding)
-        if day is not None and (created is None or created.date() != day):
+        if window is not None and not in_window(created, window):
             continue
         decided = parse_utc(case.get("created_at")) if case else None
         view = _finding_view(finding)
@@ -946,17 +1020,14 @@ def _demo_triage(
         value = row.get(field)
         return value if isinstance(value, datetime) else None
 
-    # rows are already in range; under today a case also counts only when opened that day
+    # rows are already in range; a case also counts only when opened in the window
     launched_today = sum(1 for row in built if row["state"] in _PICKUP_STATES)
     cases_today = {
         row["case_id"]
         for row in built
         if row["state"] == "launched"
         and isinstance(row["case_id"], str)
-        and (
-            day is None
-            or ((stamp := _at(row, "decided_at")) is not None and stamp.date() == day)
-        )
+        and (window is None or in_window(_at(row, "decided_at"), window))
     }
     arrivals: dict[str, int] = {}
     for row in built:
@@ -1021,9 +1092,10 @@ def _demo_triage(
             }
             for name in sorted(arrivals)
         ],
-        "range": "today" if day is not None else "all",
-        "arrival_info": ARRIVAL_INFO if day is not None else ARRIVAL_INFO_ALL,
-        "strip_info": STRIP_INFO if day is not None else STRIP_INFO_ALL,
+        "range": range,
+        **window_fields(range, window),
+        "arrival_info": _ARRIVAL_INFOS[range],
+        "strip_info": _STRIP_INFOS[range],
         "breakdown_info": BREAKDOWN_INFO,
     }
 
@@ -1040,7 +1112,8 @@ def triage_payload(
     """Queued rows by ``rank_intake_row``, then decided rows newest first.
 
     ``range="today"`` keeps rows that arrived on ``day`` (the UTC day by
-    default); ``"all"`` keeps every row.
+    default), ``"24h"`` rows from the 24 hours before ``now``, and ``"all"``
+    every row. One window bounds every count.
     """
     if now is None:
         now = utcnow()
@@ -1048,7 +1121,7 @@ def triage_payload(
         now = now.replace(tzinfo=None)
     if day is None:
         day = now.date()
-    bound: Optional[date] = None if range == "all" else day
+    window = utc_day_bounds(day) if range == "today" else range_window(range, now)
     from core.config import is_demo_mode
 
     if is_demo_mode():
@@ -1056,17 +1129,27 @@ def triage_payload(
 
         findings, cases = load_demo()
         return _demo_triage(
-            findings, cases, kind=kind, source=source, state=state, day=bound, now=now
+            findings,
+            cases,
+            kind=kind,
+            source=source,
+            state=state,
+            range=range,
+            window=window,
+            now=now,
         )
     config = OrchestratorConfig()
     with get_db_manager().session_scope() as session:
         # One snapshot for every read: a row claimed between the queued and
         # decided queries would otherwise be listed twice.
         session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-        rows = _rows(session, bound)
-        counts = _counts(session, rows)
-        strip = _strip(session, rows, counts, bound)
-        keys, matched = _page_keys(session, rows, kind, source, state, now, config)
+        rows = _rows(session, window)
+        groups = _groups(session, rows)
+        counts = _counts(groups)
+        strip = _strip(session, groups, counts, window)
+        keys, matched = _page_keys(
+            session, rows, kind, source, state, now, config, groups
+        )
         shown, findings, workflows, case_ids = _load(session, keys)
     link_configs: dict[str, dict[str, str]] = {}
     presented = []
@@ -1085,9 +1168,10 @@ def triage_payload(
         "matched": matched,
         "strip": strip,
         "counts": counts,
-        "sources": _sources(bound, now),
+        "sources": _sources(window, now),
         "range": range,
-        "arrival_info": ARRIVAL_INFO if bound else ARRIVAL_INFO_ALL,
-        "strip_info": STRIP_INFO if bound else STRIP_INFO_ALL,
+        **window_fields(range, window),
+        "arrival_info": _ARRIVAL_INFOS[range],
+        "strip_info": _STRIP_INFOS[range],
         "breakdown_info": BREAKDOWN_INFO,
     }

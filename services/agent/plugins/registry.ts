@@ -31,7 +31,7 @@ export function pluginFor(id: string, root: string = ROOT, skills: string = SKIL
 // An operator's manifest, carried on a job or a check request rather than read from
 // the tree. Carried skills first: the first match by name wins, and the run should use
 // the body it journaled, not a bundled one an upgrade may since have changed. Never cached.
-export const OPERATOR_MANIFEST = "<operator manifest>";
+export const OPERATOR_MANIFEST = "the agent file";
 
 export function operatorPlugin(text: unknown, carried: unknown): PluginManifest {
   if (typeof text !== "string" || text.trim() === "") throw new SpecError(`${OPERATOR_MANIFEST} must be non-empty YAML text`);
@@ -77,13 +77,18 @@ export function parsePlugin(text: string, available: readonly SkillSpec[], where
   const id = text_(raw, "id", where);
   // An operator's id may never shadow a built-in one, nor be taken for one.
   if (options.operator === true && !/^custom-[a-z0-9][a-z0-9_-]*$/.test(id)) {
-    throw new SpecError(`${where}: id ${id} must start with custom- followed by lowercase letters, digits, - or _`);
+    throw new SpecError(`its id ${id} must start with custom- followed by lowercase letters, digits, - or _`);
   }
   const declared = strings(raw["skills"] ?? [], `${where}: skills`);
-  const skills = declared.map((name) => {
+  // An operator's skill that is missing or held was left off the job: the run goes
+  // without it and names it as a blind spot. Saving such a manifest is refused Python-side.
+  const missing_skills: string[] = [];
+  const skills = declared.flatMap((name) => {
     const found = available.find((skill) => skill.name === name);
-    if (found === undefined) throw new SpecError(`${where} lists skill ${name}, which ${options.operator === true ? "is neither carried with it nor bundled" : "has no SKILL.md"}`);
-    return found;
+    if (found !== undefined) return [found];
+    if (options.operator !== true) throw new SpecError(`${where} lists skill ${name}, which has no SKILL.md`);
+    missing_skills.push(name);
+    return [];
   });
 
   const conclusion = conclusionOf(raw["conclusion"], where);
@@ -140,6 +145,7 @@ export function parsePlugin(text: string, available: readonly SkillSpec[], where
     needs,
     ...(optional.length === 0 ? {} : { optional }),
     skills,
+    ...(missing_skills.length === 0 ? {} : { missing_skills }),
     conclusion,
     ...(guard === undefined ? {} : { guard }),
     ...(escalation_guard === undefined ? {} : { escalation_guard }),
@@ -182,12 +188,13 @@ function conclusionOf(value: unknown, where: string): ConclusionSpec {
   const summary_field = text_(raw, "summary_field", `${where}: conclusion`);
   const citations_field = raw["citations_field"] === undefined ? undefined : text_(raw, "citations_field", `${where}: conclusion`);
   const open_questions_field = raw["open_questions_field"] === undefined ? undefined : text_(raw, "open_questions_field", `${where}: conclusion`);
+  const guide_field = raw["guide_field"] === undefined ? undefined : text_(raw, "guide_field", `${where}: conclusion`);
   const confidence_field = raw["confidence_field"] === undefined ? undefined : text_(raw, "confidence_field", `${where}: conclusion`);
   const disposition_field = raw["disposition_field"] === undefined ? undefined : text_(raw, "disposition_field", `${where}: conclusion`);
   const title_field = raw["title_field"] === undefined ? undefined : text_(raw, "title_field", `${where}: conclusion`);
   const proposals_field = raw["proposals_field"] === undefined ? undefined : text_(raw, "proposals_field", `${where}: conclusion`);
   // A field the schema never asks for is one the run can never fill.
-  for (const field of [summary_field, citations_field, open_questions_field, confidence_field, disposition_field, title_field, proposals_field]) {
+  for (const field of [summary_field, citations_field, open_questions_field, guide_field, confidence_field, disposition_field, title_field, proposals_field]) {
     if (field !== undefined && !(field in properties)) throw new SpecError(`${where}: conclusion names ${field}, which the schema does not declare`);
   }
   if (confidence_field !== undefined) {
@@ -208,6 +215,7 @@ function conclusionOf(value: unknown, where: string): ConclusionSpec {
     summary_field,
     ...(citations_field === undefined ? {} : { citations_field }),
     ...(open_questions_field === undefined ? {} : { open_questions_field }),
+    ...(guide_field === undefined ? {} : { guide_field }),
     ...(confidence_field === undefined ? {} : { confidence_field }),
     ...(disposition_field === undefined ? {} : { disposition_field }),
     ...(title_field === undefined ? {} : { title_field }),
@@ -295,4 +303,38 @@ function strings(value: unknown, where: string): string[] {
     throw new SpecError(`${where} must be a list of non-empty strings`);
   }
   return value as string[];
+}
+
+// How an operator's guards compare with the plugin it was copied from: one sentence a
+// person reads per way it is looser or different, none when it holds every check.
+export function guardChanges(plugin: PluginManifest, base: PluginManifest): string[] {
+  if (!isStructured(plugin.conclusion)) return ["It ends in prose, so it can't close a case."];
+  if (plugin.conclusion.disposition_field === undefined) return ["Its answer has no disposition field, so it can't close a case."];
+  return [
+    ...compareGuard("Its check on a harmless call", plugin.guard, base.guard),
+    ...compareGuard("Its check on an alarm (escalation_guard)", plugin.escalation_guard, base.escalation_guard),
+  ];
+}
+
+function compareGuard(what: string, mine: GuardSpec | undefined, theirs: GuardSpec | undefined): string[] {
+  if (theirs === undefined) return [];
+  if (mine === undefined) return [`${what} is removed: investigate holds ${theirs.guarded.join(", ")} for a second look, and this agent holds none.`];
+  const lines: string[] = [];
+  if (mine.field !== theirs.field) lines.push(`${what} reads ${mine.field} rather than investigate's ${theirs.field}.`);
+  const dropped = theirs.guarded.filter((one) => !mine.guarded.includes(one));
+  if (dropped.length > 0) lines.push(`${what} no longer holds ${dropped.join(", ")} for a second look, as investigate does.`);
+  if (mine.fallback !== theirs.fallback) lines.push(`${what} falls back to ${mine.fallback} where investigate falls back to ${theirs.fallback}.`);
+  const fewer = (key: "min_sources" | "min_hypotheses", one: string, many: string): void => {
+    const want = theirs[key];
+    if (want === undefined) return;
+    const have = mine[key];
+    if (have === undefined) lines.push(`${what} sets no minimum of ${many}; investigate asks for ${want}.`);
+    else if (have < want) lines.push(`${what} asks for ${have} ${have === 1 ? one : many} where investigate asks for ${want}.`);
+  };
+  fewer("min_sources", "independent source", "independent sources");
+  fewer("min_hypotheses", "hypothesis", "hypotheses");
+  const counted = (theirs.uncounted ?? []).filter((one) => !(mine.uncounted ?? []).includes(one));
+  if (counted.length > 0) lines.push(`${what} counts ${counted.join(", ")} as a source, which investigate leaves uncounted.`);
+  if (mine.reviewer_prompt.trim() !== theirs.reviewer_prompt.trim()) lines.push(`${what} gives the reviewer instructions that differ from investigate's: changed, read it.`);
+  return lines;
 }

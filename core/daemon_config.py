@@ -10,7 +10,7 @@ from typing import Dict, List
 
 from core.config import get_settings
 from core.ingestion.kafka_config import KafkaConfig, apply_kafka_settings
-from core.intent import INTENT_FIELDS
+from core.intent import INTENT_FIELDS, NUMERIC_KEYS
 from core.response.config import (  # ResponseConfig re-exported for DaemonConfig
     ResponseConfig,
     applied_intent,
@@ -23,8 +23,6 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class PollingConfig:
-    splunk_interval: int = 300  # 5 minutes
-    crowdstrike_interval: int = 60  # 1 minute
     webhook_enabled: bool = True
     webhook_port: int = 8081
     webhook_token: str = ""  # required bearer for /ingest; empty = fail closed
@@ -33,6 +31,8 @@ class PollingConfig:
 @dataclass
 class ProcessingConfig:
     auto_triage_enabled: bool = True
+    # Wilson lower bound of people's "not real" a triage dismissal needs (#5772).
+    dismiss_precedent: float = 0.5
     auto_enrich_enabled: bool = True
     max_concurrent_tasks: int = 5
     triage_timeout: int = 60  # seconds
@@ -87,6 +87,7 @@ class CeilingConfig:
     confidence_proven_detection: bool = False
     confidence_detector_score: bool = False
     confidence_seen_before: bool = False
+    confidence_rule_guide: bool = False
 
 
 @dataclass
@@ -101,6 +102,9 @@ class OrchestratorConfig:
     stale_threshold: int = 300
     workdir_base: str = "data/investigations"
     dry_run: bool = False
+    # Findings of one detection per UTC hour that launch alone; past it they
+    # share a storm case. 0 turns storms off.
+    storm_threshold: int = 20
     # How long a queued trigger may wait, the last-quarter promotion
     # window, and the queued depth that warrants one human signal.
     # Constants, not settings: one policy, not an operator dial.
@@ -122,7 +126,8 @@ def _overlay_applied_intent(config: "DaemonConfig") -> None:
     managed = set(applied.get("keys") or {}) - set(applied.get("pending") or [])
     for f in INTENT_FIELDS:
         if f.key in values and f.key.split(".")[0] in ("triage", "enrich"):
-            setattr(config.processing, f.path.split(".")[1], bool(values[f.key]))
+            cast = float if f.key in NUMERIC_KEYS else bool
+            setattr(config.processing, f.path.split(".")[1], cast(values[f.key]))
         if f.key in managed:
             config.sources[f.path] = "declared"
         elif f.key in values:
@@ -163,13 +168,12 @@ class DaemonConfig:
 
         config.log_level = settings.daemon_log_level
 
-        config.polling.splunk_interval = settings.daemon_splunk_poll_interval
-        config.polling.crowdstrike_interval = settings.daemon_crowdstrike_poll_interval
         config.polling.webhook_enabled = settings.daemon_webhook_enabled
         config.polling.webhook_port = settings.daemon_webhook_port
         config.polling.webhook_token = get_secret("DAEMON_WEBHOOK_TOKEN") or ""
 
         config.processing.auto_triage_enabled = settings.daemon_auto_triage
+        config.processing.dismiss_precedent = settings.daemon_triage_dismiss_precedent
         config.processing.auto_enrich_enabled = settings.daemon_auto_enrich
         config.processing.triage_timeout = settings.daemon_triage_timeout
         config.processing.enrich_max_inflight = settings.daemon_enrich_max_inflight

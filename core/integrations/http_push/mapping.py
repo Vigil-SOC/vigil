@@ -1,0 +1,91 @@
+"""A pushed post, through its source's field map, to a finding.
+
+The map builds a contract-1 feed record and the HTTP feed's own
+``feed_finding`` turns it into the finding, so both kinds share one shape.
+Nothing the map does not name is kept, and the raw body is not stored.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime, timezone
+from typing import Any, Dict, Mapping, Optional
+
+from core.federation.adapters._base import parse_alert_time
+from core.integrations.http_feed.adapter import feed_finding
+from core.integrations.http_push.fields import PATH_FIELDS, SEVERITIES, resolve_path
+
+LIST_KEYS = ("agents", "users", "src_ips", "hostnames")
+LIST_MAX = 100
+VALUE_MAX = 512
+
+
+class Unmapped(ValueError):
+    """The post cannot become a finding through this map."""
+
+
+def _text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    raise Unmapped("not text or a number")
+
+
+def _canonical_id(post: Any) -> str:
+    raw = json.dumps(post, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def to_finding(
+    post: Any,
+    config: Mapping[str, Any],
+    instance: Optional[str],
+    data_source: str,
+    received_at: datetime,
+) -> Dict[str, Any]:
+    """The finding for one post, or :class:`Unmapped`."""
+    if not isinstance(post, dict):
+        raise Unmapped("not a JSON object")
+    paths = {to: config.get(f) for f, to in PATH_FIELDS.items() if config.get(f)}
+
+    def at(key: str) -> Any:
+        try:
+            return resolve_path(post, paths[key])
+        except KeyError as e:
+            raise Unmapped(f"{key} path does not resolve") from e
+
+    # No id mapped: the canonical body's digest, so a retried post dedupes.
+    rec: Dict[str, Any] = {
+        "id": _text(at("id")) if "id" in paths else _canonical_id(post)
+    }
+    if "timestamp" in paths:
+        ts = parse_alert_time(at("timestamp"))
+        if ts is None:
+            raise Unmapped("time does not parse")
+    else:
+        ts = received_at
+    rec["timestamp"] = ts.replace(tzinfo=timezone.utc).isoformat()
+    for key in ("title", "description"):
+        if key in paths:
+            rec[key] = _text(at(key))
+    if "severity" in paths:
+        # A vendor's own word (HoneyMCP's "warning") is stored as none, not dropped.
+        sev = at("severity")
+        rec["severity"] = (
+            sev.lower() if isinstance(sev, str) and sev.lower() in SEVERITIES else None
+        )
+    context: Dict[str, Any] = {}
+    for key in LIST_KEYS:
+        if key in paths:
+            raw = at(key)
+            values = raw if isinstance(raw, list) else [raw]  # a string is one item
+            kept = [_text(v).strip()[:VALUE_MAX] for v in values if v is not None]
+            if kept := [v for v in kept if v][:LIST_MAX]:
+                context[key] = kept
+    rec["entity_context"] = context
+    finding = feed_finding(rec, "push-", instance, data_source)
+    if finding is None:
+        raise Unmapped("breaks the feed contract")
+    return finding

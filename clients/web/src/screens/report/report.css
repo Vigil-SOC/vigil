@@ -114,6 +114,7 @@
 }
 
 .d1-compare { color: var(--tx1); }
+.d1-statement { margin: 0; }
 
 .d1-row a {
   color: var(--ac);
@@ -344,4 +345,11 @@
   overflow-wrap: anywhere;
   max-height: 240px;
   overflow: auto;
+}
+
+.d1-code {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--tx0);
+  overflow-wrap: anywhere;
 }

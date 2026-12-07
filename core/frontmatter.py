@@ -93,6 +93,20 @@ def frontmatter_alias_line(content: str) -> Optional[int]:
     return None
 
 
+def frontmatter_anchor_line(content: str) -> Optional[int]:
+    """Document line of the first YAML anchor (``&name``), used or not, or None."""
+    match = _FRONTMATTER_RE.match(content)
+    if not match:
+        return None
+    try:
+        for event in yaml.parse(match.group(1)):
+            if getattr(event, "anchor", None):
+                return _first_line(content, match) + event.start_mark.line
+    except yaml.YAMLError:
+        return None
+    return None
+
+
 def frontmatter_key_lines(content: str) -> Dict[str, int]:
     """Dotted key path -> 1-based document line, for nested mapping keys.
 

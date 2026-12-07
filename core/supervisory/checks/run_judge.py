@@ -124,6 +124,7 @@ _ENGINE_ROLE = "code"
 _OWN_TOOLS = (
     "propose_hypothesis",
     "link_evidence",
+    "join_evidence",
     "open_question",
     "load_skill",
     "conclude",

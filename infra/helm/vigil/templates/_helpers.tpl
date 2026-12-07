@@ -538,3 +538,33 @@ pre-created one and the chart then renders none (templates/bifrost-secret.yaml).
       name: {{ include "vigil.bifrost.auth.secretName" . }}
       key: {{ include "vigil.bifrost.auth.secretKey" . }}
 {{- end -}}
+
+{{/*
+Scheduled backups (backups.*). On only when a destination repository is named.
+*/}}
+{{- define "vigil.backups.enabled" -}}
+{{- if .Values.backups.destination.repo -}}true{{- end -}}
+{{- end -}}
+
+{{- define "vigil.backups.fullname" -}}
+{{- printf "%s-backup" (include "vigil.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{/* Not a local path: needs a network route out, so a rule with policies on. */}}
+{{- define "vigil.backups.networkDestination" -}}
+{{- if not (hasPrefix "/" .Values.backups.destination.repo) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+backups.json as core/backup/schedule.py reads it: a one-element list. The two
+optional counts are left out when unset, so their defaults stay in schedule.py.
+Defined once: the release ConfigMap and the weight -20 hook copy both use it.
+*/}}
+{{- define "vigil.backups.json" -}}
+{{- $d := .Values.backups.destination -}}
+{{- $e := dict "name" ($d.name | default "default") "repo" $d.repo "passphrase_secret" (required "backups.destination.passphraseSecret is required: the key in backups.existingSecret that holds the repository passphrase" $d.passphraseSecret) "default" true -}}
+{{- if $d.env }}{{- $_ := set $e "env" $d.env }}{{- end -}}
+{{- if $d.intervalHours }}{{- $_ := set $e "interval_hours" (int $d.intervalHours) }}{{- end -}}
+{{- if $d.keepLast }}{{- $_ := set $e "keep_last" (int $d.keepLast) }}{{- end -}}
+{{- list $e | toJson -}}
+{{- end -}}

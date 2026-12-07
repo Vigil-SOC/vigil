@@ -83,6 +83,12 @@ _ENV_VAR_OVERRIDES: Mapping[str, Mapping[str, str]] = {
     # rather than CROWDSTRIKE_*. Match the upstream so secrets saved
     # via the Settings UI flow straight into the MCP server.
     "crowdstrike": {"client_secret": "FALCON_CLIENT_SECRET"},
+    # google-secops-mcp reads CHRONICLE_*, not GCP_SECOPS_*.
+    "gcp-secops": {
+        "project_id": "CHRONICLE_PROJECT_ID",
+        "customer_id": "CHRONICLE_CUSTOMER_ID",
+        "region": "CHRONICLE_REGION",
+    },
     # mcp-config.json's PagerDuty server reads ${PAGERDUTY_API_KEY},
     # not PAGERDUTY_API_TOKEN.
     "pagerduty": {"api_token": "PAGERDUTY_API_KEY"},
@@ -126,6 +132,7 @@ PROXY_SUPPORTED: frozenset[str] = frozenset(
     {
         "splunk",
         "elastic-siem",
+        "http-feed",
         "opensearch",
         "misp",
         "wazuh",
@@ -432,6 +439,47 @@ def _trust_widened(
     return proxy(stored_config) != proxy(new_config)
 
 
+def destination_moved(
+    integration_id: str,
+    stored_config: Mapping[str, object],
+    new_config: Mapping[str, object],
+    *,
+    cleared: bool = False,
+) -> bool:
+    """Whether ``new_config`` moves where the integration's credentials go: a
+    destination field differs from the stored one, or TLS trust is loosened.
+    With ``cleared``, a stored destination ``new_config`` leaves out is one too
+    (a declared file replaces the settings; the resolver then reads the env).
+
+    One test for the Settings save and the declared ``integrations/`` applier.
+    """
+    # A destination held as a secret (splunk-mcp's url) is compared with the
+    # stored value, so retyping the same one is not a move and a new one is.
+    secrets = secret_fields_for(integration_id)
+    stored = {
+        **stored_config,
+        **{
+            f: get_secret(env)
+            for f, env in secrets.items()
+            if _DESTINATION_KEY.search(f)
+        },
+    }
+    return (
+        _trust_widened(stored_config, new_config)
+        or any(
+            _DESTINATION_KEY.search(key)
+            and (value or key not in secrets)  # a blank secret keeps the stored one
+            and not _same_destination(stored.get(key), value)
+            for key, value in new_config.items()
+        )
+        or cleared
+        and any(
+            _DESTINATION_KEY.search(key) and value and key not in new_config
+            for key, value in stored_config.items()
+        )
+    )
+
+
 def credentials_to_resupply(
     integration_id: str,
     stored_config: Mapping[str, object],
@@ -446,27 +494,10 @@ def credentials_to_resupply(
     ``new_config``; the names of those that are not are returned. Loosening
     TLS trust (see ``_trust_widened``) counts as a move.
     """
-    # A destination held as a secret (splunk-mcp's url) is compared with the
-    # stored value, so retyping the same one is not a move and a new one is.
-    secrets = secret_fields_for(integration_id)
-    stored = {
-        **stored_config,
-        **{
-            f: get_secret(env)
-            for f, env in secrets.items()
-            if _DESTINATION_KEY.search(f)
-        },
-    }
-    moved = _trust_widened(stored_config, new_config) or any(
-        _DESTINATION_KEY.search(key)
-        and (value or key not in secrets)  # a blank secret keeps the stored one
-        and not _same_destination(stored.get(key), value)
-        for key, value in new_config.items()
-    )
-    if not moved:
+    if not destination_moved(integration_id, stored_config, new_config):
         return []
     return [
         field
-        for field, env_key in secrets.items()
+        for field, env_key in secret_fields_for(integration_id).items()
         if get_secret(env_key) and not new_config.get(field)
     ]

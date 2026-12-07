@@ -31,6 +31,7 @@ LEGACY_POLLED = {
     "splunk": "splunk",
     "crowdstrike": "crowdstrike",
     "opensearch": "opensearch",
+    "http-feed": "http-feed",
     **{v: k for k, v in FEDERATION_INTEGRATION.items()},
 }
 

@@ -432,8 +432,8 @@ class WatcherAdd(BaseModel):
     """Add watcher to case."""
 
     user_id: str
-    # Keys are restricted to WATCHER_NOTIFICATION_TYPES: notify_watchers reads
-    # this map with ``prefs.get(notification_type, True)``, so any other key is
+    # Keys are restricted to WATCHER_NOTIFICATION_TYPES: senders read this map
+    # with ``prefs.get(notification_type, True)``, so any other key is
     # stored and never consulted. Accepting one silently told the caller they
     # had suppressed a notification they will still receive. See #553.
     notification_preferences: Optional[Dict[str, bool]] = None

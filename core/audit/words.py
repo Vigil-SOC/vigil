@@ -33,6 +33,8 @@ def _readers(ids: Any, teams: Any = None) -> str:
 
 
 def _config(p: Mapping[str, Any]) -> str:
+    if p.get("config_key") == "declared.export":  # a read: nothing changed (#5813)
+        return "Exported the settings as a declared directory"
     verb = {"create": "Added", "delete": "Removed"}.get(str(p.get("verb")), "Changed")
     key = p.get("config_key") or p.get("config_type")
     return f"{verb} setting {key}" if key else f"{verb} a setting"

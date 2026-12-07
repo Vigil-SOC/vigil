@@ -40,7 +40,7 @@ export interface TechniqueRefusal {
 }
 
 // An active id comes back as the catalogue spells it; anything else as a refusal,
-// worded as core/detections/gaps.py _not_active_reason words it. This is the only
+// worded as core/threat_intel/mitre_lookup.py not_active_reason words it. This is the only
 // TypeScript copy of that rule. A suggestion is never put in place of the cited id.
 export function checkTechnique(cited: string): { technique: string } | TechniqueRefusal {
   const { version, techniques: attack, atlas } = catalogue();

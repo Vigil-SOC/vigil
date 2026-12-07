@@ -3,12 +3,15 @@
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/Vigil-SOC/vigil)](https://github.com/Vigil-SOC/vigil/releases/latest)
 [![CI/CD Pipeline](https://github.com/Vigil-SOC/vigil/actions/workflows/ci-cd.yml/badge.svg)](https://github.com/Vigil-SOC/vigil/actions/workflows/ci-cd.yml)
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-blue.svg)](.python-version)
+[![Discord](https://img.shields.io/badge/Discord-Join_the_community-5865F2?logo=discord&logoColor=white)](https://discord.gg/nVprk5uHGq)
+[![GitHub Stars](https://img.shields.io/github/stars/Vigil-SOC/vigil?style=social)](https://github.com/Vigil-SOC/vigil/stargazers)
 
 Vigil is an open source, agentic AI SOC released under Apache 2.0. Your playbooks are plain-text Markdown files, your agent logic is readable code, and your integrations use an open standard ([MCP](https://modelcontextprotocol.io/)). It is a capability you own, not a black box you rent.
 
 Vigil runs on its own: a local clone, Docker, and any supported LLM provider (a local Ollama model works). [LogLM](https://www.deeptempo.ai/platform), DeepTempo's cybersecurity foundation model for [behavioral anomaly detection](https://www.deeptempo.ai/learning-center/behavioral-anomaly-detection), is an optional MCP integration you enable in Settings, not a prerequisite. Docs and community: [vigilsoc.org](https://vigilsoc.org).
 
-**Vigil is GA.** Stable releases and a daily beta of `main` are published on the [releases page](https://github.com/Vigil-SOC/vigil/releases/latest). We believe it is the first AI SOC built for a human *on* the loop rather than *in* it.
+**Vigil is GA.** Stable releases and a daily beta of `main` are published on the [releases page](https://github.com/Vigil-SOC/vigil/releases/latest). We believe it is the first AI SOC built for a human *on* the loop rather than *in* it: what some call an *autonomous* SOC, as distinct from a merely agentic one.
 
 The project draws on the founders' experience building [StackStorm](https://github.com/StackStorm/st2) and supporting teams, including Netflix, that used it to reach high levels of automation carefully. One lesson carries through: the system can only demote its own autonomy, and only humans can promote it. Vigil checks projected cost and confidence before acting, and asks a human when either looks off.
 
@@ -217,6 +220,9 @@ Core services come from `.vigil-autostart` (or `$AUTOSTART_SERVICES`), defaultin
 | Frontend | http://localhost:6988 |
 | API | http://localhost:6987 |
 | API docs | http://localhost:6987/docs |
+| Grafana (`--with grafana` or `--all`) | http://localhost:3001 |
+
+Grafana's login is the user `admin` and the `GRAFANA_PASSWORD` in `.env`, which `./start.sh` fills with a random value before Grafana's first start. Grafana keeps that password from its first start, so editing `.env` alone changes nothing later; see "Change the Grafana password" under Run with Docker.
 
 ### Shutdown
 
@@ -290,6 +296,13 @@ docker compose --env-file .env -f infra/docker/docker-compose.yml [--profile dae
 ```
 
 This needs Docker Compose v2.6.1 or newer (the standalone `docker-compose` v1 can't build these secrets).
+
+**Change the Grafana password.** With the `observability` profile, Grafana's login is the user `admin` and `GRAFANA_PASSWORD` in `.env`. An empty value makes the `grafana` container exit with a message naming `./start.sh` instead of starting with Grafana's stock `admin` / `admin`; the other services are unaffected. Grafana stores the password on its first start, and an `.env` copied from an older `env.example` may still hold `GRAFANA_PASSWORD="admin"` for a Grafana that already ran, so editing `.env` alone changes nothing. With Grafana running, change the stored value, then set the same value in `.env`:
+
+```bash
+docker exec deeptempo-grafana grafana cli admin reset-admin-password '<new value>'
+# then set GRAFANA_PASSWORD="<new value>" in .env
+```
 
 On the host, `./start.sh -d` also runs the daemon (`services/daemon/main.py`), or run it alone against a running stack with `python services/daemon/main.py`.
 

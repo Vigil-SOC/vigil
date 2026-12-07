@@ -191,12 +191,17 @@ services:
       - redis_data:/data
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD is empty - start the stack with ./start.sh, which mints it}
-    # sh -c so the password is read from the environment, not written into the
-    # command line that `docker inspect` and `ps` show.
+    # The password goes to redis-server as config on stdin (`-`), never as an
+    # argument: an expanded --requirepass would sit in redis-server's
+    # /proc/<pid>/cmdline, which every host user can read, until Redis retitles
+    # itself. printf is a shell builtin; sed only sees the escape expression.
     command:
       - sh
       - -c
-      - exec redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD"
+      - |
+        exec redis-server - --appendonly yes --maxmemory 512mb --maxmemory-policy noeviction <<EOF
+        requirepass "$$(printf '%s' "$$REDIS_PASSWORD" | sed 's/[\\"]/\\&/g')"
+        EOF
     healthcheck:
       # REDISCLI_AUTH is redis-cli's own way to take the password without argv.
       test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
@@ -505,9 +510,6 @@ services:
       MCP_RUNNER_URL: http://mcp-runner:6991
       MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:-}
       MCP_RUNNER_TOKEN_FILE: /run/vigil/mcp-runner/token
-      # Polling intervals (seconds)
-      DAEMON_SPLUNK_POLL_INTERVAL: ${DAEMON_SPLUNK_POLL_INTERVAL:-300}
-      DAEMON_CROWDSTRIKE_POLL_INTERVAL: ${DAEMON_CROWDSTRIKE_POLL_INTERVAL:-60}
       # Response
       DAEMON_DRY_RUN: ${DAEMON_DRY_RUN:-false}
       # Notifications
@@ -1148,6 +1150,12 @@ services:
   # and stop servers here; none runs in their containers.
   # Holds no app secret, no ~/.vigil and no POSTGRES_*, and is on mcp-network
   # only, so it cannot resolve postgres or redis.
+  # Every server shares its network, and mcp-network and the Docker host lead to
+  # the daemon's listeners and to Bifrost (host.docker.internal on Docker
+  # Desktop). So the runner filters its servers' egress (services/mcp_runner/
+  # egress.py): loopback (DNS) and public addresses only, plus what
+  # MCP_RUNNER_EGRESS_ALLOW names, and the proxy and AWS credential endpoint set
+  # below. It refuses to start when it cannot apply the rules.
   mcp-runner:
     # Built by mcp-runner-token; never pulled (see backend).
     image: ${VIGIL_MCP_RUNNER_IMAGE:-vigil-mcp-runner:local}
@@ -1158,6 +1166,11 @@ services:
       MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:-}
       MCP_RUNNER_TOKEN_FILE: /run/vigil/mcp-runner/token
       PYTHONUNBUFFERED: "1"
+      MCP_RUNNER_EGRESS_FILTER: "1"
+      # Private hosts or CIDRs servers may reach, comma-separated; names are
+      # re-resolved each time a server starts. elasticsearch: the elastic
+      # profile's, on mcp-network. Add e.g. a SIEM on your LAN (10.0.0.15).
+      MCP_RUNNER_EGRESS_ALLOW: ${MCP_RUNNER_EGRESS_ALLOW:-elasticsearch}
       # Inspecting-proxy CA. Pass-through; bind-mount the PEM (see x-agent-env).
       SSL_CERT_FILE:
       REQUESTS_CA_BUNDLE:
@@ -1192,10 +1205,11 @@ services:
       AWS_DEFAULT_REGION:
     # Root with only what setpriv and the supervisor need: SETUID/SETGID to drop
     # each child to its uid, KILL to stop a child running under another uid
-    # (stdio_client kills the process group). No CHOWN: the per-server HOME dirs
+    # (stdio_client kills the process group), NET_ADMIN for the egress filter
+    # in its own network namespace (children start with no capabilities). No CHOWN: the per-server HOME dirs
     # are created and chowned at image build (Dockerfile.mcp-runner).
     cap_drop: [ALL]
-    cap_add: [SETUID, SETGID, KILL]
+    cap_add: [SETUID, SETGID, KILL, NET_ADMIN]
     # A stop kills the server's process group; grandchildren (npx -> node) are
     # re-parented to PID 1, which must reap them.
     init: true
@@ -1304,13 +1318,20 @@ services:
     environment:
       # dc() in scripts/lib.sh fills an empty GRAFANA_PASSWORD in .env. Grafana
       # stores it on first start; later changes need `grafana cli admin
-      # reset-admin-password`.
-      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
+      # reset-admin-password`. No default: Grafana ignores an empty override
+      # and would start with its own admin/admin, so the entrypoint refuses.
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-}
       - GF_AUTH_ANONYMOUS_ENABLED=true
       - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
       # Grafana ships with its Content Security Policy off; anonymous viewing
       # makes any XSS reachable without an account, so turn it on.
       - GF_SECURITY_CONTENT_SECURITY_POLICY=true
+    # Not "${GRAFANA_PASSWORD:?}", which would stop every compose command. Exits
+    # once (no restart policy) instead of starting with the stock login.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'if [ -z "$$GF_SECURITY_ADMIN_PASSWORD" ]; then echo "grafana: GRAFANA_PASSWORD is empty - run ./start.sh once, which sets it in .env" >&2; exit 1; fi; exec /run.sh'
     volumes:
       - grafana_data:/var/lib/grafana
       - ./grafana/dashboards:/etc/grafana/provisioning/dashboards:ro

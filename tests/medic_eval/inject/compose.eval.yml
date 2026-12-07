@@ -132,7 +132,7 @@ services:
     environment: !override
       STUB_ROLE: bifrost
 
-  # The Elastic the daemon polls (I-3, I-4.b): no alerts unless a cell writes
+  # The Elastic the daemon polls (I-3): no alerts unless a cell writes
   # /tmp/elastic-hits.json, and it logs every request.
   siem-stub:
     image: python:3.12-slim

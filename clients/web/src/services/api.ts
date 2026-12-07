@@ -369,7 +369,7 @@ export const casesApi = {
     needs_you?: boolean
     working?: boolean
     closed_by?: 'agent' | 'person' | 'draw'
-    alerts_from?: 'today' | 'all'
+    alerts_from?: CountRange
     kind?: string
     /** Owning-team ids. Repeated as `team=`. Omitted returns every readable case. */
     team?: string[]
@@ -690,8 +690,14 @@ export const agentsApi = {
   getAvailableTools: () => api.get('/agents/custom/_meta/tools'),
   // any agent, built-in or custom, with its prompt
   getAgent: (agent_id: string) => api.get(`/agents/agents/${agent_id}`),
-  // a built-in is never mutated; a fork stores it as a manifest under custom-<id>
-  forkAgent: (source_agent_id: string) => api.post<AgentManifest>(`/agents/${source_agent_id}/fork`),
+  // investigate's manifest under the first free custom-investigate[-n]; stores nothing
+  starterManifest: () => api.get<{ id: string; manifest: string }>('/agents/custom/_starter'),
+  // the check a save runs, each refusal and note a sentence to show as it is; stores nothing
+  checkManifest: (manifest: string) =>
+    api.post<{ ok: boolean; refusals: string[]; notes: string[] }>('/agents/custom/check', { manifest }),
+  // an unsaved manifest run on one case or one finding, never both; files nothing on it
+  tryManifest: (manifest: string, target: { case_id: string } | { finding_id: string }) =>
+    api.post<{ run_id: string }>('/agents/custom/try', { manifest, ...target }),
   // a draft manifest, checked as a PUT would be; a refused draft is a 422 with the reason
   generateManifest: (data: { description: string; current_draft?: string | null; feedback?: string }) =>
     api.post<{ manifest: string }>('/agents/custom/generate', data, { timeout: LLM_TIMEOUT }),
@@ -699,8 +705,74 @@ export const agentsApi = {
   // Operator agents are manifests (/api/v1/agents): read, PUT whole, delete.
   listManifests: () => api.get<Schema<'AgentManifestListResponse'>>('/v1/agents'),
   getManifest: (agent_id: string) => api.get<AgentManifest>(`/v1/agents/${agent_id}`),
-  putManifest: (agent_id: string, manifest: string) => api.put<AgentManifest>(`/v1/agents/${agent_id}`, { manifest }),
+  putManifest: (agent_id: string, manifest: string) => api.put<Schema<'AgentManifestSaveResponse'>>(`/v1/agents/${agent_id}`, { manifest }),
   deleteManifest: (agent_id: string) => api.delete(`/v1/agents/${agent_id}`),
+
+  // A custom agent's alert route (#5773): read, its place in the order, a preview, and the two switches.
+  // The server types these replies as plain dicts, so their shapes are written out below.
+  getRoute: (agent_id: string) => api.get<AgentRoute>(`/agents/custom/${agent_id}/route`),
+  listRoutes: () => api.get<{ routes: AgentRoute[] }>('/agents/custom/routes'),
+  // no rules sent, so the saved route is the one tried; stores nothing
+  previewRoute: (agent_id: string, days: number) =>
+    api.post<RoutePreview>(`/agents/custom/${agent_id}/route/preview`, { days } satisfies Schema<'RoutePreviewBody'>, { timeout: LLM_TIMEOUT }),
+  switchRoute: (agent_id: string, on: boolean) =>
+    api.put<AgentRoute>(`/agents/custom/${agent_id}/route/on`, { on } satisfies Schema<'RouteSwitch'>),
+  setTakeCritical: (agent_id: string, take_critical: boolean) =>
+    api.put<AgentRoute>(`/agents/custom/${agent_id}/route/take-critical`, { take_critical } satisfies Schema<'RouteCritical'>),
+}
+
+/** One stored route, as core/workflows/agent_routes.normalize writes it. */
+export interface AgentRoute {
+  agent_id: string
+  on: boolean
+  sources: string[]
+  techniques: string[]
+  severities: string[]
+  title_words: string[]
+  take_critical: boolean
+  command: string | null
+}
+
+/** One matching finding in a preview: who wins it, and where it actually went. */
+export interface RoutePreviewFinding {
+  finding_id: string
+  title: string | null
+  severity: string | null
+  data_source: string | null
+  created_at: string | null
+  critical_or_containment: boolean
+  taken: boolean
+  winner: string | null
+  also_matching: string[]
+  skipped: string[]
+  /** investigation, case_review, nowhere, or a sentence such as "joined an open case with no review" */
+  went?: string
+  case_id?: string | null
+  workflow_id?: string | null
+  investigation_id?: string
+  review_id?: number
+  review_state?: string
+  intake_state?: string | null
+}
+
+/** POST /agents/custom/{id}/route/preview (core/workflows/route_preview.py). */
+export interface RoutePreview {
+  agent_id: string
+  days: number
+  since: string
+  route: AgentRoute
+  saved: boolean
+  position: number
+  matched: number
+  taken: number
+  won: number
+  critical_or_containment: { count: number; taken: number; take_critical: boolean }
+  no_severity: number
+  other_routes: { agent_id: string; matches: number; wins: number }[]
+  findings: RoutePreviewFinding[]
+  findings_shown: number
+  check_notes: string[] | null
+  check_unavailable: string | null
 }
 
 export type AgentManifest = Schema<'AgentManifestResponse'>
@@ -826,13 +898,24 @@ export const configApi = {
   getSite: () => api.get<Schema<'SiteContextResponse'>>('/config/site'),
   // The open site proposal (#5229): its folder as a .tar.gz, its discard, and a refresh by the site agent (#5259).
   getSiteProposalArchive: () => api.get<Blob>('/config/site/proposal/archive', { responseType: 'blob' }),
+  // The install's effective settings as a declared directory (.tar.gz, #5813).
+  getDeclaredExport: () => api.get<Blob>('/config/declared/export', { responseType: 'blob' }),
   discardSiteProposal: (reason: string) =>
     api.post<Schema<'SiteProposalResponse'>>('/config/site/proposal/discard', { reason }),
+  applySiteProposal: () => api.post<Schema<'SiteProposalResponse'>>('/config/site/proposal/apply'),
   refreshSiteProposal: () => api.post<{ status: string; message: string }>('/config/site/proposal/refresh'),
   // Declared remote MCP sources (#5304): read, and a person's accept of the pending ones
   getSources: () => api.get<DeclaredSources>('/config/sources'),
   acceptSources: (data: Schema<'SourcesAcceptBody'>) =>
     api.post<DeclaredSources>('/config/sources/accept', data),
+  /** add or change a console source (no declared directory); a null header keeps its template */
+  putSource: (name: string, data: Schema<'ConsoleSourceBody'>) =>
+    api.put<DeclaredSources>(`/config/sources/${encodeURIComponent(name)}`, data),
+  deleteSource: (name: string) => api.delete<DeclaredSources>(`/config/sources/${encodeURIComponent(name)}`),
+  // Declared shipped integrations (#5812): read, and a person's accept of the pending ones
+  getDeclaredIntegrations: () => api.get<DeclaredIntegrations>('/config/integrations/declared'),
+  acceptIntegrations: (data: Schema<'IntegrationsAcceptBody'>) =>
+    api.post<DeclaredIntegrations>('/config/integrations/accept', data),
   // A person's accept of the applied revision's pending loosenings (#5069)
   acceptIntent: (data: Schema<'IntentAcceptBody'>) =>
     api.post<Schema<'IntentReportResponse'>>('/config/intent/accept', data),
@@ -846,6 +929,7 @@ export const configApi = {
     max_total_hourly_cost: number
     loop_interval: number
     stale_threshold: number
+    storm_threshold: number
     workdir_base: string
   }) => {
     // GET also carries profiles, defaults and bounds; none are stored
@@ -1132,6 +1216,22 @@ export interface AgreementTally {
   false_close_rate: number | null
   wilson_low: number | null
   wilson_high: number | null
+  /** Agreed and disagreed by the run's stored step, then stored band; sums with no_step to agreed + disagreed. */
+  by_step_score?: Record<string, Record<StepBand, BandAgreement>>
+  /** Agreed and disagreed whose run named no step. */
+  no_step?: { agreed: number; disagreed: number }
+}
+
+/** A stored step-score band: none is no factors in force; unknown, none and unscored are counted apart. */
+export type StepBand = 'high' | 'medium' | 'low' | 'unknown' | 'none' | 'unscored'
+
+/** One band's judged closes, with the server's rate and 95% Wilson range (null with none judged). */
+export interface BandAgreement {
+  agreed: number
+  disagreed: number
+  rate: number | null
+  wilson_low: number | null
+  wilson_high: number | null
 }
 
 /** One model's tally within a workflow: the model its investigate runs' spend recorded. */
@@ -1159,11 +1259,13 @@ export interface AfterHold {
 
 /** One workflow's scored runs of one step in the window, from workflow_runs.step_score (#5276). */
 export interface StepScoreTally {
-  bands: { high: number; medium: number; low: number; unknown: number }
+  bands: Record<StepBand, number>
   held_by_bar: number
+  /** Held by the workflow's priority cap (#5770). */
+  held_by_cap: number
   passed_bar: number
   held_by_autonomy: number
-  after_hold: { bar: AfterHold; autonomy: AfterHold }
+  after_hold: { bar: AfterHold; cap: AfterHold; autonomy: AfterHold }
 }
 
 export interface AgentAgreement {
@@ -1174,14 +1276,14 @@ export interface AgentAgreement {
 }
 
 export const analyticsApi = {
-  /** The agent_agreement block of GET /analytics; the route returns an untyped dict, so only this part is typed. */
+  /** GET /analytics/agreement; the route returns an untyped dict, so the block is typed here. */
   getAgreement: (timeRange: '24h' | '7d' | '30d' | 'all' = '30d') =>
     api
-      .get<{ agent_agreement?: Partial<AgentAgreement> }>('/analytics', { params: { time_range: timeRange } })
+      .get<Partial<AgentAgreement>>('/analytics/agreement', { params: { time_range: timeRange } })
       .then((res): AgentAgreement => ({
-        overall: res.data.agent_agreement?.overall,
-        by_workflow: res.data.agent_agreement?.by_workflow ?? [],
-        step_scores: res.data.agent_agreement?.step_scores ?? {},
+        overall: res.data.overall,
+        by_workflow: res.data.by_workflow ?? [],
+        step_scores: res.data.step_scores ?? {},
       })),
 }
 
@@ -1547,6 +1649,7 @@ export interface EngagementStep {
   technique_id?: string
   hostname?: string
   address?: string
+  subject?: string
   campaign?: string
   parent?: string
   agent?: string
@@ -2167,16 +2270,34 @@ interface HuntDocument {
   condensed: boolean
 }
 
-export type InsiderLeads = Required<Schema<'InsiderLeadsBody'>>
+export type LeadList = Required<Schema<'LeadListBody'>>
+/** The insider list at the top level; the decoy list, of the same shape, under ``decoy`` (#5872). */
+export type InsiderLeads = LeadList & { decoy: LeadList }
+export type LeadOutcome = 'proven' | 'disproven' | 'inconclusive' | 'handed_off' | 'running' | 'none'
+/** What one source or rule name yielded, read as the caller (#5874). Only ``counted`` and
+ *  ``no_leads`` carry numbers; ``not_shown_to_you`` is never a zero. */
+export type LeadYieldRow = { by: 'source' | 'rule_name'; value: string } & (
+  | { shown: 'not_shown_to_you' }
+  | {
+      shown: 'counted' | 'no_leads'
+      leads: { opened: number; joined: number }
+      outcomes: Record<LeadOutcome, number>
+      changed: number
+      not_starts: { count: number; recent: { finding_id: string | null; reason: string; at: string | null }[] }
+    }
+)
+export type InsiderLeadsRead = InsiderLeads & { lead_yield: Record<'insider' | 'decoy', LeadYieldRow[]> }
 
 export const workflowApi = {
   listAll: () => api.get('/workflows'),
+  /** The command bar's command names: the built-ins, and each custom agent's command that can run. */
+  commands: () => api.get<{ builtin: string[]; agents: { name: string; agent_id: string; agent_name: string }[] }>('/commands'),
   get: (id: string) => api.get(`/workflows/${id}`),
   /** Who runs it, its model, what it may do, where it stops and pauses; a hunt kind adds capabilities and pricing. */
   preflight: (id: string) => api.get(`/workflows/${id}/preflight`),
-  /** The insider lead list: which findings count as leads, and who reads the cases they open (#4778). */
-  insiderLeads: () => api.get<InsiderLeads>('/workflows/threat-hunt/insider-leads'),
-  /** Replaces the list. Adding anything needs a person's own session; a refusal carries its reason. */
+  /** The lead list, insider and decoy: which findings count as leads, who reads the cases they open, and what each entry yielded (#4778, #5872, #5874). */
+  insiderLeads: () => api.get<InsiderLeadsRead>('/workflows/threat-hunt/insider-leads'),
+  /** Replaces both kinds, checked before either is written. Adding anything needs a person's own session; a refusal carries its reason. */
   setInsiderLeads: (body: InsiderLeads) => api.put<InsiderLeads>('/workflows/threat-hunt/insider-leads', body),
   /** Turns a workflow on or off. A 409 carries the reason it cannot be turned off. */
   setEnabled: (id: string, enabled: boolean) => api.put(`/workflows/${id}/enabled`, { enabled }),
@@ -2208,10 +2329,11 @@ export const workflowApi = {
   // with a `proposal` body execute() accepts as-is. Never starts anything.
   checkCoverage: (body: { report?: string; entity_keys?: string[]; techniques?: string[] }) =>
     api.post('/workflows/threat-hunt/coverage', body, { timeout: LLM_TIMEOUT }),
-  // Read-only: a hunt on the data movement of each account the finding names, as an
-  // execute body on a restricted case. 400 with the reason when it names no account.
+  // Read-only: an execute body on a restricted case, of the kind the lead list puts the finding
+  // on: each account's data movement, or for a decoy finding the agent or account that read it.
+  // 400 with the reason when it names no key its kind can hunt.
   leadProposal: (findingId: string) =>
-    api.get<{ accounts: string[]; proposal: { hypothesis: string; hypothesis_subjects: Record<string, string[]>; approve_hypotheses?: boolean; restricted?: boolean; finding_id: string } }>(
+    api.get<{ accounts?: string[]; kind?: 'decoy'; by?: string; value?: string; subjects?: string[]; proposal: { hypothesis: string; hypothesis_subjects: Record<string, string[]>; approve_hypotheses?: boolean; restricted?: boolean; finding_id: string } }>(
       '/workflows/threat-hunt/lead-proposal', { params: { finding_id: findingId } }),
 
   // persisted to workflow_runs, so History lists past runs without retrieving
@@ -2524,7 +2646,10 @@ export type IntegrationHealthState =
 /** GET /api/config/sources (core/sources.py sources_view); the schema leaves the body untyped. Never a value. */
 export interface DeclaredSources {
   directory: string | null
+  /** true only when a declared directory is applied */
   declared: boolean
+  /** console: Settings adds, changes and removes sources; directory: sources/ does */
+  owner: 'console' | 'directory'
   revision: string | null
   hash: string | null
   /** none, ok, rejected or degraded */
@@ -2539,7 +2664,8 @@ export interface DeclaredSource {
   name: string
   /** source-<name>: its credentials' integration id and its Integration Health row */
   integration_id: string
-  file: string
+  /** null for a source added in Settings */
+  file: string | null
   url: string
   /** header names only */
   headers: string[]
@@ -2559,6 +2685,44 @@ export interface DeclaredSource {
     credentials_removed?: string[]
   } | null
   accepted: { hash: string; revision: string; by_name: string; at: string } | null
+}
+
+/** GET /api/config/integrations/declared (core/integrations/declared.py integrations_view). Never a credential value. */
+export interface DeclaredIntegrations {
+  directory: string | null
+  declared: boolean
+  revision: string | null
+  hash: string | null
+  /** none, ok, rejected or degraded */
+  state: string
+  reason: string
+  applied_at: string | null
+  rejected: { revision: string; file: string; line: number | null; reason: string } | null
+  integrations: DeclaredIntegration[]
+}
+
+export interface DeclaredIntegration {
+  id: string
+  file: string
+  line: number
+  enabled: boolean
+  /** null: the file leaves the saved settings as they are */
+  fields: Record<string, string | number | boolean> | null
+  instance_of: string | null
+  /** MCP servers whose switch follows `enabled` */
+  servers: string[]
+  status: 'applied' | 'pending' | 'skipped'
+  why: string | null
+  pending: {
+    kind: 'new' | 'changed'
+    enabled_from: boolean | null
+    enabled_to: boolean
+    fields: { field: string; from: unknown; to: unknown }[]
+    /** store keys the accept deletes */
+    credentials_deleted: string[]
+  } | null
+  not_copied: string | null
+  accepted: { revision: string; by_name: string; at: string } | null
 }
 
 /** One source from GET /api/integration-health. `record` is not read: state, reason and since are the judgement. */
@@ -2582,7 +2746,7 @@ export interface IntegrationHealthRecord {
   /** returned − stored − filtered − dropped; negative is an accounting error */
   duplicate_window: number | null
   dropped_total: number
-  /** What a collector read from the source itself; OpenCTI only (services/api/opencti_facts.py). */
+  /** What a collector read from the source itself: OpenCTI (services/api/opencti_facts.py) or a metrics endpoint (services/api/metrics_facts.py). */
   facts?: SourceFacts | null
   [key: string]: unknown
 }
@@ -2591,12 +2755,14 @@ export interface SourceFacts {
   collected_at: string
   /** the collector's interval: older than two of these and the facts are unknown */
   interval_seconds: number
-  version: string | null
-  newest_intel_at: string | null
-  queue_messages_total: number | null
-  connectors: { name: string; active: boolean; queue_messages: number }[] | null
+  version?: string | null
+  newest_intel_at?: string | null
+  queue_messages_total?: number | null
+  connectors?: { name: string; active: boolean; queue_messages: number }[] | null
   /** facts the token could not read, each with a plain reason */
-  missing: { fact: string; reason: string }[]
+  missing?: { fact: string; reason: string }[]
+  /** a metrics endpoint's kept samples; value is null for NaN or infinity */
+  samples?: { name: string; labels: Record<string, string>; value: number | null }[]
 }
 
 export interface IntegrationHealthResponse {
@@ -2755,12 +2921,15 @@ export interface OverviewFeedItem {
   noise_marked: boolean
 }
 
-/** The span Overview and Triage count over: the UTC day, or every row. */
-export type CountRange = 'today' | 'all'
+/** The span Overview and Triage count over: the last 24 hours, the UTC day, or every row. */
+export type CountRange = '24h' | 'today' | 'all'
 
 export interface OverviewPayload {
   day: string
   range: CountRange
+  /** ISO UTC bounds of a `24h` window; absent for the others */
+  window_start?: string
+  window_end?: string
   empty: boolean
   arrivals: OverviewArrival[]
   outcomes: OverviewOutcome[]
@@ -2777,7 +2946,7 @@ export interface OverviewPayload {
 }
 
 export const overviewApi = {
-  get: (range: CountRange = 'today') =>
+  get: (range: CountRange = '24h') =>
     api.get<OverviewPayload>('/overview', { params: { range } }),
   alert: (findingId: string) =>
     api.get<OverviewFeedItem>(`/overview/alerts/${encodeURIComponent(findingId)}`),
@@ -2792,6 +2961,8 @@ export type TriageRaisedBy =
       revision: string | null
       selector: string
       key: string
+      // set when a declared dependency or administrator of the crown jewel raised it (#5839)
+      relation?: 'depends_on' | 'administered_by'
     }
   | { source: 'enrichment'; criticality: 'critical' }
 
@@ -2818,6 +2989,8 @@ export interface TriageRow {
   merge_note: string | null
   /** Why a not-picked-up alert was not picked up, when its latest intake row says. */
   reason: string | null
+  /** What the row's decision rested on; only keys the breakdown reads. */
+  payload?: { dismiss_precedent?: DismissPrecedent }
   document: string | null
   source_link: string | null
   source_evidence: Record<string, unknown> | null
@@ -2830,6 +3003,16 @@ export interface TriageRow {
   finding_id: string | null
   created_at: string | null
   decided_at: string | null
+}
+
+/** People's precedent a triage dismissal was weighed on (#5772); `error` when it could not be read. */
+export interface DismissPrecedent {
+  kind?: { kind: 'rule'; rule_id: string | number; name: string | null } | { kind: 'title'; source: string; title: string | null } | null
+  analyst?: number
+  false_person?: number
+  bound?: number
+  threshold: number
+  error?: string
 }
 
 export interface ThreatIntelCheck {
@@ -2849,6 +3032,8 @@ export type TriageVerdict =
     }
   | { state: 'failed'; error: string }
   | { state: 'none' }
+  /** Not triaged on purpose: a storm member while AutoOps was on (#5778). */
+  | { state: 'skipped'; reason: 'storm'; skipped_at: string | null }
 
 export interface TriageSource {
   data_source: string
@@ -2887,6 +3072,8 @@ export interface TriagePayload {
   }
   sources: TriageSource[]
   range: CountRange
+  window_start?: string
+  window_end?: string
   arrival_info: string
   strip_info: {
     picked_up: TriageInfo
@@ -3118,6 +3305,20 @@ export const breachedListApi = {
     const form = new FormData()
     form.append('file', file)
     return api.post<BreachedListImport>('/session-policy/breached-list', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 0,
+    })
+  },
+}
+
+/** The Deployment Survey Vigil keeps for the Day 1 Report's Deployment Hardening section. */
+export type DeploymentSurveyStatus = Schema<'SurveyStatus'>
+export const deploymentSurveyApi = {
+  get: () => api.get<DeploymentSurveyStatus>('/deployment-survey'),
+  upload: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return api.post<DeploymentSurveyStatus>('/deployment-survey', form, {
       headers: { 'Content-Type': 'multipart/form-data' },
       timeout: 0,
     })

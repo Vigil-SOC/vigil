@@ -102,6 +102,11 @@ subject(
     "IP:10.0.0.1", "Domain : x.com",
 )
 subject(
+    "case fold: an agent folds whole, slash and all",
+    "agent:Vigil-Agent-Worker/Hunt", "AGENT:Svc/Agent", "agent:svc", "agent:/Leading/Slash",
+    "agent:Svc/Sub/Agent Name", "agent:Svc/", "Agent : Svc/Hunt",
+)
+subject(
     "defang: every token",
     "domain:evil[.]example[.]com", "domain:evil(.)example(.)com", "domain:evil{.}example{.}com",
     "url:hxxp://x.com", "url:hXXps://x.com", "url:HXXP://x.com", "url:http[:]//x.com",
@@ -117,7 +122,7 @@ for c in EDGE:
     subject(
         "edge trim: a subject's value",
         f"ip:{c}203.0.113.7", f"ip:203.0.113.7{c}", f"domain:{c}Example.com{c}",
-        f"url:https://x.com/a{c}", f"arn:arn:aws:iam::1:role/R{c}",
+        f"url:https://x.com/a{c}", f"arn:arn:aws:iam::1:role/R{c}", f"agent:{c}Svc/Hunt{c}",
     )
     subject("edge trim: a subject's type and raw edge", f"{c}ip:1.2.3.4", f"ip{c}:1.2.3.4", f"{c}ip:{c}1.2.3.4")
 subject("edge trim: value that trims to nothing", "ip:", "ip: ", "ip:\ufeff", "ip:\x1c", "host:\x85", ":x", "nocolon", "")

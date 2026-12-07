@@ -124,6 +124,7 @@ from core.detections.inventory import (
 from core.detections.inventory.catalog import REPO_PREFIX
 from core.detections.inventory.rollout_limits import DEFAULTS as DEFAULT_LIMITS
 from core.detections.inventory.rollout_limits import RolloutLimits, read_limits
+from core.findings.source_evidence import rule_guide
 from core.integrations._base import search_budget
 from core.integrations._base.ids import EXTERNAL_ID_MAX, fit_id
 from core.integrations.elastic.descriptor import ELASTIC
@@ -585,6 +586,11 @@ def _finding(copy: Copy, doc: Mapping[str, Any], end: datetime) -> Dict[str, Any
         ts = copy.rule.get("timestamp_override") or "@timestamp"
     stamp = source.get(ts) if isinstance(source.get(ts), str) else end.isoformat()
     severity = str(copy.rule.get("severity") or "medium").lower()
+    # An Elastic copy's TOML note/false_positives; a Splunk ESCU's known_false_positives.
+    guide = rule_guide(
+        copy.rule.get("note"),
+        copy.rule.get("false_positives") or copy.rule.get("known_false_positives"),
+    )
     return {
         "finding_id": f"overlay-{digest}",
         "external_id": fit_id("", f"overlay:{copy.rule_id}:{hit_id}", EXTERNAL_ID_MAX),
@@ -596,6 +602,7 @@ def _finding(copy: Copy, doc: Mapping[str, Any], end: datetime) -> Dict[str, Any
         "entity_context": {
             **_entities(source, copy.language),
             "detection_rule": {"rule_id": copy.rule_id, "version": copy.version},
+            **({"rule_guide": guide} if guide else {}),
         },
         "raw_data": dict(doc),  # becomes source_evidence.records
     }

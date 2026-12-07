@@ -8,11 +8,12 @@ import { ConfirmDialog, EmptyState, Toggle } from '../../shared/ui'
 import { extractApiError } from '../../shared/formKit'
 import { useExtensions } from '../../extensions/ExtensionProvider'
 import { getAllIntegrations } from '../../config/integrations'
-import { configApi, detectionRulesApi, mcpApi } from '../../services/api'
+import { configApi, detectionRulesApi, mcpApi, type DeclaredIntegrations } from '../../services/api'
 import {
   MCP_CATEGORIES,
   SERVER_DESCRIPTIONS,
   baseServerOf,
+  isServerless,
   logoForServer,
   serverForIntegration,
   serverTitle,
@@ -26,6 +27,7 @@ import AddIntegrationTab from './AddIntegrationTab'
 import AuditFeedCard from './AuditFeedCard'
 import { buildCatalog, savedCustomWithoutServer } from './integrationCatalog'
 import CustomIntegrationBuilder from './CustomIntegrationBuilder'
+import DeclaredIntegrationsCard from './DeclaredIntegrationsCard'
 import DeclaredSourcesCard from './DeclaredSourcesCard'
 import IntegrationMark from './IntegrationMark'
 import IntegrationWizard from './IntegrationWizard'
@@ -62,7 +64,8 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   const [wizardFor, setWizardFor] = useState<IntegrationMetadata | null>(null)
   // the drawer adds another instance of wizardFor instead of editing it
   const [addingInstance, setAddingInstance] = useState(false)
-  const [removing, setRemoving] = useState<string | null>(null)
+  // the row being removed (its server name) and the saved integration or instance it removes
+  const [removing, setRemoving] = useState<{ name: string; id: string } | null>(null)
   const { error, reload: reloadMcp, setServerEnabled } = mcp
   const { config: intCfg, custom, reloadCustom, reload: reloadInt, saveIntegration, setIntegrationEnabled } = int
   const { instances, instances_allowed: instancesAllowed } = intCfg
@@ -74,11 +77,34 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     setWizardFor(i)
   }
 
+  // integrations/<id>.md (#5812): which rows a file manages, and the card's view
+  const [declared, setDeclared] = useState<DeclaredIntegrations | null>(null)
+  const [declaredKey, setDeclaredKey] = useState(0)
+  useEffect(() => {
+    let live = true
+    configApi.getDeclaredIntegrations().then(
+      (r) => live && setDeclared(r.data),
+      () => live && setDeclared(null),
+    )
+    return () => {
+      live = false
+    }
+  }, [declaredKey])
+  const managedBy = useMemo(() => {
+    const out = new Map<string, DeclaredIntegrations['integrations'][number]>()
+    for (const d of declared?.declared ? declared.integrations : []) {
+      out.set(d.id, d)
+      for (const s of d.servers) out.set(s, d)
+    }
+    return out
+  }, [declared])
+
   // state lives above the section, so a visit does not refetch: Refresh does
   const reload = () => {
     reloadMcp()
     reloadInt()
     health.reload()
+    setDeclaredKey((k) => k + 1)
   }
 
   // Refresh only re-reads; this asks the backend to re-read mcp-config.json and
@@ -143,7 +169,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     const res = await setServerEnabled(name, want)
     setBusy(null)
     if (res.ok) notify('ok', `${displayName(name)} ${want ? 'enabled' : 'disabled'}.`)
-    else notify('err', `Could not start ${displayName(name)}${res.error ? `: ${res.error}` : ''}.`)
+    else notify('err', `Could not start ${displayName(name)}${res.error ? `: ${res.error.replace(/\.$/, '')}` : ''}.`)
   }
 
   // a server waiting on setup: the fetch restarts it once its rules are on disk
@@ -163,12 +189,16 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   }
 
   const onRemove = async () => {
-    const name = removing
-    if (!name) return
+    if (!removing) return
+    const { name, id } = removing
     setBusy(name)
     try {
-      await configApi.deleteIntegration(name)
-      notify('ok', `${displayName(name)} removed: its settings, stored credentials, on/off state and tool classes were deleted, and its server stopped.`)
+      await configApi.deleteIntegration(id)
+      notify('ok', !instances[name]
+        ? `${displayName(name)} removed: its settings and stored credentials were deleted, and its server switched off.`
+        : isServerless(name, instances)
+        ? `${displayName(name)} removed: its settings, stored credentials, on/off state and health record were deleted.`
+        : `${displayName(name)} removed: its settings, stored credentials, on/off state and tool classes were deleted, and its server stopped.`)
     } catch (e) {
       notify('err', `Could not remove ${displayName(name)}: ${extractApiError(e, 'request failed')}.`)
     } finally {
@@ -176,6 +206,19 @@ export default function IntegrationsSection({ notify }: SectionProps) {
       setRemoving(null)
       reload()
     }
+  }
+
+  // a server-less integration's one switch is its own on/off: there is no tool server behind it
+  const onToggleIntegration = async (name: string, id: string, want: boolean) => {
+    setBusy(name)
+    try {
+      await setIntegrationEnabled(id, want)
+      health.reload()
+      notify('ok', `${displayName(name)} ${want ? 'enabled' : 'disabled'}.`)
+    } catch {
+      notify('err', `Could not ${want ? 'enable' : 'disable'} ${displayName(name)}.`)
+    }
+    setBusy(null)
   }
 
   // master: one switch over both gates. An alert source's integration gate is its
@@ -192,7 +235,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     }
     setBusy(null)
     if (res.ok) notify('ok', `${displayName(name)} ${want ? 'enabled' : 'disabled'}.`)
-    else notify('err', `Could not start ${displayName(name)}${res.error ? `: ${res.error}` : ''}.`)
+    else notify('err', `Could not start ${displayName(name)}${res.error ? `: ${res.error.replace(/\.$/, '')}` : ''}.`)
   }
 
   // the row the drawer belongs to: a connected one first (Splunk has two servers)
@@ -330,6 +373,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
             {connected.map((r) => {
               const phrase = rowPhrase(r)
               const facts = r.judgement?.state === 'switched_off' ? '' : factsPhrase(r.judgement?.record?.facts)
+              const decl = managedBy.get(r.name)
               return (
               <tr key={r.name}>
                 <td>
@@ -341,6 +385,12 @@ export default function IntegrationsSection({ notify }: SectionProps) {
                       </span>
                       <span className="int-sub">{categoryOf(base(r.name))}</span>
                       {facts && <span className="int-sub int-facts"><Clamp text={facts} /></span>}
+                      {decl && (
+                        <span className="int-sub">
+                          Managed by <span className="mono">{decl.file}</span>
+                          {decl.status === 'pending' && ' · a change waits'}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </td>
@@ -358,9 +408,9 @@ export default function IntegrationsSection({ notify }: SectionProps) {
                     <span>—</span>
                   )}
                 </td>
-                <td className="col-low"><Clamp text={SERVER_DESCRIPTIONS.get(base(r.name)) || r.integration?.description || (r.judgement?.kind === 'mcp_source' ? 'Declared source: see Declared sources below.' : 'Custom MCP integration.')} /></td>
+                <td className="col-low"><Clamp text={SERVER_DESCRIPTIONS.get(base(r.name)) || r.integration?.description || (r.judgement?.kind === 'mcp_source' ? 'Remote MCP source: see its card below.' : 'Custom MCP integration.')} /></td>
                 <td className={r.level === 'poor' ? 'int-note poor' : 'int-note'}><Clamp text={r.note} /></td>
-                <td><RowToggle row={r} busy={busy} onMcp={onToggleMcp} onMaster={onToggleMaster} /></td>
+                <td><RowToggle row={r} busy={busy} onMcp={onToggleMcp} onMaster={onToggleMaster} onIntegration={onToggleIntegration} /></td>
                 <td className="col-act">
                   {r.setupAction === FETCH_RULES ? (
                     <button className="btn primary int-act" disabled={busy === r.name} onClick={() => void onFetchRules(r.name)}>
@@ -373,9 +423,13 @@ export default function IntegrationsSection({ notify }: SectionProps) {
                           {r.level === 'poor' ? 'Fix' : 'Configure'}
                         </button>
                       )}
-                      {/* only an instance is removed; an integration's own row never is */}
-                      {instances[r.name] && (
-                        <button className="btn ghost int-act" disabled={busy === r.name} onClick={() => setRemoving(r.name)}>
+                      {/* an instance, or a built-in with saved settings */}
+                      {(instances[r.name] || (r.saved && r.integration)) && (
+                        <button
+                          className="btn ghost int-act"
+                          disabled={busy === r.name}
+                          onClick={() => setRemoving({ name: r.name, id: instances[r.name] ? r.name : r.integration!.id })}
+                        >
                           Remove
                         </button>
                       )}
@@ -398,6 +452,10 @@ export default function IntegrationsSection({ notify }: SectionProps) {
           saveCredentials={saveIntegration}
           onChanged={reload}
         />
+      )}
+
+      {tab === 'connected' && ready && declared?.declared && (
+        <DeclaredIntegrationsCard notify={notify} view={declared} onChanged={reload} />
       )}
 
       {tab === 'add' && ready && (
@@ -423,16 +481,22 @@ export default function IntegrationsSection({ notify }: SectionProps) {
 
       <ConfirmDialog
         open={!!removing}
-        title={`Remove ${removing ? displayName(removing) : ''}?`}
+        title={`Remove ${removing ? displayName(removing.name) : ''}?`}
         confirmLabel="Remove"
-        busy={!!removing && busy === removing}
+        busy={!!removing && busy === removing.name}
         onClose={() => setRemoving(null)}
         onConfirm={() => void onRemove()}
         body={
-          <>
-            Deletes its settings, stored credentials, on/off state and <span className="mono">{removing}_</span> tool classes, and stops its server.
-            The integration it is an instance of is not changed. This cannot be undone.
-          </>
+          removing && !instances[removing.name] ? (
+            'Deletes its settings, stored credentials and health record, and switches its server off. Its tool classes are kept for when you connect it again. This cannot be undone.'
+          ) : (
+            <>
+              {isServerless(removing?.name ?? '', instances)
+                ? 'Deletes its settings, stored credentials, on/off state and health record, and stops reading it.'
+                : <>Deletes its settings, stored credentials, on/off state and <span className="mono">{removing?.name}_</span> tool classes, and stops its server.</>}
+              {' '}The integration it is an instance of is not changed. This cannot be undone.
+            </>
+          )
         }
       />
 
@@ -448,6 +512,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
           health={addingInstance ? undefined : wizardRow?.level}
           category={categoryOf(addingInstance ? serverForIntegration(wizardFor.id) : base(wizardRow?.name ?? ''))}
           // a saved integration's own drawer offers another instance, or says why it can't
+          managedBy={addingInstance ? undefined : (managedBy.get(wizardFor.id) ?? managedBy.get(wizardRow?.name ?? ''))?.file}
           instancesAllowed={!addingInstance && !instances[wizardFor.id] && intCfg.integrations[wizardFor.id] ? instancesAllowed[wizardFor.id] : undefined}
           onAddAnother={() => openWizard(wizardFor, true)}
           onTested={() => {
@@ -461,6 +526,10 @@ export default function IntegrationsSection({ notify }: SectionProps) {
             health.reload()
             // the save that created an instance (a later save from the same drawer only edits it)
             if (created) {
+              if (isServerless(wizardFor.id)) {
+                notify('ok', `${title} added. Vigil starts reading it within a minute.`)
+                return
+              }
               // load its server now rather than on the next sources pass
               await mcpApi.reloadServers().catch(() => undefined)
               reloadMcp()
@@ -471,7 +540,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
             const isExtension = wizardFor.fields?.some((f) => f.name === 'connectorUrl')
             if (isExtension) reloadExtensions()
             // no server row, so there is no toggle to point at
-            const notRunning = savedCustomWithoutServer(wizardFor, rows)
+            const notRunning = savedCustomWithoutServer(wizardFor, rows) || isServerless(wizardFor.id, instances)
             notify(
               'ok',
               isExtension
@@ -496,13 +565,17 @@ function Clamp({ text }: { text: string }) {
 /** On/off. A connector-backed integration is one master switch over two gates:
  * the extension (gate D) and the MCP server / agent tools (gate M). A built-in alert
  * source's switch is the same over its collection and its agent tools. */
-function RowToggle({ row, busy, onMcp, onMaster }: {
+function RowToggle({ row, busy, onMcp, onMaster, onIntegration }: {
   row: ServerRow
   busy: string | null
   onMcp: (name: string, want: boolean) => void
   onMaster: (name: string, id: string, want: boolean, collects?: boolean, saved?: boolean) => void
+  onIntegration: (name: string, id: string, want: boolean) => void
 }) {
   const { name, integration, isEnabled, masterOn, masterMixed, extConfigured, collects, saved } = row
+  if (row.serverless && integration) {
+    return <Toggle checked={masterOn} label={`Toggle ${name}`} disabled={busy === name} onChange={(v) => onIntegration(name, integration.id, v)} />
+  }
   if (collects && integration) {
     return (
       <Toggle

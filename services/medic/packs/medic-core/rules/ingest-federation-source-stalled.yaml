@@ -1,8 +1,8 @@
 # I-4 · federation polling stopped without an error: the adapter task died (I-4.d),
 # the adapters never registered (I-4.c) or the runner reads the source as off
 # (I-4.e). No new success, no new failure. Gated on the global federation switch
-# (global.enabled): with it off the legacy poller owns the source and
-# last_success_at stalls by design.
+# (global.enabled): with it off nothing is polled and last_success_at stalls by
+# design.
 # Stalled once the last success is past both the hour floor and this source's
 # own due time (last success plus its interval) by a few minutes: one poll's
 # run plus the sensor's minute. A shorter interval is unchanged from the floor.

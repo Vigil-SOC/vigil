@@ -1,7 +1,9 @@
 import { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
 import api from '../services/api';
 import { clearChatCache, retainChatCache } from '../shell/chatCache';
+import { overviewCache } from '../screens/overview/overviewCache';
 import { onMfaSetupRequired, onSignInEnded } from '../services/signInEnd';
+import { RELOAD_GUARD_KEY } from '../routing/lazyScreen';
 
 const DEV_MODE = import.meta.env.VITE_DEV_MODE === 'true';
 
@@ -99,6 +101,15 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const [backendUnreachable, setBackendUnreachable] = useState(false);
   const [signedOut, setSignedOut] = useState<{ reason: string | null } | null>(null);
   const userRef = useRef<User | null>(null);
+  // The Overview copy belongs to one person. Emptied here, before any screen below
+  // renders, whenever the signed-in person changes by a path that does not sign out
+  // first (another tab signed in as someone else, then this one refreshed).
+  const overviewOwner = useRef<string | null>(null);
+  const signedInAs = user?.user_id ?? null;
+  if (overviewOwner.current !== signedInAs) {
+    overviewOwner.current = signedInAs;
+    overviewCache.clear();
+  }
   // a person's own log out is not the server ending their sign-in
   const loggingOut = useRef(false);
   userRef.current = user;
@@ -111,8 +122,12 @@ export function AuthProvider({ children }: AuthProviderProps) {
       onSignInEnded((reason) => {
         if (loggingOut.current || (!userRef.current && !reason)) return;
         clearChatCache();
+        overviewCache.clear();
         localStorage.clear();
+        // keep the chunk-reload guard: SignedOutScreen lazy-loads right after this
+        const reloadGuard = sessionStorage.getItem(RELOAD_GUARD_KEY);
         sessionStorage.clear();
+        if (reloadGuard) sessionStorage.setItem(RELOAD_GUARD_KEY, reloadGuard);
         setUser(null);
         setSignedOut({ reason });
       }),
@@ -147,6 +162,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         // A definite signed-out answer. Leave the cache in place only when the
         // session state is unknown, so an outage does not wipe this browser's copy.
         clearChatCache();
+        overviewCache.clear();
       }
     }
     setIsLoading(false);
@@ -246,6 +262,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     if (DEV_MODE) {
       console.log('DEV_MODE: Mock logout');
       clearChatCache();
+      overviewCache.clear();
       setUser(null);
       return;
     }
@@ -259,6 +276,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     } finally {
       loggingOut.current = false;
       clearChatCache();
+      overviewCache.clear();
       setUser(null);
     }
   };

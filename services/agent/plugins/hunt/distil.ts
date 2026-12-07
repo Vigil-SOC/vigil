@@ -1,5 +1,6 @@
 import { forModelsDeep } from "../../core/guards.js";
-import { entitiesOf, fromText } from "./entities.js";
+import type { CallPayload } from "../../contracts/events.js";
+import { agentsInResults, citedResults, entitiesOf, fromText } from "./entities.js";
 import { fold, type HuntEvent, type Projection } from "./ledger.js";
 import { evidenceStrength, isGap, NULL_CHECK_PROVENANCE } from "./strength.js";
 import type { Entity, EvidenceRecord, HuntOutcome, HypothesisStatus, LinkRelation } from "./types.js";
@@ -112,13 +113,14 @@ interface Group {
 // count means records, and the extractor already deduped within one of them.
 // Entities are re-extracted from the stored payload rather than read from
 // `record.entities`, so a hunt captured under older rules distils under today's
-// (#4158); the stored ones stay what the live graph was decided against.
-function sightingsIn(projection: Projection): DistilSighting[] {
+// (#4158); the stored ones stay what the live graph was decided against. `agent`
+// keys are minted from the rows each record cites as well (#5635).
+function sightingsIn(projection: Projection, calls: readonly CallPayload[]): DistilSighting[] {
   const groups = new Map<string, Group>();
 
   for (const record of projection.evidence.values()) {
     if (!observed(record)) continue;
-    for (const entity of dedupe(entitiesOf(record))) {
+    for (const entity of dedupe(entitiesOf(record, agentsInResults(citedResults(record, calls))))) {
       const id = `${entity.type}:${entity.value} ${record.source_system}`;
       const group = groups.get(id);
       if (group === undefined) {
@@ -203,6 +205,7 @@ function conclusionsIn(projection: Projection): DistilConclusion[] {
 
 export function huntDistil(_runId: string, events: readonly HuntEvent[]): DistilPayload {
   const projection = fold(events);
+  const calls = events.filter((one) => one.kind === "call").map((one) => one.payload as CallPayload);
 
   // Memory is read by later runs' models: a handle becomes a neutral marker, never
   // its value (core/guards.ts). A no-op with guards off.
@@ -212,7 +215,7 @@ export function huntDistil(_runId: string, events: readonly HuntEvent[]): Distil
     outcome: projection.hunt.outcome,
     concluded_at: projection.hunt.terminated_at ?? "",
     distil_schema_version: DISTIL_SCHEMA_VERSION,
-    sightings: sightingsIn(projection),
+    sightings: sightingsIn(projection, calls),
     conclusions: conclusionsIn(projection),
   });
 }

@@ -58,10 +58,10 @@
 
     "azure-sentinel": {
       "command": "npx",
-      "args": ["-y", "mcp-remote@0.17.2", "https://sentinelmcp.microsoft.com/v1/mcp"],
+      "args": ["-y", "mcp-remote@0.17.4", "https://sentinelmcp.microsoft.com/v1/mcp"],
       "env": {
         "_setup_note": "Microsoft Sentinel MCP (GA Nov 2025). Requires: (1) Onboarding to Microsoft Sentinel data lake, (2) Microsoft Entra OAuth. See: https://learn.microsoft.com/en-us/azure/sentinel/datalake/sentinel-mcp-get-started",
-        "_security_note": "mcp-remote pinned to exactly 0.17.2. CVE-2025-6514 (GHSA-6xpm-ggf7-wc3p, affects >=0.0.5 <0.1.16) is fixed in 0.1.16; keep an exact pin at or above it."
+        "_security_note": "mcp-remote pinned to exactly 0.17.4. CVE-2025-6514 (GHSA-6xpm-ggf7-wc3p, affects >=0.0.5 <0.1.16) is fixed in 0.1.16; keep an exact pin at or above it."
       }
     },
 
@@ -149,10 +149,10 @@
 
     "jira": {
       "command": "npx",
-      "args": ["-y", "mcp-remote@0.17.2", "https://mcp.atlassian.com/v1/mcp"],
+      "args": ["-y", "mcp-remote@0.17.4", "https://mcp.atlassian.com/v1/mcp"],
       "env": {
         "_setup_note": "Atlassian Rovo MCP Server (official). Covers Jira + Confluence + Compass. Uses OAuth 2.1 via browser flow. See: https://github.com/atlassian/atlassian-mcp-server",
-        "_security_note": "mcp-remote pinned to exactly 0.17.2. CVE-2025-6514 (GHSA-6xpm-ggf7-wc3p, affects >=0.0.5 <0.1.16) is fixed in 0.1.16; keep an exact pin at or above it."
+        "_security_note": "mcp-remote pinned to exactly 0.17.4. CVE-2025-6514 (GHSA-6xpm-ggf7-wc3p, affects >=0.0.5 <0.1.16) is fixed in 0.1.16; keep an exact pin at or above it."
       }
     },
 
@@ -207,7 +207,7 @@
       "_comment": "Pin mcp 1.x: this server uses the v1 mcp.server.fastmcp API, which mcp 2.x removed.",
       "args": ["--with", "mcp==1.29.1", "--from", "gti-mcp==0.1.3", "gti_mcp"],
       "env": {
-        "VT_APIKEY": "${VIRUSTOTAL_API_KEY}"
+        "VT_APIKEY": "${GCP_THREAT_INTEL_API_KEY:-${VIRUSTOTAL_API_KEY}}"
       }
     },
 
@@ -259,6 +259,15 @@
       "cwd": "${workspaceFolder}",
       "env": {
         "_note": "Kept as custom tool. Prisma AIRS MCP (official, Jan 2026) focuses on securing AI agents, not PAN-OS firewall management. Evaluate if it covers block_ip/get_threats use cases."
+      }
+    },
+
+    "agentgateway": {
+      "command": "python3",
+      "args": ["core/integrations/agentgateway/tool.py"],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "_note": "In-repo: adds and removes one identity's Deny in the one AgentgatewayPolicy the operator created for Vigil (agentgateway v1.8.1). See docs/agentgateway.md."
       }
     },
 
@@ -369,6 +378,11 @@
     "ip-geolocation": {
       "command": "python3",
       "args": ["core/integrations/ip_geolocation/tool.py"],
+      "cwd": "${workspaceFolder}"
+    },
+    "internetdata": {
+      "command": "python3",
+      "args": ["core/integrations/internetdata/tool.py"],
       "cwd": "${workspaceFolder}"
     },
 

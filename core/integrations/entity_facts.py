@@ -609,6 +609,8 @@ async def _fetch_one(
         records = bindings.fact_records(call, rows or [])
         if not call["optional"]:
             found = not bindings.found_none(records)
+        elif call["while_none"] and not bindings.found_none(records):
+            found = True  # a fallback lookup that found the entity (#5565)
         if found is not False:
             facts.update(bindings.fact_fields(call, records))
         if handled:
@@ -774,6 +776,8 @@ _DECLARED_KIND = {
     "crown_jewels": "crown jewel",
     "owners": "owner",
     "blind_spots": "blind spot",
+    "agents": "agent",
+    "roles": "role",
 }
 
 
@@ -787,8 +791,12 @@ def _applied_at(row: Dict[str, Any]) -> datetime:
 
 def declared_rows(pairs: List[Tuple[str, str]]) -> List[Fact]:
     """One Declared row per site item matching one of ``pairs`` (key, value):
-    its kind, name, mission or what is unseen, zone, resolved owner, selector,
-    file, line and revision. Blocking (the site row and teams): call off the loop."""
+    its kind, name, mission or what is unseen, zone, resolved owner, an agent's
+    declared identities and MCP servers, selector,
+    file, line and revision; a role's D3FEND class when its name is a shipped
+    one (#5839); and one row per crown jewel whose ``depends_on`` or
+    ``administered_by`` matches, as its dependency or administrator.
+    Blocking (the site row and teams): call off the loop."""
     from core import site
     from core.memory.entity_keys import normalise_key
 
@@ -796,7 +804,9 @@ def declared_rows(pairs: List[Tuple[str, str]]) -> List[Fact]:
     for key, value in pairs:
         original.setdefault(normalise_key(key), (key, value))
     row = site.applied_site()
-    matches = site.match(list(original), row)
+    matches = site.match(list(original), row) + site.jewel_relations(
+        list(original), row
+    )
     if not matches:
         return []
     teams = site._active_teams() if any(m["kind"] == "owners" for m in matches) else {}
@@ -816,21 +826,30 @@ def declared_rows(pairs: List[Tuple[str, str]]) -> List[Fact]:
     out = []
     for m in matches:
         kind = m["kind"]
+        relation = m.get("relation")
         key, value = original.get(m["key"], (m["key"], m["key"].partition(":")[2]))
         who = [owner(m)] if kind == "owners" else owners.get(m["key"], [])
+        # A relation row's zone and owner are the key's own, not the crown jewel's.
         where = (
             [m["zone"]]
-            if m.get("zone")
+            if m.get("zone") and not relation
             else [] if kind == "zones" else zones.get(m["key"], [])
         )
         fields = _clean(
             {
-                "declared": _DECLARED_KIND[kind],
+                "declared": (
+                    site.JEWEL_RELATIONS[relation] if relation else _DECLARED_KIND[kind]
+                ),
                 "name": m.get("name"),
+                "d3fend": site.role_class(m.get("name")) if kind == "roles" else None,
+                "also": ", ".join(m.get("also") or []),
                 "mission": m.get("mission"),
                 "what": m.get("what"),
                 "zone": ", ".join(dict.fromkeys(where)),
                 "owner": ", ".join(dict.fromkeys(who)),
+                # What a declared agent may act as and call (#5660).
+                "identities": ", ".join(m.get("identities") or []),
+                "mcp_servers": ", ".join(m.get("mcp_servers") or []),
                 "selector": m["selector"],
                 "file": m.get("file"),
                 "line": m.get("line"),
@@ -1034,6 +1053,39 @@ def sweep() -> Dict[str, int]:
 # ---- What is held: the operator's read (#4743) ----
 
 
+def read_trail(session: Any, since: datetime) -> Dict[str, Dict[str, Any]]:
+    """Per server, from the ``entity_facts.read`` trail entries since ``since``:
+    served, fetched and unavailable counts, and the latest failure kind with when
+    (naive UTC) or None. ``held`` and the site's agents read (``core/site.py``)
+    both read failures here: the daemon's skip state is not visible to them."""
+    reads = session.execute(
+        text("""
+            SELECT occurred_at, payload->'sources' FROM public.audit_trail
+            WHERE payload->>'action' = :action AND occurred_at >= :since
+            ORDER BY occurred_at, seq
+        """),
+        {"action": ACTION_READ, "since": since.replace(tzinfo=timezone.utc)},
+    ).all()
+    trail: Dict[str, Dict[str, Any]] = {}
+    for at, entries in reads:
+        for server, entry in (entries if isinstance(entries, dict) else {}).items():
+            if not isinstance(entry, dict):
+                continue
+            t = trail.setdefault(
+                server, {"served": 0, "fetched": 0, "unavailable": 0, "failure": None}
+            )
+            for k in ("served", "fetched", "unavailable"):
+                v = entry.get(k)
+                t[k] += v if isinstance(v, int) and not isinstance(v, bool) else 0
+            if entry.get("reason"):
+                # Naive UTC, as every other time here (core/time.py).
+                t["failure"] = {
+                    "at": at.astimezone(timezone.utc).replace(tzinfo=None),
+                    "reason": str(entry["reason"]),
+                }
+    return trail
+
+
 def held(limit: int = 100) -> Dict[str, Any]:
     """Per source: rows held, oldest and newest fetch, and over the last TTL the hit
     rate and last failure kind from the ``entity_facts.read`` entries; the limits in
@@ -1090,33 +1142,7 @@ def held(limit: int = 100) -> Dict[str, Any]:
             }
             for r in rows
         ]
-        # The read's own trail entries: the daemon's skip state is not visible here.
-        reads = session.execute(
-            text("""
-                SELECT occurred_at, payload->'sources' FROM public.audit_trail
-                WHERE payload->>'action' = :action AND occurred_at >= :since
-                ORDER BY occurred_at, seq
-            """),
-            {"action": ACTION_READ, "since": since.replace(tzinfo=timezone.utc)},
-        ).all()
-
-    trail: Dict[str, Dict[str, Any]] = {}
-    for at, entries in reads:
-        for server, entry in (entries if isinstance(entries, dict) else {}).items():
-            if not isinstance(entry, dict):
-                continue
-            t = trail.setdefault(
-                server, {"served": 0, "fetched": 0, "unavailable": 0, "failure": None}
-            )
-            for k in ("served", "fetched", "unavailable"):
-                v = entry.get(k)
-                t[k] += v if isinstance(v, int) and not isinstance(v, bool) else 0
-            if entry.get("reason"):
-                # Naive UTC, as every other time here (core/time.py).
-                t["failure"] = {
-                    "at": at.astimezone(timezone.utc).replace(tzinfo=None),
-                    "reason": str(entry["reason"]),
-                }
+        trail = read_trail(session, since)
 
     # Every server bound with a fact read, then any other still holding rows.
     labels = {s.server: s.label for s in sources()}

@@ -18,12 +18,12 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Mapping
+from typing import Iterable, Mapping
 
 import psycopg2
 from psycopg2 import sql
 
-from core.audit.retention import list_text
+from core.audit.retention import UNSET_MESSAGE, list_text, outside_path, read_ids
 from core.backup.connection import backup_database_config
 from core.config import REPO_ROOT, get_settings, vigil_path
 from core.intent import intent_file
@@ -109,6 +109,7 @@ def create_snapshot(
     _require_tool("restic")
     _require_tool("pg_dump")
     _require_tool("pg_restore")
+    _require_erasure_list()
 
     cfg = backup_database_config()
     priority = _priority_prefix()
@@ -160,6 +161,20 @@ def create_snapshot(
             return snap
     finally:
         lock.close()
+
+
+def _require_erasure_list() -> None:
+    """A snapshot never carries a silently empty list: restoring it would bring
+    erased people back. A missing file in a readable location is an empty list."""
+    path = outside_path()
+    if path is None:
+        raise BackupError(UNSET_MESSAGE)
+    try:
+        if not path.parent.is_dir():
+            raise OSError("no such directory")
+        read_ids(path)
+    except (OSError, UnicodeError) as exc:
+        raise BackupError(f"the erasure list cannot be read: {path}: {exc}") from exc
 
 
 _PG_MIN_MAJOR = 16
@@ -505,7 +520,11 @@ def _write_wrapping_key(
         text=True,
     )
     if proc.returncode != 0:
-        logger.warning("wrapping-key snapshot failed: %s", _output(proc))
+        # restic stderr can echo credentials.
+        logger.warning(
+            "wrapping-key snapshot failed: %s",
+            _scrub(_output(proc), (extra_env or {}).values()),
+        )
 
 
 def _bifrost(staging: Path, bifrost_data: str | None) -> Location:
@@ -766,6 +785,12 @@ def _run(
     if check and proc.returncode != 0:
         raise BackupError(_output(proc) or f"{args[0]} failed")
     return proc
+
+
+def _scrub(message: str, secrets: Iterable[str]) -> str:
+    for value in sorted(secrets, key=len, reverse=True):
+        message = message.replace(value, "***")
+    return message
 
 
 def _output(proc: subprocess.CompletedProcess[str]) -> str:

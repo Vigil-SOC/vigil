@@ -507,7 +507,7 @@ ensure_jwt_secret() {
 
 # --- Redis password ---
 # Redis holds the LLM queue, the agent run queue and the session store, so the
-# core stack's Redis requires a password (Compose --requirepass; REDIS_URL stays
+# core stack's Redis requires a password (Compose requirepass, on stdin; REDIS_URL stays
 # password-free, core/redis_client.py applies REDIS_PASSWORD over it). Same rule
 # as the JWT secret: a REDIS_PASSWORD the caller or .env already set wins, else
 # one is minted once into ~/.vigil/redis_password and never regenerated. Never
@@ -662,18 +662,38 @@ ensure_elastic_passwords() {
     _fill_env_secret ELASTIC_PASSWORD "the bundled Elasticsearch's elastic password"
     _fill_env_secret KIBANA_SYSTEM_PASSWORD "the bundled Kibana's kibana_system password"
 }
+# True when Grafana has (or may have) stored its admin password: its container
+# or grafana_data volume exists, or Docker can't say.
+_grafana_may_have_stored() {
+    ! docker info >/dev/null 2>&1 || docker inspect deeptempo-grafana >/dev/null 2>&1 \
+        || docker volume inspect "${COMPOSE_PROJECT_NAME:-docker}_grafana_data" >/dev/null 2>&1
+}
+
 # Grafana's admin password, per install. Grafana stores it on first start, so
 # env.example's old "admin" is replaced only before then; after, change it with
-# `grafana cli admin reset-admin-password`.
+# `grafana cli admin reset-admin-password` (note_stored_grafana_admin says so).
+# Compose's grafana service refuses to start on an empty value, so a caller that
+# never ran load_env still gets .env's.
 ensure_grafana_password() {
     local replace="admin" cur
     cur="$(env_file_value GRAFANA_PASSWORD)"
-    [ -n "$cur" ] && [ "$cur" != "admin" ] && return 0
-    if ! docker info >/dev/null 2>&1 || docker inspect deeptempo-grafana >/dev/null 2>&1 \
-            || docker volume inspect "${COMPOSE_PROJECT_NAME:-docker}_grafana_data" >/dev/null 2>&1; then
-        replace=""
+    if [ -z "$cur" ] || [ "$cur" = "admin" ]; then
+        _grafana_may_have_stored && replace=""
+        _fill_env_secret GRAFANA_PASSWORD "Grafana's admin password" "$replace"
     fi
-    _fill_env_secret GRAFANA_PASSWORD "Grafana's admin password" "$replace"
+    [ -n "$(printenv GRAFANA_PASSWORD 2>/dev/null || true)" ] && return 0
+    cur="$(env_file_value GRAFANA_PASSWORD)"
+    [ -z "$cur" ] || export "GRAFANA_PASSWORD=$cur"
+}
+
+# One line for an install whose .env still holds the old "admin" that Grafana
+# has already stored. Called once by start.sh, not from dc (many calls, some in
+# subshells). Changes nothing.
+note_stored_grafana_admin() {
+    [ "$(env_file_value GRAFANA_PASSWORD)" = "admin" ] || return 0
+    docker info >/dev/null 2>&1 || return 0
+    _grafana_may_have_stored || return 0
+    echo "Note: Grafana's admin login is still admin/admin (it stores the password on first start). Set a new one with: docker exec deeptempo-grafana grafana cli admin reset-admin-password <new value>, then put the same value in GRAFANA_PASSWORD in .env." >&2
 }
 
 # True when Compose's postgres_data volume (or its container) exists, or

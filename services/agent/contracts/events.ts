@@ -53,6 +53,8 @@ export const RUN_EVENT_KINDS = [
   "hypothesis",
   "link",
   "question",
+  // Two results the run read stated to be one event, on a key both of them hold (#5563).
+  "join",
 ] as const;
 export type RunEventKind = (typeof RUN_EVENT_KINDS)[number];
 
@@ -136,6 +138,9 @@ export interface CheckpointPayload {
   // harness raises checkpoints too, and its approval gate carries neither.
   raised_iteration?: number;
   context?: Record<string, unknown>;
+  // A tool approval's parking turn: what the model reasoned before asking, kept for the
+  // call the resumed run records once approved. Capped; never sent back to the model.
+  reasoning?: string;
 }
 
 // The one a resolution must answer for a run to go on -- the only question a
@@ -224,6 +229,11 @@ export interface TerminalPayload {
   // those tools (#5275). Older ledgers carry neither.
   blind_spots?: number;
   unserved_tools?: string[];
+  // The rule guide's questions the conclusion accounted for, and how many of them
+  // cite a served estate call the run holds. Only a plugin naming a guide_field sets
+  // them, on a run with a conclusion. Older ledgers carry neither.
+  guide_questions?: number;
+  guide_answered?: number;
 }
 
 // How sure a run may say it is of its verdict.
@@ -273,6 +283,9 @@ export interface CallPayload {
   class?: CallClass;
   // What the model said before asking, on the first call of its turn only.
   thought?: string;
+  // What a reasoning model reasoned on that turn, as the gateway returned it, on the same
+  // first call. Capped. Shown to a reader only: neither resume nor replay sends it back.
+  reasoning?: string;
   duration_ms?: number;
   // How many credentials were masked in result. Absent when there were none.
   redacted?: number;
@@ -302,6 +315,9 @@ export interface ConclusionPayload {
   capped: boolean;
   turns: number;
   cost_usd: number;
+  // What the model reasoned on the turn that answered, beside value and never inside it.
+  // An answer by tool keeps it on that call too.
+  reasoning?: string;
   // What the run could not settle, off the ledger: open questions, what its answer said it
   // could not settle, and every call the estate failed. Absent on older ledgers.
   declared_gaps?: {
@@ -414,6 +430,18 @@ export interface QuestionPayload {
   closed_reason?: string | null;
 }
 
+// Two call refs joined on a key the result text of both holds, checked when filed.
+// A client address is held as "address:port" ("[v6]:port"): it joins nothing without its port.
+export const JOIN_KEYS = ["trace_id", "mcp_session_id", "conversation_id", "tool_call_id", "principal", "client_address"] as const;
+export type JoinKey = (typeof JOIN_KEYS)[number];
+
+export interface JoinPayload {
+  left_ref: string;
+  right_ref: string;
+  key: JoinKey;
+  value: string;
+}
+
 export interface RunEventPayloads {
   run: RunPayload;
   spend: SpendPayload;
@@ -440,6 +468,7 @@ export interface RunEventPayloads {
   hypothesis: HypothesisPayload;
   link: LinkPayload;
   question: QuestionPayload;
+  join: JoinPayload;
 }
 
 // snapshot holds the digest presented to the lead. Selected only by replay and

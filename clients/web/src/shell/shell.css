@@ -1179,13 +1179,20 @@
     min-width: 0;
   }
 
-  /* a row keeps its command's name; the argument hint gives way */
-  .vg-header .vg-command-hint {
+  /* Home's menu fits the bar it opens under, as the header's does */
+  .vg-command-slot.is-hero .vg-command-menu {
+    min-width: 0;
+  }
+
+  /* a row keeps its command's name, in the header and on Home; the argument hint gives way */
+  .vg-header .vg-command-hint,
+  .vg-command-slot.is-hero .vg-command-hint {
     display: none;
   }
 
   /* the description gives way long before the name, which still ends in … */
-  .vg-header .vg-command-desc {
+  .vg-header .vg-command-desc,
+  .vg-command-slot.is-hero .vg-command-desc {
     flex-shrink: 100;
   }
 }
@@ -2026,6 +2033,139 @@ select.vg-side-input {
 .vg-side-err {
   font-size: 12.5px;
   color: var(--crit);
+}
+
+/* a sentence the check or a save returned, shown as it is */
+.vg-side-note {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--tx1);
+  overflow-wrap: anywhere;
+}
+
+/* Route: rules read only, the two switches, and the preview's findings in their own scroll box */
+.vg-side-rule {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.vg-side-rule > .vg-side-label {
+  flex: 0 0 88px;
+}
+
+.vg-side-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.vg-side-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg3);
+  color: var(--tx0);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.vg-side-switch {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+}
+
+.vg-side-switch + .vg-side-switch {
+  border-top: 1px solid var(--ln0);
+}
+
+.vg-side-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ln0);
+}
+
+.vg-side-try input.vg-side-input.vg-side-days {
+  flex: 0 0 72px;
+}
+
+.vg-side-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 12.5px;
+  color: var(--tx1);
+}
+
+.vg-side-stats b {
+  color: var(--tx0);
+  font-family: var(--font-mono);
+}
+
+.vg-side-findings {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--ln1);
+  border-radius: 10px;
+}
+
+.vg-side-finding {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bg1);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.vg-side-finding-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.vg-side-finding-title {
+  flex: 1;
+  min-width: 0;
+  color: var(--tx0);
+  font-weight: 600;
+}
+
+.vg-side-mark.poor { color: var(--poor); }
+
+/* Try it on a case: kind, id and Try on one line, the id taking what is left */
+.vg-side-try {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.vg-side-try .vg-side-input {
+  height: 36px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.vg-side-try select.vg-side-input {
+  width: auto;
+}
+
+.vg-side-try input.vg-side-input {
+  flex: 1 1 100px;
+  min-width: 0;
 }
 
 /* Test results: not on the SkillEditor board, built from the field and file-row styles. */

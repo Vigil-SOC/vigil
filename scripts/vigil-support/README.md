@@ -8,7 +8,7 @@ format.
 ```
 sh scripts/vigil-support/vigil-support.sh [--mode native|compose|desktop|helm] [--state-dir DIR] [--since DAYS]
                                            [--release NAME] [--namespace NS] [--medic]
-sh scripts/vigil-support/vigil-support.sh survey [--mode compose|helm]   # see "Deployment survey"
+sh scripts/vigil-support/vigil-support.sh survey [--mode native|compose|helm] [--release-list FILE]   # see "Deployment survey"
 ```
 
 | Option | Meaning |
@@ -16,6 +16,7 @@ sh scripts/vigil-support/vigil-support.sh survey [--mode compose|helm]   # see "
 | `--mode` | Only look for that kind of install. `native` and `compose` mean a checkout, `desktop` means Desktop standalone, `helm` means a Helm release read from the administrator's machine (see [Helm](#helm)). |
 | `--state-dir` | Vigil's State Directory. Default `$VIGIL_DIR`, else `~/.vigil` (Desktop: its app-data directory). |
 | `--release`, `--namespace` | `--mode helm` only: pick the Helm release and its namespace. Either one without `--mode helm` is an error. |
+| `--release-list FILE` | `survey` only: embed a release's `list.json` in the survey (see [Deployment survey](#deployment-survey)). Without `survey` it is an error. |
 | `--since DAYS` | How far back journal and macOS log sources reach, and the window of the Medic section. Default 7. macOS `log show` uses 24 h unless `--since` is given. |
 | `--medic` | Also collect Medic's section. See [Medic section](#medic-section). Without this flag the bundle is unchanged. |
 
@@ -295,29 +296,56 @@ Every item appears exactly once with a `state` and a free-text `reason`.
 
 ```
 sh scripts/vigil-support/vigil-support.sh survey [--mode compose]
+sh scripts/vigil-support/vigil-support.sh survey --mode native
 sh scripts/vigil-support/vigil-support.sh survey --mode helm [--release NAME --namespace NS]
 ```
 
-`survey` writes `vigil-survey-<UTC yyyymmddThhmmssZ>.json` to the current
+Each takes `--release-list FILE` (below). `survey` writes `vigil-survey-<UTC yyyymmddThhmmssZ>.json` to the current
 directory: how the containers of a Compose install or a Helm release are declared
 and which ports are reachable. The running app cannot see this (Medic's Docker
 proxy strips users, capabilities, privileges, mounts and ports from what it
-relays). It covers Compose and Helm for now: `--mode native|desktop`, or an
-install that is not one of those, stops with a "not covered yet" message and
-writes nothing. Helm is chosen with `--mode helm` only, never probed (a stray
+relays). It covers Compose, Helm and native (`start.sh`, or the systemd server
+built on it): `--mode desktop`, or an install that is not one of those, stops
+with a "not covered yet" message and writes nothing. Compose and native are
+found by the bundle's detection ("Detection"); `--mode compose` or
+`--mode native` forces one in a checkout. Native is described in "Native
+survey" below. Helm is chosen with `--mode helm` only, never probed (a stray
 kubeconfig on a Docker host would be contacted), and is described in "Helm
 survey" below; the rest of this section is the shared format and the Compose side.
+
+**`--release-list FILE`** (any mode) records the release's list of images for a
+later check of what runs against what was released. The file is the `list.json`
+that `scripts/release-image-list.sh` writes and the `vigil-release:<version>`
+image carries (a scratch image with no shell: it is copied out, never run).
+Online:
+
+```
+id=$(docker create ghcr.io/vigil-soc/vigil-release:1.2.0 none)
+docker cp "$id":/list.json ./list.json && docker rm "$id"
+```
+
+Air-gapped, use the `list.json` that travels with the release's image bundle (or
+the `vigil-release` image, loaded and copied the same way) and pass its path. The
+collector fetches nothing and does not interpret the list: it embeds the file's text, compacted
+(newlines and indentation dropped), as `release_list`, for the reader of the
+survey to use. Without the flag `release_list` is `null`. A file that cannot be
+read, is empty, holds control characters, is larger than 768 KiB (the upload
+takes 1 MiB) or is not an object with a non-empty `images` array is not
+embedded: `release_list` is `{"state": "not_collected", "reason": "refused"}`
+and the survey says why on stderr. That is a textual check, not a JSON parse.
 
 The survey is not a support bundle and never goes into one. A bundle is for
 sharing with support; this file is a list of what an attacker would want to know
 (which container runs as root, holds the Docker socket, or listens on all
 interfaces), so **treat it as an attack-surface map**: keep it as private as a
-credential and do not attach it to a public report. It needs neither
-`redact.awk` nor `secret-names.txt` and creates no bundle, archive or temp file
+credential and do not attach it to a public report. It does not need
+`redact.awk`; on Compose it reads `secret-names.txt` for the credential names
+below. It creates no bundle, archive or temp file
 outside the private work directory that is removed on exit.
 
-**What is never read.** Facts only: settings, booleans, digests and names. No
-environment value, secret value or file content is read or written. The
+**What is never read.** Facts only: settings, booleans, digests, modes and names. No
+environment value, secret value or file content is written. The one file content
+read is a `.env`'s, for the names of the credentials set in it (Host items). The
 declared settings come from `docker compose config` (the project and files from
 the container labels, else the checkout, plus `infra/docker/medic/docker-compose.medic.yml`
 beside it) and only the keys below are taken from it; `environment` and
@@ -337,6 +365,7 @@ never a whole inspect dump. Nothing goes over the network.
   "elevated": false,
   "host": "vigil-host",
   "wsl2": false,
+  "release_list": {"version": "1.2.0", "commit": "2c96af0...", "images": [{"ref": "ghcr.io/vigil-soc/vigil-backend:1.2.0@sha256:...", "...": "..."}]},
   "containers": [
     {"workload": "medic-dockerproxy", "container": "deeptempo-medic-dockerproxy",
      "image": "vigil-medic-dockerproxy:local", "image_digest": null, "user": "10003:10003",
@@ -360,6 +389,18 @@ Format version 1 is a contract for the tools that read the file.
   `wsl2` is true inside WSL2 (`WSL_DISTRO_NAME` set, or "microsoft" in
   `/proc/version`: the two probes of `is_wsl` in `scripts/lib.sh`, which is not in
   the support tarball). Every string is stripped of control characters and escaped.
+- **Additive: `release_list`** is `null` without `--release-list`, else the file's
+  JSON as given (compacted, not parsed or rewritten), else
+  `{"state": "not_collected", "reason": "refused"}`. See `--release-list` above.
+  Helm has it too.
+- **Additive: `checkout`** (native only; absent in the other modes) is
+  `{"commit": "<40 hex>", "dirty": false}`: `git rev-parse HEAD` in the
+  `start.sh` checkout, and whether `git status --porcelain` shows a change to a
+  tracked file (untracked files are ignored: the survey file itself lands in the
+  current directory). `null` when there is no git checkout, `git` is missing or
+  fails, the checkout is not the top of its repository, or another user owns it
+  (git's "dubious ownership" under `sudo`: no `safe.directory` override is made,
+  so run the survey as the user who owns the checkout).
 - **`containers[]`** has one entry per service of the release's image set: the
   default Compose set plus the `daemon` and `medic` profiles, one-shot services
   included, read from the declared settings whether or not the service runs.
@@ -397,6 +438,9 @@ Format version 1 is a contract for the tools that read the file.
   "re-run with sudo"), `timed_out`, `refused` (any other Docker or Compose error) or
   `not_in_this_shape` (a list that does not apply).
 
+- **Host items** (Compose and native; "Host items" below):
+  `files[]`, `env_credentials[]` and `host_facts`.
+
 When Docker refuses the user, `ports` and `excluded_containers` are
 `needs_elevation`, and so are `containers` unless the Compose files were found
 through the checkout: they are then still read from `docker compose config`,
@@ -409,6 +453,109 @@ as the bundle is.
 The same limits as the bundle apply to each command (20 to 60 s). The survey
 refuses when more than one install is found, as the bundle does.
 
+**Uploading it.** `POST /api/deployment-survey` (form field `file`, `platform.write`,
+up to 1 MB) stores the latest survey for the Day 1 Report's Deployment Hardening
+module; `GET /api/deployment-survey` says when and where it was collected. The
+upload is refused with its reason when the file is not `format: "vigil-deployment-survey"`
+version 1, is from another Vigil version (re-run the survey), contradicts the
+install (the desktop app; `mode: helm` when the API is not in Kubernetes;
+`mode: compose` when it is, or when it runs on its host; `mode: native` when it
+runs in a container or in Kubernetes) or has a host, cluster, namespace or other name
+outside the charsets above. The survey is read, never trusted: only known fields
+are kept, and the trail records the file's SHA-256, size and mode.
+
+### Host items
+
+Read on the Compose host, never through a container (no `docker cp`, `docker
+exec` or helper container). No file content and no value is written: a file
+gives its mode, a `.env` the names of its keys whose value is non-empty.
+
+```json
+  "files": [
+    {"name": "checkout/.env", "mode": "600", "owner_only": true},
+    {"name": "medic/api_key", "mode": "600", "owner_only": true},
+    {"name": "state", "state": "not_collected", "reason": "needs_elevation"}
+  ],
+  "env_credentials": [
+    {"file": "checkout/.env", "names": ["SHODAN_API_KEY"]},
+    {"file": "state/.env", "state": "not_collected", "reason": "needs_elevation"}
+  ],
+  "host_facts": {
+    "disk_encryption": {"covered": false, "method": "dm-crypt", "collected_utc": "2026-12-04T05:00:01Z"},
+    "time_sync": {"synchronized": true, "source": "metadata.google.internal", "collected_utc": "2026-12-04T05:00:01Z"},
+    "runtime_api": {"tcp": false, "tlsverify": false, "collected_utc": "2026-12-04T05:00:02Z"}
+  }
+```
+
+- **`files[]`** is `{name, mode, owner_only}` for each file that exists:
+  `checkout/.env`; `medic/<file>` for each file in `VIGIL_MEDIC_SECRETS_DIR`
+  (default `~/.vigil-medic/secrets`); and `state/secrets.enc`,
+  `state/master.key`, `state/jwt_secret` and `state/.env` in the State
+  Directory. `mode` is the octal permission bits from `stat`; `owner_only` is
+  true when no group or other bit is set. The State Directory is the host side
+  of the backend container's `/home/vigil/.vigil` mount, else the project's
+  `vigil_home` volume, and is read with `stat` there. When it cannot be read it
+  is one entry, `{"name": "state", "state": "not_collected", "reason": R}`:
+  without root on Linux the volume's mountpoint under `/var/lib/docker` gives
+  `needs_elevation`.
+- **`env_credentials[]`**, for `checkout/.env` and `state/.env`: the names in
+  `secret-names.txt` whose value is non-empty there (the last assignment wins).
+  The upload keeps only the integration credentials (the secret fields of
+  `INTEGRATION_SECRET_FIELDS`); the infrastructure keys Compose needs are left out.
+- **`host_facts`**: one object, each fact with its own `collected_utc`, or
+  `{"state": "not_collected", "reason": R, "collected_utc": ...}`.
+  - `disk_encryption`: `covered` is whether a `crypt` device is under the
+    filesystem holding Docker's data root (`docker info`'s `DockerRootDir`,
+    else `/var/lib/docker`; `findmnt --target`, then `lsblk -s`), `method`
+    `dm-crypt`. On macOS, `fdesetup status`, `method` `filevault`. `null` when
+    it cannot be told (the root is not on a block device: ZFS, a network share).
+  - `time_sync`: `synchronized` from `timedatectl` (`NTPSynchronized`), else
+    `chronyc tracking`'s leap status; `source` is chrony's reference, else
+    systemd-timesyncd's server, `null` when none is named. On macOS,
+    `systemsetup -getusingnetworktime` (needs an administrator) and the
+    `server` of `/etc/ntp.conf`.
+  - `runtime_api`: `tcp` is whether dockerd listens on a `tcp://` host, and
+    `tlsverify` whether it verifies clients, read from `/proc/<dockerd>/cmdline`
+    and the `hosts` and `tlsverify` keys of `/etc/docker/daemon.json` only. No
+    dockerd on the host (Podman, a remote daemon) is `refused`.
+- `R` is a reason above, or `in_docker_vm`: on macOS the State Directory and
+  dockerd sit inside Docker Desktop's VM, which the survey does not enter.
+  `needs_elevation` marks only a read that failed for want of root; the time,
+  disk and dockerd reads normally need none. Inside WSL2 they are collected and
+  not scored (`wsl2`).
+
+### Native survey
+
+```
+sh scripts/vigil-support/vigil-support.sh survey --mode native
+```
+
+For `start.sh` and the systemd server built on it: the backend, frontend, daemon
+and agents run on the host, and Compose runs only their dependencies. The file
+is the Compose one with `"mode": "native"` and the same envelope (`host`,
+`wsl2`, `elevated`). Run it on the host Vigil runs on: the Day 1 Report
+compares `host` with the backend's own host name, and on a mismatch its
+Deployment Hardening header says "needs a person: survey from <x>; this install
+is <y>" above the results (the survey is still scored).
+
+- **`containers[]`** holds only the services of the checkout's Compose project
+  that have a running container: the dependencies `start.sh` and
+  `scripts/app_up.sh` start (Postgres, Redis, Bifrost, plus any `--with`
+  service and the backup loop), read as on Compose. When Docker refuses the
+  user, which of them run cannot be told, so the list is `not_collected`.
+- **`ports[]`** is the dependency containers' published ports, as on Compose,
+  and the host's listening TCP sockets on Vigil's own ports only, never the
+  host's other listeners: 6987 `backend` (`BIND_HOST`, default `127.0.0.1`),
+  6988 `frontend` (the Vite dev server), 8081, 9090 and 9091 `daemon`
+  (`DAEMON_BIND_HOST`), 6989 and 6990 `agent` (`AGENT_BIND_HOST`). They are
+  read with `ss -ltn` on Linux and `lsof -nP -iTCP -sTCP:LISTEN` on macOS
+  (which lists this user's sockets only: run it as the user who ran
+  `start.sh`), filtered to those ports before anything is written. A wildcard
+  address (`*`) is `0.0.0.0`, or `::` for an IPv6 socket on macOS.
+- **Host items** are the Compose ones, with one difference: the State Directory
+  is the host directory the bundle resolves (`$VIGIL_DIR`, else `~/.vigil` of
+  the invoking user under sudo), read with `stat` directly; there is no volume.
+
 ### Helm survey
 
 ```
@@ -420,8 +567,8 @@ from the release `helm list` finds (`--release`/`--namespace` narrow the search,
 more than one release stops the run, as the bundle does). It is a separate
 collector from the Compose one; neither needs the other's tool.
 
-**What is never read.** The workload, Service, NetworkPolicy, RoleBinding and
-namespace reads are `kubectl get -o go-template` with templates that name only the
+**What is never read.** The workload, Service, NetworkPolicy, RoleBinding,
+namespace, Ingress, ServiceAccount, PersistentVolumeClaim, StorageClass and pod-status reads are `kubectl get -o go-template` with templates that name only the
 fields below, so an env value, a Secret or ConfigMap name, and the `env`,
 `envFrom` and non-hostPath `volumes` of a pod never reach the script. It never
 runs `kubectl get secrets`, `helm get values` or `helm get manifest` (the
@@ -431,15 +578,17 @@ manifest holds rendered Secret contents). No image is pulled.
 {
   "format": "vigil-deployment-survey", "format_version": 1, "vigil_version": "1.2.0",
   "mode": "helm", "collected_utc": "2026-12-01T19:31:12Z", "elevated": false,
-  "cluster": "kind-vigil", "namespace": "vigil",
+  "cluster": "kind-vigil", "namespace": "vigil", "release_list": null,
   "containers": [
     {"workload": "vigil-backend", "container": "backend",
-     "image": "ghcr.io/vigil-soc/vigil-backend:1.2.0", "image_digest": null, "user": "1000",
+     "image": "ghcr.io/vigil-soc/vigil-backend:1.2.0", "image_digest": null,
+     "running_digests": ["sha256:9f0c...64 hex digits"], "user": "1000",
      "run_as_non_root": true, "privileged": false, "allow_privilege_escalation": false,
      "caps_add": [], "caps_drop": ["ALL"], "seccomp": "default", "read_only_root": false,
      "host_network": false, "host_pid": false, "host_ipc": false,
      "host_mounts": [], "docker_socket_mount": false, "networks": null,
-     "labels": {"app.kubernetes.io/component": "backend", "app.kubernetes.io/instance": "vigil"}}
+     "labels": {"app.kubernetes.io/component": "backend", "app.kubernetes.io/instance": "vigil"},
+     "automount_token": false}
   ],
   "services": [{"name": "vigil-backend", "type": "ClusterIP"}],
   "ports": [{"owner": "vigil-ui", "port": 30080, "proto": "tcp", "bind": "0.0.0.0"}],
@@ -449,7 +598,10 @@ manifest holds rendered Secret contents). No image is pulled.
       "match_expressions": [{"key": "app.kubernetes.io/component", "operator": "NotIn", "values": ["agent-shell"]}]}}],
   "roles": [{"binding": "vigil-upgrade", "binding_kind": "RoleBinding", "role": "vigil-upgrade",
     "role_kind": "Role", "service_account": "vigil-upgrade", "scope": "namespace"}],
-  "ns_labels": {"pod-security.kubernetes.io/enforce": "baseline"}
+  "ns_labels": {"pod-security.kubernetes.io/enforce": "baseline"},
+  "ingress": [{"name": "vigil", "tls": true}],
+  "volumes": [{"claim": "data-vigil-postgres-0", "workload": "vigil-postgres",
+    "storage_class": "gp3", "provisioner": "ebs.csi.aws.com", "encryption": {"encrypted": "true", "kmsKeyId": "set"}}]
 }
 ```
 
@@ -475,6 +627,17 @@ manifest holds rendered Secret contents). No image is pulled.
   spec. `host_mounts[]` is the container's volume mounts of `hostPath` volumes,
   `{source, read_only}` with the host path as `source`; `docker_socket_mount` is
   true when one is a `docker.sock` or `podman.sock`. `networks` is `null`.
+  - **Additive:** `running_digests[]` are the distinct `sha256:<64 hex>` digests
+    the workload's pods run this container's image at, from the `imageID` in
+    each pod's status (the part after `@`; a bare `sha256:` imageID is the image
+    config, not a registry digest, so it is left out). A pod belongs to the
+    workload that owns it (a Deployment through its ReplicaSet, a CronJob through
+    its Job); Succeeded and Failed pods and init containers that have not run
+    are not counted. `[]` when no pod runs (scaled to 0); `null` when the pods
+    could not be read (`kubectl` refused or timed out), and a `containers` list
+    that is itself `not_collected` stays so. The read is `kubectl get pods -l
+    app.kubernetes.io/instance=<release>` with a template that prints only the
+    owner, phase, container name and `imageID`.
   - **Additive:** `labels`, the pod template's labels, a string map: a later
     scorer matches NetworkPolicy selectors against it.
   - **Additive:** `seccomp` is `default` for `RuntimeDefault`, `unconfined`, the
@@ -501,6 +664,43 @@ manifest holds rendered Secret contents). No image is pulled.
   be read the whole list is `{"state": "not_collected", "reason": "refused"}`.
 - **`ns_labels`** (additive) is the namespace's `pod-security.kubernetes.io/*`
   labels only, as a string map (`{}` when none), else not collected.
+- **Additive: `containers[].automount_token`** is whether the pod gets a
+  service-account token: the pod template's `automountServiceAccountToken`, else
+  its ServiceAccount's, else `true` (the Kubernetes default). `null` when the
+  ServiceAccounts could not be read or the pod's account is not among them. Only
+  each account's name and `automountServiceAccountToken` are read.
+- **Additive: `ingress[]`** is `{name, tls}` for each Ingress labelled with the
+  release; `tls` is whether `spec.tls` is non-empty (the chart renders it only when
+  `ingress.tls` is set). `[]` when the release has none.
+- **Additive: `volumes[]`** has one entry per PersistentVolumeClaim of the release
+  as `{claim, workload, storage_class, provisioner, encryption}`. A claim is the
+  release's when it carries `app.kubernetes.io/instance=<release>`, is named
+  `<template>-<statefulset>-<n>` for a `volumeClaimTemplate` of one of its
+  StatefulSets (the controller copies the selector labels, so this is a fallback),
+  or is named by a pod volume of one of
+  its workloads. `workload` is that StatefulSet or workload (`null` for a labelled
+  claim no workload names, such as the upgrade Job's after the Job is gone).
+  `storage_class` is the claim's class; when the claim names none, the class
+  annotated `storageclass.kubernetes.io/is-default-class: "true"` (or its beta
+  annotation), and `null` for an explicit `storageClassName: ""` (a static
+  volume). `provisioner` is that
+  class's. `encryption` holds only these StorageClass parameters, when set; the
+  scorer decides which of them count for which provisioner
+  (`core/reporting/deployment_score.py`, `_AT_REST`):
+
+  | Parameter | Recorded as | Counts for |
+  | --- | --- | --- |
+  | `encrypted` | its value, lower-cased | `ebs.csi.aws.com`, `kubernetes.io/aws-ebs`, `rbd.csi.ceph.com`, `driver.longhorn.io` (when `"true"`) |
+  | `kmsKeyId` | `"set"` | `ebs.csi.aws.com`, `kubernetes.io/aws-ebs` |
+  | `disk-encryption-kms-key` | `"set"` | `pd.csi.storage.gke.io` |
+  | `diskEncryptionSetID` | `"set"` | `disk.csi.azure.com` |
+  | `diskEncryptionType` | its value | `disk.csi.azure.com` |
+
+  No other parameter is read: some name Secrets. Key ids are never copied. An
+  external database (`postgresql.enabled=false`) shows as no postgres claim and no
+  postgres workload. The list is all or nothing: if the claims, the
+  StorageClasses (cluster-scoped) or the workloads cannot be read it is
+  `{"state": "not_collected", "reason": "refused"}` (or `timed_out`).
 
 **Refusals.** `kubectl` saying "forbidden" is `refused`, never `needs_elevation`
 (sudo does not help); `timed_out` is a command that hit its limit; any other

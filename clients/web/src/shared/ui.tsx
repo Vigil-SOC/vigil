@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
   type InputHTMLAttributes,
+  type TextareaHTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react'
@@ -591,6 +592,30 @@ export function PasswordInput({ className = '', ...props }: InputHTMLAttributes<
       <button
         type="button"
         className="field-affix"
+        aria-label={show ? 'Hide value' : 'Reveal value'}
+        onClick={() => setShow((s) => !s)}
+      >
+        <Icon name={show ? 'lock' : 'eye'} size={14} />
+      </button>
+    </span>
+  )
+}
+
+/** A multi-line secret (a pasted key file): masked until revealed, like PasswordInput. */
+export function SecretTextArea({ className = '', ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  const [show, setShow] = useState(false)
+  return (
+    <span className="field-input-wrap">
+      <textarea
+        rows={6}
+        autoComplete="off"
+        spellCheck={false}
+        className={`field-input field-textarea has-affix${show ? '' : ' masked'} ${className}`.trim()}
+        {...props}
+      />
+      <button
+        type="button"
+        className="field-affix top"
         aria-label={show ? 'Hide value' : 'Reveal value'}
         onClick={() => setShow((s) => !s)}
       >

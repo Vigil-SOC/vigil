@@ -1,4 +1,4 @@
-"""Which ATT&CK labels stored alerts carry, set against the active detection rules.
+"""Which ATT&CK and ATLAS labels stored alerts carry, set against the active detection rules.
 
 A gap is a technique seen on a stored alert that no active rule declares; rules are
 counted by detection_rules id. Stored labels are not all techniques: ingest keeps
@@ -33,7 +33,7 @@ from typing import (
 
 from sqlalchemy import String, cast
 
-from core.detections.reconstruction import _entities_from_context, reconstruct
+from core.detections.reconstruction import LAG, _entities_from_context, reconstruct
 from core.memory.entity_keys import normalise_keys
 from core.storage.connection import get_db_manager
 from core.storage.models import (
@@ -45,7 +45,11 @@ from core.storage.models import (
     WorkflowRun,
     case_findings,
 )
-from core.threat_intel.mitre_lookup import attack_techniques, attack_techniques_version
+from core.threat_intel.mitre_lookup import (
+    TECHNIQUE_ID,
+    not_active_reason,
+    technique_parent,
+)
 
 RULE_SOURCES = ("sigma", "splunk", "elastic", "kql", "wazuh")
 # The rule formats that declare a tactic; Splunk, KQL and Wazuh rules name techniques only.
@@ -58,9 +62,8 @@ SIEMS_NOT_READ_NOTE = (
     "Kibana, Wazuh and Splunk rules also get Noisy and Silent."
 )
 
-TECHNIQUE_ID = re.compile(r"^T\d{4}(\.\d{3})?$", re.IGNORECASE)
-
-# Enterprise ATT&CK, plus stealth and defense impairment, which current Sigma rules tag.
+# Enterprise ATT&CK, plus stealth and defense impairment, which current Sigma rules tag,
+# and the two tactics only ATLAS has.
 TACTICS = frozenset(
     {
         "reconnaissance",
@@ -79,6 +82,8 @@ TACTICS = frozenset(
         "command and control",
         "exfiltration",
         "impact",
+        "ai model access",
+        "ai attack adaptation",
     }
 )
 
@@ -169,7 +174,7 @@ def _related_rules(
     technique: str, rules_by_technique: Mapping[str, Collection[int]]
 ) -> int:
     """Rules on its parent or subtechniques: they touch it without declaring it."""
-    base = technique.split(".")[0]
+    base = technique_parent(technique)
     related = {
         rule_id
         for key, rule_ids in rules_by_technique.items()
@@ -311,14 +316,13 @@ def technique_check(
 ) -> Dict[str, Any]:
     """Each named technique in one bucket: proven (a SIEM rule passes Runs and Sees),
     siem_unproven (SIEM rules, none passing both), repo_only (only repo or overlay
-    rules) or none. Every row that is not proven is a gap. A well-formed id that is not
-    an active technique in the pinned ATT&CK release is listed in ``unknown`` with its
+    rules) or none. Every row that is not proven is a gap. A well-formed ATT&CK or ATLAS
+    id that is not an active technique in its pinned release is listed in ``unknown`` with its
     reason (revoked ids name their replacement; deprecated ids say so): it is never a
     row, a gap or a count."""
     rows: List[Dict[str, Any]] = []
     rejected: List[str] = []
     unknown: List[Dict[str, str]] = []
-    catalog_ids = attack_techniques()
     for raw in dict.fromkeys(str(t).strip() for t in techniques if str(t).strip()):
         if not TECHNIQUE_ID.match(raw):
             rejected.append(raw)
@@ -328,7 +332,7 @@ def technique_check(
             u["technique"] == technique for u in unknown
         ):
             continue
-        reason = _not_active_reason(catalog_ids.get(technique))
+        reason = not_active_reason(technique)
         if reason:
             unknown.append({"technique": technique, "reason": reason})
             continue
@@ -366,22 +370,10 @@ def technique_check(
 
 
 def _is_listable(technique: str) -> bool:
-    """False for a well-formed id that is not an active ATT&CK technique."""
+    """False for a well-formed id that is not an active ATT&CK or ATLAS technique."""
     if not TECHNIQUE_ID.match(technique):
         return True
-    return not _not_active_reason(attack_techniques().get(technique.upper()))
-
-
-def _not_active_reason(entry: Optional[Mapping[str, Any]]) -> str:
-    """Why an id is not an active ATT&CK technique; empty when it is."""
-    if entry is None:
-        return f"not an ATT&CK technique (release {attack_techniques_version()})"
-    if entry["status"] == "revoked":
-        replacement = entry.get("replaced_by")
-        return f"revoked; replaced by {replacement}" if replacement else "revoked"
-    if entry["status"] == "deprecated":
-        return "deprecated"
-    return ""
+    return not not_active_reason(technique)
 
 
 # --- Runs rules missed -------------------------------------------------------
@@ -396,7 +388,8 @@ _STEP_KEYS = {"host": "hostnames", "ip": "src_ips", "user": "users"}
 # One Findings read per Verdict window; a full read may have been cut off.
 FINDINGS_LIMIT = 10000
 
-FindingsReader = Callable[[datetime, datetime], List[Dict[str, Any]]]
+# (start, end) -> (the window's Findings, whether a read was cut off).
+FindingsReader = Callable[[datetime, datetime], Tuple[List[Dict[str, Any]], bool]]
 
 
 def _naive_utc(value: datetime) -> datetime:
@@ -510,15 +503,45 @@ def verdict_row(v: EpisodicVerdict) -> Dict[str, Any]:
 
 def read_window_findings(
     start: Optional[datetime], end: Optional[datetime]
-) -> List[Dict[str, Any]]:
-    """The Findings a window is reconstructed against: those timestamped in it, and
-    those that began before it and store an end at or after its start. The one read
-    behind a run's report, Verdicts, Caught and the metrics."""
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """The Findings a window is reconstructed against, and whether a read was cut
+    off. The one read behind a run's report, Verdicts, Caught and the metrics."""
     from core.storage.database_data_service import DatabaseDataService
 
-    return DatabaseDataService().get_findings(
-        limit=FINDINGS_LIMIT, timestamp_start=start, timestamp_end=end, spanning=True
+    return read_candidates(DatabaseDataService(), start, end)
+
+
+def read_candidates(
+    data: Any,
+    start: Optional[datetime],
+    end: Optional[datetime],
+    limit: int = FINDINGS_LIMIT,
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """Two reads, each with its own ``limit``: Findings timestamped in the window or
+    spanning into it (#5372), then those created up to ``LAG`` after it whose
+    stored activity window overlaps it (a delayed alert). Merged by finding_id;
+    cut off when either read reached its limit."""
+    rows = data.get_findings(
+        limit=limit, timestamp_start=start, timestamp_end=end, spanning=True
     )
+    cut_off = len(rows) >= limit
+    if start is None or end is None:
+        return rows, cut_off
+    late, late_cut = read_late(data, start, end, limit)
+    seen = {str(f.get("finding_id")) for f in rows}
+    rows = rows + [f for f in late if str(f.get("finding_id")) not in seen]
+    return rows, cut_off or late_cut
+
+
+def read_late(
+    data: Any, start: datetime, end: datetime, limit: int = FINDINGS_LIMIT
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """Findings created up to ``LAG`` after the window whose stored activity window
+    overlaps it, and whether the read reached ``limit``."""
+    rows = data.get_findings(
+        limit=limit, timestamp_start=start, timestamp_end=end, late_until=end + LAG
+    )
+    return rows, len(rows) >= limit
 
 
 def _unreadable_runs(session: Any, verdicts: List[Dict[str, Any]]) -> set:
@@ -601,8 +624,8 @@ def reconstruct_verdict(
     it cannot be correlated, {}) or (None, the step's record with its citations)."""
     if not any(v["entities"].values()):
         return "names no host, IP or user, so no Finding can be joined to it", {}
-    findings = read_findings(v["first_seen"], v["last_seen"])
-    if len(findings) >= FINDINGS_LIMIT:
+    findings, cut_off = read_findings(v["first_seen"], v["last_seen"])
+    if cut_off:
         return (
             f"its window holds {FINDINGS_LIMIT}+ Findings and the read was "
             "cut off, so whether a rule alerted is unknown"

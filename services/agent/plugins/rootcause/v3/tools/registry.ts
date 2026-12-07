@@ -3,7 +3,7 @@
 // model makes, and this registry for one the code makes, and both are journaled as `call` events.
 import { CALL_REF } from "../../../../core/agent.js";
 import type { CallPayload } from "../../../../contracts/events.js";
-import { schemaErrors } from "../../../../core/stream.js";
+import { conform, refusalOf } from "../../../../core/stream.js";
 import type { Domain } from "../types.js";
 
 export interface ToolContext {
@@ -97,12 +97,12 @@ export class Registry implements ToolRegistry {
   async run(name: string, input: unknown, ctx: ToolContext): Promise<ToolResult> {
     const t = this.tools.get(name);
     if (!t) return { ok: false, error: `unknown tool ${name}` };
-    const bad = schemaErrors(t.inputSchema, input);
-    if (bad) return { ok: false, error: `bad input: ${bad}` };
+    const held = conform(t.inputSchema, input);
+    if (held.problems.length > 0) return { ok: false, error: `bad input: ${refusalOf(held)}` };
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
-        t.run(input, ctx),
+        t.run(held.value, ctx),
         new Promise<ToolResult>((r) => { timer = setTimeout(() => r({ ok: false, error: `timed out after ${ctx.timeoutMs / 1000}s` }), ctx.timeoutMs + 30_000); }),
       ]);
     } catch (e: any) {

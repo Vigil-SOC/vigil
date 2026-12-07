@@ -91,6 +91,23 @@ class Day1Evidence(BaseModel):
     # sensor listed, and with nothing to match on. Unset when not checked.
     unmatched: Optional[int] = None
     nothing_to_match: Optional[int] = None
+    # A crown jewel's declared dependencies the seen check counted (#5840).
+    dependencies: Optional[int] = None
+    dependencies_unseen: Optional[int] = None
+    # The role check (#5840): systems of record's stated roles against the
+    # declared ones. Counts only; the run before's are in its reason.
+    agrees: Optional[int] = None
+    differs: Optional[int] = None
+    not_stated: Optional[int] = None
+    # Deployment Hardening, from the survey (#5533): the workload a check is
+    # about, the documented exception it passed under, how many items failed,
+    # and a source that applies to this install's declared kind (DISA).
+    workload: Optional[str] = None
+    exception: Optional[str] = None
+    count: Optional[int] = None
+    also_applies: List[str] = Field(default_factory=list)
+    # The rule the check applies, with its source, clause and date checked.
+    rule: Optional[str] = None
 
 
 class Day1Comparison(BaseModel):

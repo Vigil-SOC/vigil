@@ -6,6 +6,7 @@ Handles case comments, @mentions, watchers, and activity feeds.
 
 import logging
 from typing import Dict, List, Optional
+from urllib.parse import quote
 
 from sqlalchemy import and_
 from sqlalchemy.orm import Session
@@ -14,12 +15,13 @@ from core.audit import trail
 from core.auth.permissions import CaseReader, may_read_case
 from core.cases import case_trail
 from core.cases.case_notification_service import (
-    CaseNotificationService,
+    extract_mentions,
     may_receive,
     principal_of,
 )
 from core.cases.case_records_service import readable_case
 from core.exceptions import NotFoundError, SOCError
+from core.platform.notices import notify, send_notices
 from core.storage.models import Case, CaseAuditLog, CaseComment, CaseWatcher
 from core.storage.unit_of_work import unit_of_work
 
@@ -127,7 +129,6 @@ class CaseCollaborationService:
 
     def __init__(self):
         """Initialize the collaboration service."""
-        self.notification_service = CaseNotificationService()
 
     def add_comment(
         self,
@@ -136,6 +137,7 @@ class CaseCollaborationService:
         content: str,
         parent_comment_id: Optional[int] = None,
         session: Optional[Session] = None,
+        notice_ids: Optional[List[int]] = None,
     ) -> Optional[CaseComment]:
         """
         Add a comment to a case.
@@ -146,11 +148,14 @@ class CaseCollaborationService:
             content: Comment content
             parent_comment_id: Parent comment ID for threading
             session: Database session (optional)
+            notice_ids: With a joined session, receives the ids of the notices
+                written, for the caller to ``send_notices`` once it commits
 
         Returns:
             Created CaseComment or None
 
-        An owned session rolls back and this returns None, as
+        Mentioned people and watchers get a bell notice, mailed after the
+        commit. An owned session rolls back and this returns None, as
         ``default_on_error`` did. A joined session does not roll back — the
         caller commits — so a trail failure propagates and that commit does
         not happen.
@@ -158,9 +163,8 @@ class CaseCollaborationService:
         joined = session is not None
         try:
             with unit_of_work(session) as session:
-                readable_case(session, case_id)
-                # Extract mentions from content
-                mentions = self.notification_service.extract_mentions(content)
+                case = readable_case(session, case_id)
+                mentions = extract_mentions(content)
 
                 comment = CaseComment(
                     case_id=case_id,
@@ -174,25 +178,7 @@ class CaseCollaborationService:
 
                 session.add(comment)
 
-                # Send notifications for mentions
-                for mentioned_user in mentions:
-                    if mentioned_user != author:  # Don't notify self
-                        self.notification_service.notify_comment_mention(
-                            case_id=case_id,
-                            mentioned_user=mentioned_user,
-                            comment_author=author,
-                            comment_content=content,
-                            session=session,
-                        )
-
-                # Notify watchers
-                self.notification_service.notify_watchers(
-                    case_id=case_id,
-                    notification_type="new_comment",
-                    title="New Comment",
-                    message=f"{author} added a comment",
-                    session=session,
-                )
+                sent = self._notify_comment(session, case, author, content, mentions)
 
                 # No CaseAuditLog today. The trail row, when there is one,
                 # commits with the comment or not at all.
@@ -205,7 +191,12 @@ class CaseCollaborationService:
                 )
 
                 logger.info(f"Added comment to case {case_id} by {author}")
-                return comment
+            if joined:
+                if notice_ids is not None:
+                    notice_ids.extend(sent)
+            else:
+                send_notices(sent)  # the comment has committed
+            return comment
         except Exception as exc:
             if isinstance(exc, (trail.Paused, NotFoundError)) or (
                 joined and isinstance(exc, case_trail.TrailWriteError)
@@ -213,6 +204,69 @@ class CaseCollaborationService:
                 raise
             logger.exception("CaseCollaborationService.add_comment failed")
             return None
+
+    @staticmethod
+    def _notify_comment(
+        session: Session,
+        case: Case,
+        author: str,
+        content: str,
+        mentions: List[str],
+    ) -> List[int]:
+        """Bell notices for a new comment: one per person mentioned, one per watcher.
+
+        Each person is named by username or account id and told once of each
+        kind; the author is not told. A mention naming no account sends nothing. A
+        watcher who switched ``new_comment`` off, or who may not read the
+        case, gets none (``notify``'s ``about_case``). Returns the notice ids
+        to mail after the commit.
+        """
+        author_principal = principal_of(session, author)
+        snippet = content if len(content) <= 100 else content[:100] + "..."
+        link = f"/cases?case={quote(case.case_id, safe='')}"
+        told = {  # per kind; starting with the author keeps them out
+            "comment_mention": {author_principal},
+            "new_comment": {author_principal},
+        }
+        sent: List[int] = []
+
+        def tell(name: str, kind: str, title: str, message: str) -> None:
+            principal = principal_of(session, name)
+            if principal is None or principal in told[kind]:
+                return
+            told[kind].add(principal)
+            notice_id = notify(
+                principal,
+                kind,
+                title,
+                message,
+                link=link,
+                metadata={"case_id": case.case_id, "comment_author": author},
+                session=session,
+                about_case=case.case_id,
+            )
+            if notice_id is not None:
+                sent.append(notice_id)
+
+        for name in mentions:
+            tell(
+                name,
+                "comment_mention",
+                "Mentioned in Comment",
+                f'{author} mentioned you in case "{case.title}": {snippet}',
+            )
+        watchers = session.query(CaseWatcher).filter(
+            CaseWatcher.case_id == case.case_id
+        )
+        for watcher in watchers:
+            if (watcher.notification_preferences or {}).get("new_comment", True):
+                tell(
+                    watcher.user_id,
+                    "new_comment",
+                    "New Comment",
+                    f"{author} added a comment",
+                )
+        return sent
 
     def update_comment(
         self,
@@ -243,7 +297,7 @@ class CaseCollaborationService:
             previous = comment.content
             comment.content = new_content
             comment.is_edited = True
-            comment.mentions = self.notification_service.extract_mentions(new_content)
+            comment.mentions = extract_mentions(new_content)
             _comment_audit(
                 session,
                 case_id,

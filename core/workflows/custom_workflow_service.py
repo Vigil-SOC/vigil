@@ -114,7 +114,7 @@ def _validate_agent_ids(phases: List[Dict[str, Any]]) -> None:
         raise ValueError(
             "Unknown agent_id(s) in workflow phases: "
             + "; ".join(missing)
-            + ". Fork one of the built-in templates or pick an existing custom agent."
+            + ". Pick a built-in or an existing custom agent, or start one from the investigation agent."
         )
 
 
