@@ -34,6 +34,7 @@ SETTLE_S = 120  # for Medic's tail to catch up and its sensors to report
 # it the first ~30 s of the flood is a backlog Medic reads flat out on attach, and the
 # phase measures that catch-up rather than a flood on a stream it already follows.
 LEAD_S = 40
+WINDOWS_OVER = 2  # whole-second admit windows a flood can touch beyond its own seconds
 STABLE_S = 35  # dropped counts unchanged this long (past one 30 s report): settled
 
 # Lines in core/telemetry.py's JSON shape (logtail reads them as python_json): of each
@@ -134,10 +135,13 @@ def run_flood(stack, seconds: int = DURATION_S, rate: int = RATE) -> dict:
             {"sensor": r["id"], "state": r["state"], "dropped_last_hour": r.get("dropped_last_hour")}
             for r in rows
         ]
-    # Keep-up: every line over the most the rate rule could admit in the flood's
-    # seconds is counted. The real service's container shares the sensor, so a count
-    # can only come out high.
-    allowance = admit_stream_per_s() * seconds
+    # Keep-up: every line over the most the rate rule could admit while Medic reads the
+    # flood is counted. The rule counts whole seconds of Medic's clock (int(monotonic)),
+    # so reading `seconds` of flood touches seconds+1 of those windows, and the first
+    # and last lag a little behind the flood: measured, a keeping-up Medic read a 60 s
+    # flood across 61 windows in 3 of 5 floods and 62 in 2. The real service's
+    # container shares the sensor, so a count can only come out high.
+    allowance = admit_stream_per_s() * (seconds + WINDOWS_OVER)
     keepup = {}
     for svc in SERVICES:
         done = re.fullmatch(rf"FLOOD-DONE {re.escape(svc)} (\d+)", emitted.get(svc, ""))

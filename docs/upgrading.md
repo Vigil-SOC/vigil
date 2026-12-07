@@ -106,7 +106,7 @@ kubectl -n vigil logs job/vigil-upgrade-check-only
 
 ### Restoring after a failed upgrade (backups on)
 
-Use this when the apply Job failed after a revision ran (`alembic_version` changed). Its log ends with `Restore snapshot <id>`. With backups off, restore your own backup instead; nothing here applies. The restore is Vigil's own (`python -m core.backup restore`), run as a one-shot Job, not a chart template. It puts back the database, the erasure list and the State Directory as they were at the restore point, ends every sign-in, stops restored runs, discards queued ones, expires pending approvals and re-applies erasures. Run the steps in this order, and do not skip one:
+Use this when the apply Job failed after a revision ran (`alembic_version` changed). Its log ends with `Restore snapshot <id>`. With backups off, restore your own backup instead; nothing here applies. The restore is Vigil's own (`python -m core.backup restore`), run as a one-shot Job, not a chart template. It puts back the database and the State Directory as they were at the restore point (the erasure list too, then adds the ids erased since), ends every sign-in, stops restored runs, discards queued ones, expires pending approvals and re-applies erasures. Run the steps in this order, and do not skip one:
 
 1. **Read the snapshot id and the image.** Do it first: the apply Job's pod is deleted 15 minutes after it ends (`ttlSecondsAfterFinished`). The restore must run the image that took the snapshot, which is the one the apply Job ran, because a restore refuses a snapshot taken by a newer version than its own.
 
@@ -117,7 +117,7 @@ Use this when the apply Job failed after a revision ran (`alembic_version` chang
    echo "$SNAPSHOT $IMAGE"
    ```
 
-   Restore this snapshot and no other: never `latest`. The restore swaps the whole State Directory, the erasure list in it too, so the list that comes back is the snapshot's. The restore point holds today's list because nothing was running when it was taken; an older snapshot would lose erasures made since.
+   Restore this snapshot and no other: never `latest`. That is advice about the database: the restore point holds the state from just before the upgrade, and an older snapshot returns an older database. The erasure list is not a reason to choose one. The restore reads the live list before it swaps the State Directory and blanks every id on it again afterwards, so a person erased after the snapshot stays erased.
 2. **Suspend GitOps sync.** Argo CD: turn the application's automated sync off (`argocd app set vigil --sync-policy none`). Flux: `flux suspend helmrelease vigil -n vigil`. A controller that syncs now starts the release again, or runs the upgrade again. Resume it only when Git names the release you roll back to, or the fix.
 3. **Keep KEDA paused.** The failed Job left each ScaledObject paused at 0. Leave the annotation until the last step.
 4. **Scale every client to 0, with Redis up.** The Job already did, but a controller, an HPA or a person may have started something since. This includes the backup scheduler, Medic and pgAdmin. Postgres and Redis stay up: the restore needs Postgres, and needs Redis to discard queued runs.

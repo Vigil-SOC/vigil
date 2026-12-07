@@ -207,11 +207,16 @@ services:
     # argument: an expanded --requirepass would sit in redis-server's
     # /proc/<pid>/cmdline, which every host user can read, until Redis retitles
     # itself. printf is a shell builtin; sed only sees the escape expression.
+    # It starts through the image's docker-entrypoint.sh, not bare redis-server:
+    # as root with redis-server as $1 the entrypoint re-owns /data to `redis`
+    # (so data written by an older root-run Redis stays readable) and drops to
+    # that user; stdin stays the config. No `user:` here, it would skip the
+    # chown. An image set via VIGIL_REDIS_IMAGE must still ship that script.
     command:
       - sh
       - -c
       - |
-        exec redis-server - --appendonly yes --maxmemory 512mb --maxmemory-policy noeviction <<EOF
+        exec docker-entrypoint.sh redis-server - --appendonly yes --maxmemory 512mb --maxmemory-policy noeviction <<EOF
         requirepass "$$(printf '%s' "$$REDIS_PASSWORD" | sed 's/[\\"]/\\&/g')"
         EOF
     healthcheck:

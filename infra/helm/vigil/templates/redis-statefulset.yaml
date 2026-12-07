@@ -20,8 +20,26 @@ spec:
     spec:
       serviceAccountName: {{ include "vigil.serviceAccountName" . }}
       {{- include "vigil.imagePullSecrets" . | nindent 6 }}
+      {{- /* 1000 is the image's redis gid (uid is 999). */}}
       securityContext:
-        fsGroup: 999
+        fsGroup: 1000
+      {{- /* command: bypasses the image entrypoint that would re-own /data, and
+             hostPath/local-path volumes ignore fsGroup, so a root init container
+             does it; data from an earlier root-run Redis stays readable. */}}
+      initContainers:
+        - name: data-owner
+          image: {{ include "vigil.image" (dict "context" . "component" "redis" "default" "library/redis") | quote }}
+          imagePullPolicy: {{ include "vigil.imagePullPolicy" (dict "context" . "component" "redis") }}
+          command: ["sh", "-c", "find /data \\! -user 999 -exec chown 999:1000 {} +"]
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN]
+          volumeMounts:
+            - name: data
+              mountPath: /data
       containers:
         - name: redis
           image: {{ include "vigil.image" (dict "context" . "component" "redis" "default" "library/redis") | quote }}
@@ -40,6 +58,11 @@ spec:
             - redis-server
           args:
             {{- toYaml .Values.redis.args | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
           env:
             {{- include "vigil.redis.auth.env" . | nindent 12 }}
           ports:
