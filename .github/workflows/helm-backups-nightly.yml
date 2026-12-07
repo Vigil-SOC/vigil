@@ -42,6 +42,8 @@ on:
     # Not nightly.yml's 02:00, medic-nightly.yml's 03:30 or erasure-nightly.yml's 05:00.
     - cron: '30 4 * * *'
   workflow_dispatch:
+  push: # TEMPORARY: verification run on the PR branch; removed before merge
+    branches: [factory/5887-helm-backups-nightly-a-live-kind-62da1ca2]
 
 permissions:
   contents: read
