@@ -263,6 +263,11 @@ def parse_file(name: str, content: str) -> Dict[str, Any]:
                 raise IntegrationRejected(
                     name, where, f"{field} must be text, a number or true/false"
                 )
+            if owner == "http-push":
+                from core.integrations.http_push.fields import field_refusal
+
+                if why := field_refusal(field, value):
+                    raise IntegrationRejected(name, where, f"{field} {why}")
             fields[field] = value
             lines[f"fields.{field}"] = where
 

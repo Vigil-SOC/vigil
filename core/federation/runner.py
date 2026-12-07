@@ -29,6 +29,7 @@ import time
 from typing import Any, Callable, Dict, Optional
 
 from core.federation import registry, store
+from core.federation.adapters._base import severity_passes
 from core.federation.contract import FederationAdapter
 from core.federation.error_kind import classify_failure
 from core.federation.seed import seed_federation_sources
@@ -42,16 +43,6 @@ logger = logging.getLogger(__name__)
 
 # How often run() re-reads the saved instances to start or stop their loops.
 RECONCILE_SECONDS = 30.0
-
-_SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
-
-
-def _severity_passes(finding_sev: Optional[str], floor: Optional[str]) -> bool:
-    if not floor:
-        return True
-    rank_finding = _SEVERITY_RANK.get((finding_sev or "").lower(), -1)
-    rank_floor = _SEVERITY_RANK.get(floor.lower(), 0)
-    return rank_finding >= rank_floor
 
 
 class FederationRunner:
@@ -305,7 +296,7 @@ class FederationRunner:
         dropped = result.dropped
         filtered = 0
         for finding in result.findings:
-            if not _severity_passes(finding.get("severity"), min_severity):
+            if not severity_passes(finding.get("severity"), min_severity):
                 filtered += 1
                 continue
             ext = finding.get("external_id") or finding.get("finding_id")

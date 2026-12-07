@@ -145,3 +145,15 @@ def parse_alert_time(raw: Any) -> Optional[datetime]:
     if parsed.tzinfo is not None:
         parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
     return parsed
+
+
+_SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+
+
+def severity_passes(finding_sev: Optional[str], floor: Optional[str]) -> bool:
+    """A source's severity floor: a polled source's row or a push source's field."""
+    if not floor:
+        return True
+    rank_finding = _SEVERITY_RANK.get((finding_sev or "").lower(), -1)
+    rank_floor = _SEVERITY_RANK.get(floor.lower(), 0)
+    return rank_finding >= rank_floor
