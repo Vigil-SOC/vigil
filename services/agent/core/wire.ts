@@ -406,7 +406,7 @@ class OpenAiSurface implements Provider {
     spend: Tally,
     signal?: AbortSignal,
   ): Promise<Turn | null> {
-    const emit = { name: EMIT_TOOL, description: "Emit your answer.", parameters: schema };
+    const emit = { name: EMIT_TOOL, description: described("Emit your answer.", schema), parameters: schema };
     const forced = {
       model: this.wire_model,
       messages,
@@ -742,6 +742,58 @@ function wireCall(call: ToolCall): OpenAI.Chat.ChatCompletionMessageToolCall {
 function wireTools(tools: readonly ToolSchema[]): OpenAI.Chat.ChatCompletionTool[] {
   return tools.map((tool) => ({
     type: "function",
-    function: { name: tool.id, description: tool.description, parameters: tool.parameters },
+    function: { name: tool.id, description: described(tool.description, tool.parameters), parameters: tool.parameters },
   }));
+}
+
+// A tool's description with the parts of its schema a provider's renderer can drop spelled out:
+// allowed values, array items, nested fields, and which arguments are optional. gpt-oss on Ollama
+// renders tools as TypeScript signatures that keep only top-level names and primitive types, and
+// comments out only a description's first line, so this stays on one line.
+// Unchanged when the schema has nothing to add; the same schema always gives the same text.
+function described(description: string, schema: Record<string, unknown>): string {
+  const props = record(schema["properties"]);
+  if (props === undefined) return description;
+  const required = new Set(Array.isArray(schema["required"]) ? schema["required"] : []);
+  const parts = Object.entries(props).flatMap(([name, value]) => {
+    const prop = record(value) ?? {};
+    // A required primitive with no allowed values already renders whole.
+    const dropped = !required.has(name) || "enum" in prop || "const" in prop || prop["type"] === "array" || record(prop["properties"]) !== undefined;
+    return dropped ? [`${name}${required.has(name) ? "" : "?"}: ${shape(prop)}`] : [];
+  });
+  return parts.length === 0 ? description : `${description} Arguments (? marks optional): ${parts.join("; ")}.`;
+}
+
+// The schema as a TypeScript-like type. Top-level descriptions survive the renderer, so only a
+// nested field's goes in, as a comment.
+function shape(schema: Record<string, unknown>): string {
+  if ("const" in schema) return JSON.stringify(schema["const"]);
+  if (Array.isArray(schema["enum"])) return schema["enum"].map((value) => JSON.stringify(value)).join(" | ");
+  const props = record(schema["properties"]);
+  if (props !== undefined) {
+    const required = new Set(Array.isArray(schema["required"]) ? schema["required"] : []);
+    const fields = Object.entries(props).map(([name, value]) => {
+      const prop = record(value) ?? {};
+      const note = typeof prop["description"] === "string" ? ` /* ${firstSentence(prop["description"])} */` : "";
+      return `${name}${required.has(name) ? "" : "?"}: ${shape(prop)}${note}`;
+    });
+    return `{ ${fields.join(", ")} }`;
+  }
+  const items = record(schema["items"]);
+  if (items !== undefined) {
+    const item = shape(items);
+    return item.includes(" | ") && !item.startsWith("{") ? `(${item})[]` : `${item}[]`;
+  }
+  const type = schema["type"];
+  return Array.isArray(type) ? type.join(" | ") : typeof type === "string" ? type : "any";
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+function firstSentence(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  const end = flat.search(/[.!?](\s|$)/);
+  return end === -1 ? flat : flat.slice(0, end + 1);
 }
