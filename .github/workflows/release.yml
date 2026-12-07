@@ -206,3 +206,17 @@ jobs:
             cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" \
               ghcr.io/vigil-soc/vigil-release@${{ needs.build.outputs.release_digest }}
             ```
+
+      # A release below the highest vX.Y.Z tag (an older minor's fix, or a re-run)
+      # must not take the "Latest" badge; set it explicitly rather than trust GitHub's ordering.
+      - name: Keep the Latest badge on the highest release
+        if: needs.build.outputs.newest != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          HIGHEST: ${{ needs.build.outputs.highest }}
+        run: |
+          set -eu
+          gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --latest=false
+          gh release edit "v$HIGHEST" --repo "$GITHUB_REPOSITORY" --latest=true \
+            || echo "::warning::no release for v$HIGHEST to mark Latest"

@@ -28,6 +28,8 @@ A commit landing on `release/X.Y.x` makes release-please open a release PR on th
 
 The release branch carries its own `.github/.release-please-manifest.json`, which starts at `X.Y.0`. After a fix release, `main`'s manifest and `VERSION` still read `X.Y.0`; that is expected. Betas are numbered from `main`'s `VERSION`.
 
+A stable build of a version below the highest `vX.Y.Z` tag (a fix release for an older minor, or a re-run of an older tag's release workflow) pushes `<version>`, `<major>.<minor>` and `sha-<short>` only, and leaves `latest`, `stable` and the GitHub Release "Latest" badge on the highest tag.
+
 CI (the CI/CD Pipeline, and the Helm chart check for chart changes) runs on pushes to and pull requests into `release/**`, as it does for `main`.
 
 ### Backporting a fix
