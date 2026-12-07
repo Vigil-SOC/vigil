@@ -380,6 +380,11 @@
       "args": ["core/integrations/ip_geolocation/tool.py"],
       "cwd": "${workspaceFolder}"
     },
+    "internetdata": {
+      "command": "python3",
+      "args": ["core/integrations/internetdata/tool.py"],
+      "cwd": "${workspaceFolder}"
+    },
 
     "url-analysis": {
       "command": "python3",

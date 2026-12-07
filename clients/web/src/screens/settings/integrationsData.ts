@@ -59,6 +59,7 @@ export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   netbox: 'NetBox',
   'metrics-endpoint': 'Metrics endpoint',
   agentgateway: 'agentgateway',
+  internetdata: 'InternetData',
 }))
 
 interface McpCategory {
@@ -83,7 +84,7 @@ export const MCP_CATEGORIES: McpCategory[] = [
   { label: 'Network Security', icon: 'globe', servers: ['vstrike', 'cloudflare', 'agentgateway'] },
   { label: 'Observability', icon: 'chart', servers: ['metrics-endpoint'] },
   { label: 'Incident Management', icon: 'alert', servers: ['jira', 'pagerduty', 'slack', 'microsoft-teams'] },
-  { label: 'Sandbox / Analysis', icon: 'eye', servers: ['joe-sandbox', 'hybrid-analysis', 'anyrun', 'url-analysis', 'ip-geolocation', 'cape-sandbox'] },
+  { label: 'Sandbox / Analysis', icon: 'eye', servers: ['joe-sandbox', 'hybrid-analysis', 'anyrun', 'url-analysis', 'ip-geolocation', 'internetdata', 'cape-sandbox'] },
   { label: 'Adversary Emulation', icon: 'bolt', servers: ['atomic-red-team'] },
 ]
 
@@ -129,6 +130,7 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   anyrun: 'Interactive malware sandbox for real-time analysis with process monitoring and network capture.',
   'url-analysis': 'Analyze suspicious URLs for phishing indicators, redirects, and malicious content.',
   'ip-geolocation': 'Each looked-up address is sent to ip-api.com. Look up geographic location, ISP, and organization info for IP addresses during investigations.',
+  'internetdata': 'Each looked-up address is sent to internetdata.io. Look up the country, AS, hostname and Tor or relay flags of IP addresses during investigations, with region, city and company on a paid key.',
   'atomic-red-team': 'Invoke one Atomic Red Team technique on a host the operator has listed. Disabled until toggled; saving config does not run the runner.',
 }))
 
