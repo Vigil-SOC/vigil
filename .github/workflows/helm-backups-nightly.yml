@@ -1,0 +1,710 @@
+name: Helm backups nightly
+
+# The way back on Helm stays walkable (#5887, part of #5600): the chart's scheduled
+# snapshot, the restore point an upgrade takes, the refusals, and the restore in
+# docs/upgrading.md § Helm, run on a live kind cluster.
+#
+# One release (vigil, namespace vigil) takes the scenarios in order; a second release
+# (plain) is scenario 5. On kind: Calico (NetworkPolicy is enforced, as medic-helm.yml),
+# a worker node, an NFS ReadWriteMany claim as the State Directory and a second one
+# as the local restic repository (never under the State Directory, which a snapshot
+# copies). The backend image is built and loaded twice: "kind" is the release, "next"
+# is the same image plus one empty schema revision, so an upgrade to it runs a
+# revision the way a new release does.
+#
+#   1. The scheduler takes a verified snapshot; backup_status.json, the
+#      vigil_backup_last_success_timestamp_seconds gauge and /api/storage's "Last
+#      successful backup" line report it, read from an API pod.
+#   2. An upgrade that runs a revision is refused, with the snapshot's reason, on a
+#      wrong passphrase, on an erasure list that cannot be read, and on a restore point
+#      that outlasts restorePointTimeoutSeconds. The previous release keeps serving
+#      and the scales come back.
+#   3. The restore point is taken after the scale-down and before the revision; a later
+#      step fails (POSTGRES_APP_PASSWORD equal to the owner's, as #5843 did); the restore
+#      manifest is extracted from docs/upgrading.md and run; it refuses while a psql
+#      client is connected; the database is back at the restore point, a principal on the
+#      erasure list is blanked by the restore, and the previous release serves after helm rollback.
+#   4. A restart-only upgrade takes no restore point; with a valid acknowledgement the
+#      restore point is skipped and history.jsonl records it.
+#   5. A release with no destination upgrades with the acknowledgement; the gauge and
+#      /api/storage's backup line stay absent.
+#   6. (Erasure after the snapshot) is left out until #5886 lands: the restore does not
+#      yet keep the erasure list that is live when it starts.
+#
+# Red for: a step below, each named by its scenario. On failure the apply and restore
+# Jobs' logs, every pod's log and the events are uploaded.
+#
+# Only what the API needs runs: the backend, the chart's Postgres and Redis, and the
+# backup scheduler. Not a pull request check: the epic (#5600) accepts none.
+
+on:
+  schedule:
+    # Not nightly.yml's 02:00, medic-nightly.yml's 03:30 or erasure-nightly.yml's 05:00.
+    - cron: '30 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CLUSTER: backups
+  # The artifact on failure: what the run saw, not the chart or its generated secrets.
+  WORK: /tmp/backups
+  CHART: /tmp/backups-chart
+  LIB: /tmp/backups-lib.sh
+
+jobs:
+  helm-backups:
+    name: Helm backups, restore point and restore on kind
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'Vigil-SOC/vigil'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v5
+        with:
+          version: v3.15.2
+
+      - name: Install kind
+        uses: helm/kind-action@v1
+        with:
+          install_only: true
+
+      - name: Build the backend image, and the one a revision ahead of it
+        run: |
+          mkdir -p "$WORK/next"
+          docker build -f infra/docker/Dockerfile.backend -t vigil-backend:kind .
+          # Same image, one more (empty) schema revision on top of this checkout's head.
+          cat > "$WORK/next/0999_backups_nightly_marker.py" <<EOF
+          revision = "0999_backups_nightly_marker"
+          down_revision = "$(cat core/upgrade/versions/HEAD)"
+
+
+          def upgrade() -> None:
+              pass
+
+
+          def downgrade() -> None:
+              raise NotImplementedError("revisions only run forward")
+          EOF
+          cat > "$WORK/next/Dockerfile" <<'EOF'
+          FROM vigil-backend:kind
+          COPY --chown=vigil:vigil 0999_backups_nightly_marker.py /app/core/upgrade/versions/
+          EOF
+          docker build -t vigil-backend:next "$WORK/next"
+          cp core/upgrade/versions/HEAD "$WORK/head"
+
+      # Calico as medic-tests/kind/e2e.sh installs it: kindnet's own policy support is
+      # not what the other suites run on.
+      - name: Cluster with a worker node, on Calico
+        run: |
+          cat > "$WORK/kind.yaml" <<'EOF'
+          kind: Cluster
+          apiVersion: kind.x-k8s.io/v1alpha4
+          networking:
+            disableDefaultCNI: true
+            podSubnet: 192.168.0.0/16
+          nodes:
+            - role: control-plane
+            - role: worker
+          EOF
+          kind create cluster --name "$CLUSTER" --config "$WORK/kind.yaml" --wait 0s
+          kubectl apply -f "https://raw.githubusercontent.com/projectcalico/calico/v3.30.3/manifests/calico.yaml" >/dev/null
+          kubectl -n kube-system rollout status ds/calico-node --timeout=300s
+          kubectl wait --for=condition=Ready nodes --all --timeout=300s
+          kind load docker-image vigil-backend:kind vigil-backend:next --name "$CLUSTER"
+
+      # The kubelet on the node mounts the NFS volume, so it needs mount.nfs.
+      - name: NFS client on the node
+        run: |
+          node="$CLUSTER-worker"
+          docker exec "$node" sh -c 'command -v mount.nfs' >/dev/null 2>&1 || {
+            echo "$node has no NFS client; installing nfs-common"
+            docker exec "$node" sh -c 'apt-get update -qq && apt-get install -y -qq nfs-common'
+          }
+          docker exec "$node" sh -c 'command -v mount.nfs'
+
+      - name: NFS ReadWriteMany storage
+        run: |
+          helm repo add nfs-ganesha https://kubernetes-sigs.github.io/nfs-ganesha-server-and-external-provisioner/
+          helm repo update nfs-ganesha
+          helm install nfs nfs-ganesha/nfs-server-provisioner -n nfs --create-namespace \
+            --set storageClass.name=nfs --set 'storageClass.mountOptions[0]=vers=4.1' \
+            --wait --timeout 300s
+
+      # The provisioner is a pod, so it needs the pod network Calico gives it. Before any
+      # scenario rests on the two together: a claim must bind and a pod must write and
+      # read it back.
+      - name: NFS claims work under Calico
+        run: |
+          kubectl create namespace vigil
+          kubectl apply -n vigil -f - <<'EOF'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata: {name: vigil-state}
+          spec:
+            accessModes: [ReadWriteMany]
+            storageClassName: nfs
+            resources: {requests: {storage: 1Gi}}
+          ---
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata: {name: vigil-backups}
+          spec:
+            accessModes: [ReadWriteMany]
+            storageClassName: nfs
+            resources: {requests: {storage: 2Gi}}
+          ---
+          apiVersion: v1
+          kind: Pod
+          metadata: {name: nfs-probe}
+          spec:
+            restartPolicy: Never
+            securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+            containers:
+              - name: probe
+                image: vigil-backend:kind
+                imagePullPolicy: Never
+                command: [sh, -c, 'echo ok > /state/probe && cat /state/probe && echo ok > /backups/probe && cat /backups/probe']
+                volumeMounts: [{name: state, mountPath: /state}, {name: backups, mountPath: /backups}]
+            volumes:
+              - {name: state, persistentVolumeClaim: {claimName: vigil-state}}
+              - {name: backups, persistentVolumeClaim: {claimName: vigil-backups}}
+          EOF
+          kubectl -n vigil wait --for=jsonpath='{.status.phase}'=Bound pvc/vigil-state pvc/vigil-backups --timeout=120s
+          kubectl -n vigil wait --for=jsonpath='{.status.phase}'=Succeeded pod/nfs-probe --timeout=180s \
+            || { echo "::error::NFS under Calico: a pod could not write and read its claims"; kubectl -n vigil describe pod nfs-probe; exit 1; }
+          kubectl -n vigil logs nfs-probe
+          kubectl -n vigil delete pod nfs-probe
+
+      # The chart without its subcharts (all off here), as erasure-nightly.yml and
+      # medic-tests/kind/e2e.sh do, so no repo fetch is needed.
+      - name: Prepare the chart
+        run: |
+          mkdir -p "$CHART"
+          cp -R infra/helm/vigil "$CHART/vigil"
+          rm -rf "$CHART/vigil/medic-tests" "$CHART/vigil/Chart.lock"
+          python3 - "$CHART/vigil/Chart.yaml" <<'PY'
+          import re, sys
+          p = sys.argv[1]
+          text = open(p).read()
+          open(p, "w").write(re.split(r"^dependencies:", text, flags=re.M)[0])
+          PY
+          # What every release shares: the backend alone, with its Postgres and Redis.
+          # METRICS_TOKEN opens /metrics to the check below.
+          cat > "$CHART/common.yaml" <<EOF
+          agentWorker: {replicaCount: 0}
+          daemon: {enabled: false}
+          llmWorker: {enabled: false}
+          agentServe: {enabled: false}
+          mcpRunner: {enabled: false}
+          agentShell: {enabled: false}
+          bifrost: {enabled: false}
+          networkPolicies: {enabled: true}
+          backend:
+            image: {repository: vigil-backend, tag: kind, pullPolicy: Never}
+          config:
+            METRICS_TOKEN: "$(openssl rand -hex 16)"
+          secrets:
+            postgresPassword: "$(openssl rand -hex 12)"
+            vigilAppPassword: "$(openssl rand -hex 12)"
+            jwtSecretKey: "$(openssl rand -hex 24)"
+          EOF
+          # The release with a destination: a local restic repository on its own claim,
+          # and the State Directory on a ReadWriteMany one. emptyDir=null removes the
+          # chart's default emptyDir, which the chart refuses to back up from.
+          cat > "$CHART/backups.yaml" <<'EOF'
+          backups:
+            existingSecret: vigil-backups-creds
+            destination:
+              repo: /backups
+              volume: {persistentVolumeClaim: {claimName: vigil-backups}}
+              passphraseSecret: RESTIC_PASSWORD
+          stateDirectory:
+            volume:
+              emptyDir: null
+              persistentVolumeClaim: {claimName: vigil-state}
+          EOF
+          # A valid acknowledgement: installs and upgrades that take no restore point.
+          cat > "$CHART/ack.yaml" <<EOF
+          upgrade:
+            acknowledgeVersion: "$(sed -n 's/^appVersion: *//p' "$CHART/vigil/Chart.yaml" | tr -d "\"'")"
+            acknowledgeReason: "backups nightly: throwaway cluster; nothing to restore"
+          EOF
+          # Shell the steps share.
+          cat > "$LIB" <<'EOF'
+          IMG=vigil-backend:kind
+          NEXT=vigil-backend:next
+          die() { echo "::error::$*"; exit 1; }
+          # call OUTFILE PORT METHOD PATH [JSON]: the status code on stdout, the body in
+          # OUTFILE. The CSRF header and cookie carry the same made-up value: the check is
+          # double-submit.
+          call() {
+            local out=$1 port=$2 method=$3 path=$4 body=${5:-} auth=()
+            [[ -z ${TOKEN:-} ]] || auth=(-H "Authorization: Bearer $TOKEN")
+            curl -sS -o "$out" -w '%{http_code}' -X "$method" "http://127.0.0.1:$port$path" \
+              "${auth[@]}" -H 'Content-Type: application/json' \
+              -H 'X-CSRF-Token: backups' -H 'Cookie: csrf_token=backups' ${body:+-d "$body"}
+          }
+          expect() { # STATUS WANTED WHAT: the response body is printed on a mismatch
+            [[ $1 =~ ^$2$ ]] || { echo "::error::$3: HTTP $1"; cat "$WORK/body.json"; exit 1; }
+          }
+          totp() { # a base32 secret → the current 6-digit code (RFC 6238)
+            python3 -c 'import base64,hashlib,hmac,struct,sys,time
+          k = base64.b32decode(sys.argv[1].upper() + "=" * (-len(sys.argv[1]) % 8))
+          h = hmac.new(k, struct.pack(">Q", int(time.time()) // 30), hashlib.sha1).digest()
+          o = h[-1] & 15
+          print("%06d" % ((struct.unpack(">I", h[o:o + 4])[0] & 0x7FFFFFFF) % 10**6))' "$1"
+          }
+          # admin_session NAMESPACE PORT: the first admin through the pod behind PORT, signed
+          # in with MFA set up (erasing, like creating a user, asks a person for a second
+          # factor). Sets TOKEN.
+          admin_session() {
+            local ns=$1 port=$2 log code secret
+            for _ in $(seq 60); do # the setup code is in a pod's log once the schema is there
+              log=$(kubectl -n "$ns" logs -l app.kubernetes.io/component=backend --tail=-1 || true)
+              code=$(grep -o 'First-run setup code: [0-9a-f]*' <<<"$log" | head -1 | awk '{print $NF}') || true
+              [[ -n $code ]] && break
+              sleep 5
+            done
+            [[ -n $code ]] || die "no setup code in the backend logs of $ns"
+            PASS="Aa1!$(openssl rand -hex 12)"
+            TOKEN=
+            expect "$(call "$WORK/body.json" "$port" POST /api/auth/bootstrap \
+              "{\"username\":\"backups-admin\",\"email\":\"backups-admin@example.com\",\"password\":\"$PASS\",\"setup_code\":\"$code\"}")" 201 bootstrap
+            expect "$(call "$WORK/body.json" "$port" POST /api/auth/login \
+              "{\"username_or_email\":\"backups-admin\",\"password\":\"$PASS\"}")" 200 login
+            TOKEN=$(jq -r .access_token "$WORK/body.json")
+            expect "$(call "$WORK/body.json" "$port" POST /api/auth/mfa/setup)" 200 'MFA setup'
+            secret=$(jq -r .secret "$WORK/body.json")
+            expect "$(call "$WORK/body.json" "$port" POST /api/auth/mfa/verify \
+              "{\"code\":\"$(totp "$secret")\",\"password\":\"$PASS\"}")" 200 'MFA verify'
+          }
+          # pf NAMESPACE TARGET PORT: the API of TARGET on a local PORT, once it answers.
+          pf() {
+            kubectl -n "$1" port-forward "$2" "$3:6987" >"$WORK/pf-$3.log" 2>&1 &
+            for _ in $(seq 60); do curl -fs "http://127.0.0.1:$3/api/health" >/dev/null && return 0; sleep 1; done
+            die "no answer from $2 in $1 on port $3"
+          }
+          # Release vigil. psql is the database owner, as the upgrade Jobs are.
+          psql() { kubectl -n vigil exec sts/vigil-postgres -- psql -U deeptempo -d deeptempo_soc -At -c "$1"; }
+          hup() { helm upgrade vigil "$CHART/vigil" -n vigil -f "$CHART/common.yaml" -f "$CHART/backups.yaml" --timeout 15m "$@"; }
+          # restic_json: the repository's snapshots. A throwaway pod, because the scheduler
+          # is at 0 while an upgrade has failed.
+          restic_json() {
+            local pod=restic-$RANDOM
+            kubectl -n vigil apply -f - >/dev/null <<YAML
+          apiVersion: v1
+          kind: Pod
+          metadata: {name: $pod}
+          spec:
+            restartPolicy: Never
+            securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+            containers:
+              - name: restic
+                image: $IMG
+                imagePullPolicy: Never
+                command: [restic, -r, /backups, snapshots, --json]
+                env:
+                  - {name: HOME, value: /tmp}
+                  - name: RESTIC_PASSWORD
+                    valueFrom: {secretKeyRef: {name: vigil-backups-creds, key: RESTIC_PASSWORD}}
+                volumeMounts: [{name: backups, mountPath: /backups}]
+            volumes:
+              - {name: backups, persistentVolumeClaim: {claimName: vigil-backups}}
+          YAML
+            kubectl -n vigil wait --for=jsonpath='{.status.phase}'=Succeeded "pod/$pod" --timeout=180s >&2 \
+              || { kubectl -n vigil logs "$pod" >&2; die "restic could not list the repository"; }
+            kubectl -n vigil logs "$pod"
+            kubectl -n vigil delete pod "$pod" >/dev/null
+          }
+          restic_ids() { restic_json | jq -r '.[].id' | sort; }
+          # serving WHAT IMAGE REVISION: the release is back, on IMAGE, both API replicas
+          # Ready and the scheduler too, the database still at REVISION.
+          serving() {
+            kubectl -n vigil rollout status deploy/vigil-backend --timeout=600s || die "$1: the API did not come back"
+            kubectl -n vigil rollout status deploy/vigil-backup --timeout=300s || die "$1: the scheduler did not come back"
+            [[ $(kubectl -n vigil get deploy vigil-backend -o jsonpath='{.status.readyReplicas}') == 2 ]] \
+              || die "$1: not both API replicas are Ready"
+            local img rev
+            img=$(kubectl -n vigil get deploy vigil-backend -o jsonpath='{.spec.template.spec.containers[0].image}')
+            [[ $img == "$2" ]] || die "$1: the API runs $img, not $2"
+            rev=$(psql 'SELECT version_num FROM alembic_version')
+            [[ $rev == "$3" ]] || die "$1: alembic_version is $rev, not $3"
+          }
+          # refused WHAT PATTERN [helm args]: an upgrade to the next image (it runs a
+          # revision) must fail with PATTERN in the apply Job's log, put the scales back
+          # and leave the release on its image, at its revision.
+          refused() {
+            local what=$1 want=$2; shift 2
+            if hup --set backend.image.tag=next "$@" >"$WORK/helm.out" 2>&1; then
+              cat "$WORK/helm.out"; die "$what: the upgrade was not refused"
+            fi
+            cat "$WORK/helm.out"
+            kubectl -n vigil logs job/vigil-upgrade-apply | tee "$WORK/apply-refused.log"
+            grep -Eq -- "$want" "$WORK/apply-refused.log" || die "$what: the apply Job's log lacks the reason ($want)"
+            grep -q '^vigil-upgrade: restored: ' "$WORK/apply-refused.log" || die "$what: the apply Job did not put the scales back"
+            serving "$what" "$IMG" "$(cat "$WORK/head")"
+            kubectl -n vigil exec deploy/vigil-backend -- python -c \
+              'import urllib.request as u; u.urlopen("http://127.0.0.1:6987/api/health/ready", timeout=10)' \
+              || die "$what: the previous release is not serving"
+          }
+          EOF
+
+      # Install with the acknowledgement: the post-install restore point is a snapshot
+      # the scheduler counts as a backup (it would not be due again for a day), and
+      # scenario 1 is the scheduler's own.
+      - name: Install the release, backups on
+        run: |
+          set -euo pipefail
+          . "$LIB"
+          kubectl -n vigil create secret generic vigil-backups-creds --from-literal=RESTIC_PASSWORD="$(openssl rand -hex 16)"
+          # No --wait on the first install: the post-install Job makes the pods ready.
+          helm install vigil "$CHART/vigil" -n vigil -f "$CHART/common.yaml" -f "$CHART/backups.yaml" -f "$CHART/ack.yaml" --timeout 15m
+          kubectl -n vigil rollout status deploy/vigil-backend --timeout=600s
+          kubectl -n vigil rollout status deploy/vigil-backup --timeout=300s
+          [[ $(kubectl -n vigil get deploy vigil-backend -o jsonpath='{.status.readyReplicas}') == 2 ]] \
+            || die "install: not both API replicas are Ready"
+
+      - name: "1 · Scheduled snapshot, reported from an API pod"
+        run: |
+          set -euo pipefail
+          . "$LIB"
+          sched=$(kubectl -n vigil get pods -l app.kubernetes.io/component=backup -o jsonpath='{.items[0].metadata.name}')
+          api=$(kubectl -n vigil get pods -l app.kubernetes.io/component=backend -o jsonpath='{.items[0].metadata.name}')
+          [[ $sched != "$api" ]] || die "1: the API pod is the scheduler"
+          # The scheduler's first pass can come before Postgres is up; it polls every minute.
+          for _ in $(seq 60); do
+            kubectl -n vigil exec "$api" -- cat /var/lib/vigil/backup_status.json > "$WORK/backup_status.json" 2>/dev/null && break
+            sleep 5
+          done
+          cat "$WORK/backup_status.json" || die "1: backup_status.json never appeared in the State Directory (read from $api)"
+          when=$(jq -r .last_success_at "$WORK/backup_status.json")
+          snap=$(jq -r .snapshot_id "$WORK/backup_status.json")
+          # A verified scheduled snapshot, in the repository on its own claim.
+          restic_snaps=$(restic_json)
+          jq -e --arg id "$snap" 'any(.[]; .id == $id and (.tags | index("scheduled")))' <<<"$restic_snaps" >/dev/null \
+            || die "1: snapshot $snap is not a scheduled snapshot in the repository"
+          want=$(python3 -c 'import sys; from datetime import datetime; print(datetime.fromisoformat(sys.argv[1]).timestamp())' "$when")
+
+          pf vigil "pod/$api" 18101
+          trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+          # The gauge, from the API pod, equals the status file's time.
+          token=$(sed -n 's/^ *METRICS_TOKEN: *"\(.*\)"/\1/p' "$CHART/common.yaml")
+          got=$(curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:18101/metrics | sed -n 's/^vigil_backup_last_success_timestamp_seconds //p')
+          [[ -n $got ]] || die "1: $api exports no vigil_backup_last_success_timestamp_seconds"
+          python3 -c 'import sys; sys.exit(abs(float(sys.argv[1]) - float(sys.argv[2])) > 0.01)' "$got" "$want" \
+            || die "1: the gauge reads $got, the status file says $want ($when)"
+          # The "Last successful backup" line of /api/storage.
+          admin_session vigil 18101
+          expect "$(call "$WORK/body.json" 18101 GET /api/storage/status)" 200 'GET /api/storage/status'
+          line=$(jq -r '.recommendations[] | select(.title == "Database Running") | .action' "$WORK/body.json")
+          [[ $line == "Last successful backup at $when" ]] \
+            || die "1: /api/storage/status says '$line', not 'Last successful backup at $when'"
+          echo "1: $api reports the scheduled snapshot $snap of $when"
+
+          # For scenario 3: an account whose principal is on the erasure list before the
+          # restore point but not yet blanked, so a blanked account after the restore is the
+          # restore re-applying the list, which is what it promises. The id goes onto the
+          # list the way the erasure route writes it (one id a line); the route itself
+          # answers 500 on main today (#5910).
+          expect "$(call "$WORK/body.json" 18101 POST /api/users/invites \
+            '{"email":"victim@example.com","role_id":"role-viewer","channel":"copy"}')" 201 'invite victim'
+          invite=$(jq -r .token "$WORK/body.json")
+          expect "$(TOKEN= call "$WORK/body.json" 18101 POST /api/auth/accept-invite \
+            "{\"token\":\"$invite\",\"username\":\"victim\",\"password\":\"Aa1!$(openssl rand -hex 12)\"}")" 200 'accept victim'
+          victim=$(psql "SELECT principal_id FROM users WHERE username = 'victim'")
+          [[ -n $victim ]] || die "1: no principal for the throwaway account"
+          kubectl -n vigil exec "$api" -- sh -c "echo $victim >> /var/lib/vigil/erased-principals.txt"
+          [[ $(psql "SELECT count(*) FROM users WHERE principal_id = '$victim' AND username = 'victim'") == 1 ]] \
+            || die "1: the throwaway account is not active before the restore"
+          echo "$victim" > "$WORK/victim"
+
+      # An upgrade that runs a revision (the next image) needs a restore point, and a
+      # restore point that cannot be taken refuses it. Each refusal leaves the release as
+      # it was: on its image, at its revision, with its scales back.
+      - name: "2 · Refusal: a wrong passphrase"
+        run: |
+          set -euo pipefail
+          . "$LIB"
+          good=$(kubectl -n vigil get secret vigil-backups-creds -o jsonpath='{.data.RESTIC_PASSWORD}')
+          kubectl -n vigil patch secret vigil-backups-creds -p '{"stringData":{"RESTIC_PASSWORD":"not-the-passphrase"}}'
+          # Put it back whatever the outcome: later scenarios need the real one.
+          trap 'kubectl -n vigil patch secret vigil-backups-creds -p "{\"data\":{\"RESTIC_PASSWORD\":\"$good\"}}"; kill $(jobs -p) 2>/dev/null || true' EXIT
+          refused "2 wrong passphrase" 'the restore point failed .*(wrong password|no key found)'
+
+      - name: "2 · Refusal: an erasure list that cannot be read"
+        run: |
+          set -euo pipefail
+          . "$LIB"
+          trap 'kubectl -n vigil exec deploy/vigil-backup -- chmod 644 /var/lib/vigil/erased-principals.txt; kill $(jobs -p) 2>/dev/null || true' EXIT
+          kubectl -n vigil exec deploy/vigil-backup -- chmod 000 /var/lib/vigil/erased-principals.txt
+          refused "2 unreadable erasure list" 'the restore point failed .*the erasure list cannot be read'
+
+      - name: "2 · Refusal: a restore point that outlasts restorePointTimeoutSeconds"
+        run: |
+          set -euo pipefail
+          . "$LIB"
+          trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+          refused "2 restorePointTimeoutSeconds" 'the restore point did not finish in 1s' --set backups.restorePointTimeoutSeconds=1
+
+      # The failing step is the one #5843 used: vigil_app's password equal to the owner's
+      # is refused after the revision has run, so alembic_version has moved and the
+      # workloads stay at 0.
+      - name: "3 · Restore point before the revision, a later step fails"
+        run: |
+          set -euo pipefail
+          . "$LIB"
+          head=$(cat "$WORK/head")
+          pre=$(restic_ids)
+          owner=$(kubectl -n vigil get secret vigil-postgres -o jsonpath='{.data.POSTGRES_PASSWORD}')
+          kubectl -n vigil patch secret vigil-secrets -p "{\"data\":{\"POSTGRES_APP_PASSWORD\":\"$owner\"}}"
+          if hup --set backend.image.tag=next >"$WORK/helm.out" 2>&1; then
+            cat "$WORK/helm.out"; die "3: the upgrade with vigil_app's password equal to the owner's did not fail"
+          fi
+          cat "$WORK/helm.out"
+          kubectl -n vigil logs job/vigil-upgrade-apply | tee "$WORK/apply-failed.log"
+          # In order: scaled to 0, the restore point, the revision (applied), the failing step.
+          rm -f "$WORK/order.txt"
+          for pattern in '^vigil-upgrade: scaled to 0: ' '^vigil-upgrade: taking a restore point' '^vigil-upgrade: restore point [0-9a-f]+$' '"outcome": "applied"' 'POSTGRES_APP_PASSWORD must differ'; do
+            grep -En -- "$pattern" "$WORK/apply-failed.log" | head -1 | cut -d: -f1 >> "$WORK/order.txt" || true
+          done
+          [[ $(wc -l < "$WORK/order.txt") == 5 && $(sort -n "$WORK/order.txt" | tr -d '\n') == $(tr -d '\n' < "$WORK/order.txt") ]] \
+            || die "3: the apply Job's log is not scale-down, restore point, revision, failing step in that order: $(tr '\n' ' ' < "$WORK/order.txt")"
+          # As the doc says: the snapshot from the apply Job's log, the image from its spec.
+          SNAPSHOT=$(kubectl -n vigil logs job/vigil-upgrade-apply | sed -n 's/^vigil-upgrade: restore point //p')
+          IMAGE=$(kubectl -n vigil get job vigil-upgrade-apply -o jsonpath='{.spec.template.spec.containers[0].image}')
+          echo "$SNAPSHOT $IMAGE"
+          [[ -n $SNAPSHOT && $IMAGE == "$NEXT" ]] || die "3: no restore point id, or the apply Job's image is $IMAGE"
+          echo "$SNAPSHOT" > "$WORK/snapshot"; echo "$IMAGE" > "$WORK/image"
+          grep -q "\"restore_point\": \"$SNAPSHOT\"" "$WORK/apply-failed.log" || die "3: the revision was not applied against $SNAPSHOT"
+          # A new, pre-upgrade snapshot in the repository, after the scheduled one.
+          comm -13 <(echo "$pre") <(restic_ids) | grep -qx "$SNAPSHOT" || die "3: $SNAPSHOT is not a new snapshot in the repository"
+          # The revision ran and the workloads stay at 0.
+          [[ $(psql 'SELECT version_num FROM alembic_version') == 0999_backups_nightly_marker ]] \
+            || die "3: the revision did not run"
+          [[ $(kubectl -n vigil get deploy,sts -l 'app.kubernetes.io/instance=vigil,app.kubernetes.io/component notin (postgres,redis)' \
+                -o jsonpath='{range .items[*]}{.spec.replicas}{"\n"}{end}' | sort -u | tr -d '\n') == 0 ]] \
+            || die "3: a workload is not at 0 after the failed upgrade"
+          kubectl -n vigil get pods
+          # Something that is not in the restore point: it must be gone after the restore.
+          psql 'CREATE TABLE ci_after_restore_point (x int)'
+
+      - name: "3 · Restore refuses while a psql client is connected"
+        run: |
+          set -euo pipefail
+          . "$LIB"
+          # The restore manifest is the doc's own: extracted, not copied. It must still be there.
+          cat > "$WORK/extract.py" <<'PY'
+          import re, sys, textwrap
+          doc, snapshot, image, actor = sys.argv[1:5]
+          parts = open(doc).read().split("### Restoring after a failed upgrade", 1)
+          if len(parts) != 2:
+              sys.exit("docs/upgrading.md has no '### Restoring after a failed upgrade' section")
+          section = parts[1].split("\n### ", 1)[0]
+          m = re.search(r"^( *)kubectl -n vigil apply -f - <<EOF\n(.*?)\n\1EOF$", section, re.S | re.M)
+          if not m:
+              sys.exit("no 'kubectl -n vigil apply -f - <<EOF' restore manifest under that heading in docs/upgrading.md")
+          manifest = textwrap.dedent(m.group(2))
+          for name in ("IMAGE", "SNAPSHOT", "ACTOR"):
+              if "${" + name + "}" not in manifest:
+                  sys.exit("the restore manifest in docs/upgrading.md no longer uses ${" + name + "}")
+          for name, value in (("IMAGE", image), ("SNAPSHOT", snapshot), ("ACTOR", actor)):
+              manifest = manifest.replace("${" + name + "}", value)
+          if "${" in manifest:
+              sys.exit("the restore manifest has a placeholder this suite does not fill: " + manifest[manifest.index("${"):][:40])
+          print(manifest)
+          PY
+          python3 -I "$WORK/extract.py" docs/upgrading.md "$(cat "$WORK/snapshot")" "$(cat "$WORK/image")" backups-nightly \
+            > "$WORK/restore.yaml" || die "3: the restore manifest could not be taken from docs/upgrading.md"
+          grep -q '^kind: Job' "$WORK/restore.yaml" || die "3: what was taken from docs/upgrading.md is not the restore Job"
+
+          # Doc step 4: every client to 0, Redis and Postgres up (the Job already did).
+          kubectl -n vigil scale deployment,statefulset --replicas=0 \
+            -l 'app.kubernetes.io/instance=vigil,app.kubernetes.io/component notin (postgres,redis),app.kubernetes.io/name notin (postgresql,redis)'
+
+          # A client of the database: the restore must refuse.
+          kubectl -n vigil exec sts/vigil-postgres -- env PGAPPNAME=ci-psql-client \
+            psql -U deeptempo -d deeptempo_soc -c 'SELECT pg_sleep(900)' >/dev/null 2>&1 &
+          trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+          for _ in $(seq 30); do
+            [[ $(psql "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'ci-psql-client'") == 1 ]] && break
+            sleep 1
+          done
+          [[ $(psql "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'ci-psql-client'") == 1 ]] \
+            || die "3: the psql client never connected"
+          kubectl -n vigil apply -f "$WORK/restore.yaml"
+          for _ in $(seq 120); do
+            [[ $(kubectl -n vigil get job/vigil-restore -o jsonpath='{.status.failed}') == 1 ]] && break
+            [[ $(kubectl -n vigil get job/vigil-restore -o jsonpath='{.status.succeeded}') == 1 ]] && die "3: the restore ran with a psql client connected"
+            sleep 3
+          done
+          kubectl -n vigil logs job/vigil-restore | tee "$WORK/restore-refused.log"
+          grep -q 'refusing restore: 1 other connection(s) on deeptempo_soc' "$WORK/restore-refused.log" \
+            || die "3: the restore did not refuse with 'refusing restore: 1 other connection(s) on deeptempo_soc'"
+          # A refusal before the swap changes nothing.
+          [[ $(psql 'SELECT version_num FROM alembic_version') == 0999_backups_nightly_marker \
+            && $(psql "SELECT to_regclass('ci_after_restore_point')") == ci_after_restore_point ]] \
+            || die "3: the refused restore changed the database"
+          # Disconnect it and run the Job again after deleting the failed one (the doc).
+          psql "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'ci-psql-client'" >/dev/null
+          kubectl -n vigil delete job/vigil-restore
+
+      - name: "3 · Restore from the restore point"
+        run: |
+          set -euo pipefail
+          . "$LIB"
+          kubectl -n vigil apply -f "$WORK/restore.yaml"
+          ok=
+          for _ in $(seq 300); do
+            [[ $(kubectl -n vigil get job/vigil-restore -o jsonpath='{.status.succeeded}') == 1 ]] && { ok=1; break; }
+            [[ $(kubectl -n vigil get job/vigil-restore -o jsonpath='{.status.failed}') == 1 ]] && break
+            sleep 3
+          done
+          kubectl -n vigil logs job/vigil-restore | tee "$WORK/restore.log"
+          [[ -n $ok ]] || die "3: the restore Job failed"
+          # A good run ends with the settle lines.
+          for line in 'backup date' 'approvals expired' 'sign-ins ended' 'runs stopped' 'queued jobs discarded'; do
+            grep -q -- "$line" "$WORK/restore.log" || die "3: the restore log has no '$line' line"
+          done
+          # The database is where the restore point left it.
+          [[ $(psql 'SELECT version_num FROM alembic_version') == "$(cat "$WORK/head")" ]] \
+            || die "3: alembic_version is $(psql 'SELECT version_num FROM alembic_version'), not the restore point's $(cat "$WORK/head")"
+          [[ -z $(psql "SELECT to_regclass('ci_after_restore_point')") ]] || die "3: a table made after the restore point survived the restore"
+          # The principal on the list is blanked: the restore re-applied the erasure.
+          victim=$(cat "$WORK/victim")
+          [[ $(psql "SELECT count(*) FROM users WHERE principal_id = '$victim' AND username LIKE 'erased-%'") == 1 ]] \
+            || die "3: $victim is not blanked after the restore, though it is on the erasure list"
+          [[ $(psql "SELECT count(*) FROM users WHERE username = 'victim' OR email = 'victim@example.com'") == 0 ]] \
+            || die "3: the erased account's name or email is readable after the restore"
+          kubectl -n vigil run list-reader --restart=Never --image="$IMG" --image-pull-policy=Never --overrides='{
+            "spec": {"securityContext": {"runAsUser": 1000, "fsGroup": 1000},
+              "containers": [{"name": "list-reader", "image": "'"$IMG"'", "imagePullPolicy": "Never",
+                "command": ["cat", "/state/erased-principals.txt"], "volumeMounts": [{"name": "s", "mountPath": "/state"}]}],
+              "volumes": [{"name": "s", "persistentVolumeClaim": {"claimName": "vigil-state"}}]}}' >/dev/null
+          kubectl -n vigil wait --for=jsonpath='{.status.phase}'=Succeeded pod/list-reader --timeout=120s
+          kubectl -n vigil logs list-reader | grep -qx "$victim" || die "3: $victim is not in the erasure list after the restore"
+          kubectl -n vigil delete pod list-reader
+          # Doc step 6: the restore says whether it rotated the key.
+          if grep -q 'the new JWT_SECRET_KEY is in' "$WORK/restore.log"; then echo rotated > "$WORK/jwt"; else echo kept > "$WORK/jwt"; fi
+          cat "$WORK/jwt"
+
+      - name: "3 · helm rollback, and the previous release serves"
+        run: |
+          set -euo pipefail
+          . "$LIB"
+          # Doc step 7: the last revision that was deployed.
+          helm history vigil -n vigil
+          rev=$(helm history vigil -n vigil -o json | jq -r '[.[] | select(.status == "deployed")] | last | .revision')
+          [[ -n $rev && $rev != null ]] || die "3: no deployed revision to roll back to"
+          helm rollback vigil "$rev" -n vigil --timeout 15m
+          if [[ $(cat "$WORK/jwt") == rotated ]]; then
+            # Doc step 6, the chart's own Secret: roll back first, then remove the key and
+            # restart what reads it.
+            kubectl -n vigil patch secret vigil-secrets --type=json -p '[{"op":"remove","path":"/data/JWT_SECRET_KEY"}]'
+            kubectl -n vigil rollout restart deployment -l 'app.kubernetes.io/instance=vigil,app.kubernetes.io/component notin (postgres,redis)'
+          fi
+          serving "3 helm rollback" "$IMG" "$(cat "$WORK/head")"
+          [[ $(helm status vigil -n vigil -o json | jq -r .info.status) == deployed ]] || die "3: the release is not deployed after the rollback"
+          pf vigil deploy/vigil-backend 18102
+          trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+          curl -fsS http://127.0.0.1:18102/api/health/ready >/dev/null || die "3: the rolled-back API is not ready"
+          [[ $(psql "SELECT count(*) FROM users WHERE principal_id = '$(cat "$WORK/victim")' AND username LIKE 'erased-%'") == 1 ]] \
+            || die "3: the erased principal is not blanked under the rolled-back release"
+
+      - name: "4 · A restart-only upgrade takes no restore point"
+        run: |
+          set -euo pipefail
+          . "$LIB"
+          before=$(restic_ids)
+          hup
+          kubectl -n vigil logs job/vigil-upgrade-apply | tee "$WORK/apply-restart.log"
+          grep -q '^vigil-upgrade: no restore point due$' "$WORK/apply-restart.log" || die "4: a restart-only upgrade did not log 'no restore point due'"
+          grep -q 'taking a restore point' "$WORK/apply-restart.log" && ! grep -q 'restore point [0-9a-f]\{64\}' "$WORK/apply-restart.log" \
+            || die "4: the restart-only upgrade took a restore point"
+          serving "4 restart-only" "$IMG" "$(cat "$WORK/head")"
+          [[ $(restic_ids) == "$before" ]] || die "4: the restart-only upgrade changed the snapshots in the repository"
+
+      # A valid acknowledgement with backups on: the next image's revision runs with no
+      # restore point, and history.jsonl (on the upgrade claim, read by a throwaway pod)
+      # says so.
+      - name: "4 · A valid acknowledgement skips the restore point, and history.jsonl records it"
+        run: |
+          set -euo pipefail
+          . "$LIB"
+          before=$(restic_ids)
+          hup -f "$CHART/ack.yaml" --set backend.image.tag=next
+          kubectl -n vigil logs job/vigil-upgrade-apply | tee "$WORK/apply-ack.log"
+          grep -q '^vigil-upgrade: no restore point due$' "$WORK/apply-ack.log" || die "4: the acknowledged upgrade did not log 'no restore point due'"
+          [[ $(restic_ids) == "$before" ]] || die "4: the acknowledged upgrade took a snapshot"
+          serving "4 acknowledgement" "$NEXT" 0999_backups_nightly_marker
+          kubectl -n vigil run history-reader --restart=Never --image="$IMG" --image-pull-policy=Never --overrides='{
+            "spec": {"securityContext": {"runAsUser": 1000, "fsGroup": 1000},
+              "containers": [{"name": "history-reader", "image": "'"$IMG"'", "imagePullPolicy": "Never",
+                "command": ["cat", "/upgrade/history.jsonl"], "volumeMounts": [{"name": "u", "mountPath": "/upgrade"}]}],
+              "volumes": [{"name": "u", "persistentVolumeClaim": {"claimName": "vigil-upgrade"}}]}}' >/dev/null
+          kubectl -n vigil wait --for=jsonpath='{.status.phase}'=Succeeded pod/history-reader --timeout=120s
+          kubectl -n vigil logs history-reader | tail -n 1 | tee "$WORK/history-last.json"
+          jq -e '.outcome == "applied" and .restore_point == "overridden" and (.reason | startswith("backups nightly"))' "$WORK/history-last.json" >/dev/null \
+            || die "4: the last history.jsonl line does not record the acknowledged upgrade"
+          kubectl -n vigil delete pod history-reader
+
+      # A release with no destination: nothing of the backup surface exists, and what
+      # reports it stays absent rather than reading zero. Release 1 goes first, for the
+      # runner's memory.
+      - name: "5 · Backups off: the acknowledged upgrade, and no gauge or storage line"
+        run: |
+          set -euo pipefail
+          . "$LIB"
+          helm uninstall vigil -n vigil
+          kubectl delete namespace vigil --wait=true
+          plain() { helm "$1" plain "$CHART/vigil" -n plain -f "$CHART/common.yaml" -f "$CHART/ack.yaml" --set backend.replicaCount=1 --timeout 15m "${@:2}"; }
+          kubectl create namespace plain
+          plain install
+          kubectl -n plain rollout status deploy/plain-vigil-backend --timeout=600s
+          # Today's behaviour: the acknowledgement, no restore point, and the next image's revision runs.
+          plain upgrade --set backend.image.tag=next
+          kubectl -n plain logs job/plain-vigil-upgrade-apply | tee "$WORK/apply-plain.log"
+          grep -q 'upgrade done' "$WORK/apply-plain.log" || die "5: the acknowledged upgrade without backups did not finish"
+          kubectl -n plain rollout status deploy/plain-vigil-backend --timeout=600s
+          [[ -z $(kubectl -n plain get deploy,cronjob -o name | grep -i backup) ]] || die "5: a backup workload exists with no destination"
+          pf plain deploy/plain-vigil-backend 18103
+          trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+          token=$(sed -n 's/^ *METRICS_TOKEN: *"\(.*\)"/\1/p' "$CHART/common.yaml")
+          metrics=$(curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:18103/metrics)
+          grep -q '^vigil_backup_last_success' <<<"$metrics" && die "5: the gauge is exported with backups off (absent, not zero)"
+          admin_session plain 18103
+          expect "$(call "$WORK/body.json" 18103 GET /api/storage/status)" 200 'GET /api/storage/status'
+          line=$(jq -r '.recommendations[] | select(.title == "Database Running") | .action' "$WORK/body.json")
+          [[ $line == 'Set up automated backups for data protection' ]] \
+            || die "5: /api/storage/status says '$line' with backups off"
+
+      - name: Pods, logs and Jobs
+        if: failure()
+        run: |
+          mkdir -p "$WORK/logs"
+          kubectl get pods -A -o wide > "$WORK/logs/pods.txt" || true
+          for ns in vigil plain; do
+            for job in $(kubectl -n "$ns" get jobs -o name 2>/dev/null); do
+              kubectl -n "$ns" logs "$job" --all-containers --tail=-1 > "$WORK/logs/$ns-${job#job.batch/}.log" 2>&1 || true
+            done
+            for pod in $(kubectl -n "$ns" get pods -o name 2>/dev/null); do
+              name=${pod#pod/}
+              kubectl -n "$ns" logs "$pod" --all-containers --tail=-1 > "$WORK/logs/$ns-$name.log" 2>&1 || true
+              kubectl -n "$ns" logs "$pod" --all-containers --previous --tail=-1 > "$WORK/logs/$ns-$name.previous.log" 2>&1 || true
+              [[ $(kubectl -n "$ns" get "$pod" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}') == True ]] \
+                || kubectl -n "$ns" describe "$pod" > "$WORK/logs/$ns-$name.describe.txt" 2>&1 || true
+            done
+          done
+          helm history vigil -n vigil > "$WORK/logs/helm-history.txt" 2>&1 || true
+          kubectl get events -A --sort-by=.lastTimestamp > "$WORK/logs/events.txt" || true
+
+      - name: Upload the logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: helm-backups-nightly
+          path: ${{ env.WORK }}
+          if-no-files-found: warn
