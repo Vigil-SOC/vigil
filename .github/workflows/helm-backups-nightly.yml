@@ -134,6 +134,7 @@ jobs:
           helm repo update nfs-ganesha
           helm install nfs nfs-ganesha/nfs-server-provisioner -n nfs --create-namespace \
             --set storageClass.name=nfs --set 'storageClass.mountOptions[0]=vers=4.1' \
+            --set 'storageClass.mountOptions[1]=fatal_neterrors=none' \
             --wait --timeout 300s
 
       # The provisioner is a pod, so it needs the pod network Calico gives it. Before any
