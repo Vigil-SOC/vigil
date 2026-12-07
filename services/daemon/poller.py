@@ -283,7 +283,12 @@ class DataPoller:
         app.router.add_get("/health", health_check)
         # Declared push sources (services/daemon/push.py). The second form
         # carries the secret in the path, so this server keeps no access log.
-        push = PushIntake(lambda: self._output_queue)
+        push = PushIntake(
+            lambda: self._output_queue,
+            on_reject=lambda: self.stats.update(
+                webhook_rejections=rejection_counts("daemon/")
+            ),
+        )
         app.router.add_post("/ingest/{source}", push.handle)
         app.router.add_post("/ingest/{source}/{secret}", push.handle)
 

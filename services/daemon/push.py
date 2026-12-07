@@ -54,10 +54,15 @@ def _lookup(source: str) -> Optional[Tuple[bool, Dict[str, Any]]]:
 
 
 class PushIntake:
-    def __init__(self, queue: Callable[[], Optional[asyncio.Queue]]) -> None:
+    def __init__(
+        self,
+        queue: Callable[[], Optional[asyncio.Queue]],
+        on_reject: Callable[[], None] = lambda: None,
+    ) -> None:
         self._queue = queue
+        self._on_reject = on_reject  # refreshes the daemon's rejection stats
         self._dedup: Dict[str, RedisDedupSet] = {}
-        # source -> (hour, findings let through that hour): the cap, in memory.
+        # source -> (hour, posts let through that hour): the cap, in memory.
         self._hour: Dict[str, Tuple[int, int]] = {}
 
     def _under_cap(self, source: str, n: int, cap: int) -> int:
@@ -68,6 +73,17 @@ class PushIntake:
         fit = max(0, min(n, cap - used))
         self._hour[source] = (hour, used + fit)
         return fit
+
+    def _refund(self, source: str, n: int) -> None:
+        """Give back cap taken by posts not stored, so the sender's retry fits."""
+        hour, used = self._hour.get(source, (0, 0))
+        self._hour[source] = (hour, max(used - n, 0))
+
+    def _reject(
+        self, request: web.Request, reason: str, detail: Optional[str] = None
+    ) -> None:
+        record_rejection(ENDPOINT, reason, request.remote, detail=detail)
+        self._on_reject()
 
     async def _enqueue(
         self, finding: Dict[str, Any], source: str, dedup: RedisDedupSet, key: str
@@ -116,24 +132,20 @@ class PushIntake:
         )
         if found is None:
             # Sender-chosen text: neither logged nor counted by name.
-            record_rejection(ENDPOINT, UNKNOWN_SOURCE, request.remote)
+            self._reject(request, UNKNOWN_SOURCE)
             return web.json_response({"error": "not found"}, status=404)
         enabled, config = found
         secret = config.get("token")
         if not enabled or not secret:
             reason = NO_SECRET if enabled else DISABLED
-            record_rejection(
-                ENDPOINT, reason, request.remote, detail=f"source={source}"
-            )
+            self._reject(request, reason, f"source={source}")
             await self._count(source, Counter({reason: 1}))
             return web.json_response({"error": "not accepted"}, status=503)
         presented = request.match_info.get("secret") or (
             request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
         )
         if not hmac.compare_digest(presented.encode(), str(secret).encode()):
-            record_rejection(
-                ENDPOINT, BAD_TOKEN, request.remote, detail=f"source={source}"
-            )
+            self._reject(request, BAD_TOKEN, f"source={source}")
             await self._count(source, Counter({BAD_TOKEN: 1}))
             return web.json_response({"error": "unauthorized"}, status=401)
 
@@ -191,7 +203,8 @@ class PushIntake:
                 await dedup.mark_many(stored)
         await self._count(source, drops, len(stored))
         if refused or len(stored) < len(pending):
-            # Not stored: the sender's retry dedupes what was.
+            # Not stored: the sender's retry dedupes what was, and finds its cap.
+            self._refund(source, len(candidates) - duplicate - len(stored))
             return web.json_response({"error": "not stored; retry"}, status=503)
         return web.json_response(
             {
