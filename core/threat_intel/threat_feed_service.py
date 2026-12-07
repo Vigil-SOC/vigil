@@ -16,7 +16,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 import requests.auth
 
-from core.memory.entity_keys import entity_key, text_entity_keys
+from core.memory.entity_keys import entity_key, text_entity_keys, well_formed
 from core.memory.recall_contract import ENTITY_KEY_TYPES
 from core.storage.defang import defang, trim_edges
 from core.time import utcnow
@@ -582,6 +582,23 @@ def _recent_indicators(limit: int) -> List[Dict[str, Any]]:
         return out
 
 
+# Unreadable keys already logged by this process: an indicator the feed does
+# not re-publish keeps first_seen == last_seen, and every poll re-reads it.
+_logged_unreadable: set = set()
+
+
+def _note_unreadable(key: str, row: Dict[str, Any]) -> None:
+    """Log a feed key left out of the hunt, once, when its indicator first arrives."""
+    if row.get("first_seen") != row.get("last_seen") or key in _logged_unreadable:
+        return
+    _logged_unreadable.add(key)
+    logger.info(
+        "feed indicator %s from %s not offered to a hunt: not a well-formed entity key",
+        key,
+        row.get("source"),
+    )
+
+
 def propose_hunts_from_recent_indicators(
     limit: int = RECENT_INDICATOR_LIMIT,
 ) -> Dict[str, Any]:
@@ -623,6 +640,12 @@ def propose_hunts_from_recent_indicators(
         key = entity_key(entity_type or "", str(row.get("indicator_value") or ""))
         if not key:
             counts["skipped"] += 1
+            continue
+        # A key the hunt cannot read would refuse the whole run (#5668): left
+        # out and not covered, so it is offered once it reads (a TLD update).
+        if not well_formed(*key.partition(":")[::2]):
+            counts["skipped"] += 1
+            _note_unreadable(key, row)
             continue
         by_key.setdefault(key, row)
         at = _at(row.get("object_time"))

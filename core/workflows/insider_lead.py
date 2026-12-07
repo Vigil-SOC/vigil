@@ -15,10 +15,13 @@ those leads open.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List, Sequence, Tuple
 
-from core.memory.entity_keys import finding_entity_keys
+from core.memory.entity_keys import finding_entity_keys, well_formed
 from core.memory.hunt_coverage import EXECUTE_PATH, build_proposal
+
+logger = logging.getLogger(__name__)
 
 LEADS_KEY = "workflows.insider_leads"
 PERSON_MUST_LEADS = (
@@ -44,8 +47,25 @@ def _claim(key: str, finding_id: str) -> str:
 
 
 def account_keys(finding: Dict[str, Any]) -> List[str]:
-    """The finding's ``user`` Entity Keys, in the order it names them."""
-    return [key for key in finding_entity_keys([finding]) if key.startswith("user:")]
+    """The finding's well-formed ``user`` Entity Keys, in the order it names them.
+
+    One the hunt cannot read (``user:-``) would refuse the whole run (#5668), so
+    it is left out and logged; none left is a finding that names no account.
+    """
+    keys = []
+    for key in finding_entity_keys([finding]):
+        if not key.startswith("user:"):
+            continue
+        if well_formed("user", key[len("user:") :]):
+            keys.append(key)
+        else:
+            logger.info(
+                "Finding %s: %s left out of the insider lead, "
+                "not a well-formed entity key",
+                finding.get("finding_id", "unknown"),
+                key,
+            )
+    return keys
 
 
 def lead_for(finding_id: str, finding: Dict[str, Any]) -> Dict[str, Any]:
