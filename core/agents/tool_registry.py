@@ -18,7 +18,11 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple
 from core.agents.attribution import current_claims
 from core.agents.mcp_tools import MCPFailure
 from core.agents.projections import pack_completed_hunts, read_replay
-from core.auth.permissions import APPROVE_PERMISSION, permission_refusal
+from core.auth.permissions import (
+    APPROVE_PERMISSION,
+    permission_refusal,
+    run_content_refusal,
+)
 from core.cases.agent_closure import actor, service_session, title_edited_activities
 from core.cases.assignee import OwnerNotReader, require_owner_reads
 from core.cases.case_handoff import (
@@ -125,6 +129,19 @@ TOOL_PERMISSIONS: Dict[str, str] = {
     READ_SKILL_TOOL: "automation.read",
     FIND_INTEGRATION_TOOLS: "integrations.read",
 }
+
+
+# Tools answering with what runs read or concluded (hunts, verdicts, replays):
+# they also take findings.read and cases.read, as run reads over HTTP do.
+RUN_CONTENT_TOOLS = frozenset(
+    {
+        "list_completed_hunts",
+        "replay_hunt",
+        RECALL_TOOL,
+        "list_learning_episodes",
+        "export_learning_episodes",
+    }
+)
 
 
 def required_permission(tool: str) -> Optional[str]:
@@ -1608,6 +1625,8 @@ async def execute_backend_tool(
     # nothing is refused.
     permission = TOOL_PERMISSIONS.get(tool_name)
     if permission and (refusal := permission_refusal(permission)):
+        return refusal, True
+    if tool_name in RUN_CONTENT_TOOLS and (refusal := run_content_refusal()):
         return refusal, True
 
     if tool_name == FIND_INTEGRATION_TOOLS and registry is not None:
