@@ -38,7 +38,7 @@ from core.agents.queue import (
 )
 from core.auth import tool_principal
 from core.auth.current_user import get_current_user
-from core.auth.permissions import permission_gate
+from core.auth.permissions import RUN_CONTENT_GATES, permission_gate
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.storage.models import User
 from core.workflows.enablement import disabled_message, is_enabled
@@ -323,7 +323,10 @@ _ENDED = ("completed", "failed", "cancelled")
 
 # Reports from state the worker persisted, using only the two permitted reads
 # against agent_events; workflow_runs says whether the run was accepted at all.
-@router.get("/{run_id}", response_model=RunStatusResponse)
+# reason is the run's report, clamped: what the run read.
+@router.get(
+    "/{run_id}", dependencies=RUN_CONTENT_GATES, response_model=RunStatusResponse
+)
 def get_run(run_id: str, session: UnitOfWorkSession) -> RunStatusResponse:
     # Canonical form: workflow_runs.run_id is text, so the compare there is exact.
     try:
