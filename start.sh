@@ -249,6 +249,8 @@ ensure_redis_password || exit 1
 # The three database passwords, per install. A published one (env.example's old
 # values) is replaced here, and the database is set to match once it is up.
 ensure_postgres_passwords --replace-published
+ensure_grafana_password >&2
+note_stored_grafana_admin
 
 # `bifrost` only resolves inside the compose network. Rewrite before starting
 # services: bringing Ollama up syncs its catalog into Bifrost, and that runs

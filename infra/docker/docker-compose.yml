@@ -1318,13 +1318,20 @@ services:
     environment:
       # dc() in scripts/lib.sh fills an empty GRAFANA_PASSWORD in .env. Grafana
       # stores it on first start; later changes need `grafana cli admin
-      # reset-admin-password`.
-      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
+      # reset-admin-password`. No default: Grafana ignores an empty override
+      # and would start with its own admin/admin, so the entrypoint refuses.
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-}
       - GF_AUTH_ANONYMOUS_ENABLED=true
       - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
       # Grafana ships with its Content Security Policy off; anonymous viewing
       # makes any XSS reachable without an account, so turn it on.
       - GF_SECURITY_CONTENT_SECURITY_POLICY=true
+    # Not "${GRAFANA_PASSWORD:?}", which would stop every compose command. Exits
+    # once (no restart policy) instead of starting with the stock login.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'if [ -z "$$GF_SECURITY_ADMIN_PASSWORD" ]; then echo "grafana: GRAFANA_PASSWORD is empty - run ./start.sh once, which sets it in .env" >&2; exit 1; fi; exec /run.sh'
     volumes:
       - grafana_data:/var/lib/grafana
       - ./grafana/dashboards:/etc/grafana/provisioning/dashboards:ro

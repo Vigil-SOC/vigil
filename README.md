@@ -220,6 +220,9 @@ Core services come from `.vigil-autostart` (or `$AUTOSTART_SERVICES`), defaultin
 | Frontend | http://localhost:6988 |
 | API | http://localhost:6987 |
 | API docs | http://localhost:6987/docs |
+| Grafana (`--with grafana` or `--all`) | http://localhost:3001 |
+
+Grafana's login is the user `admin` and the `GRAFANA_PASSWORD` in `.env`, which `./start.sh` fills with a random value before Grafana's first start. Grafana keeps that password from its first start, so editing `.env` alone changes nothing later; see "Change the Grafana password" under Run with Docker.
 
 ### Shutdown
 
@@ -293,6 +296,13 @@ docker compose --env-file .env -f infra/docker/docker-compose.yml [--profile dae
 ```
 
 This needs Docker Compose v2.6.1 or newer (the standalone `docker-compose` v1 can't build these secrets).
+
+**Change the Grafana password.** With the `observability` profile, Grafana's login is the user `admin` and `GRAFANA_PASSWORD` in `.env`. An empty value makes the `grafana` container exit with a message naming `./start.sh` instead of starting with Grafana's stock `admin` / `admin`; the other services are unaffected. Grafana stores the password on its first start, and an `.env` copied from an older `env.example` may still hold `GRAFANA_PASSWORD="admin"` for a Grafana that already ran, so editing `.env` alone changes nothing. With Grafana running, change the stored value, then set the same value in `.env`:
+
+```bash
+docker exec deeptempo-grafana grafana cli admin reset-admin-password '<new value>'
+# then set GRAFANA_PASSWORD="<new value>" in .env
+```
 
 On the host, `./start.sh -d` also runs the daemon (`services/daemon/main.py`), or run it alone against a running stack with `python services/daemon/main.py`.
 
