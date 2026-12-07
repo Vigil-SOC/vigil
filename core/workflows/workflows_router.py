@@ -26,7 +26,7 @@ from core.agents.run_limits import (
 )
 from core.auth import tool_principal
 from core.auth.current_user import get_current_user
-from core.auth.permissions import permission_gate
+from core.auth.permissions import RUN_CONTENT_GATES, permission_gate
 from core.deps import (
     provide_approvals,
     provide_custom_workflows,
@@ -67,6 +67,8 @@ _DECIDE = [permission_gate("ai_decisions.approve")]
 # Enabling or saving a workflow changes what every run can do.
 _SETTINGS_WRITE = [permission_gate("automation.write")]
 _CHAT = [permission_gate("ai_chat.use")]
+# A run shows what it read: alert records and case material.
+_RUN_READ = RUN_CONTENT_GATES
 router.dependencies.append(permission_gate("automation.read"))
 
 ROUTER_META = RouterMeta(
@@ -435,7 +437,10 @@ async def propose_feed_hunts(limit: int = 200):
     return propose_hunts_from_recent_indicators(limit=limit)
 
 
-@router.get("/workflows/threat-hunt/lead-proposal", dependencies=_CHAT)
+@router.get(
+    "/workflows/threat-hunt/lead-proposal",
+    dependencies=[*_CHAT, permission_gate("findings.read")],
+)
 async def propose_lead_hunt(finding_id: str):
     """An execute body on a restricted case, of the kind the lead list puts the
     finding on: a decoy finding hunts the agent or account that read the decoy,
@@ -721,7 +726,7 @@ def _stamp_rated_status(
         row["rated_status"] = rated.get(row["run_id"], row.get("status"))
 
 
-@router.get("/workflows/runs/{run_id}")
+@router.get("/workflows/runs/{run_id}", dependencies=_RUN_READ)
 async def get_workflow_run(
     run_id: str,
     run_service: WorkflowRunService = Depends(provide_workflow_runs),
@@ -819,7 +824,7 @@ async def cancel_workflow_run(
     }
 
 
-@router.post("/workflows/runs/{run_id}/narrate", dependencies=_CHAT)
+@router.post("/workflows/runs/{run_id}/narrate", dependencies=[*_CHAT, *_RUN_READ])
 async def narrate_workflow_run(
     run_id: str,
     run_service: WorkflowRunService = Depends(provide_workflow_runs),
@@ -852,7 +857,7 @@ async def narrate_workflow_run(
     return {"success": True, "narrative": narrative}
 
 
-@router.get("/workflows/runs/{run_id}/replay")
+@router.get("/workflows/runs/{run_id}/replay", dependencies=_RUN_READ)
 async def replay_workflow_run(
     run_id: str,
     decision_id: Optional[str] = None,
@@ -878,7 +883,7 @@ async def replay_workflow_run(
     return report
 
 
-@router.get("/workflows/runs/{run_id}/calls/{ref}")
+@router.get("/workflows/runs/{run_id}/calls/{ref}", dependencies=_RUN_READ)
 async def read_workflow_run_call(
     run_id: str,
     ref: str = Path(..., pattern=r"^r\d+$"),
@@ -903,7 +908,7 @@ async def read_workflow_run_call(
     return call
 
 
-@router.get("/workflows/runs/{run_id}/verify")
+@router.get("/workflows/runs/{run_id}/verify", dependencies=_RUN_READ)
 async def verify_workflow_run(
     run_id: str,
     run_service: WorkflowRunService = Depends(provide_workflow_runs),
@@ -969,7 +974,7 @@ async def delete_workflow_run(
     return {"success": True, "run_id": run_id}
 
 
-@router.get("/workflows/{workflow_id}/runs")
+@router.get("/workflows/{workflow_id}/runs", dependencies=_RUN_READ)
 async def list_workflow_runs(
     workflow_id: str,
     status: Optional[str] = None,

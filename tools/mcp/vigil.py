@@ -15,7 +15,7 @@ from core.agents import tool_registry
 from core.agents.custom_agent_service import CustomAgentService
 from core.agents.custom_agent_service import start_try as start_try_run
 from core.audit import reads, trail
-from core.auth.permissions import permission_refusal
+from core.auth.permissions import RUN_CONTENT_READ, permission_refusal
 from core.cases.agent_closure import acting_principal, actor, service_session
 from core.cases.assignee import (
     OwnerNotCurrent,
@@ -115,8 +115,8 @@ def jdump(obj, indent=2):
     return json.dumps(obj, cls=_JsonEncoder, indent=indent)
 
 
-def requires(permission: str):
-    """Refuse a bound principal whose live role lacks ``permission``.
+def requires(permission: str, *also: str):
+    """Refuse a bound principal whose live role lacks ``permission`` or any of ``also``.
 
     Placed under ``@mcp.tool()`` so the wrapper is what the server calls.
     A run no person started holds no role and passes; a caller bound to
@@ -125,8 +125,10 @@ def requires(permission: str):
 
     def deco(fn):
         def refused():
-            refusal = permission_refusal(permission)
-            return None if refusal is None else jdump(refusal)
+            for name in (permission, *also):
+                if (refusal := permission_refusal(name)) is not None:
+                    return jdump(refusal)
+            return None
 
         if inspect.iscoroutinefunction(fn):
 
@@ -244,7 +246,7 @@ def dismiss_finding(
 
 
 @tool("List completed hunts", reads=True)
-@requires("automation.read")
+@requires("automation.read", *RUN_CONTENT_READ)
 async def list_completed_hunts(
     start: str,
     end: str,
@@ -257,7 +259,7 @@ async def list_completed_hunts(
 
 
 @tool("Replay a hunt's steps", reads=True)
-@requires("automation.read")
+@requires("automation.read", *RUN_CONTENT_READ)
 async def replay_hunt(
     run_id: str,
     decision_id: Optional[str] = None,
@@ -2873,7 +2875,7 @@ def _queue_caseless(hypothesis: Optional[str], context: Optional[str]) -> dict:
 
 
 @tool("Propose an insider lead hunt", reads=True)
-@requires("ai_chat.use")
+@requires("ai_chat.use", "findings.read")
 def propose_lead_hunt(finding_id: str) -> str:
     """A ``start_run`` body (with ``workflow_id`` threat-hunt) on a new restricted
     case, of the kind the lead list puts the finding on: a decoy finding hunts
@@ -2903,7 +2905,7 @@ def insider_leads() -> str:
 
 
 @tool("List runs", reads=True)
-@requires("ai_chat.use")
+@requires("ai_chat.use", *RUN_CONTENT_READ)
 def list_runs(
     case_id: Optional[str] = None,
     status: Optional[str] = None,
@@ -2962,7 +2964,7 @@ def _head_tail(text: str) -> str:
 
 
 @tool("Get run", reads=True)
-@requires("ai_chat.use")
+@requires("ai_chat.use", *RUN_CONTENT_READ)
 async def get_run(run_id: str) -> str:
     """A run's status. While paused, the pending approval ids it waits on; once
     ended, its conclusion, citation refs, declared gaps, joins and, for a dismissal,
