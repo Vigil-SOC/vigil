@@ -764,7 +764,9 @@ def add_case_comment(
         return refused
     try:
         from core.cases.case_collaboration_service import CaseCollaborationService
+        from core.platform.notices import send_notices
 
+        notice_ids: list = []
         with service_session() as session:
             comment = CaseCollaborationService().add_comment(
                 case_id=case_id,
@@ -772,6 +774,7 @@ def add_case_comment(
                 content=content,
                 parent_comment_id=parent_comment_id,
                 session=session,
+                notice_ids=notice_ids,
             )
             if comment is None:
                 return jdump({"error": f"Could not comment on {case_id}"})
@@ -780,6 +783,7 @@ def add_case_comment(
             session.flush()
             payload = CaseCommentSchema.dump(comment)
 
+        send_notices(notice_ids)  # mail only once the comment has committed
         return jdump(
             {
                 "success": True,
