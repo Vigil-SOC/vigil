@@ -638,18 +638,33 @@ class CaseSpec:
     readers: Optional[List[str]] = None
     reader_teams: Optional[List[str]] = None
     note: Optional[str] = None
+    # One activity entry it opens with, ``(type, description, details)``.
+    activity: Optional[tuple] = None
 
 
-# What the lead list's findings run under: their own trigger type, so the shadow
-# run and the related-case links, which key on "finding", skip them.
+# What the lead list's findings run under: their own trigger type per kind, so
+# the shadow run and the related-case links, which key on "finding", skip them.
 LEAD_TRIGGER = "insider_lead"
+DECOY_TRIGGER = "decoy_lead"
+LEAD_TRIGGERS = {"insider": LEAD_TRIGGER, "decoy": DECOY_TRIGGER}
+
+# Why a finding on the lead list started no hunt (#5873), kept on its intake row.
+NOT_ON = "threat hunting is off"
+ON_OPEN_CASE = "already on an open Case"
+NO_READER = "no reader left"
+CHECK_FAILED = "check failed"
+NO_KEY = "no usable key"
 
 
 @dataclass(frozen=True)
-class InsiderLead:
-    """A finding the lead list says to hunt on: what the hunt asks, who reads the case."""
+class Lead:
+    """A finding the lead list says to hunt on: its kind and matched entry
+    (``{kind, by, value}``), the keys it hunts (accounts, or a decoy's subjects),
+    what the hunt asks, who reads the case."""
 
-    accounts: List[str]
+    kind: str
+    entry: Dict[str, str]
+    keys: List[str]
     hypothesis: str
     subjects: Dict[str, List[str]]
     readers: List[str]
@@ -657,13 +672,13 @@ class InsiderLead:
     why: str
 
 
-def _lead_readers() -> tuple[List[str], List[str]]:
-    """The list's readers and teams still there. No actor is re-checked: nobody acts."""
+def _lead_readers(kind: str = "insider") -> tuple[List[str], List[str]]:
+    """The kind's readers and teams still there. No actor is re-checked: nobody acts."""
     from core.auth import principals
     from core.storage.models import Principal, Team
     from core.workflows.insider_lead import configured_readers
 
-    names, team_ids = configured_readers()
+    names, team_ids = configured_readers(kind)
     with get_db_manager().session_scope() as session:
         live = set(
             session.scalars(
@@ -684,6 +699,68 @@ def _lead_readers() -> tuple[List[str], List[str]]:
             )
         )
     return [n for n in names if n in live], [t for t in team_ids if t in teams]
+
+
+def _matched(entry: Dict[str, str]) -> str:
+    return f"{entry['by'].replace('_', ' ')} {entry['value']}"
+
+
+def _lead_activity(
+    entry: Dict[str, str], finding_id: Optional[str], joined: bool
+) -> tuple[str, str, Dict]:
+    """The ``lead`` Case activity entry: ``(type, description, details)``."""
+    verb = "Joined" if joined else "Opened"
+    return (
+        "lead",
+        f"{verb} as {'an' if entry['kind'] == 'insider' else 'a'} {entry['kind']} "
+        f"lead: {_matched(entry)} (finding {finding_id})",
+        {**entry, "finding_id": finding_id, "joined": joined},
+    )
+
+
+def _case_lead_kind(case: Any) -> str:
+    """The kind of the newest ``lead`` entry on a Case; none is insider."""
+    for activity in reversed(case.activities or []):
+        if isinstance(activity, dict) and activity.get("activity_type") == "lead":
+            return (activity.get("details") or {}).get("kind") or "insider"
+    return "insider"
+
+
+def _lead_note(payload: Optional[Dict], reason: Optional[str]) -> Optional[str]:
+    """``reason`` prefixed with why the row's lead started no hunt, when it didn't."""
+    lead = (payload or {}).get("lead") or {}
+    if not lead.get("not_started"):
+        return reason
+    note = (
+        f"Not started as {'an' if lead.get('kind') == 'insider' else 'a'} "
+        f"{lead.get('kind')} lead ({_matched(lead)}): {lead['not_started']}"
+    )
+    return f"{note}; {reason}" if reason else note
+
+
+def _note_lead(
+    trigger_id: Optional[int], entry: Dict[str, str], not_started: Optional[str]
+) -> None:
+    """Merge ``{lead: {kind, by, value, not_started}}`` into a queued row's payload.
+    Written only when it changes, so a row held queued is noted once. A start
+    clears a note left by an earlier tick. Never raises."""
+    if trigger_id is None:
+        return
+    try:
+        with get_db_manager().session_scope() as session:
+            row = session.get(IntakeTrigger, trigger_id)
+            if row is None or row.state != "queued":
+                return
+            payload = dict(row.payload or {})
+            old = payload.get("lead")
+            new = {k: entry[k] for k in ("kind", "by", "value")}
+            if not_started:
+                new["not_started"] = not_started
+            if old == new or (old is None and not not_started):
+                return
+            row.payload = {**payload, "lead": new}
+    except Exception as e:
+        logger.error("Failed to note the lead on intake row %s: %s", trigger_id, e)
 
 
 def _new_case_id() -> str:
@@ -750,6 +827,8 @@ def _shadow_hypothesis(findings: List[Dict]) -> str:
 
 def _mint_case(session, spec: CaseSpec) -> str:
     """Insert a Case and its finding links on the caller's session. Does not commit."""
+    from core.cases.agent_closure import activity_actor
+
     case_id = spec.case_id or _new_case_id()
     now = utcnow()
     case = insert_case(
@@ -767,6 +846,19 @@ def _mint_case(session, spec: CaseSpec) -> str:
                 else []
             ),
         ],
+        activities=(
+            [
+                {
+                    "timestamp": now.isoformat() + "Z",
+                    "activity_type": spec.activity[0],
+                    "description": spec.activity[1],
+                    "details": spec.activity[2],
+                    **activity_actor(ORCHESTRATOR_ACTOR, session),
+                }
+            ]
+            if spec.activity
+            else None
+        ),
         finding_ids=spec.finding_ids,
         readers=spec.readers,
         reader_teams=spec.reader_teams,
@@ -1581,60 +1673,70 @@ class Orchestrator:
 
     def _lead_or_attach(
         self, finding: Dict, trigger_id: Optional[int]
-    ) -> tuple[bool, Optional[InsiderLead]]:
+    ) -> tuple[bool, Optional[Lead]]:
         """Whether the lead list makes this finding a lead: ``(held, lead)``.
 
         ``held`` is True when the row is not launching this tick (attached to a
-        hunt already running on the account, or a read failed and the row stays
-        queued). ``(False, None)`` is an ordinary finding. A lead matches the
-        list and names a ``user`` Entity Key, with ``threat-hunt`` on, the finding
-        on no open case, and a reader left to open the case to.
+        hunt already running on its keys, or to a decoy Case that still covers
+        them, or a read failed and the row stays queued). ``(False, None)`` is an
+        ordinary finding. A lead matches an entry of either kind and names a key
+        that kind hunts, with ``threat-hunt`` on, the finding on no open case, and
+        a reader of that kind left to open the case to. A match that starts
+        nothing says why on its intake row.
         """
         from core.workflows import insider_lead
 
         finding_id = finding.get("finding_id", "unknown")
+        entry = None
         try:
-            if not insider_lead.matches(finding):
+            entry = insider_lead.lead_entry(finding)
+            if entry is None:
                 return False, None
-            if not is_enabled(THREAT_HUNT_WORKFLOW_ID):
+            kind = entry["kind"]
+
+            def not_started(why: str) -> tuple[bool, None]:
                 logger.info(
-                    "Finding %s matches the lead list; %s is off",
+                    "Finding %s matches the %s lead list; not started: %s",
                     finding_id,
-                    THREAT_HUNT_WORKFLOW_ID,
+                    kind,
+                    why,
                 )
+                _note_lead(trigger_id, entry, why)
                 return False, None
-            if not insider_lead.account_keys(finding):
-                logger.info("Finding %s %s", finding_id, insider_lead.NO_ACCOUNT)
-                return False, None
-            if open_case_holding(finding_id):
-                return False, None  # already held: the merge path says so
-            lead = insider_lead.lead_for(finding_id, finding)
-            keys = lead["accounts"]
-            if self._attach_if_hunting(finding, keys, trigger_id):
-                return True, None
-            readers, teams = _lead_readers()
-            if not readers and not teams:
-                logger.warning(
-                    "Finding %s matches the lead list but none of its readers is left; "
-                    "not opening an unrestricted case",
-                    finding_id,
-                )
-                return False, None
-            row = insider_lead.leads()
-            source = finding.get("data_source")
-            by = (
-                f"source {source}"
-                if source in row["sources"]
-                else f"rule name {finding.get('title')}"
+
+            if not is_enabled(THREAT_HUNT_WORKFLOW_ID):
+                return not_started(NOT_ON)
+            keys = (
+                insider_lead.decoy_subjects(finding)
+                if kind == "decoy"
+                else insider_lead.account_keys(finding)
             )
+            if not keys:
+                return not_started(NO_KEY)
+            if open_case_holding(finding_id):
+                return not_started(ON_OPEN_CASE)  # the merge path decides it
+            lead = insider_lead.lead_for(finding_id, finding, kind, entry)
+            if self._attach_if_hunting(finding, keys, trigger_id, entry):
+                return True, None
+            if kind == "decoy" and self._attach_if_covered(
+                finding, keys, trigger_id, entry
+            ):
+                return True, None
+            readers, teams = _lead_readers(kind)
+            if not readers and not teams:
+                # Not an unrestricted case: the row goes on as an ordinary finding.
+                return not_started(NO_READER)
+            _note_lead(trigger_id, entry, None)
             proposal = lead["proposal"]
-            return False, InsiderLead(
-                accounts=keys,
+            return False, Lead(
+                kind=kind,
+                entry=entry,
+                keys=keys,
                 hypothesis=proposal["hypothesis"],
                 subjects=proposal["hypothesis_subjects"],
                 readers=readers,
                 reader_teams=teams,
-                why=f"The insider lead list opened this: its {by} matched",
+                why=f"The {kind} lead list opened this: its {_matched(entry)} matched",
             )
         except Exception as e:
             logger.error(
@@ -1642,15 +1744,54 @@ class Orchestrator:
                 finding_id,
                 e,
             )
+            if entry is not None:
+                _note_lead(trigger_id, entry, CHECK_FAILED)
             return True, None
 
-    def _attach_if_hunting(
-        self, finding: Dict, keys: List[str], trigger_id: Optional[int]
+    def _join_lead_case(
+        self,
+        case_id: str,
+        finding: Dict,
+        trigger_id: Optional[int],
+        entry: Dict[str, str],
+        reason: str,
     ) -> bool:
-        """Put a lead on the restricted case whose hunt is already running on one of
-        its accounts, and start nothing. True: the row is not launching (a failed
-        read or attach leaves it queued). Asked again at launch, so two leads on one
-        account in one drain start one hunt."""
+        """Attach a lead's finding to ``case_id``, write its ``lead`` entry and
+        decide the row merged. False when the attach failed (the row stays queued)."""
+        finding_id = finding.get("finding_id", "unknown")
+        if not _attach_finding(case_id, finding_id):
+            logger.warning(
+                "Finding %s leads to case %s but could not be attached; leaving queued",
+                finding_id,
+                case_id,
+            )
+            _note_lead(trigger_id, entry, CHECK_FAILED)
+            return False
+        _note_lead(trigger_id, entry, None)  # a join is no non-start
+        logger.info("Finding %s joined case %s: %s", finding_id, case_id, reason)
+        try:
+            _record_case_activity(case_id, *_lead_activity(entry, finding_id, True))
+        except Exception:
+            logger.exception(
+                "Finding %s joined case %s but could not note it", finding_id, case_id
+            )
+        self._count_dedup_prevented()
+        self._decide_trigger(
+            trigger_id, state="merged", reason=reason, merged_into=case_id
+        )
+        return True
+
+    def _attach_if_hunting(
+        self,
+        finding: Dict,
+        keys: List[str],
+        trigger_id: Optional[int],
+        entry: Dict[str, str],
+    ) -> bool:
+        """Put a lead on the restricted case of its kind whose hunt is already
+        running on one of its keys, and start nothing. True: the row is not
+        launching (a failed read or attach leaves it queued). Asked again at
+        launch, so two leads on one key in one drain start one hunt."""
         from core.auth.permissions import builtin_reader, case_restricted
         from core.memory.prior_hunts import list_prior_hunts
         from core.storage.models import Case
@@ -1673,6 +1814,8 @@ class Orchestrator:
                             and h["case_id"] not in removed
                             and (case := session.get(Case, h["case_id"])) is not None
                             and case_restricted(case)
+                            # An insider lead never joins a decoy hunt, nor the reverse.
+                            and _case_lead_kind(case) == entry["kind"]
                         ),
                         None,
                     )
@@ -1683,33 +1826,83 @@ class Orchestrator:
                 finding_id,
                 e,
             )
+            _note_lead(trigger_id, entry, CHECK_FAILED)
             return True
         if case_id is None:
             return False
-        if not _attach_finding(case_id, finding_id):
-            logger.warning(
-                "Finding %s leads to the hunt on case %s but could not be attached; leaving queued",
-                finding_id,
-                case_id,
-            )
-            return True
-        logger.info("Finding %s attached to the hunt on case %s", finding_id, case_id)
-        why = f"Alert `{finding.get('title') or finding_id}` added: a hunt on {', '.join(keys)} is already running"
-        try:
-            _record_case_activity(
-                case_id,
-                "alert_added",
-                why,
-                {"finding_id": finding_id, "accounts": keys},
-            )
-        except Exception:
-            logger.exception(
-                "Finding %s joined case %s but could not note it", finding_id, case_id
-            )
-        self._count_dedup_prevented()
-        self._decide_trigger(
-            trigger_id, state="merged", reason=why, merged_into=case_id
+        reason = (
+            f"Alert `{finding.get('title') or finding_id}` added: a hunt on "
+            f"{', '.join(keys)} is already running"
         )
+        self._join_lead_case(case_id, finding, trigger_id, entry, reason)
+        return True
+
+    def _attach_if_covered(
+        self,
+        finding: Dict,
+        keys: List[str],
+        trigger_id: Optional[int],
+        entry: Dict[str, str],
+    ) -> bool:
+        """A decoy lead on subjects a decoy hunt recently concluded: attach it to
+        the newest such Case and start nothing. Only coverage from runs on Cases
+        with a decoy ``lead`` entry counts; any subject due starts the hunt on all.
+        True: the row is not launching. Raises on a failed read."""
+        from sqlalchemy import String, cast
+
+        from core.auth.permissions import builtin_reader
+        from core.memory.hunt_coverage import due_at
+        from core.storage.models import Case, WorkflowRun
+        from core.storage.models.episodic import EpisodicCoverageEntry as E
+
+        finding_id = finding.get("finding_id", "unknown")
+        removed = _removed_from(finding_id) if finding.get("finding_id") else set()
+        run_case = WorkflowRun.trigger_context["case_id"].astext
+        with builtin_reader(), get_db_manager().session_scope() as session:
+            # A hunt entry's Case is its run's; a Case entry names its Case; a
+            # reopen entry names none and counts wherever it lands.
+            rows = [
+                (
+                    row,
+                    run
+                    or (
+                        row.investigation_id
+                        if row.investigation_kind == "case"
+                        else None
+                    ),
+                )
+                for row, run in session.execute(
+                    select(E, run_case)
+                    .outerjoin(
+                        WorkflowRun, WorkflowRun.run_id == cast(E.run_id, String)
+                    )
+                    .where(E.key.in_(keys))
+                    .order_by(E.concluded_at.desc(), E.id.desc())
+                )
+            ]
+            cases = list(
+                session.scalars(
+                    select(Case).where(Case.case_id.in_({c for _, c in rows if c}))
+                )
+            )
+            decoy = {c.case_id: c for c in cases if _case_lead_kind(c) == "decoy"}
+            by_key: Dict[str, List[Any]] = {key: [] for key in keys}
+            for row, case_id in rows:
+                if case_id in decoy or row.method == "reopen":
+                    by_key[row.key].append(row)
+            due = [due_at(key, by_key[key]) for key in keys]
+            if not decoy or any(until is None for until in due):
+                return False
+            newest = max(
+                (c for c in decoy.values() if c.case_id not in removed),
+                key=lambda c: c.created_at,
+                default=None,
+            )
+        if newest is None:
+            return False
+        until = min(due)
+        reason = f"covered until {until.date().isoformat()}"
+        self._join_lead_case(newest.case_id, finding, trigger_id, entry, reason)
         return True
 
     def _open_case_matched(self, row: Dict) -> Optional[str]:
@@ -1909,9 +2102,9 @@ class Orchestrator:
                 held, lead = self._lead_or_attach(finding, trigger_id)
                 if held:
                     return
-            # An earlier row this drain may have started the hunt on its account.
+            # An earlier row this drain may have started the hunt on its keys.
             if lead is not None and self._attach_if_hunting(
-                finding, lead.accounts, trigger_id
+                finding, lead.keys, trigger_id, lead.entry
             ):
                 return
             await self._create_investigation_for_finding(
@@ -1955,10 +2148,10 @@ class Orchestrator:
         finding: Dict,
         shutdown_event: asyncio.Event,
         trigger_id: Optional[int] = None,
-        lead: Optional[InsiderLead] = None,
+        lead: Optional[Lead] = None,
     ):
         """Create an investigation for a finding, with dedup checks. A ``lead`` (the
-        row's, checked before any merge) hunts on its account in a case of its own."""
+        row's, checked before any merge) hunts on its keys in a case of its own."""
         # Same band the ranker uses: empty or a name that is not a rating
         # is unknown, not an invented medium. A detection can arrive from
         # Gate 1 or from a live feed hit; neither path invents a medium.
@@ -1971,7 +2164,7 @@ class Orchestrator:
             await self._create_investigation(
                 workflow_id=THREAT_HUNT_WORKFLOW_ID,
                 findings=[finding],
-                trigger_type=LEAD_TRIGGER,
+                trigger_type=LEAD_TRIGGERS[lead.kind],
                 priority=priority,
                 mint_case=CaseSpec(
                     title=_infer_title(finding, THREAT_HUNT_WORKFLOW_ID)[:200],
@@ -1980,6 +2173,7 @@ class Orchestrator:
                     readers=lead.readers,
                     reader_teams=lead.reader_teams,
                     note=lead.why,
+                    activity=_lead_activity(lead.entry, finding_id, False),
                 ),
                 hypothesis=lead.hypothesis,
                 hypothesis_subjects=lead.subjects,
@@ -2189,6 +2383,8 @@ class Orchestrator:
                 document,
                 # One agent on its own has no board; its goal rides in the brief.
                 goal=hypothesis if workflow_id.startswith(AGENT_RUN_PREFIX) else None,
+                # A decoy read can be staged to draw a hunt: no description.
+                metadata_only=trigger_type == DECOY_TRIGGER,
             ),
         )
         # What this run is about, so the harness's keyed read has something to ask
@@ -3485,6 +3681,8 @@ class Orchestrator:
                 if trigger_id is None:
                     return True
                 session.flush()
+                trigger = session.get(IntakeTrigger, trigger_id)
+                reason = _lead_note(trigger.payload if trigger else None, reason)
                 claimed = session.execute(
                     update(IntakeTrigger)
                     .where(
@@ -3554,6 +3752,7 @@ class Orchestrator:
                 row = session.get(IntakeTrigger, trigger_id)
                 if row is None or row.state != "queued":
                     return
+                reason = _lead_note(row.payload, reason)
                 # Record a merge only while this transaction still sees the
                 # alert on that Case. The removal locks the same link row, so
                 # one of the two commits first (#4850).
