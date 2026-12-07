@@ -87,6 +87,7 @@ except Exception:
     _inv_created = _inv_completed = _inv_failed = _dedup_prevented = _stuck_agents = (
         _intake_queue_depth
     ) = None  # type: ignore[assignment]
+from core.agents import projections as _projections
 from core.agents.operator_manifest import added_request, operator_request
 from core.agents.projections import (
     THREAT_HUNT_WORKFLOW_ID,
@@ -2367,6 +2368,7 @@ class Orchestrator:
     async def _reconcile(self, inv_id: str) -> None:
         projection = await read_projection(run_id_for(inv_id))
         if projection is None:
+            await self._reconcile_unledgered(inv_id)
             return
 
         self._record_progress(inv_id, projection)
@@ -2395,6 +2397,23 @@ class Orchestrator:
             await self._complete_investigation(inv_id, reason)
         else:
             self._update_investigation_status(inv_id, "failed", reason or str(outcome))
+
+    # A run that ended before its ledger opened (a refused spec, a missing workflow)
+    # has no projection, only its finalised workflow_runs row (#5669). A row still
+    # running is a run not started yet, and a failed read of the agent layer is no
+    # answer, so both are left as they are.
+    async def _reconcile_unledgered(self, inv_id: str) -> None:
+        if _projections._read_failing is not False:
+            return
+        run = await asyncio.to_thread(WorkflowRunService().get_run, run_id_for(inv_id))
+        status = (run or {}).get("status")
+        if status not in ("completed", "failed", "cancelled"):
+            return
+        reason = run.get("reason") or run.get("error") or ""
+        if status == "completed":
+            await self._complete_investigation(inv_id, reason or None)
+        else:
+            self._update_investigation_status(inv_id, "failed", reason or status)
 
     async def _notify_parked(self, inv_id: str, reason: str) -> None:
         title = f"Run paused: {inv_id}"
@@ -3126,6 +3145,9 @@ class Orchestrator:
                 inv.current_activity = activity
                 if notes:
                     inv.master_review_notes = notes
+                    # A failed row's reason is its last_error too, as the API reads it.
+                    if status == "failed":
+                        inv.last_error = notes
                 if status == "completed":
                     inv.completed_at = utcnow()
                 # Counted on the transition only, so a second kill of the same
