@@ -28,8 +28,8 @@ name: Helm backups nightly
 #      restore point is skipped and history.jsonl records it.
 #   5. A release with no destination upgrades with the acknowledgement; the gauge and
 #      /api/storage's backup line stay absent.
-#   6. (Erasure after the snapshot) is left out until #5886 lands: the restore does not
-#      yet keep the erasure list that is live when it starts.
+#   6. A principal erased after the restore point stays erased when that snapshot is
+#      restored: the restore keeps the erasure list that is live when it starts (#5886).
 #
 # Red for: a step below, each named by its scenario. On failure the apply and restore
 # Jobs' logs, every pod's log and the events are uploaded.
@@ -421,6 +421,15 @@ jobs:
           [[ $(psql "SELECT count(*) FROM users WHERE principal_id = '$victim' AND username = 'victim'") == 1 ]] \
             || die "1: the throwaway account is not active before the restore"
           echo "$victim" > "$WORK/victim"
+          # For scenario 6: an account erased only after the restore point is taken.
+          expect "$(call "$WORK/body.json" 18101 POST /api/users/invites \
+            '{"email":"late@example.com","role_id":"role-viewer","channel":"copy"}')" 201 'invite late'
+          invite=$(jq -r .token "$WORK/body.json")
+          expect "$(TOKEN= call "$WORK/body.json" 18101 POST /api/auth/accept-invite \
+            "{\"token\":\"$invite\",\"username\":\"late\",\"password\":\"Aa1!$(openssl rand -hex 12)\"}")" 200 'accept late'
+          late=$(psql "SELECT principal_id FROM users WHERE username = 'late'")
+          [[ -n $late ]] || die "1: no principal for the second throwaway account"
+          echo "$late" > "$WORK/late"
 
       # An upgrade that runs a revision (the next image) needs a restore point, and a
       # restore point that cannot be taken refuses it. Each refusal leaves the release as
@@ -491,6 +500,18 @@ jobs:
           kubectl -n vigil get pods
           # Something that is not in the restore point: it must be gone after the restore.
           psql 'CREATE TABLE ci_after_restore_point (x int)'
+          # Scenario 6: a principal erased after the restore point, on the live list only.
+          late=$(cat "$WORK/late")
+          kubectl -n vigil run list-writer --restart=Never --image="$IMG" --image-pull-policy=Never --overrides='{
+            "spec": {"securityContext": {"runAsUser": 1000, "fsGroup": 1000},
+              "containers": [{"name": "list-writer", "image": "'"$IMG"'", "imagePullPolicy": "Never",
+                "command": ["sh", "-c", "echo '"$late"' >> /state/erased-principals.txt"], "volumeMounts": [{"name": "s", "mountPath": "/state"}]}],
+              "volumes": [{"name": "s", "persistentVolumeClaim": {"claimName": "vigil-state"}}]}}' >/dev/null
+          kubectl -n vigil wait --for=jsonpath='{.status.phase}'=Succeeded pod/list-writer --timeout=120s \
+            || die "6: could not add $late to the erasure list"
+          kubectl -n vigil delete pod list-writer
+          [[ $(psql "SELECT count(*) FROM users WHERE principal_id = '$late' AND username = 'late'") == 1 ]] \
+            || die "6: the late account is not active before the restore"
 
       - name: "3 · Restore refuses while a psql client is connected"
         run: |
@@ -552,7 +573,7 @@ jobs:
           psql "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'ci-psql-client'" >/dev/null
           kubectl -n vigil delete job/vigil-restore
 
-      - name: "3 · Restore from the restore point"
+      - name: "3 · Restore from the restore point; 6 · an erasure after it holds"
         run: |
           set -euo pipefail
           . "$LIB"
@@ -586,6 +607,13 @@ jobs:
               "volumes": [{"name": "s", "persistentVolumeClaim": {"claimName": "vigil-state"}}]}}' >/dev/null
           kubectl -n vigil wait --for=jsonpath='{.status.phase}'=Succeeded pod/list-reader --timeout=120s
           kubectl -n vigil logs list-reader | grep -qx "$victim" || die "3: $victim is not in the erasure list after the restore"
+          # Scenario 6: erased after the snapshot, and still erased after restoring it.
+          late=$(cat "$WORK/late")
+          [[ $(psql "SELECT count(*) FROM users WHERE principal_id = '$late' AND username LIKE 'erased-%'") == 1 ]] \
+            || die "6: $late, erased after the restore point, is not blanked after restoring it"
+          [[ $(psql "SELECT count(*) FROM users WHERE username = 'late' OR email = 'late@example.com'") == 0 ]] \
+            || die "6: the late-erased account's name or email is readable after the restore"
+          kubectl -n vigil logs list-reader | grep -qx "$late" || die "6: $late fell off the erasure list in the restore"
           kubectl -n vigil delete pod list-reader
           # Doc step 6: the restore says whether it rotated the key.
           if grep -q 'the new JWT_SECRET_KEY is in' "$WORK/restore.log"; then echo rotated > "$WORK/jwt"; else echo kept > "$WORK/jwt"; fi
