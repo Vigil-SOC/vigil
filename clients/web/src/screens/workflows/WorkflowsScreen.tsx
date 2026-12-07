@@ -10,7 +10,7 @@ import { Markdown } from '../../shared/Markdown'
 import { type Workflow, type AgentTemplate, type Skill, prettyHandle, skillUsageText } from '../../data/appData'
 import { useWorkflows, useAgents, useAgentMeta, AgentRowsProvider, useSkills, workflowsOffered, modelSource, type Phase } from './useWorkflowsData'
 import { TITLES } from '../../data/data'
-import { approvalsApi, configApi, workflowApi, type InsiderLeads, agentsApi, findingsApi, casesApi, detectionEngineeringApi, type GeneratedDraft, type HuntDetections as HuntDetectionsRead, type ReplayReport } from '../../services/api'
+import { approvalsApi, configApi, workflowApi, type InsiderLeads, type LeadList, agentsApi, findingsApi, casesApi, detectionEngineeringApi, type GeneratedDraft, type HuntDetections as HuntDetectionsRead, type ReplayReport } from '../../services/api'
 import { HuntDetections } from './HuntDetections'
 import DescribeDialog from './DescribeDialog'
 import WorkflowReaderPane from './WorkflowReaderPane'
@@ -381,36 +381,66 @@ function WorkflowCatalog({ feed, onCreate, goSettings }: { feed: Feed<Workflow>;
 }
 
 const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean)
-const EMPTY_LEADS: InsiderLeads = { sources: [], rule_names: [], readers: [], teams: [] }
+const EMPTY_LIST: LeadList = { sources: [], rule_names: [], readers: [], teams: [] }
+type LeadKind = 'insider' | 'decoy'
+type LeadDraft = { sources: string; rule_names: string; readers: string[]; teams: string[] }
+const toDraft = (l: LeadList): LeadDraft => ({ sources: l.sources.join('\n'), rule_names: l.rule_names.join('\n'), readers: l.readers, teams: l.teams })
+const fromDraft = (d: LeadDraft): LeadList => ({ sources: lines(d.sources), rule_names: lines(d.rule_names), readers: d.readers, teams: d.teams })
 
-/** The threat-hunt workflow's insider lead list (#4778): which findings are leads and who reads the
- *  cases they open. Anyone who can read workflows sees it; automation.write edits it. */
+/** The threat-hunt workflow's lead list (#4778, #5872): which findings are insider or decoy leads
+ *  and who reads the cases each kind opens. Anyone who can read workflows sees it; automation.write
+ *  edits it, both kinds in one save. */
 function InsiderLeadsPanel() {
   const canWrite = useAuth().hasPermission('automation.write')
   const { names } = useReaderNames()
   const [saved, setSaved] = useState<InsiderLeads | null>(null)
-  const [draft, setDraft] = useState<{ sources: string; rule_names: string; readers: string[]; teams: string[] }>({ sources: '', rule_names: '', readers: [], teams: [] })
+  const [draft, setDraft] = useState<Record<LeadKind, LeadDraft>>({ insider: toDraft(EMPTY_LIST), decoy: toDraft(EMPTY_LIST) })
   const [loadErr, setLoadErr] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const take = (l: InsiderLeads) => {
     setSaved(l)
-    setDraft({ sources: l.sources.join('\n'), rule_names: l.rule_names.join('\n'), readers: l.readers, teams: l.teams })
+    setDraft({ insider: toDraft(l), decoy: toDraft(l.decoy ?? EMPTY_LIST) })
   }
   const load = () => {
     setLoadErr(null)
     workflowApi.insiderLeads().then((r) => take(r.data), (e) => setLoadErr(errMsg(e)))
   }
   useEffect(load, [])
-  const body: InsiderLeads = { sources: lines(draft.sources), rule_names: lines(draft.rule_names), readers: draft.readers, teams: draft.teams }
-  const on = body.sources.length + body.rule_names.length > 0
   const save = () => {
     setBusy(true)
     setErr(null)
-    workflowApi.setInsiderLeads(body).then((r) => take(r.data), (e) => setErr(errMsg(e))).finally(() => setBusy(false))
+    workflowApi.setInsiderLeads({ ...fromDraft(draft.insider), decoy: fromDraft(draft.decoy) })
+      .then((r) => take(r.data), (e) => setErr(errMsg(e))).finally(() => setBusy(false))
   }
-  const view = saved ?? EMPTY_LEADS
   const text = (list: string[]) => (list.length ? list.join(', ') : 'None')
+  const edit = (kind: LeadKind, patch: Partial<LeadDraft>) => setDraft((d) => ({ ...d, [kind]: { ...d[kind], ...patch } }))
+  // One kind's matchers and readers: read-only without automation.write.
+  const list = (kind: LeadKind) => {
+    const view = (kind === 'decoy' ? saved?.decoy : saved) ?? EMPTY_LIST
+    if (!canWrite) {
+      return (
+        <dl className="m-0 grid gap-x-4 gap-y-2 text-[12.5px] [grid-template-columns:max-content_minmax(0,1fr)]">
+          <dt className="text-tx-3">Sources</dt><dd className="m-0 min-w-0 break-words text-tx">{text(view.sources)}</dd>
+          <dt className="text-tx-3">Rule names</dt><dd className="m-0 min-w-0 break-words text-tx">{text(view.rule_names)}</dd>
+          <dt className="text-tx-3">Readers and teams</dt><dd className="m-0 min-w-0 break-words text-tx">{text(names(view.readers, view.teams))}</dd>
+        </dl>
+      )
+    }
+    const d = draft[kind]
+    const on = lines(d.sources).length + lines(d.rule_names).length > 0
+    return (
+      <>
+        <Field label="Sources" textarea mono rows={3} value={d.sources} onChange={(v) => edit(kind, { sources: v })} placeholder="One per line" hint="A finding whose data source is exactly one of these is a lead." />
+        <Field label="Rule names" textarea rows={3} value={d.rule_names} onChange={(v) => edit(kind, { rule_names: v })} placeholder="One per line" hint="A finding titled one of these, in any letter case, is a lead. A rule name beats a source." />
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[11px] uppercase tracking-[0.06em] text-tx-3">Who reads the cases</span>
+          <ReaderPicker readers={d.readers} readerTeams={d.teams} onReaders={(readers) => edit(kind, { readers })} onTeams={(teams) => edit(kind, { teams })} />
+          <span className="text-[11px] text-tx-3">{on ? 'Needs at least one person or team.' : 'Kept for when a source or rule name is added.'}</span>
+        </div>
+      </>
+    )
+  }
   return (
     <section className="flex flex-col gap-3 rounded-[14px] border border-line bg-bg-1 px-[18px] py-4" aria-label="Insider leads">
       <div className="flex flex-col gap-1">
@@ -422,27 +452,30 @@ function InsiderLeadsPanel() {
       </div>
       {loadErr && <p role="alert" className="m-0 text-[12px] text-[var(--poor)]">Couldn’t load the lead list: {loadErr} <button className="btn ghost" onClick={load}>Retry</button></p>}
       {!loadErr && !saved && <p className="m-0 text-[12px] text-tx-3">Loading…</p>}
-      {saved && !canWrite && (
-        <dl className="m-0 grid gap-x-4 gap-y-2 text-[12.5px] [grid-template-columns:max-content_minmax(0,1fr)]">
-          <dt className="text-tx-3">Sources</dt><dd className="m-0 min-w-0 break-words text-tx">{text(view.sources)}</dd>
-          <dt className="text-tx-3">Rule names</dt><dd className="m-0 min-w-0 break-words text-tx">{text(view.rule_names)}</dd>
-          <dt className="text-tx-3">Readers and teams</dt><dd className="m-0 min-w-0 break-words text-tx">{text(names(view.readers, view.teams))}</dd>
-          <dd className="m-0 text-tx-3 [grid-column:1/-1]">Changing this needs automation.write.</dd>
-        </dl>
-      )}
-      {saved && canWrite && (
+      {saved && (
         <>
-          <Field label="Sources" textarea mono rows={3} value={draft.sources} onChange={(v) => setDraft((d) => ({ ...d, sources: v }))} placeholder="One per line" hint="A finding whose data source is exactly one of these is a lead." />
-          <Field label="Rule names" textarea rows={3} value={draft.rule_names} onChange={(v) => setDraft((d) => ({ ...d, rule_names: v }))} placeholder="One per line" hint="A finding titled one of these, in any letter case, is a lead." />
-          <div className="flex flex-col gap-1.5">
-            <span className="text-[11px] uppercase tracking-[0.06em] text-tx-3">Who reads the cases</span>
-            <ReaderPicker readers={draft.readers} readerTeams={draft.teams} onReaders={(readers) => setDraft((d) => ({ ...d, readers }))} onTeams={(teams) => setDraft((d) => ({ ...d, teams }))} />
-            <span className="text-[11px] text-tx-3">{on ? 'Needs at least one person or team.' : 'Kept for when a source or rule name is added.'}</span>
+          {list('insider')}
+          <div className="flex flex-col gap-1 border-t border-line pt-3" role="group" aria-labelledby="decoy-leads-title">
+            <h3 id="decoy-leads-title" className="m-0 text-[13px] leading-[1.35] text-tx" style={{ fontWeight: 650 }}>Decoy leads</h3>
+            <p className="m-0 text-[12px] leading-[1.45] text-tx-3">
+              Findings that report a decoy read start a hunt on the agent or account that read it. A source or rule name is on one kind only.
+            </p>
+            <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4 text-[12px] leading-[1.45] text-tx-2">
+              <li>Decoy cases are read only by these readers.</li>
+              <li>A decoy hunt’s brief leaves out the finding’s description.</li>
+              <li>Vigil cannot redact a decoy value it does not know.</li>
+            </ul>
           </div>
-          {err && <p role="alert" className="m-0 text-[12px] text-[var(--poor)]">{err}</p>}
-          <div className="flex justify-end">
-            <button className="btn primary" disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save lead list'}</button>
-          </div>
+          {list('decoy')}
+          {!canWrite && <p className="m-0 text-[12.5px] text-tx-3">Changing this needs automation.write.</p>}
+          {canWrite && (
+            <>
+              {err && <p role="alert" className="m-0 text-[12px] text-[var(--poor)]">{err}</p>}
+              <div className="flex justify-end">
+                <button className="btn primary" disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save lead list'}</button>
+              </div>
+            </>
+          )}
         </>
       )}
     </section>
@@ -1230,7 +1263,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
               {leading ? 'Reading…' : "From finding's account"}
             </button>
             <span className="text-[12px] leading-[1.5]" style={{ color: leadNote ? 'var(--high)' : 'var(--tx-3)' }} data-testid="lead-note">
-              {leadNote ?? 'Fills Hypothesis with the data movement of each account the finding names, and restricts the case.'}
+              {leadNote ?? 'Fills Hypothesis from the lead list and restricts the case: each account’s data movement, or for a decoy finding, the agent or account that read it.'}
             </span>
           </div>
         )}
