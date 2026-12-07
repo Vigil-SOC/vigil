@@ -18,8 +18,9 @@ const FETCH = 200; // fetched, for rare values; only ROWS are shown
 const RAW_CHARS = 2000;
 const RESULT_CHARS = 20_000;
 const LIST_ITEMS = 50;
-// Commands that write, send data out, run code or build searches from field values (map); kept
-// in step with core/integrations/splunk/client.py. A command starts a pipe stage or a subsearch.
+// Commands that write, send data out, run code or build searches from field values (map), refused
+// before a round trip. splunk_execute enforces the full rule: only read commands, no macros or saved
+// searches (side_effect_refusal in core/integrations/splunk/client.py). A command starts a pipe stage or a subsearch.
 export const WRITES = /[|[]\s*(delete|collect|summaryindex|mcollect|meventcollect|tscollect|outputlookup|outputcsv|outputtext|outputtelemetry|sendemail|sendalert|script|run|runshellscript|dump|map|fit|dbxoutput|dbxquery)\b/i;
 // Splunk drops ```comments``` before parsing, so a comment can't hide a command.
 const writes = (spl: string) => WRITES.test(spl.replace(/```[\s\S]*?```/g, " "));
