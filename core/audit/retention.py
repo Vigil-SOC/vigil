@@ -442,17 +442,25 @@ def cover_through(session, seq: int) -> None:
     )
 
 
-def reapply(session, snapshot_ids: list[str], *, reserve: bool = True) -> None:
-    """Blank the union of ``snapshot_ids`` and the outside file, then write that union back.
+def reapply(
+    session,
+    snapshot_ids: list[str],
+    *,
+    live_ids: list[str] = (),
+    reserve: bool = True,
+) -> None:
+    """Blank the union of ``snapshot_ids``, ``live_ids`` and the outside file, then write that union back.
 
     Used after a restore, once the restored database is live and its key ring
     is settled, so each person's username and email are reserved. An id that
-    exists only in the outside file is blanked again, because the snapshot was
-    taken before that erasure.
+    exists only in ``live_ids`` or the outside file is blanked again, because
+    the snapshot was taken before that erasure. ``live_ids`` is the list read
+    before the restore swapped directories: where the list sits in a swapped
+    directory (Helm), the outside file now holds the snapshot's copy.
     """
     union: list[str] = []
     seen: set[str] = set()
-    for pid in [*snapshot_ids, *read_ids(outside_path())]:
+    for pid in [*snapshot_ids, *live_ids, *read_ids(outside_path())]:
         pid = pid.strip()
         if pid and pid not in seen:
             seen.add(pid)
