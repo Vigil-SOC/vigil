@@ -258,6 +258,23 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     ],
     docs_url: 'https://ip-api.com/docs/api:json',
   },
+  {
+    id: 'internetdata',
+    name: 'InternetData',
+    category: 'Threat Intelligence',
+    description: 'Each looked-up address is sent to internetdata.io. Get the country, AS, hostname and Tor or relay flags of IP addresses, with region, city and company on a paid key.',
+    functionality_type: 'Data Enrichment',
+    fields: [
+      {
+        name: 'api_key',
+        label: 'API Key',
+        type: 'password',
+        required: false,
+        placeholder: 'Optional: your InternetData API key',
+      },
+    ],
+    docs_url: 'https://docs.internetdata.io/api',
+  },
 
   {
     id: 'crowdstrike',
