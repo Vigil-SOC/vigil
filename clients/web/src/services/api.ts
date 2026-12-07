@@ -2273,6 +2273,20 @@ interface HuntDocument {
 export type LeadList = Required<Schema<'LeadListBody'>>
 /** The insider list at the top level; the decoy list, of the same shape, under ``decoy`` (#5872). */
 export type InsiderLeads = LeadList & { decoy: LeadList }
+export type LeadOutcome = 'proven' | 'disproven' | 'inconclusive' | 'handed_off' | 'running' | 'none'
+/** What one source or rule name yielded, read as the caller (#5874). Only ``counted`` and
+ *  ``no_leads`` carry numbers; ``not_shown_to_you`` is never a zero. */
+export type LeadYieldRow = { by: 'source' | 'rule_name'; value: string } & (
+  | { shown: 'not_shown_to_you' }
+  | {
+      shown: 'counted' | 'no_leads'
+      leads: { opened: number; joined: number }
+      outcomes: Record<LeadOutcome, number>
+      changed: number
+      not_starts: { count: number; recent: { finding_id: string | null; reason: string; at: string | null }[] }
+    }
+)
+export type InsiderLeadsRead = InsiderLeads & { lead_yield: Record<'insider' | 'decoy', LeadYieldRow[]> }
 
 export const workflowApi = {
   listAll: () => api.get('/workflows'),
@@ -2281,8 +2295,8 @@ export const workflowApi = {
   get: (id: string) => api.get(`/workflows/${id}`),
   /** Who runs it, its model, what it may do, where it stops and pauses; a hunt kind adds capabilities and pricing. */
   preflight: (id: string) => api.get(`/workflows/${id}/preflight`),
-  /** The lead list, insider and decoy: which findings count as leads, and who reads the cases they open (#4778, #5872). */
-  insiderLeads: () => api.get<InsiderLeads>('/workflows/threat-hunt/insider-leads'),
+  /** The lead list, insider and decoy: which findings count as leads, who reads the cases they open, and what each entry yielded (#4778, #5872, #5874). */
+  insiderLeads: () => api.get<InsiderLeadsRead>('/workflows/threat-hunt/insider-leads'),
   /** Replaces both kinds, checked before either is written. Adding anything needs a person's own session; a refusal carries its reason. */
   setInsiderLeads: (body: InsiderLeads) => api.put<InsiderLeads>('/workflows/threat-hunt/insider-leads', body),
   /** Turns a workflow on or off. A 409 carries the reason it cannot be turned off. */

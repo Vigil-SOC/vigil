@@ -11481,6 +11481,8 @@ export interface paths {
          * @description Which findings are leads and who reads the cases they open: the insider
          *     list's ``{sources, rule_names, readers, teams}`` and the same for the decoy
          *     list under ``decoy``. With no source or rule name, that kind is off.
+         *     ``lead_yield`` is, per kind and entry, what its leads came to, read as the
+         *     caller: an entry they may not see all of is ``not_shown_to_you``.
          */
         get: operations["get_api_workflows_threat-hunt_insider-leads"];
         /**
