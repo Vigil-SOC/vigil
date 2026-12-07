@@ -384,7 +384,7 @@ function ofGroup(checks: Check[], id: string): Check[] {
 }
 
 /** Host-count integers the estate module stored. Zero is a count; an unset field is not. */
-const ESTATE_COUNTS: { key: keyof Evidence; label: string }[] = [
+const ESTATE_COUNTS: { key: keyof Evidence; label: string; one?: string }[] = [
   { key: 'listed', label: 'listed' },
   { key: 'days_7_to_30', label: 'in the last 7–30 days' },
   { key: 'over_30_days', label: 'over 30 days' },
@@ -397,13 +397,22 @@ const ESTATE_COUNTS: { key: keyof Evidence; label: string }[] = [
   { key: 'undeclared', label: 'in no zone' },
   { key: 'unmatched', label: 'not matched to a host Wazuh, CrowdStrike or Defender lists' },
   { key: 'nothing_to_match', label: 'with nothing to match on' },
+  { key: 'dependencies', label: 'dependencies checked', one: 'dependency checked' },
+  {
+    key: 'dependencies_unseen',
+    label: 'dependencies not heard from within 7 days',
+    one: 'dependency not heard from within 7 days',
+  },
+  { key: 'agrees', label: 'agree' },
+  { key: 'differs', label: 'differ' },
+  { key: 'not_stated', label: 'not stated' },
 ]
 
 function countParts(evidence: Evidence): string[] {
   const parts: string[] = []
-  for (const { key, label } of ESTATE_COUNTS) {
+  for (const { key, label, one } of ESTATE_COUNTS) {
     const value = evidence[key]
-    if (typeof value === 'number') parts.push(`${value} ${label}`)
+    if (typeof value === 'number') parts.push(`${value} ${value === 1 && one ? one : label}`)
   }
   return parts
 }

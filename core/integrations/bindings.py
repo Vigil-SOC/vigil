@@ -755,12 +755,23 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
 def _fact_list(raw: Any) -> Dict[str, Any]:
     """The listing part (#5426): what the Day 1 site module pages through to
     count a system of record's records. {calls: [{tool?, args}], page: {limit,
-    offset, size}, rows, total?, names, addresses}; names and addresses are
-    paths into each record, read as Entity Keys and never stored."""
+    offset, size}, rows, total?, names, addresses, role?}; names and addresses
+    are paths into each record, read as Entity Keys and never stored; role
+    (#5840) is one path, compared with the declared roles and never stored."""
     where = "list"
     if not isinstance(raw, dict):
-        raise InvalidBinding("list is an object: calls, page, rows, names, addresses")
-    unknown = set(raw) - {"calls", "page", "rows", "total", "names", "addresses"}
+        raise InvalidBinding(
+            "list is an object: calls, page, rows, names, addresses, role"
+        )
+    unknown = set(raw) - {
+        "calls",
+        "page",
+        "rows",
+        "total",
+        "names",
+        "addresses",
+        "role",
+    }
     if unknown:
         raise InvalidBinding(f"list has {sorted(unknown)[0]!r}")
     calls = raw.get("calls")
@@ -800,14 +811,20 @@ def _fact_list(raw: Any) -> Dict[str, Any]:
         raise InvalidBinding(f"{where}.total must be a dotted path")
     out: Dict[str, Any] = {"calls": out_calls, "page": dict(page), "rows": rows}
     out["total"] = total
-    for part in ("names", "addresses"):
+    # role (#5840) is optional: one path, compared by the site module, never kept.
+    for part in ("names", "addresses", "role"):
+        if part == "role" and raw.get(part) is None:
+            out[part] = None
+            continue
+        if part == "role" and not _name(raw[part]):
+            raise InvalidBinding(f"{where}.role must be one dotted path")
         paths = _paths(raw.get(part), f"{where}.{part}")
         for text in paths:
             if word := never_stored(text):
                 raise InvalidBinding(
                     f"{where}.{part} names {text!r}, and entity facts never stores {word}"
                 )
-        out[part] = paths
+        out[part] = paths[0] if part == "role" else paths
     return out
 
 
@@ -824,9 +841,12 @@ def list_tools(facts: Dict[str, Any], tool: str) -> List[str]:
     return list(dict.fromkeys(c["tool"] or tool for c in calls))
 
 
-def list_keys(listing: Dict[str, Any], record: Any) -> Tuple[List[str], List[str]]:
-    """A listed record's names and addresses; an address with a mask is read
-    without it."""
+def list_keys(
+    listing: Dict[str, Any], record: Any
+) -> Tuple[List[str], List[str], Optional[str]]:
+    """A listed record's names, addresses and stated role (None when the
+    listing binds no role path or the record states none); an address with a
+    mask is read without it."""
 
     def values(paths: List[str]) -> List[str]:
         out: List[str] = []
@@ -839,9 +859,12 @@ def list_keys(listing: Dict[str, Any], record: Any) -> Tuple[List[str], List[str
             ]
         return out
 
-    return values(listing["names"]), [
-        a.split("/", 1)[0] for a in values(listing["addresses"])
-    ]
+    role = _kept(_at(record, listing["role"])) if listing.get("role") else None
+    return (
+        values(listing["names"]),
+        [a.split("/", 1)[0] for a in values(listing["addresses"])],
+        role.strip() or None if isinstance(role, str) else None,
+    )
 
 
 def fact_args(call: Dict[str, Any], value: str) -> Dict[str, Any]:

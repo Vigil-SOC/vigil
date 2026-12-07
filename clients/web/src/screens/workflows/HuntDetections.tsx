@@ -11,7 +11,7 @@ const REASON: Record<NoProposalReason, string> = {
   caught: 'Caught by a rule',
   workflow_off: 'Gaps run turned off',
   held: 'Held',
-  waiting: 'Waiting for the next daily run',
+  waiting: 'Eligible for a later batch',
   below_floor: 'Below the floor',
 }
 
@@ -60,7 +60,7 @@ export function HuntDetections({ read, hyp }: { read: Read; hyp: (id: string) =>
               <thead><tr><th className="tight" /><th>Statement</th><th className="tight">Techniques</th><th>Why none</th></tr></thead>
               <tbody>
                 {read.without.map((w) => (
-                  <tr key={`${w.hunt_id}|${w.hypothesis_id}`}>
+                  <tr key={`${w.hunt_id}|${w.hypothesis_id}|${w.reason}`}>
                     <td className="tight">{hyp(w.hypothesis_id)}</td>
                     <td>{w.statement}</td>
                     <td className="tight mono">{w.techniques.join(', ') || '—'}</td>

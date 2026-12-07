@@ -363,7 +363,8 @@ function threatIntelText(check: ThreatIntelCheck | null): string {
 function raisedText(raised: TriageRaisedBy | null): string {
   if (!raised) return 'No'
   if (raised.source === 'enrichment') return `enrichment: ${raised.criticality}`
-  return `Crown jewel ${raised.name} (${raised.file}:${raised.line} @ ${raised.revision ?? 'unknown'})`
+  const what = raised.relation === 'depends_on' ? 'Dependency of crown jewel' : raised.relation === 'administered_by' ? 'Administrator of crown jewel' : 'Crown jewel'
+  return `${what} ${raised.name} (${raised.file}:${raised.line} @ ${raised.revision ?? 'unknown'})`
 }
 
 function kindText(kind: DismissPrecedent['kind']): string {

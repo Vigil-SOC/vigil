@@ -2270,7 +2270,9 @@ interface HuntDocument {
   condensed: boolean
 }
 
-export type InsiderLeads = Required<Schema<'InsiderLeadsBody'>>
+export type LeadList = Required<Schema<'LeadListBody'>>
+/** The insider list at the top level; the decoy list, of the same shape, under ``decoy`` (#5872). */
+export type InsiderLeads = LeadList & { decoy: LeadList }
 
 export const workflowApi = {
   listAll: () => api.get('/workflows'),
@@ -2279,9 +2281,9 @@ export const workflowApi = {
   get: (id: string) => api.get(`/workflows/${id}`),
   /** Who runs it, its model, what it may do, where it stops and pauses; a hunt kind adds capabilities and pricing. */
   preflight: (id: string) => api.get(`/workflows/${id}/preflight`),
-  /** The insider lead list: which findings count as leads, and who reads the cases they open (#4778). */
+  /** The lead list, insider and decoy: which findings count as leads, and who reads the cases they open (#4778, #5872). */
   insiderLeads: () => api.get<InsiderLeads>('/workflows/threat-hunt/insider-leads'),
-  /** Replaces the list. Adding anything needs a person's own session; a refusal carries its reason. */
+  /** Replaces both kinds, checked before either is written. Adding anything needs a person's own session; a refusal carries its reason. */
   setInsiderLeads: (body: InsiderLeads) => api.put<InsiderLeads>('/workflows/threat-hunt/insider-leads', body),
   /** Turns a workflow on or off. A 409 carries the reason it cannot be turned off. */
   setEnabled: (id: string, enabled: boolean) => api.put(`/workflows/${id}/enabled`, { enabled }),
@@ -2313,10 +2315,11 @@ export const workflowApi = {
   // with a `proposal` body execute() accepts as-is. Never starts anything.
   checkCoverage: (body: { report?: string; entity_keys?: string[]; techniques?: string[] }) =>
     api.post('/workflows/threat-hunt/coverage', body, { timeout: LLM_TIMEOUT }),
-  // Read-only: a hunt on the data movement of each account the finding names, as an
-  // execute body on a restricted case. 400 with the reason when it names no account.
+  // Read-only: an execute body on a restricted case, of the kind the lead list puts the finding
+  // on: each account's data movement, or for a decoy finding the agent or account that read it.
+  // 400 with the reason when it names no key its kind can hunt.
   leadProposal: (findingId: string) =>
-    api.get<{ accounts: string[]; proposal: { hypothesis: string; hypothesis_subjects: Record<string, string[]>; approve_hypotheses?: boolean; restricted?: boolean; finding_id: string } }>(
+    api.get<{ accounts?: string[]; kind?: 'decoy'; by?: string; value?: string; subjects?: string[]; proposal: { hypothesis: string; hypothesis_subjects: Record<string, string[]>; approve_hypotheses?: boolean; restricted?: boolean; finding_id: string } }>(
       '/workflows/threat-hunt/lead-proposal', { params: { finding_id: findingId } }),
 
   // persisted to workflow_runs, so History lists past runs without retrieving
@@ -2944,6 +2947,8 @@ export type TriageRaisedBy =
       revision: string | null
       selector: string
       key: string
+      // set when a declared dependency or administrator of the crown jewel raised it (#5839)
+      relation?: 'depends_on' | 'administered_by'
     }
   | { source: 'enrichment'; criticality: 'critical' }
 

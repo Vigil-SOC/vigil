@@ -1,11 +1,11 @@
-"""Remove comment-mention and new-comment notices nothing ever listed (#5842).
+"""Effect classes for the InternetData server's tools.
 
 Chains after ``0151_agentgateway_classes``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0152_drop_unseen_comment_notices"
+revision = "0152_internetdata_classes"
 down_revision = "0151_agentgateway_classes"
 
 

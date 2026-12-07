@@ -2613,9 +2613,31 @@ class SiteCrownJewel(BaseModel):
     selectors: list[str]
     zone: Optional[str] = None
     why: Optional[str] = None
+    # What it rests on and who administers it (#5839): ranking and context only.
+    depends_on: list[str] = Field(default_factory=list)
+    administered_by: list[str] = Field(default_factory=list)
     file: str
     line: int
     owners: list[SiteOwnerRef] = Field(default_factory=list)
+
+
+class SiteRole(BaseModel):
+    """What an entity is (#5839); every role an entity matches applies."""
+
+    name: str
+    selectors: list[str]
+    # The names a system of record uses for the same role.
+    also: list[str] = Field(default_factory=list)
+    description: Optional[str] = None
+    file: str
+    line: int
+
+
+class SiteRoleName(BaseModel):
+    """A shipped preferred role name and its MITRE D3FEND class identifier."""
+
+    name: str
+    d3fend: str
 
 
 class SiteOwner(SiteOwnerRef):
@@ -2758,7 +2780,7 @@ class SiteQuestionEvidence(BaseModel):
     # The server id; label is its fact read's, or the id when none is bound.
     source: str
     label: str
-    # criticality | owner
+    # criticality | owner | role
     field: str
     value: str
 
@@ -2775,8 +2797,10 @@ class SiteQuestion(BaseModel):
     name: Optional[str] = None
     file: Optional[str] = None
     line: Optional[int] = None
-    # Contradicted: the stated criticality; unowned: a stated owner it covers.
+    # Contradicted: the stated criticality or role; unowned: a stated owner it covers.
     evidence: list[SiteQuestionEvidence] = Field(default_factory=list)
+    # Contradicted by a stated role (#5840): the declared role name(s) it differs from.
+    declared_role: Optional[str] = None
 
 
 class SiteContextResponse(BaseModel):
@@ -2804,6 +2828,9 @@ class SiteContextResponse(BaseModel):
     agents_unread: Optional[str] = None
     # Set when the agents' held grants could not be read; the rest stands.
     grants_unread: Optional[str] = None
+    # What entities are (#5839), and the shipped preferred names; others are accepted.
+    roles: list[SiteRole] = Field(default_factory=list)
+    role_names: list[SiteRoleName] = Field(default_factory=list)
     files: list[SiteFile] = Field(default_factory=list)
     # The latest Day 1 Report's site checks and evidence; None before one ran.
     report: Optional[Dict[str, Any]] = None

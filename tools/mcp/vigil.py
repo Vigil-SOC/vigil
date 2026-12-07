@@ -2138,8 +2138,10 @@ def get_site_context() -> str:
     """Read the declared site (site/*.md beside INTENT.md), as GET
     /api/config/site does: the applied revision, its state (ok, rejected,
     degraded or none), any refusal with file and line, each zone, crown jewel,
-    owner and blind spot with its selectors, file, line and resolved owner, the
-    applied files' text, and the latest Day 1 Report's site checks and item
+    owner, blind spot and role with its selectors, file, line and resolved
+    owner, each crown jewel's ``depends_on`` and ``administered_by`` selectors,
+    ``role_names`` (the shipped preferred role names with their MITRE D3FEND
+    class; other names are accepted), the applied files' text, and the latest Day 1 Report's site checks and item
     states. ``agents`` lists every AI agent declared or sighted: state (seen,
     unobserved: declared with no Sighting, never clean; undeclared: sighted
     with no declaration), owners, declared identities, MCP servers and grant
@@ -2873,9 +2875,10 @@ def _queue_caseless(hypothesis: Optional[str], context: Optional[str]) -> dict:
 @tool("Propose an insider lead hunt", reads=True)
 @requires("ai_chat.use")
 def propose_lead_hunt(finding_id: str) -> str:
-    """For a finding that names an account: a ``start_run`` body (with
-    ``workflow_id`` threat-hunt) hunting each account's data movement on a new
-    restricted case. Starts nothing."""
+    """A ``start_run`` body (with ``workflow_id`` threat-hunt) on a new restricted
+    case, of the kind the lead list puts the finding on: a decoy finding hunts
+    the agent or account that read the decoy, any other each account's data
+    movement. Starts nothing."""
     from core.workflows.insider_lead import LeadRefused, lead_proposal
 
     try:
@@ -2887,12 +2890,13 @@ def propose_lead_hunt(finding_id: str) -> str:
 @tool("Insider lead list", reads=True)
 @requires("automation.read")
 def insider_leads() -> str:
-    """Which sources and rule names are insider leads, and the readers and teams of
-    the cases they open: ``{sources, rule_names, readers, teams}``. With no source
-    or rule name, automatic start is off. A person sets it in the console."""
+    """Which sources and rule names are leads, and the readers and teams of the
+    cases they open: the insider list's ``{sources, rule_names, readers, teams}``
+    and the same for the decoy list under ``decoy``. With no source or rule name,
+    that kind is off. A person sets it in the console."""
     from core.workflows.insider_lead import leads
 
-    return jdump(leads())
+    return jdump({**leads(), "decoy": leads("decoy")})
 
 
 @tool("List runs", reads=True)

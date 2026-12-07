@@ -71,6 +71,7 @@ LABEL = {
     "blind_spots": "what",
     "telemetry": "name",
     "agents": "name",
+    "roles": "name",
 }
 # Lists whose items only a person can state. An agent rests on a cited call too.
 PERSON_ONLY = frozenset({"crown_jewels", "owners", "blind_spots"})
@@ -585,16 +586,20 @@ def site_questions(view: Dict[str, Any], row: Dict[str, Any]) -> List[Dict[str, 
             """.format(offered=offered)),
             {"since": since, "floor": QUESTION_FLOOR, "own_case": None},
         ).all()
-        # What each source states, as it states it: a stated critical, and any
-        # stated owner, kept as evidence on a question and never mapped (#5425).
+        # What each source states, as it states it: a stated critical, any
+        # stated owner, and a host's stated role (#5840), kept as evidence on a
+        # question and never mapped (#5425).
         held = session.execute(
             text("""
-                SELECT entity_key, source, facts->>'criticality', facts->>'owner'
+                SELECT entity_key, source, facts->>'criticality', facts->>'owner',
+                       CASE WHEN entity_key LIKE 'host:%'
+                            THEN facts->>'role' END
                 FROM entity_facts
                 WHERE expires_at > :now AND case_id IS NULL
                   AND (
                     (entity_key LIKE 'host:%'
-                     AND lower(facts->>'criticality') = 'critical')
+                     AND (lower(facts->>'criticality') = 'critical'
+                          OR facts->>'role' IS NOT NULL))
                     OR facts->>'owner' IS NOT NULL
                   )
                 ORDER BY entity_key, source
@@ -614,7 +619,20 @@ def site_questions(view: Dict[str, Any], row: Dict[str, Any]) -> List[Dict[str, 
 
         critical: Dict[str, List[Dict[str, str]]] = {}
         owned: Dict[str, List[Dict[str, str]]] = {}
-        for key, source, criticality, owner in held:
+        # host key -> (declared role names, what each source states that differs)
+        differs: Dict[str, Tuple[List[str], List[Dict[str, str]]]] = {}
+        for key, source, criticality, owner, role in held:
+            if role:
+                declared = [m for m in match([key], row) if m["kind"] == "roles"]
+                names = {
+                    n.casefold()
+                    for m in declared
+                    for n in [m["name"], *(m.get("also") or [])]
+                }
+                if declared and role.casefold() not in names:
+                    differs.setdefault(
+                        key, (list(dict.fromkeys(m["name"] for m in declared)), [])
+                    )[1].append(said(key, source, "role", role))
             if key.startswith("host:") and (criticality or "").lower() == "critical":
                 critical.setdefault(key, []).append(
                     said(key, source, "criticality", criticality)
@@ -623,7 +641,7 @@ def site_questions(view: Dict[str, Any], row: Dict[str, Any]) -> List[Dict[str, 
                 owned.setdefault(key, []).append(said(key, source, "owner", owner))
         stated = sorted(critical)
         counts = {}
-        if stated:
+        if stated or differs:
             counts = {
                 k: (n, latest)
                 for k, n, latest in session.execute(
@@ -635,7 +653,11 @@ def site_questions(view: Dict[str, Any], row: Dict[str, Any]) -> List[Dict[str, 
                           AND {offered}
                         GROUP BY entity_key
                     """.format(offered=offered)),
-                    {"since": since, "keys": list(stated), "own_case": None},
+                    {
+                        "since": since,
+                        "keys": sorted({*stated, *differs}),
+                        "own_case": None,
+                    },
                 ).all()
             }
 
@@ -684,6 +706,19 @@ def site_questions(view: Dict[str, Any], row: Dict[str, Any]) -> List[Dict[str, 
         for key in stated
         if not any(m["kind"] == "crown_jewels" for m in match([key], row))
     ]
+    # A source's role for a host against its declared role, past the floor.
+    contradicted += sorted(
+        (
+            {
+                **line("contradicted", key, *counts[key]),
+                "evidence": differs[key][1][:MAX_EVIDENCE],
+                "declared_role": ", ".join(differs[key][0]),
+            }
+            for key in differs
+            if counts.get(key, (0, None))[0] >= QUESTION_FLOOR
+        ),
+        key=lambda q: (-q["investigations"], q["entity_key"]),
+    )
     out += contradicted[:MAX_QUESTIONS]
     return out
 
