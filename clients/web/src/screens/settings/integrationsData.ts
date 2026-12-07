@@ -59,6 +59,7 @@ export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   netbox: 'NetBox',
   'metrics-endpoint': 'Metrics endpoint',
   agentgateway: 'agentgateway',
+  internetdata: 'InternetData',
 }))
 
 interface McpCategory {
