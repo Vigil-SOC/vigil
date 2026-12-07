@@ -966,14 +966,16 @@ ensure_container() {
     local name="$1" service="$2" profile="${3:-}"
     # Anchored exact-name match so e.g. deeptempo-postgres-test doesn't
     # mask a missing deeptempo-postgres.
-    # Redis is the exception: an install that predates its password has a
-    # running, open Redis, and returning here would leave it that way. `up -d`
-    # is a no-op when nothing changed and recreates it when the command did.
+    # Redis and Postgres are the exceptions: an install that predates Redis's
+    # password has a running, open Redis, and one that predates the owner
+    # password's secret file has a postgres with it in its environment.
+    # Returning here would leave them that way. `up -d` is a no-op when nothing
+    # changed and recreates the container when its config did.
     if [ -n "$(docker ps -q -f "name=^${name}$")" ]; then
-        [ "$service" = "redis" ] || return 0
+        case "$service" in redis|postgres) ;; *) return 0 ;; esac
         # Logs are saved first: a recreate discards them.
         save_container_logs "$name"
-        dc up -d redis
+        dc up -d "$service"
         return
     fi
     # `up -d` on a stopped container may recreate it, which discards its logs.

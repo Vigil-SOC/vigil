@@ -78,7 +78,7 @@ while read -r ref; do
 done < "$tmp/chart-refs" > "$tmp/refs"
 
 # --- Compose: classify each service by structure, not by name ----------------
-( cd "$root" && POSTGRES_PASSWORD=list POSTGRES_APP_PASSWORD=list REDIS_PASSWORD=list \
+( cd "$root" && POSTGRES_PASSWORD=list POSTGRES_APP_PASSWORD=list POSTGRES_AGENT_PASSWORD=list REDIS_PASSWORD=list \
     docker compose -f infra/docker/docker-compose.yml -f infra/docker/medic/docker-compose.medic.yml \
       --profile daemon --profile medic config --format json ) > "$tmp/compose.json" 2> "$tmp/compose.err" \
   || { grep -v 'variable is not set' "$tmp/compose.err" >&2; exit 1; }

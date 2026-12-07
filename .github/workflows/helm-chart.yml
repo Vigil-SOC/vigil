@@ -94,6 +94,7 @@ jobs:
           REDIS_PASSWORD: x
           POSTGRES_PASSWORD: x
           POSTGRES_APP_PASSWORD: x
+          POSTGRES_AGENT_PASSWORD: x
           AGENT_INTERNAL_TOKEN: x
           BIFROST_ADMIN_PASSWORD: x
           JWT_SECRET_KEY: x

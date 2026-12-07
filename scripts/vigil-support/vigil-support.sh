@@ -1152,7 +1152,8 @@ survey() {
         ITEM=$((ITEM + 1))
         _stem=$RAW/$ITEM
         run_limited "$SRC_SECS" "$_stem" env "POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-survey}" \
-            "POSTGRES_APP_PASSWORD=${POSTGRES_APP_PASSWORD:-survey}" "REDIS_PASSWORD=${REDIS_PASSWORD:-survey}" \
+            "POSTGRES_APP_PASSWORD=${POSTGRES_APP_PASSWORD:-survey}" \
+            "POSTGRES_AGENT_PASSWORD=${POSTGRES_AGENT_PASSWORD:-survey}" "REDIS_PASSWORD=${REDIS_PASSWORD:-survey}" \
             docker compose "$@" --profile daemon --profile medic config
         _why=$(failure_reason "$_stem" 1 "$SRC_SECS")
         if [ -n "$_why" ]; then

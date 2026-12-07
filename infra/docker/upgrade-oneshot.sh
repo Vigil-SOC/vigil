@@ -1,8 +1,10 @@
 #!/bin/sh
-# Apply the schema, then set vigil_app's password. A non-zero upgrade exit
-# stops here, so the password step does not run and neither does anything
-# waiting on this container.
+# Check the three database passwords, apply the schema, then set vigil_app's
+# and vigil_agent's passwords. The check runs before core.upgrade logs in, so
+# an empty, shared or published password never reaches the schema. A non-zero
+# exit at any step stops here, and nothing waiting on this container starts.
 set -eu
+sh /vigil-app-password.sh --check
 dir="${VIGIL_UPGRADE_DIR:?VIGIL_UPGRADE_DIR is required}"
 point="$dir/restore-point"
 if [ -s "$point" ]; then
@@ -10,6 +12,7 @@ if [ -s "$point" ]; then
 else
     id=""
 fi
+# core.upgrade reads the owner password through POSTGRES_PASSWORD_FILE.
 if [ -n "$id" ]; then
     python -m core.upgrade --restore-point "$id"
 else
@@ -21,5 +24,4 @@ export PGHOST="${POSTGRES_HOST:?}"
 export PGPORT="${POSTGRES_PORT:-5432}"
 export PGUSER="${POSTGRES_USER:?}"
 export PGDATABASE="${POSTGRES_DB:?}"
-export PGPASSWORD="${POSTGRES_PASSWORD:?}"
 exec sh /vigil-app-password.sh

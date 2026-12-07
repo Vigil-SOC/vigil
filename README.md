@@ -289,10 +289,10 @@ ALTER ROLE vigil_agent PASSWORD '<new vigil_agent password>';
 SQL
 ```
 
-The `vigil_app` and `vigil_agent` passwords reach `backend`, `agent-worker`, `agent-serve` (and `soc-daemon` and `llm-worker` with the `daemon` profile) as Compose secret files, so recreate those containers to pick up a change. `docker compose restart` doesn't, because Compose keeps a running container's secret file:
+All three passwords reach containers only as Compose secret files: the owner's reaches `postgres`, `upgrade`, `backup` and `backup-pre-upgrade`; the `vigil_app` and `vigil_agent` passwords reach `upgrade`, `backend`, `agent-worker`, `agent-serve` (and `soc-daemon` and `llm-worker` with the `daemon` profile). Recreate those containers to pick up a change. `docker compose restart` doesn't, because Compose keeps a running container's secret file. `postgres` reads its file only on a first start, so recreating it changes nothing in the database; it just drops the old value:
 
 ```bash
-docker compose --env-file .env -f infra/docker/docker-compose.yml [--profile daemon] up -d --force-recreate backend agent-worker agent-serve [soc-daemon llm-worker]
+docker compose --env-file .env -f infra/docker/docker-compose.yml [--profile daemon] up -d --force-recreate postgres upgrade backup backend agent-worker agent-serve [soc-daemon llm-worker]
 ```
 
 This needs Docker Compose v2.6.1 or newer (the standalone `docker-compose` v1 can't build these secrets).
