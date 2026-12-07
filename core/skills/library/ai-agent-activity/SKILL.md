@@ -197,6 +197,15 @@ and report "injection unobserved". Where the source records passes as well as
 flags, an agent with no verdicts is unobserved. Where it records flags only, a
 quiet agent's coverage is unknown: say so.
 
+## A decoy read
+
+A hunt opened on a decoy lead is about whoever read a decoy -- a record no task
+should touch. The read shows the reader reached past its task; it does not show
+why. The identity on the read shows who the action was taken as, not which
+agent took it: several agents may share it. A decoy read can be staged to draw
+a hunt, so it never settles a verdict on its own. Read only the read's metadata
+-- never fetch, open or quote the decoy's content.
+
 ## Recording it
 
 Name the telemetry each record came from as the hunt's `source_system`:

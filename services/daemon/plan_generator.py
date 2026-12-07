@@ -100,8 +100,12 @@ def generate_initial_context(
     case_id: Optional[str] = None,
     document: Optional[str] = None,
     goal: Optional[str] = None,
+    metadata_only: bool = False,
 ) -> str:
     """Generate the initial context.md with trigger finding summaries.
+
+    ``metadata_only`` (a decoy lead's run) leaves each description out: the
+    title, source, time and Entity Keys stand in for it.
 
     ``goal`` is what a run with no hypothesis board (one agent on its own) is
     asked to do; its brief is the only place the agent reads it.
@@ -128,9 +132,21 @@ def generate_initial_context(
     for f in listed:
         fid = f.get("finding_id", "unknown")
         sev = f.get("severity", "unknown")
-        desc = (f.get("description") or "No description")[:200]
         lines.append(f"### {fid} (Severity: {sev})")
-        lines.append(fenced(f"{f['title']}\n{desc}" if f.get("title") else desc))
+        if metadata_only:
+            from core.memory.entity_keys import finding_entity_keys
+
+            lines.append(
+                fenced(
+                    f"title: {f.get('title') or ''}\n"
+                    f"source: {f.get('data_source') or 'unknown'}\n"
+                    f"time: {f.get('timestamp') or 'unknown'}\n"
+                    f"keys: {', '.join(finding_entity_keys([f])) or 'none'}"
+                )
+            )
+        else:
+            desc = (f.get("description") or "No description")[:200]
+            lines.append(fenced(f"{f['title']}\n{desc}" if f.get("title") else desc))
         lines.append("")
 
     # The trigger list is not the case: say when the case holds more than it.
