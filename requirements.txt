@@ -67,7 +67,7 @@ socksio>=1.0.0
 uv>=0.13.10
 
 # Authentication
-bcrypt>=5.0.0
+bcrypt>=5.1.0
 pyjwt>=2.15.1
 pyotp>=2.12.4
 cryptography>=50.0.2
