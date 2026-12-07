@@ -502,12 +502,13 @@ _HELM_SECRETS_DOD = (
 
 # Worded from infra/docker/docker-compose.yml (decision 19).
 _COMPOSE_SECRETS = (
-    "Compose reads the database passwords from the checkout's `.env` and passes "
-    "them as plain environment settings to `postgres`, `upgrade`, `backup` and "
-    "`backup-pre-upgrade` (`POSTGRES_PASSWORD`; `postgres` and `upgrade` also get "
-    "`POSTGRES_APP_PASSWORD`, and `upgrade` `POSTGRES_AGENT_PASSWORD`). The app services read their database password from "
-    "a Compose secret file (`POSTGRES_PASSWORD_FILE`), but `REDIS_PASSWORD` and "
-    "`BIFROST_ADMIN_PASSWORD` still reach them as plain environment settings."
+    "Compose reads the database passwords from the checkout's `.env` and hands "
+    "them to containers only as Compose secret files (`POSTGRES_PASSWORD_FILE` "
+    "and `/run/secrets`): the owner's to `postgres`, `upgrade`, `backup` and "
+    "`backup-pre-upgrade`, vigil_app's and vigil_agent's to the app services and "
+    "`upgrade`. No database password reaches any container's environment, but "
+    "`.env` still holds all three, and `REDIS_PASSWORD` and "
+    "`BIFROST_ADMIN_PASSWORD` still reach the services as plain environment settings."
 )
 
 
@@ -524,9 +525,9 @@ _NATIVE_SECRETS = (
     "the agent layer's worker and serve do too, except that `scripts/agent_up.sh` "
     "drops `POSTGRES_APP_PASSWORD` and sets `POSTGRES_PASSWORD` to vigil_agent's. "
     "Nothing on that path sets `POSTGRES_PASSWORD_FILE`, which Vigil can read "
-    "instead. The `postgres`, `redis` and `bifrost` containers and the `upgrade` and "
-    "`backup-pre-upgrade` one-shots that `start.sh` runs get theirs from Compose as "
-    "plain environment settings, as on a Compose install."
+    "instead. The containers `start.sh` runs get the database passwords from "
+    "Compose as secret files, never in their environment, as on a Compose install; "
+    "`redis` and `bifrost` still get their passwords as plain environment settings."
 )
 
 

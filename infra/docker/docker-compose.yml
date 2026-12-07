@@ -1,3 +1,11 @@
+# The three database passwords reach containers only as the Compose secrets at
+# the bottom of this file. Interpolating them here refuses `up`, `run` and
+# `config` on an unset or empty one before any container starts or logs in.
+x-database-passwords:
+  - ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is empty - run ./start.sh once (or ./start.sh secrets for released images)}
+  - ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is empty - run ./start.sh once (or ./start.sh secrets for released images)}
+  - ${POSTGRES_AGENT_PASSWORD:?POSTGRES_AGENT_PASSWORD is empty - run ./start.sh once (or ./start.sh secrets for released images)}
+
 # Both agent processes run the same image against the same seam, so they take
 # the same environment; only the command and the port differ. Anchored here
 # rather than duplicated, because a URL that drifts between the two is a run
@@ -11,8 +19,8 @@ x-agent-env: &agent-env
   # vigil_agent, not vigil_app: the agent tables and nothing else (0081_agent_role).
   - POSTGRES_USER=vigil_agent
   # The password is the postgres_agent_password secret, not an environment value
-  # (agent-worker and agent-serve list it). Unset or empty, the upgrade one-shot
-  # (initdb/00_apply.sh) refuses before anything logs in as vigil_agent.
+  # (agent-worker and agent-serve list it). Unset or empty, x-database-passwords
+  # refuses `up` before anything logs in as vigil_agent.
   - POSTGRES_PASSWORD_FILE=/run/secrets/postgres_agent_password
   - REDIS_URL=redis://redis:6379/0
   # The agent reads REDIS_PASSWORD only beside REDIS_HOST, and the password is
@@ -111,10 +119,11 @@ services:
     environment:
       POSTGRES_DB: deeptempo_soc
       POSTGRES_USER: deeptempo
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is empty - run ./start.sh once, which sets it in .env}
-      # The upgrade one-shot sets vigil_app's password from this. Not the owner password.
-      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is empty - run ./start.sh once, which sets it in .env}
+      # A file, never also POSTGRES_PASSWORD; read only at first initialisation.
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_owner_password
       POSTGRES_INITDB_ARGS: "-E UTF8"
+    secrets:
+      - postgres_owner_password
     ports:
       # Loopback-only. A bare "5432:5432" publishes on 0.0.0.0, which put the
       # findings, cases and llm_provider_configs tables in reach of anything on
@@ -149,10 +158,9 @@ services:
       POSTGRES_PORT: "5432"
       POSTGRES_DB: deeptempo_soc
       POSTGRES_USER: deeptempo
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is empty - run ./start.sh once, which sets it in .env}
-      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is empty - run ./start.sh once, which sets it in .env}
-      # Empty is refused by 00_apply.sh ("run ./start.sh once").
-      POSTGRES_AGENT_PASSWORD: ${POSTGRES_AGENT_PASSWORD:-}
+      # core.upgrade logs in as the owner from this file. upgrade-oneshot.sh
+      # reads all three secrets and checks them before that login.
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_owner_password
       VIGIL_UPGRADE_DIR: /var/lib/vigil-upgrade
       VIGIL_UPGRADE_ACK_VERSION: ${VIGIL_UPGRADE_ACK_VERSION:-}
       VIGIL_UPGRADE_ACK_REASON: ${VIGIL_UPGRADE_ACK_REASON:-}
@@ -166,6 +174,10 @@ services:
     entrypoint:
       - /bin/sh
       - /upgrade-oneshot.sh
+    secrets:
+      - postgres_owner_password
+      - postgres_app_password
+      - postgres_agent_password
     depends_on:
       postgres:
         condition: service_healthy
@@ -381,7 +393,8 @@ services:
       POSTGRES_PORT: "5432"
       POSTGRES_DB: deeptempo_soc
       POSTGRES_USER: deeptempo
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is empty - run ./start.sh once, which sets it in .env}
+      # The owner login (core/backup/connection.py). Inherited by backup-pre-upgrade.
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_owner_password
       VIGIL_BACKUP_OWNER_CONNECTION: "1"
       RESTIC_CACHE_DIR: /tmp/restic-cache
       # A restore empties the agent-run queue.
@@ -408,6 +421,8 @@ services:
       - |
         exec python -m core.backup run \
           --bifrost-data /var/lib/vigil/bifrost
+    secrets:
+      - postgres_owner_password
     # The image healthcheck curls the API. This process does not listen.
     healthcheck:
       disable: true
@@ -1731,10 +1746,13 @@ volumes:
 # dc makes an empty placeholder for a missing one, which the gateway treats as
 # absent (a missing file would stop the container from starting).
 secrets:
-  # The database passwords of the five app services, built from .env's values.
-  # An unset POSTGRES_APP_PASSWORD still stops `up` at postgres's `:?` above.
+  # The database passwords, built from .env's values: the owner's for postgres,
+  # upgrade and backup; vigil_app's and vigil_agent's for the app services and
+  # upgrade. An unset or empty one stops `up` at x-database-passwords above.
   # After a password changes, `up -d --force-recreate` them (README); `restart`
   # keeps the old file.
+  postgres_owner_password:
+    environment: POSTGRES_PASSWORD
   postgres_app_password:
     environment: POSTGRES_APP_PASSWORD
   postgres_agent_password:

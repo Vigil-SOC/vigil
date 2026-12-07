@@ -13,7 +13,11 @@ import os
 from urllib.parse import quote
 
 from core.config import get_settings
-from core.storage.connection import DatabaseConfig, resolve_postgres_password
+from core.storage.connection import (
+    DatabaseConfig,
+    _read_password_file,
+    resolve_postgres_password,
+)
 
 OWNER_CONNECTION_ENV = "VIGIL_BACKUP_OWNER_CONNECTION"
 _ON = frozenset({"1", "true", "yes", "on"})
@@ -37,9 +41,13 @@ def backup_database_config() -> DatabaseConfig:
 
 
 def _owner_password() -> str:
-    # Compose puts the cluster password in the environment. A value in
-    # secrets.enc is the app role's store and must not outrank that.
+    # Helm puts the cluster password in the environment, Compose in a secret
+    # file. A value in secrets.enc is the app role's store and must not
+    # outrank either.
     env = os.environ.get("POSTGRES_PASSWORD")  # noqa: ENV001
     if env:
         return env
+    path = os.environ.get("POSTGRES_PASSWORD_FILE")  # noqa: ENV001
+    if path:
+        return _read_password_file(path)
     return resolve_postgres_password()

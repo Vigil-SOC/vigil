@@ -436,7 +436,9 @@ class DatabaseConfig:
             try:
                 self._from_dsn(parse_connection_string(dsn))
                 self.source = "connection_string"
-                _log_shadowed_pointer("POSTGRESQL_CONNECTION_STRING")
+                # A caller's DSN (the backup's owner login) is not the stored one.
+                if connection_string is None:
+                    _log_shadowed_pointer("POSTGRESQL_CONNECTION_STRING")
             except ValueError as e:
                 logger.error(
                     "Invalid POSTGRESQL_CONNECTION_STRING (%s); using POSTGRES_* env",
