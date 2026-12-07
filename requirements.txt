@@ -3,7 +3,7 @@
 # Core
 numpy>=2.5.5
 pyarrow>=26.0.0
-ijson>=3.5.1
+ijson>=3.6.0
 anthropic>=0.45.0
 # In-repo servers use the 2.x lowlevel Server(on_list_tools=..., on_call_tool=...)
 # surface. Cap below 3 so a 3.x drop does not repeat the 1.x→2.x break.
