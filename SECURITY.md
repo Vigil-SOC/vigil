@@ -288,9 +288,20 @@ run Vigil anywhere real:
   that names only the hosted clients you use.
 
 Non-negotiables: set `DEV_MODE=false`, generate a real `JWT_SECRET_KEY`, keep
-per-install database passwords (Compose: `./start.sh` generates all three; Helm:
-set your own), terminate TLS in front of the API, and never
+per-install database passwords (`./start.sh` and `./start.sh secrets` generate all
+three; Helm: set your own), terminate TLS in front of the API, and never
 commit a credential.
+
+On `start.sh`, desktop source mode and Compose, the three database passwords live
+in owner-only files (`0600`, in a `0700` directory) in `~/.vigil`:
+`postgres_password`, `postgres_app_password` and `postgres_agent_password`, beside
+`jwt_secret` and `redis_password`. They are protected by file permissions only,
+**not encrypted at rest**: anyone who is that user, or root, can read them, and so
+can anything that reads the disk. `.env`, the containers' configured environment
+(`docker inspect`) and the environment of the host processes Vigil launches hold
+none of them; containers get theirs as Compose secret files, and host processes
+get `POSTGRES_PASSWORD_FILE`. On bare Compose the shell that runs `docker compose`
+holds them, exported by the lines `./start.sh secrets` prints.
 
 ---
 

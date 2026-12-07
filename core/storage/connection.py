@@ -343,10 +343,19 @@ def _read_password_file(path: str) -> str:
         why = "it is empty"
     if not value:
         raise MissingPostgresPasswordError(
-            f"POSTGRES_PASSWORD_FILE names {path}, but {why}. The value behind "
-            "it is unset or empty in .env; ./start.sh creates it."
+            f"POSTGRES_PASSWORD_FILE names {path}, but {why}. {_missing_file_fix(path)}"
         )
     return value
+
+
+def _missing_file_fix(path: str) -> str:
+    """The step that recreates a password file, for the shape that reads it."""
+    if path.startswith("/run/secrets/"):
+        return (
+            "On Compose, run ./start.sh secrets, export the lines it prints, then "
+            "recreate the services that read it (docker compose up -d --force-recreate)."
+        )
+    return "./start.sh creates it and sets the database to match."
 
 
 # What a shadowing source is called in the log: fixed words, never a value.
@@ -412,9 +421,10 @@ def resolve_postgres_password() -> str:
         _password_source = "dev_default"
         return _DEV_MODE_PASSWORD
     raise MissingPostgresPasswordError(
-        "POSTGRES_PASSWORD is required when DEV_MODE=false. Set it in the "
-        "environment or .env (or configure POSTGRESQL_CONNECTION_STRING in "
-        "Settings) before starting."
+        "POSTGRES_PASSWORD is required when DEV_MODE=false. Point "
+        "POSTGRES_PASSWORD_FILE at its password file (./start.sh does: "
+        "~/.vigil/postgres_password), set POSTGRES_PASSWORD in the environment, "
+        "or configure POSTGRESQL_CONNECTION_STRING in Settings, before starting."
     )
 
 

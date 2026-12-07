@@ -15,7 +15,8 @@
 # exported snapshot, vigil_home incl. master.key/secrets.enc, investigations,
 # Bifrost) writing an encrypted restic repo to a HOST directory, then adds
 #   - an independent pg_dump -Fc (restorable with plain pg_restore), and
-#   - an encrypted extras bundle: the compose .env (POSTGRES_PASSWORD, JWT...),
+#   - an encrypted extras bundle: the compose .env (JWT...; the database
+#     passwords live in ~/.vigil since #5860 and are not in it),
 #     local code diff, image and volume lists,
 # and proves the snapshot with `restore --test` before reporting success.
 #
@@ -77,7 +78,16 @@ redis_password() {
     [ -n "$REDIS_PASSWORD" ] || die "no Redis password: run ./start.sh once so Redis starts with one"
     export REDIS_PASSWORD
 }
-dc() { redis_password; docker compose -f "$COMPOSE_FILE" "$@"; }
+# The database passwords: the caller's (or an older .env's), else the files
+# ./start.sh secrets keeps in ~/.vigil. Given to this compose command only.
+dc() {
+    redis_password
+    local sd="${VIGIL_DIR:-$HOME/.vigil}"
+    POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(cat "$sd/postgres_password" 2>/dev/null || true)}" \
+    POSTGRES_APP_PASSWORD="${POSTGRES_APP_PASSWORD:-$(cat "$sd/postgres_app_password" 2>/dev/null || true)}" \
+    POSTGRES_AGENT_PASSWORD="${POSTGRES_AGENT_PASSWORD:-$(cat "$sd/postgres_agent_password" 2>/dev/null || true)}" \
+        docker compose -f "$COMPOSE_FILE" "$@"
+}
 psql_q() { docker exec deeptempo-postgres psql -U "$PG_USER" -d "$PG_DB" -Atc "$1"; }
 counts() {
     psql_q "select 'findings='||count(*) from findings union all

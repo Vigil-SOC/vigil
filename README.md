@@ -142,7 +142,7 @@ Security keys (WebAuthn) are tied to the hostname the console is reached at: set
 `start.sh` provisions the pinned Python with [uv](https://docs.astral.sh/uv/), installs dependencies, starts PostgreSQL, Redis, and the Bifrost LLM gateway in Docker, starts a host Ollama if one is installed (optional), initializes the schema and reference data, and launches the API, the agent layer, and the frontend. No LogLM or cloud API key is needed to reach a running UI.
 
 - **`AGENT_INTERNAL_TOKEN`** lets the agent layer talk to the API. `start.sh` (and `setup_dev.sh`) creates `.env` from `env.example` and fills an empty token with a random one; a value already set is kept. Without it the agent layer does not start: workflow runs stay queued and chat answers 503.
-- **Database passwords.** `POSTGRES_PASSWORD` (the database owner), `POSTGRES_APP_PASSWORD` (the `vigil_app` login the backend, daemon and workers use) and `POSTGRES_AGENT_PASSWORD` (the `vigil_agent` login the agent layer uses) are generated per install and kept in `.env`. `start.sh` fills an empty one, replaces one still holding a value an older `env.example` shipped, and sets the database to match `.env` on every start; Compose and the backend refuse a published value unless `DEV_MODE=true`.
+- **Database passwords.** `POSTGRES_PASSWORD` (the database owner), `POSTGRES_APP_PASSWORD` (the `vigil_app` login the backend, daemon and workers use) and `POSTGRES_AGENT_PASSWORD` (the `vigil_agent` login the agent layer uses) are generated per install and kept in owner-only files in `~/.vigil` (`postgres_password`, `postgres_app_password`, `postgres_agent_password`, beside `jwt_secret`), never in `.env`. The files are protected by their permissions, not encrypted. `start.sh` creates a missing one, moves a value still in `.env` (or one you exported) into its file and drops the `.env` line, replaces a value an older `env.example` shipped, and sets the database to match the files on every start. The processes it launches get `POSTGRES_PASSWORD_FILE`, never a password. Compose and the backend refuse a published value unless `DEV_MODE=true`. `sudo docker compose` and `sudo ./start.sh` use root's home, so root's `~/.vigil`.
 - **The SOC daemon** (alert polling, auto-triage) runs only with `./start.sh -d`; the foreground start says so. Setup's system checks show whether the daemon and the agent layer are running.
 - **Authentication is on by default.** No account or default password ships; the first visit creates the admin, using the setup code the API prints at startup while no account exists. `start.sh` creates the JWT signing secret at `~/.vigil/jwt_secret`. For an unauthenticated instance on your own machine, set `DEV_MODE=true` in `.env`; the backend announces the bypass on every startup.
 
@@ -271,7 +271,7 @@ cd clients/web && npm install && npm run dev
 docker compose --env-file .env -f infra/docker/docker-compose.yml up -d
 ```
 
-Run `./start.sh` (or `./setup_dev.sh` on a fresh checkout) once first: it writes the three database passwords into `.env`, and `up` stops with a one-line message while any is empty. Pass the repo-root `.env` explicitly, or the containers get none of its values and `AGENT_INTERNAL_TOKEN` reaches them empty. The `backend` container refuses to start without `JWT_SECRET_KEY`. Set it in `.env`, for example `export JWT_SECRET_KEY="$(cat ~/.vigil/jwt_secret)"` if `start.sh` has run before, or `openssl rand -base64 48`.
+Run `./start.sh secrets` first and paste the `export` lines it prints into the same shell (see [Run released images](#run-released-images)): the three database passwords live in `~/.vigil`, not `.env`, and `up` stops with a one-line message naming `./start.sh secrets` while any is unset. Pass the repo-root `.env` explicitly, or the containers get none of its values and `AGENT_INTERNAL_TOKEN` reaches them empty. The `backend` container refuses to start without `JWT_SECRET_KEY`. Set it in `.env`, for example `export JWT_SECRET_KEY="$(cat ~/.vigil/jwt_secret)"` if `start.sh` has run before, or `openssl rand -base64 48`.
 
 The default set runs the database, cache, gateway, backup, API, and agent layer: everything a chat-driven workflow needs. Opt-in profiles add more: `daemon` (the SOC daemon plus the ARQ worker, for headless 24/7 monitoring), `dev`, `observability`, `splunk`, `kafka`, `elastic`, and `misp`:
 
@@ -279,7 +279,7 @@ The default set runs the database, cache, gateway, backup, API, and agent layer:
 docker compose --env-file .env -f infra/docker/docker-compose.yml --profile daemon up -d
 ```
 
-**Change a database password.** Postgres keeps the owner password in its volume from the first start, so editing `.env` alone locks the owner out. Edit `POSTGRES_PASSWORD`, `POSTGRES_APP_PASSWORD` or `POSTGRES_AGENT_PASSWORD` in `.env` (keep them all different), then run `./start.sh`: it sets all three in the database from `.env` before anything logs in. Without `start.sh`, set them yourself first, then bring the stack up on the new values:
+**Change a database password.** Postgres keeps the owner password in its volume from the first start, so editing a file alone locks the owner out. With `start.sh`, write the new value to `~/.vigil/postgres_password`, `postgres_app_password` or `postgres_agent_password` (keep them all different, and keep the file `0600`), then run `./start.sh`: it sets all three in the database from the files before anything logs in. Without `start.sh`, set the role in the database first, then update its file:
 
 ```bash
 docker exec -i deeptempo-postgres psql -U deeptempo -d deeptempo_soc <<'SQL'
@@ -288,6 +288,8 @@ ALTER ROLE vigil_app PASSWORD '<new vigil_app password>';
 ALTER ROLE vigil_agent PASSWORD '<new vigil_agent password>';
 SQL
 ```
+
+Then run `./start.sh secrets` and paste its `export` lines into the shell, and check that `.env` holds no `POSTGRES_PASSWORD`, `POSTGRES_APP_PASSWORD` or `POSTGRES_AGENT_PASSWORD` value: one there wins over its file and is moved into it at the next `./start.sh secrets`.
 
 All three passwords reach containers only as Compose secret files: the owner's reaches `postgres`, `upgrade`, `backup` and `backup-pre-upgrade`; the `vigil_app` and `vigil_agent` passwords reach `upgrade`, `backend`, `agent-worker`, `agent-serve` (and `soc-daemon` and `llm-worker` with the `daemon` profile). Recreate those containers to pick up a change. `docker compose restart` doesn't, because Compose keeps a running container's secret file. `postgres` reads its file only on a first start, so recreating it changes nothing in the database; it just drops the old value:
 
@@ -323,12 +325,15 @@ Compose can run a release's images with nothing built on the host. Every image c
 | `VIGIL_REDIS_IMAGE` | `redis` | `redis:7-alpine@sha256:…` (pinned) |
 | `VIGIL_BIFROST_IMAGE` | `bifrost` | `maximhq/bifrost:${BIFROST_IMAGE_TAG:-v2.2.1@sha256:…}` (pinned) |
 
-Load (or pull) the images first, set the variables in `.env` or the shell, then mint this install's secrets and start. `./start.sh secrets` needs only openssl, awk and Docker: no virtualenv, no package install, nothing started. It prints the two `export` lines below, because the JWT secret and the Redis password stay in `~/.vigil`, never in `.env`:
+Load (or pull) the images first, set the variables in `.env` or the shell, then mint this install's secrets and start. `./start.sh secrets` needs only openssl, awk and Docker: no virtualenv, no package install, nothing started. It prints the five `export` lines below, because the JWT secret, the Redis password and the three database passwords stay in owner-only files in `~/.vigil`, never in `.env` (a database password still in `.env` from an older release is moved there and its line dropped). Without them, `up` stops with a message naming `./start.sh secrets`:
 
 ```bash
 ./start.sh secrets
 export JWT_SECRET_KEY="$(cat ~/.vigil/jwt_secret)"
 export REDIS_PASSWORD="$(cat ~/.vigil/redis_password)"
+export POSTGRES_PASSWORD="$(cat ~/.vigil/postgres_password)"
+export POSTGRES_APP_PASSWORD="$(cat ~/.vigil/postgres_app_password)"
+export POSTGRES_AGENT_PASSWORD="$(cat ~/.vigil/postgres_agent_password)"
 scripts/medic/enable-compose.sh --secrets-only   # with Medic only
 docker compose --env-file .env --env-file ~/.vigil-medic/secrets/compose.env \
   -f infra/docker/docker-compose.yml -f infra/docker/medic/docker-compose.medic.yml \

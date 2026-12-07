@@ -402,6 +402,28 @@ Also on the previous release:
 - a person without MFA whose password is under 15 characters is sent to a forced change at sign-in;
 - a password over 128 characters is a wrong password, and the way back is a reset link to a password of 128 or fewer.
 
+## Database passwords move out of .env
+
+The database owner's, `vigil_app`'s and `vigil_agent`'s passwords now live in owner-only files in the State Directory (`~/.vigil/postgres_password`, `postgres_app_password`, `postgres_agent_password`, beside `jwt_secret`), protected by file permissions, not encrypted (#5860). `.env` keeps none.
+
+- **`start.sh`:** nothing to do. The first start on the new release writes each `.env` value (or one you exported) to its file, reads it back, then drops the `.env` line, and prints one line naming what moved, never a value. If a file already held a different value, the line says `.env`'s won. It runs before the pre-upgrade snapshot, so the restore point holds the files, and before anything logs in. A line it can't read one way (set twice, or an expansion such as `$OTHER`) or can't drop (a read-only `.env`) stays, and every start names it; delete it by hand. This move runs on every start, so a value written into `.env` later, or brought back by a restore of an older snapshot, moves too. The host processes it starts get `POSTGRES_PASSWORD_FILE` and no password.
+- **Desktop source mode** (`scripts/app_up.sh`): nothing to do; the values move at its next start. It doesn't set the database to match, so an exported value that differs from its file is named and not used.
+- **Compose without `start.sh`:** run `./start.sh secrets` once on the new release and paste the five `export` lines it prints into the shell that runs `docker compose`, now and in every later shell. A bare `up` without them stops before anything starts, naming `./start.sh secrets`. `sudo docker compose` uses root's home, so run `./start.sh secrets` as the same user.
+- **Change a password:** on `start.sh`, edit its file and run `./start.sh`. On Compose without it, `ALTER ROLE` first, then update the file, run `./start.sh secrets` and its exports, `up -d --force-recreate` the services that read it, and check `.env` holds no value for that role (README, "Change a database password").
+
+**Rolling back.**
+
+- **`start.sh`:** restore the restore point with the release that took it, as for any rollback. The previous release finds `.env` without values, mints new ones and sets the database to match.
+- **Desktop source mode:** run `./start.sh` once on the previous release, which mints and sets the database to match, then start the app.
+- **Compose without `start.sh`:** put the owner's value back into `.env` once, without printing it, then run the previous release's `./start.sh secrets`, which mints the other two; its upgrade step sets them in the database:
+
+  ```bash
+  sed -i.bak -E '/^[[:space:]]*(export[[:space:]]+)?POSTGRES_PASSWORD=/d' .env && rm -f .env.bak
+  printf 'POSTGRES_PASSWORD="%s"\n' "$(cat ~/.vigil/postgres_password)" >> .env
+  unset POSTGRES_PASSWORD POSTGRES_APP_PASSWORD POSTGRES_AGENT_PASSWORD
+  ./start.sh secrets   # the previous release's
+  ```
+
 ## BIFROST_URL and OLLAMA_URL in .env
 
 `env.example` no longer sets `BIFROST_URL` or `OLLAMA_URL` (#5200). Each install shape now uses its own default: host-run uses localhost, Compose uses `http://bifrost:8080` and `http://host.docker.internal:11434`, and Helm sets its own. An existing `.env` is not rewritten. On a full-stack Compose install, delete the shipped `BIFROST_URL="http://localhost:8080"` and `OLLAMA_URL="http://localhost:11434"` lines from `.env`: a value there overrides the Compose defaults, and inside a container localhost is the container itself, so model calls never reach the gateway or Ollama. A host-run install may keep them.
