@@ -103,6 +103,7 @@ async def run_cases(
     model: Optional[str] = None,
     cases: Optional[List[Dict[str, Any]]] = None,
     sequential: bool = False,
+    caller: str = "skill_eval",
 ) -> List[CaseResult]:
     """Run a skill's cases (default: its cases.json), concurrently unless ``sequential``.
 
@@ -117,6 +118,8 @@ async def run_cases(
             system_prompt=system_prompt,
             model=model,
             max_tokens=max_tokens,
+            caller=caller,
+            served=f"skill:{skill.name}",
         )
         return CaseResult(
             case["name"], grade(result.get("content") or "", case["expect"])

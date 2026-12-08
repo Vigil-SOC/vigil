@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import logging
 from contextlib import nullcontext
@@ -102,6 +103,27 @@ def _failure(kind: str, **detail: Any) -> Dict[str, Any]:
     return {"ok": False, "failure": {"kind": kind, **detail}}
 
 
+NOT_IN_TRY = "not taken in a try"
+
+
+def _not_in_try(body: InvokeRequest, registry: MCPRegistry) -> bool:
+    """Whether a try of an unsaved agent (#5674) must refuse this call: one of
+    Vigil's own tools gated by more than a read permission, or an outside tool
+    whose stored class is not a read. An integration call is judged as the tool
+    it names; one that names nothing reachable is refused."""
+    from core.response.ceiling import is_read, own_tool_names, tool_classes
+
+    tool = body.tool
+    if tool == CALL_INTEGRATION_TOOL:
+        try:
+            tool, _ = resolve_integration_call(registry, body.args)
+        except MCPFailure:
+            return True
+    if tool in own_tool_names():
+        return not (required_permission(tool) or "").endswith(".read")
+    return not is_read(tool_classes([tool]).get(tool))
+
+
 async def _note_skill_read(body: InvokeRequest) -> None:
     """Count one skill use (#1560), after the read is known to have succeeded.
 
@@ -167,6 +189,73 @@ _SIGNATURE_MISMATCH = (
 
 def _is_bad_arguments(exc: TypeError) -> bool:
     return any(phrase in str(exc) for phrase in _SIGNATURE_MISMATCH)
+
+
+# The one spelling test an allowed value is held to, as stream.ts folds it.
+def _folded(text: str) -> str:
+    return text.strip().lower().replace("-", " ").replace("_", " ")
+
+
+def _checked(
+    tool: str, args: Dict[str, Any]
+) -> Tuple[Dict[str, Any], List[str], Dict[str, str]]:
+    """A Vigil tool's arguments held to the top level of the schema it declares, as
+    stream.ts conform() holds an agent-local tool's: (args to send, keys dropped,
+    the declared field each dropped key most likely meant). A missing required field
+    or an allowed value no spelling matches refuses the call, naming every problem.
+    No type or nested checks, and "" on an optional field goes as sent (#5683).
+    Anything not in MANIFEST (an MCP tool) is passed through untouched."""
+    spec = MANIFEST.get(tool)
+    if spec is None:
+        return args, [], {}
+    schema = spec.get("input_schema") or spec.get("inputSchema") or {}
+    properties = schema.get("properties") or {}
+    required = set(schema.get("required") or [])
+    problems: List[str] = []
+    sent: Dict[str, Any] = {}
+    ignored: List[str] = []
+    for key, value in args.items():
+        if key not in properties:
+            ignored.append(key)
+            continue
+        allowed = (properties.get(key) or {}).get("enum")
+        if (
+            isinstance(value, str)
+            and isinstance(allowed, list)
+            and value not in allowed
+        ):
+            if value == "" and key not in required:
+                sent[key] = value
+                continue
+            matches = [
+                a
+                for a in allowed
+                if isinstance(a, str) and _folded(a) == _folded(value)
+            ]
+            if len(matches) == 1:
+                value = matches[0]
+            else:
+                listed = ", ".join(json.dumps(a) for a in allowed)
+                problems.append(f"{key} {json.dumps(value)} is not one of {listed}")
+        sent[key] = value
+    problems[:0] = [
+        f"{name} is required" for name in sorted(required) if sent.get(name) is None
+    ]
+    # Case-folded, so Case_ID suggests case_id.
+    by_fold = {_folded(name): name for name in properties}
+    hints: Dict[str, str] = {}
+    for key in ignored:
+        close = difflib.get_close_matches(_folded(key), list(by_fold), n=1, cutoff=0.75)
+        if close:
+            hints[key] = by_fold[close[0]]
+    if problems:
+        problems += [
+            f"{key} is not a field of {tool}"
+            + (f" (did you mean {hints[key]}?)" if key in hints else "")
+            for key in ignored
+        ]
+        raise MCPFailure("invalid_args", "; ".join(problems))
+    return sent, ignored, hints
 
 
 # The names a row cap travels under: "limit" alone misses splunk_execute's max_results,
@@ -398,11 +487,7 @@ def _unattended_direct_gate(body: InvokeRequest, claims: Optional[Claims]) -> bo
     registry read stays off this predicate so it can be tested without a DB and
     called off the event loop.
     """
-    return bool(
-        claims is not None
-        and not claims.username
-        and body.action_id is None
-    )
+    return bool(claims is not None and not claims.username and body.action_id is None)
 
 
 def _gated_direct_refusal(tool: str, run_id: Optional[str]) -> Optional[str]:
@@ -486,12 +571,26 @@ def _outcome(claims: Claims, tool: str, args: Dict[str, Any], outcome: str) -> N
 # MCP server served, taken for the tool that ran, so the inner one of an integration call.
 async def _run(
     body: InvokeRequest, registry: MCPRegistry
-) -> Tuple[Any, bool, str, Optional[str]]:
+) -> Tuple[Any, bool, str, Optional[str], Dict[str, Any]]:
     seconds = body.bounds.timeout_ms / 1000
     tool, raw = body.tool, body.args
     if tool == CALL_INTEGRATION_TOOL:
         tool, raw = resolve_integration_call(registry, raw)
+    # Held to the schema before anything is added to it, so an injected cap or
+    # host list is never read as a key the model sent. The trail keeps ``raw``.
     claims = current_claims()
+    try:
+        sent, ignored, hints = _checked(tool, raw)
+    except MCPFailure:
+        # An effectful call refused for its arguments is still on the trail.
+        if (record := _recording(tool, body)) is not None:
+            _outcome(record, tool, raw, "refused")
+        raise
+    dropped = (
+        {"ignored": ignored, **({"did_you_mean": hints} if hints else {})}
+        if ignored
+        else {}
+    )
     # A tool bound as an emulator is held to the host list before anything
     # leaves; read past the cache, so a binding made elsewhere holds at once.
     emulator = await asyncio.to_thread(bindings.is_emulator, tool, fresh=True)
@@ -509,7 +608,7 @@ async def _run(
         if attributed(claims):
             _outcome(claims, tool, raw, "refused")
         raise MCPFailure("refused", held)
-    args = _bounded(raw, body.bounds.max_rows, tool, registry)
+    args = _bounded(sent, body.bounds.max_rows, tool, registry)
     # A re-decision's searches end at the ticket's close. The close is read from
     # the run, not from the arguments. Live runs are not marked and pass through.
     if claims is not None and claims.run_id:
@@ -547,7 +646,7 @@ async def _run(
         )
         if handled:
             outcome = "failed" if _errored(result) is not None else "done"
-            return result, True, SOURCE_SYSTEM, None
+            return result, True, SOURCE_SYSTEM, None, dropped
         # After the backend, so a Vigil tool is not caught by a verb in its name.
         # The arguments compared are the ones the model sent, before the row cap
         # lowered a limit the approval was not asked about. A person's call parks
@@ -560,7 +659,9 @@ async def _run(
         if person:
             refusal = _direct_action_refusal(body, tool, raw)
         elif _unattended_direct_gate(body, claims):
-            refusal = await asyncio.to_thread(_gated_direct_refusal, tool, claims.run_id)
+            refusal = await asyncio.to_thread(
+                _gated_direct_refusal, tool, claims.run_id
+            )
         else:
             refusal = None
         if refusal is not None:
@@ -583,7 +684,7 @@ async def _run(
         else:
             outcome = "done"
         served = _definition_hash(tool, registry) if handled else None
-        return result, handled, _source_system(tool, registry), served
+        return result, handled, _source_system(tool, registry), served, dropped
     finally:
         if record is not None:
             _outcome(record, tool, raw, outcome)
@@ -691,6 +792,9 @@ async def invoke(
         sign_ins.ended_for_compromise, claims.sid
     ):
         return _failure("refused", detail=sign_ins.STOP_REASON)
+    # Refused, never denied: a denial parks the run, and a try must finish.
+    if claims.trial and await asyncio.to_thread(_not_in_try, body, registry):
+        return _failure("refused", detail=NOT_IN_TRY)
     bound: ContextManager[None] = nullcontext()
     if claims.username:
         bound = acting_as(claims.username)
@@ -698,9 +802,10 @@ async def invoke(
     try:
         # The tool runs in this context (or a copy of it), so it sees the binding.
         with bound_claims(claims), bound:
-            result, handled, source, definition = await _run(body, registry)
+            result, handled, source, definition, dropped = await _run(body, registry)
     except Denied as exc:
-        return _failure("denied", detail=str(exc))
+        # A denial parks the run; a try has nobody to wait on, so it is refused.
+        return _failure("refused" if claims.trial else "denied", detail=str(exc))
     except TrailWriteError:
         return _failure("backend_error", detail="the action could not be recorded")
     except asyncio.TimeoutError:
@@ -732,10 +837,15 @@ async def invoke(
 
     rows = _rows(result)
     capped = len(rows) > body.bounds.max_rows
+    rows = rows[: body.bounds.max_rows]
+    # The model is told what it sent that was not taken, as stream.ts tells it for
+    # a local tool.
+    if dropped:
+        rows = [*rows, dropped]
     return {
         "ok": True,
-        "rows": rows[: body.bounds.max_rows],
-        "rowCount": min(len(rows), body.bounds.max_rows),
+        "rows": rows,
+        "rowCount": len(rows),
         "capped": capped,
         "sourceSystem": source,
         # The definition the call ran against, which joins it to the class row's pin.

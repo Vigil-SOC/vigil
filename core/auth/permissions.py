@@ -490,6 +490,22 @@ def permission_gate(permission: str, *, unsafe_only: bool = False) -> Depends:
     return Depends(require_permission(permission, unsafe_only=unsafe_only))
 
 
+# A run's record holds what the run read: whole alert records and case material.
+# Reading a run, or a verdict or report it left, takes both reads, as reading
+# those directly does: a role holding automation.read or ai_chat.use alone
+# oversees automation without reading alerts or cases through it.
+RUN_CONTENT_READ = ("findings.read", "cases.read")
+RUN_CONTENT_GATES = [permission_gate(name) for name in RUN_CONTENT_READ]
+
+
+def run_content_refusal() -> Optional[dict[str, str]]:
+    """``permission_refusal`` for each of ``RUN_CONTENT_READ``: the first one refused."""
+    for name in RUN_CONTENT_READ:
+        if refusal := permission_refusal(name):
+            return refusal
+    return None
+
+
 def username_has_permission(username: str, permission: str) -> bool:
     """Whether the account named ``username`` holds ``permission``.
 

@@ -96,10 +96,14 @@ class AIDecisionLog(Base):
 
 
 class LLMInteractionLog(Base):
-    """Durable log of ``ClaudeService`` completions.
+    """One row per model call Vigil makes outside an agent run (#5903).
 
-    One row per completion, with its token usage and cost. Read by the cost
-    and usage reports and the chain-of-custody export.
+    Written by ``LLMRouter.dispatch`` and by investigation replay (``caller`` ``replay``), success or failure: who asked
+    (``caller``), for what (``served``), how it ended (``outcome``), each request
+    it took (``attempts``), its usage and cost. The reply is never stored; the
+    request only for triage (masked), and ``core.storage.call_bodies`` clears every
+    body after 30 days. Older rows hold NULL in the #5903 columns and may carry content.
+    Read by the cost and usage reports and the chain-of-custody export.
     """
 
     __tablename__ = "llm_interaction_logs"
@@ -150,6 +154,17 @@ class LLMInteractionLog(Base):
     # Unused. Not written: values that used to land here were the virtual key
     # itself (#1268).
     virtual_key_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    # Who made the call (``triage``, ``condense``, ...) and what it was for
+    # (``finding:<id>``, ``document:<name>``, ``skill:<name>``).
+    caller: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    served: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    provider_type: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # ok, failed or stopped (cancelled, e.g. at the worker's job timeout).
+    outcome: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Each request, in services/agent/contracts/budget.ts ModelAttempt's shape.
+    attempts: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)
+    # False when the provider sent no usage: cost_usd is then NULL, not $0.
+    usage_reported: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
 
     __table_args__ = (
         Index("idx_llm_interaction_session", "session_id"),
@@ -157,6 +172,8 @@ class LLMInteractionLog(Base):
         Index("idx_llm_interaction_investigation", "investigation_id"),
         Index("idx_llm_interaction_created", "created_at"),
         Index("idx_llm_interaction_vk", "virtual_key_id", "created_at"),
+        Index("idx_llm_interaction_caller", "caller", "created_at"),
+        Index("idx_llm_interaction_served", "served"),
     )
 
 

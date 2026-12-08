@@ -37,6 +37,9 @@ import {
   type Ceiling,
   type InvestigationReplayResponse,
   type StepScoreTally,
+  type AgreementTally,
+  type BandAgreement,
+  type StepBand,
   type EffectClass,
   type OverlayOnlyRule,
   type ToolBindingBody,
@@ -163,7 +166,9 @@ const factsText = (t: ToolClass) => {
       ...Object.fromEntries(Object.entries(list).filter(([, v]) => v != null)),
       calls: ((list.calls ?? []) as Facts[]).map(compactCall),
     }
-    return yamlText({ label: own.label, kinds, ...(listed ? { list: listed } : {}) })
+    // The grant marker (#5806) is kept too
+    const grants = own.grants as string[] | undefined
+    return yamlText({ label: own.label, kinds, ...(listed ? { list: listed } : {}), ...(grants ? { grants } : {}) })
   }
   const { server, tool } = splitTool(t.name)
   return [
@@ -308,6 +313,12 @@ const SCORE_FACTORS = [
     attr: 'confidence_seen_before',
     label: 'Score: seen before',
     hint: 'A dismissal counts only if a person dismissed this kind on one of the case’s hosts, accounts or addresses before.',
+  },
+  {
+    key: 'confidence.rule_guide',
+    attr: 'confidence_rule_guide',
+    label: 'Score: rule guide',
+    hint: 'A dismissal or blocked attempt on a case with a rule guide counts the guide’s questions the run answered with a result it holds.',
   },
 ] as const
 const ON_TIGHTER_KEYS: string[] = ['act.hold_crown_jewels', ...SCORE_FACTORS.map((f) => f.key)]
@@ -473,6 +484,74 @@ function WorkflowBar({
   )
 }
 
+type CapLevel = 'low' | 'medium' | 'high' | 'critical'
+const CAP_LEVELS: CapLevel[] = ['low', 'medium', 'high', 'critical']
+const NO_CAP = 'none'
+// A cap is lifted when it is raised or cleared: that loosens, as the API judges it.
+const capLoosens = (from: CapLevel | null, to: CapLevel | null) =>
+  from != null && (to == null || CAP_LEVELS.indexOf(to) > CAP_LEVELS.indexOf(from))
+
+/** One workflow's priority cap (#5770): set or lower it tightens; raise or clear it loosens. */
+function WorkflowCap({
+  name,
+  stored,
+  canRaise,
+  machine,
+  stopped,
+  managed,
+  save,
+}: {
+  name: string
+  stored: CapLevel | null
+  canRaise: boolean
+  machine: boolean
+  stopped: boolean
+  // A declared INTENT.md cap and where it is declared; a higher or cleared one is refused.
+  managed?: { cap: CapLevel; where: string }
+  save: (cap: CapLevel | null) => Promise<boolean>
+}) {
+  const [draft, setDraft] = useState<CapLevel | null>(stored)
+  // Every read of the ceiling, a refused save's refresh included, resets the field.
+  useEffect(() => setDraft(stored), [stored])
+  // Why the server would refuse ``to``, said before anyone saves.
+  const refusal = (to: CapLevel | null): string | null => {
+    if (managed && capLoosens(managed.cap, to))
+      return `Managed by ${managed.where}, declared cap ${managed.cap}: a higher or cleared cap is refused. Change it in the declared directory.`
+    if (!capLoosens(stored, to)) return null
+    if (machine) return 'A service account cannot raise or clear a cap.'
+    if (!canRaise) return 'Your role can set or lower the cap. Raising or clearing it needs permission to loosen autonomy.'
+    if (stopped) return `${STOPPED_LOOSEN}: a higher or cleared cap is refused; a lower one saves.`
+    return null
+  }
+  const changed = draft !== stored
+  const why = changed ? refusal(draft) : null
+  const commit = () => {
+    if (refusal(draft)) return
+    void save(draft).then((ok) => ok || setDraft(stored))
+  }
+  return (
+    <span className="lim-wf-bar">
+      <span className="lim-wf-bar-row">
+        <span>Cap</span>
+        <Select
+          label={`Priority cap of ${name}`}
+          value={draft ?? NO_CAP}
+          options={[{ value: NO_CAP, label: 'No cap' }, ...CAP_LEVELS.map((c) => ({ value: c, label: c }))]}
+          onSelect={(v) => setDraft(v === NO_CAP ? null : (v as CapLevel))}
+        />
+        <button type="button" className="btn ghost" disabled={!changed || !!why} onClick={commit}>
+          Save
+        </button>
+      </span>
+      {why && (
+        <span className="lim-class-note">
+          <Icon name="alert" size={13} className="shrink-0" /> {why}
+        </span>
+      )}
+    </span>
+  )
+}
+
 const HELD_AFTER: [keyof AfterHold, string][] = [
   ['not_real', 'closed by a person as not real'],
   ['real', 'closed by a person as real'],
@@ -491,23 +570,52 @@ function heldLine(label: string, n: number, after: AfterHold): string | null {
 const STEP_LABELS: Record<string, string> = { dismissal: 'Dismissals', blocked_attempt: 'Blocked attempts' }
 
 /** The workflow's 30 days per step (dismissals first, then blocked attempts, then any other): scores by band, then what each hold left for people. */
-function stepLines(steps: Record<string, StepScoreTally> | undefined): string[] {
-  if (!steps) return []
+function stepLines(steps: Record<string, StepScoreTally> | undefined, agreement: AgreementTally | undefined): string[] {
+  const split = agreement?.by_step_score ?? {}
+  // A step judged in the window may have no run started in it, and the reverse.
+  const all = [...new Set([...Object.keys(steps ?? {}), ...Object.keys(split)])]
   const order = Object.keys(STEP_LABELS)
   const rank = (step: string) => (order.includes(step) ? order.indexOf(step) : order.length)
-  return Object.keys(steps)
+  const lines = all
     .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
     .flatMap((step) => {
-      const tally = steps[step]
-      const { high, medium, low, unknown } = tally.bands
+      const tally = steps?.[step]
+      const label = STEP_LABELS[step] ?? wordDisplay(step)
+      const b = tally?.bands
       return [
-        `${STEP_LABELS[step] ?? wordDisplay(step)} in 30 days · ${high} high · ${medium} medium · ${low} low · ${unknown} unscored`,
-        tally.passed_bar || tally.held_by_bar ? `Passed the bar ${tally.passed_bar}` : null,
-        heldLine('Held by the bar', tally.held_by_bar, tally.after_hold.bar),
-        heldLine('Held by autonomy', tally.held_by_autonomy, tally.after_hold.autonomy),
+        b
+          ? `${label} in 30 days · ${b.high ?? 0} high · ${b.medium ?? 0} medium · ${b.low ?? 0} low · ${b.unknown ?? 0} unknown · ${b.none ?? 0} no factors in force · ${b.unscored ?? 0} unscored`
+          : null,
+        tally && (tally.passed_bar || tally.held_by_bar) ? `Passed the bar ${tally.passed_bar}` : null,
+        tally ? heldLine('Held by the bar', tally.held_by_bar, tally.after_hold.bar) : null,
+        tally ? heldLine('Held by the cap', tally.held_by_cap, tally.after_hold.cap) : null,
+        tally ? heldLine('Held by autonomy', tally.held_by_autonomy, tally.after_hold.autonomy) : null,
+        split[step] ? bandAgreementLine(label, split[step]) : null,
       ]
     })
-    .filter((line): line is string => line != null)
+  const noStep = (agreement?.no_step?.agreed ?? 0) + (agreement?.no_step?.disagreed ?? 0)
+  if (noStep) lines.push(`${noStep} judged on a run that named no step, in no band`)
+  return lines.filter((line): line is string => line != null)
+}
+
+const APART_LABELS: Partial<Record<StepBand, string>> = { unknown: 'unknown', none: 'no factors in force', unscored: 'unscored' }
+
+/** One step's agreement per stored band, in the Proof Report's words; the server's range from 20 judged. */
+function bandAgreementLine(label: string, bands: Partial<Record<StepBand, BandAgreement>>): string {
+  const shown = (['high', 'medium', 'low'] as const).map((band) => {
+    const c = bands[band]
+    const n = c ? c.agreed + c.disagreed : 0
+    if (!c || n === 0) return `${band} none judged`
+    if (n < 20 || c.rate == null || c.wilson_low == null || c.wilson_high == null)
+      return `${band} ${c.agreed} agreed of ${n} judged, not enough judged at this band`
+    return `${band} ${c.agreed} of ${n}, ${pct(c.rate)} (${Math.round(c.wilson_low * 100)}–${pct(c.wilson_high)})`
+  })
+  const apart = (Object.keys(APART_LABELS) as StepBand[]).flatMap((band) => {
+    const c = bands[band]
+    const n = c ? c.agreed + c.disagreed : 0
+    return n ? [`${n} ${APART_LABELS[band]}`] : []
+  })
+  return `${label} agreement by step score · ${shown.join(' · ')}${apart.length ? ` · counted apart: ${apart.join(', ')}` : ''}`
 }
 
 /** The ceiling stores a naive UTC stamp; without an offset a browser reads it as local. */
@@ -528,7 +636,7 @@ function stoppedBanner(ceil: Ceiling): string {
 
 type WorkflowChoice = 'fleet' | 'act' | 'assist'
 /** A workflow INTENT.md manages: its declared entry and where it is declared. */
-type ManagedFlow = { declared: { tier: 'act' | 'assist'; floor?: number; bar?: number }; file: string; line: number; revision: string }
+type ManagedFlow = { declared: { tier: 'act' | 'assist'; floor?: number; bar?: number; max_priority?: CapLevel }; file: string; line: number; revision: string }
 const WORKFLOW_CHOICES: { to: WorkflowChoice; label: string }[] = [
   { to: 'fleet', label: 'Follows fleet' },
   { to: 'act', label: 'Act' },
@@ -674,7 +782,8 @@ const PROFILE_SUMMARY: Partial<Record<string, string>> = {
 }
 
 interface LimitRow {
-  field: keyof OrchestratorConfig & keyof InvestigationProfileValues
+  // storm_threshold is a fleet row but no profile sets it
+  field: (keyof OrchestratorConfig & keyof InvestigationProfileValues) | 'storm_threshold'
   title: string
   hint: string
   label: string
@@ -690,6 +799,7 @@ const SCRUB_ROWS: LimitRow[] = [
 const FLEET_ROWS: LimitRow[] = [
   { field: 'max_concurrent_agents', title: 'Cases running at once, whole fleet', hint: 'More at once is faster but costs more per hour', label: 'Fleet', unit: 'at once' },
   { field: 'max_total_hourly_cost', title: 'Spend per hour, whole fleet', hint: 'Intake pauses when the last hour reaches this', label: 'Hourly cap', prefix: '$', unit: 'per hour' },
+  { field: 'storm_threshold', title: 'Alerts per detection each hour before a storm case', hint: 'Past this, the rest of that hour’s alerts from one detection share one case. 0 turns storms off', label: 'Storm', unit: 'per hour' },
 ]
 
 export default function AutoInvestigateSection({ notify, openChat }: SectionProps) {
@@ -965,10 +1075,23 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
     return want != null && (have == null || have < want) ? want : null
   }
 
+  // Likewise its cap is brought down to the declared one.
+  const declaredCapLift = (w: InvestigateWorkflow): CapLevel | null => {
+    const want = flowManaged[w.id]?.declared.max_priority
+    const have = workflowTier(ceil, w.id)?.max_priority ?? null
+    return want != null && capLoosens(want, have) ? want : null
+  }
+
   const setWorkflow = async (w: InvestigateWorkflow, to: WorkflowChoice, floorPct?: number) => {
     const lift = to === 'act' ? declaredBarLift(w) : null
+    const capLift = to === 'act' ? declaredCapLift(w) : null
     try {
-      await ceiling.setWorkflow(w.id, { tier: to === 'fleet' ? null : to, floor: floorPct ?? null, ...(lift != null ? { bar: lift } : {}) })
+      await ceiling.setWorkflow(w.id, {
+        tier: to === 'fleet' ? null : to,
+        floor: floorPct ?? null,
+        ...(lift != null ? { bar: lift } : {}),
+        ...(capLift != null ? { max_priority: capLift } : {}),
+      })
       notify('ok', `${w.name} ${to === 'fleet' ? 'follows the fleet' : to === 'act' ? 'acts on its own' : 'asks first'}.`)
       setIntentRevision((n) => n + 1) // a managed workflow's narrowing shows as drift
     } catch (err) {
@@ -983,6 +1106,17 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
       return true
     } catch (err) {
       notify('err', errorText(err, 'Failed to save the bar.'))
+      return false
+    }
+  }
+
+  const setCap = async (w: InvestigateWorkflow, cap: CapLevel | null): Promise<boolean> => {
+    try {
+      await ceiling.setWorkflow(w.id, { max_priority: cap })
+      notify('ok', cap == null ? `${w.name} has no cap.` : `${w.name}’s cap is ${cap}.`)
+      return true
+    } catch (err) {
+      notify('err', errorText(err, 'Failed to save the cap.'))
       return false
     }
   }
@@ -1055,7 +1189,7 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
     if (isOutside(field)) return { text: 'Outside the allowed range', fair: true }
     const d = defaults?.[field] as number | undefined
     if (d === undefined || d === config[field]) return { text: 'Default', fair: false }
-    const was = field.includes('cost') ? money(d) : field.endsWith('threshold') ? formatDuration(d / 3600) : d
+    const was = field.includes('cost') ? money(d) : field === 'stale_threshold' ? formatDuration(d / 3600) : d
     return { text: `Changed · default ${was}`, fair: false }
   }
 
@@ -1396,9 +1530,10 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
     const current: WorkflowChoice = entry?.tier ?? 'fleet'
     const fleetActs = Boolean(ceil?.act_reversible || ceil?.act_irreversible)
     const bar = entry?.bar ?? null
-    // Following the fleet drops the bar, which loosens as a raise does.
+    const cap = entry?.max_priority ?? null
+    // Following the fleet drops the bar and cap, which loosens as a raise does.
     const raises = (to: WorkflowChoice) =>
-      to === 'act' || (to === 'fleet' && ((current === 'assist' && fleetActs) || bar != null))
+      to === 'act' || (to === 'fleet' && ((current === 'assist' && fleetActs) || bar != null || cap != null))
     const managed = flowManaged[w.id]
     const where = managed && `${managed.file}:${managed.line} @ ${managed.revision}`
     // As the server judges it: past an Assist declaration, Act or a fleet that acts is a raise.
@@ -1410,7 +1545,7 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
     const change = lastChange(entry)
     const unattributed = w.agreement?.unattributed ?? 0
     const replayed = replayLine(replay, w.id)
-    const steps = stepLines(w.steps)
+    const steps = stepLines(w.steps, w.agreement)
     return (
       <div className={`lim-row lim-wf${choices.length < 2 ? ' lim-wf-static' : ''}`} key={w.id}>
         <span className="lim-row-title">
@@ -1452,6 +1587,7 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
           <span>
             {entry?.floor ? `Floor ${entry.floor}%` : 'No floor'}
             {bar != null ? ` · Bar ${barText(bar)}` : ' · no bar set'}
+            {cap != null ? ` · Cap ${cap}` : ' · no cap set'}
             {entry?.model && ` · on ${entry.model}`}
           </span>
           {change && <span title={change}>{change}</span>}
@@ -1459,7 +1595,7 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
             <span
               title={`Declared ${managed.declared.tier === 'act' ? `Act · floor ${managed.declared.floor}` : 'Assist'}${
                 managed.declared.bar != null ? ` · bar ${barText(managed.declared.bar)}` : ''
-              }`}
+              }${managed.declared.max_priority ? ` · cap ${managed.declared.max_priority}` : ''}`}
             >
               Managed by {where}
             </span>
@@ -1519,6 +1655,22 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
                   : undefined
               }
               save={(to) => setBar(w, to)}
+            />
+          )}
+          {entry && canLower && (
+            <WorkflowCap
+              name={w.name}
+              stored={cap}
+              canRaise={canRaise}
+              machine={machine}
+              stopped={stopped}
+              // As with the bar: judged against the declared cap only under Act on both sides.
+              managed={
+                where && current === 'act' && managed.declared.tier === 'act' && managed.declared.max_priority
+                  ? { cap: managed.declared.max_priority, where }
+                  : undefined
+              }
+              save={(to) => setCap(w, to)}
             />
           )}
         </span>
@@ -2106,6 +2258,8 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
                   Managed by INTENT.md: at least {flowManaged[pending.workflow.id].declared.floor}%, the declared floor.
                   {declaredBarLift(pending.workflow) != null &&
                     ` The bar is raised to the declared ${barText(declaredBarLift(pending.workflow)!)}.`}
+                  {declaredCapLift(pending.workflow) != null &&
+                    ` The cap is lowered to the declared ${declaredCapLift(pending.workflow)}.`}
                 </p>
               )}
             </>

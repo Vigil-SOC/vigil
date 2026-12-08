@@ -44,6 +44,9 @@ export interface TurnConfig {
   // Asked once when the model stops calling tools with turns left: what the plugin
   // says is still open, as the next call's tail, or null when nothing is.
   unsettled?: () => Promise<string | null>;
+  // The run's record as it stands, read before every tool-loop call and put in the
+  // tail; "" for a run that keeps no kernel record.
+  board?: () => Promise<string>;
   // Experimental (core/guards.ts): estate results go to a guarded reader,
   // and the model sees its findings; handles in arguments are filled at dispatch.
   guards?: {

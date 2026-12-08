@@ -10,11 +10,12 @@ import { Markdown } from '../../shared/Markdown'
 import { type Workflow, type AgentTemplate, type Skill, prettyHandle, skillUsageText } from '../../data/appData'
 import { useWorkflows, useAgents, useAgentMeta, AgentRowsProvider, useSkills, workflowsOffered, modelSource, type Phase } from './useWorkflowsData'
 import { TITLES } from '../../data/data'
-import { approvalsApi, configApi, workflowApi, type InsiderLeads, agentsApi, findingsApi, casesApi, detectionEngineeringApi, type GeneratedDraft, type HuntDetections as HuntDetectionsRead, type ReplayReport } from '../../services/api'
+import { approvalsApi, configApi, workflowApi, type InsiderLeads, type InsiderLeadsRead, type LeadList, type LeadOutcome, type LeadYieldRow, agentsApi, findingsApi, casesApi, detectionEngineeringApi, type GeneratedDraft, type HuntDetections as HuntDetectionsRead, type ReplayReport } from '../../services/api'
 import { HuntDetections } from './HuntDetections'
 import DescribeDialog from './DescribeDialog'
 import WorkflowReaderPane from './WorkflowReaderPane'
 import { AgentDrawer } from './AgentDrawer'
+import { AgentBuilder } from './AgentBuilder'
 import { SkillDeleteModal, SkillDrawer } from './SkillDrawer'
 import { SkillLibraryPanel } from './SkillLibraryPanel'
 import { SkillImportDialog } from './SkillImportDialog'
@@ -25,7 +26,7 @@ import type { ConsoleScreenProps } from '../../shared/types'
 import { Cost, fmtOver } from '../../shared/cost'
 import { STOP_CAUSES, stopCauseOf } from '../../shared/stopCause'
 import { StopLine } from '../../shared/StopLine'
-import { COMMANDS, LIVE_COMMANDS } from '../../shell/commandBarModel'
+import { COMMANDS, LIVE_COMMANDS, useAgentCommands, type LiveCommand } from '../../shell/commandBarModel'
 import { WatchRun } from './WatchRun'
 import { decisionRows, type DecisionRow, type V3Move, type V3Query } from './decisionRows'
 import { openSections, shortLabel, type OpenItem, type V3OpenRef, type V3Question } from './openQuestions'
@@ -91,6 +92,8 @@ export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenP
   const workflows = useWorkflows()
   const agents = useAgents()
   const skills = useSkills()
+  // read again on each tab change, so a command given on the Agents tab is listed here
+  const agentCommands = useAgentCommands(tab)
   // ?run=<id> opens one run in place of the catalog, so a case activity can deep-link to it.
   const runId = searchParams.get('run')
   const saveDraft = () => workflowApi.createCustom(draftPayload(drafted!.draft)).then(() => { setDrafted(null); workflows.reload() })
@@ -101,7 +104,7 @@ export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenP
     ['workflows', 'Workflows', count(workflows)],
     ['agents', 'Agents', count(agents)],
     ['skills', 'Skills', count(skills)],
-    ['commands', 'Commands', COMMANDS.length],
+    ['commands', 'Commands', COMMANDS.length + agentCommands.length],
   ]
   // the Watch a run page carries its own header, as the board has it; the tab strip comes back with the catalog
   const watching = tab === 'workflows' && runId !== null
@@ -136,7 +139,7 @@ export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenP
       {tab === 'workflows' && !drafted && (runId ? <RunView key={runId} runId={runId} onBack={backToCatalog} /> : <WorkflowCatalog feed={workflows} onCreate={() => setDescribing('')} goSettings={goSettings} />)}
       {tab === 'agents' && <AgentsTab feed={agents} onToggled={workflows.reload} openChat={openChat} />}
       {tab === 'skills' && <SkillsTab feed={skills} workflows={workflows} agents={agents} />}
-      {tab === 'commands' && <CommandsTab />}
+      {tab === 'commands' && <CommandsTab agentCommands={agentCommands} />}
       {describing !== null && <DescribeDialog initial={describing} onClose={() => setDescribing(null)} onDrafted={(description, draft) => { setDescribing(null); setTab('workflows'); setDrafted({ description, draft }) }} />}
     </AgentRowsProvider>
   )
@@ -144,9 +147,9 @@ export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenP
 
 const CMD_GRID = 'grid grid-cols-[150px_minmax(0,2fr)_minmax(0,1.6fr)_170px_56px] gap-3 px-4 min-w-[640px]'
 
-/** The command bar's rows, read from COMMANDS. Later rows are marked and carry
- *  nothing focusable; nothing in the table runs a command. */
-function CommandsTab() {
+/** The command bar's rows, read from COMMANDS and the agents' commands. Later rows
+ *  are marked and carry nothing focusable; nothing in the table runs a command. */
+function CommandsTab({ agentCommands }: { agentCommands: LiveCommand[] }) {
   return (
     <div className="px-[22px] py-5 flex flex-col gap-3">
       <span className="text-xs leading-[1.45] text-[var(--tx2)]">
@@ -161,7 +164,7 @@ function CommandsTab() {
           <span role="columnheader">Arguments</span>
           <span role="columnheader" className="sr-only">Status</span>
         </div>
-        {COMMANDS.map((command) => (
+        {[...COMMANDS, ...agentCommands].map((command) => (
           <div
             key={command.id}
             role="row"
@@ -379,36 +382,115 @@ function WorkflowCatalog({ feed, onCreate, goSettings }: { feed: Feed<Workflow>;
 }
 
 const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean)
-const EMPTY_LEADS: InsiderLeads = { sources: [], rule_names: [], readers: [], teams: [] }
+const EMPTY_LIST: LeadList = { sources: [], rule_names: [], readers: [], teams: [] }
+type LeadKind = 'insider' | 'decoy'
+type LeadDraft = { sources: string; rule_names: string; readers: string[]; teams: string[] }
+const toDraft = (l: LeadList): LeadDraft => ({ sources: l.sources.join('\n'), rule_names: l.rule_names.join('\n'), readers: l.readers, teams: l.teams })
+const fromDraft = (d: LeadDraft): LeadList => ({ sources: lines(d.sources), rule_names: lines(d.rule_names), readers: d.readers, teams: d.teams })
+const OUTCOME_WORDS: [LeadOutcome, string][] = [
+  ['proven', 'proven'], ['disproven', 'disproven'], ['inconclusive', 'inconclusive'],
+  ['handed_off', 'handed off'], ['running', 'still running'], ['none', 'no outcome'],
+]
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
-/** The threat-hunt workflow's insider lead list (#4778): which findings are leads and who reads the
- *  cases they open. Anyone who can read workflows sees it; automation.write edits it. */
+/** What each source and rule name of one kind yielded (#5874): leads, how their hunts ended, how
+ *  many a person changed, and matching findings that started nothing. The server decides what the
+ *  caller may see; "Not shown to you" is never a zero. */
+function LeadYield({ rows }: { rows: LeadYieldRow[] }) {
+  if (rows.length === 0) return null
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-[11px] uppercase tracking-[0.06em] text-tx-3">What each entry yielded</span>
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {rows.map((r) => (
+          <li key={`${r.by}:${r.value}`} className="flex min-w-0 flex-col gap-0.5 rounded-[9px] border border-line-soft bg-bg px-3 py-2 text-[12.5px] leading-[1.45]">
+            <span className="min-w-0 break-words text-tx">
+              <span className="text-tx-3">{r.by === 'source' ? 'Source' : 'Rule name'} </span>
+              <span className={r.by === 'source' ? 'font-mono break-all' : ''}>{r.value}</span>
+            </span>
+            {r.shown === 'not_shown_to_you' && <span className="text-tx-3">Not shown to you</span>}
+            {r.shown === 'no_leads' && <span className="text-tx-3">No leads yet</span>}
+            {r.shown === 'counted' && (
+              <span className="text-tx-2">
+                {plural(r.leads.opened + r.leads.joined, 'lead')} ({r.leads.opened} opened, {r.leads.joined} joined)
+                {' · '}{OUTCOME_WORDS.filter(([k]) => r.outcomes[k] > 0).map(([k, w]) => `${r.outcomes[k]} ${w}`).join(', ')}
+                {r.changed > 0 && ` · ${r.changed} changed by a person`}
+              </span>
+            )}
+            {r.shown !== 'not_shown_to_you' && r.not_starts.count > 0 && (
+              <div className="flex flex-col gap-0.5 text-[12px] text-tx-3">
+                <span>{plural(r.not_starts.count, 'matching finding')} started no hunt{r.not_starts.count > r.not_starts.recent.length ? `; the newest ${r.not_starts.recent.length}` : ''}:</span>
+                <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4">
+                  {r.not_starts.recent.map((n, i) => (
+                    <li key={i} className="min-w-0 break-words">
+                      <span className="font-mono">{n.finding_id ?? 'unknown finding'}</span>, {ago(n.at)}: {n.reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/** The threat-hunt workflow's lead list (#4778, #5872): which findings are insider or decoy leads
+ *  and who reads the cases each kind opens. Anyone who can read workflows sees it; automation.write
+ *  edits it, both kinds in one save. */
 function InsiderLeadsPanel() {
   const canWrite = useAuth().hasPermission('automation.write')
   const { names } = useReaderNames()
   const [saved, setSaved] = useState<InsiderLeads | null>(null)
-  const [draft, setDraft] = useState<{ sources: string; rule_names: string; readers: string[]; teams: string[] }>({ sources: '', rule_names: '', readers: [], teams: [] })
+  const [yields, setYields] = useState<InsiderLeadsRead['lead_yield'] | null>(null)
+  const [draft, setDraft] = useState<Record<LeadKind, LeadDraft>>({ insider: toDraft(EMPTY_LIST), decoy: toDraft(EMPTY_LIST) })
   const [loadErr, setLoadErr] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const take = (l: InsiderLeads) => {
     setSaved(l)
-    setDraft({ sources: l.sources.join('\n'), rule_names: l.rule_names.join('\n'), readers: l.readers, teams: l.teams })
+    setDraft({ insider: toDraft(l), decoy: toDraft(l.decoy ?? EMPTY_LIST) })
   }
   const load = () => {
     setLoadErr(null)
-    workflowApi.insiderLeads().then((r) => take(r.data), (e) => setLoadErr(errMsg(e)))
+    workflowApi.insiderLeads().then((r) => { take(r.data); setYields(r.data.lead_yield) }, (e) => setLoadErr(errMsg(e)))
   }
   useEffect(load, [])
-  const body: InsiderLeads = { sources: lines(draft.sources), rule_names: lines(draft.rule_names), readers: draft.readers, teams: draft.teams }
-  const on = body.sources.length + body.rule_names.length > 0
   const save = () => {
     setBusy(true)
     setErr(null)
-    workflowApi.setInsiderLeads(body).then((r) => take(r.data), (e) => setErr(errMsg(e))).finally(() => setBusy(false))
+    workflowApi.setInsiderLeads({ ...fromDraft(draft.insider), decoy: fromDraft(draft.decoy) })
+      .then(load, (e) => setErr(errMsg(e))).finally(() => setBusy(false))
   }
-  const view = saved ?? EMPTY_LEADS
   const text = (list: string[]) => (list.length ? list.join(', ') : 'None')
+  const edit = (kind: LeadKind, patch: Partial<LeadDraft>) => setDraft((d) => ({ ...d, [kind]: { ...d[kind], ...patch } }))
+  // One kind's matchers and readers: read-only without automation.write.
+  const list = (kind: LeadKind) => {
+    const view = (kind === 'decoy' ? saved?.decoy : saved) ?? EMPTY_LIST
+    if (!canWrite) {
+      return (
+        <dl className="m-0 grid gap-x-4 gap-y-2 text-[12.5px] [grid-template-columns:max-content_minmax(0,1fr)]">
+          <dt className="text-tx-3">Sources</dt><dd className="m-0 min-w-0 break-words text-tx">{text(view.sources)}</dd>
+          <dt className="text-tx-3">Rule names</dt><dd className="m-0 min-w-0 break-words text-tx">{text(view.rule_names)}</dd>
+          <dt className="text-tx-3">Readers and teams</dt><dd className="m-0 min-w-0 break-words text-tx">{text(names(view.readers, view.teams))}</dd>
+        </dl>
+      )
+    }
+    const d = draft[kind]
+    const on = lines(d.sources).length + lines(d.rule_names).length > 0
+    return (
+      <>
+        <Field label="Sources" textarea mono rows={3} value={d.sources} onChange={(v) => edit(kind, { sources: v })} placeholder="One per line" hint="A finding whose data source is exactly one of these is a lead." />
+        <Field label="Rule names" textarea rows={3} value={d.rule_names} onChange={(v) => edit(kind, { rule_names: v })} placeholder="One per line" hint="A finding titled one of these, in any letter case, is a lead. A rule name beats a source." />
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[11px] uppercase tracking-[0.06em] text-tx-3">Who reads the cases</span>
+          <ReaderPicker readers={d.readers} readerTeams={d.teams} onReaders={(readers) => edit(kind, { readers })} onTeams={(teams) => edit(kind, { teams })} />
+          <span className="text-[11px] text-tx-3">{on ? 'Needs at least one person or team.' : 'Kept for when a source or rule name is added.'}</span>
+        </div>
+      </>
+    )
+  }
   return (
     <section className="flex flex-col gap-3 rounded-[14px] border border-line bg-bg-1 px-[18px] py-4" aria-label="Insider leads">
       <div className="flex flex-col gap-1">
@@ -417,30 +499,38 @@ function InsiderLeadsPanel() {
           Which findings count as insider leads, and who reads the restricted cases they open. With no sources or rule names, automatic start is off.
           A restricted hunt started by hand opens its case to you and these readers. Hunt memory on a restricted case stays with the case’s readers.
         </p>
+        <p className="m-0 text-[12px] leading-[1.45] text-tx-3">
+          Beside each entry is what it yielded, if you read that kind’s cases. Counts start with this release: leads from before it are not counted.
+        </p>
       </div>
       {loadErr && <p role="alert" className="m-0 text-[12px] text-[var(--poor)]">Couldn’t load the lead list: {loadErr} <button className="btn ghost" onClick={load}>Retry</button></p>}
       {!loadErr && !saved && <p className="m-0 text-[12px] text-tx-3">Loading…</p>}
-      {saved && !canWrite && (
-        <dl className="m-0 grid gap-x-4 gap-y-2 text-[12.5px] [grid-template-columns:max-content_minmax(0,1fr)]">
-          <dt className="text-tx-3">Sources</dt><dd className="m-0 min-w-0 break-words text-tx">{text(view.sources)}</dd>
-          <dt className="text-tx-3">Rule names</dt><dd className="m-0 min-w-0 break-words text-tx">{text(view.rule_names)}</dd>
-          <dt className="text-tx-3">Readers and teams</dt><dd className="m-0 min-w-0 break-words text-tx">{text(names(view.readers, view.teams))}</dd>
-          <dd className="m-0 text-tx-3 [grid-column:1/-1]">Changing this needs automation.write.</dd>
-        </dl>
-      )}
-      {saved && canWrite && (
+      {saved && (
         <>
-          <Field label="Sources" textarea mono rows={3} value={draft.sources} onChange={(v) => setDraft((d) => ({ ...d, sources: v }))} placeholder="One per line" hint="A finding whose data source is exactly one of these is a lead." />
-          <Field label="Rule names" textarea rows={3} value={draft.rule_names} onChange={(v) => setDraft((d) => ({ ...d, rule_names: v }))} placeholder="One per line" hint="A finding titled one of these, in any letter case, is a lead." />
-          <div className="flex flex-col gap-1.5">
-            <span className="text-[11px] uppercase tracking-[0.06em] text-tx-3">Who reads the cases</span>
-            <ReaderPicker readers={draft.readers} readerTeams={draft.teams} onReaders={(readers) => setDraft((d) => ({ ...d, readers }))} onTeams={(teams) => setDraft((d) => ({ ...d, teams }))} />
-            <span className="text-[11px] text-tx-3">{on ? 'Needs at least one person or team.' : 'Kept for when a source or rule name is added.'}</span>
+          {list('insider')}
+          {yields && <LeadYield rows={yields.insider} />}
+          <div className="flex flex-col gap-1 border-t border-line pt-3" role="group" aria-labelledby="decoy-leads-title">
+            <h3 id="decoy-leads-title" className="m-0 text-[13px] leading-[1.35] text-tx" style={{ fontWeight: 650 }}>Decoy leads</h3>
+            <p className="m-0 text-[12px] leading-[1.45] text-tx-3">
+              Findings that report a decoy read start a hunt on the agent or account that read it. A source or rule name is on one kind only.
+            </p>
+            <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4 text-[12px] leading-[1.45] text-tx-2">
+              <li>Decoy cases are read only by these readers.</li>
+              <li>A decoy hunt’s brief leaves out the finding’s description.</li>
+              <li>Vigil cannot redact a decoy value it does not know.</li>
+            </ul>
           </div>
-          {err && <p role="alert" className="m-0 text-[12px] text-[var(--poor)]">{err}</p>}
-          <div className="flex justify-end">
-            <button className="btn primary" disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save lead list'}</button>
-          </div>
+          {list('decoy')}
+          {yields && <LeadYield rows={yields.decoy} />}
+          {!canWrite && <p className="m-0 text-[12.5px] text-tx-3">Changing this needs automation.write.</p>}
+          {canWrite && (
+            <>
+              {err && <p role="alert" className="m-0 text-[12px] text-[var(--poor)]">{err}</p>}
+              <div className="flex justify-end">
+                <button className="btn primary" disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save lead list'}</button>
+              </div>
+            </>
+          )}
         </>
       )}
     </section>
@@ -999,28 +1089,46 @@ function CoveragePanel({ entityKeys, onError, onProposal }: {
   )
 }
 
+/** A stopped run's inputs, carried into the form so running it again needs no retyping (#5672). */
+export interface RunSeed {
+  caseId?: string
+  hypothesis?: string
+  /** Per-claim subject keys, exactly as the run stored them. */
+  subjects?: Record<string, string[]>
+  iterations?: number
+  maxCost?: number
+  maxWall?: number
+  /** What the last run reported, shown read-only above the prefilled fields. */
+  reported?: string
+}
+
+const seeded = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? String(n) : '')
+
 /** Run a workflow — collects a target, starts it on the agent layer, then hands
     off to History, which reports phases, beliefs and anything the run waits on. */
-export function RunModal({ wf, agent = false, onStarted, onWatch, onClose }: {
+export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose }: {
   wf: Pick<Workflow, 'id' | 'name' | 'huntLike' | 'runKind'>
   /** One agent on its own: there is no claim to test, and the run opens straight in Watch it run. */
   agent?: boolean
+  /** The form's starting values; empty without one. */
+  seed?: RunSeed
   onStarted: () => void
   onWatch?: (runId: string) => void
   onClose: () => void
 }) {
   const [findingId, setFindingId] = useState('')
-  const [caseId, setCaseId] = useState('')
+  const [caseId, setCaseId] = useState(seed?.caseId ?? '')
   const [context, setContext] = useState('')
-  const [hypothesis, setHypothesis] = useState('')
-  const [subjects, setSubjects] = useState<Record<string, string>>({})
+  const [hypothesis, setHypothesis] = useState(seed?.hypothesis ?? '')
+  const [subjects, setSubjects] = useState<Record<string, string>>(() =>
+    Object.fromEntries(Object.entries(seed?.subjects ?? {}).map(([line, keys]) => [line, keys.join(', ')])))
   const [approve, setApprove] = useState(false)
   const [restricted, setRestricted] = useState(false)
   const [leadNote, setLeadNote] = useState<string | null>(null) // why the finding gave no proposal
   const [leading, setLeading] = useState(false)
-  const [iterations, setIterations] = useState('')
-  const [maxCost, setMaxCost] = useState('')
-  const [maxWall, setMaxWall] = useState('')
+  const [iterations, setIterations] = useState(seeded(seed?.iterations))
+  const [maxCost, setMaxCost] = useState(seeded(seed?.maxCost))
+  const [maxWall, setMaxWall] = useState(seeded(seed?.maxWall))
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [startedId, setStartedId] = useState<string | null>(null) // watched in place, rather than closing
@@ -1189,6 +1297,12 @@ export function RunModal({ wf, agent = false, onStarted, onWatch, onClose }: {
           ? `Pick an alert or a case for ${wf.name} to work on, with its own tools. Anything that would change something outside Vigil still asks a person first.`
           : 'Provide at least one target, then start the run — the agents work it on the server and History reports where it got to. A finding or case gives the run something to work from, and the report comes back onto the case you pick. A run that tests beliefs takes what you state: each line of Hypothesis goes on the board as its own, and the benign explanation goes up beside them as the claim to beat.'}</p>
         {error && <div className="text-[12.5px] leading-[1.5]" style={{ color: 'var(--crit)' }}>{error}</div>}
+        {seed?.reported && (
+          <div className="run-reported text-[12.5px] leading-[1.5]">
+            <b>What the last run reported</b>
+            <span>{seed.reported}</span>
+          </div>
+        )}
         {isHuntLike && limits?.roles_note && (
           <div className="text-[12.5px] leading-[1.5]" style={{ color: 'var(--high)' }}>{limits.roles_note}</div>
         )}
@@ -1204,7 +1318,7 @@ export function RunModal({ wf, agent = false, onStarted, onWatch, onClose }: {
               {leading ? 'Reading…' : "From finding's account"}
             </button>
             <span className="text-[12px] leading-[1.5]" style={{ color: leadNote ? 'var(--high)' : 'var(--tx-3)' }} data-testid="lead-note">
-              {leadNote ?? 'Fills Hypothesis with the data movement of each account the finding names, and restricts the case.'}
+              {leadNote ?? 'Fills Hypothesis from the lead list and restricts the case: each account’s data movement, or for a decoy finding, the agent or account that read it.'}
             </span>
           </div>
         )}
@@ -4126,9 +4240,17 @@ const ASSIGNMENT_NOTE = 'Workflow runs use the investigation assignment in Setti
 function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; onToggled: () => void; openChat: ConsoleScreenProps['openChat'] }) {
   const { rows, phase, error, reload } = feed
   const [editId, setEditId] = useOpenItem('agent', 'agents')
-  const [creating, setCreating] = useState<false | 'blank' | 'describe'>(false)
-  // a custom agent being copied: a new drawer opens on its manifest under a new id
-  const [copyOf, setCopyOf] = useState<string | null>(null)
+  // the builder opens from the address: ?agent=<id> a saved one, ?new=investigate or ?new=<custom id> to start
+  // from investigate or a copy, ?build=<description> as /build opens it
+  const [params, setParams] = useSearchParams()
+  const newFrom = editId ? null : params.get('new')
+  const build = editId || newFrom ? null : params.get('build')
+  const startNew = (from: string) => setParams({ tab: 'agents', new: from }, { replace: true })
+  // a create moves the address to the new id without reopening the builder
+  const adopted = useRef<{ id: string; key: string } | null>(null)
+  // one key for /build: a second one drafts into the open builder instead of replacing it
+  const want = editId ? `agent:${editId}` : newFrom ? `new:${newFrom}` : build !== null ? 'build' : null
+  const builderKey = adopted.current && adopted.current.id === editId ? adopted.current.key : want
   const [deleteAgent, setDeleteAgent] = useState<AgentTemplate | null>(null)
   const [runAgent, setRunAgent] = useState<AgentTemplate | null>(null)
   const navigate = useNavigate()
@@ -4159,14 +4281,13 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
           {phase === 'ready' ? `${builtins.length} built-in agent${builtins.length === 1 ? '' : 's'} plus your own, each a manifest.` : 'Built-in agents plus your own, each a manifest.'}
         </span>
         <button className="ag-btn" title="Refresh" aria-label="Refresh" onClick={reload}><Icon name="refresh" /></button>
-        <button className="ag-btn" onClick={() => setCreating('describe')}><Icon name="sparkle" /> Describe a new agent</button>
-        <button className="ag-btn primary" onClick={() => setCreating('blank')}><Icon name="plus" /> New agent</button>
+        <button className="ag-btn primary" onClick={() => startNew('investigate')}><Icon name="copy" /> Start from the investigation agent</button>
       </div>
 
       {toggleErr && <div className="ag-err" role="alert">{toggleErr}</div>}
       {phase === 'loading' && <StateMsg><EmptyState loading compact icon="brain" title="Loading agents…" /></StateMsg>}
       {phase === 'error' && <StateMsg><EmptyState error icon="alert" title="Couldn’t load agents" body={error} primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} /></StateMsg>}
-      {phase === 'ready' && rows.length === 0 && <StateMsg><EmptyState icon="brain" title="No agents yet" body="Create a custom SOC agent or refresh to load built-in templates." primary={{ label: 'New agent', onClick: () => setCreating('blank'), icon: 'plus' }} secondary={{ label: 'Refresh', onClick: reload, icon: 'refresh' }} /></StateMsg>}
+      {phase === 'ready' && rows.length === 0 && <StateMsg><EmptyState icon="brain" title="No agents yet" body="Build a custom SOC agent or refresh to load built-in templates." primary={{ label: 'Start from the investigation agent', onClick: () => startNew('investigate'), icon: 'copy' }} secondary={{ label: 'Refresh', onClick: reload, icon: 'refresh' }} /></StateMsg>}
 
       {phase === 'ready' && rows.length > 0 && (
         <>
@@ -4178,13 +4299,13 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
               <span className="row-act">
                 <RunAgentButton agent={a} onRun={setRunAgent} />
                 <button title="Edit" aria-label={`Edit ${a.name}`} onClick={() => setEditId(a.handle)}><Icon name="edit" /></button>
-                <button title="Copy into a new agent" aria-label={`Copy ${a.name}`} onClick={() => { setEditId(null); setCopyOf(a.handle); setCreating('blank') }}><Icon name="copy" /></button>
+                <button title="Copy into a new agent" aria-label={`Copy ${a.name}`} onClick={() => startNew(a.handle)}><Icon name="copy" /></button>
                 <button title="Delete" aria-label={`Delete ${a.name}`} onClick={() => setDeleteAgent(a)}><Icon name="trash" /></button>
               </span>
             ) : (
               <span className="row-act">
                 <RunAgentButton agent={a} onRun={setRunAgent} />
-                <button title={`Open ${a.name} to fork it`} aria-label={`Open ${a.name}`} onClick={() => setEditId(a.handle)}><Icon name="fork" /></button>
+                <button title={`Open ${a.name}, read only`} aria-label={`Open ${a.name}`} onClick={() => setEditId(a.handle)}><Icon name="eye" /></button>
               </span>
             )}
           />
@@ -4192,23 +4313,34 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
         </>
       )}
 
-      {(creating || editId) && (
+      {builtinOpen && editId && (
         <AgentDrawer
-          key={editId ?? `new:${copyOf ?? ''}`} // a fork reopens as a fresh drawer on the new agent
+          key={editId}
           agentId={editId}
-          builtIn={builtinOpen}
-          describe={creating === 'describe'}
-          seedFrom={editId ? null : copyOf}
+          onAsk={editOpen && (enabledNow[editOpen.handle] ?? editOpen.enabled) ? () => {
+            setEditId(null)
+            openChat(undefined, { agent: { id: editOpen.handle, name: editOpen.name } })
+          } : undefined}
+          onClose={() => setEditId(null)}
+        />
+      )}
+      {!builtinOpen && builderKey && (
+        <AgentBuilder
+          key={builderKey}
+          agentId={editId}
+          from={newFrom}
+          intent={build}
           toolChanges={rows.find((a) => a.handle === editId)?.toolChanges}
           // offered while the agent is on: chat refuses one that is off
           onAsk={editOpen && (enabledNow[editOpen.handle] ?? editOpen.enabled) ? () => {
             setEditId(null)
             openChat(undefined, { agent: { id: editOpen.handle, name: editOpen.name } })
           } : undefined}
-          onClose={() => { setEditId(null); setCreating(false); setCopyOf(null) }}
-          onSaved={(saved) => {
-            // a built-in's fork reopens on the new agent; any other save closes
-            setEditId(builtinOpen && saved.id ? saved.id : null); setCreating(false); setCopyOf(null); reload()
+          onClose={() => { adopted.current = null; setEditId(null) }}
+          // the builder stays open on what the save noted; the list reads the agent again
+          onSaved={(id, created) => {
+            reload()
+            if (created && builderKey) { adopted.current = { id, key: builderKey }; setEditId(id) }
           }}
         />
       )}
@@ -4320,7 +4452,7 @@ function AgentDeleteModal({ agent, onClose, onDeleted }: { agent: AgentTemplate;
   return (
     <Popup open onClose={onClose} title="Delete agent" width={460}>
       <div className="flex flex-col gap-3.5">
-        <p className="text-[13px] text-tx-2 leading-[1.5]">Delete <strong>{agent.name}</strong>? This cannot be undone. The built-in template it was forked from (if any) is unaffected.</p>
+        <p className="text-[13px] text-tx-2 leading-[1.5]">Delete <strong>{agent.name}</strong>? This cannot be undone. Built-in agents are unaffected.</p>
         {error && <div className="text-[12.5px]" style={{ color: 'var(--crit)' }}>{error}</div>}
         <div className="flex justify-end gap-2.5 pt-1">
           <button className="btn ghost" onClick={onClose}>Cancel</button>

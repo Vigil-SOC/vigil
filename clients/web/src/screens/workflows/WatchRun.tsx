@@ -116,7 +116,7 @@ function Segments({ n, cursor, playing, ended, onJump, labels }: { n: number; cu
 }
 
 /** The player and the three columns. Owns the one selected step the panels read. */
-function Replay({ steps, total, live, halt, note, panels }: { steps: Step[]; total?: number; live: boolean; halt: Halt | null; note: string | null; panels: (at: number) => ReactNode }) {
+function Replay({ runId, steps, total, live, halt, note, panels }: { runId: string; steps: Step[]; total?: number; live: boolean; halt: Halt | null; note: string | null; panels: (at: number) => ReactNode }) {
   const last = steps.length - 1
   const numberOf = (i: number) => steps[i]?.number ?? i + 1
   const of = Math.max(total ?? steps.length, numberOf(last))
@@ -127,6 +127,8 @@ function Replay({ steps, total, live, halt, note, panels }: { steps: Step[]; tot
   const [opened, setOpened] = useState<Record<string, boolean>>({})
   const cards = useRef<(HTMLDivElement | null)[]>([])
   const list = useRef<HTMLDivElement>(null)
+  const columns = useRef<HTMLDivElement>(null)
+  const width = useWidth(columns)
 
   useEffect(() => { if (follow && live) setCursor(last) }, [follow, live, last])
   // one timer, cleared on every step, on pause and on unmount
@@ -174,10 +176,12 @@ function Replay({ steps, total, live, halt, note, panels }: { steps: Step[]; tot
         <Segments n={steps.length} cursor={at} playing={playing} ended={!live} onJump={jump} labels={steps.map((s, i) => `Step ${numberOf(i)}: ${moveWord(s.action)}`)} />
         {stopped
           ? <span className="min-w-0 max-w-[45%] truncate text-[12px] font-semibold text-[var(--tx1)]" title={haltCaption(halt)}>{haltCaption(halt)}</span>
-          : <span className="text-[12px] font-semibold text-[var(--tx1)] whitespace-nowrap">{`Step ${numberOf(at)} of ${of} · ${moveWord(step.action)}`}</span>}
-        <span className="text-[12px] text-[var(--tx2)] whitespace-nowrap">{time ? `${time} · ${clock}` : clock}</span>
+          : <span className="min-w-0 truncate text-[12px] font-semibold text-[var(--tx1)]">{`Step ${numberOf(at)} of ${of} · ${moveWord(step.action)}`}</span>}
+        {/* truncated, not pushed out of the card, on a narrow screen */}
+        <span className="min-w-0 truncate text-[12px] text-[var(--tx2)]" title={time ? `${time} · ${clock}` : clock}>{time ? `${time} · ${clock}` : clock}</span>
       </div>
-      <div className="grid grid-cols-[minmax(0,1.25fr)_minmax(0,1.1fr)_minmax(0,0.8fr)] gap-3.5 items-start">
+      {/* under 700px of content the three columns read as one (DESIGN.md, reflow tier) */}
+      <div ref={columns} className={`grid ${width < 700 ? 'grid-cols-1' : 'grid-cols-[minmax(0,1.25fr)_minmax(0,1.1fr)_minmax(0,0.8fr)]'} gap-3.5 items-start`}>
         <div className="flex flex-col gap-2 min-w-0">
           <Heading>What the lead agent did</Heading>
           {note && <span className="text-[12px] text-[var(--tx2)]">{note}</span>}
@@ -187,7 +191,7 @@ function Replay({ steps, total, live, halt, note, panels }: { steps: Step[]; tot
                 key={s.key} step={s} i={i} mark={markOf(i, at, s, i === last, live, halt)} error={i === last && (halt?.kind === 'failed' || halt?.kind === 'cancelled') ? halt.reason || null : null} selected={i === at}
                 open={Boolean(opened[s.key])} onPick={() => jump(i)}
                 onToggle={() => setOpened((o) => ({ ...o, [s.key]: !o[s.key] }))}
-                cardRef={(el) => { cards.current[i] = el }}
+                cardRef={(el) => { cards.current[i] = el }} cost runId={runId}
               />
             ))}
           </div>
@@ -218,7 +222,7 @@ function HuntReplay({ d, hunt, live, halt }: { d: WfRunDetail; hunt: HuntView | 
   const panels = (at: number) => (
     <HuntPanels runId={d.run_id} hunt={hunt} iteration={steps[at].iteration} at={steps[at].at} decisionId={steps[at].key} last={at === steps.length - 1} />
   )
-  return <Replay key={d.run_id} steps={steps} total={hunt.iteration} live={live} halt={halt} note={cut ? `Showing the last ${steps.length} steps` : null} panels={panels} />
+  return <Replay key={d.run_id} runId={d.run_id} steps={steps} total={hunt.iteration} live={live} halt={halt} note={cut ? `Showing the last ${steps.length} steps` : null} panels={panels} />
 }
 
 function InvestigateReplay({ d, live, halt }: { d: WfRunDetail; live: boolean; halt: Halt | null }) {
@@ -236,7 +240,7 @@ function InvestigateReplay({ d, live, halt }: { d: WfRunDetail; live: boolean; h
 function InvestigateSteps({ decisions, live, halt, d }: { decisions: InvestigateDecisionView[]; live: boolean; halt: Halt | null; d: WfRunDetail }) {
   if (decisions.length === 0) return <NoSteps live={live} halt={halt} />
   const costs = decisions.map((x) => x.cost_usd)
-  return <Replay key={d.run_id} steps={investigateSteps(decisions)} live={live} halt={halt} note={null} panels={(at) => <InvestigatePanels d={d} costs={costs} at={at} />} />
+  return <Replay key={d.run_id} runId={d.run_id} steps={investigateSteps(decisions)} live={live} halt={halt} note={null} panels={(at) => <InvestigatePanels d={d} costs={costs} at={at} />} />
 }
 
 function RootCauseReplay({ d, live, halt }: { d: WfRunDetail; live: boolean; halt: Halt | null }) {
@@ -257,7 +261,7 @@ function RootCauseReplay({ d, live, halt }: { d: WfRunDetail; live: boolean; hal
 
 function RootCauseSteps({ entries, budgets, live, halt, d }: { entries: RootCauseEntry[]; budgets: RootCauseBudgets; live: boolean; halt: Halt | null; d: WfRunDetail }) {
   if (entries.length === 0) return <NoSteps live={live} halt={halt} />
-  return <Replay key={d.run_id} steps={rootCauseSteps(entries)} live={live} halt={halt} note={null} panels={(at) => <RootCausePanels d={d} entries={entries} budgets={budgets} at={at} />} />
+  return <Replay key={d.run_id} runId={d.run_id} steps={rootCauseSteps(entries)} live={live} halt={halt} note={null} panels={(at) => <RootCausePanels d={d} entries={entries} budgets={budgets} at={at} />} />
 }
 
 function versionText(d: WfRunDetail): string {
@@ -310,6 +314,15 @@ function Header({ d, hypothesis, tail, onBack }: { d: WfRunDetail; hypothesis: s
         </h2>
         {hypothesis && <span className="text-[13px] leading-[1.4] text-[var(--tx1)] line-clamp-2 break-words" title={hypothesis}>{hypothesis}</span>}
         <span className="text-[12px] leading-[1.45] text-[var(--tx2)]">{subtitle}</span>
+        {/* the site's own viewer (VIGIL_TRACE_LINK); it keeps what it keeps, the bundled Jaeger only in memory */}
+        {d.trace_link && (
+          <span className="text-[12px] leading-[1.45] text-[var(--tx2)] break-words">
+            <a href={d.trace_link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-[var(--ac)] underline-offset-2 hover:underline">
+              <Icon name="link" size={12} /> Open trace
+            </a>
+            {' · '}The site’s trace viewer may no longer hold this run’s trace, and a run made with trace export off has none.
+          </span>
+        )}
       </div>
     </div>
   )

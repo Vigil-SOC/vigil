@@ -5,8 +5,10 @@ import json
 import logging
 import os
 import re
+import time
 from contextlib import contextmanager
-from typing import Any, Dict, Iterable, List, Optional, Union
+from typing import Any, Dict, Iterable, List, Literal, Optional, Union
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
@@ -20,10 +22,11 @@ from core.api.v1.findings_router import data_service as findings_data_service
 from core.audit.feed import INTEGRATION_ID as AUDIT_FEED_INTEGRATION_ID
 from core.auth import tool_principal
 from core.auth.current_user import is_machine_request
-from core.auth.permissions import deny_unless, permission_gate
+from core.auth.permissions import deny_unless, missing_permission, permission_gate
 from core.config import (
     _load_json_config,
     get_settings,
+    in_container,
     is_demo_mode,
     load_integrations_config,
     vigil_path,
@@ -41,7 +44,16 @@ from core.integrations import health as source_health
 from core.integrations._base.descriptor import iter_descriptors
 from core.integrations.credential_check import NotChecked, check_credentials, has_check
 from core.integrations.darktrace.darktrace_webhook_router import darktrace_enabled
+from core.integrations.declared import (
+    IntegrationsRefused,
+    accept_integrations,
+    applied_integrations,
+    console_refusal,
+    integrations_view,
+)
 from core.integrations.extension import session_service as extension_sessions
+from core.integrations.http_push.descriptor import HTTP_PUSH
+from core.integrations.http_push.fields import field_refusal
 from core.integrations.integration_bridge_service import (
     INSTANCE_OF,
     MAX_TOOL_NAME,
@@ -51,6 +63,7 @@ from core.integrations.integration_bridge_service import (
     instances,
     instances_allowed,
     launched_server,
+    serverless,
 )
 from core.integrations.integration_secrets import (
     credentials_to_resupply,
@@ -59,12 +72,17 @@ from core.integrations.integration_secrets import (
     split_secrets,
     unstorable_secret_fields,
 )
+from core.integrations.metrics_endpoint import client as metrics_client
+from core.integrations.metrics_endpoint.descriptor import METRICS_ENDPOINT
 from core.integrations.readiness import evaluate, sources_settled
+from core.intent import declared_dir
 from core.intent_report import intent_body
 from core.llm.defaults import DEFAULT_MODEL
 from core.llm.security import MAX_SYSTEM_PROMPT_BYTES
 from core.llm.system_prompt import OPERATOR_INSTRUCTIONS_KEY, validate_system_prompt
 from core.platform.process_health import ProcessHealth
+from core.reporting import deployment_score, deployment_survey
+from core.reporting.enablement import disabled_module_ids
 from core.response.ceiling import (
     CeilingRefusal,
     CeilingWriteError,
@@ -88,7 +106,17 @@ from core.skills.skill_library import (
     operator_skills_root,
     skill_roots,
 )
-from core.sources import SourcesRefused, accept_sources, applied_sources, sources_view
+from core.sources import (
+    SourceInvalid,
+    SourcesRefused,
+    accept_sources,
+    applied_sources,
+    credential_key,
+    put_console_source,
+    remove_console_source,
+    reserved_names,
+    sources_view,
+)
 from core.storage.config_service import get_config_service, write_config_audit
 from core.storage.models import (
     AIModelConfig,
@@ -809,10 +837,45 @@ class SetupStep(BaseModel):
     href: str
 
 
+class SurveyCommand(BaseModel):
+    shape: Literal["compose", "helm", "native"]
+    label: str
+    command: str
+
+
+class SurveyHelp(BaseModel):
+    """The survey command for the shape this Vigil runs as, first, then the others'."""
+
+    shape: Literal["compose", "helm", "native"]
+    commands: List[SurveyCommand]
+
+
 class SetupStepsResponse(BaseModel):
     steps: List[SetupStep]
+    # Set only when the "Run the Deployment Survey" step is served.
+    deployment_survey: Optional[SurveyHelp] = None
     alerts_exist: int
     demo_enabled: bool
+
+
+_SURVEY_LABELS = {
+    "compose": "Docker Compose",
+    "helm": "Kubernetes (Helm)",
+    "native": "start.sh or systemd",
+}
+
+
+def _survey_shape(session: Session, user: User) -> Optional[str]:
+    """The shape to show the survey step for, or None to leave it out: only for
+    someone who can upload it, not on the desktop app, and not while its module
+    is off. On the host (``start.sh``, or the systemd server on it) it is native."""
+    if get_settings().vigil_desktop_app or "deployment" in disabled_module_ids():
+        return None
+    if missing_permission(str(user.user_id), "platform.write", session):
+        return None
+    if deployment_survey.in_kubernetes():
+        return "helm"
+    return "compose" if in_container() else "native"
 
 
 def _step(step_id: str, title: str, state_line: str, done: bool, href: str) -> dict:
@@ -838,8 +901,12 @@ def build_setup_steps(
     custom_skills: int = 0,
     history_imported: bool = False,
     tools_done: Optional[bool] = None,
+    survey_shape: Optional[str] = None,
+    survey_kept: bool = False,
 ) -> dict:
-    """Five or six setup steps from config that already exists. No ranking, no dismissal.
+    """Five to seven setup steps from config that already exists. No ranking, no dismissal.
+
+    ``survey_shape`` (compose, helm or native) serves the Run the Deployment Survey step: the caller decides who sees it. It is optional work, never counted as readiness.
 
     The custom skill step is served unless operator skills are off (``VIGIL_SKILLS_PATH`` set empty), so it can always be finished.
     """
@@ -926,8 +993,36 @@ def build_setup_steps(
                 "/workflows?tab=skills",
             )
         )
+    help_ = None
+    if survey_shape in _SURVEY_LABELS:
+        steps.append(
+            _step(
+                "deployment_survey",
+                "Run the Deployment Survey",
+                (
+                    "A survey is kept; re-run it after an upgrade"
+                    if survey_kept
+                    else "Not run yet: Vigil can't see its own host or cluster"
+                ),
+                survey_kept,
+                "/report",
+            )
+        )
+        order = [survey_shape, *(k for k in _SURVEY_LABELS if k != survey_shape)]
+        help_ = {
+            "shape": survey_shape,
+            "commands": [
+                {
+                    "shape": k,
+                    "label": _SURVEY_LABELS[k],
+                    "command": deployment_score.SURVEY_COMMANDS[k],
+                }
+                for k in order
+            ],
+        }
     return {
         "steps": steps,
+        "deployment_survey": help_,
         "alerts_exist": alerts_exist,
         "demo_enabled": demo_enabled,
     }
@@ -940,6 +1035,7 @@ def build_setup_steps(
 )
 async def get_setup_steps(
     session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_active_user),
     detection_rules: DetectionRulesService = Depends(provide_detection_rules),
     processes: ProcessHealth = Depends(provide_process_health),
 ):
@@ -951,6 +1047,7 @@ async def get_setup_steps(
     except Exception:  # a bad skills folder must not fail the setup read
         logger.warning("Could not count custom skills", exc_info=True)
         custom_skills = 0
+    survey_shape = _survey_shape(session, current_user)
     return build_setup_steps(
         loaded=loaded,
         secrets_set=_secrets_set_map(loaded.get("integrations") or {}),
@@ -966,6 +1063,10 @@ async def get_setup_steps(
             session.scalar(select(exists().where(HistoryImport.status == "done")))
         ),
         tools_done=sources_settled(await evaluate(processes)),
+        survey_shape=survey_shape,
+        # Any kept survey counts, an old one too: an upgrade does not reopen the step.
+        survey_kept=survey_shape is not None
+        and deployment_survey.stored(session) is not None,
     )
 
 
@@ -1154,15 +1255,19 @@ def _copy_classes(
     return {"classes": copied, "bindings": bound}
 
 
-def _remove_instance(session, instance_id: str, actor: str, user_id: str) -> List[str]:
-    """Delete an instance's config row and class rows, and record its stored
-    credentials' deletes, in the caller's transaction; each with a trail entry.
+def _remove_instance(
+    session, instance_id: str, actor: str, user_id: str, reason: str, classes: bool
+) -> List[str]:
+    """Delete an integration's config row (and, for an instance, its class
+    rows), and record its stored credentials' deletes, in the caller's
+    transaction; each with a trail entry. A built-in's class rows describe its
+    server's tools, shipped by migration, so they stay for the next connect.
 
     Returns the credential keys for the caller to delete (``core.sources.
     delete_stored``) once every entry is in, then its enabled state.
     """
     from core.sources import record_credential_deletes
-    from core.storage.models import IntegrationConfig
+    from core.storage.models import IntegrationConfig, SourceHealth
 
     row = session.get(IntegrationConfig, instance_id)
     if row is not None:
@@ -1174,16 +1279,16 @@ def _remove_instance(session, instance_id: str, actor: str, user_id: str) -> Lis
             old_value={**(row.config or {}), "enabled": bool(row.enabled)},
             new_value=None,
             changed_by=user_id,
-            change_reason="instance removed",
+            change_reason=reason,
         )
         session.delete(row)
-    delete_tool_classes(session, f"{instance_id}_", actor)
+    session.query(SourceHealth).filter_by(source_id=instance_id).delete()
+    if classes:
+        delete_tool_classes(session, f"{instance_id}_", actor)
     # Only what the store holds: a value from the environment is not the instance's.
     store = get_secrets_manager().write_backend
     keys = [k for k in secret_fields_for(instance_id).values() if store.get(k)]
-    return record_credential_deletes(
-        session, instance_id, actor, "instance removed", keys=keys
-    )
+    return record_credential_deletes(session, instance_id, actor, reason, keys=keys)
 
 
 def _instances_allowed() -> Dict[str, Dict[str, Any]]:
@@ -1259,8 +1364,6 @@ def _new_instances(
 def _no_copy_reason(current_user: User) -> Optional[str]:
     """Why a new instance's classes and bindings would not be copied: the rule
     for loosening a tool's class (PUT /api/v1/autonomy/tools/{name})."""
-    from core.auth.permissions import missing_permission
-
     if is_machine_request(current_user):
         return "a service account or API token created it"
     if missing_permission(str(current_user.user_id), "ai_autonomy.write"):
@@ -1300,6 +1403,8 @@ def _copy_instance_classes(
     says they are not copied; then its tools ask first."""
     out: Dict[str, Any] = {}
     for instance_id, base in created.items():
+        if serverless(base):
+            continue  # launches nothing: no tools to copy
         if why:
             out[instance_id] = {"classes": 0, "bindings": 0, "not_copied": why}
             continue
@@ -1436,6 +1541,7 @@ def set_integrations_config(
     # A stored credential is sent to whatever destination is saved, so moving
     # one requires the caller to supply the credential again. Checked for every
     # integration before anything is written.
+    declared_row = applied_integrations(fresh=True)
     for integration_id, raw_config in config.integrations.items():
         # The syslog feed has its own route and audit.forward. A settings save
         # must not retarget it, and must not write a second trail entry for it.
@@ -1455,7 +1561,48 @@ def set_integrations_config(
                     "with 'custom-' and its field names use only a-z, 0-9 and _."
                 ),
             )
+        # The official Splunk MCP server is reached over https only; say so at
+        # save rather than as a connect failure on its row.
+        mcp_url = str((raw_config or {}).get("url") or "").strip()
+        if integration_id == "splunk-mcp" and mcp_url:
+            raw_config["url"] = mcp_url  # stored as checked, not with stray spaces
+            parts = urlsplit(mcp_url)
+            if parts.scheme != "https" or not parts.hostname:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Splunk (Official MCP): the URL must be https with a host.",
+                )
         stored = config_service.get_integration_config(integration_id) or {}
+        # Declared mode (#5812): what integrations/<id>.md sets is changed there.
+        if refused := console_refusal(
+            integration_id,
+            raw_config or {},
+            integration_id in config.enabled_integrations,
+            stored,
+            declared_row,
+        ):
+            raise HTTPException(status_code=409, detail=refused)
+        if METRICS_ENDPOINT.id in (integration_id, base_of(integration_id)):
+            # Only a change is checked: a toggle re-saves every row, and an
+            # endpoint that has gone away must not block that.
+            saved = stored.get("config") or {}
+            asked = raw_config or {}
+            token = secret_fields_for(integration_id)["token"]
+            if asked.get("token") or any(
+                asked.get(f) != saved.get(f)
+                for f in ("url", "interval_seconds", "metric_names")
+            ):
+                reason = metrics_client.refusal(
+                    asked, stored_token=bool(get_secret(token))
+                )
+                if reason:
+                    raise HTTPException(status_code=400, detail=reason)
+        if HTTP_PUSH.id in (integration_id, base_of(integration_id)):
+            for field, value in (raw_config or {}).items():
+                if why := field_refusal(field, value):
+                    raise HTTPException(
+                        status_code=400, detail=f"HTTP Push: {field} {why}."
+                    )
         missing = credentials_to_resupply(
             integration_id, stored.get("config") or {}, raw_config or {}
         )
@@ -1481,6 +1628,9 @@ def set_integrations_config(
     # persistence. Apply secret writes to the encrypted store.
     sanitized_integrations: dict = {}
     not_stored: list[str] = []
+    kev_changed: list[str] = []
+    from core.reporting import kev_hosts
+
     for integration_id, raw_config in config.integrations.items():
         if integration_id == AUDIT_FEED_INTEGRATION_ID:
             continue
@@ -1509,6 +1659,16 @@ def set_integrations_config(
         sanitized_integrations[integration_id] = non_secrets
 
         enabled = integration_id in config.enabled_integrations
+        if integration_id in kev_hosts.SOURCES and enabled:
+            # A changed save of a KEV source starts a KEV results refresh
+            # (#5915, #5918); a toggle re-saves every row, so an unchanged one does not.
+            before = config_service.get_integration_config(integration_id) or {}
+            if (
+                credential_changed
+                or not before.get("enabled")
+                or (before.get("config") or {}) != non_secrets
+            ):
+                kev_changed.append(integration_id)
         success = config_service.set_integration_config(
             integration_id=integration_id,
             config=non_secrets,
@@ -1545,6 +1705,12 @@ def set_integrations_config(
     except Exception as e:
         logger.warning(f"Could not derive remote MCP env vars: {e}")
 
+    if kev_changed:
+        try:
+            kev_hosts.request(kev_changed)  # starts the pass in its own thread
+        except Exception:  # noqa: BLE001 - the daily pass reads it anyway
+            logger.exception("KEV refresh could not be requested")
+
     result: Dict[str, Any] = {
         "success": True,
         "message": "Integrations configuration saved",
@@ -1557,6 +1723,49 @@ def set_integrations_config(
     return result
 
 
+@router.get("/integrations/declared", dependencies=_INTEGRATIONS_READ)
+def get_declared_integrations() -> Dict[str, Any]:
+    """Shipped integrations declared in integrations/ (#5812): each file's
+    switch and non-secret fields, applied, pending (what accepting changes and
+    which stored credentials it deletes) or skipped and why, and the rejection
+    if any. Never a credential value."""
+    return integrations_view()
+
+
+class IntegrationsAcceptBody(BaseModel):
+    """The revision, hash and integrations the person reviewed; a mismatch is a 409."""
+
+    revision: str
+    hash: str
+    integrations: List[str] = Field(min_length=1)
+
+
+@router.post("/integrations/accept")
+def accept_integrations_pending(
+    body: IntegrationsAcceptBody,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Accept declared integrations that move where a set credential goes. A
+    person's act: each one's stored credentials are deleted with a trail
+    entry, then its file applies."""
+    refuse_unreviewed(
+        current_user,
+        lambda: applied_integrations(fresh=True),
+        body.revision,
+        body.hash,
+        machine="A service account or API token cannot accept a declared integration",
+        then=lambda: deny_unless(current_user.user_id, "integrations.install"),
+    )
+    who = current_user.username or str(current_user.user_id)
+    try:
+        accept_integrations(
+            body.integrations, body.revision, body.hash, str(current_user.user_id), who
+        )
+    except IntegrationsRefused as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return integrations_view()
+
+
 @router.delete("/integrations/{integration_id}", dependencies=_INTEGRATIONS_WRITE)
 async def delete_integration_instance(
     integration_id: str,
@@ -1564,21 +1773,35 @@ async def delete_integration_instance(
     mcp_client=Depends(provide_mcp_client),
     registry: Any = Depends(provide_mcp_registry),
 ):
-    """Remove an integration instance (#5353): its config row, stored
-    credentials, enabled state and ``<id>_`` class rows, each with a trail
-    entry. Only an instance: an integration's own row is not removed here."""
+    """Remove a saved integration: its config row, stored credentials and
+    enabled state, each with a trail entry, and stop its server. An instance
+    (#5353) also loses its ``<id>_`` class rows; a built-in keeps them, and
+    its catalogue servers are switched off rather than dropped."""
+    from core.integrations._base.descriptor import get_descriptor
     from core.integrations.mcp.reload import apply_catalog
     from core.integrations.mcp.runner import RunnerServer, runner_url
     from core.integrations.mcp.service import MCPService
     from core.sources import delete_stored
 
     saved = await run_in_threadpool(instances)
-    if integration_id not in saved:
+    is_instance = integration_id in saved
+    loaded = await run_in_threadpool(load_integrations_config)
+    if not is_instance and (
+        integration_id not in loaded["integrations"]
+        or base_of(integration_id)
+        or not get_descriptor(integration_id)
+    ):
         raise HTTPException(
-            status_code=404 if base_of(integration_id) else 400,
-            detail=f"'{integration_id}' is not an integration instance; only an "
-            "instance can be removed",
+            status_code=404,
+            detail=f"'{integration_id}' has no saved settings to remove",
         )
+    reason = "instance removed" if is_instance else "integration removed"
+    # An instance is its own server; a built-in's are its descriptor's.
+    servers = (
+        [integration_id]
+        if is_instance
+        else list(get_descriptor(integration_id).mcp_server_names)
+    )
     svc = getattr(mcp_client, "mcp_service", None)
 
     def remove() -> None:
@@ -1588,24 +1811,47 @@ async def delete_integration_instance(
                 integration_id,
                 current_user.principal_id,
                 str(current_user.user_id),
+                reason,
+                classes=is_instance,
             )
-            write_config_audit(
-                session,
-                config_type="mcp",
-                config_key=f"mcp.server:{integration_id}",
-                action="delete",
-                old_value={"enabled": MCPService.is_server_enabled(integration_id)},
-                new_value=None,
-                changed_by=str(current_user.user_id),
-                change_reason="instance removed",
-            )
+            # An instance's on/off state goes with it; a built-in's servers are
+            # switched off (dropping the entry would fall back to their default).
+            state = MCPService.enabled_state()
+            for server in servers:
+                write_config_audit(
+                    session,
+                    config_type="mcp",
+                    config_key=f"mcp.server:{server}",
+                    action="delete" if is_instance else "update",
+                    old_value={"enabled": MCPService.is_server_enabled(server, state)},
+                    new_value=None if is_instance else {"enabled": False},
+                    changed_by=str(current_user.user_id),
+                    change_reason=reason,
+                )
             try:
                 delete_stored(keys)  # last, after every trail entry is in
             except SourcesRefused as exc:
                 raise HTTPException(exc.status_code, exc.detail) from exc
-            state = MCPService.enabled_state()
-            if state.pop(integration_id, None) is not None:
-                MCPService._save_enabled_state(svc or MCPService, state)  # type: ignore[arg-type]
+            for server in servers:
+                if is_instance:
+                    state.pop(server, None)
+                else:
+                    state[server] = False
+            MCPService._save_enabled_state(svc or MCPService, state)  # type: ignore[arg-type]
+        # The file is only read when no row is left, so it must not bring this back.
+        _mirror_to_file(
+            "integrations_config.json",
+            {
+                "enabled_integrations": [
+                    i for i in loaded["enabled_integrations"] if i != integration_id
+                ],
+                "integrations": {
+                    i: cfg
+                    for i, cfg in loaded["integrations"].items()
+                    if i != integration_id
+                },
+            },
+        )
 
     await run_in_threadpool(remove)
 
@@ -1618,11 +1864,14 @@ async def delete_integration_instance(
             logger.warning(
                 "Catalog not reapplied after removing %s: %s", integration_id, exc
             )
-    if url := runner_url(integration_id):
-        try:
-            await RunnerServer(url, integration_id, dict, lambda: False).stop()
-        except Exception as exc:  # noqa: BLE001 - not running, or the runner is down
-            logger.debug("Runner stop for %s: %s", integration_id, exc)
+    for server in servers:
+        if url := runner_url(server):
+            try:
+                await RunnerServer(url, server, dict, lambda: False).stop()
+            except (
+                Exception
+            ) as exc:  # noqa: BLE001 - not running, or the runner is down
+                logger.debug("Runner stop for %s: %s", server, exc)
     return {"success": True, "removed": integration_id}
 
 
@@ -1826,6 +2075,30 @@ async def test_integration(
         for name in server_names
         if mcp_service is not None and mcp_service.is_server_enabled(name)
     ]
+    from core.integrations.mcp.reload import spawn_changed
+
+    # A remote session keeps the URL and headers it was opened with: after a
+    # save changes them (splunk-mcp's token), test what is saved, not that.
+    for name in enabled:
+        server = mcp_service.servers.get(name)
+        session = mcp_client.persistent_sessions.get(name)
+        try:
+            stale = bool(
+                server
+                and server.url
+                and session
+                and await run_in_threadpool(
+                    spawn_changed, mcp_service, server, server, session
+                )
+            )
+            if stale and await mcp_client.disconnect_from_server(name):
+                # Else connect_to_server short-circuits on the cached tools.
+                mcp_client.tools_cache.pop(name, None)
+            elif stale:
+                logger.warning("Test of %s reuses a stale session", name)
+        except Exception as exc:  # noqa: BLE001 - the probe still runs
+            logger.warning("Stale-session check for %s failed: %s", name, exc)
+
     # None enabled: probe every declared server without turning it on.
     temporary = not enabled
     targets = server_names if temporary else enabled
@@ -2149,6 +2422,8 @@ class OrchestratorSettingsConfig(BaseModel):
     )
     loop_interval: int = Field(60, ge=10, le=600, json_schema_extra={"step": 10})
     stale_threshold: int = Field(300, ge=60, le=86400, json_schema_extra={"step": 60})
+    # Findings of one detection per UTC hour that launch alone; 0 turns storms off.
+    storm_threshold: int = Field(20, ge=0, le=1000, json_schema_extra={"step": 1})
     workdir_base: str = Field("data/investigations", min_length=1)
 
 
@@ -2294,9 +2569,12 @@ class IntentDiffRow(BaseModel):
 
 
 class IntentSkipped(BaseModel):
-    """A declared ``workflows.<id>`` this install could not apply, and why."""
+    """A declared ``workflows.<id>`` or ``tools.<server>.<tool>`` this install
+    could not apply, and why."""
 
     id: str
+    # The managed key; set for a tool entry, whose ``id`` is the key too.
+    key: Optional[str] = None
     line: Optional[int] = None
     reason: str
 
@@ -2362,9 +2640,31 @@ class SiteCrownJewel(BaseModel):
     selectors: list[str]
     zone: Optional[str] = None
     why: Optional[str] = None
+    # What it rests on and who administers it (#5839): ranking and context only.
+    depends_on: list[str] = Field(default_factory=list)
+    administered_by: list[str] = Field(default_factory=list)
     file: str
     line: int
     owners: list[SiteOwnerRef] = Field(default_factory=list)
+
+
+class SiteRole(BaseModel):
+    """What an entity is (#5839); every role an entity matches applies."""
+
+    name: str
+    selectors: list[str]
+    # The names a system of record uses for the same role.
+    also: list[str] = Field(default_factory=list)
+    description: Optional[str] = None
+    file: str
+    line: int
+
+
+class SiteRoleName(BaseModel):
+    """A shipped preferred role name and its MITRE D3FEND class identifier."""
+
+    name: str
+    d3fend: str
 
 
 class SiteOwner(SiteOwnerRef):
@@ -2383,6 +2683,63 @@ class SiteTelemetry(BaseModel):
     covers: str
     file: str
     line: int
+
+
+class SiteAgentGrantHolders(BaseModel):
+    field: str
+    identities: list[str] = Field(default_factory=list)
+
+
+class SiteAgentReach(BaseModel):
+    """What a declared agent's identities hold on one grant source (#5807)."""
+
+    source: str
+    # The source's fact read label.
+    label: str
+    # Set when no unexpired read is held: the latest failure, or not read.
+    unobserved: Optional[str] = None
+    # The literal identities read, and the oldest of their reads.
+    identities: list[str] = Field(default_factory=list)
+    # Literal identities with no unexpired read on this source.
+    identities_unread: list[str] = Field(default_factory=list)
+    fetched_at: Optional[str] = None
+    # The fields the source marks as grants, as it states them.
+    grants: list[str] = Field(default_factory=list)
+    # Per grant: the field it was read from and the identities holding it.
+    held_by: dict[str, SiteAgentGrantHolders] = Field(default_factory=dict)
+    # The parts the source names as not read.
+    not_read: list[str] = Field(default_factory=list)
+    # Only when the declaration lists grants. Declared, not granted is empty
+    # while a part not read, or an identity unread, could hide one.
+    granted_not_declared: Optional[list[str]] = None
+    declared_not_granted: Optional[list[str]] = None
+
+
+class SiteAgent(BaseModel):
+    """One agent of the agents read (#5660): declared, sighted, or both."""
+
+    name: str
+    # seen | unobserved (declared, no Sighting) | undeclared (no declaration);
+    # None when the agents read failed and only the declaration is shown.
+    state: Optional[str] = None
+    # Declared only: the agent's own selectors, what it may act as and call.
+    selectors: list[str] = Field(default_factory=list)
+    identities: list[str] = Field(default_factory=list)
+    mcp_servers: list[str] = Field(default_factory=list)
+    # The grant patterns the agent is sanctioned to hold; None compares nothing.
+    grants: Optional[list[str]] = None
+    # Declared only: held grants per grant source, or why none are shown.
+    reach: list[SiteAgentReach] = Field(default_factory=list)
+    grants_unobserved: Optional[str] = None
+    file: Optional[str] = None
+    line: Optional[int] = None
+    owners: list[SiteOwnerRef] = Field(default_factory=list)
+    # The sighted agent: keys behind it, and when they were first and last seen.
+    keys: list[str] = Field(default_factory=list)
+    first_seen: Optional[str] = None
+    last_seen: Optional[str] = None
+    open_findings: int = 0
+    finding_ids: list[str] = Field(default_factory=list)
 
 
 class SiteFile(BaseModel):
@@ -2450,7 +2807,7 @@ class SiteQuestionEvidence(BaseModel):
     # The server id; label is its fact read's, or the id when none is bound.
     source: str
     label: str
-    # criticality | owner
+    # criticality | owner | role
     field: str
     value: str
 
@@ -2467,8 +2824,10 @@ class SiteQuestion(BaseModel):
     name: Optional[str] = None
     file: Optional[str] = None
     line: Optional[int] = None
-    # Contradicted: the stated criticality; unowned: a stated owner it covers.
+    # Contradicted: the stated criticality or role; unowned: a stated owner it covers.
     evidence: list[SiteQuestionEvidence] = Field(default_factory=list)
+    # Contradicted by a stated role (#5840): the declared role name(s) it differs from.
+    declared_role: Optional[str] = None
 
 
 class SiteContextResponse(BaseModel):
@@ -2489,6 +2848,16 @@ class SiteContextResponse(BaseModel):
     blind_spots: list[SiteBlindSpot] = Field(default_factory=list)
     # Telemetry the site carries beyond the shipped hunt data domains (#5291).
     telemetry: list[SiteTelemetry] = Field(default_factory=list)
+    # Declared and sighted agents (#5660); undeclared past the cap are counted.
+    agents: list[SiteAgent] = Field(default_factory=list)
+    agents_dropped: int = 0
+    # Set when the agents read failed; the declared agents then carry no state.
+    agents_unread: Optional[str] = None
+    # Set when the agents' held grants could not be read; the rest stands.
+    grants_unread: Optional[str] = None
+    # What entities are (#5839), and the shipped preferred names; others are accepted.
+    roles: list[SiteRole] = Field(default_factory=list)
+    role_names: list[SiteRoleName] = Field(default_factory=list)
     files: list[SiteFile] = Field(default_factory=list)
     # The latest Day 1 Report's site checks and evidence; None before one ran.
     report: Optional[Dict[str, Any]] = None
@@ -2503,7 +2872,8 @@ def get_site_context(
 ) -> Dict[str, Any]:
     """The applied site/ revision: state, any refusal with file and line, each
     item with file, line and resolved owner, and the applied files' text; the
-    open proposal and the site questions."""
+    declared and sighted agents with their state; the open proposal and the
+    site questions."""
     view = site_view()
     try:
         site_proposal.link_answers(view.get("proposal"), current_user.user_id)
@@ -2535,6 +2905,41 @@ def download_site_proposal() -> Response:
     )
 
 
+@router.get(
+    "/declared/export",
+    dependencies=_PLATFORM_READ + _INTEGRATIONS_READ + _AUTONOMY_READ,
+    responses={200: {"content": {"application/gzip": {}}}},
+)
+def export_declared(
+    current_user: User = Depends(get_current_active_user),
+    registry: Any = Depends(provide_mcp_registry),
+) -> Response:
+    """The install's effective settings as a declared directory (.tar.gz):
+    INTENT.md, site/, sources/, integrations/ and a README naming each secret
+    to supply. No secret value and no REVISION. Writes only its audit entry."""
+    from core.declared_export import export_files
+    from core.tarball import tar_gz
+
+    files = export_files(registry.tool_servers())
+    now = time.time()
+    _for_user(current_user).record_audit(
+        config_type="intent",
+        config_key="declared.export",
+        action="export",
+        old_value=None,
+        new_value={"files": [name for name, _ in files]},
+        change_reason=f"declared directory exported by {current_user.username}",
+    )
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
+    return Response(
+        content=tar_gz(files, now),
+        media_type="application/gzip",
+        headers={
+            "Content-Disposition": f'attachment; filename="vigil-declared-{stamp}.tar.gz"'
+        },
+    )
+
+
 class SiteProposalDiscardBody(BaseModel):
     reason: str = Field(min_length=1)
 
@@ -2554,6 +2959,37 @@ def discard_site_proposal(
         raise HTTPException(status_code=422, detail="A discard needs a reason")
     try:
         site_proposal.discard(session, body.reason, current_user.username)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except site_proposal.ProposalRefused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    session.flush()
+    return site_proposal.proposal_view(applied_site(fresh=True), session=session)
+
+
+@router.post(
+    "/site/proposal/apply",
+    response_model=SiteProposalResponse,
+    dependencies=_PLATFORM_WRITE,
+)
+def apply_site_proposal(
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """With no declared directory, a person applies the open proposal as the
+    site (revision ``console:<id>``). A token is 403; declared mode is 409."""
+    if is_machine_request(current_user):
+        raise HTTPException(
+            status_code=403, detail="A person applies the site proposal, not a token"
+        )
+    directory = declared_dir()
+    if directory is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"The site is declared in {directory / 'site'}/; commit the proposal there",
+        )
+    try:
+        site_proposal.apply(session, current_user.username)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None
     except site_proposal.ProposalRefused as exc:
@@ -2624,6 +3060,7 @@ class IntentAcceptBody(BaseModel):
 def accept_intent_pending(
     body: IntentAcceptBody,
     current_user: User = Depends(get_current_active_user),
+    registry: Any = Depends(provide_mcp_registry),
 ) -> Dict[str, Any]:
     """Apply the pending loosenings of the applied revision. A person's act.
 
@@ -2654,7 +3091,13 @@ def accept_intent_pending(
     who = current_user.username or str(current_user.user_id)
     try:
         accept_pending(
-            report["pending"], body.revision, body.hash, str(current_user.user_id), who
+            report["pending"],
+            body.revision,
+            body.hash,
+            str(current_user.user_id),
+            who,
+            held=registry.held_definitions(),
+            principal=current_user.principal_id,
         )
     except CeilingRefusal as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
@@ -2708,6 +3151,89 @@ def accept_sources_pending(
         )
     except SourcesRefused as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return sources_view()
+
+
+class ConsoleSourceBody(BaseModel):
+    """A console source (#5809). A header given as null keeps its current
+    template; ``values`` are credential values, stored only for declared
+    fields and never echoed. An empty value leaves the stored one."""
+
+    url: str
+    headers: Dict[str, Optional[str]] = Field(default_factory=dict)
+    credentials: List[str] = Field(default_factory=list)
+    values: Dict[str, str] = Field(default_factory=dict)
+
+
+def _source_refused(exc: Exception) -> HTTPException:
+    if isinstance(exc, SourceInvalid):
+        return HTTPException(status_code=422, detail=f"{exc.field}: {exc.reason}")
+    return HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
+@router.put("/sources/{name}")
+def put_source(
+    name: str,
+    body: ConsoleSourceBody,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Add or change a remote MCP source with no declared directory. Adding is
+    the accept, so a person holding integrations.install, never a machine."""
+    from core.response.ceiling import own_tool_names
+    from core.response.emulation import ATOMIC_TOOLS
+
+    if is_machine_request(current_user):
+        raise HTTPException(
+            status_code=403, detail="A service account or API token cannot add a source"
+        )
+    deny_unless(current_user.user_id, "integrations.install")
+    reserved = reserved_names((*own_tool_names(), *ATOMIC_TOOLS))
+    # the mirror of _new_instances: an integration's id is not a source's name
+    for iid in load_integrations_config()["integrations"]:
+        reserved.setdefault(iid, "an integration has this id")
+    who = current_user.username or str(current_user.user_id)
+    try:
+        put_console_source(
+            name,
+            body.url,
+            body.headers,
+            body.credentials,
+            reserved,
+            str(current_user.user_id),
+            who,
+            delete_tool_classes,
+        )
+    except (SourceInvalid, SourcesRefused) as exc:
+        raise _source_refused(exc) from exc
+    # after the row is accepted: source_secret_fields answers only then
+    not_stored = [
+        field
+        for field, value in body.values.items()
+        if value
+        and field in body.credentials
+        and not set_secret(credential_key(name, field), value)
+    ]
+    if not_stored:
+        raise HTTPException(
+            status_code=500,
+            detail=secret_write_failure_detail(
+                f"{name} was saved; its credentials were not ({', '.join(not_stored)})"
+            ),
+        )
+    return sources_view()
+
+
+@router.delete("/sources/{name}", dependencies=_INTEGRATIONS_WRITE)
+def delete_source(
+    name: str, current_user: User = Depends(get_current_active_user)
+) -> Dict[str, Any]:
+    """Remove a console source, its class rows and stored credentials. Only
+    tightens, so integrations.write is enough and a machine may call it."""
+    who = current_user.username or str(current_user.user_id)
+    try:
+        remove_console_source(name, str(current_user.user_id), who, delete_tool_classes)
+    except SourcesRefused as exc:
+        raise _source_refused(exc) from exc
     return sources_view()
 
 

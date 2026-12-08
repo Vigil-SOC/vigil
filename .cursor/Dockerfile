@@ -394,7 +394,7 @@ RUN echo "ubuntu:ubuntu" | chpasswd
 
 USER ubuntu
 
-# No POSTGRES_PASSWORD here: `start` mints the database passwords into .env
+# No POSTGRES_PASSWORD here: `start` mints the database passwords into ~/.vigil
 # (scripts/lib.sh ensure_postgres_passwords), and a published one is refused.
 
 # TESTING=true makes the API skip its startup connections (Bifrost, the model

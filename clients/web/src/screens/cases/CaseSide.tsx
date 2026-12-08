@@ -48,7 +48,11 @@ function Details({ linked, openedFrom, latest, workflowNames, sla, closed, fold,
           </>
         )}
         <dt>Workflow</dt>
-        <dd>{latest ? workflowNames[latest.workflow_id] || latest.workflow_name || latest.workflow_id : '—'}</dd>
+        <dd>
+          {latest ? workflowNames[latest.workflow_id] || latest.workflow_name || latest.workflow_id : '—'}
+          {/* A custom agent's run names the version of the agent it ran; nothing when it recorded none. */}
+          {latest?.workflow_id.startsWith('agent-run-custom-') && typeof latest.workflow_version === 'number' && ` v${latest.workflow_version}`}
+        </dd>
         <dt>Resolve by</dt>
         <dd>
           {sla ? when(sla.due) : '—'}

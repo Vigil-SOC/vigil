@@ -274,6 +274,8 @@ COVERAGE = ReportModule("coverage", "detections.read")
 DEPLOYMENT = ReportModule("deployment", "platform.write")
 # Hosts CrowdStrike, Defender and Wazuh still list. Counts only.
 ESTATE = ReportModule("estate", "integrations.read")
+# Known-exploited vulnerabilities (#5915): totals only, no CVE and no host.
+KEV = ReportModule("kev", "integrations.read")
 # The declared site against what a sensor lists. Counts and item states only.
 SITE = ReportModule("site", "platform.read")
 # Report Sections: figures and lists, no checks. Stored under evidence.
@@ -317,10 +319,105 @@ PAIRING = ReportModule("proof.pairing", "findings.read")
 # What a module that needs Production Start says when none is declared.
 NOT_IN_PRODUCTION = "Not in production yet"
 
-# Survey-fed Deployment Hardening checks (a sibling child adds them). None yet.
-DEPLOYMENT_SURVEY_IDS: tuple[str, ...] = ()
+# Survey-fed Deployment Hardening checks, from the uploaded Deployment Survey
+# (core/reporting/deployment_score.py). One per-item id may extend these with
+# ".<name>"; the list below is what a report with no usable survey shows.
+DEPLOYMENT_SURVEY_IDS: tuple[str, ...] = (
+    "deployment.privileges",
+    "deployment.docker_socket",
+    "deployment.exposure",
+    "deployment.release",
+    "deployment.image_signature",
+    "deployment.netpol",
+    "deployment.netpol_enforced",
+    "deployment.roles",
+    "deployment.namespace_pss",
+    "deployment.ingress_tls",
+    "deployment.sa_token",
+    "deployment.data_at_rest",
+    "deployment.secret_files",
+    "deployment.env_credentials",
+    "deployment.time_sync",
+    "deployment.runtime_api",
+)
 _DEPLOYMENT_RULE = (
     "Vigil's own reading of NIST SP 800-53 Rev. 5 {clause}, checked 2026-12-01. {rule}"
+)
+_SURVEY_RULE = "Vigil's own reading of {sources}, checked 2026-12-02. {rule}"
+_SURVEY_RULE_1204 = _SURVEY_RULE.replace("2026-12-02", "2026-12-04")
+_SURVEY_RULE_1206 = _SURVEY_RULE.replace("2026-12-02", "2026-12-06")
+_PSS = "Kubernetes Pod Security Standards, Restricted profile"
+_SP190 = "NIST SP 800-190 (Application Container Security Guide)"
+_DISA = (
+    "https://www.stigviewer.com/stigs/container_platform_security_requirements_guide/"
+    "2025-09-10/finding/V-233127"
+)
+# DISA Container Platform SRG applies to installs that declare themselves DoD IT.
+_DISA_VALUE = _cited(
+    "dod_it",
+    direction="statement",
+    bound="restricted",
+    cited_value=(
+        "A container must be denied privileged system resources (host namespaces, "
+        "sensitive host directories) unless approved"
+    ),
+    source_id="DISA Container Platform SRG (2025-09-10)",
+    clause="SRG-APP-000243-CTR-000595 (V-233127)",
+    link=_DISA,
+    date_checked="2026-12-02",
+)
+# The DISA item asks for signature verification, which waits on #5144; the release
+# check below compares digests only.
+_DISA_SIGNED = _cited(
+    "dod_it",
+    direction="statement",
+    bound="restricted",
+    cited_value=(
+        "The container platform must be capable of validating that container "
+        "images are signed and that the signature is from a source the "
+        "organization approves"
+    ),
+    source_id="DISA Container Platform SRG (2025-09-10)",
+    clause="SRG-APP-000131-CTR-000285 (V-233065)",
+    link=_DISA.replace("V-233127", "V-233065"),
+    date_checked="2026-12-06",
+)
+_NOT_ENFORCED = "Reads the survey, not the cluster."
+_NSA_K8S = "the NSA/CISA Kubernetes Hardening Guidance (v1.2, August 2022)"
+_SC28 = "https://csrc.nist.gov/projects/cprt/catalog#/cprt/framework/version/SP_800_53_5_1_1/home?element=SC-28"
+# Data at rest, by kind: each applies in full where its kind is selected.
+_AT_REST = "data at rest is encrypted (protection of information at rest)"
+_AT_REST_VALUES = (
+    _cited(
+        "criminal_justice_information",
+        direction="statement",
+        bound="at_rest",
+        cited_value=_AT_REST,
+        source_id="CJIS Security Policy v6.1",
+        clause="SC-28",
+        link=_CJIS,
+        date_checked="2026-12-04",
+    ),
+    _cited(
+        "federal_tax_information",
+        direction="statement",
+        bound="at_rest",
+        cited_value=_AT_REST,
+        source_id="IRS Publication 1075 (Rev. 11-2021)",
+        clause="§3.3.1, SC-28",
+        link=_IRS,
+        date_checked="2026-12-04",
+    ),
+    _cited(
+        "fedramp",
+        direction="statement",
+        bound="at_rest",
+        cited_value=_AT_REST,
+        source_id="FedRAMP Rev. 5 baselines",
+        clause="SC-28",
+        link=_SC28,
+        date_checked="2026-12-04",
+    ),
 )
 
 # Ids are not prefixes of each other: spec_for also matches "id.".
@@ -807,10 +904,34 @@ CHECKS: tuple[ReportCheck, ...] = (
         "Wazuh agents last heard 7 days or more before the read, and never-connected agents once registration is 7 days old. The manager is not counted.",
     ),
     ReportCheck(
+        "kev.setup",
+        KEV.id,
+        KEV.permission,
+        "A source is switched on: Wazuh 4.8 or a later 4.x with its indexer credential, CrowdStrike, or Microsoft Defender. With none, not checked.",
+    ),
+    ReportCheck(
+        "kev.wazuh",
+        KEV.id,
+        KEV.permission,
+        "Wazuh's last complete read, matched against Vigil's KEV copy. Fail when a covered host carries an entry CISA marks Known for ransomware use; pass when the read finds none. A read that failed, has not run, or is over 7 days old is not checked.",
+    ),
+    ReportCheck(
+        "kev.crowdstrike",
+        KEV.id,
+        KEV.permission,
+        "CrowdStrike Spotlight's last complete read of open and reopened records, matched against Vigil's KEV copy. Fail when a host with a sensor carries an entry CISA marks Known for ransomware use; pass when the read finds none. Suppressed records and assets with no sensor are not counted. A read that failed, has not run, or is over 7 days old is not checked.",
+    ),
+    ReportCheck(
+        "kev.defender",
+        KEV.id,
+        KEV.permission,
+        "Microsoft Defender's last complete advanced-hunting read, matched against Vigil's KEV copy. Fail when an onboarded device carries an entry CISA marks Known for ransomware use; pass when the read finds none. Devices not onboarded are not counted. A read that failed, has not run, or is over 7 days old is not checked.",
+    ),
+    ReportCheck(
         "site.crown_jewel_seen",
         SITE.id,
         SITE.permission,
-        "Every crown jewel a read source can see was heard from within 7 days of the read. A never-connected agent is listed, not heard.",
+        "Every crown jewel a read source can see, and every host a crown jewel declares it depends on, was heard from within 7 days of the read. A never-connected agent is listed, not heard.",
     ),
     ReportCheck(
         "site.crown_jewel_place",
@@ -829,6 +950,12 @@ CHECKS: tuple[ReportCheck, ...] = (
         SITE.id,
         SITE.permission,
         "Every host a read source lists falls in some zone. A fail gives a count per source, never a host.",
+    ),
+    ReportCheck(
+        "site.role",
+        SITE.id,
+        SITE.permission,
+        "Where a system of record states a role for a host with a declared role, the two agree: the role's name or one of its also names, ignoring case. A fail gives counts per source and against the run before, never a host.",
     ),
     ReportCheck(
         "deployment.environment",
@@ -867,6 +994,156 @@ CHECKS: tuple[ReportCheck, ...] = (
         ),
     ),
     ReportCheck(
+        "deployment.privileges",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE.format(
+            sources=f"the {_PSS}, NIST SP 800-53 Rev. 5 AC-6 (Least Privilege) and CM-7, and {_SP190} 3.4.3",
+            rule="Each container of the survey meets the restricted profile: not root, all capabilities dropped (only NET_BIND_SERVICE may be added), no privilege escalation, the default seccomp profile, not privileged, no host namespaces and no host mounts. The MCP runner and agent shell are named exceptions: root with exactly SETUID, SETGID and KILL, to drop each call to its own uid. On Helm, two init containers are the only other root containers allowed: Redis's data-owner with exactly CHOWN and the agent shell's work-mode with exactly CHOWN and FOWNER, each only to re-own its volume before the main container starts. On Compose and start.sh the MCP runner also holds NET_ADMIN, only for the egress filter in its own network namespace. A fact the survey could not read is not checked.",
+        ),
+        (_DISA_VALUE,),
+    ),
+    ReportCheck(
+        "deployment.docker_socket",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE.format(
+            sources=f"NIST SP 800-53 Rev. 5 AC-6 and CM-7, and {_SP190} 3.4.3",
+            rule="No container mounts a Docker or Podman socket. The one exception is Medic's filtering proxy (medic-dockerproxy) on Compose, for which only its read-only socket mount, read-only root and internal-only networks are checked.",
+        ),
+        (_DISA_VALUE,),
+    ),
+    ReportCheck(
+        "deployment.exposure",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE.format(
+            sources=f"NIST SP 800-53 Rev. 5 SC-7 (Boundary Protection) and CM-7, and {_SP190} 3.4.2",
+            rule="Only the console port (6987) and the daemon webhook (8081, where the daemon runs) listen beyond loopback. On start.sh the survey reads the host's listeners on Vigil's own ports and the dependency containers' published ports. On Helm that is the Service type: only the console and webhook Services may be NodePort or LoadBalancer.",
+        ),
+    ),
+    ReportCheck(
+        "deployment.release",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE_1206.format(
+            sources="NIST SP 800-53 Rev. 5 SI-7 (Software, Firmware, and Information Integrity), SI-7(1) and CM-14 (Signed Components), and NIST SP 800-190 4.1.5 and 4.2.2",
+            rule="Compose and Helm: every digest a Vigil container runs is the index digest or a platform digest the supplied release list publishes for that image (Compose: the local image's registry digest; Helm: the digests its running pods hold). Only images the list marks as Vigil's are scored, matched by repository. A digest the list does not publish fails and names the image. A list for another version than the survey's, no list, an image not in the list, no registry digest (built from source, or loaded) and no running pod are not checked. start.sh: the checkout is at the list's commit with no local changes. The list is the operator's own upload: this compares against it, and its signature isn't checked yet.",
+        ),
+        (_DISA_SIGNED,),
+    ),
+    ReportCheck(
+        "deployment.image_signature",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE_1206.format(
+            sources="NIST SP 800-53 Rev. 5 SI-7 and CM-14, and NIST SP 800-190 4.1.5",
+            rule="Whether the images and the release list carry a valid signature is not checked: Vigil has no offline signature check yet. No image is called signed here.",
+        ),
+        (_DISA_SIGNED,),
+    ),
+    ReportCheck(
+        "deployment.netpol",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE.format(
+            sources=f"NIST SP 800-53 Rev. 5 SC-7 and the Kubernetes NetworkPolicy documentation, and {_SP190} 3.3.3",
+            rule="Helm only. A NetworkPolicy selects every Vigil pod: the policy selectors the survey recorded are matched against each workload's pod labels, and an empty selector selects every pod. "
+            + _NOT_ENFORCED,
+        ),
+    ),
+    ReportCheck(
+        "deployment.netpol_enforced",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE.format(
+            sources="the Kubernetes NetworkPolicy documentation (the cluster's network plugin must enforce policies)",
+            rule="Helm only. Whether the cluster's network plugin enforces NetworkPolicy needs a person: the survey cannot show it.",
+        ),
+    ),
+    ReportCheck(
+        "deployment.roles",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE.format(
+            sources=f"NIST SP 800-53 Rev. 5 AC-6 and {_SP190} 3.3.1",
+            rule="Helm only. The release's service accounts hold namespace-scoped roles only. A ClusterRoleBinding is named with its reason; a RoleBinding to a ClusterRole is still namespace scope.",
+        ),
+    ),
+    ReportCheck(
+        "deployment.namespace_pss",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE.format(
+            sources="the Kubernetes Pod Security Admission documentation and the Pod Security Standards",
+            rule="Helm only. The namespace's Pod Security enforce label is baseline or restricted. Below baseline fails; no label needs a person.",
+        ),
+    ),
+    ReportCheck(
+        "deployment.ingress_tls",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE_1204.format(
+            sources=f"NIST SP 800-53 Rev. 5 SC-8 (Transmission Confidentiality) and SC-8(1), and {_NSA_K8S} p. 15",
+            rule="Helm only. Each Ingress of the release carries TLS (`ingress.tls`). One without TLS, or no Ingress at all, needs a person: TLS may end at a load balancer or proxy the survey cannot see.",
+        ),
+    ),
+    ReportCheck(
+        "deployment.sa_token",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE_1204.format(
+            sources=f"{_NSA_K8S} p. 12 and the Kubernetes documentation Configure Service Accounts for Pods",
+            rule="Helm only. Service-account tokens are mounted only where the chart documents: Medic and the upgrade apply Job. Any other workload that mounts one (its pod's automountServiceAccountToken, else its account's, else the Kubernetes default, true) fails. A token the survey could not read is not checked.",
+        ),
+    ),
+    ReportCheck(
+        "deployment.data_at_rest",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE_1204.format(
+            sources="NIST SP 800-53 Rev. 5 SC-28 (Protection of Information at Rest) and SC-28(1)",
+            rule="Helm: every PersistentVolumeClaim of the release sits on a StorageClass whose provisioner states encryption by an allow-listed parameter. Otherwise it needs a person: some providers encrypt every disk without saying so. An external database is not checked: its data is outside the cluster. Compose and start.sh: a dm-crypt (LUKS) device sits under the filesystem holding Docker's data root (Linux), or FileVault is on (macOS). Otherwise it needs a person: encryption below the operating system cannot be seen from it. This confirms that encryption covers the data, not which cipher or module protects it. A Compose or start.sh result is kept across a Vigil upgrade.",
+        ),
+        _AT_REST_VALUES,
+    ),
+    ReportCheck(
+        "deployment.secret_files",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE_1204.format(
+            sources=f"NIST SP 800-53 Rev. 5 IA-5(7) (No Embedded Unencrypted Static Authenticators) and {_SP190} 4.1.4",
+            rule="Compose and start.sh only. Vigil's secret files are readable by their owner only (no group or other bits): the checkout's .env, Medic's secret files, and the State Directory's secrets.enc, master.key, jwt_secret, redis_password, postgres_password, postgres_app_password, postgres_agent_password and .env. On Compose, jwt_secret, redis_password and the postgres_* files are read from the host's State Directory ($VIGIL_DIR, else ~/.vigil), where the host scripts write them; the rest from the backend's volume. Medic's api_key may also be group-readable (0640), as scripts/medic/enable-compose.sh sets it for Medic and the backend. The sources set no file mode; owner-only is Vigil's own reading. A file the survey could not stat is not checked.",
+        ),
+    ),
+    ReportCheck(
+        "deployment.env_credentials",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE_1204.format(
+            sources="NIST SP 800-53 Rev. 5 IA-5 g. (protect authenticator content from unauthorized disclosure)",
+            rule="Compose and start.sh only. No integration credential (a secret field of an integration form) and no database password (POSTGRES_PASSWORD, POSTGRES_APP_PASSWORD, POSTGRES_AGENT_PASSWORD) is set in the checkout's .env or the State Directory's .env: integration credentials belong in the encrypted store, database passwords in their owner-only files in the State Directory. The other keys Compose needs (Redis, Bifrost) are not counted. Only names are read, never values.",
+        ),
+    ),
+    ReportCheck(
+        "deployment.time_sync",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE_1204.format(
+            sources="NIST SP 800-53 Rev. 5 SC-45 (System Time Synchronization) and SC-45(1) (Synchronization with an Authoritative Time Source)",
+            rule="Compose and start.sh: the host clock is synchronised, to a source the survey names. Unsynchronised fails; synchronised to an unnamed source needs a person. Helm: not checked, it needs node access. A Compose or start.sh result is kept across a Vigil upgrade.",
+        ),
+    ),
+    ReportCheck(
+        "deployment.runtime_api",
+        DEPLOYMENT.id,
+        DEPLOYMENT.permission,
+        _SURVEY_RULE_1204.format(
+            sources=f"{_SP190} 3.4.3 and NIST SP 800-53 Rev. 5 SC-7",
+            rule="Compose and start.sh: dockerd listens on its local socket only, or on TCP with tlsverify (mutual TLS). Read from dockerd's command line and the hosts and tlsverify keys of /etc/docker/daemon.json only. Helm: not checked, it needs node access. A Compose or start.sh result is kept across a Vigil upgrade.",
+        ),
+    ),
+    ReportCheck(
         "production.running.service",
         RUNNING.id,
         RUNNING.permission,
@@ -898,6 +1175,7 @@ MODULES = {
     COVERAGE.id: COVERAGE,
     DEPLOYMENT.id: DEPLOYMENT,
     ESTATE.id: ESTATE,
+    KEV.id: KEV,
     SITE.id: SITE,
     HISTORY_BEFORE.id: HISTORY_BEFORE,
     HISTORY_RECHECK.id: HISTORY_RECHECK,

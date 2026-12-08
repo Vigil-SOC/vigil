@@ -1,0 +1,75 @@
+name: KEV refresh
+
+# data/kev.json is Vigil's shipped copy of CISA's Known Exploited Vulnerabilities
+# catalog, reduced to three fields per entry (scripts/kev_refresh.py). When CISA's
+# dateReleased moves, this opens a PR that edits only that file; its title names
+# the release, so the release notes carry it. Never pushes to main.
+# Only the canonical repo: forks lack the release-please App vars/secrets.
+on:
+  schedule:
+    - cron: "41 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kev-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.repository == 'Vigil-SOC/vigil' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # An App token, not GITHUB_TOKEN: a PR opened with GITHUB_TOKEN doesn't
+      # trigger the required checks.
+      - name: Mint GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_PLEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_PRIVATE_KEY }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.lock
+
+      # Fetches CISA's feed and rewrites data/kev.json only when dateReleased moved.
+      - name: Refresh data/kev.json
+        id: refresh
+        run: python scripts/kev_refresh.py
+
+      # A branch and a PR, never a push to main. The branch is the bot's own, so a
+      # newer release replaces an open refresh PR's content in place.
+      - name: Open the refresh PR
+        if: steps.refresh.outputs.refresh == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          RELEASE: ${{ steps.refresh.outputs.release }}
+        run: |
+          set -euo pipefail
+          branch=kev/refresh
+          title="chore(kev): ship CISA KEV catalog released $RELEASE"
+          git switch -c "$branch"
+          git add -- data/kev.json
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "$title"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "$branch"
+          open=$(gh pr list --repo "$REPO" --head "$branch" --state open --json number --jq length)
+          if [ "$open" = 0 ]; then
+            gh pr create --repo "$REPO" --base main --head "$branch" --title "$title" \
+              --body "CISA released a new Known Exploited Vulnerabilities catalog ($RELEASE). Replaces \`data/kev.json\`, reduced by \`scripts/kev_refresh.py\` to \`cveID\`, \`dateAdded\` and \`knownRansomwareCampaignUse\` per entry; nothing else changes."
+          else
+            gh pr edit "$branch" --repo "$REPO" --title "$title"
+          fi

@@ -144,6 +144,9 @@ class CaseInvestigationRef(BaseModel):
     workflow_id: str
     # As the run recorded it. A run with no entry in the workflow list has only this.
     workflow_name: Optional[str] = None
+    # The version the run recorded; null when it recorded none (a try, or a
+    # custom-agent run from before versions).
+    workflow_version: Optional[int] = None
     run_id: str
     live: bool = False
     cost_usd: float = 0
@@ -171,6 +174,13 @@ class CaseClosureView(BaseModel):
     verdict: str = ""
 
 
+class CaseRuleGuide(BaseModel):
+    """What a finding's rule author said to check: a note and known false positives."""
+
+    note: Optional[str] = None
+    false_positives: list[str] = []
+
+
 class CaseLinkedFinding(BaseModel):
     """One finding the case already links, and the source door when one exists."""
 
@@ -181,6 +191,8 @@ class CaseLinkedFinding(BaseModel):
     entities: list[str] = []
     # Typed ``type:value`` keys, as the orchestrator mints a run's recall keys.
     entity_keys: list[str] = []
+    # The rule's investigation guide (``entity_context.rule_guide``); absent when it has none.
+    rule_guide: Optional[CaseRuleGuide] = None
 
 
 class RecheckMarkView(BaseModel):

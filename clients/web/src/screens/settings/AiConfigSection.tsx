@@ -17,7 +17,7 @@ import { useAlignOnSettle } from '../../shared/useAlignOnSettle'
 import AiProvidersPanel, { KEYS_CARD_ID } from './AiProvidersPanel'
 import AiModelsPanel from './AiModelsPanel'
 import AiBudgetsPanel, { SPENDING_CARD_ID } from './AiBudgetsPanel'
-import AiSpendPanel from './AiSpendPanel'
+import AiSpendPanel, { SPEND_CARD_ID } from './AiSpendPanel'
 import AiModelsOverview, { AGENT_MODEL_TABLE_ID } from './AiModelsOverview'
 import {
   AI_OPS_DEFAULTS,
@@ -31,10 +31,12 @@ const SCROLLS_TO: Record<string, string | undefined> = {
   assignment: AGENT_MODEL_TABLE_ID,
   keys: KEYS_CARD_ID,
   budgets: SPENDING_CARD_ID,
+  spend: SPEND_CARD_ID,
 }
 
 // ?tab=assignment scrolls to the per-agent table (Home links there), and keys and budgets to
-// their cards (a stopped run links there); ?tab=catalogue opens the Model catalogue card.
+// their cards (a stopped run links there), and spend to the Spend card (its window and
+// failed calls ride along, AiSpendPanel); ?tab=catalogue opens the Model catalogue card.
 // Any other value is ignored.
 export default function AiConfigSection({ notify }: SectionProps) {
   const [searchParams] = useSearchParams()

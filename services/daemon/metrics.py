@@ -10,6 +10,7 @@ not an OTLP endpoint is set.
 """
 
 import asyncio
+import copy
 import functools
 import logging
 import time
@@ -35,18 +36,6 @@ DAEMON_METRICS_PORT = get_settings().daemon_metrics_port
 
 # A few seconds, not ARQ's retry budget: /status must not stall the listener.
 _REDIS_SOCKET_TIMEOUT_S = 3
-
-# Legacy poll loops. Webhook has no PollState. All seven are emitted even
-# when that loop was never started, so a missing key means an older Vigil.
-_LEGACY_POLL_SOURCES = (
-    "splunk",
-    "crowdstrike",
-    "azure_sentinel",
-    "aws_security_hub",
-    "microsoft_defender",
-    "elastic",
-    "opensearch",
-)
 
 _FEDERATION_ZERO = {"polls": 0, "findings": 0, "errors": 0, "dropped": 0}
 
@@ -302,7 +291,6 @@ class MetricsServer:
         metrics: Dict[str, Any] = {"vendors": vendor_error_snapshot()}
 
         poller_stats = self.poller.stats.copy() if self.poller else {}
-        poller_stats["sources"] = _legacy_poll_sources(self.poller)
         metrics["poller"] = poller_stats
 
         if self.kafka_ingestor:
@@ -314,7 +302,8 @@ class MetricsServer:
         metrics["processor"] = processor_stats
 
         if self.scheduler:
-            metrics["scheduler"] = self.scheduler.stats.copy()
+            # Deep: the per-task mapping is nested and the scheduler keeps writing it.
+            metrics["scheduler"] = copy.deepcopy(self.scheduler.stats)
 
         if self.orchestrator:
             orch_stats = self.orchestrator.stats.copy()
@@ -333,15 +322,6 @@ class MetricsServer:
         metrics["agent_runs_depth"] = runs_depth
 
         return metrics
-
-
-def _legacy_poll_sources(poller: Any) -> Dict[str, Any]:
-    sources: Dict[str, Any] = {}
-    for source_id in _LEGACY_POLL_SOURCES:
-        state = getattr(poller, f"_{source_id}_state", None) if poller else None
-        last = getattr(state, "last_poll_time", None)
-        sources[source_id] = {"last_poll_time": last.isoformat() if last else None}
-    return sources
 
 
 def _processor_pipeline(processor: Any) -> Dict[str, Any]:
@@ -389,11 +369,15 @@ def _orchestrator_capacity(orchestrator: Any) -> Dict[str, int]:
     """
     if orchestrator is None:
         return {"max_concurrent_agents": 0, "free_slots": 0}
+    # The live cap, as admission reads it, so free slots don't lag a saved change.
+    live = getattr(orchestrator, "_max_agents", None)
     cap = int(
-        getattr(getattr(orchestrator, "config", None), "max_concurrent_agents", 0)
+        live()
+        if callable(live)
+        else getattr(getattr(orchestrator, "config", None), "max_concurrent_agents", 0)
     )
     running = getattr(orchestrator, "_running", None)
-    held = running() if callable(running) else cap
+    held = running(cap) if callable(running) else cap
     return {"max_concurrent_agents": cap, "free_slots": max(0, cap - int(held))}
 
 

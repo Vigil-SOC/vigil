@@ -1,10 +1,9 @@
 """One-shot completions on whichever provider Settings assigns.
 
 For drafting features (workflow, agent and integration generators) that only
-need text back. They used to build a ``ClaudeService`` and refuse to run
-without an Anthropic key, so an Ollama- or OpenAI-only install could not use
-them. This resolves the component's assignment with ``resolve_dispatch`` and
-sends the call through ``LLMRouter`` like condensing and hunt claims do.
+need text back, on any provider rather than Anthropic only. This resolves the
+component's assignment with ``resolve_dispatch`` and sends the call through
+``LLMRouter`` like condensing and hunt claims do.
 """
 
 from __future__ import annotations
@@ -22,6 +21,13 @@ class NoProviderConfigured(Exception):
     """Nothing is assigned to the component and no default provider is active."""
 
 
+CUT_SHORT = "The model's reply was cut short before it finished; nothing was used."
+
+
+class ReplyCutShort(Exception):
+    """The model stopped at its output limit, so its reply is incomplete."""
+
+
 async def complete(
     *,
     message: str,
@@ -29,9 +35,13 @@ async def complete(
     context: Optional[List[Dict[str, Any]]] = None,
     max_tokens: int = 4096,
     component: str = "chat_default",
+    caller: str = "oneshot",
+    served: Optional[str] = None,
 ) -> str:
     """The model's text reply. Raises ``NoProviderConfigured`` when nothing can
-    serve ``component``; dispatch errors propagate to the caller."""
+    serve ``component`` and ``ReplyCutShort`` when the reply hit ``max_tokens``;
+    dispatch errors propagate to the caller. ``caller`` and
+    ``served`` go on the call's ``llm_interaction_logs`` row."""
     from core.llm.router.router import LLMRouter
     from core.llm.target import resolve_dispatch, resolve_effort
 
@@ -50,5 +60,9 @@ async def complete(
         messages=messages,
         max_tokens=max_tokens,
         effort=effort,
+        caller=caller,
+        served=served,
     )
+    if result.get("finish_reason") == "length":
+        raise ReplyCutShort(CUT_SHORT)
     return (result.get("content") or "").strip()

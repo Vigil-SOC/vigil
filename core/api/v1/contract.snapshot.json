@@ -3,10 +3,33 @@
     "schemas": {
       "AgentManifestBody": {
         "properties": {
+          "base": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base"
+          },
           "manifest": {
             "minLength": 1,
             "title": "Manifest",
             "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
           }
         },
         "required": [
@@ -54,6 +77,17 @@
             "title": "Description",
             "type": "string"
           },
+          "forked_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forked From"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -68,6 +102,28 @@
             },
             "title": "Needs",
             "type": "array"
+          },
+          "saved_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved By"
+          },
+          "saved_via": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved Via"
           },
           "skills": {
             "items": {
@@ -87,6 +143,17 @@
               }
             ],
             "title": "Updated At"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
           }
         },
         "required": [
@@ -94,6 +161,118 @@
           "manifest"
         ],
         "title": "AgentManifestResponse",
+        "type": "object"
+      },
+      "AgentManifestSaveResponse": {
+        "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "forked_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forked From"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "manifest": {
+            "title": "Manifest",
+            "type": "string"
+          },
+          "needs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Needs",
+            "type": "array"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "saved_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved By"
+          },
+          "saved_via": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved Via"
+          },
+          "skills": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Skills",
+            "type": "array"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "id",
+          "manifest"
+        ],
+        "title": "AgentManifestSaveResponse",
         "type": "object"
       },
       "ApprovalActionResult": {
@@ -570,6 +749,7 @@
         "type": "object"
       },
       "BindingBody": {
+        "description": "A binding as ``PUT /api/v1/autonomy/tools/{name}`` and INTENT.md's\n``tools`` section spell it.",
         "properties": {
           "act": {
             "anyOf": [
@@ -637,6 +817,18 @@
               }
             ],
             "title": "Emulation"
+          },
+          "facts": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Facts"
           },
           "id": {
             "anyOf": [
@@ -2152,6 +2344,17 @@
               }
             ],
             "title": "Workflow Name"
+          },
+          "workflow_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow Version"
           }
         },
         "required": [
@@ -2195,6 +2398,16 @@
           "finding_id": {
             "title": "Finding Id",
             "type": "string"
+          },
+          "rule_guide": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseRuleGuide"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "source_link": {
             "anyOf": [
@@ -2695,6 +2908,17 @@
             "title": "Caught",
             "type": "boolean"
           },
+          "caught_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caught At"
+          },
           "checks": {
             "additionalProperties": {
               "additionalProperties": true,
@@ -2762,6 +2986,11 @@
             ],
             "title": "Stage"
           },
+          "stale": {
+            "default": false,
+            "title": "Stale",
+            "type": "boolean"
+          },
           "status": {
             "title": "Status",
             "type": "string"
@@ -2791,6 +3020,32 @@
           "worst"
         ],
         "title": "CaseRuleCard",
+        "type": "object"
+      },
+      "CaseRuleGuide": {
+        "description": "What a finding's rule author said to check: a note and known false positives.",
+        "properties": {
+          "false_positives": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "False Positives",
+            "type": "array"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "title": "CaseRuleGuide",
         "type": "object"
       },
       "CaseRulesResponse": {
@@ -3473,6 +3728,17 @@
             ],
             "title": "Confidence Proven Detection"
           },
+          "confidence_rule_guide": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Rule Guide"
+          },
           "confidence_run_quality": {
             "anyOf": [
               {
@@ -3558,6 +3824,10 @@
           },
           "confidence_proven_detection": {
             "title": "Confidence Proven Detection",
+            "type": "boolean"
+          },
+          "confidence_rule_guide": {
+            "title": "Confidence Rule Guide",
             "type": "boolean"
           },
           "confidence_run_quality": {
@@ -3672,6 +3942,7 @@
           "confidence_proven_detection",
           "confidence_detector_score",
           "confidence_seen_before",
+          "confidence_rule_guide",
           "released_per_hour"
         ],
         "title": "CeilingResponse",
@@ -6054,6 +6325,18 @@
             "title": "Emulation",
             "type": "boolean"
           },
+          "facts": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Facts"
+          },
           "server": {
             "anyOf": [
               {
@@ -6950,7 +7233,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AgentManifestResponse"
+                  "$ref": "#/components/schemas/AgentManifestSaveResponse"
                 }
               }
             },
@@ -6960,7 +7243,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AgentManifestResponse"
+                  "$ref": "#/components/schemas/AgentManifestSaveResponse"
                 }
               }
             },
@@ -8919,6 +9202,7 @@
                 {
                   "enum": [
                     "today",
+                    "24h",
                     "all"
                   ],
                   "type": "string"

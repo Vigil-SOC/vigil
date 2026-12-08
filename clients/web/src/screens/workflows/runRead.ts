@@ -32,8 +32,9 @@ export interface WfRun {
   workflow_name?: string | null
   workflow_version?: number | null
   trigger_context?: Record<string, unknown> | null
-  /** A dismissal's whole score with its close check: closed (with bar), held (with reason), or
-   *  held_by_bar (with reason and bar). Null on a run that never dismissed. */
+  /** A dismissal's whole score with its close check: closed (with bar), held (with reason),
+   *  held_by_bar (with reason and bar), or held_by_cap (with reason, cap and priority, #5770).
+   *  Null on a run that never dismissed. */
   step_score?: Record<string, unknown> | null
 }
 
@@ -151,7 +152,62 @@ export interface HuntMove {
   cost_usd?: number
   rejected_attempts?: string[]
   duration_ms?: number
+  models?: ModelRow[]
   created_at?: string
+}
+
+/** One request of a model call: a limiter retry, an empty reply asked again, a corrective re-ask. */
+export interface ModelAttempt { attempt: number; outcome: 'ok' | 'failed' | 'empty'; status?: number; message?: string; duration_ms?: number }
+/** One model call behind a step, any role's (agent-view.ts ModelRow). `unrecorded` is a call journaled
+ *  before spends carried an outcome: not known to be ok. `no_outcome` is a call nothing settled: cut off,
+ *  or its run ended first. `tokens` is null when the provider reported none; `cost_usd` null when nothing
+ *  priced the call or its usage is unknown. */
+export interface ModelRow {
+  role: string
+  model_id: string
+  outcome: 'ok' | 'failed' | 'unrecorded' | 'no_outcome'
+  duration_ms?: number
+  tokens: { input: number; output: number } | null
+  cost_usd: number | null
+  retries: number
+  attempts?: ModelAttempt[]
+  error?: string
+  /** Where the call's frame is, to open its input: `ledger` is a child's, absent when it is the run's own. No `frame_seq`, no input to open. */
+  ledger?: string
+  frame_seq?: number
+}
+/** What the model was given on one frame (agent layer readFrame). Only `shown` carries parts. */
+export interface FrameInput {
+  state: 'shown' | 'recorded_before_masking' | 'not_held'
+  parts?: { key: string; label: string; text: string }[]
+}
+/** One recorded model call (analytics_service._call_row): the spend panel's calls and an alert's
+ *  triage calls. Its facts and error, never its reply; only a triage call carries its input. */
+export interface RecordedCall {
+  key: string
+  source: 'run' | 'call'
+  at: string
+  caller: string
+  model: string
+  provider_type: string | null
+  outcome: 'ok' | 'failed' | 'stopped' | 'not_recorded'
+  input_tokens: number
+  output_tokens: number
+  cost_usd: number | null
+  usage_reported: boolean | null
+  attempts: ModelAttempt[]
+  error: string | null
+  served: string | null
+  /** set for a ledger call outside chat: opens in Watch run */
+  run_id: string | null
+  /** set for a triage call: opens its alert */
+  finding_id: string | null
+  /** set for a replay call: opens its case */
+  case_id: string | null
+  /** an alert's triage call only: the masked prompt it was sent */
+  input?: { system_prompt: string | null; messages: { role: string; content: unknown }[] }
+  /** an alert's triage call with no input: never kept, or cleared after the retention period */
+  input_gone?: 'not_kept' | 'aged_out'
 }
 /** The account of the run, as data. next_steps arrive already normalised to
  *  strings, so this side never has two shapes to read. */
@@ -257,6 +313,8 @@ interface HuntCall {
   iteration?: number
   /** How the call failed; absent when it did not, and from an older agent service. */
   failed?: CallFailure
+  /** The exit code a shell tool's command reported; absent when the result says none. */
+  exit_code?: number
 }
 interface HuntBudgets {
   max_iterations: number
@@ -314,6 +372,8 @@ export interface WfRunDetail extends WfRun {
   hunt?: HuntView | null
   /** What the agent layer folds for a run that is not a hunt. Its shape is the kind's. */
   projection?: unknown
+  /** The site's trace viewer at this run's traces (VIGIL_TRACE_LINK); null when the site names none. */
+  trace_link?: string | null
 }
 
 const RUN_POLL_MS = 5_000
@@ -365,17 +425,19 @@ export interface InvestigateDecisionView {
   at?: string
   worker?: string | null
   duration_ms?: number
+  models?: ModelRow[]
 }
 
 /** One entry of a root-cause replay, in ledger order. `recorded_at` is when the
  *  ledger wrote it; a step's own `at` is when its event happened. */
-export type RootCauseEntry =
+export type RootCauseEntry = (
   | { kind: 'search'; recorded_at: string; tool: string; args: string; rows?: number; failed: boolean; failure?: CallFailure }
   | {
       kind: 'step'; recorded_at: string; step_id: string; event: string; who: string; at: string; link: string
       cause_id: string | null; origin: boolean; link_status: string; origin_status: string
     }
   | { kind: 'notice'; recorded_at: string; text: string }
+) & { models?: ModelRow[] }
 
 /** Absent on a ledger that predates the run event's budgets. */
 export interface RootCauseBudgets { max_calls?: number }
@@ -391,6 +453,11 @@ function statusOf(e: unknown): number | undefined {
   return (e as { response?: { status?: number } }).response?.status
 }
 
+/** Rows a newer or older agent service sends that are not model rows are dropped. */
+function modelsOf(raw: unknown): ModelRow[] {
+  return Array.isArray(raw) ? raw.filter((m): m is ModelRow => typeof m === 'object' && m !== null && typeof (m as ModelRow).outcome === 'string' && typeof (m as ModelRow).role === 'string') : []
+}
+
 function decisionsOf(raw: unknown[]): InvestigateDecisionView[] {
   return raw.map((item, at) => {
     const row = (typeof item === 'object' && item !== null ? item : {}) as Partial<InvestigateDecisionView>
@@ -403,11 +470,12 @@ function decisionsOf(raw: unknown[]): InvestigateDecisionView[] {
       ...(typeof row.at === 'string' ? { at: row.at } : {}),
       ...(typeof row.worker === 'string' ? { worker: row.worker } : {}),
       ...(typeof row.duration_ms === 'number' ? { duration_ms: row.duration_ms } : {}),
+      ...(modelsOf(row.models).length > 0 ? { models: modelsOf(row.models) } : {}),
     }
   })
 }
 
-const FAILURES: readonly string[] = ['timeout', 'unavailable', 'backend_error', 'refused', 'invalid_args']
+const FAILURES: readonly string[] = ['timeout', 'unavailable', 'backend_error', 'refused', 'denied', 'invalid_args']
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 
 /** Unknown entry kinds are dropped, so a newer agent service cannot break the page. */
@@ -415,22 +483,27 @@ export function entriesOf(raw: unknown[]): RootCauseEntry[] {
   return raw.flatMap((item): RootCauseEntry[] => {
     const row = (typeof item === 'object' && item !== null ? item : {}) as Record<string, unknown>
     const recorded_at = str(row.recorded_at)
-    if (row.kind === 'search') {
-      const failure = FAILURES.includes(str(row.failure)) ? (row.failure as CallFailure) : undefined
-      return [{
-        kind: 'search', recorded_at, tool: str(row.tool) || 'search', args: str(row.args),
-        ...(typeof row.rows === 'number' ? { rows: row.rows } : {}), failed: row.failed === true, ...(failure ? { failure } : {}),
-      }]
-    }
-    if (row.kind === 'step') {
-      return [{
-        kind: 'step', recorded_at, step_id: str(row.step_id), event: str(row.event), who: str(row.who), at: str(row.at),
-        link: str(row.link), cause_id: typeof row.cause_id === 'string' ? row.cause_id : null, origin: row.origin === true,
-        link_status: str(row.link_status) || 'none', origin_status: str(row.origin_status) || 'none',
-      }]
-    }
-    return row.kind === 'notice' ? [{ kind: 'notice', recorded_at, text: str(row.text) }] : []
+    const models = modelsOf(row.models)
+    return entryOf(row, recorded_at).map((entry) => (models.length > 0 ? { ...entry, models } : entry))
   })
+}
+
+function entryOf(row: Record<string, unknown>, recorded_at: string): RootCauseEntry[] {
+  if (row.kind === 'search') {
+    const failure = FAILURES.includes(str(row.failure)) ? (row.failure as CallFailure) : undefined
+    return [{
+      kind: 'search', recorded_at, tool: str(row.tool) || 'search', args: str(row.args),
+      ...(typeof row.rows === 'number' ? { rows: row.rows } : {}), failed: row.failed === true, ...(failure ? { failure } : {}),
+    }]
+  }
+  if (row.kind === 'step') {
+    return [{
+      kind: 'step', recorded_at, step_id: str(row.step_id), event: str(row.event), who: str(row.who), at: str(row.at),
+      link: str(row.link), cause_id: typeof row.cause_id === 'string' ? row.cause_id : null, origin: row.origin === true,
+      link_status: str(row.link_status) || 'none', origin_status: str(row.origin_status) || 'none',
+    }]
+  }
+  return row.kind === 'notice' ? [{ kind: 'notice', recorded_at, text: str(row.text) }] : []
 }
 
 function pullReplay(runId: string, live: () => boolean, setRead: (next: ReplayRead) => void) {
@@ -503,12 +576,24 @@ export function callLine(call: unknown): { tool: string; rest: string } {
 
 /** How a journaled call failed, if it did. No status is stored: a failed call's
  *  result is the wrapped text `failed: <kind> -- <detail>` (core/security.ts). */
-export type CallFailure = 'timeout' | 'unavailable' | 'backend_error' | 'refused' | 'invalid_args'
-const FAILED_CALL = /^(?:<vigil:tool_result[^>]*>\s*)?failed: (timeout|unavailable|backend_error|refused|invalid_args) -- /
+export type CallFailure = 'timeout' | 'unavailable' | 'backend_error' | 'refused' | 'denied' | 'invalid_args'
+const FAILED_CALL = /^(?:<vigil:tool_result[^>]*>\s*)?failed: (timeout|unavailable|backend_error|refused|denied|invalid_args) -- /
 
 export function callFailure(call: unknown): CallFailure | null {
   const result = (call as { result?: unknown } | null)?.result
   return typeof result === 'string' ? ((FAILED_CALL.exec(result)?.[1] as CallFailure | undefined) ?? null) : null
+}
+
+/** The exit code a shell tool's command reported, when the journaled result says one: the call
+ *  itself is ok, only the command it ran may have failed. read_case_shell answers one row that
+ *  opens {"case_id": ..., "exit_code": ...} (core/agents/tool_registry.py), rendered under the
+ *  "N row(s) from" header (core/security.ts); the match reads that opening, so a result cut at
+ *  the cap still says it. Null when the record says none, or is not a shell result. */
+const EXIT_CODE = /^(?:<vigil:tool_result[^>]*>\s*)?1 rows?\b[^\n]*\n\[\{"case_id":"(?:[^"\\]|\\.)*","exit_code":(-?\d+)[,}]/
+export function exitCodeOf(call: unknown): number | null {
+  const result = (call as { result?: unknown } | null)?.result
+  const code = typeof result === 'string' ? EXIT_CODE.exec(result)?.[1] : undefined
+  return code === undefined ? null : Number(code)
 }
 
 /** What a run reads as: a step a person rejected ends it failed, which is a decision, not a fault. */

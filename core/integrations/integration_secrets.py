@@ -69,7 +69,6 @@ _CATALOG_ONLY_SECRET_FIELDS: Mapping[str, tuple[str, ...]] = {
     "loglm": ("mint_secret", "mcp_token"),
     "gcp-threat-intel": ("api_key",),
     "firecrawl": ("api_key",),
-    "cribl-stream": ("password",),
 }
 
 
@@ -84,6 +83,12 @@ _ENV_VAR_OVERRIDES: Mapping[str, Mapping[str, str]] = {
     # rather than CROWDSTRIKE_*. Match the upstream so secrets saved
     # via the Settings UI flow straight into the MCP server.
     "crowdstrike": {"client_secret": "FALCON_CLIENT_SECRET"},
+    # google-secops-mcp reads CHRONICLE_*, not GCP_SECOPS_*.
+    "gcp-secops": {
+        "project_id": "CHRONICLE_PROJECT_ID",
+        "customer_id": "CHRONICLE_CUSTOMER_ID",
+        "region": "CHRONICLE_REGION",
+    },
     # mcp-config.json's PagerDuty server reads ${PAGERDUTY_API_KEY},
     # not PAGERDUTY_API_TOKEN.
     "pagerduty": {"api_token": "PAGERDUTY_API_KEY"},
@@ -92,9 +97,21 @@ _ENV_VAR_OVERRIDES: Mapping[str, Mapping[str, str]] = {
     # env fallback for server_url keeps that name so an env-only deployment with
     # nothing saved in Settings still constructs the client.
     "splunk": {"server_url": "SPLUNK_URL"},
+    # mcp-config.json's official `splunk` entry reads these; pinned so renaming
+    # the card or its fields cannot move them off the names the catalog reads.
+    "splunk-mcp": {"url": "SPLUNK_MCP_URL", "token": "SPLUNK_MCP_TOKEN"},
     # env.example, the Helm chart and mcp-config.json spell the VStrike
     # endpoint VSTRIKE_BASE_URL, not the canonical VSTRIKE_URL.
     "vstrike": {"url": "VSTRIKE_BASE_URL"},
+    # @pebbletek/cribl-mcp reads CRIBL_*, not CRIBL_STREAM_*.
+    "cribl-stream": {
+        "server_url": "CRIBL_BASE_URL",
+        "auth_type": "CRIBL_AUTH_TYPE",
+        "username": "CRIBL_USERNAME",
+        "password": "CRIBL_PASSWORD",
+        "client_id": "CRIBL_CLIENT_ID",
+        "client_secret": "CRIBL_CLIENT_SECRET",
+    },
 }
 
 
@@ -115,6 +132,7 @@ PROXY_SUPPORTED: frozenset[str] = frozenset(
     {
         "splunk",
         "elastic-siem",
+        "http-feed",
         "opensearch",
         "misp",
         "wazuh",
@@ -192,6 +210,8 @@ ENV_CREDENTIAL_NAMES: frozenset[str] = frozenset(
         "CAPE_SANDBOX_API_KEY",
         "CLOUDFORCE_ONE_API_TOKEN",
         "CLOUDY_WEBHOOK_SECRET",
+        "CRIBL_CLIENT_ID",
+        "CRIBL_CLIENT_SECRET",
         "CRIBL_PASSWORD",
         "CRIBL_USERNAME",
         "CROWDSTRIKE_CLIENT_ID",
@@ -212,6 +232,8 @@ ENV_CREDENTIAL_NAMES: frozenset[str] = frozenset(
         "METRICS_TOKEN",
         "OPENAI_API_KEY",
         "PAGERDUTY_ROUTING_KEY",
+        # vigil_agent's password (the agent layer's login).
+        "POSTGRES_AGENT_PASSWORD",
         # vigil_app's password. Init, Compose and Helm read this name. App
         # processes receive the value as POSTGRES_PASSWORD, so Python does not.
         "POSTGRES_APP_PASSWORD",
@@ -419,6 +441,47 @@ def _trust_widened(
     return proxy(stored_config) != proxy(new_config)
 
 
+def destination_moved(
+    integration_id: str,
+    stored_config: Mapping[str, object],
+    new_config: Mapping[str, object],
+    *,
+    cleared: bool = False,
+) -> bool:
+    """Whether ``new_config`` moves where the integration's credentials go: a
+    destination field differs from the stored one, or TLS trust is loosened.
+    With ``cleared``, a stored destination ``new_config`` leaves out is one too
+    (a declared file replaces the settings; the resolver then reads the env).
+
+    One test for the Settings save and the declared ``integrations/`` applier.
+    """
+    # A destination held as a secret (splunk-mcp's url) is compared with the
+    # stored value, so retyping the same one is not a move and a new one is.
+    secrets = secret_fields_for(integration_id)
+    stored = {
+        **stored_config,
+        **{
+            f: get_secret(env)
+            for f, env in secrets.items()
+            if _DESTINATION_KEY.search(f)
+        },
+    }
+    return (
+        _trust_widened(stored_config, new_config)
+        or any(
+            _DESTINATION_KEY.search(key)
+            and (value or key not in secrets)  # a blank secret keeps the stored one
+            and not _same_destination(stored.get(key), value)
+            for key, value in new_config.items()
+        )
+        or cleared
+        and any(
+            _DESTINATION_KEY.search(key) and value and key not in new_config
+            for key, value in stored_config.items()
+        )
+    )
+
+
 def credentials_to_resupply(
     integration_id: str,
     stored_config: Mapping[str, object],
@@ -433,12 +496,7 @@ def credentials_to_resupply(
     ``new_config``; the names of those that are not are returned. Loosening
     TLS trust (see ``_trust_widened``) counts as a move.
     """
-    moved = _trust_widened(stored_config, new_config) or any(
-        _DESTINATION_KEY.search(key)
-        and not _same_destination(stored_config.get(key), value)
-        for key, value in new_config.items()
-    )
-    if not moved:
+    if not destination_moved(integration_id, stored_config, new_config):
         return []
     return [
         field

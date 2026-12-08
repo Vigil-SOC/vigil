@@ -18,11 +18,10 @@ owners are ``core/site.py``'s; nothing here parses a selector or matches a key.
 
 from __future__ import annotations
 
-import io
+import hashlib
 import json
 import logging
 import re
-import tarfile
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -31,6 +30,7 @@ from sqlalchemy import text
 
 from core.site import (
     KINDS,
+    SITE_APPLIED_KEY,
     SITE_DIR_NAME,
     SiteRejected,
     applied_site,
@@ -38,6 +38,7 @@ from core.site import (
     match,
     parse_site,
 )
+from core.tarball import tar_gz
 from core.time import utcnow
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,9 @@ MAX_EVIDENCE = 10
 
 SAVE_ACTION = "site.proposal.save"
 DISCARD_ACTION = "site.proposal.discard"
+APPLY_ACTION = "site.proposal.apply"
+# The revision a console apply lands with: no directory, the proposal is the record.
+CONSOLE_REVISION = "console:{id}"
 REFRESH_ACTION = "site.proposal.refresh"
 
 # The field that names an item of each list in the diff and in provenance.
@@ -66,8 +70,10 @@ LABEL = {
     "owners": "team",
     "blind_spots": "what",
     "telemetry": "name",
+    "agents": "name",
+    "roles": "name",
 }
-# Lists whose items only a person can state.
+# Lists whose items only a person can state. An agent rests on a cited call too.
 PERSON_ONLY = frozenset({"crown_jewels", "owners", "blind_spots"})
 
 ADDED, CHANGED, REMOVED = "added", "changed", "removed"
@@ -453,21 +459,62 @@ def discard(session, reason: str, username: Optional[str]) -> Dict[str, Any]:
     return held
 
 
+def apply(session, username: Optional[str]) -> Dict[str, Any]:
+    """With no declared directory, apply the open proposal as ``site.applied``.
+
+    The route checks the person and the mode; here the proposal must be open
+    and its files must parse now. LookupError when there is none."""
+    from core.storage.config_service import get_config_service
+
+    held = _read(session, lock=True)
+    if not _is_proposal(held):
+        raise LookupError("there is no proposal")
+    state = status(held, applied_site(fresh=True))
+    if state != OPEN:
+        raise ProposalRefused(f"the proposal is {state}, not open")
+    files = [(f["file"], f["text"]) for f in held.get("files") or []]
+    try:
+        items = parse_site(files)
+    except SiteRejected as exc:
+        raise ProposalRefused(f"{exc.file}:{exc.line}: {exc.reason}") from None
+    digest = hashlib.sha256()
+    for name, body in files:
+        digest.update(name.encode() + b"\0" + body.encode("utf-8") + b"\0")
+    revision = CONSOLE_REVISION.format(id=held["id"])
+    count = sum(len(v) for v in items.values())
+    reason = f"site revision {revision} applied by {username} ({count} item(s) from {len(files)} file(s))"
+    ok = get_config_service(username or "unknown").set_system_config(
+        key=SITE_APPLIED_KEY,
+        value={
+            "directory": None,
+            "revision": revision,
+            "hash": digest.hexdigest(),
+            "state": "ok",
+            "reason": reason,
+            "applied_at": utcnow().isoformat(),
+            "items": items,
+            "files": [{"file": n, "text": t} for n, t in files],
+            "rejected": None,
+        },
+        description="Site revision applied from the console",
+        config_type="intent",
+        change_reason=reason,
+    )
+    if not ok:
+        raise RuntimeError(f"{SITE_APPLIED_KEY} was not written")
+    applied_site(fresh=True)
+    _audit(session, APPLY_ACTION, held["id"], username)
+    return held
+
+
 def archive(value: Dict[str, Any]) -> bytes:
     """The proposed folder as a .tar.gz of ``site/*.md``, to unpack into the declared directory."""
-    out = io.BytesIO()
     try:
         saved = datetime.fromisoformat(value["saved_at"])  # naive UTC
         mtime = saved.replace(tzinfo=timezone.utc).timestamp()
     except (KeyError, TypeError, ValueError):
         mtime = 0
-    with tarfile.open(fileobj=out, mode="w:gz") as tar:
-        for entry in value.get("files") or []:
-            data = entry["text"].encode("utf-8")
-            info = tarfile.TarInfo(entry["file"])
-            info.size, info.mode, info.mtime = len(data), 0o644, mtime
-            tar.addfile(info, io.BytesIO(data))
-    return out.getvalue()
+    return tar_gz(((f["file"], f["text"]) for f in value.get("files") or []), mtime)
 
 
 # --- The read --------------------------------------------------------------------
@@ -539,16 +586,20 @@ def site_questions(view: Dict[str, Any], row: Dict[str, Any]) -> List[Dict[str, 
             """.format(offered=offered)),
             {"since": since, "floor": QUESTION_FLOOR, "own_case": None},
         ).all()
-        # What each source states, as it states it: a stated critical, and any
-        # stated owner, kept as evidence on a question and never mapped (#5425).
+        # What each source states, as it states it: a stated critical, any
+        # stated owner, and a host's stated role (#5840), kept as evidence on a
+        # question and never mapped (#5425).
         held = session.execute(
             text("""
-                SELECT entity_key, source, facts->>'criticality', facts->>'owner'
+                SELECT entity_key, source, facts->>'criticality', facts->>'owner',
+                       CASE WHEN entity_key LIKE 'host:%'
+                            THEN facts->>'role' END
                 FROM entity_facts
                 WHERE expires_at > :now AND case_id IS NULL
                   AND (
                     (entity_key LIKE 'host:%'
-                     AND lower(facts->>'criticality') = 'critical')
+                     AND (lower(facts->>'criticality') = 'critical'
+                          OR facts->>'role' IS NOT NULL))
                     OR facts->>'owner' IS NOT NULL
                   )
                 ORDER BY entity_key, source
@@ -568,7 +619,20 @@ def site_questions(view: Dict[str, Any], row: Dict[str, Any]) -> List[Dict[str, 
 
         critical: Dict[str, List[Dict[str, str]]] = {}
         owned: Dict[str, List[Dict[str, str]]] = {}
-        for key, source, criticality, owner in held:
+        # host key -> (declared role names, what each source states that differs)
+        differs: Dict[str, Tuple[List[str], List[Dict[str, str]]]] = {}
+        for key, source, criticality, owner, role in held:
+            if role:
+                declared = [m for m in match([key], row) if m["kind"] == "roles"]
+                names = {
+                    n.casefold()
+                    for m in declared
+                    for n in [m["name"], *(m.get("also") or [])]
+                }
+                if declared and role.casefold() not in names:
+                    differs.setdefault(
+                        key, (list(dict.fromkeys(m["name"] for m in declared)), [])
+                    )[1].append(said(key, source, "role", role))
             if key.startswith("host:") and (criticality or "").lower() == "critical":
                 critical.setdefault(key, []).append(
                     said(key, source, "criticality", criticality)
@@ -577,7 +641,7 @@ def site_questions(view: Dict[str, Any], row: Dict[str, Any]) -> List[Dict[str, 
                 owned.setdefault(key, []).append(said(key, source, "owner", owner))
         stated = sorted(critical)
         counts = {}
-        if stated:
+        if stated or differs:
             counts = {
                 k: (n, latest)
                 for k, n, latest in session.execute(
@@ -589,7 +653,11 @@ def site_questions(view: Dict[str, Any], row: Dict[str, Any]) -> List[Dict[str, 
                           AND {offered}
                         GROUP BY entity_key
                     """.format(offered=offered)),
-                    {"since": since, "keys": list(stated), "own_case": None},
+                    {
+                        "since": since,
+                        "keys": sorted({*stated, *differs}),
+                        "own_case": None,
+                    },
                 ).all()
             }
 
@@ -638,6 +706,19 @@ def site_questions(view: Dict[str, Any], row: Dict[str, Any]) -> List[Dict[str, 
         for key in stated
         if not any(m["kind"] == "crown_jewels" for m in match([key], row))
     ]
+    # A source's role for a host against its declared role, past the floor.
+    contradicted += sorted(
+        (
+            {
+                **line("contradicted", key, *counts[key]),
+                "evidence": differs[key][1][:MAX_EVIDENCE],
+                "declared_role": ", ".join(differs[key][0]),
+            }
+            for key in differs
+            if counts.get(key, (0, None))[0] >= QUESTION_FLOOR
+        ),
+        key=lambda q: (-q["investigations"], q["entity_key"]),
+    )
     out += contradicted[:MAX_QUESTIONS]
     return out
 

@@ -4,6 +4,7 @@ import { casesApi } from '../../services/api'
 import { mapApiCase, mapQueueCase } from '../../data/mappers'
 import type { CaseRecord, CaseRow } from '../../data/data'
 import type { Schema } from '../../services/apiTypes'
+import { ruleGuideOf, type RuleGuideView } from '../../shared/ruleGuideOf'
 
 export type Phase = 'loading' | 'ready' | 'error'
 
@@ -13,6 +14,8 @@ export interface CaseInvestigationRef {
   status: string
   workflow_id: string
   workflow_name?: string | null
+  /** The version the run recorded; null when it recorded none. */
+  workflow_version?: number | null
   run_id: string
   live: boolean
   cost_usd: number
@@ -55,6 +58,8 @@ export interface CaseLinkedFinding {
   entities: string[]
   /** The same, typed `type:value` as a run's recall keys, and IPs, hashes and domains too. */
   entity_keys: string[]
+  /** The rule's investigation guide; null when it has none. */
+  rule_guide: RuleGuideView | null
 }
 
 /** Matches ``CaseRepository`` page size. */
@@ -76,7 +81,7 @@ export interface CaseFilters {
   // with state 'closed': who closed it. `draw` is a sampled dismissal still on the agent channel.
   closedBy: '' | ClosedByFilter
   // cases holding an alert created in that span
-  alertsFrom: '' | 'today' | 'all'
+  alertsFrom: '' | '24h' | 'today' | 'all'
   kind: string
   priority: string
   sla: '' | 'risk'
@@ -215,6 +220,7 @@ function asInvestigations(raw: unknown): CaseInvestigationRef[] {
       status: typeof o.status === 'string' ? o.status : '',
       workflow_id: typeof o.workflow_id === 'string' ? o.workflow_id : '',
       workflow_name: typeof o.workflow_name === 'string' ? o.workflow_name : null,
+      workflow_version: typeof o.workflow_version === 'number' ? o.workflow_version : null,
       run_id: o.run_id,
       live: o.live === true,
       cost_usd: typeof o.cost_usd === 'number' ? o.cost_usd : 0,
@@ -240,6 +246,7 @@ function asLinkedFindings(raw: unknown): CaseLinkedFinding[] {
       source_link: typeof o.source_link === 'string' && o.source_link ? o.source_link : null,
       entities: Array.isArray(o.entities) ? o.entities.filter((e): e is string => typeof e === 'string') : [],
       entity_keys: Array.isArray(o.entity_keys) ? o.entity_keys.filter((e): e is string => typeof e === 'string') : [],
+      rule_guide: ruleGuideOf(o.rule_guide),
     }]
   })
 }

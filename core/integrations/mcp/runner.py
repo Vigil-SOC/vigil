@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import AsyncIterator, Callable, Dict, Optional
 
 from core.integrations.integration_bridge_service import (
-    FALCON_ENV,
+    UPSTREAM_ENV,
     base_of,
     launched_server,
 )
@@ -67,12 +67,6 @@ def _env_value(value) -> str:
     return str(value).lower() if isinstance(value, bool) else str(value)
 
 
-# falcon-mcp reads these. env_var_for stays CROWDSTRIKE_* so Helm, Compose and
-# env.example still resolve; a saved client id and base URL are copied here.
-# An empty base URL leaves the catalog's https://api.crowdstrike.com literal.
-_FALCON_ENV = FALCON_ENV
-
-
 def runner_env(server) -> Dict[str, str]:
     """The env block the runner starts ``server`` with, resolved here.
 
@@ -97,7 +91,7 @@ def runner_env(server) -> Dict[str, str]:
     base = getattr(server, "instance_of", None)
     if base:
         _instance_env(server.name, base, env)
-        return env
+        return _saved_aws_keys(env)
     for descriptor in iter_descriptors():
         if server.name not in descriptor.mcp_server_names:
             continue
@@ -113,11 +107,29 @@ def runner_env(server) -> Dict[str, str]:
         for field, value in fields.items():
             if value is not None and value != "":
                 env[env_var_for(descriptor.id, field)] = _env_value(value)
-        if descriptor.id == "crowdstrike":
-            for field, target in _FALCON_ENV.items():
-                value = fields.get(field)
-                if value is not None and value != "":
-                    env[target] = _env_value(value)
+        # Again under the names the upstream server reads (UPSTREAM_ENV).
+        for field, target in UPSTREAM_ENV.get(descriptor.id, {}).items():
+            value = fields.get(field)
+            if value is not None and value != "":
+                env[target] = _env_value(value)
+    return _saved_aws_keys(env)
+
+
+# Relative to the server's cwd, the repo root under the runner and as a stdio child.
+_SAVED_KEYS_PROFILE = "core/integrations/aws_security_hub/saved_keys.ini"
+
+
+def _saved_aws_keys(env: Dict[str, str]) -> Dict[str, str]:
+    """Keys only a card puts here (the backend's own are never forwarded) also get
+    a profile serving them: awslabs' server always names one, which the SDK
+    reads instead of AWS_ACCESS_KEY_ID. They win over a host profile, as in the SDK:
+    the credentials file is read first, so it is pointed at the key-free profile too."""
+    if env.get("AWS_ACCESS_KEY_ID") and env.get("AWS_SECRET_ACCESS_KEY"):
+        env.update(
+            AWS_CONFIG_FILE=_SAVED_KEYS_PROFILE,
+            AWS_SHARED_CREDENTIALS_FILE=_SAVED_KEYS_PROFILE,
+            AWS_PROFILE="default",
+        )
     return env
 
 
@@ -212,11 +224,19 @@ class RunnerServer:
         if response.status_code != 200:
             raise RunnerError(_detail(response))
 
+    @property
+    def mcp_url(self) -> str:
+        return f"{self.url}/servers/{self.name}/mcp"
+
     @asynccontextmanager
-    async def streams(self) -> AsyncIterator[tuple]:
+    async def streams(self, on_response=()) -> AsyncIterator[tuple]:
         from mcp.client.streamable_http import streamable_http_client
 
-        async with _http() as http, streamable_http_client(
-            f"{self.url}/servers/{self.name}/mcp", http_client=http
-        ) as (read, write):
-            yield read, write
+        async with _http() as http:
+            # Only this client: the PUT/DELETE clients carry no MCP session.
+            http.event_hooks = {**http.event_hooks, "response": list(on_response)}
+            async with streamable_http_client(self.mcp_url, http_client=http) as (
+                read,
+                write,
+            ):
+                yield read, write

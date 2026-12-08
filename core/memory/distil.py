@@ -26,7 +26,9 @@ it done when it is not.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -34,6 +36,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Iterable,
     List,
     Mapping,
     Optional,
@@ -671,7 +674,7 @@ def clear_failure(session: Session, key: FailureKey) -> None:
 
 def write_distil(
     session: Session, terminal: Terminal, payload: Mapping[str, Any]
-) -> Dict[str, int]:
+) -> Dict[str, Any]:
     """Map one payload to rows and write them, marker included.
 
     Everything here is one transaction the caller owns. A failure raises with
@@ -692,6 +695,7 @@ def write_distil(
     # belongs to the re-derive and not to the abort. The abort still takes a
     # marker: a marker records that the investigation was processed, not that it
     # was remembered, and without one this run comes back on every tick forever.
+    agent_keys: List[str] = []
     if str(payload.get("outcome") or "") == ABORTED:
         counts = {"sightings": 0, "verdicts": 0, "gaps": 0}
     else:
@@ -718,6 +722,10 @@ def write_distil(
             "verdicts": len(verdicts),
             "gaps": len(gaps),
         }
+        # The agents this hunt sighted, for the grant read after the writes.
+        agent_keys = sorted(
+            {s["entity_key"] for s in sightings if s["entity_key"].startswith("agent:")}
+        )
 
     write_marker(
         session,
@@ -728,7 +736,7 @@ def write_distil(
         concluded_at=concluded.concluded_at,
         origin=Origin(terminal.run_id, terminal.seq),
     )
-    return counts | {"derived": 1}
+    return counts | {"derived": 1, "agent_keys": agent_keys}
 
 
 def write_marker(
@@ -811,6 +819,7 @@ async def distil_once(limit: int = DEFAULT_BATCH) -> Dict[str, int]:
         "unreadable": 0,
         "failed": 0,
     }
+    sighted_agents: set = set()
 
     for terminal in candidates:
         key = FailureKey.of(terminal)
@@ -843,18 +852,332 @@ async def distil_once(limit: int = DEFAULT_BATCH) -> Dict[str, int]:
         written["investigations"] += counts["derived"]
         for name in ("sightings", "verdicts", "gaps"):
             written[name] += counts[name]
+        sighted_agents.update(counts.get("agent_keys") or ())
+
+    # After the writes and on every tick, so a Finding that failed to file is
+    # filed on a later one without reopening a marker. Never fails the tick.
+    try:
+        written["undeclared_agents"] = await asyncio.to_thread(raise_undeclared_agents)
+    except Exception:
+        logger.error("Distil could not raise undeclared agents", exc_info=True)
+        written["undeclared_agents"] = 0
+
+    # Only when a hunt this tick sighted an agent: no schedule of its own.
+    if sighted_agents:
+        try:
+            await read_agent_grants(sighted_agents)
+        except Exception:
+            logger.error("Distil could not read agent grants", exc_info=True)
+
+    # From held rows alone, on every tick, so a failed filing comes back.
+    try:
+        written["agent_grants"] = await asyncio.to_thread(raise_agent_grants)
+    except Exception:
+        logger.error("Distil could not raise agent grants", exc_info=True)
+        written["agent_grants"] = 0
 
     return written
 
 
+UNDECLARED_AGENT_SOURCE = "undeclared-agent"
+# How many hunts and source systems one Finding's body names.
+_UNDECLARED_EVIDENCE_CAP = 10
+
+# Kept hunt Sightings of ``agent:`` keys, read as the site's agents read reads
+# them: memory seen only through a restricted Case is left out.
+_AGENT_SIGHTINGS = """
+    SELECT s.entity_key, s.investigation_id, s.source_system, s.hit_count,
+           s.first_seen, s.last_seen, m.origin_run_id
+    FROM episodic_sightings AS s
+    LEFT JOIN episodic_distil_markers AS m
+           ON m.investigation_kind = s.investigation_kind
+          AND m.investigation_id = s.investigation_id
+    WHERE s.entity_key LIKE 'agent:%'
+      AND s.investigation_kind = 'hunt'
+      AND {offered}
+    ORDER BY s.entity_key, s.concluded_at, s.id
+"""
+
+
+def _undeclared_external_id(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def raise_undeclared_agents() -> int:
+    """File one ``undeclared-agent`` Finding per sighted agent the site does not
+    declare (#5661). Returns how many were filed.
+
+    Only when the applied site declares at least one agent: declaring one is
+    the operator opting in to "everything else is unsanctioned". Matching is
+    ``core.site``'s, the rule the Site card's agents read marks ``undeclared``
+    with. The ``(data_source, external_id)`` dedupe makes it once per agent,
+    ever, and filing again after a failure safe.
+    """
+    from core.ingestion.ingestion_service import IngestionService, _content_finding_id
+    from core.memory.offered import _OFFERED
+    from core.site import applied_site, declared, selector_matches
+    from core.storage.models import Finding
+
+    row = applied_site()
+    agents = (row.get("items") or {}).get("agents") or [] if declared(row) else []
+    selectors = [s for agent in agents for s in agent.get("selectors") or []]
+    if not selectors:
+        return 0
+
+    with unit_of_work() as session:
+        rows = session.execute(
+            text(_AGENT_SIGHTINGS.format(offered=_OFFERED.format(alias="s"))),
+            {"own_case": None},
+        ).all()
+        seen: Dict[str, List[Any]] = {}
+        for r in rows:
+            if not any(selector_matches(s, r.entity_key) for s in selectors):
+                seen.setdefault(r.entity_key, []).append(r)
+        if not seen:
+            return 0
+        ids = {_undeclared_external_id(k): k for k in seen}
+        filed = {
+            eid
+            for (eid,) in session.query(Finding.external_id).filter(
+                Finding.data_source == UNDECLARED_AGENT_SOURCE,
+                Finding.external_id.in_(list(ids)),
+            )
+        }
+    todo = [(eid, key) for eid, key in ids.items() if eid not in filed]
+    if not todo:
+        return 0
+
+    service = IngestionService()
+    count = 0
+    for external_id, key in todo:
+        name = key.partition(":")[2]
+        evidence = seen[key]
+        lines = [
+            f"Hunts saw AI agent {name!r} acting in the estate, and no agent the "
+            "site declares matches it.",
+            "",
+            "Evidence:",
+            *(
+                f"- hunt {e.investigation_id}"
+                + (f" (run {e.origin_run_id})" if e.origin_run_id else "")
+                + f": {e.hit_count} hit(s) in {e.source_system},"
+                f" {e.first_seen.isoformat()} to {e.last_seen.isoformat()}"
+                for e in evidence[:_UNDECLARED_EVIDENCE_CAP]
+            ),
+        ]
+        if len(evidence) > _UNDECLARED_EVIDENCE_CAP:
+            lines.append(f"- and {len(evidence) - _UNDECLARED_EVIDENCE_CAP} more")
+        lines += [
+            "",
+            "Declare it in the site's agents list if it is sanctioned, or close "
+            "its Case as a false positive (expected activity) so later hunts "
+            "recall that.",
+        ]
+        try:
+            ok = service.ingest_finding(
+                {
+                    "finding_id": _content_finding_id(
+                        f"{UNDECLARED_AGENT_SOURCE}:{external_id}"
+                    ),
+                    "external_id": external_id,
+                    "data_source": UNDECLARED_AGENT_SOURCE,
+                    "timestamp": min(e.first_seen for e in evidence).isoformat(),
+                    "severity": "medium",
+                    "title": f"Undeclared AI agent {name} acting in the estate",
+                    "description": "\n".join(lines),
+                    # The bare name: every reader prefixes it with entity_key.
+                    "entity_context": {"agents": [name]},
+                }
+            )
+        except Exception:  # noqa: BLE001 - retried next tick
+            logger.error("Distil could not file %s", key, exc_info=True)
+            continue
+        if ok:
+            count += 1
+            logger.info("Distil raised undeclared agent %s", key)
+        else:
+            logger.error("Distil could not file %s; retrying next tick", key)
+    return count
+
+
+async def read_agent_grants(agent_keys: Iterable[str]) -> int:
+    """Read the literal ``user:`` identities of the declared agents a hunt this
+    tick sighted (#5808), with one caseless ``entity_facts.read_keys``. That read
+    holds the limits, tool-class checks and trail. Returns the keys read."""
+    from core.integrations import entity_facts
+    from core.site import applied_site, declared, selector_matches
+
+    row = await asyncio.to_thread(applied_site)
+    agents = (row.get("items") or {}).get("agents") or [] if declared(row) else []
+    keys = sorted(
+        {
+            i
+            for a in agents
+            if any(
+                selector_matches(s, k)
+                for s in a.get("selectors") or []
+                for k in agent_keys
+            )
+            for i in a.get("identities") or []
+            if i.startswith("user:") and "*" not in i
+        }
+    )
+    if not keys:
+        return 0
+    read = await entity_facts.read_keys(keys)
+    if read.dropped:
+        logger.warning(
+            "Distil agent grant read dropped %d identities past max_keys",
+            read.dropped,
+        )
+    return len(read.keys)
+
+
+AGENT_GRANT_SOURCE = "agent-grant"
+_CONSENTER = re.compile(r"\(([^()]+)\)\s*$")
+
+
+def _agent_grant_external_id(name: str, grant: str) -> str:
+    return hashlib.sha256(f"{name}\n{grant}".encode()).hexdigest()
+
+
+def _grant_severity(grant: str, field: str) -> str:
+    """``high`` when the grant's resource, or a delegated grant's consenting
+    user, names a declared crown jewel (exact selectors only), else ``medium``."""
+    from core.site import crown_jewel
+
+    values = [grant.partition(": ")[0].strip()]
+    m = _CONSENTER.search(grant)
+    if "delegated" in field.lower() and m and m.group(1).strip().lower() != "admin":
+        values.append(m.group(1).strip())
+    return "high" if crown_jewel(values, exact=True) else "medium"
+
+
+def raise_agent_grants() -> int:
+    """File one ``agent-grant`` Finding per grant a sighted declared agent holds
+    and its ``grants`` do not list (#5808). Returns how many were filed.
+
+    From held rows only: ``core.site._grant_reach`` reads them and applies
+    ``grant_differences``, the comparison the Site card shows. An agent with no
+    ``grants`` field compares nothing; *declared, not granted* never files. The
+    ``(data_source, external_id)`` dedupe makes it once per agent and grant.
+    """
+    from core.ingestion.ingestion_service import IngestionService, _content_finding_id
+    from core.memory.offered import _OFFERED
+    from core.site import SEEN, _grant_reach, applied_site, declared, selector_matches
+    from core.storage.models import Finding
+
+    row = applied_site()
+    items = (row.get("items") or {}).get("agents") or [] if declared(row) else []
+    # Copies: _grant_reach writes into them, and the applied row is cached.
+    agents = [dict(a) for a in items if a.get("grants") is not None]
+    if not agents:
+        return 0
+
+    with unit_of_work() as session:
+        rows = session.execute(
+            text(_AGENT_SIGHTINGS.format(offered=_OFFERED.format(alias="s"))),
+            {"own_case": None},
+        ).all()
+    seen: Dict[str, List[Any]] = {}
+    for agent in agents:
+        selectors = agent.get("selectors") or []
+        hits = [
+            r for r in rows if any(selector_matches(s, r.entity_key) for s in selectors)
+        ]
+        if hits:
+            agent["state"] = SEEN
+            seen[agent["name"]] = hits
+    agents = [a for a in agents if a["name"] in seen]
+    if not agents:
+        return 0
+    _grant_reach(agents)
+
+    todo: Dict[str, Tuple[Dict[str, Any], Dict[str, Any], str]] = {}
+    for agent in agents:
+        for entry in agent.get("reach") or []:
+            for grant in entry.get("granted_not_declared") or []:
+                eid = _agent_grant_external_id(agent["name"], grant)
+                todo.setdefault(eid, (agent, entry, grant))
+    if not todo:
+        return 0
+    with unit_of_work() as session:
+        filed = {
+            eid
+            for (eid,) in session.query(Finding.external_id).filter(
+                Finding.data_source == AGENT_GRANT_SOURCE,
+                Finding.external_id.in_(list(todo)),
+            )
+        }
+
+    service = IngestionService()
+    count = 0
+    for external_id, (agent, entry, grant) in todo.items():
+        if external_id in filed:
+            continue
+        name = agent["name"]
+        hits = seen[name]
+        latest = max(hits, key=lambda r: r.last_seen)
+        held = (entry.get("held_by") or {}).get(grant) or {}
+        holders = held.get("identities") or entry.get("identities") or []
+        lines = [
+            f"Declared AI agent {name!r} holds {grant!r}, which its declared "
+            "grants do not list.",
+            "",
+            f"- grant: {grant}",
+            f"- held by: {', '.join(holders)}",
+            f"- read from: {entry['label']} ({entry['source']}),"
+            f" fetched {entry.get('fetched_at')} UTC",
+            f"- last sighted by hunt {latest.investigation_id}"
+            + (f" (run {latest.origin_run_id})" if latest.origin_run_id else "")
+            + f" in {latest.source_system}, {latest.last_seen.isoformat()}",
+            f"- declared at {agent.get('file')}:{agent.get('line')}",
+            "",
+            "Add the grant to the declaration's grants if it is sanctioned, close "
+            "its Case as a false positive (expected activity) so later hunts "
+            "recall that, or remove the grant in the identity provider.",
+        ]
+        try:
+            ok = service.ingest_finding(
+                {
+                    "finding_id": _content_finding_id(
+                        f"{AGENT_GRANT_SOURCE}:{external_id}"
+                    ),
+                    "external_id": external_id,
+                    "data_source": AGENT_GRANT_SOURCE,
+                    "timestamp": latest.last_seen.isoformat(),
+                    "severity": _grant_severity(grant, held.get("field") or ""),
+                    "title": f"AI agent {name} holds undeclared grant {grant}",
+                    "description": "\n".join(lines),
+                    # The bare sighted names, as raise_undeclared_agents files them.
+                    "entity_context": {
+                        "agents": sorted({r.entity_key.partition(":")[2] for r in hits})
+                    },
+                }
+            )
+        except Exception:  # noqa: BLE001 - retried next tick
+            logger.error(
+                "Distil could not file grant %s of %s", grant, name, exc_info=True
+            )
+            continue
+        if ok:
+            count += 1
+            logger.info("Distil raised grant %s of agent %s", grant, name)
+        else:
+            logger.error(
+                "Distil could not file grant %s of %s; retrying next tick", grant, name
+            )
+    return count
+
+
 async def write_with_retry(
     key: FailureKey,
-    write: Callable[[], Dict[str, int]],
+    write: Callable[[], Dict[str, Any]],
     refusal: Type[Exception],
     written: Dict[str, int],
     *,
     version: int,
-) -> Optional[Dict[str, int]]:
+) -> Optional[Dict[str, Any]]:
     """One investigation's write, off the loop and retried once. None if it did
     not land.
 
@@ -955,7 +1278,7 @@ def _pending_in_own_session(limit: int) -> List[Terminal]:
 
 def _write_in_own_session(
     terminal: Terminal, payload: Mapping[str, Any]
-) -> Dict[str, int]:
+) -> Dict[str, Any]:
     with unit_of_work() as session:
         return write_distil(session, terminal, payload)
 
@@ -974,6 +1297,9 @@ __all__: Sequence[str] = (
     "clear_investigation",
     "distil_once",
     "pending",
+    "raise_agent_grants",
+    "raise_undeclared_agents",
+    "read_agent_grants",
     "record_failure",
     "write_distil",
     "write_marker",

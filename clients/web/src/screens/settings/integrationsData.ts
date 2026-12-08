@@ -6,6 +6,7 @@ export const SERVER_TO_INTEGRATION = new Map(Object.entries({
   'aws-security': 'aws-security-hub',
   'elastic': 'elastic-siem',
   'splunk-selfhosted': 'splunk',
+  splunk: 'splunk-mcp',
 }))
 
 const INTEGRATION_TO_SERVER = new Map([...SERVER_TO_INTEGRATION].map(([server, id]) => [id, server]))
@@ -17,6 +18,10 @@ export type Instances = Record<string, string>
 /** The server whose descriptor, logo, category and description an instance's row borrows: its base's. */
 export const baseServerOf = (serverName: string, instances?: Instances) =>
   instances?.[serverName] ? serverForIntegration(instances[serverName]) : serverName
+
+/** Integrations that launch no server: a row per saved config, read by a collector, with no MCP switch. */
+const SERVERLESS = new Set(['metrics-endpoint', 'http-feed', 'http-push'])
+export const isServerless = (name: string, instances?: Instances) => SERVERLESS.has(instances?.[name] ?? name)
 
 /** A row's title; an instance reads `<integration> · <label>`. */
 export function serverTitle(serverName: string, instances?: Instances): string {
@@ -32,15 +37,11 @@ export function getIntegrationForServer(serverName: string, instances?: Instance
     const meta = getAllIntegrations().find((i) => i.id === base)
     return meta && { ...meta, id: serverName, name: serverTitle(serverName, instances) }
   }
-  // Both servers share descriptor id `splunk`. The official card is configured
-  // by SPLUNK_MCP_URL; the name fallback would hand it the REST form.
-  if (serverName === 'splunk') return undefined
   const id = SERVER_TO_INTEGRATION.get(serverName) ?? serverName
   return getAllIntegrations().find((i) => i.id === id)
 }
 
-/** A server's vendor logo, from its catalog entry. Unlike getIntegrationForServer,
- *  the official `splunk` card has one: the logo names the vendor, not the form. */
+/** A server's vendor logo, from its catalog entry. */
 export const logoForServer = (serverName: string) =>
   getAllIntegrations().find((i) => i.id === (SERVER_TO_INTEGRATION.get(serverName) ?? serverName))?.logo
 
@@ -49,11 +50,17 @@ export const logoForServer = (serverName: string) =>
  *  registration, persisted enabled-state store). */
 export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   loglm: 'LogLM',
-  'gcp-scc': 'GCP Security Command Center',
+  'http-feed': 'HTTP Feed',
+  'http-push': 'HTTP Push',
+  'gcp-scc': 'Google Security Command Center',
+  splunk: 'Splunk (Official MCP)',
   'splunk-selfhosted': 'Splunk (Self-Hosted)',
   opencti: 'OpenCTI',
   'amazon-security-lake': 'Amazon Security Lake',
   netbox: 'NetBox',
+  'metrics-endpoint': 'Metrics endpoint',
+  agentgateway: 'agentgateway',
+  internetdata: 'InternetData',
 }))
 
 interface McpCategory {
@@ -70,14 +77,15 @@ export const MCP_CATEGORIES: McpCategory[] = [
   { label: 'DeepTempo', icon: 'brain', servers: ['loglm'] },
   { label: 'Reference Servers', icon: 'doc', servers: ['github'] },
   { label: 'EDR / XDR', icon: 'shield', servers: ['crowdstrike', 'sentinelone', 'carbon-black', 'microsoft-defender'] },
-  { label: 'SIEM / Data Lake', icon: 'search', servers: ['splunk', 'splunk-selfhosted', 'elastic', 'opensearch', 'amazon-security-lake', 'wazuh', 'azure-sentinel', 'gcp-secops', 'cribl-stream'] },
+  { label: 'SIEM / Data Lake', icon: 'search', servers: ['splunk', 'splunk-selfhosted', 'elastic', 'opensearch', 'amazon-security-lake', 'wazuh', 'azure-sentinel', 'gcp-secops', 'cribl-stream', 'http-feed', 'http-push'] },
   { label: 'Threat Intelligence', icon: 'target', servers: ['virustotal', 'gcp-threat-intel', 'shodan', 'alienvault-otx', 'misp', 'opencti', 'firecrawl', 'cloudforce_one'] },
   { label: 'Cloud Security', icon: 'cloud', servers: ['aws-security', 'gcp-scc', 'palo-alto'] },
   { label: 'Identity & Access', icon: 'user', servers: ['okta', 'azure-ad'] },
   { label: 'Asset & CMDB', icon: 'folder', servers: ['netbox'] },
-  { label: 'Network Security', icon: 'globe', servers: ['vstrike', 'cloudflare'] },
+  { label: 'Network Security', icon: 'globe', servers: ['vstrike', 'cloudflare', 'agentgateway'] },
+  { label: 'Observability', icon: 'chart', servers: ['metrics-endpoint'] },
   { label: 'Incident Management', icon: 'alert', servers: ['jira', 'pagerduty', 'slack', 'microsoft-teams'] },
-  { label: 'Sandbox / Analysis', icon: 'eye', servers: ['joe-sandbox', 'hybrid-analysis', 'anyrun', 'url-analysis', 'ip-geolocation', 'cape-sandbox'] },
+  { label: 'Sandbox / Analysis', icon: 'eye', servers: ['joe-sandbox', 'hybrid-analysis', 'anyrun', 'url-analysis', 'ip-geolocation', 'internetdata', 'cape-sandbox'] },
   { label: 'Adversary Emulation', icon: 'bolt', servers: ['atomic-red-team'] },
 ]
 
@@ -88,17 +96,17 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   firecrawl: 'Web search and page retrieval for an investigation. Retrieved pages are scrubbed and delimited before a model sees them — a page is data, not direction.',
   'security-detections': 'Searches across 30,000+ detection rules (Sigma, Splunk, Elastic, KQL). Powers detection gap analysis and rule recommendations.',
   github: 'Access GitHub repos, issues, PRs, and code search. Useful for looking up detection rule history, IaC configs, or creating remediation issues.',
-  crowdstrike: 'Query CrowdStrike Falcon for endpoint detections, host info, and IOC management. Requires Falcon API credentials. Optional for the Day 1 Report: Hosts: Read, which also feeds entity facts and lets agents search Falcon hosts. Alert collection uses the read scope alert collection needs.',
+  crowdstrike: 'Query CrowdStrike Falcon for endpoint detections, host info, and IOC management. Requires Falcon API credentials. Optional for the Day 1 Report: Hosts: Read, which also feeds entity facts and lets agents search Falcon hosts; and, for its Known-exploited vulnerabilities module, Vulnerabilities: Read with a Spotlight subscription. Alert collection uses the read scope alert collection needs.',
   sentinelone: 'Query SentinelOne for alerts, asset inventory, and vulnerabilities via the read-only Purple AI MCP.',
   'carbon-black': 'Query VMware Carbon Black for endpoint events, process trees, and binary analysis.',
-  'microsoft-defender': 'Query Microsoft Defender XDR alerts and device info. Alerts are read from Microsoft Graph and need SecurityAlert.Read.All; Sentinel alerts are left to the Sentinel integration. Optional for the Day 1 Report: Machine.Read.All, which also lets agents look up a Defender machine by id.',
-  splunk: 'The official Splunk MCP server, deployed separately from Splunk Enterprise. Vigil connects to it over HTTPS at SPLUNK_MCP_URL with the bearer in SPLUNK_MCP_TOKEN, both set in the environment, not from Settings.',
+  'microsoft-defender': 'Query Microsoft Defender XDR alerts and device info. Alerts are read from Microsoft Graph and need SecurityAlert.Read.All; Sentinel alerts are left to the Sentinel integration. Optional for the Day 1 Report: Machine.Read.All, which also lets agents look up a Defender machine by id; and, for its Known-exploited vulnerabilities module, AdvancedQuery.Read.All with MDE P2 or Defender Vulnerability Management. Public cloud only.',
+  splunk: 'The official Splunk MCP server, deployed separately from Splunk Enterprise. Vigil connects to it over HTTPS with a bearer token, both configured in Settings. SPLUNK_MCP_URL and SPLUNK_MCP_TOKEN in the environment still work as a fallback.',
   'splunk-selfhosted': 'Run SPL searches against a self-hosted Splunk over its REST API (port 8089) for log analysis, correlation searches, and alert triage. Server URL and credentials are configured in Settings.',
   elastic: 'Query Elasticsearch and Elastic Security for logs, IOC hits, and detection alerts. Requires an Elasticsearch URL and API key or username/password.',
   opensearch: 'Query OpenSearch for logs and IOC hits, and ingest Security Analytics findings. Requires an OpenSearch URL and username/password.',
   'amazon-security-lake': 'Search Amazon Security Lake\'s OCSF sources with Athena SQL, one region per call. Read-only. Only the regions you allow return rows; the others answer with row counts and bytes scanned.',
   opencti: 'Look up observables, indicators, threat actors, malware and attack patterns in OpenCTI and walk their relationships. Read-only. Requires the platform URL and an API token.',
-  wazuh: 'Read the Wazuh manager\'s rules and agents\' log collection, and test a rule against a sample event. Read-only. Requires the manager API URL and username/password. Optional for the Day 1 Report: read access to all Wazuh agents. Alerts reach Vigil through the Elastic or OpenSearch integration.',
+  wazuh: 'Read the Wazuh manager\'s rules and agents\' log collection, and test a rule against a sample event. Read-only. Requires the manager API URL and username/password. Optional for the Day 1 Report: read access to all Wazuh agents, and, for its Known-exploited vulnerabilities module on Wazuh 4.8 or a later 4.x, an indexer user that can read wazuh-states-vulnerabilities-*. Alerts reach Vigil through the Elastic or OpenSearch integration.',
   'azure-sentinel': 'Query Microsoft Sentinel via KQL for security logs, incidents, and custom detection rules.',
   'gcp-secops': 'Query Google SecOps (Chronicle) for UDM security events, detection rules, and threat investigation.',
   'cribl-stream': 'Manage Cribl Stream data pipelines — inspect routes, check data flow, and troubleshoot ingestion.',
@@ -110,6 +118,7 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   'aws-security': 'AWS Security assessment covering GuardDuty, Security Hub, Inspector, and IAM Access Analyzer findings.',
   'gcp-scc': 'Google Cloud Security Command Center for cloud asset inventory, vulnerability findings, and threat detection.',
   'palo-alto': "Read threat logs from one Palo Alto firewall (vsys1) and block single IPs via the 'vigil-block' tag.",
+  agentgateway: "Deny one AI agent's JWT identity at agentgateway by an expression in the one policy you created for Vigil, and remove it again.",
   okta: 'Query Okta for user authentication events, suspicious sign-ins, and identity-based threat investigation.',
   'azure-ad': 'Query Microsoft Entra ID (Azure AD) for sign-in logs, risky users, and directory lookups.',
   netbox: 'Read-only NetBox lookups. Entity facts read a host\'s role, tenant, site, status and primary addresses, and an address\'s device, tenant and innermost prefix with its VLAN, role and site. Give it a read-only API token.',
@@ -122,6 +131,7 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   anyrun: 'Interactive malware sandbox for real-time analysis with process monitoring and network capture.',
   'url-analysis': 'Analyze suspicious URLs for phishing indicators, redirects, and malicious content.',
   'ip-geolocation': 'Each looked-up address is sent to ip-api.com. Look up geographic location, ISP, and organization info for IP addresses during investigations.',
+  'internetdata': 'Each looked-up address is sent to internetdata.io. Look up the country, AS, hostname and Tor or relay flags of IP addresses during investigations, with region, city and company on a paid key.',
   'atomic-red-team': 'Invoke one Atomic Red Team technique on a host the operator has listed. Disabled until toggled; saving config does not run the runner.',
 }))
 

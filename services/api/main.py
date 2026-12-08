@@ -52,6 +52,7 @@ from core.auth.bootstrap_code import announce_setup_code
 from core.auth.key_ring import adopt_when_ready
 from core.auth.medic_notices import register as register_medic_notices
 from core.cases.indicator_notices import register as register_indicator_notices
+from core.kev import register as register_kev_notice
 from core.platform.monitoring import (
     get_metrics_response,
     init_sentry,
@@ -106,14 +107,17 @@ async def lifespan(app: FastAPI):
     await _startup(app)
     from mcp.server.transport_security import TransportSecuritySettings
 
+    from services.api import skill_sweep
     from services.daemon.gaps import start_gaps_run
     from tools.mcp.vigil import mcp as vigil_mcp
-    from tools.mcp.vigil import serve_day1_runs, serve_gaps_runs
+    from tools.mcp.vigil import serve_agent_builder, serve_day1_runs, serve_gaps_runs
 
     # start_gaps_run on /mcp queues through the daemon's intake, which tools/ can't import.
     serve_gaps_runs(start_gaps_run)
     # start_day1_report builds the report from this process's health.
     serve_day1_runs(app.state.process_health)
+    # Building an agent on /mcp checks against this registry and wakes the skill sweep.
+    serve_agent_builder(app.state.mcp_registry, skill_sweep.request)
 
     # Stateless: no MCP session lives in a process's memory, so a client's
     # requests may land on any worker or replica. Nothing needs a session --
@@ -261,6 +265,7 @@ token_policy.register()
 token_unused.register()
 key_age.register()
 break_glass.register()
+register_kev_notice()
 register_medic_notices()
 register_indicator_notices()
 register_ceiling_cap()
@@ -742,6 +747,14 @@ async def _startup(app: FastAPI):
 
         app.state.opencti_facts_task = asyncio.create_task(opencti_facts())
 
+        from services.api.kev import run as kev_pass
+
+        app.state.kev_task = asyncio.create_task(kev_pass())
+
+        from services.api.metrics_facts import run as metrics_facts
+
+        app.state.metrics_facts_task = asyncio.create_task(metrics_facts())
+
         from services.api.skill_sweep import run as skill_sweeper
 
         app.state.skill_sweep_task = asyncio.create_task(skill_sweeper())
@@ -801,6 +814,8 @@ async def _stop_setup_code(app) -> None:
         "readiness_task",
         "capped_recheck_task",
         "opencti_facts_task",
+        "kev_task",
+        "metrics_facts_task",
         "skill_sweep_task",
         "token_sweep_task",
         "sources_task",
@@ -1257,7 +1272,11 @@ if frontend_build_dir.exists() and (frontend_build_dir / "index.html").exists():
         if exc.status_code == 404 and serves_the_app_shell(
             request.url.path, request.method, _CONTEXT_PATH
         ):
-            return HTMLResponse(_get_index_html())
+            # no-cache: a reload must revalidate, or it can reuse an old build's
+            # index.html whose hashed /assets chunks a redeploy has removed
+            return HTMLResponse(
+                _get_index_html(), headers={"Cache-Control": "no-cache"}
+            )
         return await http_exception_handler(request, exc)
 
 

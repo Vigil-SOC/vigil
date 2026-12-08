@@ -58,6 +58,8 @@ class AgentProfile:
     # Custom agents only: the operator manifest a run of this agent loads (#4023).
     # Built-ins leave it None; phase tools and the skills column branch on it.
     manifest: Optional[str] = None
+    # Custom agents only: the version number of that manifest, from the same row.
+    version: Optional[int] = None
 
 
 # Read once per process, in AgentId order (the Agents list's order).

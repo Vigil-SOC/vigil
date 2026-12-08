@@ -334,22 +334,32 @@ class MCPService:
         A declared source's URL is literal, and its headers fill ``{{field}}``
         from its own credentials (``SOURCE_<NAME>_<FIELD>``) the same way.
         """
+
+        def clean(value: str, what: str) -> str:
+            value = value.strip()
+            # Never into a header or URL (h11 would echo it in its error). The
+            # message names only the field, never the value.
+            if any(ord(c) < 32 or ord(c) == 127 for c in value):
+                raise ValueError(f"{what} holds control characters")
+            return value
+
         if server.source:
             from core.sources import TEMPLATE, credential_key
 
             def credential(field: str) -> str:
-                value = (get_secret(credential_key(server.name, field)) or "").strip()
-                # Never into a header (h11 would echo it in its error).
-                if any(ord(c) < 32 or ord(c) == 127 for c in value):
-                    raise ValueError(f"credential {field} holds control characters")
-                return value
+                value = get_secret(credential_key(server.name, field)) or ""
+                return clean(value, f"credential {field}")
 
             def fill(value: str) -> str:
                 return TEMPLATE.sub(lambda m: credential(m.group(1)), value)
 
             return server.url or "", {k: fill(v) for k, v in server.headers.items()}
-        return self._substitute_env_vars(server.url or "", {}), {
-            k: self._substitute_env_vars(v, {}) for k, v in server.headers.items()
+        # A catalog entry's ${VAR} values (a token saved in Settings, or an
+        # environment variable with a trailing newline) get the same check.
+        url = clean(self._substitute_env_vars(server.url or "", {}), "url")
+        return url, {
+            k: clean(self._substitute_env_vars(v, {}), f"header {k}")
+            for k, v in server.headers.items()
         }
 
     def reload_server_configs(self) -> None:
@@ -523,6 +533,7 @@ class MCPService:
             instance_renames,
             instances_allowed,
             launched_server,
+            serverless,
         )
 
         reader = getattr(self._integration_bridge, "instances", None)
@@ -532,7 +543,10 @@ class MCPService:
             logger.warning("Integration instances not read: %s", exc)
             saved = {}
         merged: Dict[str, MCPServer] = {}
+        rowless = frozenset(n for n, base in saved.items() if serverless(base))
         for name, base in saved.items():
+            if name in rowless:
+                continue  # launches nothing: its collector reads the config row
             # The base entry is the descriptor's launched server, not its id.
             entry = raw_entries.get(launched_server(base) or "")
             if name in catalog or entry is None or not instances_allowed(base)[0]:
@@ -542,7 +556,7 @@ class MCPService:
                 name, entry, python_exe_str, renames=instance_renames(name)
             )
             merged[name] = MCPServer(**config, instance_of=base)
-        MCPService._instances = frozenset(merged)
+        MCPService._instances = frozenset(merged) | rowless
         return merged
 
     def _merge_sources(

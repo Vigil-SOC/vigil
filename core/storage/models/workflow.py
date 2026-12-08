@@ -465,5 +465,24 @@ class CustomAgent(Base):
         onupdate=utcnow,
         server_default=text("now()"),
     )
+    # The current version's number in custom_agent_versions; null before the first save.
+    version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
     __table_args__ = (Index("idx_custom_agents_updated_at", "updated_at"),)
+
+
+class CustomAgentVersion(Base):
+    """Every saved file of a custom agent, by number (#5936). No foreign key to
+    custom_agents: versions outlive a delete, and a re-save of the id keeps counting."""
+
+    __tablename__ = "custom_agent_versions"
+
+    agent_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    manifest: Mapped[str] = mapped_column(Text, nullable=False)
+    # The agent's updated_at for this save: the stale-save token names one version.
+    saved_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # A user id; empty for a version the upgrade could not attribute.
+    saved_by: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # console, api or mcp; empty when not known.
+    saved_via: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

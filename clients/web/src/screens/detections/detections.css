@@ -430,7 +430,10 @@
 .de-cov-tacmenu-list label:hover { background: var(--bg1); }
 .de-cov-tacmenu-list input { accent-color: var(--ac); margin: 0; }
 @media (max-width: 900px) {
-  .de-cov-tacmenu { display: block; }
+  /* The list hangs from the lens row's left edge, not the button's, so it stays on screen. */
+  .de-cov-lens { position: relative; }
+  .de-cov-tacmenu { display: block; position: static; }
+  .de-cov-tacmenu-list { width: min(240px, 100%); }
   .de-cov-tactics { display: none; }
 }
 /* By layer: layers down, techniques across under their tactics; state by colour and glyph, marks as glyphs. */

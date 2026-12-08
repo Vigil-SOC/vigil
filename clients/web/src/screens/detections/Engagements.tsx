@@ -417,7 +417,7 @@ function SetAsideSteps({ aside }: { aside: EngagementResult['set_aside'] }) {
       <ul className="de-lay-runs">
         {shown.map((st) => (
           <li key={st.key}>
-            <span className="x1-mono">{st.technique_id ?? 'no technique'}</span>{st.hostname ? ` on ${st.hostname}` : ''}{st.address ? ` (${st.address})` : ''}: {st.reason}
+            <span className="x1-mono">{st.technique_id ?? 'no technique'}</span>{st.hostname ? ` on ${st.hostname}` : ''}{st.address ? ` (${st.address})` : ''}{st.subject ? ` against ${st.subject}` : ''}: {st.reason}
           </li>
         ))}
       </ul>
@@ -459,12 +459,12 @@ function Steps({ s, verdict, onVerdict, onOffset }: {
         : (
           <div className="de-eng-wrap">
             <table className="de-eng-table" aria-label="Steps">
-              <thead><tr><th>Technique</th><th>Host or address</th><th>Started (UTC)</th><th>Campaign</th><th>Verdict</th><th>Citations</th></tr></thead>
+              <thead><tr><th>Technique</th><th>Host, address or subject</th><th>Started (UTC)</th><th>Campaign</th><th>Verdict</th><th>Citations</th></tr></thead>
               <tbody>
                 {s.page.map((st) => (
                   <tr key={st.key}>
                     <td className="x1-mono">{st.technique_id ?? <span className="x1-muted" title={st.technique_coverage}>no technique</span>}</td>
-                    <td className="x1-mono">{[st.hostname, st.address].filter(Boolean).join(' · ') || '—'}</td>
+                    <td className="x1-mono">{[st.hostname, st.address, st.subject].filter(Boolean).join(' · ') || '—'}</td>
                     <td className="x1-mono">{when(st.started_at)}</td>
                     <td className="x1-mono">{st.campaign ?? '—'}</td>
                     <td className={`de-eng-v ${st.verdict ?? ''}`}>

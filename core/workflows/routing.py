@@ -5,7 +5,7 @@ derives each row's ``triggers`` from them, so the listing cannot drift from the
 code that actually starts a run.
 """
 
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 # Where triage lands when nothing else fits, or when the routed workflow is off.
 FALLBACK_WORKFLOW = "incident-response"
@@ -22,6 +22,14 @@ DETECTION_GAPS_WORKFLOW = "agent-run-mitre_analyst"
 EMULATE_WORKFLOW = DETECTION_GAPS_WORKFLOW
 # Run beside every admitted finding, executing nothing.
 SHADOW_WORKFLOW_ID = "shadow-adjudication"
+
+
+def is_critical_or_containment(finding: Dict[str, Any]) -> bool:
+    """Critical, or recommends isolate or block: incident-response's unless a
+    custom agent's route opts in with ``take_critical``."""
+    severity = (finding.get("severity") or "").lower()
+    recommended = (finding.get("recommended_action") or "").lower()
+    return recommended in ("isolate", "block") or severity == "critical"
 
 
 def triggers_for(workflow_id: str) -> List[str]:

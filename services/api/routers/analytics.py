@@ -10,9 +10,11 @@ This module exposes analytics data including:
 
 import asyncio
 import logging
-from typing import Any, Dict
+from datetime import datetime
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Query
+from fastapi.concurrency import run_in_threadpool
 
 from core.auth.permissions import permission_gate
 from core.reporting.ai_insights_service import AIInsightsService
@@ -23,6 +25,7 @@ from core.reporting.analytics_service import (
     get_agent_agreement,
     get_attack_time_heatmap,
     get_cost_breakdown,
+    get_cost_calls,
     get_mitre_technique_distribution,
     get_severity_distribution,
     get_time_series_data,
@@ -44,8 +47,23 @@ ROUTER_META = RouterMeta(
 ai_insights_service = AIInsightsService()
 
 
+@router.get("/analytics/agreement")
+def get_analytics_agreement(
+    time_range: str = Query("7d", pattern="^(24h|7d|30d|all)$"),
+    *,
+    db: UnitOfWorkSession,
+) -> Dict[str, Any]:
+    """The agent_agreement block of GET /analytics, alone.
+
+    For the screens that read only this block, so they do not pay for the
+    findings aggregations.
+    """
+    start_time, end_time = get_time_range(time_range)
+    return get_agent_agreement(db, start_time, end_time)
+
+
 @router.get("/analytics")
-async def get_analytics(
+def get_analytics(
     time_range: str = Query("7d", pattern="^(24h|7d|30d|all)$"),
     *,
     db: UnitOfWorkSession,
@@ -67,28 +85,28 @@ async def get_analytics(
     prev_start = start_time - period_duration
 
     # Calculate key metrics
-    metrics = await calculate_metrics(db, start_time, end_time, prev_start, start_time)
+    metrics = calculate_metrics(db, start_time, end_time, prev_start, start_time)
 
     # Get time series data
-    time_series = await get_time_series_data(db, start_time, end_time, time_range)
+    time_series = get_time_series_data(db, start_time, end_time, time_range)
 
     # Get severity distribution
-    severity_dist = await get_severity_distribution(db, start_time, end_time)
+    severity_dist = get_severity_distribution(db, start_time, end_time)
 
     # Get top sources
-    top_sources = await get_top_alert_sources(db, start_time, end_time)
+    top_sources = get_top_alert_sources(db, start_time, end_time)
 
     # Get affected entities/devices
-    affected_entities = await get_affected_entities(db, start_time, end_time)
+    affected_entities = get_affected_entities(db, start_time, end_time)
 
     # Get attack time heatmap
-    attack_heatmap = await get_attack_time_heatmap(db, start_time, end_time)
+    attack_heatmap = get_attack_time_heatmap(db, start_time, end_time)
 
     # Get MITRE technique distribution
-    mitre_techniques = await get_mitre_technique_distribution(db, start_time, end_time)
+    mitre_techniques = get_mitre_technique_distribution(db, start_time, end_time)
 
     # The investigation's verdict against the closure, for closures in the window
-    agent_agreement = await get_agent_agreement(db, start_time, end_time)
+    agent_agreement = get_agent_agreement(db, start_time, end_time)
 
     # NOTE: AI insights are intentionally NOT generated here — they are
     # served from an in-memory cache via GET /analytics/insights so this
@@ -103,6 +121,10 @@ async def get_analytics(
         "mitreTechniques": mitre_techniques,
         "agent_agreement": agent_agreement,
     }
+
+
+# Time ranges whose insights inputs are being collected right now.
+_COLLECTING: set[str] = set()
 
 
 @router.get("/analytics/insights")
@@ -120,13 +142,20 @@ async def get_analytics_insights(
     """
     cached = ai_insights_service.get_cached_insights(time_range)
 
+    if time_range in _COLLECTING:
+        cached["generating"] = True
     should_refresh = (
         cached["generated_at"] is None or cached["is_stale"]
     ) and not cached["generating"]
 
     if should_refresh:
+        # The collection no longer holds the event loop, so a second request for
+        # the range can arrive while it runs; without this it would collect too.
+        _COLLECTING.add(time_range)
         try:
-            metrics, time_series = await collect_insights_inputs(db, time_range)
+            metrics, time_series = await run_in_threadpool(
+                collect_insights_inputs, db, time_range
+            )
             asyncio.create_task(
                 ai_insights_service.trigger_regeneration(
                     metrics=metrics,
@@ -137,6 +166,8 @@ async def get_analytics_insights(
             cached["generating"] = True
         except Exception as e:
             logger.warning(f"Could not schedule insights regeneration: {e}")
+        finally:
+            _COLLECTING.discard(time_range)
 
     return cached
 
@@ -147,14 +178,39 @@ async def get_analytics_insights(
 
 
 @router.get("/analytics/cost")
-async def get_cost_analytics(
+def get_cost_analytics(
     time_range: str = Query("7d", pattern="^(24h|7d|30d|all)$"),
+    start: Optional[datetime] = Query(None),
+    end: Optional[datetime] = Query(None),
     *,
     db: UnitOfWorkSession,
 ) -> Dict[str, Any]:
-    """Return LLM cost + token breakdown for the given window.
+    """Spend over every model call in the window (#5905).
 
-    Totals and a per-model grouping of `LLMInteractionLog` rows. Cache hit
-    rate is cached-input / total-input across the window.
+    Agent-run spend from the ledger plus the router's per-call rows: totals, by
+    model, by caller, and cost, failed calls and per-request time over the window.
+    ``start``/``end`` override ``time_range``.
     """
-    return await get_cost_breakdown(db, time_range)
+    return get_cost_breakdown(db, time_range, start, end)
+
+
+@router.get("/analytics/cost/calls")
+def get_cost_calls_list(
+    time_range: str = Query("7d", pattern="^(24h|7d|30d|all)$"),
+    start: Optional[datetime] = Query(None),
+    end: Optional[datetime] = Query(None),
+    caller: Optional[str] = Query(None, max_length=120),
+    source: Optional[str] = Query(None, pattern="^(run|call)$"),
+    outcome: Optional[str] = Query(None, pattern="^(ok|failed|stopped|not_recorded)$"),
+    model: Optional[str] = Query(None, max_length=200),
+    limit: int = Query(50, ge=1, le=200),
+    *,
+    db: UnitOfWorkSession,
+) -> Dict[str, Any]:
+    """The newest model calls in the window: their facts, error and requests.
+
+    No input or reply. ``source`` is ``run`` (the agent ledger) or ``call``.
+    """
+    return get_cost_calls(
+        db, time_range, start, end, caller, source, outcome, model, limit
+    )

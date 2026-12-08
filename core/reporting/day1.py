@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import socket
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -40,6 +41,7 @@ from core.integrations.readiness import (
 from core.llm import residency, statements
 from core.platform import notices
 from core.platform.process_health import ProcessHealth
+from core.reporting import deployment_score, deployment_survey
 from core.reporting.capped_recheck_report import present as present_capped
 from core.reporting.capped_recheck_report import produce as produce_capped
 from core.reporting.checks import (
@@ -51,6 +53,7 @@ from core.reporting.checks import (
     FORECAST,
     HISTORY,
     HISTORY_CAPPED,
+    KEV,
     LEGACY_CITATIONS,
     MODULES,
     SETTINGS,
@@ -74,6 +77,8 @@ from core.reporting.forecast import failed as forecast_failed
 from core.reporting.forecast import produce as produce_forecast
 from core.reporting.history_sections import present as present_history
 from core.reporting.history_sections import produce as produce_history
+from core.reporting.kev_hosts import present as present_kev
+from core.reporting.kev_hosts import produce as produce_kev
 from core.reporting.selection import SelectionError, SelectionView, read_view
 from core.reporting.site_report import CHECK_IDS as SITE_CHECKS
 from core.reporting.site_report import produce as produce_site
@@ -305,7 +310,7 @@ def build(
     modules: list[str] = []
     sources: Optional[list] = None
     health_failed = False
-    if {VISIBILITY.id, ESTATE.id, SITE.id} - disabled:
+    if {VISIBILITY.id, ESTATE.id, KEV.id, SITE.id} - disabled:
         try:
             sources = health.collect()
         except Exception as exc:  # noqa: BLE001 - the report still completes
@@ -333,12 +338,15 @@ def build(
     if ESTATE.id not in disabled:
         modules.append(ESTATE.id)
         checks.extend(produce_estate(sources, health_failed))
+    if KEV.id not in disabled:
+        modules.append(KEV.id)
+        checks.extend(produce_kev(sources, health_failed))
     if SITE.id not in disabled:
         modules.append(SITE.id)
         checks.extend(_site(sources, health_failed, evidence, listings))
     if DEPLOYMENT.id not in disabled:
         modules.append(DEPLOYMENT.id)
-        checks.extend(_deployment_checks(state))
+        checks.extend(_deployment_checks(state, view, evidence))
     _append_history(modules, evidence, disabled)
     _append_capped(modules, evidence, disabled)
     if FORECAST.id not in disabled:
@@ -369,29 +377,211 @@ _ORDER = (
 )
 
 
-def _deployment_checks(state: dict) -> list[dict[str, Any]]:
-    """Deployment Hardening from the API's own settings. A failed read, or the
-    desktop app, is not checked and never an exception."""
+def _deployment_checks(
+    state: dict, view: Optional[SelectionView], evidence: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Deployment Hardening from the API's own settings, then the uploaded
+    survey. A failed read, or the desktop app, is not checked and never an
+    exception."""
+    ids = (*_DEPLOYMENT_IDS, *DEPLOYMENT_SURVEY_IDS)
     if state.get("state") == UNAVAILABLE:
         skipped = "Not judged on the desktop app."
-        return [_check(i, NOT_CHECKED, skipped) for i in _DEPLOYMENT_IDS]
+        return [_check(i, NOT_CHECKED, skipped) for i in ids]
     try:
-        return [*_hardening_checks(), *_survey_hardening_checks()]
+        hardening = _hardening_checks()
     except Exception as exc:  # noqa: BLE001 - the report still completes
         logger.error(
             "Day 1 Report could not read deployment settings: %s", type(exc).__name__
         )
         reason = "not checked: could not read the deployment settings."
-        return [_check(i, NOT_CHECKED, reason) for i in _DEPLOYMENT_IDS]
+        hardening = [_check(i, NOT_CHECKED, reason) for i in _DEPLOYMENT_IDS]
+    return [*hardening, *_survey_hardening_checks(view, evidence)]
 
 
-def _survey_hardening_checks() -> list[dict[str, Any]]:
-    """The seam for survey-fed checks, added by a sibling change. With no survey
-    each reads "not checked: survey not run yet"; no ids are listed yet."""
-    return [
-        _check(i, NOT_CHECKED, "not checked: survey not run yet.")
-        for i in DEPLOYMENT_SURVEY_IDS
-    ]
+_SURVEY_NOTICE = (
+    "Vigil cannot see its own host or cluster. Check that this survey is the right "
+    "one. Lab and demo containers are left out of it."
+)
+_NATIVE_NOTICE = (
+    "The survey's host name is this install's own. Lab and demo containers are "
+    "left out of it."
+)
+_NATIVE_MISMATCH_NOTICE = "Lab and demo containers are left out of it."
+
+
+def _host_mismatch(survey: dict) -> Optional[str]:
+    """Native only: the backend runs on the surveyed host, so the names must match."""
+    if survey.get("mode") != "native":
+        return None
+    here = socket.gethostname()
+    there = str(survey.get("host") or "unknown")
+    if there.lower() == here.lower():
+        return None
+    return f"needs a person: survey from {there}; this install is {here}"
+
+
+def _survey_hardening_checks(
+    view: Optional[SelectionView], evidence: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Survey-fed checks from the one stored Deployment Survey. No survey, an
+    old one, or a shape not covered is not checked on every id. The header
+    freezes outcomes, counts, validated names, versions and the collected date."""
+    row = None
+    try:
+        with unit_of_work() as session:
+            row = deployment_survey.stored(session)
+        scored = _scored_survey(row)
+    except Exception as exc:  # noqa: BLE001 - the report still completes
+        logger.error("Day 1 Report could not read the survey: %s", type(exc).__name__)
+        scored = deployment_score.unscored("not checked: could not read the survey.")
+    survey = (row or {}).get("survey") or {}
+    kinds = list(view.kinds) if view else []
+    if survey:
+        evidence[DEPLOYMENT.id] = {"survey": _survey_header(survey, kinds)}
+    else:
+        evidence[DEPLOYMENT.id] = {
+            "survey": {"state": "not_run", "command": deployment_score.RUN_SURVEY}
+        }
+    jurisdictions = list(view.jurisdictions) if view else []
+    checks = []
+    for item in scored:
+        extra = dict(item["extra"])
+        if values := applicable(item["id"], jurisdictions, kinds):
+            extra["also_applies"] = [
+                f"{v.source_id}, {v.clause}, checked {v.date_checked}: {v.cited_value}."
+                for v in values
+            ]
+        checks.append(
+            _check(
+                item["id"],
+                item["outcome"],
+                item["reason"],
+                fix=item["fix"],
+                extra=extra,
+            )
+        )
+    return checks
+
+
+def _scored_survey(row: Optional[dict]) -> list[dict[str, Any]]:
+    if row is None:
+        return deployment_score.unscored(deployment_score.NOT_RUN)
+    survey = row["survey"]
+    shape = survey.get("mode")
+    covered = not survey.get("wsl2") and shape in deployment_survey.MODES
+    if survey.get("vigil_version") != __version__:
+        version = str(survey.get("vigil_version"))[:40]
+        blank = deployment_score.unscored(
+            f"not checked: survey from Vigil {version}; re-run the survey.", shape
+        )
+        # Host facts an upgrade cannot change keep their result and date.
+        if not covered or not isinstance(survey.get("host_facts"), dict):
+            return blank
+        kept = {
+            c["id"]: {
+                **c,
+                "reason": f"{c['reason']} Kept from the survey of Vigil {version}: "
+                "an upgrade does not change it.",
+            }
+            for c in deployment_score.host_checks(survey)
+        }
+        return [kept.get(c["id"], c) for c in blank]
+    if not covered:
+        return deployment_score.unscored(deployment_score.NOT_COVERED, shape)
+    return deployment_score.score(survey)
+
+
+# Stated, not checked (epic #5529, decision 19): worded from
+# infra/helm/vigil/templates/_env.tpl and core/storage/connection.py.
+_HELM_SECRETS = (
+    "The Helm chart passes Vigil's secrets to its pods as environment variables: "
+    "the backend, daemon and LLM worker load the app Secret whole (`envFrom`), and "
+    "the agent pods read the database password from it by key (`secretKeyRef`). "
+    "Vigil can read the database password from a file instead "
+    "(`POSTGRES_PASSWORD_FILE`), but the chart does not mount one yet."
+)
+_HELM_SECRETS_DOD = (
+    "Because Vigil is DoD IT, DISA Kubernetes STIG V-242415 applies: secrets must "
+    "not be stored as environment variables. The chart does not meet it yet."
+)
+
+
+# Worded from infra/docker/docker-compose.yml, scripts/lib.sh (dc,
+# ensure_postgres_passwords) and start.sh's `secrets` (decision 19).
+_COMPOSE_SECRETS = (
+    "The three database passwords live in owner-only files in the host's "
+    "`~/.vigil` (`postgres_password`, `postgres_app_password`, "
+    "`postgres_agent_password`), protected by file permissions, not encrypted. "
+    "Compose builds its secrets from values in the environment of the `docker "
+    "compose` command: `./start.sh secrets` prints the lines that export them from "
+    "those files, so the operator's shell holds them while it runs Compose. "
+    "Containers get them only as Compose secret files (`POSTGRES_PASSWORD_FILE` "
+    "and `/run/secrets`): the owner's to `postgres`, `upgrade`, `backup` and "
+    "`backup-pre-upgrade`, vigil_app's and vigil_agent's to the app services and "
+    "`upgrade`. No database password is in `.env` or any container's environment, "
+    "but `REDIS_PASSWORD` and `BIFROST_ADMIN_PASSWORD` still reach the services as "
+    "plain environment settings."
+)
+
+
+# Worded from start.sh, scripts/lib.sh (load_env, ensure_*), scripts/agent_up.sh
+# and infra/docker/docker-compose.yml (decision 19).
+_NATIVE_SECRETS = (
+    "`start.sh` passes Vigil's secrets to the processes it runs on the host as "
+    "environment variables: it exports every setting in the checkout's `.env`, "
+    "including `AGENT_INTERNAL_TOKEN` and `BIFROST_ADMIN_PASSWORD`, and adds "
+    "`JWT_SECRET_KEY` and `REDIS_PASSWORD` from `~/.vigil` when `.env` does not "
+    "set them. The backend (uvicorn), the LLM worker, the Vite frontend and, under "
+    "`start.sh -d`, the SOC daemon inherit all of them, as do the agent layer's "
+    "worker and serve. The three database passwords are not among them: they live "
+    "in owner-only files in `~/.vigil` (`postgres_password`, "
+    "`postgres_app_password`, `postgres_agent_password`), protected by file "
+    "permissions, not encrypted, and `start.sh` moves any left in `.env` there and "
+    "removes them from the environment of what it starts. The backend, worker and "
+    "daemon read the owner's file through `POSTGRES_PASSWORD_FILE` and log in as "
+    "the database owner; `scripts/agent_up.sh` points the agent layer at "
+    "vigil_agent's. The containers `start.sh` runs get the database passwords from "
+    "Compose as secret files, never in their environment, as on a Compose install; "
+    "`redis` and `bifrost` still get their passwords as plain environment settings."
+)
+
+
+def _statements(survey: dict, kinds: list[str]) -> list[str]:
+    if survey.get("mode") == "compose":
+        return [_COMPOSE_SECRETS]
+    if survey.get("mode") == "native":
+        return [_NATIVE_SECRETS]
+    if survey.get("mode") != "helm":
+        return []
+    return [_HELM_SECRETS, *([_HELM_SECRETS_DOD] if "dod_it" in kinds else [])]
+
+
+def _survey_header(survey: dict, kinds: list[str]) -> dict[str, Any]:
+    def count(key: str) -> Optional[int]:
+        value = survey.get(key)
+        return len(value) if isinstance(value, list) else None
+
+    mismatch = _host_mismatch(survey)
+    return {
+        "install_shape": survey.get("mode"),
+        "host": survey.get("host"),
+        "cluster": survey.get("cluster"),
+        "namespace": survey.get("namespace"),
+        "collected_utc": survey.get("collected_utc"),
+        "survey_vigil_version": survey.get("vigil_version"),
+        "elevated": survey.get("elevated"),
+        "containers": count("containers"),
+        "ports": count("ports"),
+        "excluded_containers": count("excluded_containers"),
+        "notice": (
+            (_NATIVE_MISMATCH_NOTICE if mismatch else _NATIVE_NOTICE)
+            if survey.get("mode") == "native"
+            else _SURVEY_NOTICE
+        ),
+        # Above the results when set; the survey is still scored.
+        "host_mismatch": mismatch,
+        "statements": _statements(survey, kinds),
+    }
 
 
 def _hardening_checks() -> list[dict[str, Any]]:
@@ -908,6 +1098,8 @@ def _present(
             user_id,
         ),
         "coverage_comparison": coverage_comparison,
+        # Read from the store for this reader; never on the record.
+        "kev_list": present_kev(session, list(record.modules or []), hidden, user_id),
         **present_history(
             session,
             evidence,
@@ -1608,6 +1800,8 @@ def _check(
 ) -> dict[str, Any]:
     spec = spec_for(check_id)  # a produced id has to be one the registry knows
     evidence = _evidence(source, fix)
+    if spec.module == DEPLOYMENT.id:
+        evidence["rule"] = spec.rule  # its sentence, source, clause and date checked
     for key, value in (extra or {}).items():
         if value is None or value == [] or value == "":
             continue

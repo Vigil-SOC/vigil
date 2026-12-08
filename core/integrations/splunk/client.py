@@ -49,28 +49,130 @@ def _as_search(query: str) -> str:
     return f"search {stripped}"
 
 
-# Commands that write to Splunk, send data out, run code or run searches built
-# from field values (map). Every search here is a read, and model-written SPL
-# is steered by the alerts and logs it reads, so these are refused whatever the
-# Splunk account may do. A command starts a pipe stage or a subsearch.
-_SIDE_EFFECTS = re.compile(
-    r"[|\[]\s*(?:delete|collect|summaryindex|mcollect|meventcollect|tscollect"
-    r"|outputlookup|outputcsv|outputtext|outputtelemetry|sendemail|sendalert"
-    r"|script|run|runshellscript|dump|map|fit|dbxoutput|dbxquery)\b",
-    re.IGNORECASE,
-)
+# Every search here is a read, and model-written SPL is steered by the alerts and
+# logs it reads, so only Splunk's built-in read commands may run, whatever the
+# Splunk account may do. Not here, among others: rest (reads Splunk's own
+# configuration and stored credentials), savedsearch and loadjob (run or load SPL
+# this check never sees), map (builds searches from field values), anything that
+# writes or sends data out, and commands that installed apps add.
+_READ_COMMANDS = frozenset("""
+    abstract accum addcoltotals addinfo addtotals analyzefields anomalies
+    anomalousvalue anomalydetection append appendcols appendpipe arules associate
+    autoregress bin bucket bucketdir chart cluster cofilter concurrency
+    contingency convert correlate counttable ctable datamodel dbinspect dedup
+    delta diff erex eval eventcount eventstats extract fieldformat fields
+    fieldsummary filldown fillnull findtypes folderize foreach format from
+    fromjson gauge gentimes geom geomfilter geostats head highlight iconify
+    inputlookup iplocation join kmeans kv kvform lookup makecontinuous
+    makejson makemv makeresults mcatalog metadata metasearch mpreview msearch
+    mstats multikv multisearch mvcombine mvexpand nomv outlier pivot predict
+    rangemap rare regex reltime rename replace return reverse rex rtorder search
+    searchtxn selfjoin set setfields sort spath stats strcat streamstats table
+    tags tail timechart timewrap tojson top transaction transpose trendline
+    tstats typer union uniq untable walklex where x11 xmlkv xmlunescape xpath
+    xyseries
+    """.split())
+# A pipe stage's command, or a word opening a subsearch: one followed by "=", ":",
+# "*" or "." is a search term of the subsearch's implicit search.
+_STAGE = re.compile(r"\|\s*([^\s|\[\]]*)|\[\s*([A-Za-z_]\w*)(?![\w=!<>:*.])")
+_SAVED = re.compile(r"savedsearch[\"'\s]*:", re.IGNORECASE)
+_MACRO = re.compile(r"`([^`]*)`")
+_MACRO_DEPTH = 10
 
 
-def side_effect_refusal(query: str) -> Optional[str]:
-    """Why ``query`` may not run, or None for a search that only reads."""
-    # Splunk drops ```comments``` before parsing, so a comment can't hide a command.
-    found = _SIDE_EFFECTS.search(
-        re.sub(r"```.*?```", " ", _as_search(query), flags=re.S)
-    )
-    if not found:
-        return None
-    command = found.group(0).lstrip("|[ \t\r\n").lower()
-    return f"Refused: '{command}' can change Splunk or send data out; searches here only read"
+def _stage_refusal(spl: str, macro_calls: bool = False) -> Optional[str]:
+    if _SAVED.search(spl):
+        return "Refused: a saved search runs SPL this check never sees"
+    spl = _as_search(spl)
+    # Quoted strings hold rex patterns and values, not commands. Where an escaped
+    # quote, a single quote inside or an odd count leaves their bounds uncertain,
+    # every "|" and "[" counts.
+    quoted = re.findall(r'"[^"]*"', spl)
+    if (
+        '\\"' not in spl
+        and spl.count('"') % 2 == 0
+        and not any("'" in q for q in quoted)
+    ):
+        spl = re.sub(r'"[^"]*"', '""', spl)
+    for found in _STAGE.finditer(spl):
+        command = (found.group(1) or found.group(2) or "").lower()
+        if command in _READ_COMMANDS or (macro_calls and command.startswith("`")):
+            continue
+        shown = command or "an empty pipe stage"
+        return f"Refused: '{shown}' is not a read-only Splunk search command; searches here only read"
+    return None
+
+
+def _expand(query: str, macros: List[Dict]) -> str:
+    """``query`` with its macros expanded from Splunk's definitions; raises ValueError.
+
+    A macro defined differently in several apps is refused: which one Splunk
+    picks depends on the app context, and the check must read the one that runs.
+    """
+    table: Dict[str, set] = {}
+    for e in macros:
+        c = e.get("content") or {}
+        table.setdefault(str(e.get("name")), set()).add(
+            (
+                str(c.get("definition") or ""),
+                str(c.get("args") or ""),
+                str(c.get("iseval") or "0"),
+            )
+        )
+
+    def one(match: re.Match) -> str:
+        call = match.group(1).strip()
+        name, args = call, []
+        with_args = re.fullmatch(r"([^()\s]+)\s*\((.*)\)", call, re.S)
+        if with_args:
+            if re.search(r"[\"'()]", with_args.group(2)):
+                # Splunk splits these its own way; a different count reads another macro
+                raise ValueError(f"macro `{call}` has quoted or nested arguments")
+            name, args = with_args.group(1), with_args.group(2).split(",")
+        key = f"{name}({len(args)})" if args else name
+        found = table.get(key) or set()
+        if len(found) != 1:
+            raise ValueError(
+                f"macro `{key}` is {'not defined' if not found else 'defined more than once'}"
+            )
+        body, names, iseval = next(iter(found))
+        if iseval.lower() in ("1", "true"):
+            raise ValueError(f"macro `{key}` is an eval macro")
+        for arg, value in zip(names.split(","), args):
+            body = body.replace(f"${arg.strip()}$", value.strip())
+        return body
+
+    for _ in range(_MACRO_DEPTH):
+        query = re.sub(r"```.*?```", " ", query, flags=re.S)
+        if "`" not in query:
+            return query
+        query = _MACRO.sub(one, query)
+    raise ValueError(f"macros nest deeper than {_MACRO_DEPTH}")
+
+
+def side_effect_refusal(
+    query: str, macros: Optional[List[Dict]] = None
+) -> Optional[str]:
+    """Why ``query`` may not run, or None for a search that only reads.
+
+    ``macros`` are Splunk's macro entries; a query that calls a macro (or holds a
+    ``` comment) is checked both as written and with every macro expanded, and is
+    refused without them.
+    """
+    if "`" not in query:
+        return _stage_refusal(query)
+    if macros is None:
+        return "Refused: macros are checked only against Splunk's definitions"
+    try:
+        expanded = _expand(query, macros)
+    except ValueError as exc:
+        return f"Refused: {exc}; its SPL can't be checked"
+    return _stage_refusal(query, macro_calls=True) or _stage_refusal(expanded)
+
+
+def _quoted(value: str) -> str:
+    """``value`` escaped to sit inside an SPL double-quoted string."""
+    return str(value).replace("\\", "\\\\").replace('"', '\\"')
 
 
 class SplunkSearchError(Exception):
@@ -294,7 +396,9 @@ class SplunkService:
         Raises:
             SplunkSearchError: with Splunk's reason when the search failed.
         """
-        refusal = side_effect_refusal(query)
+        refusal = side_effect_refusal(
+            query, self._macro_entries() if "`" in query else None
+        )
         if refusal:
             raise SplunkSearchError(refusal)
         session = self.session
@@ -422,7 +526,7 @@ class SplunkService:
         Returns:
             SearchResult; raises SplunkSearchError on failure
         """
-        query = f'search index=* "{ip_address}" | head 1000'
+        query = f'search index=* "{_quoted(ip_address)}" | head 1000'
         return self.search(query, earliest_time=self._earliest_from_hours(hours))
 
     def search_by_hostname(self, hostname: str, hours: int = 24) -> SearchResult:
@@ -436,9 +540,9 @@ class SplunkService:
         Returns:
             SearchResult; raises SplunkSearchError on failure
         """
+        h = _quoted(hostname)
         query = (
-            f'search index=* (host="{hostname}" OR hostname="{hostname}" '
-            f'OR dest="{hostname}") | head 1000'
+            f'search index=* (host="{h}" OR hostname="{h}" OR dest="{h}") | head 1000'
         )
         return self.search(query, earliest_time=self._earliest_from_hours(hours))
 
@@ -519,6 +623,19 @@ class SplunkService:
             and not (index.startswith("_") and not p.startswith("_"))
             for p in patterns
         )
+
+    def _macro_entries(self) -> Optional[List[Dict]]:
+        """Macro entries for the search check, re-read at most every 5 minutes."""
+        cached = getattr(self, "_macros_cache", None)
+        if cached and time.monotonic() - cached[0] < 300:
+            return cached[1]
+        try:
+            entries = self.macros()
+        except Exception as exc:  # noqa: BLE001 -- refused below, with no macros
+            logger.warning("Splunk macros could not be read: %s", exc)
+            return None
+        self._macros_cache = (time.monotonic(), entries)
+        return entries
 
     def macros(self) -> List[Dict]:
         """Every search macro in every app (a REST listing, not a search). Raises."""

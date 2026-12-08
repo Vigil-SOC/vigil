@@ -27,7 +27,6 @@ from __future__ import annotations
 import hashlib
 import io
 import os
-import re
 import zipfile
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -44,6 +43,7 @@ from core.detections.inventory.rollout_limits import read_limits
 from core.storage.connection import get_db_manager
 from core.storage.models import DetectionRule, DetectionRuleStage, DetectionRuleVersion
 from core.storage.unit_of_work import unit_of_work
+from core.threat_intel.mitre_lookup import TECHNIQUE_ID
 
 SCHEMA = "proof-card/v1"
 # The card's exported_from when VIGIL_INSTANCE_NAME is unset: never the host name,
@@ -51,9 +51,8 @@ SCHEMA = "proof-card/v1"
 DEFAULT_INSTANCE = "Vigil"
 # The trail action for an export.
 EXPORTED = "detections.proof_card_exported"
-# An ATT&CK technique or sub-technique id. A declared technique that isn't one (a
-# template a SIEM never filled, say) stays on its rule but out of the coverage table.
-ATTACK_ID = re.compile(r"^T\d{4}(\.\d{3})?$")
+# A declared technique that isn't an ATT&CK or ATLAS id (a template a SIEM never
+# filled, say) stays on its rule but out of the coverage table.
 # The SIEMs whose live rules a coverage export covers, and Vigil's own overlay.
 COVERAGE_TOOLS = ("elastic", "splunk", "wazuh", OVERLAY)
 TOOL_NAMES = {
@@ -111,7 +110,7 @@ def coverage(rules: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
             continue
         state = _state(rule["checks"])
         for technique in rule["techniques"]:
-            if not ATTACK_ID.match(technique):
+            if not TECHNIQUE_ID.match(technique):
                 continue
             cells = table.setdefault(technique, {})
             held = cells.get(rule["siem"])
@@ -128,14 +127,14 @@ def coverage(rules: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def unmapped(rules: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Declared techniques that aren't ATT&CK technique ids (tactic ids, free text),
+    """Declared techniques that aren't ATT&CK or ATLAS technique ids (tactic ids, free text),
     with how many live rules carry each."""
     counts: Dict[str, int] = {}
     for rule in rules:
         if rule["status"] != "active":
             continue
         for technique in set(rule["techniques"]):
-            if not ATTACK_ID.match(technique):
+            if not TECHNIQUE_ID.match(technique):
                 counts[technique] = counts.get(technique, 0) + 1
     return [{"technique": t, "rules": counts[t]} for t in sorted(counts)]
 
@@ -410,7 +409,8 @@ def _pdf_lines(
                 f"{u['technique']} ({u['rules']})" for u in card["unmapped"]
             )
             add(
-                "Declared techniques that aren't ATT&CK technique ids (tactic ids, free text), "
+                "Declared techniques that aren't ATT&CK or ATLAS technique ids (tactic ids, "
+                "free text), "
                 "left out of the table "
                 f"(live rules carrying each): {odd}",
                 8,

@@ -52,6 +52,8 @@ main() {
     fi
 
     VIGIL_DIR="${VIGIL_DIR:-$HOME/vigil}"
+    # The checkout here; start.sh reads VIGIL_DIR as the State Directory.
+    export -n VIGIL_DIR
     BACKUP_ROOT="${BACKUP_ROOT:-$HOME/vigil-backups}"
     PG_CONTAINER="${PG_CONTAINER:-deeptempo-postgres}"
     PG_USER="${PG_USER:-deeptempo}"

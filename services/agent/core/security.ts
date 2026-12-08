@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import type { ToolFailure, ToolResult } from "../contracts/tool.js";
 
 // Tool output reaches a model inside a delimited block so it cannot read as
@@ -15,6 +17,12 @@ export function clamp(text: string, cap: number): string {
   return text.length <= cap ? text : `${text.slice(0, cap)} [truncated ${text.length - cap} chars]`;
 }
 
+// A reasoning model's reasoning, as the ledger keeps it: long enough to say why, capped like a result.
+export const REASONING_CAP = 16_000;
+export function reasoned(text: string): string {
+  return clamp(text, REASONING_CAP);
+}
+
 export function scrub(text: string, cap: number): string {
   // Control and format characters render as nothing, which is exactly what makes
   // them useful for hiding text from a human reviewer.
@@ -22,63 +30,51 @@ export function scrub(text: string, cap: number): string {
   return clamp(stripped.replace(DELIMITER, "<vigil-"), cap);
 }
 
-const REDACTED = "[redacted credential]";
+// The one list, shared with the Python paths (core/llm/credentials.json): dist/llm in the
+// image, the repo's core/llm under tsx.
+const LIST_FILE = [new URL("../llm/credentials.json", import.meta.url), new URL("../../../core/llm/credentials.json", import.meta.url)]
+  .map((url) => fileURLToPath(url))
+  .find((file) => existsSync(file));
+if (LIST_FILE === undefined) throw new Error("the credential list (core/llm/credentials.json) is not beside the build or in the repo");
+const LIST = JSON.parse(readFileSync(LIST_FILE, "utf8")) as {
+  marker: string;
+  names: string[];
+  endings: string[];
+  allow: string[];
+  shapes: { pattern: string; flags: string }[];
+};
+
+const REDACTED = LIST.marker;
 
 // Whole names, normalised, so session_token and Session-Token and sessionToken are one
-// entry, and token_count, tokens or password_changed_at are none.
-const CREDENTIAL_FIELDS: ReadonlySet<string> = new Set([
-  "password",
-  "passwd",
-  "pwd",
-  "secret",
-  "clientsecret",
-  "apikey",
-  "xapikey",
-  "accesstoken",
-  "refreshtoken",
-  "idtoken",
-  "sessiontoken",
-  "awssessiontoken",
-  "securitytoken",
-  "xamzsecuritytoken",
-  "secretaccesskey",
-  "awssecretaccesskey",
-  "authorization",
-  "proxyauthorization",
-  "cookie",
-  "setcookie",
-  "privatekey",
-]);
+// entry, and token_count, tokens or password_changed_at are none. A name ending as the
+// endings do (DB_PASSWORD, GITHUB_TOKEN) is one too, unless the allow list keeps it: a
+// paging or idempotency value the model has to pass back.
+const CREDENTIAL_FIELDS: ReadonlySet<string> = new Set(LIST.names);
+const ALLOWED: ReadonlySet<string> = new Set(LIST.allow);
 
 // pwd is also the working directory in sudo and audit records, and a path is evidence.
 const WORKING_DIRECTORY = /^["']?(?:[/~]|[A-Za-z]:\\)/;
 
 function holdsCredential(field: string, value: string): boolean {
   const name = field.toLowerCase().replace(/[-_]/g, "");
-  if (!CREDENTIAL_FIELDS.has(name) || value === "" || value === REDACTED) return false;
+  if (value === "" || value === REDACTED || ALLOWED.has(name)) return false;
+  if (!CREDENTIAL_FIELDS.has(name) && !LIST.endings.some((ending) => name.endsWith(ending))) return false;
   return !(name === "pwd" && WORKING_DIRECTORY.test(value));
 }
 
 // The same names inside free text: embedded JSON or a Python dict, at the one level of
 // escaping a log wrapping a log adds, or name=value in a command line or a query string.
-const NAMES = [...CREDENTIAL_FIELDS].map((name) => [...name].join("[-_]?")).join("|");
+const spelled = (name: string): string => [...name].join("[-_]?");
+const NAMES = [`(?:\\w[\\w-]*)?(?:${LIST.endings.map(spelled).join("|")})`, ...LIST.names.map(spelled)].join("|");
 const FIELDS_IN_TEXT: readonly RegExp[] = [
   new RegExp(String.raw`(?<head>(?<quote>\\?["'])(?<field>${NAMES})\k<quote>\s*:\s*\k<quote>)(?<value>[\s\S]*?)(?<tail>(?<!\\)\k<quote>)`, "gi"),
   new RegExp(String.raw`(?<head>(?<![\w-])-*(?<field>${NAMES})=)(?!\[redacted )(?<value>"[^"]*"|'[^']*'|[^\s&;,"']+)`, "gi"),
 ];
 
 // By shape, under any field. Group 1, where a shape has one, is context left for the
-// reader. The JWT's lookbehind keeps a long run of near misses from rescanning itself.
-const CREDENTIAL_SHAPES: readonly RegExp[] = [
-  /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g,
-  /\b(Bearer\s+)(?=[\w.~+/-]*\d|[\w.~+/-]{20})[\w.~+/-]+=*/gi,
-  /\b((?:proxy-)?authorization:\s*(?:Basic|Bearer)\s+)[\w.~+/-]+=*/gi,
-  /(?<![\w-])((?:set-)?cookie:(?!\s*\[redacted )\s*)[^\r\n"']+/gi,
-  /(?<![\w-])((?:x-)?api-key:(?!\s*\[redacted )\s*)[^\s"']+/gi,
-  /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,})/g,
-  /\bxox[abeprs]-[A-Za-z0-9-]{10,}/g,
-  /(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]*/g,
-];
+// reader.
+const CREDENTIAL_SHAPES: readonly RegExp[] = LIST.shapes.map((shape) => new RegExp(shape.pattern, `g${shape.flags}`));
 
 const isPlain = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && [Object.prototype, null].includes(Object.getPrototypeOf(value));

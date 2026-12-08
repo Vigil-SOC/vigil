@@ -20,6 +20,8 @@ step env start
 load_env
 # Same mint as setup_dev.sh. app_up.sh fills it again if this step was skipped.
 ensure_bifrost_admin_password >&2
+# The database passwords, minted into the State Directory's files (as setup_dev.sh).
+ensure_postgres_passwords >&2 || { step env fail; exit 1; }
 step env ok
 
 step venv start

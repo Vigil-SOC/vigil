@@ -123,7 +123,7 @@ def free_identifiers(session, principal_id: str) -> None:
     ).scalar()
     # Vigil's own rows name it "system": a person of that name cannot be told apart.
     if username and username != trail.SYSTEM and not is_erased(username, principal_id):
-        _rename_records(session, username, erased_username(principal_id))
+        _rename_records(session, username, principal_id)
     session.execute(
         text("""
             UPDATE public.users SET
@@ -442,17 +442,25 @@ def cover_through(session, seq: int) -> None:
     )
 
 
-def reapply(session, snapshot_ids: list[str], *, reserve: bool = True) -> None:
-    """Blank the union of ``snapshot_ids`` and the outside file, then write that union back.
+def reapply(
+    session,
+    snapshot_ids: list[str],
+    *,
+    live_ids: list[str] = (),
+    reserve: bool = True,
+) -> None:
+    """Blank the union of ``snapshot_ids``, ``live_ids`` and the outside file, then write that union back.
 
     Used after a restore, once the restored database is live and its key ring
     is settled, so each person's username and email are reserved. An id that
-    exists only in the outside file is blanked again, because the snapshot was
-    taken before that erasure.
+    exists only in ``live_ids`` or the outside file is blanked again, because
+    the snapshot was taken before that erasure. ``live_ids`` is the list read
+    before the restore swapped directories: where the list sits in a swapped
+    directory (Helm), the outside file now holds the snapshot's copy.
     """
     union: list[str] = []
     seen: set[str] = set()
-    for pid in [*snapshot_ids, *read_ids(outside_path())]:
+    for pid in [*snapshot_ids, *live_ids, *read_ids(outside_path())]:
         pid = pid.strip()
         if pid and pid not in seen:
             seen.add(pid)
@@ -1019,13 +1027,35 @@ def _touch_named_cases(session, params: dict, have: dict[str, set[str]]) -> None
         )
 
 
-def _rename_records(session, username: str, erased: str) -> None:
-    """Rewrite ``username`` to ``erased`` wherever a record keeps it as text.
+# Insert-only for vigil_app: rewritten only by erase_append_only_actors (0157).
+_APPEND_ONLY_COLUMNS = {
+    ("detection_proposal_events", "actor"),
+    ("detection_rule_stages", "actor"),
+    ("detection_rule_exceptions", "created_by"),
+}
+
+
+def _rename_records(session, username: str, principal_id: str) -> None:
+    """Rewrite ``username`` to its erased form wherever a record keeps it as text.
     An upgrade step runs this on an older schema, so a missing column is skipped."""
-    params = {"old": username, "new": erased}
+    params = {"old": username, "new": erased_username(principal_id)}
     have: dict[str, set[str]] = {}
     _touch_named_cases(session, params, have)
+    # Before 0157 the upgrade's owner role rewrites these directly, as it always has.
+    through_function = session.execute(
+        text(
+            "SELECT to_regprocedure('public.erase_append_only_actors(text, text)')"
+            " IS NOT NULL"
+        )
+    ).scalar()
+    if through_function:
+        session.execute(
+            text("SELECT public.erase_append_only_actors(:id, :old)"),
+            {"id": principal_id, "old": username},
+        )
     for table, column in _USERNAME_COLUMNS:
+        if through_function and (table, column) in _APPEND_ONLY_COLUMNS:
+            continue
         if table not in have:
             have[table] = _columns(session, table)
         if column in have[table]:

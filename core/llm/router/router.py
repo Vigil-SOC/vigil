@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.config import get_settings
-from core.llm.cost.calls import compute_call_cost
+from core.llm.cost.calls import CallQuote, quote_call
 from core.llm.defaults import effort_kwargs
 from core.llm.router.format import (
     anthropic_messages_to_openai,
@@ -15,22 +17,13 @@ from core.llm.router.format import (
 )
 from core.llm.security import (
     PromptInjectionBlocked,
+    redact_credentials,
     scan_for_injection,
     wrap_tool_result,
 )
-from core.secrets import get_secret
 from core.telemetry import record_budget_unenforced, record_llm_call
 
 logger = logging.getLogger(__name__)
-
-
-# Kept as the name the dispatch paths call. The policy is shared with the agent
-# worker rather than restated here: a 429 is retried, a 402 is terminal. A
-# factory rather than a coroutine, because a retry needs a fresh one.
-async def _wrap_budget_errors(call):
-    from core.llm.gateway_retry import through_gateway
-
-    return await through_gateway(call)
 
 
 @dataclass(frozen=True)
@@ -57,41 +50,167 @@ def _block_on_injection() -> bool:
     return get_settings().prompt_injection_block
 
 
-def _record_dispatch_metrics(
-    result: Dict[str, Any], model: str, duration_s: float
-) -> None:
-    """Price the returned usage and record it on the GenAI instruments (#894).
+def call_row(
+    *,
+    interaction_id: str,
+    model: str,
+    provider_type: str,
+    caller: str,
+    served: Optional[str],
+    outcome: str,
+    error: Optional[str],
+    attempts: List[Dict[str, Any]],
+    tokens: Dict[str, int],
+    reported: bool,
+    quote: CallQuote,
+    stop_reason: Optional[str],
+    duration_ms: int,
+    sent: Optional[Tuple[List[Dict[str, Any]], Optional[str]]] = None,
+):
+    """The one definition of a facts-only ``llm_interaction_logs`` row.
 
-    Uses the requested bare ``model`` rather than ``resp.model``: the pricing
-    catalog is keyed by it, and Bifrost may echo a ``provider/model`` string.
-    Never raises — this sits on the worker/daemon request path.
+    Written by ``_record_call`` and by investigation replay (which carries the
+    price the agent ledger already set). No reply is stored (#5903); the request
+    only when ``sent`` is given (triage: masked, 30 days), else ``[]`` and NULL.
+    ``tokens`` holds the four ``*_tokens`` columns.
     """
-    try:
-        provider = result["provider"]
-        # Usage fields may be None from some Bifrost-fronted providers.
-        input_tokens = int(result["input_tokens"] or 0)
-        output_tokens = int(result["output_tokens"] or 0)
-        cache_read = int(result["cache_read_tokens"] or 0)
-        cache_creation = int(result["cache_creation_tokens"] or 0)
-        cost_usd = compute_call_cost(
-            model,
-            provider,
-            input_tokens,
-            output_tokens,
-            cache_read_tokens=cache_read,
-            cache_creation_tokens=cache_creation,
+    from core.storage.models import LLMInteractionLog
+
+    return LLMInteractionLog(
+        interaction_id=interaction_id,
+        model=model[:80],
+        request_messages=sent[0] if sent else [],
+        system_prompt=sent[1] if sent else None,
+        tool_calls=[],
+        tool_results=[],
+        stop_reason=stop_reason,
+        cost_usd=quote.cost_usd,
+        input_cost_per_token=quote.input_cost_per_token,
+        output_cost_per_token=quote.output_cost_per_token,
+        cache_read_cost_per_token=quote.cache_read_cost_per_token,
+        cache_write_cost_per_token=quote.cache_write_cost_per_token,
+        rates_fetched_at=quote.rates_fetched_at,
+        duration_ms=duration_ms,
+        error=error,
+        caller=caller[:200],
+        served=served[:500] if served else None,
+        provider_type=provider_type,
+        outcome=outcome,
+        attempts=attempts,
+        usage_reported=reported,
+        **tokens,
+    )
+
+
+def _record_call(
+    *,
+    provider: ProviderSpec,
+    model: str,
+    caller: str,
+    served: Optional[str],
+    interaction_id: str,
+    outcome: str,
+    error: Optional[str],
+    attempts: List[Dict[str, Any]],
+    result: Optional[Dict[str, Any]],
+    duration_s: float,
+    sent: Optional[Tuple[List[Dict[str, Any]], Optional[str]]] = None,
+) -> None:
+    """Price the call, count it on the GenAI instruments and write its one
+    ``llm_interaction_logs`` row. Runs in a thread; never raises.
+
+    Only triage keeps its input: ``sent`` is the masked messages and system prompt
+    ``dispatch`` held after ``_pre_dispatch_sanitize`` (already masked, never masked
+    again). Every other caller, and no reply, keeps ``[]`` and NULL.
+
+    Priced on the requested bare ``model``: the catalog is keyed by it, and
+    Bifrost may echo a ``provider/model`` string. A call whose provider reported
+    no usage is unpriced (NULL), never a priced zero.
+    """
+    result = result or {}
+    reported = bool(result.get("usage_reported"))
+    tokens = {
+        k: int(result.get(k) or 0)
+        for k in (
+            "input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_creation_tokens",
         )
+    }
+    kept = sent if caller == "triage" else None
+    quote = CallQuote.unpriced()
+    try:
+        if reported:
+            quote = quote_call(model, provider.provider_type, **tokens)
         record_llm_call(
             model=model,
-            provider=provider,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            cache_read_tokens=cache_read,
-            cache_creation_tokens=cache_creation,
+            provider=provider.provider_type,
             duration_s=duration_s,
-            cost_usd=cost_usd,
+            cost_usd=quote.cost_usd,
+            outcome=outcome,
+            **tokens,
         )
-    except Exception:
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("pricing an LLM call failed: %s", exc)
+    try:
+        from core.storage.connection import get_db_manager
+
+        row = call_row(
+            interaction_id=interaction_id,
+            model=model,
+            provider_type=provider.provider_type,
+            caller=caller,
+            served=served,
+            outcome=outcome,
+            error=error,
+            attempts=attempts,
+            tokens=tokens,
+            reported=reported,
+            quote=quote,
+            stop_reason=result.get("finish_reason") or None,
+            duration_ms=int(duration_s * 1000),
+            sent=kept,
+        )
+        with get_db_manager().session_scope() as session:
+            session.add(row)
+    except Exception as exc:  # noqa: BLE001 -- the record never fails the call
+        logger.error(
+            "LLM call record not written (caller=%s, interaction %s): %s",
+            caller,
+            interaction_id,
+            exc,
+        )
+
+
+def _model_span(provider: ProviderSpec, model: str):
+    """A span for this call when nothing above it opened one (the worker does)."""
+    try:
+        from opentelemetry import trace
+
+        from core.telemetry import get_tracer
+
+        if trace.get_current_span().get_span_context().is_valid:
+            return None
+        span = get_tracer("vigil.llm.router").start_span("llm.dispatch")
+        span.set_attribute("gen_ai.system", provider.provider_type)
+        span.set_attribute("gen_ai.request.model", model)
+        return span
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def end_span(span, error: Optional[str]) -> None:
+    """End a model span, with error status when the call failed."""
+    if span is None:
+        return
+    try:
+        if error:
+            from opentelemetry.trace import Status, StatusCode
+
+            span.set_status(Status(StatusCode.ERROR, error[:200]))
+        span.end()
+    except Exception:  # noqa: BLE001
         pass
 
 
@@ -123,8 +242,7 @@ def _wrap_tool_results_in_messages(
     """Walk Anthropic-shape messages and wrap every ``tool_result`` block.
 
     The wrapper is idempotent (see ``core.llm.security.wrap_tool_result``)
-    so messages that already passed through ``ClaudeService`` won't be
-    double-wrapped here.
+    so messages already wrapped upstream won't be double-wrapped here.
     """
 
     out: List[Dict[str, Any]] = []
@@ -194,9 +312,7 @@ def _scan_messages_for_injection(messages: List[Dict[str, Any]]) -> List[str]:
 def bifrost_headers(interaction_id: Optional[str] = None) -> Dict[str, str]:
     """Log-correlation and budget-VK headers every Bifrost call carries.
 
-    Shared by ``LLMRouter`` and ``ClaudeService.chat``. The VK is attached
-    only when enforcement is on; callers that are not talking to Bifrost
-    drop ``x-bf-vk`` themselves.
+    The VK is attached only when enforcement is on.
     """
     headers: Dict[str, str] = {}
     if interaction_id:
@@ -226,10 +342,22 @@ def _pre_dispatch_sanitize(
     """Issue #87 chokepoint: wrap tool_results, log injection patterns,
     optionally block when ``PROMPT_INJECTION_BLOCK=true``.
 
-    Returns the (possibly rewritten) ``messages`` and the system prompt
-    (returned as-is — we never silently mutate user system prompts).
+    Returns the (possibly rewritten) ``messages`` and the system prompt. Sign-in
+    values (core/llm/credentials.json) in the system prompt and in every message's
+    content and tool-call arguments are masked in the copy sent; the caller's
+    own records are untouched, and nothing else in a prompt is edited.
     """
 
+    system_prompt = redact_credentials(system_prompt)
+    messages = [
+        {
+            **m,
+            **{
+                k: redact_credentials(m[k]) for k in ("content", "tool_calls") if k in m
+            },
+        }
+        for m in messages
+    ]
     wrapped = _wrap_tool_results_in_messages(messages)
 
     msg_patterns = _scan_messages_for_injection(messages)
@@ -246,7 +374,10 @@ def _pre_dispatch_sanitize(
             },
         )
         if _block_on_injection():
-            raise PromptInjectionBlocked(msg_patterns + sys_patterns)
+            blocked = PromptInjectionBlocked(msg_patterns + sys_patterns)
+            # What was masked, so the failed call's record never holds the original.
+            blocked.masked = (messages, system_prompt)
+            raise blocked
 
     return wrapped, system_prompt
 
@@ -281,46 +412,89 @@ class LLMRouter:
         thinking_budget: int = 10000,
         interaction_id: Optional[str] = None,
         effort: Optional[str] = None,
+        caller: str = "unknown",
+        served: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Send a chat completion via Bifrost.
+        """Send a chat completion through Bifrost's OpenAI-format ``/v1``.
 
-        Anthropic calls hit Bifrost's ``/anthropic`` passthrough so
-        extended thinking and native prompt caching round-trip intact.
-        Other providers use Bifrost's OpenAI-format ``/v1`` endpoint.
+        ``interaction_id`` (a fresh UUID when unset) rides the
+        ``x-bf-lh-vigil-interaction-id`` header, so Bifrost's log entry and
+        Vigil's ``llm_interaction_logs`` row can be matched (#185).
 
-        ``interaction_id`` (when set) is attached as the
-        ``x-bf-lh-vigil-interaction-id`` header — Bifrost's logging plugin
-        captures any ``x-bf-lh-*`` header into ``LogEntry.metadata``, so
-        operators can correlate Vigil's local ``LLMInteractionLog`` row
-        with the matching Bifrost log entry by that UUID. (#185)
+        Every call writes that one row in ``finally``: who asked (``caller``),
+        for what (``served``, e.g. ``finding:<id>``), how it ended and each
+        request it took. A call cancelled (ARQ's job timeout) records
+        ``stopped``. The write is shielded so a second cancel can't drop it, and
+        a write that fails is logged, never raised.
         """
-        messages, system_prompt = _pre_dispatch_sanitize(messages, system_prompt)
-        model = model or provider.default_model
+        from core.llm.gateway_retry import through_gateway
 
-        extra_headers = bifrost_headers(interaction_id)
-        # Convert empty dict back to None so the dispatch helpers can use a
-        # truthy check for "should I send any extra headers" without leaking
-        # an empty dict into the SDK call.
-        extra_headers_or_none: Optional[Dict[str, str]] = (
-            extra_headers if extra_headers else None
-        )
-        # One schema out (ADR 0011). Anthropic used to take Bifrost's /anthropic
-        # passthrough to keep extended thinking and cache_control; both were
-        # traded away, and by #632 nothing asked for either.
-        return await _wrap_budget_errors(
-            lambda: self._dispatch_bifrost_openai(
-                provider=provider,
-                messages=messages,
-                system_prompt=system_prompt,
-                model=model,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                tools=tools,
-                enable_thinking=enable_thinking,
-                extra_headers=extra_headers_or_none,
-                effort=effort,
+        model = model or provider.default_model
+        interaction_id = interaction_id or str(uuid.uuid4())
+        attempts: List[Dict[str, Any]] = []
+        result: Optional[Dict[str, Any]] = None
+        outcome, error = "failed", None
+        sent = None  # what the model was given, masked; None until sanitised
+        span = _model_span(provider, model)
+        started = time.monotonic()
+        try:
+            try:
+                messages, system_prompt = _pre_dispatch_sanitize(
+                    messages, system_prompt
+                )
+            except PromptInjectionBlocked as blocked:
+                sent = getattr(blocked, "masked", None)
+                raise
+            sent = (messages, system_prompt)
+            extra_headers = bifrost_headers(interaction_id) or None
+            # One schema out (ADR 0011). Anthropic used to take Bifrost's /anthropic
+            # passthrough to keep extended thinking and cache_control; both were
+            # traded away, and by #632 nothing asked for either. A factory rather
+            # than a coroutine, because a retry needs a fresh one.
+            result = await through_gateway(
+                lambda: self._dispatch_bifrost_openai(
+                    provider=provider,
+                    messages=messages,
+                    system_prompt=system_prompt,
+                    model=model,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    tools=tools,
+                    enable_thinking=enable_thinking,
+                    extra_headers=extra_headers,
+                    effort=effort,
+                ),
+                log=attempts,
             )
-        )
+            outcome = "ok"
+            return result
+        except asyncio.CancelledError:
+            outcome, error = "stopped", "cancelled before the model answered"
+            raise
+        except BaseException as exc:
+            error = f"{type(exc).__name__}: {exc}"
+            raise
+        finally:
+            end_span(span, error)
+            try:
+                await asyncio.shield(
+                    asyncio.to_thread(
+                        _record_call,
+                        provider=provider,
+                        model=model,
+                        caller=caller,
+                        served=served,
+                        interaction_id=interaction_id,
+                        outcome=outcome,
+                        error=error,
+                        attempts=attempts,
+                        result=result,
+                        duration_s=time.monotonic() - started,
+                        sent=sent,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 -- e.g. the executor is shut down
+                logger.error("LLM call record not written (caller=%s): %s", caller, exc)
 
     # ---- backends --------------------------------------------------------
 
@@ -353,6 +527,9 @@ class LLMRouter:
         client = AsyncOpenAI(
             base_url=f"{self.bifrost_url}/v1",
             api_key="bifrost",  # Bifrost ignores this; per-provider keys are in its config
+            # through_gateway is the retry policy, as the agent harness's limiter
+            # is; the SDK's own retries would hide requests from the attempt log.
+            max_retries=0,
         )
         kwargs: Dict[str, Any] = {
             "model": f"{provider.provider_type}/{model}",
@@ -377,9 +554,7 @@ class LLMRouter:
             kwargs["extra_headers"] = extra_headers
 
         try:
-            started = time.monotonic()
             resp = await client.chat.completions.create(**kwargs)
-            duration_s = time.monotonic() - started
             choice = resp.choices[0].message
             # "length" with little or no content is a reasoning model that spent
             # max_tokens thinking: a caller can tell it from a reply that ended.
@@ -397,6 +572,8 @@ class LLMRouter:
                 details = getattr(usage, "prompt_tokens_details", None)
                 if details is not None:
                     cache_read = getattr(details, "cached_tokens", 0) or 0
+            prompt_tokens = getattr(usage, "prompt_tokens", None)
+            completion_tokens = getattr(usage, "completion_tokens", None)
             result = {
                 "content": choice.content or "",
                 "finish_reason": finish_reason,
@@ -408,14 +585,16 @@ class LLMRouter:
                     getattr(choice, "tool_calls", None)
                 ),
                 "model": resp.model,
-                "input_tokens": getattr(usage, "prompt_tokens", 0) if usage else 0,
-                "output_tokens": getattr(usage, "completion_tokens", 0) if usage else 0,
+                "input_tokens": prompt_tokens or 0,
+                "output_tokens": completion_tokens or 0,
                 "cache_read_tokens": cache_read,
                 "cache_creation_tokens": 0,
+                # False when a count is missing: the call is then left unpriced.
+                "usage_reported": prompt_tokens is not None
+                and completion_tokens is not None,
                 "provider": provider.provider_type,
                 "path": "bifrost",
             }
-            _record_dispatch_metrics(result, model, duration_s)
             return result
         finally:
             # AsyncOpenAI holds an httpx connection pool; close it so file
@@ -618,64 +797,6 @@ def get_default_provider_spec() -> Optional[ProviderSpec]:
         return provider_spec_from_row(row)
     except Exception as exc:  # noqa: BLE001
         logger.debug("default provider spec lookup failed: %s", exc)
-        return None
-    finally:
-        session.close()
-
-
-def discover_anthropic_api_key() -> Optional[str]:
-    """Resolve an Anthropic API key from the UI-saved provider rows.
-
-    Looks up rows in ``llm_provider_configs`` (the table populated by the
-    Settings → AI / LLM Providers UI) and resolves the secret each row
-    points at via ``api_key_ref``. Preference order:
-
-    1. The default Anthropic provider row.
-    2. Any active Anthropic row that has an ``api_key_ref`` set.
-
-    Returns ``None`` if the DB is unreachable, no Anthropic provider has
-    been configured via the UI, or the referenced secret is missing.
-
-    Callers should use this as a fallback after the legacy
-    ``CLAUDE_API_KEY`` / ``ANTHROPIC_API_KEY`` chain. The point is that
-    a user who configured Anthropic via the UI shouldn't get a
-    ``"Claude API not configured"`` error from chat endpoints just
-    because those endpoints went through ``ClaudeService`` instead of
-    ``LLMRouter``.
-    """
-    if get_secret is None:
-        return None
-    try:
-        from core.storage.connection import get_db_session
-        from core.storage.models import LLMProviderConfig
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("anthropic key discovery: DB unavailable (%s)", exc)
-        return None
-
-    session = get_db_session()
-    try:
-        # Default-active first, then any active row with a key ref.
-        candidates = (
-            session.query(LLMProviderConfig)
-            .filter(
-                LLMProviderConfig.provider_type == "anthropic",
-                LLMProviderConfig.is_active.is_(True),
-                LLMProviderConfig.api_key_ref.isnot(None),
-            )
-            .order_by(LLMProviderConfig.is_default.desc())
-            .all()
-        )
-        for row in candidates:
-            value = get_secret(row.api_key_ref)
-            if value:
-                logger.debug(
-                    "Resolved Anthropic API key from provider row %s",
-                    row.provider_id,
-                )
-                return value
-        return None
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("anthropic key discovery failed: %s", exc)
         return None
     finally:
         session.close()

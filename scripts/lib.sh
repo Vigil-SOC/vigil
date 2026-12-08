@@ -5,15 +5,21 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # --- Docker Compose wrapper ---
-# Prefer Compose v2 (`docker compose`); fall back to v1 (`docker-compose`)
-# for hosts that only ship the standalone binary.
-if docker compose version &>/dev/null; then
-    _DC_CMD=(docker compose)
-elif command -v docker-compose &>/dev/null; then
-    _DC_CMD=(docker-compose)
-else
-    _DC_CMD=(docker compose)  # last resort; surfaces a clear error on use
-fi
+# Compose v2 only (`docker compose`), 2.6.1 or newer: the app services' database
+# passwords are secrets built from an environment value, which v1
+# (`docker-compose`, end of life) and older v2 releases can't do. The check runs
+# when `dc` is used, so scripts that only source this file still load.
+_DC_CMD=(docker compose)
+_dc_check() {
+    local v
+    v="$(docker compose version --short 2>/dev/null)" || v=""
+    v="${v#v}"
+    if [ -z "$v" ] || [ "$(printf '%s\n2.6.1\n' "$v" | sort -V | head -n1)" != "2.6.1" ]; then
+        echo "Docker Compose v2.6.1 or newer is required (found: ${v:-none}). Install the" \
+             "Docker Compose v2 plugin; the standalone docker-compose v1 can't be used." >&2
+        return 1
+    fi
+}
 # --- WSL2 ---
 # True inside Windows Subsystem for Linux. Both probes are Linux-only and fail
 # quietly elsewhere (macOS has neither the variable nor /proc/version).
@@ -72,6 +78,7 @@ _container_ollama_url() {
 # settings, so a start or restart through these scripts can't drop the agents
 # off medic-net (Medic blind). Without that file nothing is added.
 dc() {
+    _dc_check || return 1
     # Fill it here so every caller (backup, app_up, start.sh) interpolates a
     # real password. An empty one does not open the API, but nothing in Vigil
     # could call it.
@@ -83,8 +90,17 @@ dc() {
     # logs, backups and restores, which must not change a login.
     ensure_postgres_passwords >&2
     ensure_grafana_password >&2
+    ensure_elastic_passwords >&2
+    ensure_kafka_logins >&2
     local -a medic_files=() medic_env=()
+    local sd
+    sd="$(vigil_state_dir)" || return 1
     _dc_medic
+    # The database passwords go to this one docker compose process (which builds
+    # its secrets from them), never into the shell or anything else it starts.
+    POSTGRES_PASSWORD="$(cat "$sd/postgres_password" 2>/dev/null || true)" \
+    POSTGRES_APP_PASSWORD="$(cat "$sd/postgres_app_password" 2>/dev/null || true)" \
+    POSTGRES_AGENT_PASSWORD="$(cat "$sd/postgres_agent_password" 2>/dev/null || true)" \
     OLLAMA_URL="$(_container_ollama_url)" \
     PYTHON_VERSION="$(python_pin 2>/dev/null || true)" \
         env ${medic_env[@]+"${medic_env[@]}"} \
@@ -477,6 +493,34 @@ load_env() {
     fi
 }
 
+# --- State Directory ---
+# Where Vigil's minted secrets live: VIGIL_DIR, else ~/.vigil. Every writer and
+# reader of those files resolves it here. vigil-upgrade.sh and vigil-backup.sh
+# use VIGIL_DIR for the checkout and don't export it; a checkout that gets here
+# anyway is refused, so it never gets a set of secrets of its own.
+vigil_state_dir() {
+    local dir="${VIGIL_DIR:-$HOME/.vigil}"
+    if [ -f "$dir/start.sh" ] && [ -f "$dir/scripts/lib.sh" ]; then
+        echo "VIGIL_DIR ($dir) is a Vigil checkout, not the State Directory; unset it (the default is ~/.vigil)." >&2
+        return 1
+    fi
+    printf '%s\n' "$dir"
+}
+
+# Write VALUE to FILE owner-only (umask 177), whole, then moved into place, so a
+# concurrent reader never sees a half-file. The one writer of the State
+# Directory's password files.
+_write_secret_file() {
+    local file="$1"
+    (umask 177; printf '%s' "$2" > "$file.tmp.$$" && mv -f "$file.tmp.$$" "$file") 2>/dev/null \
+        || { rm -f "$file.tmp.$$"; return 1; }
+}
+
+# A random hex value, or nothing when neither source works.
+_mint_hex() {
+    openssl rand -hex "$1" 2>/dev/null || od -An -tx1 -N"$1" /dev/urandom 2>/dev/null | tr -d ' \n'
+}
+
 # --- JWT signing secret ---
 # Auth is on by default, and core/auth/auth_service.py fails closed at import
 # without a JWT secret. Mint one once and persist it beside the encrypted secret
@@ -485,7 +529,8 @@ load_env() {
 # nothing is ever written into .env. Call after load_env.
 ensure_jwt_secret() {
     [ -n "${JWT_SECRET_KEY:-}" ] && { export JWT_SECRET_KEY; return 0; }
-    local dir="${VIGIL_DIR:-$HOME/.vigil}" file
+    local dir file
+    dir="$(vigil_state_dir)" || return 1
     file="$dir/jwt_secret"
     if [ ! -s "$file" ]; then
         mkdir -p "$dir" && chmod 700 "$dir" 2>/dev/null || true
@@ -499,7 +544,7 @@ ensure_jwt_secret() {
 
 # --- Redis password ---
 # Redis holds the LLM queue, the agent run queue and the session store, so the
-# core stack's Redis requires a password (Compose --requirepass; REDIS_URL stays
+# core stack's Redis requires a password (Compose requirepass, on stdin; REDIS_URL stays
 # password-free, core/redis_client.py applies REDIS_PASSWORD over it). Same rule
 # as the JWT secret: a REDIS_PASSWORD the caller or .env already set wins, else
 # one is minted once into ~/.vigil/redis_password and never regenerated. Never
@@ -507,14 +552,14 @@ ensure_jwt_secret() {
 # Call after load_env.
 ensure_redis_password() {
     [ -n "${REDIS_PASSWORD:-}" ] && { export REDIS_PASSWORD; return 0; }
-    local dir="${VIGIL_DIR:-$HOME/.vigil}" file
+    local dir file v
+    dir="$(vigil_state_dir)" || return 1
     file="$dir/redis_password"
     if [ ! -s "$file" ]; then
         mkdir -p "$dir" && chmod 700 "$dir" 2>/dev/null || true
-        # Written whole, then moved: a concurrent reader never sees a half-file.
-        (umask 177; { openssl rand -hex 24 2>/dev/null || od -An -tx1 -N24 /dev/urandom | tr -d ' \n'; } \
-            | tr -d '\n' > "$file.tmp.$$" && mv -f "$file.tmp.$$" "$file") \
-            || { rm -f "$file.tmp.$$"; echo "Could not write $file" >&2; return 1; }
+        v="$(_mint_hex 24)"
+        [ -n "$v" ] && _write_secret_file "$file" "$v" \
+            || { echo "Could not write $file" >&2; return 1; }
         echo "Generated Redis password at $file"
     fi
     REDIS_PASSWORD="$(cat "$file")"
@@ -539,19 +584,81 @@ env_file_value() {
     printf '%s' "$v"
 }
 
+# --- Rewriting .env ---
+# One rewrite of .env at a time, across processes (two `./start.sh secrets` at
+# once): mkdir is atomic everywhere, and flock isn't on macOS. A lock whose
+# holder died is taken over. When the lock can't be made at all (a read-only
+# checkout), nothing can rewrite .env either, so it goes on without one.
+_env_lock() {
+    local lock="$REPO_ROOT/.env.lock" pid i=0
+    until mkdir "$lock" 2>/dev/null; do
+        [ -d "$lock" ] || return 0
+        pid="$(cat "$lock/pid" 2>/dev/null || true)"
+        # Gone from the process table (not just another user's: kill -0 says
+        # EPERM for those too). If it can't be removed, wait it out like any other.
+        if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null 2>&1 && rm -rf "$lock" 2>/dev/null \
+                && [ ! -d "$lock" ]; then
+            continue
+        fi
+        i=$((i + 1))
+        if [ "$i" -ge 300 ]; then
+            echo "Warning: $lock has been held for 30s; going on without it." >&2
+            return 0
+        fi
+        sleep 0.1
+    done
+    echo "$$" > "$lock/pid"
+}
+_env_unlock() {
+    [ "$(cat "$REPO_ROOT/.env.lock/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$REPO_ROOT/.env.lock"
+    return 0
+}
+
+# Set .env's KEY line to KEY="VALUE" (appended when absent), or with no VALUE
+# drop it. The line keeps its `export` and its CR. Rewritten in place (cat, not
+# mv) so .env keeps its owner, mode and symlink; nothing changes if it can't be
+# written. Call under _env_lock. Returns 1 when the new copy can't be made, 2
+# when .env can't be rewritten (a set value's copy is then left at .env.tmp.PID).
+_env_write_line() {
+    local key="$1" env="$REPO_ROOT/.env" re="${_ENV_LINE_RE}${1}="
+    if ! (umask 077; T="${2-}" DROP="${2+keep}" awk -v re="$re" -v key="$key" '
+        !done && $0 ~ re {
+            done = 1
+            if (ENVIRON["DROP"] == "") next
+            print substr($0, 1, index($0, key "=") - 1) \
+                key "=\"" ENVIRON["T"] "\"" (/\r$/ ? "\r" : "")
+            next
+        }
+        { print }
+        END { if (!done && ENVIRON["DROP"] != "") print key "=\"" ENVIRON["T"] "\"" }
+    ' "$env" > "$env.tmp.$$") 2>/dev/null; then
+        rm -f "$env.tmp.$$"
+        return 1
+    fi
+    if ! { cat "$env.tmp.$$" > "$env"; } 2>/dev/null; then
+        [ -n "${2+x}" ] || rm -f "$env.tmp.$$"
+        return 2
+    fi
+    rm -f "$env.tmp.$$"
+}
+
 # --- Minted secrets in .env ---
 # Fill an empty KEY once (a value the caller exported, else a new one) and
 # never replace a set one, unless it is one of the space-separated values in
 # the optional third argument (published ones). Two lines are left alone: which
 # one to fill is a guess, and a wrong guess splits two processes onto different
 # values. Never fails: start.sh runs under set -e, and the caller that needs the
-# value says what is missing. Rewritten in place (cat, not mv) so .env keeps its
-# owner and mode; the line keeps its `export` and its CR, if any.
+# value says what is missing.
 _fill_env_secret() {
+    [ -f "$REPO_ROOT/.env" ] || return 0
+    _env_lock
+    _fill_env_secret_locked "$@" || true
+    _env_unlock
+}
+_fill_env_secret_locked() {
     local key="$1" blurb="$2" replace="${3:-}"
     # A later ${key} on the same `local` line is still unset under `set -u`.
     local env="$REPO_ROOT/.env" re="${_ENV_LINE_RE}${key}=" lines token cur
-    [ -f "$env" ] || return 0
     lines="$(grep -cE "$re" "$env" || true)"
     if [ "$lines" -gt 1 ]; then
         echo "Warning: .env sets ${key} $lines times; left as is (the last one counts)." >&2
@@ -568,30 +675,18 @@ _fill_env_secret() {
     if [ -n "$token" ]; then
         case " $replace " in *" $token "*) token="" ;; esac
     fi
-    [ -n "$token" ] || token="$(openssl rand -hex 32 2>/dev/null)" || token=""
-    [ -n "$token" ] || token="$(od -An -tx1 -N32 /dev/urandom 2>/dev/null | tr -d ' \n')" || token=""
+    [ -n "$token" ] || token="$(_mint_hex 32)" || token=""
     if [ -z "$token" ]; then
         echo "Warning: could not generate ${key}; set it in .env." >&2
         return 0
     fi
-    if ! (umask 077; T="$token" awk -v re="$re" -v key="$key" '
-        !done && $0 ~ re {
-            print substr($0, 1, index($0, key "=") - 1) \
-                key "=\"" ENVIRON["T"] "\"" (/\r$/ ? "\r" : "")
-            done = 1; next
-        }
-        { print }
-        END { if (!done) print key "=\"" ENVIRON["T"] "\"" }
-    ' "$env" > "$env.tmp.$$"); then
-        rm -f "$env.tmp.$$"
-        echo "Warning: could not write ${key} to .env" >&2
-        return 0
-    fi
-    if ! cat "$env.tmp.$$" > "$env"; then
-        echo "Warning: could not rewrite .env; the filled copy is $env.tmp.$$" >&2
-        return 0
-    fi
-    rm -f "$env.tmp.$$"
+    local rc=0
+    _env_write_line "$key" "$token" || rc=$?
+    case "$rc" in
+        0) ;;
+        2) echo "Warning: could not rewrite .env; the filled copy is $env.tmp.$$" >&2; return 0 ;;
+        *) echo "Warning: could not write ${key} to .env" >&2; return 0 ;;
+    esac
     export "${key}=${token}"
     if [ -n "$cur" ]; then
         echo "Replaced the published ${key} in .env (${blurb})"
@@ -620,45 +715,227 @@ ensure_bifrost_admin_password() {
 # core/storage/connection.py and infra/docker/initdb/00_apply.sh.
 PUBLISHED_POSTGRES_PASSWORDS="deeptempo_secure_password_change_me vigil_app_password_change_me vigil_agent_password_change_me change-me-before-production"
 
-# The database owner's, vigil_app's and vigil_agent's passwords, per install. In .env, not
-# ~/.vigil: Compose and agent_up.sh read them there. Fills an empty one and keeps
-# a set one. --replace-published (start.sh) also replaces a published value;
-# sync_postgres_passwords then sets the database to match. Without it, an empty
-# owner password stays empty while a Postgres volume exists: that volume was
-# initialised with Compose's old fallback, and a new value in .env would no
-# longer match it. Compose then stops with a message naming ./start.sh.
+# The three database passwords and their files in the State Directory.
+_PG_SECRETS="POSTGRES_PASSWORD:postgres_password POSTGRES_APP_PASSWORD:postgres_app_password POSTGRES_AGENT_PASSWORD:postgres_agent_password"
+# Warnings already given in this shell: dc calls this many times per start.
+_PG_REPORTED=""
+_pg_report() {
+    case " $_PG_REPORTED " in *" $1 "*) return 0 ;; esac
+    _PG_REPORTED="$_PG_REPORTED $1"
+    echo "Warning: $2" >&2
+}
+
+# Set the caller's exported database passwords aside, before load_env can
+# replace them with .env's: ensure_postgres_passwords --replace-published moves
+# them into their files; note_exported_postgres_passwords names them.
+stash_exported_postgres_passwords() {
+    local pair key
+    for pair in $_PG_SECRETS; do
+        key="${pair%%:*}"
+        printf -v "_PG_EXPORTED_$key" '%s' "$(printenv "$key" 2>/dev/null || true)"
+        unset "$key"
+    done
+}
+
+# For a launcher that doesn't set the database to match (app_up.sh, agent_up.sh):
+# the stashed values it ignores, by name, never by value. Its files win.
+#   $1 "differing" to name only values that differ from their files
+note_exported_postgres_passwords() {
+    local pair key v dir names=""
+    dir="$(vigil_state_dir)" || return 0
+    for pair in $_PG_SECRETS; do
+        key="${pair%%:*}"
+        v="$(eval "printf '%s' \"\${_PG_EXPORTED_$key:-}\"")"
+        [ -n "$v" ] || continue
+        [ "${1:-}" = differing ] && [ "$v" = "$(cat "$dir/${pair#*:}" 2>/dev/null || true)" ] && continue
+        names="${names:+$names, }$key"
+    done
+    [ -z "$names" ] || echo "Ignoring the exported $names: the password files in $dir are used. ./start.sh moves an exported value into its file and sets the database to match." >&2
+}
+
+# The database owner's, vigil_app's and vigil_agent's passwords, per install,
+# kept in postgres_password, postgres_app_password and postgres_agent_password in
+# the State Directory and nowhere else. Never exported: dc hands them to Compose
+# alone, and host processes get POSTGRES_PASSWORD_FILE.
+#
+# On every call a non-empty .env value wins over its file: it is written to the
+# file, read back, and only then is its .env line dropped (one line says so).
+# That moves an install from before the files, and again after a rollback or a
+# restore of an older snapshot. A line it can't read one way (set twice, or an
+# expansion) or can't drop (read-only .env) stays and is named, never "moved".
+#
+# Fills a missing file and keeps a set one. --replace-published (start.sh, which
+# then runs sync_postgres_passwords) also replaces a published value and moves a
+# value the caller exported (stash_exported_postgres_passwords). Without it the
+# owner password is never minted while a Postgres volume may exist: that volume
+# has one already, and Compose then stops with a message naming the fix.
 ensure_postgres_passwords() {
-    local replace=""
-    [ -f "$REPO_ROOT/.env" ] || return 0
+    local replace="" env="$REPO_ROOT/.env" dir pair key file n raw cur src fv new moved=""
     [ "${1:-}" = "--replace-published" ] && replace="$PUBLISHED_POSTGRES_PASSWORDS"
-    if [ -n "$replace" ] || [ -n "$(env_file_value POSTGRES_PASSWORD)" ] \
-            || ! _postgres_volume_may_exist; then
-        _fill_env_secret POSTGRES_PASSWORD "the database owner's password" "$replace"
+    dir="$(vigil_state_dir)" || return 1
+    mkdir -p "$dir" && chmod 700 "$dir" 2>/dev/null || true
+    _env_lock
+    for pair in $_PG_SECRETS; do
+        key="${pair%%:*}" file="$dir/${pair#*:}" cur="" src="" unread=""
+        if [ -f "$env" ]; then
+            n="$(grep -cE "${_ENV_LINE_RE}${key}=" "$env" || true)"
+            raw="$(sed -nE "s/${_ENV_LINE_RE}${key}=//p" "$env" | tail -1)"
+            if [ "$n" -gt 1 ]; then
+                _pg_report "$key:dup" ".env sets $key $n times, so it is not moved to $file; delete those lines."
+                unread=1
+            elif case "$raw" in *'$'*|*'`'*) true ;; *) false ;; esac; then
+                _pg_report "$key:exp" ".env's $key uses an expansion, so it is not moved to $file; delete that line."
+                unread=1
+            else
+                cur="$(env_file_value "$key" "$env")"
+                [ -z "$cur" ] || src=".env"
+            fi
+        fi
+        if [ -n "$replace" ]; then
+            new="$(eval "printf '%s' \"\${_PG_EXPORTED_$key:-}\"")"
+            unset "_PG_EXPORTED_$key"
+            if [ -z "$cur" ]; then
+                cur="$new"; [ -z "$cur" ] || src="the exported"
+            elif [ -n "$new" ] && [ "$new" != "$cur" ]; then
+                echo "The exported $key differs from .env's; .env's is used." >&2
+            fi
+        fi
+        fv="$(cat "$file" 2>/dev/null || true)"
+        new="$cur"
+        case " $replace " in *" $new "*) [ -z "$new" ] || { new="" src="${src:+$src published}"; } ;; esac
+        if [ -z "$new" ]; then
+            new="$fv"
+            case " $replace " in *" $new "*) [ -z "$new" ] || { new=""; echo "Replacing the published $key in $file"; } ;; esac
+            # A line left unread may hold the database's value: only a caller
+            # that then syncs the database (--replace-published) mints past it.
+            if [ -z "$new" ] && { [ -z "$unread" ] || [ -n "$replace" ]; } \
+                    && { [ "$key" != POSTGRES_PASSWORD ] || [ -n "$replace" ] \
+                    || ! _postgres_volume_may_exist; }; then
+                new="$(_mint_hex 32)"
+                [ -z "$new" ] || echo "Generated $key at $file"
+            fi
+        elif [ -n "$fv" ] && [ "$fv" != "$new" ]; then
+            echo "$key in $src differs from $file; $src value won and replaces it."
+        fi
+        if [ -n "$new" ] && [ "$new" != "$fv" ]; then
+            if ! _write_secret_file "$file" "$new" || [ "$(cat "$file" 2>/dev/null)" != "$new" ]; then
+                echo "Warning: could not write $file; $key is unchanged." >&2
+                continue
+            fi
+        fi
+        case "$src" in
+            "the exported") [ "$new" = "$fv" ] || moved="${moved:+$moved, }$key (exported)"; continue ;;
+            ".env published") echo "Dropped the published $key from .env; $file is used." ;;
+            ".env") ;;
+            *) continue ;;
+        esac
+        # The file holds .env's value (or its replacement): now drop the line.
+        if _env_write_line "$key"; then
+            [ "$src" = ".env" ] && moved="${moved:+$moved, }$key"
+        else
+            _pg_report "$key:keep" "$key is still in .env, which could not be rewritten; $file holds it and is used. Delete that line from .env."
+        fi
+    done
+    _env_unlock
+    [ -z "$moved" ] || echo "Moved $moved to the owner-only files in $dir."
+    # Whatever load_env exported must not reach Compose's containers or a host process.
+    unset POSTGRES_PASSWORD POSTGRES_APP_PASSWORD POSTGRES_AGENT_PASSWORD
+    return 0
+}
+
+# The bundled Elasticsearch's passwords (elastic profile), per install.
+# Fill-only: Elasticsearch stores ELASTIC_PASSWORD on first start; elastic-setup
+# re-applies KIBANA_SYSTEM_PASSWORD on every start.
+ensure_elastic_passwords() {
+    _fill_env_secret ELASTIC_PASSWORD "the bundled Elasticsearch's elastic password"
+    _fill_env_secret KIBANA_SYSTEM_PASSWORD "the bundled Kibana's kibana_system password"
+}
+# Comment out KEY's line in .env, in place (same way _fill_env_secret rewrites
+# it). Only a single, uncommented line; the shell's copy of KEY goes with it.
+_comment_out_env_line() {
+    local key="$1" env="$REPO_ROOT/.env" re="${_ENV_LINE_RE}${1}="
+    [ "$(grep -cE "$re" "$env" || true)" = 1 ] || return 0
+    (umask 077; awk -v re="$re" '$0 ~ re { print "# " $0; next } { print }' "$env" > "$env.tmp.$$") \
+        && cat "$env.tmp.$$" > "$env" || { rm -f "$env.tmp.$$"; return 0; }
+    rm -f "$env.tmp.$$"
+    unset "$key"
+}
+
+# The bundled Kafka broker's logins (kafka profile), per install: Vigil's
+# (KAFKA_SASL_PASSWORD, user vigil), a producer's, and the broker's own
+# super user. Fill-only. Vigil's is left alone when .env names another login.
+# An .env copied from an older env.example still carries the old open-broker
+# lines (PLAINTEXT, no mechanism, no login, a bundled address): they are
+# commented out, so each install shape's default (the bundled broker's login)
+# applies. Any other value is the operator's and stays.
+ensure_kafka_logins() {
+    [ -f "$REPO_ROOT/.env" ] || return 0
+    local user key v addr
+    user="$(env_file_value KAFKA_SASL_USERNAME)"
+    if [ -z "$user" ] || [ "$user" = vigil ]; then
+        _fill_env_secret KAFKA_SASL_PASSWORD "Vigil's login to the bundled Kafka broker"
     fi
-    _fill_env_secret POSTGRES_APP_PASSWORD "vigil_app's database password" "$replace"
-    _fill_env_secret POSTGRES_AGENT_PASSWORD "vigil_agent's database password" "$replace"
-    # Compose reads them from the environment: a caller that never ran load_env
-    # (dc in vigil-backup.sh, setup_dev.sh) still gets .env's.
-    local key v
-    for key in POSTGRES_PASSWORD POSTGRES_APP_PASSWORD POSTGRES_AGENT_PASSWORD; do
+    _fill_env_secret KAFKA_PRODUCER_PASSWORD "the bundled Kafka broker's producer login"
+    _fill_env_secret KAFKA_BROKER_ADMIN_PASSWORD "the bundled Kafka broker's own admin credential"
+    for key in KAFKA_SASL_PASSWORD KAFKA_PRODUCER_PASSWORD KAFKA_BROKER_ADMIN_PASSWORD; do
         [ -n "$(printenv "$key" 2>/dev/null || true)" ] && continue
         v="$(env_file_value "$key")"
         [ -z "$v" ] || export "$key=$v"
     done
+    addr="$(env_file_value KAFKA_BOOTSTRAP_SERVERS)"
+    if [ -z "$user" ] && [ "$(env_file_value KAFKA_SECURITY_PROTOCOL)" = PLAINTEXT ] \
+            && [ -z "$(env_file_value KAFKA_SASL_MECHANISM)" ]; then
+        case "$addr" in ""|localhost:9092|kafka:29092|kafka:9092)
+            _comment_out_env_line KAFKA_SECURITY_PROTOCOL
+            _comment_out_env_line KAFKA_SASL_MECHANISM
+            [ -z "$addr" ] || _comment_out_env_line KAFKA_BOOTSTRAP_SERVERS
+            echo "Kafka: .env's old open-broker lines are commented out; Vigil now signs in to the bundled broker" >&2 ;;
+        esac
+    fi
+}
+
+# Host-run daemon and backend: sign in to the bundled broker unless .env points
+# elsewhere. core/config.py keeps PLAINTEXT as its default, so an operator's own
+# plain broker still works. Call after load_env and ensure_kafka_logins.
+export_kafka_defaults() {
+    case "${KAFKA_BOOTSTRAP_SERVERS:-}" in ""|localhost:9092|kafka:*) ;; *) return 0 ;; esac
+    export KAFKA_SECURITY_PROTOCOL="${KAFKA_SECURITY_PROTOCOL:-SASL_PLAINTEXT}"
+    export KAFKA_SASL_MECHANISM="${KAFKA_SASL_MECHANISM:-PLAIN}"
+    export KAFKA_SASL_USERNAME="${KAFKA_SASL_USERNAME:-vigil}"
+}
+
+# True when Grafana has (or may have) stored its admin password: its container
+# or grafana_data volume exists, or Docker can't say.
+_grafana_may_have_stored() {
+    ! docker info >/dev/null 2>&1 || docker inspect deeptempo-grafana >/dev/null 2>&1 \
+        || docker volume inspect "${COMPOSE_PROJECT_NAME:-docker}_grafana_data" >/dev/null 2>&1
 }
 
 # Grafana's admin password, per install. Grafana stores it on first start, so
 # env.example's old "admin" is replaced only before then; after, change it with
-# `grafana cli admin reset-admin-password`.
+# `grafana cli admin reset-admin-password` (note_stored_grafana_admin says so).
+# Compose's grafana service refuses to start on an empty value, so a caller that
+# never ran load_env still gets .env's.
 ensure_grafana_password() {
     local replace="admin" cur
     cur="$(env_file_value GRAFANA_PASSWORD)"
-    [ -n "$cur" ] && [ "$cur" != "admin" ] && return 0
-    if ! docker info >/dev/null 2>&1 || docker inspect deeptempo-grafana >/dev/null 2>&1 \
-            || docker volume inspect "${COMPOSE_PROJECT_NAME:-docker}_grafana_data" >/dev/null 2>&1; then
-        replace=""
+    if [ -z "$cur" ] || [ "$cur" = "admin" ]; then
+        _grafana_may_have_stored && replace=""
+        _fill_env_secret GRAFANA_PASSWORD "Grafana's admin password" "$replace"
     fi
-    _fill_env_secret GRAFANA_PASSWORD "Grafana's admin password" "$replace"
+    [ -n "$(printenv GRAFANA_PASSWORD 2>/dev/null || true)" ] && return 0
+    cur="$(env_file_value GRAFANA_PASSWORD)"
+    [ -z "$cur" ] || export "GRAFANA_PASSWORD=$cur"
+}
+
+# One line for an install whose .env still holds the old "admin" that Grafana
+# has already stored. Called once by start.sh, not from dc (many calls, some in
+# subshells). Changes nothing.
+note_stored_grafana_admin() {
+    [ "$(env_file_value GRAFANA_PASSWORD)" = "admin" ] || return 0
+    docker info >/dev/null 2>&1 || return 0
+    _grafana_may_have_stored || return 0
+    echo "Note: Grafana's admin login is still admin/admin (it stores the password on first start). Set a new one with: docker exec deeptempo-grafana grafana cli admin reset-admin-password <new value>, then put the same value in GRAFANA_PASSWORD in .env." >&2
 }
 
 # True when Compose's postgres_data volume (or its container) exists, or
@@ -669,19 +946,20 @@ _postgres_volume_may_exist() {
     docker volume inspect "${COMPOSE_PROJECT_NAME:-docker}_postgres_data" >/dev/null 2>&1
 }
 
-# Set the passwords .env holds inside deeptempo-postgres, as the owner over the
-# container's local socket, which the stock image trusts without a password.
-# .env is the source of truth and this can always run again, so a change cut
-# off between writing .env and here finishes on the next ./start.sh. vigil_app
-# and vigil_agent are set once the upgrade one-shot has created them (which sets
-# them too).
+# Set the passwords in the State Directory's files inside deeptempo-postgres, as
+# the owner over the container's local socket, which the stock image trusts
+# without a password. The files are the source of truth and this can always run
+# again, so a change cut off between writing a file and here finishes on the
+# next ./start.sh. vigil_app and vigil_agent are set once the upgrade one-shot
+# has created them (which sets them too).
 sync_postgres_passwords() {
-    local owner app agent i=0
-    owner="$(env_file_value POSTGRES_PASSWORD)"
-    app="$(env_file_value POSTGRES_APP_PASSWORD)"
-    agent="$(env_file_value POSTGRES_AGENT_PASSWORD)"
+    local owner app agent dir i=0
+    dir="$(vigil_state_dir)" || return 1
+    owner="$(cat "$dir/postgres_password" 2>/dev/null || true)"
+    app="$(cat "$dir/postgres_app_password" 2>/dev/null || true)"
+    agent="$(cat "$dir/postgres_agent_password" 2>/dev/null || true)"
     if [ -z "$owner" ] || [ -z "$app" ] || [ -z "$agent" ]; then
-        echo "POSTGRES_PASSWORD, POSTGRES_APP_PASSWORD and POSTGRES_AGENT_PASSWORD must all be set in .env" >&2
+        echo "postgres_password, postgres_app_password and postgres_agent_password must all be set in $dir" >&2
         return 1
     fi
     # Over TCP: the first boot's init server listens on the socket only, and
@@ -708,7 +986,7 @@ sync_postgres_passwords() {
         | VIGIL_OWNER_PW="$owner" VIGIL_APP_PW="$app" VIGIL_AGENT_PW="$agent" docker exec -i \
             -e VIGIL_OWNER_PW -e VIGIL_APP_PW -e VIGIL_AGENT_PW deeptempo-postgres \
             psql -X -q -v ON_ERROR_STOP=1 -U deeptempo -d deeptempo_soc >/dev/null \
-        || { echo "Could not set the database passwords from .env" >&2; return 1; }
+        || { echo "Could not set the database passwords from $dir" >&2; return 1; }
 }
 
 # The password .env or the environment holds, for host scripts that call
@@ -931,14 +1209,16 @@ ensure_container() {
     local name="$1" service="$2" profile="${3:-}"
     # Anchored exact-name match so e.g. deeptempo-postgres-test doesn't
     # mask a missing deeptempo-postgres.
-    # Redis is the exception: an install that predates its password has a
-    # running, open Redis, and returning here would leave it that way. `up -d`
-    # is a no-op when nothing changed and recreates it when the command did.
+    # Redis and Postgres are the exceptions: an install that predates Redis's
+    # password has a running, open Redis, and one that predates the owner
+    # password's secret file has a postgres with it in its environment.
+    # Returning here would leave them that way. `up -d` is a no-op when nothing
+    # changed and recreates the container when its config did.
     if [ -n "$(docker ps -q -f "name=^${name}$")" ]; then
-        [ "$service" = "redis" ] || return 0
+        case "$service" in redis|postgres) ;; *) return 0 ;; esac
         # Logs are saved first: a recreate discards them.
         save_container_logs "$name"
-        dc up -d redis
+        dc up -d "$service"
         return
     fi
     # `up -d` on a stopped container may recreate it, which discards its logs.
@@ -984,7 +1264,8 @@ wait_for_postgres() {
 
 # Host State Directory, the path `backups.json` is read from.
 host_state_dir() {
-    local state="${VIGIL_DIR:-$HOME/.vigil}"
+    local state
+    state="$(vigil_state_dir)" || return 1
     mkdir -p "$state"
     (cd "$state" && pwd)
 }
@@ -1021,7 +1302,10 @@ prepare_backup_mounts() {
     export VIGIL_BACKUP_INVESTIGATIONS_DIR="$(cd "$investigations" && pwd)"
     mkdir -p "$upgrade"
     export VIGIL_UPGRADE_HOST_DIR="$(cd "$upgrade" && pwd)"
-    BACKUP_RUN_ARGS=(--user "$(backup_run_user)")
+    # Exported too: compose reads it for the backup services it starts as
+    # dependencies of a one-shot (backup-pre-upgrade), which --user does not reach.
+    export VIGIL_BACKUP_RUN_USER="$(backup_run_user)"
+    BACKUP_RUN_ARGS=(--user "$VIGIL_BACKUP_RUN_USER")
     if [ -f "$REPO_ROOT/.env" ]; then
         BACKUP_RUN_ARGS+=(-v "$REPO_ROOT/.env:/app/.env:$env_mode")
     fi

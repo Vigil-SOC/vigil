@@ -29,6 +29,7 @@ import time
 from typing import Any, Callable, Dict, Optional
 
 from core.federation import registry, store
+from core.federation.adapters._base import severity_passes
 from core.federation.contract import FederationAdapter
 from core.federation.error_kind import classify_failure
 from core.federation.seed import seed_federation_sources
@@ -42,16 +43,6 @@ logger = logging.getLogger(__name__)
 
 # How often run() re-reads the saved instances to start or stop their loops.
 RECONCILE_SECONDS = 30.0
-
-_SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
-
-
-def _severity_passes(finding_sev: Optional[str], floor: Optional[str]) -> bool:
-    if not floor:
-        return True
-    rank_finding = _SEVERITY_RANK.get((finding_sev or "").lower(), -1)
-    rank_floor = _SEVERITY_RANK.get(floor.lower(), 0)
-    return rank_finding >= rank_floor
 
 
 class FederationRunner:
@@ -131,11 +122,18 @@ class FederationRunner:
             self.watch_loop(adapter.name, task, shutdown_event)
 
     def _reconcile_instances(self, shutdown_event: asyncio.Event) -> None:
-        """Start a loop for each new enabled instance; stop removed ones.
+        """Seed rows for newly configured sources; start a loop for each new
+        enabled instance and stop removed ones.
 
         A stopped instance keeps its federation row, cursor and health, so the
         same instance re-added resumes where it left off.
         """
+        # A source (or instance) switched on after start gets its row here, so
+        # its loop has something to poll. Seeding a row that exists is a no-op.
+        try:
+            seed_federation_sources()
+        except Exception as e:
+            logger.warning("Federation seed failed: %s", e)
         try:
             wanted = registry.instance_sources()
         except Exception as e:  # keep the loops as they are until it reads
@@ -156,41 +154,18 @@ class FederationRunner:
             self._adapter_tasks.pop(name).cancel()
             self._dedup.pop(name, None)
             logger.info("Federation instance %s removed; its polling stopped", name)
-        added = []
         for name, key in sorted(wanted.items()):
             if name in self._adapter_tasks:
                 continue
             adapter = registry.get_adapter(name)
             if adapter is None:
                 continue
-            added.append(adapter)
             self._spawn(adapter, shutdown_event)
             logger.info("Federation instance %s of %s added", name, key)
-        if added:
-            try:
-                seed_federation_sources(added)
-            except Exception as e:
-                logger.warning("Federation seed failed: %s", e)
 
     def _tick_pass(self) -> None:
         if self.note_pass is not None:
             self.note_pass()
-
-    def is_active_for(self, source_id: str) -> bool:
-        """True if federation owns polling for ``source_id`` right now.
-
-        Used by the legacy per-source loops in :mod:`daemon.poller` to decide
-        whether to skip — when federation is on for a source, the legacy loop
-        must back off so we don't double-pull. A source with no registered
-        adapter (e.g. its import failed) is never ours, so the legacy loop
-        keeps polling it. A store read error also reads as False.
-        """
-        if not registry.is_registered(source_id):
-            return False
-        if not store.is_globally_enabled():
-            return False
-        row = store.get_source(source_id)
-        return bool(row and row.get("enabled"))
 
     # ------------------------------------------------------------------
     # Per-adapter loop
@@ -218,7 +193,7 @@ class FederationRunner:
             # Re-read DB state on every tick. Cheap enough at MVP cadence.
             try:
                 row = store.read_source(source_id) or {}
-                global_on = bool(store.read_global_settings().get("enabled", False))
+                global_on = bool(store.read_global_settings().get("enabled", True))
             except Exception as e:
                 # Idle like "disabled", but say why — once per outage, not per tick.
                 if store_ok:
@@ -321,7 +296,7 @@ class FederationRunner:
         dropped = result.dropped
         filtered = 0
         for finding in result.findings:
-            if not _severity_passes(finding.get("severity"), min_severity):
+            if not severity_passes(finding.get("severity"), min_severity):
                 filtered += 1
                 continue
             ext = finding.get("external_id") or finding.get("finding_id")

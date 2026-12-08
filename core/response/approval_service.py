@@ -188,6 +188,7 @@ class ActionType(Enum):
     QUARANTINE_FILE = "quarantine_file"
     DISABLE_USER = "disable_user"
     REVOKE_SESSION = "revoke_session"  # end an account's sessions (#5234)
+    BLOCK_AGENT = "block_agent"  # deny an agent at agentgateway (#5815)
     EXECUTE_SPL_QUERY = "execute_spl_query"
     WORKFLOW_PHASE = "workflow_phase"  # #128 — phase with approval_required=True
     PROMOTE_RULE = "promote_rule"  # shadow -> live under Assist (#4068)

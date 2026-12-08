@@ -1,5 +1,5 @@
-import { agentProjection, agentReplay, dispositionOf, heldOf, type AgentProjection, type AgentReplay, type Held } from "../../core/agent-view.js";
-import type { SpendPayload } from "../../contracts/budget.js";
+import { AGENT_ROLE } from "../../core/agent.js";
+import { agentProjection, agentReplay, dispositionOf, endedTrailing, heldOf, modelCallsByTurn, modelMs, modelRows, trailingKey, type AgentProjection, type AgentReplay, type ChildLedger, type Held, type ModelCall, type ModelRow } from "../../core/agent-view.js";
 import { RECORD_TOOLS } from "../../core/record.js";
 import { callViews } from "../../core/call-view.js";
 import { HUNT_TOOLS, operatorOf } from "./hooks.js";
@@ -34,14 +34,15 @@ export function huntView(
   options: ProjectionOptions = {},
 ): HuntProjection & { held: Held | null; engine: "plugin"; kernel: AgentProjection; wall_used_ms?: number } {
   const base = huntProjection(runId, events as readonly HuntEvent[], options);
-  const moves = turnsOf(events)
+  const turns = turnsOf(events, options.children ?? []);
+  const moves = turns
     .map(moveOf)
     .reverse()
     .slice(0, MOVES_SHOWN);
   // The Checked tab: what the hunt asked the estate, turn by turn, at each turn's cost. A
   // kernel hunt has no workers, so these are its own calls, bookkeeping left out. A turn
   // nobody priced carries no cost rather than a zero.
-  const costs = new Map(turnsOf(events).map((turn) => [turn.turn, turn.cost_usd]));
+  const costs = new Map(turns.map((turn) => [turn.turn, turn.cost_usd]));
   // Each call's question is the call in words, not the turn's prose.
   const calls = callViews(
     agentReplay(runId, events).turns.flatMap((turn) =>
@@ -59,6 +60,8 @@ export function huntView(
               arguments: call.arguments,
               ...(call.class === undefined ? {} : { class: call.class }),
               ...(turn.thought ? { thought: turn.thought } : {}),
+              // The Checked tab's alone: never a move's rationale (#5664).
+              ...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
               ...(call.duration_ms === undefined ? {} : { duration_ms: call.duration_ms }),
             },
           ],
@@ -96,7 +99,7 @@ function wallUsed(events: readonly Envelope[], terminal: boolean, now: number): 
 // A kernel hunt's replay in the controller's shape, one decision per model turn, each
 // carrying the board as the ledger held it when the turn's first call was made.
 // "Rebuilt" means the model call replayed exactly.
-export function huntKernelReplay(runId: string, events: readonly Envelope[], decisionId: string | null = null): ReplayReport & { engine: "plugin"; kernel: AgentReplay } {
+export function huntKernelReplay(runId: string, events: readonly Envelope[], decisionId: string | null = null, children: readonly ChildLedger[] = []): ReplayReport & { engine: "plugin"; kernel: AgentReplay } {
   const kernel = agentReplay(runId, events);
   const checked = new Map(
     replayFrames(events)
@@ -104,11 +107,11 @@ export function huntKernelReplay(runId: string, events: readonly Envelope[], dec
       .map((frame) => [frame.call, frame.mismatch]),
   );
   const decisions: ReplayedDecision[] = [];
-  for (const turn of turnsOf(events)) {
+  for (const turn of turnsOf(events, children)) {
     if (decisionId !== null && turn.ref !== decisionId) continue;
     const move = moveOf(turn);
     const board = boardAt(events.slice(0, turn.index), turn.turn, move.target_hypothesis_id);
-    const mismatch = checked.get(turn.turn);
+    const mismatch = checked.get(turn.frame ?? turn.turn);
     const reproduced = mismatch === null;
     decisions.push({
       decision_id: turn.ref,
@@ -136,7 +139,7 @@ export function huntKernelReplay(runId: string, events: readonly Envelope[], dec
 }
 
 // One model turn of the hunt's own agent: the calls it asked for, what it said first,
-// and what its model call cost and took, where the ledger recorded either.
+// and what the model calls before it cost and took, where the ledger recorded either.
 interface Turn {
   turn: number;
   // The first call's ref: what a move and its replayed decision are keyed by.
@@ -148,29 +151,18 @@ interface Turn {
   calls: CallPayload[];
   cost_usd: number | null;
   model_ms: number | null;
+  models: ModelRow[];
+  // The frame a replay checks the turn against, where it is not the turn's own number.
+  frame?: number;
 }
 
-// The agent's model call is framed, then priced, then its calls journaled, so the agent's
-// spend and frame-to-spend time since the previous turn are this turn's. A call made under
-// another role (a subagent's step) is not the agent's move.
-function turnsOf(events: readonly Envelope[]): Turn[] {
+// Every model call since the previous turn is this turn's, any role's: its cost, time and rows.
+// A call made under another role (a subagent's step) is not the agent's move. What trails the
+// last turn of an ended run is a turn of its own, with no calls.
+function turnsOf(events: readonly Envelope[], children: readonly ChildLedger[]): Turn[] {
+  const { turns: models, trailing } = modelCallsByTurn(events, { children, step: (call) => call.role === undefined });
   const turns: Turn[] = [];
-  let cost: number | null = null;
-  let took: number | null = null;
-  let framed: number | null = null;
   for (const [index, event] of events.entries()) {
-    if (event.kind === "frame" && (event.payload as { role?: string }).role === "agent") {
-      framed = Date.parse(event.ts);
-      continue;
-    }
-    if (event.kind === "spend" && (event.payload as SpendPayload).role === "agent") {
-      const spent = (event.payload as SpendPayload).cost_usd;
-      if (spent !== null) cost = (cost ?? 0) + spent;
-      const ms = framed === null ? Number.NaN : Date.parse(event.ts) - framed;
-      if (Number.isFinite(ms) && ms >= 0) took = (took ?? 0) + ms;
-      framed = null;
-      continue;
-    }
     if (event.kind !== "call") continue;
     const call = event.payload as CallPayload;
     if (call.role !== undefined) continue;
@@ -180,20 +172,31 @@ function turnsOf(events: readonly Envelope[]): Turn[] {
       if (!current.thought && call.thought) current.thought = call.thought;
       continue;
     }
-    turns.push({
-      turn: call.turn,
-      ref: call.ref,
-      index,
-      at: event.ts,
-      thought: call.thought ?? "",
-      calls: [call],
-      cost_usd: cost === null ? null : Number(cost.toFixed(6)),
-      model_ms: took,
-    });
-    cost = null;
-    took = null;
+    turns.push({ turn: call.turn, ref: call.ref, index, at: event.ts, thought: call.thought ?? "", calls: [call], ...modelOf(models.get(call.turn) ?? []) });
+  }
+  const ended = endedTrailing(events, trailing);
+  const last = ended.at(-1);
+  // Closing calls that went fine (the answer, a review) are the last turn's, not a move of their
+  // own: only a call that failed or has no outcome is drawn apart, as the run-ending step.
+  const troubled = ended.some((one) => one.spend === null || one.spend.outcome === "failed");
+  const final = turns.at(-1);
+  if (last !== undefined && !troubled && final !== undefined) {
+    Object.assign(final, modelOf([...(models.get(final.turn) ?? []), ...ended]));
+  } else if (last !== undefined) {
+    const turn = (turns.at(-1)?.turn ?? 0) + 1;
+    const frame = ended.filter((one) => one.role === AGENT_ROLE && one.child === undefined).at(-1)?.call ?? turn;
+    turns.push({ turn, ref: trailingKey(ended), index: events.length, at: last.at, thought: "", calls: [], frame, ...modelOf(ended) });
   }
   return turns;
+}
+
+function modelOf(calls: readonly ModelCall[]): Pick<Turn, "cost_usd" | "model_ms" | "models"> {
+  const priced = calls.map((one) => one.spend?.cost_usd ?? null).filter((one): one is number => one !== null);
+  return {
+    cost_usd: priced.length === 0 ? null : Number(priced.reduce((sum, one) => sum + one, 0).toFixed(6)),
+    model_ms: modelMs(calls),
+    models: modelRows(calls),
+  };
 }
 
 const EVIDENCE_SHOWN = 8;
@@ -236,10 +239,18 @@ function boardAt(before: readonly Envelope[], iteration: number, focus: string |
   } as Digest;
 }
 
+// What the model calls after the last turn came to, in words.
+function trailingWords(models: readonly ModelRow[]): string {
+  const failed = models.findLast((one) => one.outcome === "failed");
+  if (failed !== undefined) return failed.error ?? "The model call failed";
+  return models.some((one) => one.outcome === "no_outcome") ? "A model call has no outcome recorded" : "Model calls after the last turn";
+}
+
 // One turn as a move. query_intent is the turn in words, never a tool call's JSON;
 // cost_usd and duration_ms are the turn's model call, absent where nothing recorded them.
 function moveOf(turn: Turn): MoveView {
-  const { action, words } = turnWords(turn.calls);
+  // A model call nobody acted on says so, rather than "Read the board".
+  const { action, words } = turn.calls.length === 0 ? { action: "MODEL_CALL", words: trailingWords(turn.models) } : turnWords(turn.calls);
   const args = turn.calls.map((call) => parsedArgs(call.arguments));
   const hypothesis = args.map((one) => one["hypothesis_id"]).find((one): one is string => typeof one === "string") ?? null;
   const said = args.map((one) => one["reason"] ?? one["rationale"]).filter((one): one is string => typeof one === "string" && one.trim() !== "");
@@ -256,6 +267,7 @@ function moveOf(turn: Turn): MoveView {
     cost_usd: turn.cost_usd,
     rejected_attempts: turn.calls.filter((call) => !call.ok).map((call) => call.result.slice(0, 500)),
     ...(turn.model_ms === null ? {} : { duration_ms: turn.model_ms }),
+    ...(turn.models.length === 0 ? {} : { models: turn.models }),
     created_at: turn.at,
   };
 }

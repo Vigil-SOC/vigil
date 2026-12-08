@@ -9,18 +9,20 @@ import asyncio
 import io
 import json
 import logging
+from datetime import timedelta
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import exists, func, select
 
 from core.auth import tool_principal
 from core.auth.current_user import get_current_user
-from core.auth.permissions import permission_gate
+from core.auth.permissions import RUN_CONTENT_GATES, permission_gate
 from core.response.ceiling import stop_ceiling
 from core.routing import Auth, RouterMeta
+from core.storage.call_bodies import BODY_RETENTION_DAYS
 from core.storage.config_service import get_config_service
 from core.storage.models import (
     FINISHED_INVESTIGATION_STATUSES,
@@ -45,6 +47,8 @@ logger = logging.getLogger(__name__)
 # disabling it ai_autonomy.stop, both with that read. Kill is only the ceiling
 # gate. Wiping investigations is platform.
 _AREA_READ = [permission_gate("automation.read")]
+# An investigation's record holds the findings it was started on and what it read.
+_INVESTIGATION_READ = [*_AREA_READ, *RUN_CONTENT_GATES]
 _ENABLE = [permission_gate("ai_autonomy.write"), *_AREA_READ]
 _DISABLE = [permission_gate("ai_autonomy.stop"), *_AREA_READ]
 _PLATFORM_WRITE = [permission_gate("platform.write"), *_AREA_READ]
@@ -56,6 +60,49 @@ _STOP = [permission_gate("ai_autonomy.stop")]
 
 
 _cached_orchestrator = None
+
+
+def _unreadable():
+    """An investigation on a restricted case the caller can't read: hidden on
+    every route here, as its case is on its own routes (#4359)."""
+    from core.auth.permissions import case_read_clause
+    from core.storage.models import Case, Investigation
+
+    return exists().where(Case.case_id == Investigation.case_id, ~case_read_clause())
+
+
+def _readable_investigations(status: Optional[str] = None) -> List[Dict]:
+    """Every investigation the caller may read, newest first."""
+    from core.storage.connection import get_db_manager
+    from core.storage.models import Investigation
+    from core.storage.schemas import InvestigationSchema
+
+    with get_db_manager().session_scope() as session:
+        query = session.query(Investigation).filter(~_unreadable())
+        if status:
+            query = query.filter_by(status=status)
+        return InvestigationSchema.dump_many(
+            query.order_by(Investigation.created_at.desc()).all()
+        )
+
+
+def _require_readable(investigation_id: str) -> None:
+    """Not found, as one that isn't there, when its case is hidden from the caller."""
+    from core.storage.connection import get_db_manager
+    from core.storage.models import Investigation
+
+    with get_db_manager().session_scope() as session:
+        hidden = session.execute(
+            select(
+                exists().where(
+                    Investigation.investigation_id == investigation_id, _unreadable()
+                )
+            )
+        ).scalar()
+    if hidden:
+        raise HTTPException(
+            status_code=404, detail=f"Investigation not found: {investigation_id}"
+        )
 
 
 def _get_orchestrator():
@@ -105,7 +152,7 @@ def get_orchestrator_status():
     stats = {}
 
     if orch:
-        investigations = orch.get_all_investigations()
+        investigations = _readable_investigations()
         cost_summary = orch.get_cost_summary()
         stats = orch.stats
 
@@ -131,7 +178,9 @@ def get_orchestrator_status():
 
     with get_db_manager().session_scope() as session:
         queued = session.query(IntakeTrigger).filter_by(state="queued").count()
-        is_parked = Investigation.status.in_(PARKED_INVESTIGATION_STATUSES)
+        is_parked = (
+            Investigation.status.in_(PARKED_INVESTIGATION_STATUSES) & ~_unreadable()
+        )
         parked = dict(
             session.query(Investigation.status, func.count())
             .filter(is_parked)
@@ -303,23 +352,24 @@ async def purge_investigations(
 # ---- Investigations ----
 
 
-@router.get("/investigations", dependencies=_AREA_READ)
+@router.get("/investigations", dependencies=_INVESTIGATION_READ)
 def list_investigations(status: Optional[str] = Query(None)):
     """List all investigations with optional status filter."""
     orch = _get_orchestrator()
     if not orch:
         return {"investigations": [], "count": 0}
 
-    investigations = orch.get_all_investigations(status=status)
+    investigations = _readable_investigations(status)
     return {
         "investigations": investigations,
         "count": len(investigations),
     }
 
 
-@router.get("/investigations/{investigation_id}", dependencies=_AREA_READ)
+@router.get("/investigations/{investigation_id}", dependencies=_INVESTIGATION_READ)
 def get_investigation(investigation_id: str):
     """Get detailed information about a specific investigation."""
+    _require_readable(investigation_id)
     orch = _get_orchestrator()
     if not orch:
         raise HTTPException(status_code=404, detail="Orchestrator not available")
@@ -342,10 +392,11 @@ def get_investigation(investigation_id: str):
 
 @router.get(
     "/investigations/{investigation_id}/files/{filename:path}",
-    dependencies=_AREA_READ,
+    dependencies=_INVESTIGATION_READ,
 )
 def get_investigation_file(investigation_id: str, filename: str):
     """Read a file from an investigation's working directory."""
+    _require_readable(investigation_id)
     orch = _get_orchestrator()
     if not orch:
         raise HTTPException(status_code=404, detail="Orchestrator not available")
@@ -395,6 +446,7 @@ def wake_investigation(
     A daily gaps run restarts as a gaps run: no Case, the same gap proposals. An
     Emulate restarts as an Emulate, with no Case.
     """
+    _require_readable(investigation_id)
     orch = _get_orchestrator()
     if not orch:
         raise HTTPException(status_code=404, detail="Orchestrator not available")
@@ -456,6 +508,7 @@ def kill_investigation(investigation_id: str):
     from core.storage.connection import get_db_manager
     from core.storage.models import Investigation
 
+    _require_readable(investigation_id)
     orch = _get_orchestrator()
     if not orch:
         raise HTTPException(status_code=404, detail="Orchestrator not available")
@@ -472,6 +525,7 @@ def kill_investigation(investigation_id: str):
                     "status": "failed",
                     "current_activity": None,
                     "master_review_notes": "Manually killed by user",
+                    "completed_at": utcnow(),
                 },
                 synchronize_session=False,
             )
@@ -511,6 +565,14 @@ def create_investigation(
 ):
     """Manually create a new investigation."""
     from core.storage.intake_queue import insert_intake_trigger
+    from core.workflows.start_case import StartRefused, check_named
+
+    if request.case_id:
+        # A case the caller can't read is not found, as for any other start.
+        try:
+            check_named(request.case_id, False)
+        except StartRefused as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.detail)
 
     payload = {
         "workflow_id": request.workflow_id,
@@ -641,6 +703,7 @@ def _assemble_chain_of_custody(investigation_id: str) -> Dict[str, Any]:
     Queries the DB for investigation metadata, InvestigationLog rows,
     LLMInteractionLog rows, and reads selected workdir files.
     """
+    _require_readable(investigation_id)
     from core.storage.connection import get_db_manager
     from core.storage.models import Investigation, InvestigationLog, LLMInteractionLog
     from core.storage.schemas import (
@@ -705,6 +768,13 @@ def _assemble_chain_of_custody(investigation_id: str) -> Dict[str, Any]:
             .all()
         )
         result["llm_interactions"] = LLMInteractionLogSchema.dump_many(llm_rows)
+        # A body the retention sweep cleared is not an empty call.
+        old = utcnow() - timedelta(days=BODY_RETENTION_DAYS)
+        for row, dumped in zip(llm_rows, result["llm_interactions"]):
+            if row.created_at < old and not (row.request_messages or row.system_prompt):
+                dumped["body_removed_by_retention"] = (
+                    f"input and reply removed after {BODY_RETENTION_DAYS} days"
+                )
 
     # Workdir files (best-effort; missing files are omitted)
     try:
@@ -724,7 +794,8 @@ def _assemble_chain_of_custody(investigation_id: str) -> Dict[str, Any]:
 
 
 @router.get(
-    "/investigations/{investigation_id}/chain-of-custody", dependencies=_AREA_READ
+    "/investigations/{investigation_id}/chain-of-custody",
+    dependencies=_INVESTIGATION_READ,
 )
 def get_chain_of_custody(investigation_id: str):
     """Return a unified audit document for an investigation.
@@ -735,7 +806,9 @@ def get_chain_of_custody(investigation_id: str):
     return _assemble_chain_of_custody(investigation_id)
 
 
-@router.get("/investigations/{investigation_id}/export", dependencies=_AREA_READ)
+@router.get(
+    "/investigations/{investigation_id}/export", dependencies=_INVESTIGATION_READ
+)
 def export_investigation(investigation_id: str):
     """Export the complete chain-of-custody package as a downloadable JSON file."""
     payload = _assemble_chain_of_custody(investigation_id)

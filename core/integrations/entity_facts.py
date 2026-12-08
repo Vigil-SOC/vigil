@@ -23,6 +23,12 @@ Each read also carries "Declared" rows (#5211): what the applied site revision
 (``core/site.py``) declares about every key it names, ``ip:`` keys included. They
 come from no source, are never stored or counted, and a key joins the read for
 them only when a declared item matched it.
+
+Beside them, each ``host:`` key's KEV results (#5917): what Vigil's KEV store
+(``core/reporting/kev_hosts.py``) holds for it per source set up, served by that
+store's rules. Like Declared rows they are joined, never stored or counted, absent
+from every listing, and never read by a gate or verdict. Hunts' Declared-only
+read carries none.
 """
 
 from __future__ import annotations
@@ -249,6 +255,11 @@ class Fact:
     def declared(self) -> bool:
         return self.label == DECLARED
 
+    @property
+    def kev(self) -> bool:
+        """A KEV result from Vigil's store: its read time and age are in its fields."""
+        return self.source == KEV_SOURCE
+
     def age(self, now: datetime) -> str:
         minutes = max(0, int((now - self.fetched_at).total_seconds() // 60))
         if minutes < 60:
@@ -288,6 +299,7 @@ class FactRead:
                     "value": f.value,
                     "source": f.label,
                     "fetched_at": f.fetched_at.isoformat() + "Z",
+                    **({"kind": "kev"} if f.kev else {}),
                     "fields": f.facts,
                 }
                 for f in self.facts
@@ -304,7 +316,8 @@ class FactRead:
                     "entity": f.key,
                     "source": f.label,
                     "fetched_at": f.fetched_at.isoformat(),
-                    **({} if f.declared else {"age": f.age(now)}),
+                    **({"kind": "kev"} if f.kev else {}),
+                    **({} if f.declared or f.kev else {"age": f.age(now)}),
                     "fields": f.facts,
                 }
                 for f in self.facts
@@ -609,6 +622,8 @@ async def _fetch_one(
         records = bindings.fact_records(call, rows or [])
         if not call["optional"]:
             found = not bindings.found_none(records)
+        elif call["while_none"] and not bindings.found_none(records):
+            found = True  # a fallback lookup that found the entity (#5565)
         if found is not False:
             facts.update(bindings.fact_fields(call, records))
         if handled:
@@ -746,8 +761,13 @@ async def _guarded(
 ) -> FactRead:
     result = FactRead()
     started = time.monotonic()
-    # Beside the source read, not after it, so the two share one wait.
+    # Beside the source read, not after it, so they share one wait.
     declared = asyncio.ensure_future(asyncio.to_thread(lambda: declared_rows(every())))
+    kev = (
+        None
+        if declared_only
+        else asyncio.ensure_future(asyncio.to_thread(lambda: kev_rows(every())))
+    )
     if not declared_only:
         try:
             await _read(asked(), result, entry, case_id)
@@ -760,10 +780,46 @@ async def _guarded(
         )
     except Exception as exc:  # noqa: BLE001 - the source rows stand without them
         logger.warning("declared site rows not read: %s", type(exc).__name__)
-        return result
+        rows = []
+    if kev is not None:
+        try:
+            found, over = await asyncio.wait_for(
+                kev, _left(started + DEFAULTS.budget_seconds) or 0.1
+            )
+            # Hosts the source read asked: only those, its dropped count covers
+            # the rest. None asked: the first max_keys, the rest counted here.
+            asked_hosts = {k for k in result.keys if _kind(k) == "host"}
+            if asked_hosts:
+                found = [f for f in found if f.key in asked_hosts]
+            else:
+                result.dropped += over
+            rows = rows + found
+        except Exception as exc:  # noqa: BLE001 - the source rows stand without them
+            # The type only: a message could carry a host name or CVE ID.
+            logger.warning("KEV results not read: %s", type(exc).__name__)
     result.facts.extend(rows)
+    # A host no source answers still gets a section for these rows.
     result.keys.extend(dict.fromkeys(f.key for f in rows if f.key not in result.keys))
     return result
+
+
+# ---- KEV results: Vigil's per-host store (#5917) ----
+
+KEV_SOURCE = "kev"
+
+
+def kev_rows(pairs: List[Tuple[str, str]]) -> Tuple[List[Fact], int]:
+    """One row per host key (the first ``max_keys``), source set up and matched
+    store host, and how many host keys were past the cap. The serve rules and
+    their words are ``kev_hosts``'. Blocking: call off the loop."""
+    from core.reporting import kev_hosts
+
+    hosts = [p for p in pairs if _kind(p[0]) == "host"]
+    cap = read_limits().max_keys
+    return [
+        Fact(r["key"], r["value"], KEV_SOURCE, r["label"], r["fields"], r["at"])
+        for r in kev_hosts.host_results(hosts[:cap])
+    ], max(0, len(hosts) - cap)
 
 
 # ---- Declared rows: the applied site revision (#5211) ----
@@ -774,6 +830,8 @@ _DECLARED_KIND = {
     "crown_jewels": "crown jewel",
     "owners": "owner",
     "blind_spots": "blind spot",
+    "agents": "agent",
+    "roles": "role",
 }
 
 
@@ -787,8 +845,12 @@ def _applied_at(row: Dict[str, Any]) -> datetime:
 
 def declared_rows(pairs: List[Tuple[str, str]]) -> List[Fact]:
     """One Declared row per site item matching one of ``pairs`` (key, value):
-    its kind, name, mission or what is unseen, zone, resolved owner, selector,
-    file, line and revision. Blocking (the site row and teams): call off the loop."""
+    its kind, name, mission or what is unseen, zone, resolved owner, an agent's
+    declared identities and MCP servers, selector,
+    file, line and revision; a role's D3FEND class when its name is a shipped
+    one (#5839); and one row per crown jewel whose ``depends_on`` or
+    ``administered_by`` matches, as its dependency or administrator.
+    Blocking (the site row and teams): call off the loop."""
     from core import site
     from core.memory.entity_keys import normalise_key
 
@@ -796,7 +858,9 @@ def declared_rows(pairs: List[Tuple[str, str]]) -> List[Fact]:
     for key, value in pairs:
         original.setdefault(normalise_key(key), (key, value))
     row = site.applied_site()
-    matches = site.match(list(original), row)
+    matches = site.match(list(original), row) + site.jewel_relations(
+        list(original), row
+    )
     if not matches:
         return []
     teams = site._active_teams() if any(m["kind"] == "owners" for m in matches) else {}
@@ -816,21 +880,30 @@ def declared_rows(pairs: List[Tuple[str, str]]) -> List[Fact]:
     out = []
     for m in matches:
         kind = m["kind"]
+        relation = m.get("relation")
         key, value = original.get(m["key"], (m["key"], m["key"].partition(":")[2]))
         who = [owner(m)] if kind == "owners" else owners.get(m["key"], [])
+        # A relation row's zone and owner are the key's own, not the crown jewel's.
         where = (
             [m["zone"]]
-            if m.get("zone")
+            if m.get("zone") and not relation
             else [] if kind == "zones" else zones.get(m["key"], [])
         )
         fields = _clean(
             {
-                "declared": _DECLARED_KIND[kind],
+                "declared": (
+                    site.JEWEL_RELATIONS[relation] if relation else _DECLARED_KIND[kind]
+                ),
                 "name": m.get("name"),
+                "d3fend": site.role_class(m.get("name")) if kind == "roles" else None,
+                "also": ", ".join(m.get("also") or []),
                 "mission": m.get("mission"),
                 "what": m.get("what"),
                 "zone": ", ".join(dict.fromkeys(where)),
                 "owner": ", ".join(dict.fromkeys(who)),
+                # What a declared agent may act as and call (#5660).
+                "identities": ", ".join(m.get("identities") or []),
+                "mcp_servers": ", ".join(m.get("mcp_servers") or []),
                 "selector": m["selector"],
                 "file": m.get("file"),
                 "line": m.get("line"),
@@ -1034,6 +1107,39 @@ def sweep() -> Dict[str, int]:
 # ---- What is held: the operator's read (#4743) ----
 
 
+def read_trail(session: Any, since: datetime) -> Dict[str, Dict[str, Any]]:
+    """Per server, from the ``entity_facts.read`` trail entries since ``since``:
+    served, fetched and unavailable counts, and the latest failure kind with when
+    (naive UTC) or None. ``held`` and the site's agents read (``core/site.py``)
+    both read failures here: the daemon's skip state is not visible to them."""
+    reads = session.execute(
+        text("""
+            SELECT occurred_at, payload->'sources' FROM public.audit_trail
+            WHERE payload->>'action' = :action AND occurred_at >= :since
+            ORDER BY occurred_at, seq
+        """),
+        {"action": ACTION_READ, "since": since.replace(tzinfo=timezone.utc)},
+    ).all()
+    trail: Dict[str, Dict[str, Any]] = {}
+    for at, entries in reads:
+        for server, entry in (entries if isinstance(entries, dict) else {}).items():
+            if not isinstance(entry, dict):
+                continue
+            t = trail.setdefault(
+                server, {"served": 0, "fetched": 0, "unavailable": 0, "failure": None}
+            )
+            for k in ("served", "fetched", "unavailable"):
+                v = entry.get(k)
+                t[k] += v if isinstance(v, int) and not isinstance(v, bool) else 0
+            if entry.get("reason"):
+                # Naive UTC, as every other time here (core/time.py).
+                t["failure"] = {
+                    "at": at.astimezone(timezone.utc).replace(tzinfo=None),
+                    "reason": str(entry["reason"]),
+                }
+    return trail
+
+
 def held(limit: int = 100) -> Dict[str, Any]:
     """Per source: rows held, oldest and newest fetch, and over the last TTL the hit
     rate and last failure kind from the ``entity_facts.read`` entries; the limits in
@@ -1090,33 +1196,7 @@ def held(limit: int = 100) -> Dict[str, Any]:
             }
             for r in rows
         ]
-        # The read's own trail entries: the daemon's skip state is not visible here.
-        reads = session.execute(
-            text("""
-                SELECT occurred_at, payload->'sources' FROM public.audit_trail
-                WHERE payload->>'action' = :action AND occurred_at >= :since
-                ORDER BY occurred_at, seq
-            """),
-            {"action": ACTION_READ, "since": since.replace(tzinfo=timezone.utc)},
-        ).all()
-
-    trail: Dict[str, Dict[str, Any]] = {}
-    for at, entries in reads:
-        for server, entry in (entries if isinstance(entries, dict) else {}).items():
-            if not isinstance(entry, dict):
-                continue
-            t = trail.setdefault(
-                server, {"served": 0, "fetched": 0, "unavailable": 0, "failure": None}
-            )
-            for k in ("served", "fetched", "unavailable"):
-                v = entry.get(k)
-                t[k] += v if isinstance(v, int) and not isinstance(v, bool) else 0
-            if entry.get("reason"):
-                # Naive UTC, as every other time here (core/time.py).
-                t["failure"] = {
-                    "at": at.astimezone(timezone.utc).replace(tzinfo=None),
-                    "reason": str(entry["reason"]),
-                }
+        trail = read_trail(session, since)
 
     # Every server bound with a fact read, then any other still holding rows.
     labels = {s.server: s.label for s in sources()}

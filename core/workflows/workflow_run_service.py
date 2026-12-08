@@ -55,6 +55,23 @@ def _as_naive_utc(value: datetime) -> datetime:
     return value
 
 
+def _clamp_reason(text: str, limit: int = 5_000) -> str:
+    """``text`` within ``limit``, cut on a sentence or line end (else a space)
+    and marked with what was dropped; the whole report is in result_summary."""
+    if len(text) <= limit:
+        return text
+    marker = "\n\n... [truncated {} chars; full report in result_summary]"
+    # The omitted count never has more digits than the full length.
+    head = text[: limit - len(marker.format(len(text)))]
+    cut = max(head.rfind(p) + 1 for p in (". ", "! ", "? ", "\n"))
+    if cut < len(head) // 2:  # no sentence end late enough; take a word end
+        cut = max(cut, head.rfind(" "), head.rfind("\t"))
+    if cut <= 0:
+        cut = len(head)
+    head = head[:cut].rstrip()
+    return head + marker.format(len(text) - len(head))
+
+
 def _unreadable():
     """A run on a restricted case the caller can't read (#4359). A run's case is
     ``trigger_context.case_id``; the read rule is the case's own."""
@@ -280,7 +297,7 @@ class WorkflowRunService:
                 if outcome is not None:
                     row.outcome = str(outcome)[:80]
                 if reason is not None:
-                    row.reason = str(reason)[:5_000]
+                    row.reason = _clamp_reason(str(reason))
                 row.stop_cause = str(stop_cause)[:80] if stop_cause else None
                 if facts is not None:
                     row.capped = facts.get("capped")

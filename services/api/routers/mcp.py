@@ -186,6 +186,16 @@ async def set_server_enabled(
         await run_in_threadpool(mcp_service.reload_server_configs)
     _validate_known_server(server_name)
 
+    # Declared mode (#5812): a server whose integrations/<id>.md says off stays off.
+    if request.enabled:
+        from core.integrations.declared import server_refusal
+
+        refused = await run_in_threadpool(
+            server_refusal, server_name, mcp_service.is_server_enabled(server_name)
+        )
+        if refused:
+            raise HTTPException(status_code=409, detail=refused)
+
     # On the trail before the switch: a refused entry leaves the switch as it was.
     if server_name in mcp_service.servers:
         from core.storage.config_service import get_config_service
@@ -383,10 +393,13 @@ async def get_surface(current_user: User = Depends(get_current_active_user)):
 
 def _oauth_state(requested: bool, refusal: Optional[str], urls: dict) -> dict:
     # ``enabled`` is the effective answer; ``requested`` is the switch itself.
+    from core.integrations.mcp.surface import dynamic_registration_enabled
+
     return {
         "enabled": requested and refusal is None,
         "requested": requested,
         "refusal": refusal,
+        "dynamic_registration": dynamic_registration_enabled(),
         **urls,
     }
 
@@ -448,6 +461,8 @@ async def set_surface_oauth(
 # the panel offers recent ones so an operator can allow one in a click.
 
 _REFUSED_EVENT = "oauth.client_registration_refused"
+# A metadata document client refused: for a redirect URI, or for the document.
+_DOCUMENT_REFUSED_EVENT = "oauth.client_metadata_refused"
 _REFUSED_WINDOW_DAYS = 30
 _MAX_ALLOWED = 50
 
@@ -456,8 +471,8 @@ class RedirectAllowlist(BaseModel):
     uris: List[str]
 
 
-def _recently_refused(allowed: list[str]) -> list[dict]:
-    """Refused redirect URIs from the trail, newest first, one per URI, not yet allowed."""
+def _refusals() -> list[dict]:
+    """The OAuth area of the trail for the refusal window, oldest first."""
     from datetime import timedelta
 
     from core.audit import trail
@@ -469,15 +484,21 @@ def _recently_refused(allowed: list[str]) -> list[dict]:
     )
     try:
         with unit_of_work() as session:
-            entries = trail.read_all(session, query)
-    except Exception:  # noqa: BLE001 - the list still edits without the trail
-        logger.warning("Could not read refused redirect URIs from the trail")
+            return trail.read_all(session, query)
+    except Exception:  # noqa: BLE001 - the lists still edit without the trail
+        logger.warning("Could not read refused OAuth clients from the trail")
         return []
+
+
+def _recently_refused(allowed: list[str]) -> list[dict]:
+    """Refused redirect URIs from the trail, newest first, one per URI, not yet allowed."""
     seen: dict[str, str] = {}
-    for e in reversed(entries):
+    for e in reversed(_refusals()):
         p = e["payload"] if isinstance(e["payload"], dict) else {}
         uri = p.get("redirect_uri")
-        if p.get("action") == _REFUSED_EVENT and isinstance(uri, str):
+        if p.get("action") in (_REFUSED_EVENT, _DOCUMENT_REFUSED_EVENT) and isinstance(
+            uri, str
+        ):
             if uri not in allowed and uri not in seen:
                 seen[uri] = e["occurred_at"]
     return [{"uri": u, "at": at} for u, at in list(seen.items())[:10]]
@@ -545,3 +566,109 @@ async def set_redirect_allowlist(
         current_user.username,
     )
     return await run_in_threadpool(_allowlist_state)
+
+
+@router.put("/surface/oauth/dynamic-registration")
+async def set_dynamic_registration(
+    body: SurfaceToggle,
+    current_user: User = Depends(get_current_active_user),
+):
+    """Offer ``/register`` (RFC 7591) or not. MCP 2026-07-28 deprecated it in
+    favour of client ID metadata documents. Off stops new registrations;
+    clients already registered and their grants keep working."""
+    require_integrations_admin(current_user)
+
+    from core.integrations.mcp.surface import set_dynamic_registration as write
+
+    if not write(body.enabled, updated_by=str(current_user.user_id)):
+        raise HTTPException(status_code=500, detail="Could not save the setting")
+    logger.warning(
+        "MCP OAuth dynamic client registration %s by %s",
+        "enabled" if body.enabled else "disabled",
+        current_user.username,
+    )
+    return {"enabled": body.enabled}
+
+
+# --- Trusted client IDs (MCP 2026-07-28) -------------------------------------
+#
+# A metadata document client named here may use any https redirect URI its
+# document lists. Loopback and allowlisted redirect URIs need no entry. A
+# refused document client is on the trail (oauth.client_metadata_refused).
+
+
+class TrustedClientIds(BaseModel):
+    client_ids: List[str]
+
+
+def _recently_refused_clients(trusted: list[str]) -> list[dict]:
+    """Document clients refused for a redirect URI, newest first, one per id, not
+    yet trusted. Only that refusal is one trusting the client lifts: a document
+    that would not fetch or validate is refused whatever the list says."""
+    seen: dict[str, dict] = {}
+    for e in reversed(_refusals()):
+        p = e["payload"] if isinstance(e["payload"], dict) else {}
+        client_id = p.get("client_id")
+        if (
+            p.get("action") == _DOCUMENT_REFUSED_EVENT
+            and isinstance(client_id, str)
+            and p.get("redirect_uri")
+            and client_id not in trusted
+            and client_id not in seen
+        ):
+            seen[client_id] = {
+                "client_id": client_id,
+                "reason": str(p.get("reason") or ""),
+                "at": e["occurred_at"],
+            }
+    return list(seen.values())[:10]
+
+
+def _trusted_state() -> dict:
+    from core.integrations.mcp.surface import oauth_client_id_allowlist
+
+    ids = oauth_client_id_allowlist()
+    return {"client_ids": ids, "refused": _recently_refused_clients(ids)}
+
+
+@router.get("/surface/oauth/clients")
+async def get_trusted_client_ids(
+    current_user: User = Depends(get_current_active_user),
+):
+    """The client ID metadata document URLs whose https redirect URIs are trusted,
+    and recently refused document clients."""
+    require_integrations_admin(current_user)
+    return await run_in_threadpool(_trusted_state)
+
+
+@router.put("/surface/oauth/clients")
+async def set_trusted_client_ids(
+    body: TrustedClientIds,
+    current_user: User = Depends(get_current_active_user),
+):
+    """Replace the trusted client IDs. Each is a client ID metadata document URL
+    Vigil would fetch: https, a host name, a path, no query or fragment."""
+    require_integrations_admin(current_user)
+
+    from core.auth.oauth_cimd import id_refusal
+    from core.integrations.mcp.surface import set_oauth_client_id_allowlist
+
+    ids: list[str] = []
+    for raw in (i.strip() for i in body.client_ids if i.strip()):
+        refusal = id_refusal(raw)
+        if refusal:
+            raise HTTPException(status_code=422, detail=f"{raw[:200]}: {refusal}")
+        if raw not in ids:
+            ids.append(raw)
+    if len(ids) > _MAX_ALLOWED:
+        raise HTTPException(
+            status_code=422, detail=f"At most {_MAX_ALLOWED} trusted client IDs"
+        )
+    if not set_oauth_client_id_allowlist(ids, updated_by=str(current_user.user_id)):
+        raise HTTPException(status_code=500, detail="Could not save the setting")
+    logger.warning(
+        "MCP OAuth trusted client IDs set to %d by %s",
+        len(ids),
+        current_user.username,
+    )
+    return await run_in_threadpool(_trusted_state)

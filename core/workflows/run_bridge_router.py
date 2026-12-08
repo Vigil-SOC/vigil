@@ -124,13 +124,24 @@ class TerminalUpdate(BaseModel):
     # those tools, for the step score (#5275). Loose like the three above.
     blind_spots: Optional[Any] = None
     unserved_tools: Optional[Any] = None
+    # The rule guide's questions the conclusion accounted for and how many a held
+    # result answers (#5780). Loose like the rest; read by the step score, not stored.
+    guide_questions: Optional[Any] = None
+    guide_answered: Optional[Any] = None
 
     def standing(self) -> Dict[str, Any]:
-        """The three facts, the blind-spot count and the unserved tools; None where unsaid."""
+        """The three facts, the blind-spot count, the unserved tools and the guide counts; None where unsaid."""
+
+        def tally(value: Any) -> Optional[int]:
+            ok = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+            return value if ok else None
+
         count, tools = self.blind_spots, self.unserved_tools
-        readable = isinstance(count, int) and not isinstance(count, bool) and count >= 0
+        readable = tally(count) is not None
         return {
             **self.facts(),
+            "guide_questions": tally(self.guide_questions),
+            "guide_answered": tally(self.guide_answered),
             "blind_spots": count if readable else None,
             "unserved_tools": (
                 [t for t in tools if isinstance(t, str)][:20]
@@ -590,6 +601,7 @@ PROPOSAL_TITLES = {
     "quarantine_file": "Quarantine file",
     "disable_user": "Disable user",
     "revoke_session": "Revoke sessions of",
+    "block_agent": "Block agent",
     "custom": "Act on",
 }
 
@@ -1080,15 +1092,25 @@ def _already_closed(case_id: str) -> bool:
     return status is None or status == "closed"
 
 
+def _case_priority(case_id: str) -> Optional[str]:
+    """The case's stored priority. Raises when unread: close_held holds the close."""
+    from core.cases.agent_closure import service_session
+    from core.storage.models import Case
+
+    with service_session() as session:
+        return session.query(Case.priority).filter(Case.case_id == case_id).scalar()
+
+
 def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     from core.cases.agent_closure import service_session
     from core.cases.case_workflow_service import CaseWorkflowService
     from core.response.ceiling import (
         BarHeld,
+        CapHeld,
         close_held,
         finding_keys,
         read_ceiling,
-        record_bar_hold,
+        record_hold,
         workflow_bar,
         workflow_of,
     )
@@ -1124,14 +1146,28 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
         run_id,
         lambda: finding_keys(case_id=case_id),
         (step_score or {}).get("value"),
+        # The case's priority at the moment of the close (#5770).
+        priority=lambda: _case_priority(case_id),
     )
-    if isinstance(held, BarHeld):
+    if isinstance(held, CapHeld):
+        _store_step_score(
+            run_id,
+            step_score,
+            {
+                "check": "held_by_cap",
+                "reason": held,
+                "cap": held.cap,
+                "priority": held.priority,
+            },
+        )
+        record_hold(held, step, case_id, run_id)
+    elif isinstance(held, BarHeld):
         _store_step_score(
             run_id,
             step_score,
             {"check": "held_by_bar", "reason": held, "bar": held.bar},
         )
-        record_bar_hold(held, step, case_id, run_id)
+        record_hold(held, step, case_id, run_id)
     elif held:
         _store_step_score(run_id, step_score, {"check": "held", "reason": held})
     if held:

@@ -19,6 +19,7 @@ const ACTION: Readonly<Record<string, string>> = {
   validate_hypothesis: "VALIDATE",
   propose_hypothesis: "PROPOSE",
   link_evidence: "LINK",
+  join_evidence: "LINK",
   record_evidence: "RECORD",
   expand: "EXPAND",
   open_question: "QUESTION",
@@ -113,6 +114,10 @@ function groupWords(tool: string, calls: readonly CallPayload[]): string {
     case "link_evidence": {
       const links = args.flatMap((one) => (Array.isArray(one["links"]) ? one["links"] : []));
       return `Weighed ${plural(links.length, "piece")} of evidence against the explanations`;
+    }
+    case "join_evidence": {
+      const [one] = args;
+      return one === undefined ? "Joined two results" : `Joined ${String(one["left_ref"])} to ${String(one["right_ref"])} on ${String(one["key"]).replace(/_/g, " ")}`;
     }
     case "propose_hypothesis":
       return `Proposed an explanation: ${listed(all("statement").map((one) => clip(one)), 1)}`;

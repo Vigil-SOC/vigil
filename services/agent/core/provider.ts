@@ -1,4 +1,4 @@
-import { ZERO_TOKENS, type TokenCounts } from "../contracts/budget.js";
+import { ZERO_TOKENS, type ModelAttempt, type TokenCounts } from "../contracts/budget.js";
 import type { StopCause } from "../contracts/events.js";
 
 export interface ToolCall {
@@ -46,6 +46,8 @@ export interface Turn {
   content: string;
   tool_calls: readonly ToolCall[];
   tokens: TokenCounts;
+  // What a reasoning model reasoned before answering, when the gateway returned it as text.
+  reasoning?: string;
 }
 
 // Usage arrives before the stream ends, so a call that dies afterwards has still
@@ -54,7 +56,8 @@ export type ProviderEvent =
   | { type: "text_delta"; text: string }
   // What a reasoning model thinks before it answers. Shown to the reader, never sent back.
   | { type: "reasoning_delta"; text: string }
-  | { type: "usage"; tokens: TokenCounts }
+  // attempts: every request the call took, where the surface records them.
+  | { type: "usage"; tokens: TokenCounts; attempts?: ModelAttempt[] }
   | { type: "tool_call"; call: ToolCall };
 
 // Exactly one model call, streamed. The loop belongs to the harness, which keeps
@@ -71,6 +74,9 @@ export interface Provider {
 // Carries what was already burned, so a call that fails does not drop spend the
 // budget still has to account for, and what stopped it, so no reader parses the message.
 export class ProviderError extends Error {
+  // Every request the failed call took, set by a surface that records them.
+  attempts?: ModelAttempt[];
+
   constructor(
     message: string,
     readonly tokens: TokenCounts = ZERO_TOKENS,

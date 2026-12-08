@@ -16,7 +16,7 @@ import { GatewayExhausted } from "./core/limiter.js";
 import { claimsOf, LIFE_MARGIN_MS, OUTLIVED, REFUSED, RunRefused } from "./core/principal.js";
 import { errorFields, logger } from "./core/log.js";
 import { stopCauseOf } from "./core/provider.js";
-import { initTracing, shutdownTracing, traced } from "./core/tracing.js";
+import { failed, initTracing, shutdownTracing, traced } from "./core/tracing.js";
 import { jobIdFor, RUN_QUEUE, JOB_SCHEMA_VERSION, type RunJob } from "./contracts/job.js";
 import type { AgentEvent, CheckpointPayload, ResolutionPayload, RunPayload } from "./contracts/events.js";
 import { costOf, roundCost } from "./contracts/budget.js";
@@ -523,6 +523,8 @@ async function settle(state: State, leases: Leases, job: RunJob, spec: RunSpec, 
         ...(terminal.grounded === undefined ? {} : { grounded: terminal.grounded }),
         ...(terminal.blind_spots === undefined ? {} : { blind_spots: terminal.blind_spots }),
         ...(terminal.unserved_tools === undefined ? {} : { unserved_tools: terminal.unserved_tools }),
+        ...(terminal.guide_questions === undefined ? {} : { guide_questions: terminal.guide_questions }),
+        ...(terminal.guide_answered === undefined ? {} : { guide_answered: terminal.guide_answered }),
       });
     }
     told.delete(job.run_id);
@@ -708,8 +710,18 @@ export async function handle(
   };
   await traced(`invoke_agent ${job.run_kind}`, attributes, async (span) => {
     if (span.isRecording()) span.setAttributes(await spanRefs(state, job));
+    // A run can end failed without throwing: its span says so, with how and why it stopped. Only
+    // this job's ending counts, and a span that cannot be marked never fails the job.
+    const endedBefore = span.isRecording() ? await state.terminal(job.run_id).catch(() => undefined) : undefined;
     try {
       await advance(state, leases, job, build, directives, final);
+      if (endedBefore === null) {
+        const ended = await state.terminal(job.run_id).catch(() => null);
+        if (ended?.outcome === "failed") {
+          span.setAttributes({ "vigil.run.outcome": ended.outcome, ...(ended.stop_cause === undefined ? {} : { "vigil.run.stop_cause": ended.stop_cause }) });
+          failed(new Error(ended.reason || "the run failed"), span);
+        }
+      }
     } catch (error) {
       if (unrecoverable(error)) {
         throw Object.assign(new UnrecoverableError(error.message), { cause: error });

@@ -12,11 +12,15 @@ from sqlalchemy.orm import noload
 from core.findings.alert_outcomes import (
     TERMINAL_LABELS,
     finding_states,
-    terminal_states_today,
-    ttl_expired_alerts,
+    terminal_state_counts_today,
     unreadable_cases,
 )
-from core.findings.arrival_counts import arrivals_today_by_source
+from core.findings.arrival_counts import (
+    arrivals_today_by_source,
+    range_window,
+    utc_day_bounds,
+    window_fields,
+)
 from core.findings.source_evidence import project_finding_source_evidence_for_list
 from core.findings.source_link import resolve_source_link
 from core.storage.connection import get_db_manager
@@ -45,6 +49,7 @@ RATE_INFO = (
 )
 ARRIVAL_SOURCE = {
     "today": "Findings created today (UTC) with this data source.",
+    "24h": "Findings created in the last 24 hours with this data source.",
     "all": "Findings ever created with this data source.",
 }
 RUNNING_SOURCE = "Runs still in history whose status is running or paused."
@@ -106,15 +111,12 @@ _CASE_STATES = frozenset(
 )
 
 
-def _expired_among(states: list[dict]) -> int:
-    waiting = [
-        row["finding_id"] for row in states if row["terminal_state"] == "waiting"
-    ]
-    return len(ttl_expired_alerts(waiting))
-
-
-def _outcome_nodes(states: list[dict], expired: int = 0) -> list[dict]:
+def _outcome_nodes(
+    states: list[dict], expired: int = 0, counted: Optional[dict[str, int]] = None
+) -> list[dict]:
+    """``states`` is one row per finding; ``counted`` adds findings already counted by state."""
     counts = Counter(row["terminal_state"] for row in states)
+    counts.update(counted or {})
     # Restricted cases the reader may not read are not counted as cases (#4356);
     # their alerts still are, as alerts are shared.
     hidden = unreadable_cases(row.get("case_id") for row in states)
@@ -369,22 +371,25 @@ def overview_payload(
     now: Optional[datetime] = None,
     range: str = "today",
 ) -> dict:
-    """One payload for the Overview screen. ``day`` defaults to the UTC day; ``range="all"`` drops it."""
-    all_time = range == "all"
-    if day is None:
-        day = utcnow().date()
+    """One payload for the Overview screen.
+
+    ``range`` is ``today`` (the UTC day, ``day`` by default), ``24h`` (the
+    rolling day before ``now``) or ``all``. One window bounds every count.
+    """
     if now is None:
         now = utcnow()
+    if day is None:
+        day = now.date()
+    window = utc_day_bounds(day) if range == "today" else range_window(range, now)
     if _demo_on():
         from core.findings.demo_reads import load_demo, overview_parts
 
         findings, cases = load_demo()
-        parts = overview_parts(
-            findings, cases, day=None if all_time else day, feed_limit=FEED_LIMIT
-        )
+        parts = overview_parts(findings, cases, window=window, feed_limit=FEED_LIMIT)
         return {
             "day": day.isoformat(),
             "range": range,
+            **window_fields(range, window),
             "empty": parts["empty"],
             "arrivals": [
                 {**row, "source_text": ARRIVAL_SOURCE[range]}
@@ -402,9 +407,9 @@ def overview_payload(
         }
     arrivals = [
         {**row, "source_text": ARRIVAL_SOURCE[range]}
-        for row in arrivals_today_by_source(day, all_time=all_time)
+        for row in arrivals_today_by_source(window)
     ]
-    states = terminal_states_today(day, all_time=all_time)
+    counted, on_case, expired = terminal_state_counts_today(window)
     arrival_total = sum(row["count"] for row in arrivals)
     db = get_db_manager()
     with db.session_scope() as session:
@@ -421,9 +426,10 @@ def overview_payload(
     return {
         "day": day.isoformat(),
         "range": range,
+        **window_fields(range, window),
         "empty": enabled_count == 0 and not any_finding,
         "arrivals": arrivals,
-        "outcomes": _outcome_nodes(states, _expired_among(states)),
+        "outcomes": _outcome_nodes(on_case, expired, counted),
         "running_source": RUNNING_SOURCE,
         "step_source": STEP_SOURCE,
         "rate_info": RATE_INFO,

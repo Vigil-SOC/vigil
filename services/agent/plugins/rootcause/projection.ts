@@ -1,4 +1,5 @@
 import type { SpendPayload } from "../../contracts/budget.js";
+import { modelCallsByTurn, modelRows, type ModelRow } from "../../core/agent-view.js";
 import {
   openCheckpoint,
   type AgentEvent,
@@ -33,6 +34,8 @@ export interface RootCauseProjection {
   searches: number;
   recent_searches: SearchView[];
   open_checkpoint: OpenCheckpoint | null;
+  // Every model call the run made, any role's, in ledger order.
+  model_calls: ModelRow[];
 }
 
 export type RootCauseStepView = StepPayload & { proven: boolean };
@@ -118,7 +121,13 @@ export function rootCauseProjection(runId: string, events: readonly AgentEvent<R
     searches: searches.length,
     recent_searches: searches.slice(-RECENT_SEARCHES),
     open_checkpoint: open === null ? null : openCheckpoint(open),
+    model_calls: allModelRows(events),
   };
+}
+
+// Every model call of a run, nothing grouped: a root-cause run has no lead turns to group under.
+export function allModelRows(events: readonly { kind: string; ts: string; seq: number; payload: unknown }[]): ModelRow[] {
+  return modelRows(modelCallsByTurn(events, { step: () => false }).trailing);
 }
 
 // record and finish are the trace's own tools, journaled as steps, not searches.

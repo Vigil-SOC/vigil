@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.storage.source_health import (  # noqa: F401 - the writers, re-exported
     DROP_WINDOW,
@@ -60,7 +60,7 @@ NOT_CHECKED = "not_checked"
 SWITCHED_OFF = "switched_off"
 UNKNOWN = "unknown"
 
-LEGACY_REASON = "collected by the older polling path, which keeps no health"
+LEGACY_REASON = "scheduled collection is off for it"
 
 
 def health_id(federation_source_id: str) -> str:
@@ -192,14 +192,19 @@ def judge(
 # ---------------------------------------------------------------------------
 
 
-def _push_inputs() -> List[Tuple[str, str, bool]]:
-    """(source id, kind, switched on) for Kafka and the three receivers."""
+def _push_inputs(
+    integrations: Sequence[Dict[str, Any]] = (),
+) -> List[Tuple[str, str, bool]]:
+    """(source id, kind, switched on) for Kafka, the three receivers and each
+    saved push source (``http-push``), on when enabled with a secret set."""
     from core.config import get_settings
     from core.ingestion.kafka_config import KafkaConfig, apply_kafka_settings
     from core.integrations.cloudflare.cloudflare_webhooks_router import (
         cloudy_ingestion_enabled,
     )
     from core.integrations.darktrace.darktrace_webhook_router import darktrace_enabled
+    from core.integrations.http_push.descriptor import is_push_source
+    from core.integrations.integration_secrets import secret_fields_for
     from core.secrets import get_secret
     from core.storage.config_service import get_config_service
 
@@ -226,6 +231,18 @@ def _push_inputs() -> List[Tuple[str, str, bool]]:
             "webhook:cloudflare",
             "receiver",
             bool(cloudy_ingestion_enabled() and get_secret("CLOUDY_WEBHOOK_SECRET")),
+        ),
+        *(
+            (
+                row["integration_id"],
+                "receiver",
+                bool(
+                    row.get("enabled")
+                    and get_secret(secret_fields_for(row["integration_id"])["token"])
+                ),
+            )
+            for row in sorted(integrations, key=lambda r: r["integration_id"])
+            if is_push_source(row["integration_id"])
         ),
     ]
 
@@ -263,6 +280,18 @@ def _servers_switched_off(
     if switches is None or not servers:
         return False
     return not any(MCPService.is_server_enabled(s, switches) for s in servers)
+
+
+def switched_on(integration_id: str) -> bool:
+    """Whether ``collect`` reads this server-backed integration as switched on:
+    saved enabled, and not every one of its MCP servers switched off."""
+    row = next(
+        (r for r in _integration_rows() if r["integration_id"] == integration_id),
+        None,
+    )
+    return bool(row and row.get("enabled")) and not _servers_switched_off(
+        integration_id, _server_switches()
+    )
 
 
 def _integration_rows() -> List[Dict[str, Any]]:
@@ -319,12 +348,13 @@ def collect(now: Optional[datetime] = None) -> List[Dict[str, Any]]:
     from core.detections.detection_rules_service import read_saved_sources
     from core.federation import store as fed_store
     from core.integrations.credential_check import has_check, not_checked_reason
+    from core.integrations.http_push.descriptor import is_push_source
     from core.sources import INTEGRATION_PREFIX as SOURCE_PREFIX
     from core.sources import applied_sources, catalogue_names
 
     now = now or utcnow()
     records = read_all()
-    fed_on = bool(fed_store.read_global_settings().get("enabled"))
+    fed_on = bool(fed_store.read_global_settings().get("enabled", True))
     fed_rows = {r["source_id"]: r for r in fed_store.read_sources(with_health=False)}
     integrations = _integration_rows()
     switches = _server_switches()
@@ -350,6 +380,8 @@ def collect(now: Optional[datetime] = None) -> List[Dict[str, Any]]:
             continue  # the audit feed has its own health (GET /api/audit/feed)
         if iid.startswith(SOURCE_PREFIX):
             continue  # a declared source's credentials; its row is below
+        if is_push_source(iid):
+            continue  # a push source is a receiver, below
         fed_id = polled_federation_id(iid)
         fed_row = fed_rows.get(fed_id) if fed_id else None
         scheduled = bool(fed_on and fed_row and fed_row.get("enabled"))
@@ -368,7 +400,7 @@ def collect(now: Optional[datetime] = None) -> List[Dict[str, Any]]:
                 int(fed_row["interval_seconds"]) if fed_row and scheduled else None
             ),
         )
-    for source_id, kind, on in _push_inputs():
+    for source_id, kind, on in _push_inputs(integrations):
         add(source_id, kind, on)
     for source in read_saved_sources():
         add(f"{DETECTION_PREFIX}{source['id']}", "detection_source", True)

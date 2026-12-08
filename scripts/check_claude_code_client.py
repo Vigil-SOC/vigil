@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Gates the Claude Code client's connection to Vigil. The client is seven skills
+# Gates the Claude Code client's connection to Vigil. The client is eight skills
 # and one MCP server entry; without the entry the plugin still installs and
 # still validates, and every skill then fails for want of a `vigil` server.
 #

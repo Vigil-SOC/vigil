@@ -7,13 +7,11 @@ HelmStack that offers the same methods.
 
 `detect_within_s` is what the merged pack rule needs: its window, then its `for:`.
 I-5.a and I-5.b need a sender pushing while the fault is held (nightly.py's
-`with_sender`). I-4.b and L-1.c still carry 300: no merged rule names I-4.b, and
-L-1.c's rule counts calls this cell does not make.
+`with_sender`). L-1.c still carries 300: its rule counts calls this cell does not make.
 """
 
 from __future__ import annotations
 
-import json
 import time
 
 from tests.medic_eval.inject.contract import Cell
@@ -83,8 +81,9 @@ def i5b_verify(s: Stack, faulted: bool) -> None:
 
 
 # ---- I-1.b: Elastic enabled, no URL -----------------------------------------
-# The daemon builds its Elastic poller at start, so the integration is enabled
-# and the daemon restarted, as an operator has to.
+# The federation runner seeds Elastic's row at daemon start, so the integration
+# is enabled and the daemon restarted, as an operator has to. The row is seeded
+# enabled while federation is on; an earlier cell's row is dropped first.
 
 
 def _elastic_state(s: Stack) -> str:
@@ -94,9 +93,17 @@ def _elastic_state(s: Stack) -> str:
     )
 
 
+def _federation_on(s: Stack) -> None:
+    """Alert collection on and no Elastic row, so the next daemon start seeds one enabled."""
+    status, body = s.api("PUT", "/api/federation/settings", {"enabled": True})
+    assert status == 200, (status, body)
+    s.sql("DELETE FROM federation_sources WHERE source_id = 'elastic'")
+
+
 def i1b_inject(s: Stack) -> None:
     if _elastic_state(s) == "true|":
         return
+    _federation_on(s)
     s.set_integration(ELASTIC, {}, True)
     s.recreate("soc-daemon")  # a fresh container, so its log starts empty
     s.wait_daemon()
@@ -114,58 +121,9 @@ def i1b_verify(s: Stack, faulted: bool) -> None:
     if faulted:
         s.wait(lambda: s.logs("soc-daemon"), lambda out: GAP in out, timeout=90)
     else:
-        # wait_daemon has seen the poller start; one poll interval for a gap to show.
+        # wait_daemon has seen the poller start; a few seconds for a gap to show.
         time.sleep(POLL_S + 5)
         assert GAP not in s.logs("soc-daemon"), "the gap is still logged"
-
-
-# ---- I-4.b: integration enabled after the daemon started --------------------
-# The daemon builds its poll loops once, at start. Enabling the integration
-# then changes the database and nothing else: no poll until the next restart,
-# which is the revert. The stub counts the polls that reach it.
-
-
-def _polls(s: Stack) -> int:
-    """Searches the stub has answered since it started."""
-    seen = s.py(
-        "siem-stub",
-        "import urllib.request; print(urllib.request.urlopen('http://localhost:9200/__seen').read().decode())",
-    )
-    return sum(1 for r in json.loads(seen)["seen"] if "_search" in r["path"])
-
-
-def i4b_inject(s: Stack) -> None:
-    if "I-4.b" in s.active:
-        return
-    if _elastic_state(s).startswith("true"):
-        # An earlier cycle left a daemon that already polls: start one that does not.
-        s.set_integration(ELASTIC, {}, False)
-        s.recreate("soc-daemon")
-        s.wait_daemon()
-    s.marks["I-4.b"] = _polls(s)
-    s.set_integration(ELASTIC, {"elasticsearch_url": ELASTIC_STUB}, True)
-    s.active.add("I-4.b")
-
-
-def i4b_revert(s: Stack) -> None:
-    if "I-4.b" not in s.active:
-        return
-    s.recreate("soc-daemon")
-    s.wait_daemon()
-    s.active.discard("I-4.b")
-
-
-def i4b_verify(s: Stack, faulted: bool) -> None:
-    if faulted:
-        _expect(_elastic_state(s), f"true|{ELASTIC_STUB}", "integration row")
-        _expect(s.push(s.good_webhook_token), 200, "the daemon is up")
-        time.sleep(2 * POLL_S + 5)  # two intervals a loop would have used
-        _expect(_polls(s), s.marks["I-4.b"], "searches that reached the stub")
-        assert "Elastic Security polling loop started" not in s.logs("soc-daemon")
-    else:
-        s.wait(
-            lambda: _polls(s), lambda n: n > s.marks["I-4.b"], timeout=2 * POLL_S + 60
-        )
 
 
 # ---- P-1.c: AGENT_INTERNAL_TOKEN cleared on the agent services --------------
@@ -275,16 +233,6 @@ CELLS = (
             "docker compose up -d --force-recreate soc-daemon",
         ),
         ("disable elastic-siem", "docker compose up -d --force-recreate soc-daemon"),
-    ),
-    Cell(
-        "I-4.b",
-        1,
-        300,
-        i4b_inject,
-        i4b_verify,
-        i4b_revert,
-        ("enable elastic-siem with a reachable URL while soc-daemon runs",),
-        ("docker compose up -d --force-recreate soc-daemon",),
     ),
     Cell(
         "I-5.a",

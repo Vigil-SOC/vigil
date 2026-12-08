@@ -2,6 +2,7 @@ import { openCheckpoint, type OpenCheckpoint } from "../../contracts/events.js";
 import { refusalOf, type TechniqueRefusal } from "./attack.js";
 import { recalledPayloadOf, type RecallPayload } from "../../contracts/memory.js";
 import { callViews, type CallView } from "../../core/call-view.js";
+import type { ChildLedger, ModelRow } from "../../core/agent-view.js";
 import { recordRows, type BearsOn, type RecordQuestion, type RecordRows, type RecordStanding } from "../../core/record.js";
 import { fold, type HuntEvent, type Projection } from "./ledger.js";
 import { findingsCitedBy } from "./findings.js";
@@ -112,9 +113,11 @@ export interface MoveView {
   cost_usd: number | null;
   // What was refused before this move was accepted: a stalled turn is nothing but these.
   rejected_attempts: string[];
-  // Wall time of the lead's model calls for this move. Absent on a ledger that did
+  // Wall time of the model calls for this move. Absent on a ledger that did
   // not record it, which reads as "not recorded" rather than zero.
   duration_ms?: number;
+  // The model calls before the move, every role's, one row each. Absent where none was journaled.
+  models?: ModelRow[];
   created_at: string;
 }
 
@@ -188,6 +191,8 @@ export interface ProjectionOptions {
   evidence_limit?: number;
   // The read's clock, for wall time used on a live run. Tests pin it.
   now?: number;
+  // The run's judges and subagents, whose model calls' frames are on ledgers of their own.
+  children?: readonly ChildLedger[];
 }
 
 export function huntProjection(runId: string, events: readonly HuntEvent[], options: ProjectionOptions = {}): HuntProjection {

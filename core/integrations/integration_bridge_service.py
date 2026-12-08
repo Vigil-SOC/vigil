@@ -40,8 +40,24 @@ def valid_label(label: str) -> bool:
 
 
 MAX_TOOL_NAME = 64
-# falcon-mcp reads these names; the base launch's ${VAR}s include them.
-FALCON_ENV = {"client_id": "FALCON_CLIENT_ID", "base_url": "FALCON_BASE_URL"}
+# Integration -> field -> the name its upstream MCP server reads, where that is
+# not env_var_for's <ID>_<FIELD> (which stays, so Helm, Compose and env.example
+# still resolve). Only values saved on the card are copied there.
+UPSTREAM_ENV: Dict[str, Dict[str, str]] = {
+    # falcon-mcp; an empty base URL leaves the catalog's literal.
+    "crowdstrike": {"client_id": "FALCON_CLIENT_ID", "base_url": "FALCON_BASE_URL"},
+    # The AWS SDK in awslabs' well-architected-security server.
+    "aws-security-hub": {
+        "access_key_id": "AWS_ACCESS_KEY_ID",
+        "secret_access_key": "AWS_SECRET_ACCESS_KEY",
+        "region": "AWS_REGION",
+    },
+    # purple-mcp.
+    "sentinelone": {
+        "api_url": "PURPLEMCP_CONSOLE_BASE_URL",
+        "api_token": "PURPLEMCP_CONSOLE_TOKEN",
+    },
+}
 # A ${VAR} or ${VAR:-default} name in an mcp-config.json value.
 VAR_NAME = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?=[}:])")
 # Placeholders that are path sentinels, not settings.
@@ -99,6 +115,12 @@ def launched_server(base: str) -> Optional[str]:
     return launched[0] if len(launched) == 1 else None
 
 
+def serverless(base: Optional[str]) -> bool:
+    """True when ``base`` launches no server and offers instances anyway."""
+    descriptor = get_descriptor(base or "")
+    return bool(descriptor and descriptor.instances and not descriptor.mcp_server_names)
+
+
 def instances(rows: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     """Each saved instance -> its base: rows whose ``instance_of`` matches their id."""
     if rows is None:
@@ -121,8 +143,7 @@ def launch_fields(base: str) -> Dict[str, str]:
     if descriptor is None:
         return {}
     out = {env_var_for(base, f.name): f.name for f in descriptor.fields}
-    if base == "crowdstrike":
-        out.update({var: field for field, var in FALCON_ENV.items()})
+    out.update({var: field for field, var in UPSTREAM_ENV.get(base, {}).items()})
     return out
 
 
@@ -157,7 +178,13 @@ def instances_allowed(base: str) -> Tuple[bool, Optional[str]]:
     entries = catalog_entries()
     servers = [n for n in descriptor.mcp_server_names if n in entries]
     if not servers:
+        if descriptor.instances:
+            return True, None  # launches nothing: an instance is a config row
         return False, f"{base} has no catalogue server"
+    if base == "splunk":
+        # Its federation source (alert collection) takes no instance, so a
+        # second one would copy splunk-selfhosted and never collect.
+        return False, f"{base}'s alert collection takes no second instance"
     server = launched_server(base)
     if server is None:
         if all("url" in entries[n] for n in servers):
@@ -169,8 +196,6 @@ def instances_allowed(base: str) -> Tuple[bool, Optional[str]]:
             f"{base} launches more than one server, so an instance's is ambiguous"
         )
     if len(servers) > 1:
-        # Splunk: an instance would copy splunk-selfhosted only, and its
-        # federation source takes no instance.
         return False, (
             f"{base} is served by {', '.join(servers)}; an instance would copy "
             f"only {server}"
@@ -250,19 +275,20 @@ def instance_refusal(
     for other in other_instances:
         if other != instance_id:
             existing |= set(instance_keys(other).values())
-    existing |= set(FALCON_ENV.values())
+    for names in UPSTREAM_ENV.values():
+        existing |= set(names.values())
     own = set(instance_keys(instance_id).values())
     # A name the deployment sets (e.g. WAZUH_SANDBOX_*) would hand the instance
     # a value it was never given. Not os.environ now: a save writes there too.
     clash = sorted(own & (existing | _BOOT_ENV))
     if clash:
         return f"its setting {clash[0]} would collide with one that exists"
-    if base_tools is None:
+    if base_tools is None and not serverless(base):
         return (
             f"{base} is not connected: connect it first, so its tool names can be "
             f"checked against the {MAX_TOOL_NAME}-character limit"
         )
-    long = [t for t in base_tools if len(f"{instance_id}_{t}") > MAX_TOOL_NAME]
+    long = [t for t in base_tools or () if len(f"{instance_id}_{t}") > MAX_TOOL_NAME]
     if long:
         return (
             f"{instance_id}_{long[0]} would be over {MAX_TOOL_NAME} characters; "
@@ -282,8 +308,10 @@ class IntegrationBridgeService:
         ``-server`` suffix that matched no real ``mcp-config.json`` key.
         """
         descriptor = get_descriptor(integration_id)
-        if descriptor is None and base_of(integration_id):
-            return (integration_id,)  # an instance's server is its id
+        base = base_of(integration_id)
+        if descriptor is None and base:
+            # an instance's server is its id, unless its base launches none
+            return () if serverless(base) else (integration_id,)
         return descriptor.mcp_server_names if descriptor else ()
 
     @staticmethod

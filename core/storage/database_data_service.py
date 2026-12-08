@@ -175,6 +175,7 @@ class DatabaseDataService:
         exclusions: str = "include",
         dated_only: bool = False,
         spanning: bool = False,
+        late_until: Optional[datetime] = None,
     ) -> List[Dict]:
         if self._demo_mode and self._demo_service:
             return self._demo_service.get_findings(limit)
@@ -195,6 +196,7 @@ class DatabaseDataService:
                 exclusions=exclusions,
                 dated_only=dated_only,
                 spanning=spanning,
+                late_until=late_until,
             )
             return FindingSchema.dump_many(findings)
         return []
@@ -417,20 +419,22 @@ class DatabaseDataService:
         limit: int = 10000,
         status: Optional[str] = None,
         priority: Optional[str] = None,
+        offset: int = 0,
     ) -> List[Dict]:
+        offset = max(offset, 0)
         if self._demo_mode and self._demo_service:
             cases = self._demo_service.get_cases(
-                10000 if (status or priority) else limit
+                10000 if (status or priority) else offset + limit
             )
             if status:
                 cases = [c for c in cases if c.get("status") == status]
             if priority:
                 cases = [c for c in cases if c.get("priority") == priority]
-            return cases[:limit]
+            return cases[offset : offset + limit]
         if self._db_available:
             try:
                 cases = self._db_service.get_cases(
-                    status=status, priority=priority, limit=limit
+                    status=status, priority=priority, limit=limit, offset=offset
                 )
                 return CaseSchema.dump_many(cases)
             except Exception as e:

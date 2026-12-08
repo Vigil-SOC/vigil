@@ -20,22 +20,49 @@ spec:
     spec:
       serviceAccountName: {{ include "vigil.serviceAccountName" . }}
       {{- include "vigil.imagePullSecrets" . | nindent 6 }}
+      {{- /* 1000 is the image's redis gid (uid is 999). */}}
       securityContext:
-        fsGroup: 999
+        fsGroup: 1000
+      {{- /* command: bypasses the image entrypoint that would re-own /data, and
+             hostPath/local-path volumes ignore fsGroup, so a root init container
+             does it; data from an earlier root-run Redis stays readable. */}}
+      initContainers:
+        - name: data-owner
+          image: {{ include "vigil.image" (dict "context" . "component" "redis" "default" "library/redis") | quote }}
+          imagePullPolicy: {{ include "vigil.imagePullPolicy" (dict "context" . "component" "redis") }}
+          command: ["sh", "-c", "find /data \\! -user 999 -exec chown 999:1000 {} +"]
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN]
+          volumeMounts:
+            - name: data
+              mountPath: /data
       containers:
         - name: redis
           image: {{ include "vigil.image" (dict "context" . "component" "redis" "default" "library/redis") | quote }}
           imagePullPolicy: {{ include "vigil.imagePullPolicy" (dict "context" . "component" "redis") }}
-          # sh -c, so the password comes from the environment and is not in the
-          # command line. Without --requirepass anything that reaches the port
-          # owns the queues and the session store.
+          # The password goes to redis-server as config on stdin (`-`), never
+          # as an argument, which a node user could read from /proc/<pid>/cmdline.
+          # Without requirepass anything that reaches the port owns the queues
+          # and the session store.
           command:
             - sh
             - -c
-            - exec redis-server "$@" --requirepass "$REDIS_PASSWORD"
+            - |
+              exec redis-server - "$@" <<EOF
+              requirepass "$(printf '%s' "$REDIS_PASSWORD" | sed 's/[\\"]/\\&/g')"
+              EOF
             - redis-server
           args:
             {{- toYaml .Values.redis.args | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
           env:
             {{- include "vigil.redis.auth.env" . | nindent 12 }}
           ports:

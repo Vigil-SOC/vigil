@@ -22,6 +22,8 @@ export interface CallRow {
   class?: string
   /** The turn's words before its calls, shared by every call of that turn. */
   thought?: string
+  /** What a reasoning model reasoned on that turn, as its ledger kept it. Shown, never sent back. */
+  reasoning?: string
   /** The kind a failed call reported: timeout, unavailable, refused... */
   failed?: string
   /** The tool in words, as the server names it ("Looked up in threat intel"). */
@@ -148,13 +150,15 @@ interface RecallView {
 }
 
 /** What the run row itself says, beside the fold of its ledger. */
-interface RunMeta {
+export interface RunMeta {
   status: string
   error: string
   reason: string
   /** The hunt's own status (`parked`, ...); empty for a run that is not a hunt. */
   huntStatus: string
   stopCause: StopCause | null
+  /** The run's own name, for its moves that name no worker: the workflow's, else its kind's. */
+  agent: string
 }
 
 /** The question a run is stopped on, as the run itself holds it. */
@@ -175,6 +179,8 @@ export interface OpenQuestionRow {
 interface HuntFold {
   kind: 'hunt'
   run: RunMeta
+  /** What the model reasoned on the turn that answered: '' when it returned none, null before a conclusion. */
+  answerReasoning: string | null
   iteration: number
   openCheckpoint: OpenCheckpointRow | null
   /** Leads the hunt opened and has not closed. */
@@ -185,6 +191,8 @@ interface HuntFold {
   hypotheses: HypothesisRow[]
   evidence: EvidenceRow[]
   evidenceCount: number
+  /** Always empty: join_evidence is not offered on a hunt's record. */
+  joins: JoinRow[]
   calls: CallRow[]
   recall: RecallView | null
   outcome: string | null
@@ -196,12 +204,23 @@ interface HuntFold {
   disposition: string | null
 }
 
+/** Two evidence rows the run joined on a key both hold, checked when filed; cited when the verdict cites both. */
+export interface JoinRow {
+  left_ref: string
+  right_ref: string
+  key: string
+  value: string
+  cited: boolean
+}
+
 /** What a run's record holds: the explanations it weighed, the rows linked to them, the questions left open. */
 export interface RunRecord {
   hypotheses: HypothesisRow[]
   evidence: EvidenceRow[]
   evidenceCount: number
   openQuestions: OpenQuestionRow[]
+  /** An investigation's joins (#5563); empty for a hunt. */
+  joins: JoinRow[]
 }
 
 /** A dismissal the reviewer guard held for a person: what the run asked for, what it ends on, and why. */
@@ -212,8 +231,20 @@ export interface HeldRow {
   reason: string
 }
 
+/** One rule guide question as the kernel judged it: answered only when a ref it cites is a served result the run holds. */
+export interface GuideRow {
+  question: string
+  answered: boolean
+  refs: string[]
+  open_because?: string
+}
+
 interface LeadFold {
   kind: 'lead'
+  /** The kernel's verdict on each rule guide question; null on a run whose conclusion carries no guide. */
+  guide: GuideRow[] | null
+  /** As a hunt's: the answering turn's reasoning, '' for none, null before a conclusion. */
+  answerReasoning: string | null
   /** A kernel investigation's record; null for a run that keeps none. */
   record: RunRecord | null
   held: HeldRow | null
@@ -487,6 +518,29 @@ function nextStepsOf(answer: unknown): string[] {
   return Array.isArray(steps) ? steps.filter((one): one is string => typeof one === 'string' && one.trim() !== '') : []
 }
 
+/** The kernel conclusion's reasoning (#5664); null on a run with no kernel conclusion. */
+function answerReasoningOf(raw: Record<string, unknown>): string | null {
+  const kernel = raw.kernel && typeof raw.kernel === 'object' ? (raw.kernel as Record<string, unknown>) : null
+  const conclusion = kernel?.conclusion && typeof kernel.conclusion === 'object' ? (kernel.conclusion as Record<string, unknown>) : null
+  if (conclusion === null) return null
+  return typeof conclusion.reasoning === 'string' ? conclusion.reasoning : ''
+}
+
+/** The projection's guide verdicts, as the kernel gave them; the console does not judge them again. */
+function guideOf(raw: unknown): GuideRow[] | null {
+  if (!Array.isArray(raw)) return null
+  return raw.flatMap((item) => {
+    if (!item || typeof item !== 'object') return []
+    const o = item as Record<string, unknown>
+    return [{
+      question: str(o.question),
+      answered: o.answered === true,
+      refs: Array.isArray(o.refs) ? o.refs.filter((ref): ref is string => typeof ref === 'string') : [],
+      ...(typeof o.open_because === 'string' && o.open_because ? { open_because: o.open_because } : {}),
+    }]
+  })
+}
+
 function callsOf(raw: unknown): CallRow[] {
   if (!Array.isArray(raw)) return []
   return raw.flatMap((item) => {
@@ -505,6 +559,7 @@ function callsOf(raw: unknown): CallRow[] {
       ...(typeof o.rows === 'number' ? { rows: o.rows } : {}),
       ...(typeof o.class === 'string' ? { class: o.class } : {}),
       ...(typeof o.thought === 'string' ? { thought: o.thought } : {}),
+      ...(typeof o.reasoning === 'string' && o.reasoning !== '' ? { reasoning: o.reasoning } : {}),
       ...(typeof o.failed === 'string' ? { failed: o.failed } : {}),
     }]
   })
@@ -614,6 +669,15 @@ function recordOf(raw: Record<string, unknown>): RunRecord {
           return str(o.question) ? [{ question_id: str(o.question_id), question: str(o.question) }] : []
         })
       : [],
+    joins: Array.isArray(raw.joins)
+      ? raw.joins.flatMap((item) => {
+          if (!item || typeof item !== 'object') return []
+          const o = item as Record<string, unknown>
+          return str(o.left_ref) && str(o.right_ref) && str(o.value)
+            ? [{ left_ref: str(o.left_ref), right_ref: str(o.right_ref), key: str(o.key), value: str(o.value), cited: o.cited === true }]
+            : []
+        })
+      : [],
   }
 }
 
@@ -658,6 +722,7 @@ function asHunt(raw: Record<string, unknown>, run: RunMeta): HuntFold {
     worker: rows[0]?.worker ?? '',
     moves: rows,
     calls: callsOf(raw.calls),
+    answerReasoning: answerReasoningOf(raw),
     recall: recallOf(raw.recall),
     outcome: typeof raw.outcome === 'string' ? raw.outcome : null,
     reason: str(raw.reason),
@@ -783,6 +848,8 @@ function asLead(raw: Record<string, unknown>, run: RunMeta): LeadFold {
     findings,
     nextSteps: nextStepsOf(Array.isArray(raw.findings) && raw.findings[0] ? (raw.findings[0] as Record<string, unknown>).answer : null),
     calls: callsOf(raw.calls),
+    answerReasoning: answerReasoningOf(raw),
+    guide: guideOf(raw.guide),
     gaps,
     recall: recallOf(raw.recall),
     outcome: typeof raw.outcome === 'string' ? raw.outcome : null,
@@ -793,6 +860,13 @@ function asLead(raw: Record<string, unknown>, run: RunMeta): LeadFold {
   }
 }
 
+/** The run row's own state, read whether or not its ledger has a fold (a run can end before its ledger opens). */
+export function readRun(body: unknown): RunMeta | null {
+  if (!body || typeof body !== 'object') return null
+  const row = body as Record<string, unknown>
+  return { status: str(row.status), error: str(row.error), reason: str(row.reason), huntStatus: '', stopCause: stopCauseOf(row.stop_cause), agent: str(row.workflow_name) }
+}
+
 export function readFold(body: unknown): RunFold | null {
   if (!body || typeof body !== 'object') return null
   const row = body as Record<string, unknown>
@@ -800,9 +874,11 @@ export function readFold(body: unknown): RunFold | null {
   const projection = row.projection && typeof row.projection === 'object' ? (row.projection as Record<string, unknown>) : null
   const folded = hunt ?? projection
   if (!folded) return null
-  const run = { status: str(row.status), error: str(row.error), reason: str(row.reason), huntStatus: str(hunt?.status), stopCause: stopCauseOf(row.stop_cause) }
   // The head's run_kind decides; a body without one (a hunt before #2399) goes by the key it came under.
   const kind = str(folded.run_kind)
+  const meta = readRun(body)!
+  // A run row with no workflow name goes by its kind: a lead ledger (investigate, or legacy with none) is an investigation.
+  const run = { ...meta, huntStatus: str(hunt?.status), agent: meta.agent || (!kind || kind === 'investigate' ? 'Investigation' : kind.replace(/_/g, ' ')) }
   if (kind === 'root_cause') return asHead(folded, run)
   if (kind === 'hunt' || (!kind && hunt)) return asHunt(folded, { ...run, huntStatus: str(folded.status) })
   return asLead(folded, run)
@@ -834,19 +910,22 @@ export interface StoppedRun {
 
 const ENDED = ['failed', 'cancelled', 'canceled']
 
-export function stoppedRun(fold: RunFold | null): StoppedRun | null {
-  if (!fold) return null
-  const { status, error, reason, huntStatus, stopCause: cause } = fold.run
+/** `row` is the run row, read when the ledger has no fold: a run that ended before its ledger opened. */
+export function stoppedRun(fold: RunFold | null, row: RunMeta | null = null): StoppedRun | null {
+  const run = fold?.run ?? row
+  if (!run) return null
+  const { status, error, reason, huntStatus, stopCause: cause } = run
   const stopped = ENDED.includes(status)
   if (!stopped && huntStatus !== 'parked' && status !== 'paused') return null
-  const raw = stopped ? error || fold.reason : fold.reason || reason
+  const said = fold?.reason ?? ''
+  const raw = stopped ? error || said || (fold ? '' : reason) : said || reason
   const first = raw.split(' | ')[0].trim()
   const line = cause
     ? STOP_CAUSES[cause].sentence
     : first
       ? `${first.charAt(0).toUpperCase()}${first.slice(1)}${/[.!?]$/.test(first) ? '' : '.'}`
       : stopped ? 'The run ended without concluding and did not say why.' : 'The run is paused and did not say why.'
-  const atLimit = !stopped && fold.kind === 'hunt' && huntStatus === 'parked' && fold.openCheckpoint === null
+  const atLimit = !stopped && fold?.kind === 'hunt' && huntStatus === 'parked' && fold.openCheckpoint === null
   return { state: stopped ? 'stopped' : 'paused', line, raw, atLimit, cause }
 }
 
@@ -867,8 +946,14 @@ const BLOCKED_BY = /\bopen question (q-[\w-]+)/
 
 const ENDED_ORDER = ['proven', 'standing', 'weakened', 'forming', 'ruled out']
 
-export function endedRun(fold: RunFold | null): EndedRun | null {
-  if (!fold || ENDED.includes(fold.run.status)) return null
+export function endedRun(fold: RunFold | null, row: RunMeta | null = null): EndedRun | null {
+  if (!fold) {
+    // A run whose row says it completed, with no ledger to report from: ended, and nothing more to say.
+    if (row?.status !== 'completed') return null
+    const said = row.stopCause ? STOP_CAUSES[row.stopCause].sentence : null
+    return { line: 'The run recorded nothing.', reason: said ?? 'run concluded', question: null, cause: row.stopCause }
+  }
+  if (ENDED.includes(fold.run.status)) return null
   if (fold.run.status !== 'completed' && fold.run.huntStatus !== 'terminal') return null
   const concluded = `${fold.kind === 'hunt' ? 'hunt' : 'run'} concluded`
   const cause = fold.run.stopCause
@@ -959,14 +1044,15 @@ export function moveTool(fold: RunFold, move: MoveRow | undefined): string {
   return fold.calls.find((call) => call.iteration === move.iteration)?.tool ?? ''
 }
 
-/** One row per distinct worker, latest action first. Moves with no worker are not attributed. */
+/** One row per distinct worker, latest action first. A move with no worker is the run's own. */
 export function agentRows(fold: RunFold | null): AgentRow[] {
   if (!fold) return []
   const seen = new Set<string>()
   return fold.moves.flatMap((move) => {
-    if (!move.worker || seen.has(move.worker)) return []
-    seen.add(move.worker)
-    return [{ who: move.worker, doing: move.doing, tool: moveTool(fold, move), at: move.at }]
+    const who = move.worker || (fold.kind === 'lead' ? fold.run.agent : '')
+    if (!who || seen.has(who)) return []
+    seen.add(who)
+    return [{ who, doing: move.doing, tool: moveTool(fold, move), at: move.at }]
   })
 }
 

@@ -13,14 +13,40 @@ type IntentRow = Schema<'IntentDiffRow'>
 
 const isFlow = (row: IntentRow) => row.key.startsWith('workflows.')
 
-/** A workflow entry as the console says it: "Act · floor 85 · bar 0.60", "Assist · bar 0.60", "Follows fleet". */
+/** A workflow entry as the console says it: "Act · floor 85 · bar 0.60 · cap medium", "Assist · bar 0.60", "Follows fleet". */
 function showFlow(value: unknown): string {
   if (value === 'fleet') return 'Follows fleet'
   if (value == null || typeof value !== 'object') return '—'
-  const entry = value as { tier?: string; floor?: number | null; bar?: number | null }
-  const bar = typeof entry.bar === 'number' ? ` · bar ${entry.bar.toFixed(2)}` : ''
-  if (entry.tier === 'act') return `Act · floor ${entry.floor ?? '?'}${bar}`
-  return entry.tier === 'assist' ? `Assist${bar}` : JSON.stringify(value)
+  const entry = value as { tier?: string; floor?: number | null; bar?: number | null; max_priority?: string | null }
+  const rest =
+    (typeof entry.bar === 'number' ? ` · bar ${entry.bar.toFixed(2)}` : '') + (entry.max_priority ? ` · cap ${entry.max_priority}` : '')
+  if (entry.tier === 'act') return `Act · floor ${entry.floor ?? '?'}${rest}`
+  return entry.tier === 'assist' ? `Assist${rest}` : JSON.stringify(value)
+}
+
+const isTool = (row: IntentRow) => row.key.startsWith('tools.')
+
+/** A tool entry as the console says it: "reversible · identity_lookup · pin 1a2b3c4d", "read · binds nothing". */
+function showTool(value: unknown): string {
+  if (value == null || typeof value !== 'object') return '—'
+  const entry = value as { class?: string | null; binding?: Record<string, unknown> | null; definition_hash?: string | null }
+  const parts = [entry.class ?? 'unclassified']
+  if ('binding' in entry) {
+    const b = entry.binding
+    parts.push(
+      b == null
+        ? 'shipped binding'
+        : b.emulation
+          ? 'emulator'
+          : typeof b.capability === 'string'
+            ? b.capability
+            : typeof b.act === 'string'
+              ? `carries ${b.act}`
+              : 'binds nothing',
+    )
+  }
+  if ('definition_hash' in entry) parts.push(entry.definition_hash ? `pin ${entry.definition_hash.slice(0, 8)}` : 'no pin')
+  return parts.join(' · ')
 }
 
 function show(value: unknown): string {
@@ -69,8 +95,46 @@ export default function IntentReportCard({
   const [failed, setFailed] = useState(false)
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const { hasPermission } = useAuth()
   const canAccept = hasPermission('ai_autonomy.write')
+  const canExport = ['platform.read', 'integrations.read', 'ai_autonomy.read'].every((p) => hasPermission(p))
+
+  // Read-only: the server renders the directory and records one audit entry.
+  const download = async () => {
+    setExporting(true)
+    try {
+      const res = await configApi.getDeclaredExport().catch(async (e) => {
+        // a blob response carries its error body as a Blob
+        const data = e?.response?.data
+        if (data instanceof Blob) {
+          try { e.response.data = JSON.parse(await data.text()) } catch { /* not JSON */ }
+        }
+        throw e
+      })
+      const name = /filename="([^"]+)"/.exec(res.headers?.['content-disposition'] ?? '')?.[1]
+      const url = URL.createObjectURL(res.data)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = name ?? 'vigil-declared.tar.gz'
+      a.click()
+      URL.revokeObjectURL(url)
+    } catch (e) {
+      notify?.('err', errorText(e, 'Could not download the settings.'))
+    } finally {
+      setExporting(false)
+    }
+  }
+  const actions = canExport ? (
+    <button
+      className="btn"
+      onClick={download}
+      disabled={exporting}
+      title="INTENT.md, site/, sources/, integrations/ and a README, to commit and point VIGIL_INTENT_DIR at. No secret values."
+    >
+      {exporting ? 'Downloading…' : 'Download settings as a directory'}
+    </button>
+  ) : undefined
 
   useEffect(() => {
     let cancelled = false
@@ -109,7 +173,7 @@ export default function IntentReportCard({
 
   if (!report.readable) {
     return (
-      <SettingsCard title="Declared intent" wide>
+      <SettingsCard title="Declared intent" wide actions={actions}>
         <p className="text-sm text-tx-2">
           {report.path ? `Not read (${report.path}).` : 'Not read.'}
         </p>
@@ -121,7 +185,7 @@ export default function IntentReportCard({
   const pending = report.pending ?? []
   const pendingRows = report.rows?.filter((r) => r.pending) ?? []
   const skipped = report.skipped ?? []
-  const value = (row: IntentRow, v: unknown) => (isFlow(row) ? showFlow(v) : show(v))
+  const value = (row: IntentRow, v: unknown) => (isFlow(row) ? showFlow(v) : isTool(row) ? showTool(v) : show(v))
   const onDisk = report.revision_on_disk
   const accept = () => {
     if (!report.revision) return
@@ -141,7 +205,7 @@ export default function IntentReportCard({
   }
 
   return (
-    <SettingsCard title="Declared intent" wide>
+    <SettingsCard title="Declared intent" wide actions={actions}>
       {managed ? (
         <div className="text-xs text-tx-3 mb-3 flex flex-col gap-1 [overflow-wrap:anywhere]">
           <div>
@@ -166,7 +230,7 @@ export default function IntentReportCard({
       )}
       {pending.length > 0 && (
         <div className="flex flex-wrap items-center gap-2.5 mb-3">
-          <span className="text-sm text-tx-2">
+          <span className="text-sm text-tx-2 min-w-0 [overflow-wrap:anywhere]">
             {pending.length === 1 ? 'A loosening waits' : `${pending.length} loosenings wait`} for a person:{' '}
             <span className="mono">{pending.join(', ')}</span>
           </span>
@@ -182,8 +246,8 @@ export default function IntentReportCard({
           <span style={{ color: 'var(--fair)' }}>Not applied here:</span>
           <ul className="mt-1">
             {skipped.map((s) => (
-              <li key={s.id}>
-                <span className="mono">workflows.{s.id}</span> (line {s.line ?? '?'}): {s.reason}
+              <li key={s.key ?? s.id}>
+                <span className="mono">{s.key ?? `workflows.${s.id}`}</span> (line {s.line ?? '?'}): {s.reason}
               </li>
             ))}
           </ul>
@@ -215,8 +279,9 @@ export default function IntentReportCard({
                     </span>
                   )}
                 </td>
-                <td className="mono">{value(row, row.declared)}</td>
-                <td className="mono">{value(row, row.effective)}</td>
+                {/* A tool entry's parts wrap, so the row's status stays in view. */}
+                <td className={isTool(row) ? 'mono whitespace-normal' : 'mono'}>{value(row, row.declared)}</td>
+                <td className={isTool(row) ? 'mono whitespace-normal' : 'mono'}>{value(row, row.effective)}</td>
                 <td>{row.source}</td>
                 <td>{row.label}</td>
                 {managed && (

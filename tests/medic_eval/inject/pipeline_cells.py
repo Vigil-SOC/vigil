@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime
 
 from tests.medic_eval import medic_api
 from tests.medic_eval.inject.config_cells import (
@@ -268,6 +269,8 @@ def p2c_verify(s: Stack, faulted: bool) -> None:
 # reads components.scheduler "failed: RuntimeError" and answers 503. The fault
 # is held until the lane-1 rule can fire, then cleared by Medic's run-fix
 # (the shipped pack's restart-soc-daemon), never by recreating the container.
+# An upgrade window (semantics.md §7) holds the incident and refuses the fix, and
+# the cells before this one recreate services, so the revert waits it out.
 
 
 def _health(s: Stack) -> tuple[int, str]:
@@ -293,9 +296,12 @@ def p3a_inject(s: Stack) -> None:
 def p3a_revert(s: Stack) -> None:
     if _health(s) == (200, "running"):
         return
-    deadline = time.monotonic() + 180
+    deadline = time.time() + 180
     incident = None
-    while time.monotonic() < deadline and incident is None:
+    while time.time() < deadline and incident is None:
+        until = (medic_api.status(s) or {}).get("upgrade_hold_until")
+        if until:  # the window's end, then the rule's own tick to fire
+            deadline = max(deadline, datetime.fromisoformat(until).timestamp() + 180)
         page = medic_api.get(s, "/v1/incidents?state=open&limit=200") or {}
         for item in page.get("items") or []:
             rule = item.get("rule") or {}

@@ -3,8 +3,8 @@ import { SKILL_TOOL } from "../../../core/agent.js";
 import { rowsIn } from "../../../core/call-view.js";
 import type { SpendPayload } from "../../../core/seams.js";
 import type { RootCauseProjection, SearchView } from "../projection.js";
-import type { RootCauseReplay, RootCauseReplayStep } from "../replay.js";
-import { RECENT_SEARCHES } from "../projection.js";
+import { withModels, type RootCauseReplay, type RootCauseReplayStep } from "../replay.js";
+import { allModelRows, RECENT_SEARCHES } from "../projection.js";
 import type { Proof, StepPayload } from "../proof.js";
 import { bestPathFromSymptom, getParents, type Graph, type GraphEdge, type GraphNode } from "./graph.js";
 import { fold, type V3Kinds, type V3Step } from "./ledger.js";
@@ -137,6 +137,7 @@ export function rootCauseV3Projection(runId: string, events: readonly AgentEvent
     searches: searches.length,
     recent_searches: searches.slice(-RECENT_SEARCHES),
     open_checkpoint: null,
+    model_calls: allModelRows(events),
     engine: "rootcause-v3",
     exit: folded.exit,
     report: folded.report,
@@ -177,5 +178,6 @@ export function rootCauseV3Replay(runId: string, events: readonly AgentEvent<Rec
     for (const q of step.queries) steps.push({ kind: "search", recorded_at: event.ts, tool: "splunk", args: q.query.slice(0, 500), ...(q.rows === undefined ? {} : { rows: q.rows }), failed: q.failed === true, ...(q.error === undefined ? {} : { failure: q.error }) });
   }
   if (folded.graph !== null) for (const link of chainOf(folded.graph)) steps.push({ kind: "step", recorded_at: last, ...link });
-  return { run_id: runId, run_kind: "root_cause", ...(budgets === undefined ? {} : { budgets }), steps, engine: "rootcause-v3", moves: folded.steps };
+  // A turn's model calls land on its notice; the chain at the end is no call's.
+  return { run_id: runId, run_kind: "root_cause", ...(budgets === undefined ? {} : { budgets }), steps: withModels(steps, events, (one) => one.kind !== "step"), engine: "rootcause-v3", moves: folded.steps };
 }

@@ -1,0 +1,99 @@
+{{- if .Values.mcpRunner.enabled }}
+{{- /*
+The MCP runner's network. Every server it starts shares the pod's network, so
+this is what keeps a server away from the rest of the install: Bifrost (whose
+inference route takes no credential), the daemon's status listeners, and
+anything else on the cluster or node network.
+
+Ingress: the backend and daemon, on 6991. No probe rule: its probes are exec.
+Egress: DNS, and the internet outside the private, link-local and shared
+address ranges, plus the EKS Pod Identity agent for the Security Lake server.
+An in-cluster or private-network destination a server must reach (a SIEM on a
+private address, an egress proxy) goes in mcpRunner.networkPolicy.extraEgress.
+
+Rendered whenever the runner is, NOT only under networkPolicies.enabled (off by
+default), like the agent shell's. The chart's -deny-all policy, which allows
+all egress, leaves this pod out; this must stay the only policy that selects it.
+
+Only a network plugin that enforces NetworkPolicy makes this real.
+*/}}
+{{- $np := .Values.mcpRunner.networkPolicy }}
+{{- if not (and (kindIs "map" $np.dns.podLabels) $np.dns.podLabels) }}
+{{- fail "mcpRunner.networkPolicy.dns.podLabels must name the DNS pods (default k8s-app: kube-dns): empty selects every pod in the namespace" }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "vigil.fullname" . }}-mcp-runner
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vigil.componentLabels" (dict "context" . "component" "mcp-runner") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "vigil.componentSelectorLabels" (dict "context" . "component" "mcp-runner") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "vigil.componentSelectorLabels" (dict "context" . "component" "backend") | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "vigil.componentSelectorLabels" (dict "context" . "component" "daemon") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 6991
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.dns.namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml $np.dns.podLabels | nindent 14 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 198.18.0.0/15
+              - 224.0.0.0/3
+              {{- range $np.exceptCidrs }}
+              - {{ . }}
+              {{- end }}
+        - ipBlock:
+            cidr: ::/0
+            except:
+              - ::1/128
+              - fc00::/7
+              - fe80::/10
+              - ff00::/8
+              {{- range $np.exceptCidrs6 }}
+              - {{ . }}
+              {{- end }}
+    # EKS Pod Identity agent (Security Lake server). Credentials for this pod's
+    # own ServiceAccount only; the instance metadata service stays blocked.
+    - to:
+        - ipBlock:
+            cidr: 169.254.170.23/32
+      ports:
+        - protocol: TCP
+          port: 80
+    {{- with $np.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

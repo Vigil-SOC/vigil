@@ -3547,6 +3547,32 @@
       cursor: pointer;
    }
 
+   .field-affix.top {
+      top: 6px;
+      transform: none;
+   }
+
+   .field-textarea {
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.45;
+      resize: vertical;
+      min-height: 96px;
+   }
+
+   /* Masked until revealed; where text-security is unsupported, blurred. */
+   .field-textarea.masked {
+      -webkit-text-security: disc;
+   }
+
+   @supports not (-webkit-text-security: disc) {
+      .field-textarea.masked {
+         color: transparent;
+         text-shadow: 0 0 6px var(--tx);
+         caret-color: var(--tx);
+      }
+   }
+
    .field-affix:hover {
       color: var(--tx);
       background: var(--hover);
@@ -3780,6 +3806,27 @@
       grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
       gap: 10px;
       max-width: 720px;
+   }
+
+   /* the console source form (#5809): name and URL, then name/value pairs */
+   .src-edit { gap: 10px; }
+   .src-edit-main {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+      gap: 10px;
+      max-width: 720px;
+   }
+   .src-edit-pair {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+      gap: 8px;
+      align-items: center;
+      max-width: 720px;
+   }
+   @media (max-width: 560px) {
+      .src-edit-main { grid-template-columns: minmax(0, 1fr); }
+      .src-edit-pair { grid-template-columns: minmax(0, 1fr) auto; }
+      .src-edit-pair > :nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
    }
 
    .src-flag,
@@ -4517,6 +4564,15 @@
 
    .mcp-allow-list .btn,
    .mcp-allow-when { flex: none; }
+
+   .mcp-allow-what {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      overflow-wrap: anywhere;
+   }
 
    .mcp-allow-add {
       display: flex;
@@ -7019,6 +7075,22 @@
    }
 
    /* What the run modal will actually put on the board, before it costs anything. */
+   /* A stopped run's own words, carried into the form that runs it again. */
+   .run-reported {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 9px 11px;
+      border: 1px solid var(--line);
+      border-left: 3px solid var(--high);
+      border-radius: 8px;
+      background: var(--bg-1);
+      color: var(--tx-2);
+      overflow-wrap: anywhere;
+   }
+
+   .run-reported b { color: var(--tx); font-weight: 600; }
+
    .hyp-preview {
       margin-top: -4px;
       padding: 9px 11px;
@@ -8238,6 +8310,15 @@
    color: var(--tx-2);
 }
 
+/* the error's own message, under the explanation */
+.soc-unreachable-detail {
+   margin: -6px 0 0;
+   font-family: var(--mono);
+   font-size: 12px;
+   color: var(--tx-3);
+   overflow-wrap: anywhere;
+}
+
 @keyframes soc-loader-pulse {
    0%, 100% {
       opacity: .55;
@@ -8713,6 +8794,14 @@
 .fd-kv > div { display: contents; }
 .fd-kv dt { color: var(--tx-3); }
 .fd-kv dd { margin: 0; color: var(--tx); font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
+.fd-guide summary { cursor: pointer; font-size: 11px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--tx3); }
+.fd-guide pre {
+  margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--ln1); border-radius: var(--radius-card-inner); background: var(--bg1);
+  color: var(--tx1); font-family: var(--font-mono); font-size: 11.5px; line-height: 1.5;
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto;
+}
+.fd-guide h5 { margin: 10px 0 4px; font-size: 11px; font-weight: 650; color: var(--tx2); }
+.fd-guide ul { margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.5; color: var(--tx1); overflow-wrap: anywhere; }
 
 /* What holds intake: the Overview board's notice strip, said on every screen that would otherwise read as work moving */
 .autoops-off {
@@ -8768,12 +8857,22 @@
    white-space: nowrap;
 }
 .tq-verdict.muted { color: var(--tx3); }
+.tq-verdict.wraps { display: inline; white-space: normal; }
+.tq-nowrap { white-space: nowrap; }
 .tq-verdict-rest {
    min-width: 0;
    overflow: hidden;
    text-overflow: ellipsis;
    color: var(--tx2);
 }
+/* An alert's triage model calls: the time, then ModelLine. */
+.tq-calls { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.tq-calls > li { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 8px; min-width: 0; }
+/* A call's input: closed by default, plain preformatted text held to the column's width. */
+.tq-call-input, .tq-call-input-gone { flex: 1 1 100%; min-width: 0; margin: 0; font-size: 11px; color: var(--tx-2); }
+.tq-call-input summary { cursor: pointer; }
+.tq-call-input pre { margin: 4px 0 0; padding: 8px; max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); color: var(--tx1); background: var(--bg-2); border: 1px solid var(--line); border-radius: 4px; }
+.tq-call-at { flex-shrink: 0; font-family: var(--mono); font-size: 11px; line-height: 1.6; color: var(--tx-2); }
 .tq-reasoning {
    margin: 4px 0 10px;
    color: var(--tx1);
@@ -8829,6 +8928,26 @@
    margin-left: 8px;
    color: var(--tx-3);
    text-transform: capitalize;
+}
+
+.auth .consent-warn {
+   display: flex;
+   align-items: flex-start;
+   gap: 8px;
+   margin: 0 0 18px;
+   padding: 9px 12px;
+   border-radius: var(--r-sm);
+   font-size: 13px;
+   line-height: 1.45;
+   color: var(--tx);
+   background: var(--high-dim);
+   border: 1px solid var(--high);
+}
+
+.auth .consent-warn svg {
+   flex: 0 0 auto;
+   margin-top: 2px;
+   color: var(--high);
 }
 
 .auth .consent-note {

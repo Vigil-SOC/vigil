@@ -20,7 +20,8 @@ CURSOR_STEP = timedelta(milliseconds=1)
 
 # Fractional seconds beyond microseconds: Defender emits seven digits, which
 # datetime.fromisoformat rejects.
-_EXTRA_FRACTION = re.compile(r"^(.*?\.\d{6})\d+(.*)$")
+# The first fraction past six digits; no leading wildcard, so linear on any input.
+_EXTRA_FRACTION = re.compile(r"(\.\d{6})\d+")
 
 
 def parse_cursor_since(cursor: Dict[str, Any]) -> Optional[datetime]:
@@ -135,7 +136,7 @@ def parse_alert_time(raw: Any) -> Optional[datetime]:
         text = raw.strip()
         if text[-1] in "Zz":
             text = text[:-1] + "+00:00"
-        text = _EXTRA_FRACTION.sub(r"\1\2", text)
+        text = _EXTRA_FRACTION.sub(r"\1", text, count=1)
         try:
             parsed = datetime.fromisoformat(text)
         except ValueError:
@@ -145,3 +146,15 @@ def parse_alert_time(raw: Any) -> Optional[datetime]:
     if parsed.tzinfo is not None:
         parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
     return parsed
+
+
+_SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+
+
+def severity_passes(finding_sev: Optional[str], floor: Optional[str]) -> bool:
+    """A source's severity floor: a polled source's row or a push source's field."""
+    if not floor:
+        return True
+    rank_finding = _SEVERITY_RANK.get((finding_sev or "").lower(), -1)
+    rank_floor = _SEVERITY_RANK.get(floor.lower(), 0)
+    return rank_finding >= rank_floor

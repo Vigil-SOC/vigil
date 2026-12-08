@@ -201,6 +201,7 @@ def restore_snapshot(
             # with nothing moved, rather than failing after the swap.
             restoring_user = _actor(actor)
             _check_erasure_list(root, dump_in_snapshot)
+            live_erased = _read_live_erased()
             _check_redis()
             paired_key = _paired_wrapping_key(restic, passphrase, snapshot_id, priority)
             swap_lines, abandoned, live_ring = _swap(
@@ -236,6 +237,7 @@ def restore_snapshot(
                             abandoned,
                             paired_key,
                             live_ring,
+                            live_erased,
                         )
                     )
                 except BackupError as exc:
@@ -244,7 +246,7 @@ def restore_snapshot(
                 # keyed under. It runs even when the settle failed, so an erased
                 # person is never left active; the settle error is still raised.
                 try:
-                    _reapply_erased(root, dump_in_snapshot)
+                    _reapply_erased(root, dump_in_snapshot, live_erased)
                 except BackupError as exc:
                     raise BackupError(
                         f"{settle_error}\n{exc}" if settle_error else str(exc)
@@ -772,9 +774,22 @@ def _check_erasure_list(root: Path, dump_in_snapshot: str) -> None:
         )
 
 
-def _reapply_erased(root: Path, dump_in_snapshot: str) -> None:
-    """Union the snapshot's erasure list with the outside file, then blank each
-    id and reserve its username and email."""
+def _read_live_erased() -> list[str]:
+    """The erasure list as it is now, read before the swap. Where it sits in a
+    swapped directory (Helm), the list read afterwards is the snapshot's."""
+    try:
+        return retention.read_ids(retention.outside_path())
+    except (OSError, UnicodeDecodeError) as exc:
+        raise BackupError(
+            f"the erasure list can't be read: {exc}; fix it, then restore again"
+        ) from exc
+
+
+def _reapply_erased(
+    root: Path, dump_in_snapshot: str, live_erased: list[str] = ()
+) -> None:
+    """Union the snapshot's erasure list, the list read before the swap and the
+    outside file, then blank each id and reserve its username and email."""
     path = _under_target(root, str(Path(dump_in_snapshot).parent / retention.LIST_NAME))
     try:
         with unit_of_work() as session:
@@ -788,6 +803,7 @@ def _reapply_erased(root: Path, dump_in_snapshot: str) -> None:
             retention.reapply(
                 session,
                 retention.read_ids(path) if path.is_file() else [],
+                live_ids=live_erased,
                 reserve=ringed,
             )
     except Exception as exc:
@@ -1297,6 +1313,7 @@ def _settle_restored(
     abandoned: dict | None,
     paired_key: str | None,
     live_ring: dict,
+    live_erased: list[str] = (),
 ) -> list[str]:
     created_at: str = manifest["created_at"]
     failure: BackupError | None = None
@@ -1342,7 +1359,9 @@ def _settle_restored(
     # Apart from the key step: a failed key step still ends the sign-ins, and a
     # failed ending is still reported and recorded.
     try:
-        ended, stopped = _end_restored_sessions(created_at, apps_cleared, resets_needed)
+        ended, stopped = _end_restored_sessions(
+            created_at, apps_cleared, resets_needed, live_erased
+        )
     except Exception as exc:
         ending = BackupError(f"could not end the restored sign-ins: {exc}")
         failure = BackupError(f"{failure}\n{ending}") if failure else ending
@@ -1386,9 +1405,10 @@ def _settle_restored(
     if from_env and new_secret:
         lines.append(
             "the new JWT_SECRET_KEY is in "
-            f"{EncryptedFileBackend(data_dir=vigil_path()).secrets_path}; clear or "
-            "replace JWT_SECRET_KEY in the environment Compose reads before `up`, "
-            "because an environment value outranks secrets.enc"
+            f"{EncryptedFileBackend(data_dir=vigil_path()).secrets_path} (the State "
+            "Directory); remove JWT_SECRET_KEY from the environment the app "
+            "starts with (the Compose environment, or the Secret on Helm, before "
+            "`helm rollback`), because an environment value outranks secrets.enc"
         )
     return lines
 
@@ -1397,6 +1417,7 @@ def _end_restored_sessions(
     created_at: str,
     apps_cleared: int = 0,
     resets_needed: int = 0,
+    live_erased: list[str] = (),
 ) -> tuple[int, int]:
     """End every open sign-in, stop every in-flight run, open the dormancy grace
     and tell the holders of ``sessions.manage`` once; returns (sign-ins ended,
@@ -1423,7 +1444,9 @@ def _end_restored_sessions(
     stopped = sign_in_runs._stop(runs)
     for run_id in stopped:
         force_terminal(run_id, sign_in_runs.STOP_REASON)
-    _tell_session_holders(created_at, ended, len(stopped), apps_cleared, resets_needed)
+    _tell_session_holders(
+        created_at, ended, len(stopped), apps_cleared, resets_needed, live_erased
+    )
     return ended, len(stopped)
 
 
@@ -1433,6 +1456,7 @@ def _tell_session_holders(
     stopped: int,
     apps_cleared: int = 0,
     resets_needed: int = 0,
+    live_erased: list[str] = (),
 ) -> None:
     """One notice to each active person who holds ``sessions.manage``. No names,
     no tokens."""
@@ -1467,7 +1491,7 @@ def _tell_session_holders(
     )
     # The re-apply runs after this: a person erased since the backup is still
     # active here, and must not be told (or mailed) at a retired address.
-    erased = set(retention.read_ids(retention.outside_path()))
+    erased = {*live_erased, *retention.read_ids(retention.outside_path())}
     holders = [p for p in permissions.holders("sessions.manage") if p not in erased]
     for principal in holders:
         try:

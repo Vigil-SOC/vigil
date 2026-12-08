@@ -38,7 +38,7 @@ from core.agents.queue import (
 )
 from core.auth import tool_principal
 from core.auth.current_user import get_current_user
-from core.auth.permissions import permission_gate
+from core.auth.permissions import RUN_CONTENT_GATES, permission_gate
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.storage.models import User
 from core.workflows.enablement import disabled_message, is_enabled
@@ -191,6 +191,13 @@ async def start_run(
     # Re-decision is enqueued by its starter, not this surface.
     if named == WORKFLOW_ID:
         raise HTTPException(status_code=422, detail=NOT_STARTED_HERE)
+    # A try runs once, from POST /api/agents/custom/try, carrying its trial mark.
+    from core.workflows.workflows_service import AGENT_TRY_PREFIX
+
+    if named.startswith(AGENT_TRY_PREFIX):
+        raise HTTPException(
+            status_code=422, detail="A try is started from /api/agents/custom/try"
+        )
     if request.arch or request.config:
         raise HTTPException(
             status_code=422,
@@ -316,7 +323,10 @@ _ENDED = ("completed", "failed", "cancelled")
 
 # Reports from state the worker persisted, using only the two permitted reads
 # against agent_events; workflow_runs says whether the run was accepted at all.
-@router.get("/{run_id}", response_model=RunStatusResponse)
+# reason is the run's report, clamped: what the run read.
+@router.get(
+    "/{run_id}", dependencies=RUN_CONTENT_GATES, response_model=RunStatusResponse
+)
 def get_run(run_id: str, session: UnitOfWorkSession) -> RunStatusResponse:
     # Canonical form: workflow_runs.run_id is text, so the compare there is exact.
     try:

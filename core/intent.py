@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from core.config import REPO_ROOT, get_settings
 from core.frontmatter import (
@@ -57,6 +57,13 @@ INTENT_FIELDS: Tuple[IntentField, ...] = (
         "processing.auto_triage_enabled",
         "daemon_auto_triage",
         LOWER_TIGHTER,
+    ),
+    # A triage dismissal stands only at or above this precedent bound (#5772).
+    IntentField(
+        "triage.dismiss_precedent",
+        "processing.dismiss_precedent",
+        "daemon_triage_dismiss_precedent",
+        HIGHER_TIGHTER,
     ),
     IntentField(
         "enrich.auto_enrich",
@@ -153,6 +160,7 @@ RETIRED_KEYS = frozenset({"respond.confidence_threshold"})
 # Keys whose value is a number; every other key is a boolean.
 NUMERIC_KEYS = frozenset(
     {
+        "triage.dismiss_precedent",
         "respond.review_threshold",
         "respond.monitor_threshold",
         "investigate.max_cost_per_investigation",
@@ -165,6 +173,7 @@ NUMERIC_KEYS = frozenset(
 # the Settings card enforces (OrchestratorSettingsConfig), so an applied value
 # never makes the console's next save invalid.
 NUMERIC_BOUNDS: Dict[str, Tuple[float, float]] = {
+    "triage.dismiss_precedent": (0.0, 1.0),
     "respond.review_threshold": (0.0, 1.0),
     "respond.monitor_threshold": (0.0, 1.0),
     "investigate.max_cost_per_investigation": (0.5, 100.0),
@@ -173,11 +182,19 @@ NUMERIC_BOUNDS: Dict[str, Tuple[float, float]] = {
 }
 INTEGER_KEYS = frozenset({"investigate.max_runtime_per_investigation"})
 
-# Per-workflow autonomy (#5272): ``workflows: {<id>: {tier, floor, bar}}``, one
-# managed key ``workflows.<id>`` per entry whose value is the whole entry.
+# Per-workflow autonomy (#5272): ``workflows: {<id>: {tier, floor, bar,
+# max_priority}}``, one managed key ``workflows.<id>`` per entry whose value is the whole entry.
 WORKFLOWS = "workflows"
 WORKFLOW_TIERS = ("act", "assist")
-WORKFLOW_ENTRY_KEYS = ("tier", "floor", "bar")
+WORKFLOW_ENTRY_KEYS = ("tier", "floor", "bar", "max_priority")
+# A declared cap (#5771) is one of these; ranked by SEVERITY_BANDS in the ceiling.
+WORKFLOW_CAPS = ("low", "medium", "high", "critical")
+
+# Outside tools' classes and bindings (#5811): ``tools: {<server>: {<tool>:
+# {class, binding?, definition_hash?}}}``, one managed key ``tools.<server>.<tool>``
+# per entry, keyed as ``core/integrations/bindings.yaml`` is.
+TOOLS = "tools"
+TOOL_ENTRY_KEYS = ("class", "binding", "definition_hash")
 
 # Enforced mode (VIGIL_INTENT_DIR): the directory holds INTENT.md and this
 # marker, whose first line names the revision.
@@ -262,6 +279,7 @@ def read_intent(path: Optional[Path] = None) -> Optional[Dict[str, Any]]:
         return None
     front = dict(front)
     front.pop(WORKFLOWS, None)  # enforced mode only (VIGIL_INTENT_DIR)
+    front.pop(TOOLS, None)
     declared = _flatten(front)
     _drop_retired(declared, path)
     for key in sorted(set(declared) - set(FIELDS_BY_KEY)):
@@ -287,13 +305,19 @@ def _drop_retired(declared: Dict[str, Any], where: Any) -> None:
 
 
 def parse_intent_strict(
-    content: str, name: str = INTENT_FILE_NAME
+    content: str,
+    name: str = INTENT_FILE_NAME,
+    parse_tools: Optional[Callable[[Any, Dict[str, int], str], Dict[str, Any]]] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, int]]:
     """Declared values and the line each key is on, or :class:`IntentRejected`.
 
     Enforced mode: unlike :func:`read_intent`, an unknown key or a value of the
     wrong type rejects the whole file instead of being dropped. A retired key
-    (:data:`RETIRED_KEYS`) is dropped with one warning instead.
+    (:data:`RETIRED_KEYS`) is dropped with one warning instead. ``parse_tools``
+    reads the ``tools`` section (``core.intent_tools.tools_parser``); without
+    it, a section that names a tool rejects the file. It is passed in because
+    the tool rules reach the ceiling and bindings, which this module must not
+    import (import-linter: core.ingestion reaches core.intent).
     """
     try:
         front, _ = split_frontmatter(content)
@@ -307,6 +331,13 @@ def parse_intent_strict(
     lines = frontmatter_key_lines(content)
     front = dict(front)
     workflows = _parse_workflows(front.pop(WORKFLOWS, None), lines, name)
+    section = front.pop(TOOLS, None)
+    if parse_tools is not None:
+        tools = parse_tools(section, lines, name)
+    elif section in (None, {}):
+        tools = {}
+    else:
+        raise IntentRejected(name, lines.get(TOOLS), "tools: read by the applier only")
     declared = _flatten(front)
     _drop_retired(declared, name)
     for key in sorted(declared, key=lambda k: lines.get(k, 0)):
@@ -329,18 +360,22 @@ def parse_intent_strict(
                 name, lines.get(key), f"{key}: {value!r} is outside {low:g}..{high:g}"
             )
     declared.update(workflows)
+    declared.update(tools)
     return declared, {k: lines.get(k, 1) for k in declared}
 
 
 def _parse_workflows(
     section: Any, lines: Dict[str, int], name: str
 ) -> Dict[str, Dict[str, Any]]:
-    """``{"workflows.<id>": {"tier", "floor"?, "bar"?}}``, or :class:`IntentRejected`.
+    """``{"workflows.<id>": {"tier", "floor"?, "bar"?, "max_priority"?}}``, or
+    :class:`IntentRejected`.
 
     A bad inner key or value is reported at its own line, a missing one at the
     entry's. ``floor`` is a whole number 1..100, required with ``act`` and
     refused with ``assist``. ``bar`` is a number 0..1 under either tier, carried
-    only when declared; leaving it out declares no bar.
+    only when declared; leaving it out declares no bar. ``max_priority`` is
+    low, medium, high or critical under either tier, likewise carried only when
+    declared.
     """
     if section is None:
         return {}
@@ -352,7 +387,7 @@ def _parse_workflows(
         at = lines.get(key)
         if not isinstance(entry, dict):
             raise IntentRejected(
-                name, at, f"{key}: not a mapping of tier, floor and bar"
+                name, at, f"{key}: not a mapping of tier, floor, bar and max_priority"
             )
         for inner in entry:
             if inner not in WORKFLOW_ENTRY_KEYS:
@@ -379,7 +414,17 @@ def _parse_workflows(
                 lines.get(f"{key}.bar", at),
                 f"{key}.bar: {bar!r} is not a number from 0 to 1",
             )
-        extra = {"bar": bar} if "bar" in entry else {}
+        cap = entry.get("max_priority")
+        # Exactly a level: null, a number, a list or "unknown" is refused.
+        if "max_priority" in entry and (
+            not isinstance(cap, str) or cap not in WORKFLOW_CAPS
+        ):
+            raise IntentRejected(
+                name,
+                lines.get(f"{key}.max_priority", at),
+                f"{key}.max_priority: {cap!r} is not low, medium, high or critical",
+            )
+        extra = {k: entry[k] for k in ("bar", "max_priority") if k in entry}
         if tier == "assist":
             if "floor" in entry:
                 raise IntentRejected(
@@ -446,6 +491,20 @@ def is_workflow_key(key: str) -> bool:
     return key.startswith(f"{WORKFLOWS}.")
 
 
+def is_tool_key(key: str) -> bool:
+    return key.startswith(f"{TOOLS}.")
+
+
+def tool_key(server: str, tool: str) -> str:
+    return f"{TOOLS}.{server}.{tool}"
+
+
+def tool_of_key(key: str) -> Tuple[str, str]:
+    """``(server, tool)`` of ``tools.<server>.<tool>``; a tool name may hold dots."""
+    _, server, tool = key.split(".", 2)
+    return server, tool
+
+
 def _entry_bar(entry: Optional[Mapping[str, Any]]) -> Optional[float]:
     """An entry's bar as a float, or None when it has none; as ``workflow_bar`` reads it."""
     bar = (entry or {}).get("bar")
@@ -463,6 +522,25 @@ def _bar_label(want: Optional[float], have: Optional[float]) -> str:
     return "tighten" if have is None or want > have else "loosen"
 
 
+def _cap_label(want: Any, have: Any) -> str:
+    """Lower is tighter; a missing cap is the loosest (``cap_loosens``' ranking)."""
+    # Not core.response.ceiling: that would pull core.federation under core.ingestion.
+    from core.storage.intake_queue import SEVERITY_BANDS
+
+    want, have = (c if c in WORKFLOW_CAPS else None for c in (want, have))
+    if want == have:
+        return "same"
+    if want is None:
+        return "loosen"
+    if have is None:
+        return "tighten"
+    return (
+        "loosen"
+        if SEVERITY_BANDS.index(want) < SEVERITY_BANDS.index(have)
+        else "tighten"
+    )
+
+
 def workflow_label(
     declared: Mapping[str, Any], stored: Optional[Mapping[str, Any]]
 ) -> str:
@@ -474,11 +552,14 @@ def workflow_label(
     (higher is tighter, none is loosest) counts only under declared Act, where
     the entry loosens if any part does. Under Assist it holds nothing, so a
     differing bar there only tightens, letting the applier write it at once.
+    The cap (lower is tighter, none is loosest) is compared the same way.
     """
     have = stored.get("tier") if stored else None
     want_bar, have_bar = _entry_bar(declared), _entry_bar(stored)
+    cap = _cap_label(declared.get("max_priority"), (stored or {}).get("max_priority"))
     if declared.get("tier") != "act":
-        return "same" if have == "assist" and want_bar == have_bar else "tighten"
+        same = have == "assist" and want_bar == have_bar and cap == "same"
+        return "same" if same else "tighten"
     if have != "act":
         return "loosen"
     want_floor = declared.get("floor") or 0
@@ -489,14 +570,15 @@ def workflow_label(
         if want_floor == have_floor
         else "tighten" if want_floor > have_floor else "loosen"
     )
-    parts = (floor, _bar_label(want_bar, have_bar))
+    parts = (floor, _bar_label(want_bar, have_bar), cap)
     if "loosen" in parts:
         return "loosen"
     return "tighten" if "tighten" in parts else "same"
 
 
 def key_label(key: str, declared: Any, effective: Any) -> str:
-    """:func:`label` for a scalar key, :func:`workflow_label` for ``workflows.<id>``."""
+    """:func:`label` for a scalar key, :func:`workflow_label` for ``workflows.<id>``,
+    ``tools.<server>.<tool>`` is :func:`core.intent_tools.tool_label`'s."""
     if is_workflow_key(key):
         return workflow_label(declared, effective)
     return label(FIELDS_BY_KEY[key].rule, declared, effective)

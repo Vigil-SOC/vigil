@@ -69,8 +69,8 @@ def recommend_thinking_budgets(rows: Iterable[Dict]) -> Dict[str, Dict[str, int]
     agents currently ship with.
 
     ``thinking_content`` is a str, not a token count — we estimate
-    tokens as ``len(text) // 4`` which matches ``_estimate_tokens`` in
-    ClaudeService.
+    tokens as ``len(text) // 4``. Rows the router writes (#5903) store no
+    thinking text, so only older rows contribute.
     """
     by_agent: Dict[str, List[int]] = {}
     for row in rows:

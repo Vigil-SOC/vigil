@@ -5,7 +5,7 @@ closed, or held for a person), a blocked attempt (closed as resolved, or held),
 or a containment the run proposed. The score is
 worked out from stored records only: no model call and nothing per vendor.
 
-The rule, version 3 (#5407). Six factors, each a number from 0 to 1, unknown, or
+The rule, version 4 (#5782). Seven factors, each a number from 0 to 1, unknown, or
 not applicable (``value: None, applies: False``: the factor does not bear on
 this step). The case's earliest finding is the one by timestamp, then stored time.
 
@@ -48,6 +48,12 @@ this step). The case's earliest finding is the one by timestamp, then stored tim
   The newest person's determination across them (closes and noise marks)
   decides: not real gives 1, real or none 0; a case naming no entity gives 0. The
   read is bounded at SEEN_LIMIT findings and says when it hit that.
+- **Rule guide.** Not applicable to a containment, or to a case none of whose
+  findings carries a non-empty ``entity_context.rule_guide``. Otherwise the
+  terminal's counts: ``guide_answered / guide_questions`` (answered unsaid reads
+  0, the value at most 1), unknown when ``guide_questions`` is 0 or unsaid. The
+  inputs are counts only (``guide_present``, ``questions``, ``answered``), never
+  a question's text: the questions are model-written.
 
 Inputs never hold the id of another case, finding or run. Each factor is read
 on its own: one that fails is unknown with ``error`` naming the cause, and the
@@ -75,12 +81,11 @@ from __future__ import annotations
 import json
 import logging
 import math
-import re
 from typing import Any, Dict, Optional
 
 from sqlalchemy import Text, cast, func, or_, select
 
-RULE_VERSION = 3
+RULE_VERSION = 4
 DISMISSAL = "dismissal"
 CONTAINMENT = "containment"
 # A real attack that failed (#5364): agrees with "real", as a containment does.
@@ -92,6 +97,7 @@ FACTORS = (
     "proven_detection",
     "detector_score",
     "seen_before",
+    "rule_guide",
 )
 # Display only: nothing reads the band to decide.
 BANDS = ((0.8, "high"), (0.5, "medium"), (0.0, "low"))
@@ -108,7 +114,8 @@ logger = logging.getLogger(__name__)
 
 def score(step: str, case_id: str, facts: Dict[str, Any]) -> Dict[str, Any]:
     """The step's score. ``facts`` is ``TerminalUpdate.standing()``: the run's
-    three facts, its ``blind_spots`` count and ``unserved_tools``, None where unsaid."""
+    three facts, its ``blind_spots`` count and ``unserved_tools``, and the rule
+    guide's ``guide_questions`` and ``guide_answered`` counts, None where unsaid."""
     from core.response.ceiling import factors_in_force, read_ceiling
     from core.response.config import applied_intent
 
@@ -119,6 +126,7 @@ def score(step: str, case_id: str, facts: Dict[str, Any]) -> Dict[str, Any]:
         "proven_detection": _read("proven_detection", proven_detection, step, case_id),
         "detector_score": _read("detector_score", detector_score, step, case_id),
         "seen_before": _read("seen_before", seen_before, step, case_id),
+        "rule_guide": _read("rule_guide", rule_guide, step, case_id, facts),
     }
     in_force = factors_in_force(read_ceiling())
     value, lowest = combine({name: factors[name] for name in in_force})
@@ -219,22 +227,45 @@ def run_quality(facts: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def precedent(step: str, case_id: str) -> Dict[str, Any]:
-    from core.reporting.analytics_service import _wilson
     from core.storage.unit_of_work import unit_of_work
 
     with unit_of_work() as session:
-        kind = _kind(session, case_id)
-        counts = _counts(session, kind) if kind else None
-    analyst = int((counts or {}).get("analyst") or 0)
-    false_person = int((counts or {}).get("false_person") or 0)
+        first = _first(session, case_id)
+    if first is None:
+        read = {"kind": None, "analyst": 0, "false_person": 0}
+    else:
+        read = finding_precedent(first.finding_id)
+    analyst, false_person = read["analyst"], read["false_person"]
     agreeing = false_person if step == DISMISSAL else analyst - false_person
-    bounds = _wilson(agreeing, analyst)
     return {
-        "value": bounds[0] if bounds else 0.0,
-        "kind": kind,
+        "value": _bound(agreeing, analyst),
+        "kind": read["kind"],
         "analyst": analyst,
         "false_person": false_person,
         "agreeing": agreeing,
+        **({"checked_at": read["checked_at"]} if "checked_at" in read else {}),
+    }
+
+
+def finding_precedent(finding_id: str) -> Dict[str, Any]:
+    """People's precedent for a finding's kind: the kind, ``analyst``,
+    ``false_person`` and ``bound``, the Wilson lower bound of "not real" (#5772)."""
+    from core.storage.models import Finding
+    from core.storage.unit_of_work import unit_of_work
+
+    with unit_of_work() as session:
+        title = session.execute(
+            select(Finding.title).where(Finding.finding_id == finding_id)
+        ).scalar_one_or_none()
+        kind = _finding_kind(session, finding_id, title)
+        counts = _counts(session, kind) if kind else None
+    analyst = int((counts or {}).get("analyst") or 0)
+    false_person = int((counts or {}).get("false_person") or 0)
+    return {
+        "kind": kind,
+        "analyst": analyst,
+        "false_person": false_person,
+        "bound": _bound(false_person, analyst),
         # A rule the Accurate sweep has not checked yet has no stored counts.
         **(
             {"checked_at": counts.get("checked_at")}
@@ -242,6 +273,13 @@ def precedent(step: str, case_id: str) -> Dict[str, Any]:
             else {}
         ),
     }
+
+
+def _bound(agreeing: int, analyst: int) -> float:
+    from core.reporting.analytics_service import _wilson
+
+    bounds = _wilson(agreeing, analyst)
+    return bounds[0] if bounds else 0.0
 
 
 def _first(session: Any, case_id: str) -> Any:
@@ -268,14 +306,21 @@ def _first(session: Any, case_id: str) -> Any:
 
 def _kind(session: Any, case_id: str) -> Optional[Dict[str, Any]]:
     """The kind of the case's earliest finding, as ``_groups`` keys it."""
+    first = _first(session, case_id)
+    return (
+        None if first is None else _finding_kind(session, first.finding_id, first.title)
+    )
+
+
+def _finding_kind(
+    session: Any, finding_id: str, title: Optional[str]
+) -> Optional[Dict[str, Any]]:
+    """One finding's kind, as ``_groups`` keys it; None when it is not stored."""
     from core.detections.inventory.accurate import _findings
     from core.storage.models import Finding
 
-    first = _first(session, case_id)
-    if first is None:
-        return None
-    found = _findings(session, Finding.finding_id == first.finding_id, sources=None)
-    return _kinds(session, found, {first.finding_id: first.title})[first.finding_id]
+    found = _findings(session, Finding.finding_id == finding_id, sources=None)
+    return _kinds(session, found, {finding_id: title}).get(finding_id)
 
 
 def _kinds(
@@ -356,18 +401,17 @@ def _caught(session: Any, rule_id: Any, max_days: int) -> Dict[str, Any]:
 
 
 def _techniques(session: Any, finding_id: str) -> list:
-    """The finding's ATT&CK technique labels at parent level (tactic-name keys dropped)."""
+    """The finding's ATT&CK and ATLAS technique labels at parent level (tactic-name keys dropped)."""
     from core.detections.inventory.caught import _parent
     from core.storage.models import FindingMitrePrediction
+    from core.threat_intel.mitre_lookup import TECHNIQUE_ID
 
     labels = session.execute(
         select(FindingMitrePrediction.technique_id).where(
             FindingMitrePrediction.finding_id == finding_id
         )
     ).scalars()
-    return sorted(
-        {_parent(t) for t in labels if re.match(r"^\s*T\d{4}", t or "", re.I)}
-    )
+    return sorted({_parent(t) for t in labels if TECHNIQUE_ID.match((t or "").strip())})
 
 
 def _by_layer(
@@ -560,6 +604,33 @@ def seen_before(step: str, case_id: str) -> Dict[str, Any]:
     return out
 
 
+def rule_guide(step: str, case_id: str, facts: Dict[str, Any]) -> Dict[str, Any]:
+    """How many of the rule guide's questions the run answered with a held result."""
+    from core.storage.models import Finding, case_findings
+    from core.storage.unit_of_work import unit_of_work
+
+    questions, answered = facts.get("guide_questions"), facts.get("guide_answered")
+    with unit_of_work() as session:
+        contexts = session.execute(
+            select(Finding.entity_context)
+            .join(case_findings, case_findings.c.finding_id == Finding.finding_id)
+            .where(case_findings.c.case_id == case_id)
+        ).scalars()
+        present = any(
+            isinstance(c, dict)
+            and isinstance(c.get("rule_guide"), dict)
+            and c["rule_guide"]
+            for c in contexts
+        )
+    # Counts only, stored whether the factor applies or not.
+    out = {"guide_present": present, "questions": questions, "answered": answered}
+    if step == CONTAINMENT or not present:
+        return {**NOT_APPLICABLE, **out}
+    if not questions:  # 0 or unsaid: unknown
+        return {"value": None, "applies": True, **out}
+    return {"value": min((answered or 0) / questions, 1.0), "applies": True, **out}
+
+
 def _counts(session: Any, kind: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """People's judgements of the kind: ``analyst``, ``false_person``."""
     from core.storage.models import DetectionRule, DetectionRuleVersion
@@ -632,6 +703,15 @@ def raise_line(lowest: str, factor: Dict[str, Any]) -> str:
             return f"No person has judged this kind on {on}."
         verdict = "real" if factor.get("real") else "not real"
         return f"A person judged this kind {verdict} on {on} ({factor.get('at')})."
+    if lowest == "rule_guide":
+        questions = factor.get("questions")
+        if not questions:
+            return "The case has a rule guide but the run accounted for none of its questions."
+        left = max(questions - (factor.get("answered") or 0), 0)
+        return (
+            f"{left} of {questions} rule-guide questions left open; "
+            "a run that answers them with a result it holds would raise it."
+        )
     if lowest == "precedent":
         kind = factor.get("kind")
         if kind is None:

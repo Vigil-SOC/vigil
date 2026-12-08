@@ -28,6 +28,7 @@ _BUILTIN_ADAPTER_MODULES = (
     "core.integrations.azure_sentinel.adapter",
     "core.integrations.crowdstrike.adapter",
     "core.integrations.elastic.adapter",
+    "core.integrations.http_feed.adapter",
     "core.integrations.microsoft_defender.adapter",
     "core.integrations.opensearch.adapter",
     "core.integrations.splunk.adapter",

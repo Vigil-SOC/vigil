@@ -12,6 +12,11 @@
 triage:
   # Run AI triage on new findings without being asked. (DAEMON_AUTO_TRIAGE)
   auto_triage: true
+  # A triage dismissal of a medium-or-lower finding keeps it out of intake only
+  # when the 95% Wilson lower bound of people's "not real" determinations for
+  # its kind is at least this (0..1); higher is tighter, 0 is off.
+  # (DAEMON_TRIAGE_DISMISS_PRECEDENT)
+  dismiss_precedent: 0.5
 
 enrich:
   # Enrich findings with threat intel automatically. (DAEMON_AUTO_ENRICH)
@@ -33,7 +38,8 @@ act:
   reversible: false
   # Unattended irreversible outside action. Same floor. Not a grant.
   irreversible: false
-  # Two-person rule. Stored on the ceiling and not enforced.
+  # Two-person rule. On, nobody may approve an act proposed by their own account
+  # or by a run acting for them. (#2932)
   four_eyes: false
   # Hold a model's act on a declared crown jewel for a person. On is tighter; no
   # env setting moves it, and a declared false waits for a person's accept.
@@ -64,18 +70,41 @@ confidence:
   detector_score: false
   # Dismissals only: a person dismissed this kind on one of the case's entities before.
   seen_before: false
+  # Dismissals and blocked attempts on a case with a rule guide: the guide's
+  # questions the run answered with a result it holds.
+  rule_guide: false
 
 # Each investigate workflow's own tier, keyed by workflow id. Applied only from
 # a declared directory (VIGIL_INTENT_DIR); observe mode ignores this section.
 # tier is act or assist; floor is a whole number 1..100, required with act and
 # refused with assist. bar, optional under either tier, is the step score
 # (0..1) under which a step waits for a person; leaving it out declares no bar.
-# Assist, a higher floor and a higher bar are tighter. A workflow not listed
-# follows the console as today. For example:
+# max_priority, optional under either tier, is low, medium, high or critical: a
+# run may not close a case above it on its own; leaving it out declares no cap.
+# Assist, a higher floor, a higher bar and a lower cap are tighter. A workflow
+# not listed follows the console as today. For example:
 #   workflows:
-#     full-investigation: {tier: act, floor: 85, bar: 0.6}
+#     full-investigation: {tier: act, floor: 85, bar: 0.6, max_priority: medium}
 #     triage-deep-dive: {tier: assist}
 workflows: {}
+
+# Each outside tool's effect class and binding, keyed by server and then the
+# server's own tool name, as core/integrations/bindings.yaml keys them. Applied
+# only from a declared directory; observe mode ignores this section. class is
+# read, read_unverified, reversible or irreversible; binding, optional, is the
+# PUT /api/v1/autonomy/tools/{name} binding ({} binds nothing; left out, the
+# shipped binding, as null puts it back there); definition_hash
+# is required on a remote server's tool and refused on any other. Server vigil
+# and Vigil's own tools take no class. A tool not listed follows the console.
+# For example:
+#   tools:
+#     acme:
+#       lookup_user:
+#         class: read
+#         binding: {capability: identity_lookup}
+#         definition_hash: 3f1c...   # 64 hex, the tool's definition_hash in Settings
+#       disable_user: {class: irreversible, definition_hash: 9ab2...}
+tools: {}
 ---
 
 # Daemon intent
@@ -132,14 +161,15 @@ token, accepts pending loosenings with `POST /api/config/intent/accept`
 (`{"revision": ...}`); each store write is audited under their name with the
 revision.
 
-The `workflows` section sets each listed investigate workflow's tier, floor
-and bar, as Limits & autonomy does. Assist, or a higher floor or bar on an Act
-workflow, is written on the next poll; Act, a lower floor, or a lower or
-removed bar on an Act entry is pending until
+The `workflows` section sets each listed investigate workflow's tier, floor,
+bar and priority cap (`max_priority`), as Limits & autonomy does. Assist, or a
+higher floor or bar or a new or lower cap on an Act workflow, is written on the
+next poll; Act, a lower floor, a lower or removed bar, or a higher or removed
+cap on an Act entry is pending until
 a person accepts it, and the accept stores the investigation model in force
 and its 30-day record, as a console raise does. An entry that loosens in any
-part waits whole. Under Assist the bar holds nothing, so a declared Assist
-entry writes its bar, or none, on the next poll. A console change that would
+part waits whole. Under Assist the bar and cap hold nothing, so a declared
+Assist entry writes its bar and cap, or none, on the next poll. A console change that would
 let a managed workflow act where the declared entry would not is refused with
 409; one that narrows it is stored and reported as drift ("narrowed locally"),
 and so is Vigil's own lowering of it, the floor drop or a model change
@@ -148,7 +178,43 @@ reset. An id this install does not have, or one that is not an investigate
 workflow, is listed as skipped with its line and the rest of the revision
 applies; a missing `tier`, a `floor` that is not a whole number from 1 to 100,
 a `floor` on Assist, a `bar` that is not a number from 0 to 1 (`true`, `"0.5"`
-and `null` included) or any other key in an entry rejects the revision.
+and `null` included), a `max_priority` that is not low, medium, high or
+critical (`unknown`, a number and `null` included) or any other key in an entry
+rejects the revision.
+
+The `tools` section sets each listed outside tool's effect class, binding and,
+for a remote server's tool, the definition hash its class was given against:
+
+```yaml
+tools:
+  acme:                                  # the server (a sources/ name, or a catalogue server)
+    lookup_user:                         # its own tool name; Vigil lists it as acme_lookup_user
+      class: read
+      binding: {capability: identity_lookup}
+      definition_hash: 3f1c…             # 64 hex, as Settings › Outside tools shows it
+    disable_user:
+      class: irreversible
+      binding: {}                        # binds nothing; left out, the shipped binding
+      definition_hash: 9ab2…
+```
+
+The rule is the one the console's tool route applies. A first class or a
+looser one, a binding that binds something (or puts back a shipped one that
+does), and a definition hash other than the pinned one each loosen, and an
+entry that loosens in any part waits whole for a person's accept; a stricter
+class or `binding: {}` is written on the next poll as `system`. The accept
+writes the class, binding and pin under the person's name with the usual trail
+entries. The pin is the declared hash: when the definition the server lists
+does not hash to it, the tool is withdrawn on its next listing until the file
+or a person classifies it again. A tool of a source not yet accepted is listed
+as skipped and applies on the first poll after the source is accepted. From
+the console, a change that widens a managed tool (a looser class, a binding to
+a capability or carrier the file does not declare) is refused with 409 naming
+`INTENT.md` and the line; a stricter class is stored and stands until a commit
+changes that entry. A `class` that is not an effect class, a binding the route
+would refuse, a missing or malformed `definition_hash` on a remote server's
+tool or one on any other, server `vigil`, a Vigil tool's name or any other key
+in an entry rejects the revision.
 
 A folder with no `INTENT.md` reads intent as `degraded` (the last applied
 revision stays), and an `INTENT.md` whose front matter is empty declares
@@ -218,10 +284,10 @@ switch beside Four-eyes, or `PUT /api/v1/autonomy`. Turning it off needs
 `ai_autonomy.write` and a person, and is refused while stopped or while the
 declared directory declares it on; turning it on needs only `ai_autonomy.stop`.
 
-A step score counts only the `confidence.*` factors switched on. There are six:
+A step score counts only the `confidence.*` factors switched on. There are seven:
 `precedent`, `blind_spots` and `run_quality` ship on, and `proven_detection`,
-`detector_score` and `seen_before` ship off. With all six off it reads "no
-factors in force" and holds nothing. Switching a factor off is a
+`detector_score`, `seen_before` and `rule_guide` ship off. With all seven off it
+reads "no factors in force" and holds nothing. Switching a factor off is a
 loosening, with the same rule as the hold: `ai_autonomy.write` and a person, not
 while stopped or while the declared directory declares it on; switching it on
 needs only `ai_autonomy.stop`. The switches sit beside the hold on Settings ›
@@ -260,6 +326,60 @@ tools. A catalogue server of the same name always wins. Its tools start
 unclassified: they ask first and are not offered in chat until a person
 classifies them, and their output is input, never instruction. Vigil enforces
 no egress for a source; the operator's proxy allowlist or NetworkPolicy does.
+
+With no `VIGIL_INTENT_DIR`, Settings › Integrations adds, changes and removes
+sources instead (`PUT` and `DELETE /api/config/sources/{name}`), under the same
+rules; adding is the accept, so it needs a person holding
+`integrations.install`, and a removal needs `integrations.write`. These console
+sources live in the same `sources.applied` row with no directory. **Setting
+`VIGIL_INTENT_DIR` later replaces them with the directory's `sources/`**: a
+console source the directory does not declare is dropped, with its
+acceptance. Export first, or write a `sources/<name>.md` for each one you
+keep. While a directory is set, those routes answer 409 naming `sources/`.
+
+### Shipped integrations: `integrations/*.md`
+
+Each `integrations/<id>.md` declares whether one shipped integration is on and
+its non-secret settings. The file stem is the integration's id: a descriptor id
+(`azure-ad`, `splunk`, ...), an instance id (`wazuh-sandbox`), or a catalogue
+server with no descriptor, which takes `enabled` alone. The front matter holds
+only these keys; the body is for people:
+
+```yaml
+---
+enabled: true                 # required: the integration and its MCP servers
+fields:                       # optional; replaces its saved settings when present
+  tenant_id: 2f4c1e9a-...     # non-secret fields its descriptor names
+  client_id: 9b7d03c1-...     # client_secret stays in Settings or the environment
+---
+```
+
+An instance adds `instance_of: <base>` and is created as one a service account
+adds: its base's tool classes and bindings are not copied, so its tools ask
+first. A secret field, an unknown field or id, `instance_of` on a non-instance,
+the audit feed, a `source-` id, a duplicate key or an anchor refuses the whole
+revision with file and line, and the last one stays.
+
+The daemon applies `integrations/` in the same poll to `integrations.applied`.
+Only files whose content changed are considered, so a console switch-off stands
+until a commit changes that file; a removed file leaves its integration as it
+is, no longer managed. A changed file applies unless it moves where a set
+credential goes (a destination field such as a URL, host or tenant, or looser
+TLS trust; a credential in the environment counts as set). That one waits for
+a person holding `integrations.install`, who accepts it in Settings →
+Integrations → Declared integrations (`POST /api/config/integrations/accept`);
+the accept deletes the stored credentials, each with a trail entry, then
+applies. An instance that cannot be created yet (its base not connected) is
+skipped and retried every poll.
+
+While a file manages an integration, a Settings save that switches it on while
+the file says off, or changes a field the file sets, answers 409 naming the
+file and line; so does switching on one of its MCP servers. A switch-off, a row
+re-sent unchanged and a secret always save. The backend and the daemon connect a
+server the file switches on, and drop one it switches off, within about ten
+seconds, with no restart. With
+`VIGIL_INTENT_DIR` unset, the daemon clears the row at start and every
+integration is the console's again. Custom integrations are not declared here.
 
 ## Editing
 

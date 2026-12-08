@@ -697,6 +697,11 @@
         "title": "Limit",
         "type": "integer"
       },
+      "offset": {
+        "default": 0,
+        "title": "Offset",
+        "type": "integer"
+      },
       "priority": {
         "anyOf": [
           {
@@ -872,6 +877,37 @@
       "finding_id"
     ],
     "title": "remove_finding_from_caseArguments",
+    "type": "object"
+  },
+  "save_agent": {
+    "properties": {
+      "agent_id": {
+        "title": "Agent Id",
+        "type": "string"
+      },
+      "manifest": {
+        "minLength": 1,
+        "title": "Manifest",
+        "type": "string"
+      },
+      "updated_at": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Updated At"
+      }
+    },
+    "required": [
+      "agent_id",
+      "manifest"
+    ],
+    "title": "save_agentArguments",
     "type": "object"
   },
   "send_directive": {

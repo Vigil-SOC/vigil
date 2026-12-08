@@ -61,7 +61,8 @@ patterns. Never key it on a specific host, address, account or subnet, because V
 refuses those. When the Case's events are listed, write the rule against them: use their field
 names exactly as they are spelled there, and make sure the rule would match the attack's own
 events. Include title, description, logsource, detection with a condition, level,
-falsepositives, and tags with attack.<tactic> and attack.tNNNN.
+falsepositives, and tags: for an ATT&CK technique, attack.<tactic> and attack.tNNNN; for an
+ATLAS technique (AML.TNNNN), atlas.aml.tNNNN alone, with no tactic or attack. tag.
 
 Reply with one fenced yaml block and nothing else."""
 
@@ -240,7 +241,10 @@ async def draft(
             except Exception as exc:  # closing must not hide the draft
                 logger.warning("draft with Vigil: closing %s: %s", source.siem, exc)
     reply = await oneshot.complete(
-        message=prompt(facts, events, notes), system_prompt=SYSTEM_PROMPT
+        message=prompt(facts, events, notes),
+        system_prompt=SYSTEM_PROMPT,
+        caller="detection_drafting",
+        served=f"case:{case_id}",
     )
     sigma = rule_from_reply(reply)
     return await asyncio.to_thread(

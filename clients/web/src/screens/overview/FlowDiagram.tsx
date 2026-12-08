@@ -7,7 +7,7 @@ import { useSourceBadge } from '../../shared/useSourceBadge'
 import { VigilMark } from '../../shared/VigilLogo'
 import { RangeToggle } from '../../shared/RangeToggle'
 import { falseCloseText } from '../../shared/autonomy'
-import { withRange } from '../../shared/countRange'
+import { rangeWhen, withRange } from '../../shared/countRange'
 import { analyticsApi, type AgreementTally, type CountRange, type OverviewOutcome, type OverviewPayload } from '../../services/api'
 import './overview.css'
 import { layoutOutcomes } from './outcomeLayout'
@@ -178,11 +178,11 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
   const x2 = W - 198
   // labels follow the range the payload counted; links carry the one selected
   const all = data.range === 'all'
-  const when = all ? 'in total' : 'today'
-  // Cases always gets alerts_from, Today included: without it Cases means any day. Triage keeps withRange.
+  const when = rangeWhen(data.range)
+  // Cases always gets alerts_from, Last 24h included: without it Cases means any day. Triage keeps withRange.
   const linkTo = (href: string) => (href.startsWith('/cases') ? `${href}&alerts_from=${range}` : withRange(href, range))
   const linkTitle = (href: string, text: string) =>
-    href.startsWith('/cases') ? `${text}, holding alerts from ${all ? 'any day' : 'today'}.` : `${text}.`
+    href.startsWith('/cases') ? `${text}, holding alerts from ${all ? 'any day' : data.range === 'today' ? 'today (UTC)' : 'the last 24 hours'}.` : `${text}.`
 
   const sources = ((): SrcNode[] => {
     const sorted = [...data.arrivals].sort((a, b) => b.count - a.count || a.data_source.localeCompare(b.data_source))
@@ -260,7 +260,7 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
             align="start"
             label="About this diagram"
             source={data.arrivals[0]?.source_text}
-            calculation={`Line thickness is the number of alerts. Each alert is counted once, at the outcome it reached${all ? '' : ' today (UTC)'}. Excluded is alerts naming an excluded IP, which are not triaged and not in the feed. Not picked up is Triage's Not picked up plus Expired`}
+            calculation={`Line thickness is the number of alerts. Each alert is counted once, at the outcome it reached${all ? '' : ` ${rangeWhen(data.range)}`}. Excluded is alerts naming an excluded IP, which are not triaged and not in the feed. Not picked up is Triage's Not picked up plus Expired`}
             limit="Hover a source or an outcome to follow it"
           />
         )}
@@ -279,7 +279,7 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
       <p className="ov-flow-sub">
         {empty
           ? EMPTY_TEXT
-          : `${all ? 'All time' : 'Today (UTC)'}. Thicker lines carry more alerts; each alert is counted once, at the outcome it reached. Hover a source or an outcome to follow it.`}
+          : `${all ? 'All time' : data.range === 'today' ? 'Today (UTC)' : 'In the last 24 hours'}. Thicker lines carry more alerts; each alert is counted once, at the outcome it reached. Hover a source or an outcome to follow it.`}
       </p>
 
       <div ref={ref} className="ov-canvas-wrap" style={{ minHeight: floor + bar }}>

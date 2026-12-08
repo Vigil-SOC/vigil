@@ -20,6 +20,7 @@ from core.auth import directory_sync
 from core.auth import mcp_credential_service as tokens
 from core.auth import session_policy, step_up, token_notices, token_policy, trail_events
 from core.auth.auth_service import _is_service_account
+from core.auth.oauth_server import client_id_host
 from core.auth.permissions import deny_unless, missing_permission
 from core.auth.service_account import is_medic as _is_medic
 from core.routing import Auth, RouterMeta
@@ -91,6 +92,7 @@ def _view(
         **credential.to_dict(),
         "connected_app": app,
         "client_name": (clients or {}).get(credential.oauth_client_id) if app else None,
+        "client_id_host": client_id_host(credential.oauth_client_id),
         "holder": _holder(holder),
     }
 

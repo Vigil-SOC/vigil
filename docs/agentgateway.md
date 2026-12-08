@@ -1,0 +1,217 @@
+# agentgateway: denying one agent's identity
+
+Vigil can stop one AI agent at an [agentgateway](https://agentgateway.dev)
+on Kubernetes by adding a Deny for that agent's JWT identity to **one**
+`AgentgatewayPolicy` that you create for Vigil, and removing it again. Vigil
+never creates, deletes or reads another policy, and never writes the policy's
+`jwtAuthentication` or `targetRefs`.
+
+The server is in-repo (`core/integrations/agentgateway/`), started by Vigil's
+MCP runner over stdio, with its connection entered in Settings → Integrations
+→ **agentgateway**. It carries the `block_agent` act (docs/acts.md): a run or
+a person proposes it on a declared agent's key, and once approved, or
+released by the ceiling, Vigil denies one of that agent's declared
+identities here; the case reads *blocked*, and Unblock removes the hold. Its
+tools are also callable from chat like any other MCP tool, gated by their
+classes.
+
+**Pinned version: agentgateway v1.8.1** (Kubernetes controller, Gateway API
+v1.7.0). The facts below were measured on that release.
+
+## What it writes
+
+The Deny is one CEL expression per identity, built from a checked literal on
+the configured claim (default `sub`):
+
+```
+has(jwt.sub) && jwt.sub.lowerAscii() == 'agent-a'
+```
+
+- The identity is lower-cased. One outside printable ASCII, or holding `'`,
+  `"` or `\`, is refused, never escaped. The claim must be a bare identifier
+  (`[A-Za-z_][A-Za-z0-9_]*`). Use `azp` where `sub` is the person an agent
+  acts on behalf of.
+- `has()` comes first, so a token without the claim passes rather than
+  failing closed.
+- Several identities are several expressions in the same list; any one
+  denies.
+- With nothing denied the list is `["false"]`, which matches nothing (the
+  CRD refuses an empty list).
+
+Each block adds a **hold** to the annotation `vigil.deeptempo.ai/holds` on
+the policy: `{hold id: {identity, claim, note, at}}`. Two blocks on one
+identity make two holds and one expression; the expression goes only when its
+last hold is removed.
+
+Every write is a JSON merge patch of
+`spec.traffic.authorization.policy.matchExpressions` and that annotation only,
+carrying the `resourceVersion` Vigil just read. If the policy changed in
+between, the API server answers 409 and Vigil reports it; it does not retry.
+
+## Tools
+
+| Tool | Class | Answers |
+|---|---|---|
+| `agw_block_identity` (`identity`, `note`) | irreversible | `requested`, with `hold`, the `identity` and the other identities the policy `also_denied` |
+| `agw_unblock_identity` (`hold`) | irreversible | `unblocked` or `failed`, with `entry_present` (whether the Deny was still there) and `still_denied` (another hold keeps it) |
+| `agw_read_block` (`hold`) | read_unverified | `blocked`, `failed` or `requested`, with the conditions read |
+
+A block is refused, and nothing written, unless the policy carries
+`spec.traffic.jwtAuthentication`, its `authorization.action` is `Deny`, and
+every expression is `false` or one this server built.
+
+`agw_read_block` reads **blocked** only when the hold's expression is in the
+policy and, at the current `metadata.generation`, `Accepted` is True with
+reason `Valid` and `Attached` is True. It reads **failed** when `Accepted` is
+False or reason `PartiallyValid` at the current generation, and **requested**
+otherwise (the controller has not caught up, or the hold is gone).
+
+The classes are seeded by schema revision `0151_agentgateway_classes`.
+
+## Setup in the gateway's repository
+
+### Vigil's policy
+
+Create it once, beside your own policies. It targets the Gateway and carries
+**the same `jwtAuthentication` the Gateway uses**:
+
+```yaml
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: vigil-deny
+  namespace: agentgateway-system   # the Gateway's namespace
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: my-gateway
+  traffic:
+    jwtAuthentication:              # copy of the Gateway's own
+      mode: Strict
+      providers:
+      - issuer: https://idp.example.com
+        audiences: [agents]
+        jwks:
+          remote: {url: https://idp.example.com/.well-known/jwks.json}
+    authorization:
+      action: Deny
+      policy:
+        matchExpressions: ["false"]
+```
+
+Vigil creates nothing because Kubernetes RBAC cannot limit `create` to one
+name. `jwtAuthentication` is required because without authentication anywhere
+on the Gateway the Deny does nothing (see below); carrying it in Vigil's own
+policy guarantees the claim the Deny reads is verified wherever the policy
+attaches.
+
+### ServiceAccount, Role and RoleBinding
+
+```yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: vigil-block, namespace: agentgateway-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: vigil-block, namespace: agentgateway-system}
+rules:
+- apiGroups: [agentgateway.dev]
+  resources: [agentgatewaypolicies]
+  resourceNames: [vigil-deny]
+  verbs: [get, patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: vigil-block, namespace: agentgateway-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: vigil-block}
+subjects:
+- {kind: ServiceAccount, name: vigil-block, namespace: agentgateway-system}
+```
+
+Check it cannot reach anything else:
+
+```
+kubectl auth can-i get agentgatewaypolicies/other -n agentgateway-system \
+  --as system:serviceaccount:agentgateway-system:vigil-block   # no
+kubectl auth can-i create agentgatewaypolicies -n agentgateway-system \
+  --as system:serviceaccount:agentgateway-system:vigil-block   # no
+```
+
+### The token
+
+```
+kubectl -n agentgateway-system create token vigil-block --duration=720h
+```
+
+Paste it into Settings as the **Bearer Token**; mint a new one before it
+expires. (A long-lived token is a `kubernetes.io/service-account-token`
+Secret annotated with the account name.) Vigil reads the token from Settings
+(or `AGENTGATEWAY_TOKEN`) only. It never reads an in-cluster service account,
+even when that field is empty.
+
+### Settings
+
+| Field | |
+|---|---|
+| API Server URL | The Kubernetes API server, e.g. `https://k8s.example.com:6443` |
+| Bearer Token | The token above |
+| Namespace, Policy Name | Vigil's policy |
+| Identity Claim | `sub` (default) or `azp` |
+| Verify SSL, CA Certificate Path | The cluster CA PEM, mounted into the backend and runner containers |
+
+**Test** reads the policy and fails, naming the reason, when it is missing or
+unreadable, targets no Gateway, lacks `jwtAuthentication`, is not a `Deny`,
+holds expressions Vigil did not write, or the controller rejects it at the
+current generation.
+
+### Reaching the API server
+
+The tools run in the MCP runner; **Test** runs in the backend, so both need a
+route to the API server, and the CA path must exist in both containers. The
+backend's egress is not filtered. The runner refuses private addresses by
+default.
+
+- **Compose**, with the egress filter on (`MCP_RUNNER_EGRESS_FILTER=1`, the
+  shipped default): add the API server's host or address to
+  `MCP_RUNNER_EGRESS_ALLOW`, e.g.
+  `MCP_RUNNER_EGRESS_ALLOW=elasticsearch,10.20.0.40`.
+- **Helm**: admit it in `mcpRunner.networkPolicy.extraEgress`. An in-cluster
+  API server is reached through the `kubernetes` Service, but NetworkPolicy
+  matches the endpoint after translation, so list the control-plane addresses
+  (`kubectl get endpoints kubernetes`) and their port:
+
+  ```yaml
+  mcpRunner:
+    networkPolicy:
+      extraEgress:
+      - to: [{ipBlock: {cidr: 172.18.0.2/32}}]
+        ports: [{protocol: TCP, port: 6443}]
+  ```
+
+## Measured on v1.8.1
+
+With a Gateway in front of a backend, a customer policy carrying Strict
+`jwtAuthentication` and `authorization: Allow`, and Vigil's policy created
+after it:
+
+- **Deny rules from separate policies merge** and beat Allow. Vigil's Deny on
+  the Gateway refuses agent A (403) while agent B, a token without the claim,
+  and an on-behalf-of token pass (200); no token is 401. Both policies read
+  Accepted and Attached. A customer Allow narrowed to agent A alone does not
+  override it.
+- **Route level does not weaken it.** A route-level `Allow` does not override
+  the Gateway Deny; a route-level `Deny` adds to it.
+- **A token without the claim passes**, because the expression starts with
+  `has()`.
+- **With no authentication anywhere, the Deny does nothing**: every request
+  passes, including one with no token. A Deny reading `jwt.*` does not fail
+  closed. Hence Vigil refuses a policy without `jwtAuthentication`.
+- **An invalid expression reads `Accepted=True`, reason `PartiallyValid`**,
+  while `Attached` stays at the previous generation. The controller drops
+  that expression and applies the rest: a Deny that was only the invalid
+  expression silently stops denying. Hence `blocked` needs reason `Valid` and
+  both conditions at the current generation, and Vigil refuses to write a
+  policy holding an expression it did not build.
+- `matchExpressions: []` is refused by the CRD; `["false"]` matches nothing.

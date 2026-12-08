@@ -174,7 +174,7 @@ async def _call(
         action_id=action_id,
     )
     try:
-        result, handled, _source, _definition = await _run(body, registry)
+        result, handled, _source, _definition, _dropped = await _run(body, registry)
     except Denied as exc:
         return None, str(exc)
     except MCPFailure as exc:
@@ -278,6 +278,48 @@ def _records(entry: Dict[str, Any], answer: Dict[str, Any]) -> List[Dict[str, An
     return [] if answer.get("found") is False else [answer]
 
 
+_AGENT_EXITS = (
+    "declare the agent with a literal user: identity in site/*.md, or use "
+    "disable_user or revoke_session on its account"
+)
+
+
+def agent_identities(target: str) -> Tuple[List[Tuple[str, str]], Optional[str]]:
+    """The declared agent's literal identities as (identity, name) for
+    ``block_agent`` (#5815), or ([], the sentence saying why there are none).
+    The identity drops ``user:``; the name says which agents share it."""
+    from core import site
+
+    row = site.applied_site()
+    if not site.declared(row):
+        return [], f"No site is declared, so {target} has no identities: {_AGENT_EXITS}"
+    agents = [m for m in site.match([target], row) if m["kind"] == "agents"]
+    if not agents:
+        return [], f"{target} is not a declared agent: {_AGENT_EXITS}"
+    names = ", ".join(dict.fromkeys(a["name"] for a in agents))
+    declared = list(dict.fromkeys(i for a in agents for i in a.get("identities") or []))
+    literal = [i for i in declared if "*" not in i]
+    if not literal:
+        why = (
+            f"only identity patterns ({', '.join(declared)}), which name no one identity"
+            if declared
+            else "no identities"
+        )
+        return [], f"{names} declares {why}: {_AGENT_EXITS}"
+    mine = {a["name"] for a in agents}
+    every = (row.get("items") or {}).get("agents") or []
+    out = []
+    for identity in literal:
+        shared = [
+            a["name"]
+            for a in every
+            if a["name"] not in mine and identity in (a.get("identities") or [])
+        ]
+        also = f" (also {', '.join(shared)})" if shared else ""
+        out.append((identity.partition(":")[2], f"{names} as {identity}{also}"))
+    return out, None
+
+
 def _note(action: PendingAction) -> str:
     return f"Vigil {action.action_id}: {action.title}"[:500]
 
@@ -302,6 +344,14 @@ async def resolve(action: PendingAction, registry) -> PendingAction:
             refusal = bindings.refusal(entry, action.target)
             if refusal:
                 refusals.append(refusal)
+            elif action.action_type == "block_agent":
+                # The key is not the vendor's: each declared identity is one.
+                found, why = await asyncio.to_thread(agent_identities, action.target)
+                refusals += [why] if why else []
+                candidates += [
+                    _candidate(entry, action, identity, name, None)
+                    for identity, name in found
+                ]
             else:
                 candidates.append(
                     _candidate(entry, action, action.target, action.target, None)
@@ -837,6 +887,7 @@ async def _release(action: PendingAction, claims, registry) -> PendingAction:
     from core.auth.tool_principal import bound_claims
     from core.response.ceiling import (
         bar_held,
+        cap_held,
         read_ceiling,
         unattended_refusal,
         workflow_of,
@@ -874,11 +925,17 @@ async def _release(action: PendingAction, claims, registry) -> PendingAction:
             if isinstance(why, PersonHold):
                 await asyncio.to_thread(_note_held, action, why, claims.run_id)
             return action
-        # The workflow's bar, after every other reason (#5276). A row filed with
-        # no score (the create_approval_action door) holds as unknown.
         workflow_id = await asyncio.to_thread(workflow_of, claims.run_id)
-        score = ((action.parameters or {}).get("step_score") or {}).get("value")
-        why = bar_held(ceiling, workflow_id, score)
+        # The workflow's cap (#5770): the highest priority among the action's
+        # cases; no case, or none rated, is unrated.
+        why = await asyncio.to_thread(
+            cap_held, ceiling, workflow_id, lambda: _highest_case_priority(action)
+        )
+        # Then its bar, after every other reason (#5276). A row filed with no
+        # score (the create_approval_action door) holds as unknown.
+        if not why:
+            score = ((action.parameters or {}).get("step_score") or {}).get("value")
+            why = bar_held(ceiling, workflow_id, score)
         if why:
             logger.info("%s waits for a person: %s", action.action_id, why)
             await asyncio.to_thread(_note_bar_hold, action, why, claims.run_id)
@@ -927,10 +984,30 @@ def _note_held(action: PendingAction, why: str, run_id: str) -> None:
         logger.exception("hold of %s not noted on its case", action.action_id)
 
 
-def _note_bar_hold(action: PendingAction, why: str, run_id: str) -> None:
-    """One trail entry and a case activity for a row the bar holds (#5276)."""
+def _highest_case_priority(action: PendingAction) -> Optional[str]:
+    """The highest priority among the action's cases; None (unrated) when it has
+    none, or any of them is unrated, since unrated ranks above every cap."""
     from core.response.approval_service import case_ids_for
-    from core.response.ceiling import record_bar_hold
+    from core.response.ceiling import highest_priority, priority_band
+    from core.storage.models import Case
+    from core.storage.unit_of_work import unit_of_work
+
+    ids = case_ids_for(action)
+    if not ids:
+        return None
+    with unit_of_work() as session:
+        rows = [
+            r[0] for r in session.query(Case.priority).filter(Case.case_id.in_(ids))
+        ]
+    if len(rows) < len(set(ids)) or not all(map(priority_band, rows)):
+        return None
+    return highest_priority(rows)
+
+
+def _note_bar_hold(action: PendingAction, why: str, run_id: str) -> None:
+    """One trail entry and a case activity for a row the bar (#5276) or cap (#5770) holds."""
+    from core.response.approval_service import case_ids_for
+    from core.response.ceiling import record_hold
     from core.response.step_confidence import CONTAINMENT
 
     try:
@@ -938,7 +1015,7 @@ def _note_bar_hold(action: PendingAction, why: str, run_id: str) -> None:
     except Exception:  # noqa: BLE001 — the row waits either way
         logger.exception("cases of %s not read", action.action_id)
         case_id = None
-    record_bar_hold(why, CONTAINMENT, case_id, run_id)
+    record_hold(why, CONTAINMENT, case_id, run_id)
     _note_held(action, why, run_id)
 
 

@@ -14,9 +14,13 @@ A run's steps are read by ``steps_from_dispatch_results`` from emulator answers
 only (docs/emulators.md), so they correlate on hostname and window alone, plus
 (#5369) any address the operator listed for that host: a Finding naming one as
 its source or destination joins, and its citation names the ``matched_address``.
-A step's own ``address`` (an engagement step, #5396) joins the same way.
+A step's own ``address`` (an engagement step, #5396) joins the same way, and its
+``subject`` (one Entity Key, #5592) joins a Finding whose entity context mints it.
 A Finding that stores ``entity_context.event_end_time`` joins by its span (#5372):
 when [timestamp, end] overlaps the step's window, and its citation says ``span``.
+A Finding that stores ``first_activity_at`` / ``last_activity_at`` (a delayed
+Defender alert, #5803) joins instead when that activity overlaps the step's window
+and it was created no later than ``LAG`` after the step; its citation names them.
 """
 
 from __future__ import annotations
@@ -157,7 +161,16 @@ def _correlates(
     """Whether the Finding joins, and the listed address it joined by, if that
     is the only way it did."""
     span = _span(finding)
-    if span is not None:
+    activity = _activity(finding)
+    if activity is not None:
+        # An alert created after the activity it reports joins by that activity,
+        # when it was created no later than LAG after the step.
+        created = _parse_time(finding.get("timestamp"))
+        if activity[0] > end or activity[1] < start:
+            return False, None
+        if created is None or created > end + LAG:
+            return False, None
+    elif span is not None:
         # A Finding that stores its own end joins when its span touches the step.
         if span[0] > end or span[1] < start:
             return False, None
@@ -169,6 +182,12 @@ def _correlates(
     context = context if isinstance(context, dict) else None
     if _overlaps(step_entities, _entities_from_context(context)):
         return True, None
+    if step_entities["subjects"] and context:
+        from core.memory.entity_keys import entity_context_candidates, entity_key
+
+        minted = {entity_key(k, v) for k, v in entity_context_candidates(finding)}
+        if minted.intersection(step_entities["subjects"]):
+            return True, None
     if listed and context:
         named = (
             normal_address(v)
@@ -192,6 +211,30 @@ def _span(finding: Dict[str, Any]) -> Optional[Tuple[datetime, datetime]]:
     if start is None or end is None or end < start:
         return None
     return start, end
+
+
+def _activity(finding: Dict[str, Any]) -> Optional[Tuple[datetime, datetime]]:
+    """When the activity a Finding reports happened (entity_context
+    first_activity_at / last_activity_at): both an interval, one a point. None
+    when neither is stored, either stored value does not parse, or they reverse."""
+    context = finding.get("entity_context")
+    if not isinstance(context, dict):
+        return None
+    bounds = []
+    for key in ("first_activity_at", "last_activity_at"):
+        value = context.get(key)
+        if value is None:
+            bounds.append(None)
+            continue
+        parsed = _parse_time(value)
+        if parsed is None:
+            return None
+        bounds.append(parsed)
+    first, last = bounds
+    first, last = first or last, last or first
+    if first is None or last is None or last < first:
+        return None
+    return first, last
 
 
 def _verdict(hits: List[Dict[str, Any]]) -> Verdict:
@@ -230,6 +273,11 @@ def _cite(finding: Dict[str, Any], matched: Optional[str] = None) -> Dict[str, A
     if span is not None:
         citation["span"] = True
         citation["started_at"], citation["ended_at"] = (t.isoformat() for t in span)
+    activity = _activity(finding)
+    if activity is not None:
+        citation["activity_started_at"], citation["activity_ended_at"] = (
+            t.isoformat() for t in activity
+        )
     return citation
 
 
@@ -297,17 +345,25 @@ def _entities_from_step(step: Dict[str, Any]) -> Dict[str, List[str]]:
         user = step.get("user") or step.get("username")
         users = [user] if user else []
     address = normal_address(step.get("address"))
+    subject = step.get("subject")
+    if isinstance(subject, str) and subject:
+        from core.memory.entity_keys import normalise_key
+
+        subject = normalise_key(subject)
     return {
         "hostnames": _as_values(hostnames),
         "src_ips": _as_values(src_ips),
         "users": _as_values(users),
         "addresses": [address] if address else [],
+        # An engagement step's Entity Key (#5592).
+        "subjects": [subject] if isinstance(subject, str) and subject else [],
     }
 
 
 def _has_entity(entities: Dict[str, List[str]]) -> bool:
     return any(
-        entities.get(key) for key in ("hostnames", "src_ips", "users", "addresses")
+        entities.get(key)
+        for key in ("hostnames", "src_ips", "users", "addresses", "subjects")
     )
 
 
@@ -424,10 +480,11 @@ class EmulatedSteps:
 
 
 def _set_aside_reason(step: Dict[str, Any], listed: Any) -> Optional[str]:
-    from core.detections.gaps import TECHNIQUE_ID
+    # A bound emulator runs ATT&CK techniques on hosts, never ATLAS ones.
+    from core.threat_intel.mitre_lookup import ATTACK_ID
 
     tid = step.get("technique_id")
-    if not isinstance(tid, str) or not TECHNIQUE_ID.match(tid.strip()):
+    if not isinstance(tid, str) or not ATTACK_ID.match(tid.strip()):
         return f"technique {tid!r} is not an ATT&CK technique id"
     host = step.get("hostname")
     if not isinstance(host, str) or not host.strip():
@@ -583,7 +640,7 @@ def judge_step(
     Rule-origin citations make it caught whatever its exit. Otherwise a runner
     error, a null or non-zero ``exit`` (only when the step carries ``exit``: a
     hand-written trace has none), an end within ``lag`` of ``now``, a step with no
-    time or no host/IP/user to join on, or a cut-off Findings read is unknown.
+    time or no host/IP/user/subject to join on, or a cut-off Findings read is unknown.
     ``exit_required`` (engagement steps only) makes a missing ``exit`` unknown too.
     """
     out = dict(record)
@@ -608,7 +665,10 @@ def judge_step(
     elif "exit" in raw and raw["exit"] != 0:
         reason = f"the runner exited {raw['exit']}, so the step may not have run"
     elif window is None or not _has_entity(_entities_from_step(raw)):
-        reason = "it names no time or no host, IP or user, so no Finding can join it"
+        reason = (
+            "it names no time or no host, IP, user or subject, so no Finding can "
+            "join it"
+        )
     elif window[1] + lag > now:
         reason = lag_reason(lag)
     elif cut_off:

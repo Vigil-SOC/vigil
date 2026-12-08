@@ -6,21 +6,25 @@ request-scoped ``Session``; nothing here commits — the unit of work owns that.
 
 import logging
 import math
-from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from sqlalchemy import and_, func, literal, select, text
-from sqlalchemy.orm import Session, noload
+from sqlalchemy import Text, and_
+from sqlalchemy import case as sql_case
+from sqlalchemy import column, func, literal, literal_column, select, text, true
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Session
 
 from core.auth.permissions import CaseReader, case_read_clause
 from core.cases.closure import closed_by_person, closure_says_real
+from core.config import get_settings
 from core.llm.providers.registry import get_registry, infer_provider_type
+from core.storage.call_bodies import BODY_RETENTION_DAYS
 from core.storage.models import (
     Case,
     CaseClosureInfo,
     Finding,
     FindingMitrePrediction,
-    LLMInteractionLog,
     WorkflowRun,
 )
 from core.threat_intel.mitre_lookup import get_time_range, resolve_technique
@@ -33,8 +37,24 @@ logger = logging.getLogger(__name__)
 # per-source breakdown, so they stay visible there as what they are.
 _NOT_PROBE = Finding.data_source != "probe"
 
+_ENTITY_KEYS = (
+    "hostname",
+    "host",
+    "device",
+    "src_ip",
+    "dst_ip",
+    "dest_ip",
+    "ip_address",
+    "src_host",
+    "dst_host",
+    "username",
+    "user",
+    "user_id",
+    "account",
+)
 
-async def collect_insights_inputs(
+
+def collect_insights_inputs(
     db: Session, time_range: str
 ) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """Collect the metrics + time_series inputs that the insights model needs."""
@@ -44,16 +64,14 @@ async def collect_insights_inputs(
     # The insights are cached for every caller, so they count open cases only:
     # the read rule for a reader named on no restricted case (#4356).
     readable = case_read_clause(CaseReader())
-    metrics = await calculate_metrics(
+    metrics = calculate_metrics(
         db, start_time, end_time, prev_start, start_time, readable
     )
-    time_series = await get_time_series_data(
-        db, start_time, end_time, time_range, readable
-    )
+    time_series = get_time_series_data(db, start_time, end_time, time_range, readable)
     return metrics, time_series
 
 
-async def calculate_metrics(
+def calculate_metrics(
     db: Session,
     start_time: datetime,
     end_time: datetime,
@@ -256,7 +274,7 @@ async def calculate_metrics(
 _BUCKET_COUNTS = {"24h": 24, "7d": 28}
 
 
-async def get_time_series_data(
+def get_time_series_data(
     db: Session,
     start_time: datetime,
     end_time: datetime,
@@ -317,7 +335,7 @@ async def get_time_series_data(
     return time_series
 
 
-async def get_severity_distribution(
+def get_severity_distribution(
     db: Session, start_time: datetime, end_time: datetime
 ) -> List[Dict[str, Any]]:
     """Get distribution of findings by severity."""
@@ -347,7 +365,7 @@ async def get_severity_distribution(
     ]
 
 
-async def get_top_alert_sources(
+def get_top_alert_sources(
     db: Session, start_time: datetime, end_time: datetime, limit: int = 10
 ) -> List[Dict[str, Any]]:
     """Get top alert sources by finding count."""
@@ -366,96 +384,75 @@ async def get_top_alert_sources(
     ]
 
 
-async def get_affected_entities(
+def get_affected_entities(
     db: Session, start_time: datetime, end_time: datetime, limit: int = 15
 ) -> List[Dict[str, Any]]:
     """Get top affected entities/devices from findings."""
 
-    findings = (
-        db.query(Finding)
-        .options(noload(Finding.cases), noload(Finding.mitre_prediction_rows))
-        .filter(Finding.created_at.between(start_time, end_time), _NOT_PROBE)
+    # Only counted entity fields leave the database. Loading whole findings here
+    # moved every row's stored evidence to the API for each read: 9 s on 34,000
+    # findings. Grouping by the stored value keeps the text rules in Python.
+    context = sql_case(
+        (func.jsonb_typeof(Finding.entity_context) == "object", Finding.entity_context),
+        else_=literal_column("'{}'::jsonb"),
+    )
+    field = (
+        func.jsonb_each(context)
+        .table_valued(column("key", Text), column("value", JSONB))
+        .lateral()
+    )
+    rows = (
+        db.query(Finding.severity, field.c.value, func.count())
+        .select_from(Finding)
+        .join(field, true())
+        .filter(
+            Finding.created_at.between(start_time, end_time),
+            _NOT_PROBE,
+            field.c.key.in_(_ENTITY_KEYS),
+        )
+        .group_by(Finding.severity, field.c.value)
         .all()
     )
+    return rank_entities(rows, limit)
 
-    entity_counts = {}
-    entity_severities = {}
 
-    for finding in findings:
-        if not finding.entity_context:
+def rank_entities(
+    rows: Iterable[Tuple[Optional[str], Any, int]], limit: int
+) -> List[Dict[str, Any]]:
+    """The riskiest entities from (finding severity, entity value, sightings) rows."""
+    severities: Dict[str, Dict[str, int]] = {}
+    counts: Dict[str, int] = {}
+    for severity, value, sightings in rows:
+        if not value or value == "null":
             continue
+        entity = str(value)
+        by_severity = severities.setdefault(
+            entity, {"critical": 0, "high": 0, "medium": 0, "low": 0}
+        )
+        counts[entity] = counts.get(entity, 0) + sightings
+        severity = severity or "low"
+        if severity in by_severity:
+            by_severity[severity] += sightings
 
-        # Extract entities from entity_context
-        entities = []
-        ctx = finding.entity_context
-
-        # Common entity types
-        if isinstance(ctx, dict):
-            # Network entities
-            for key in [
-                "hostname",
-                "host",
-                "device",
-                "src_ip",
-                "dst_ip",
-                "dest_ip",
-                "ip_address",
-                "src_host",
-                "dst_host",
-            ]:
-                if key in ctx and ctx[key]:
-                    value = ctx[key]
-                    if value and value != "null":  # Skip null values
-                        entities.append(str(value))
-
-            # User entities
-            for key in ["username", "user", "user_id", "account"]:
-                if key in ctx and ctx[key]:
-                    value = ctx[key]
-                    if value and value != "null":
-                        entities.append(str(value))
-
-        for entity in entities:
-            if entity not in entity_counts:
-                entity_counts[entity] = 0
-                entity_severities[entity] = {
-                    "critical": 0,
-                    "high": 0,
-                    "medium": 0,
-                    "low": 0,
-                }
-
-            entity_counts[entity] += 1
-            severity = finding.severity or "low"
-            if severity in entity_severities[entity]:
-                entity_severities[entity][severity] += 1
-
-    # Convert to list and sort by count
-    entities_list = [
+    entities = [
         {
             "entity": entity,
-            "count": count,
-            "critical": entity_severities[entity]["critical"],
-            "high": entity_severities[entity]["high"],
-            "medium": entity_severities[entity]["medium"],
-            "low": entity_severities[entity]["low"],
+            "count": counts[entity],
+            **by_severity,
             "riskScore": (
-                entity_severities[entity]["critical"] * 10
-                + entity_severities[entity]["high"] * 5
-                + entity_severities[entity]["medium"] * 2
-                + entity_severities[entity]["low"]
+                by_severity["critical"] * 10
+                + by_severity["high"] * 5
+                + by_severity["medium"] * 2
+                + by_severity["low"]
             ),
         }
-        for entity, count in entity_counts.items()
+        for entity, by_severity in severities.items()
     ]
-
-    # Sort by risk score
-    entities_list.sort(key=lambda x: x["riskScore"], reverse=True)
-
-    return entities_list[:limit]
+    entities.sort(key=lambda e: (-e["riskScore"], e["entity"]))
+    return entities[:limit]
 
 
-async def get_attack_time_heatmap(
+def get_attack_time_heatmap(
     db: Session, start_time: datetime, end_time: datetime
 ) -> List[Dict[str, Any]]:
     """Get attack time heatmap data (hour of day x day of week).
@@ -528,7 +525,7 @@ async def get_attack_time_heatmap(
     return heatmap_data
 
 
-async def get_mitre_technique_distribution(
+def get_mitre_technique_distribution(
     db: Session, start_time: datetime, end_time: datetime, limit: int = 10
 ) -> List[Dict[str, Any]]:
     """Get distribution of MITRE ATT&CK techniques from findings.
@@ -580,113 +577,395 @@ def _cache_hit_rate(input_tokens: int, cache_read_tokens: int) -> float:
     return round(cache_read_tokens / denom, 4)
 
 
-# Rows stored as unpriced (#1115). ``sum`` skips them, so ``cost_usd`` beside
-# this is the total over priced calls only.
-_UNPRICED_CALLS = func.count(LLMInteractionLog.id).filter(
-    LLMInteractionLog.cost_usd.is_(None)
+# Every model call Vigil makes, one row each, from its two records (#5905): spend
+# events on the agent ledger (agent runs, the caller is the run kind) and
+# llm_interaction_logs (the router's calls outside a run, #5903). A child run's spend
+# sits on its parent's ledger only, so no call is counted twice. ``ts`` is timestamptz
+# and ``created_at`` naive UTC; both come out as timestamptz. A ledger spend with
+# usage_reported false (#5904) has an unknown cost, never $0. A caller or outcome the
+# row does not carry reads as not_recorded, never ok. ``{run}`` and ``{call}`` take
+# extra filters, ordering and a limit for each branch.
+_RUN_CALLS = """
+    SELECT 'run' AS source, e.ts AS at, e.run_kind AS caller,
+           coalesce(e.payload->>'model_id', 'unknown') AS model,
+           e.payload->>'provider_type' AS provider_type,
+           coalesce((e.payload->'tokens'->>'input')::numeric, 0) AS input_tokens,
+           coalesce((e.payload->'tokens'->>'output')::numeric, 0) AS output_tokens,
+           coalesce((e.payload->'tokens'->>'cache_read')::numeric, 0) AS cache_read_tokens,
+           coalesce((e.payload->'tokens'->>'cache_write')::numeric, 0) AS cache_creation_tokens,
+           CASE WHEN e.payload->>'usage_reported' = 'false' THEN NULL
+                ELSE (e.payload->>'cost_usd')::numeric END AS cost_usd,
+           coalesce(e.payload->>'outcome', 'not_recorded') AS outcome,
+           (e.payload->>'usage_reported')::boolean AS usage_reported,
+           e.payload->'attempts' AS attempts,
+           left(e.payload->>'error', 500) AS error,
+           e.run_id::text AS run_id, NULL::text AS served,
+           e.run_id::text || ':' || e.seq AS key
+    FROM agent_events e
+    WHERE e.kind = 'spend' AND e.ts >= :start AND e.ts <= :end {run}
+"""
+# Named columns, so it also reads on its own (an alert's triage calls, #5906).
+_TABLE_CALLS = """
+    SELECT 'call' AS source, l.created_at AT TIME ZONE 'UTC' AS at,
+           coalesce(l.caller, 'not_recorded') AS caller,
+           coalesce(l.model, 'unknown') AS model, l.provider_type,
+           l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_creation_tokens,
+           l.cost_usd, coalesce(l.outcome, 'not_recorded') AS outcome, l.usage_reported,
+           l.attempts, left(l.error, 500) AS error, NULL::text AS run_id, l.served,
+           l.id::text AS key
+    FROM llm_interaction_logs l
+    WHERE true {call}
+"""
+
+# Unpriced: answered, yet nothing could price it (#1115). Unreported: answered, but the
+# provider sent no usage, so its cost is unknown. A failed or stopped call has no price
+# because it has no answer (#5903), and the router marks its usage unreported, so it is
+# neither.
+# One row per request (``first`` marks each call's first), so the call counts and the
+# request times come from one pass. A call with no timed request keeps one row, ms NULL.
+_SPEND_BY = """
+WITH calls AS ({calls}),
+b AS (
+    SELECT c.source, c.caller, c.model, c.provider_type, c.input_tokens, c.output_tokens,
+           c.cache_read_tokens, c.cache_creation_tokens, c.cost_usd, c.outcome,
+           c.usage_reported, date_trunc(:unit, c.at AT TIME ZONE 'UTC') AS bucket,
+           t.ms, coalesce(t.n = 1, true) AS first
+    FROM calls c
+    LEFT JOIN LATERAL (
+        SELECT (a->>'duration_ms')::numeric AS ms, row_number() OVER () AS n
+        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(c.attempts) = 'array'
+                                       THEN c.attempts ELSE '[]'::jsonb END) a
+        WHERE jsonb_typeof(a->'duration_ms') = 'number'
+    ) t ON true
 )
+SELECT GROUPING(bucket, model, source, caller) AS g, bucket, model, source, caller,
+    count(*) FILTER (WHERE first) AS calls,
+    count(*) FILTER (WHERE first AND outcome = 'failed') AS failed_calls,
+    count(*) FILTER (WHERE first AND outcome = 'stopped') AS stopped_calls,
+    count(*) FILTER (WHERE first AND outcome = 'not_recorded') AS unrecorded_calls,
+    count(*) FILTER (WHERE first AND cost_usd IS NULL AND outcome IN ('ok', 'not_recorded')
+                     AND usage_reported IS NOT FALSE) AS unpriced_calls,
+    count(*) FILTER (WHERE first AND usage_reported IS FALSE
+                     AND outcome IN ('ok', 'not_recorded')) AS unreported_calls,
+    coalesce(sum(input_tokens) FILTER (WHERE first), 0) AS input_tokens,
+    coalesce(sum(output_tokens) FILTER (WHERE first), 0) AS output_tokens,
+    coalesce(sum(cache_read_tokens) FILTER (WHERE first), 0) AS cache_read_tokens,
+    coalesce(sum(cache_creation_tokens) FILTER (WHERE first), 0) AS cache_creation_tokens,
+    coalesce(sum(cost_usd) FILTER (WHERE first), 0) AS cost_usd,
+    max(provider_type) AS provider_type,
+    percentile_cont(0.5) WITHIN GROUP (ORDER BY ms) AS p50_ms,
+    percentile_cont(0.9) WITHIN GROUP (ORDER BY ms) AS p90_ms
+FROM b
+GROUP BY GROUPING SETS ((), (model), (source, caller), (bucket), (bucket, model),
+                        (bucket, source, caller))
+"""
+# Each grouping set, named by GROUPING(bucket, model, source, caller): a 1 bit is a
+# column aggregated away.
+_SET_NAMES = {
+    15: "total",
+    11: "model",
+    12: "caller",
+    7: "bucket",
+    3: "bucket_model",
+    4: "bucket_caller",
+}
 
 
-def _cost_totals(db: Session, base_filter) -> Dict[str, Any]:
-    row = (
-        db.query(
-            func.coalesce(func.sum(LLMInteractionLog.input_tokens), 0),
-            func.coalesce(func.sum(LLMInteractionLog.output_tokens), 0),
-            func.coalesce(func.sum(LLMInteractionLog.cache_read_tokens), 0),
-            func.coalesce(func.sum(LLMInteractionLog.cache_creation_tokens), 0),
-            func.coalesce(func.sum(LLMInteractionLog.cost_usd), 0),
-            func.count(LLMInteractionLog.id),
-            _UNPRICED_CALLS,
-        )
-        .filter(base_filter)
-        .one()
-    )
+def _calls_sql(run: str = "", call: str = "") -> str:
+    window = " AND l.created_at >= :start_naive AND l.created_at <= :end_naive"
+    return f"({_RUN_CALLS.format(run=run)}) UNION ALL ({_TABLE_CALLS.format(call=window + call)})"
 
-    (
-        input_tokens,
-        output_tokens,
-        cache_read,
-        cache_creation,
-        cost_usd,
-        calls,
-        unpriced,
-    ) = row
+
+def _spend_window(
+    time_range: str, start: Optional[datetime], end: Optional[datetime]
+) -> Tuple[datetime, datetime, str]:
+    """The window as naive UTC, and its trend bucket: hourly up to two days, else daily."""
+    if start is not None or end is not None:
+        lo, hi = get_time_range("24h")
+        start = _naive_utc(start) if start is not None else lo
+        end = _naive_utc(end) if end is not None else hi
+    else:
+        start, end = get_time_range(time_range)
+    unit = "hour" if end - start <= timedelta(hours=48) else "day"
+    return start, end, unit
+
+
+def _naive_utc(at: datetime) -> datetime:
+    return at.astimezone(timezone.utc).replace(tzinfo=None) if at.tzinfo else at
+
+
+def _window_params(start: datetime, end: datetime) -> Dict[str, Any]:
     return {
-        "calls": int(calls or 0),
-        "unpriced_calls": int(unpriced or 0),
-        "input_tokens": int(input_tokens or 0),
-        "output_tokens": int(output_tokens or 0),
-        "cache_read_tokens": int(cache_read or 0),
-        "cache_creation_tokens": int(cache_creation or 0),
-        "cost_usd": float(cost_usd or 0),
-        "cache_hit_rate": _cache_hit_rate(int(input_tokens or 0), int(cache_read or 0)),
+        "start": start.replace(tzinfo=timezone.utc),
+        "end": end.replace(tzinfo=timezone.utc),
+        "start_naive": start,
+        "end_naive": end,
     }
 
 
-def _cost_group_by_model(db: Session, base_filter) -> List[Dict[str, Any]]:
-    rows = (
-        db.query(
-            LLMInteractionLog.model,
-            func.count(LLMInteractionLog.id).label("calls"),
-            func.coalesce(func.sum(LLMInteractionLog.input_tokens), 0).label(
-                "input_tokens"
-            ),
-            func.coalesce(func.sum(LLMInteractionLog.output_tokens), 0).label(
-                "output_tokens"
-            ),
-            func.coalesce(func.sum(LLMInteractionLog.cache_read_tokens), 0).label(
-                "cache_read"
-            ),
-            func.coalesce(func.sum(LLMInteractionLog.cache_creation_tokens), 0).label(
-                "cache_creation"
-            ),
-            func.coalesce(func.sum(LLMInteractionLog.cost_usd), 0).label("cost_usd"),
-            _UNPRICED_CALLS.label("unpriced_calls"),
-        )
-        .filter(base_filter)
-        .group_by(LLMInteractionLog.model)
-        .order_by(func.sum(LLMInteractionLog.cost_usd).desc().nullslast())
-        .all()
-    )
-
-    # #184 Phase 3: surface pricing_source per row so the dashboard can
-    # badge "unknown" models — the gateway prices none of their calls — apart
-    # from "exact" rows. Provider is inferred from the model id since
-    # LLMInteractionLog doesn't carry provider_type.
-
-    registry = get_registry()
-    return [
-        {
-            "model": model or "unknown",
-            "provider_type": infer_provider_type(model or ""),
-            "pricing_source": registry.get_pricing_source(
-                model or "", infer_provider_type(model or "")
-            ),
-            "calls": int(calls or 0),
-            "unpriced_calls": int(unpriced or 0),
-            "input_tokens": int(input_tokens or 0),
-            "output_tokens": int(output_tokens or 0),
-            "cache_read_tokens": int(cache_read or 0),
-            "cache_creation_tokens": int(cache_creation or 0),
-            "cost_usd": float(cost_usd or 0),
-            "cache_hit_rate": _cache_hit_rate(
-                int(input_tokens or 0), int(cache_read or 0)
-            ),
-        }
-        for model, calls, input_tokens, output_tokens, cache_read, cache_creation, cost_usd, unpriced in rows
-    ]
+def _ms(v: Any) -> Optional[int]:
+    return None if v is None else int(round(float(v)))
 
 
-async def get_cost_breakdown(db: Session, time_range: str) -> Dict[str, Any]:
-    """LLM cost + token breakdown for the window named by ``time_range``."""
-    start_time, end_time = get_time_range(time_range)
-    base_filter = and_(
-        LLMInteractionLog.created_at >= start_time,
-        LLMInteractionLog.created_at <= end_time,
-    )
+def _spend_row(r: Any) -> Dict[str, Any]:
+    input_tokens, cache_read = int(r.input_tokens), int(r.cache_read_tokens)
     return {
-        "totals": _cost_totals(db, base_filter),
-        "by_model": _cost_group_by_model(db, base_filter),
+        "calls": int(r.calls),
+        "failed_calls": int(r.failed_calls),
+        "stopped_calls": int(r.stopped_calls),
+        "unrecorded_calls": int(r.unrecorded_calls),
+        "unpriced_calls": int(r.unpriced_calls),
+        "unreported_calls": int(r.unreported_calls),
+        "input_tokens": input_tokens,
+        "output_tokens": int(r.output_tokens),
+        "cache_read_tokens": cache_read,
+        "cache_creation_tokens": int(r.cache_creation_tokens),
+        "cost_usd": float(r.cost_usd),
+        "cache_hit_rate": _cache_hit_rate(input_tokens, cache_read),
+    }
+
+
+def _bucket_iso(b: datetime) -> str:
+    return b.replace(tzinfo=timezone.utc).isoformat()
+
+
+def get_cost_breakdown(
+    db: Session,
+    time_range: str,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Spend over every model call in the window: totals, by model, by caller, trend.
+
+    ``start``/``end`` (a deep link's window) override ``time_range``.
+    """
+    start, end, unit = _spend_window(time_range, start, end)
+    params = {**_window_params(start, end), "unit": unit}
+    # JIT compiles for longer than this read runs; the grouping sets sort in memory
+    db.execute(text("SET LOCAL jit = off"))
+    db.execute(text("SET LOCAL work_mem = '64MB'"))
+    spend = db.execute(text(_SPEND_BY.format(calls=_calls_sql())), params).all()
+
+    totals: Dict[str, Any] = {}
+    by_model: List[Dict[str, Any]] = []
+    by_caller: List[Dict[str, Any]] = []
+    trend: Dict[str, Any] = {"overall": [], "by_model": {}, "by_caller": {}}
+    registry = get_registry()
+    for r in spend:
+        kind = _SET_NAMES.get(r.g)
+        p50, p90 = _ms(r.p50_ms), _ms(r.p90_ms)
+        row = {**_spend_row(r), "p50_ms": p50, "p90_ms": p90}
+        if kind == "total":
+            totals = row
+        elif kind == "model":
+            provider = r.provider_type or infer_provider_type(r.model)
+            by_model.append(
+                {
+                    "model": r.model,
+                    "provider_type": provider,
+                    "pricing_source": registry.get_pricing_source(r.model, provider),
+                    **row,
+                }
+            )
+        elif kind == "caller":
+            by_caller.append({"caller": r.caller, "source": r.source, **row})
+        else:
+            point = {
+                "at": _bucket_iso(r.bucket),
+                "calls": row["calls"],
+                "failed_calls": row["failed_calls"],
+                "cost_usd": row["cost_usd"],
+                "p50_ms": p50,
+                "p90_ms": p90,
+            }
+            if kind == "bucket":
+                trend["overall"].append(point)
+            elif kind == "bucket_model":
+                trend["by_model"].setdefault(r.model, []).append(point)
+            elif kind == "bucket_caller":
+                trend["by_caller"].setdefault(f"{r.source}:{r.caller}", []).append(
+                    point
+                )
+    for points in [
+        trend["overall"],
+        *trend["by_model"].values(),
+        *trend["by_caller"].values(),
+    ]:
+        points.sort(key=lambda p: p["at"])
+
+    by_model.sort(key=lambda m: (-m["cost_usd"], -m["calls"]))
+    # agent run kinds first, then the router's callers; each by cost
+    by_caller.sort(key=lambda c: (c["source"] != "run", -c["cost_usd"], -c["calls"]))
+
+    # every bucket from the window's first (or, for All, the first call's) to its last
+    first = start
+    if time_range == "all" and not trend["overall"]:
+        first = end  # no calls at all: one bucket, not every day since 2000
+    elif time_range == "all":
+        first = datetime.fromisoformat(trend["overall"][0]["at"]).replace(tzinfo=None)
+    step = timedelta(hours=1) if unit == "hour" else timedelta(days=1)
+    at = first.replace(minute=0, second=0, microsecond=0)
+    if unit == "day":
+        at = at.replace(hour=0)
+    buckets = []
+    while at <= end:
+        buckets.append(_bucket_iso(at))
+        at += step
+
+    if not totals:
+        totals = {**_spend_row(_EMPTY_SPEND), "p50_ms": None, "p90_ms": None}
+    scanner = (get_settings().vigil_skill_scanner_model or "").strip()
+    return {
+        "window": {
+            "start": _bucket_iso(start),
+            "end": _bucket_iso(end),
+            "bucket": unit,
+        },
+        "totals": totals,
+        "by_model": by_model,
+        "by_caller": by_caller,
+        "trend": {"buckets": buckets, **trend},
+        # Calls the total leaves out: a replayed case that didn't answer has no
+        # calls to read, and the skill scanner calls Bifrost from its own process.
+        "not_counted": {"replay": True, "skill_scanner_model": scanner or None},
+    }
+
+
+class _EmptySpend:
+    calls = failed_calls = stopped_calls = unrecorded_calls = 0
+    unpriced_calls = unreported_calls = 0
+    input_tokens = output_tokens = cache_read_tokens = cache_creation_tokens = 0
+    cost_usd = 0
+
+
+_EMPTY_SPEND = _EmptySpend()
+
+_ATTEMPT_KEYS = ("attempt", "outcome", "status", "message", "duration_ms")
+
+
+def get_cost_calls(
+    db: Session,
+    time_range: str,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+    caller: Optional[str] = None,
+    source: Optional[str] = None,
+    outcome: Optional[str] = None,
+    model: Optional[str] = None,
+    limit: int = 50,
+) -> Dict[str, Any]:
+    """The newest calls in the window, optionally for one caller, outcome or model.
+
+    The facts of each call, its error and its requests. Never its input or reply.
+    """
+    start, end, _ = _spend_window(time_range, start, end)
+    params: Dict[str, Any] = {**_window_params(start, end), "limit": limit}
+    run, call = [], []
+    if caller is not None:
+        params["caller"] = caller
+        run.append("e.run_kind = :caller")
+        call.append("coalesce(l.caller, 'not_recorded') = :caller")
+    if outcome is not None:
+        params["outcome"] = outcome
+        run.append("coalesce(e.payload->>'outcome', 'not_recorded') = :outcome")
+        call.append("coalesce(l.outcome, 'not_recorded') = :outcome")
+    if model is not None:
+        params["model"] = model
+        run.append("coalesce(e.payload->>'model_id', 'unknown') = :model")
+        call.append("coalesce(l.model, 'unknown') = :model")
+    # the other record's branch drops out when one source is asked for
+    if source == "run":
+        call.append("false")
+    elif source == "call":
+        run.append("false")
+    # each branch is ordered and cut on its own index before the two are merged
+    run_sql = "".join(f" AND {c}" for c in run) + " ORDER BY e.ts DESC LIMIT :limit"
+    call_sql = (
+        "".join(f" AND {c}" for c in call) + " ORDER BY l.created_at DESC LIMIT :limit"
+    )
+    rows = db.execute(
+        text(
+            f"SELECT * FROM ({_calls_sql(run_sql, call_sql)}) c ORDER BY at DESC LIMIT :limit"
+        ),
+        params,
+    ).all()
+    return {"calls": [_call_row(r) for r in rows]}
+
+
+def get_finding_calls(db: Session, finding_id: str, limit: int = 50) -> Dict[str, Any]:
+    """The newest model calls made for one alert (triage's, #5906), any age.
+
+    Same facts as ``get_cost_calls`` plus each call's masked input, read by id
+    here and nowhere else (``_TABLE_CALLS`` feeds Spend, which stays facts-only).
+    No reply is kept. Uses idx_llm_interaction_served.
+    """
+    rows = db.execute(
+        text(
+            _TABLE_CALLS.format(
+                call=" AND l.served = :served ORDER BY l.created_at DESC, l.id DESC LIMIT :limit"
+            )
+        ),
+        {"served": f"finding:{finding_id}", "limit": limit},
+    ).all()
+    if not rows:
+        return {"calls": [], "retention_days": BODY_RETENTION_DAYS}
+    bodies = {
+        str(b.id): b
+        for b in db.execute(
+            text(
+                "SELECT id, request_messages, system_prompt FROM llm_interaction_logs"
+                " WHERE id = ANY(:ids)"
+            ),
+            {"ids": [int(r.key) for r in rows]},
+        )
+    }
+    calls = []
+    for r in rows:
+        call, b = _call_row(r), bodies.get(r.key)
+        messages = (
+            b.request_messages if b and isinstance(b.request_messages, list) else []
+        )
+        if messages or (b and b.system_prompt):
+            call["input"] = {"system_prompt": b.system_prompt, "messages": messages}
+        else:
+            # never kept (older code), or cleared by the 30-day sweep
+            aged = r.at < datetime.now(timezone.utc) - timedelta(
+                days=BODY_RETENTION_DAYS
+            )
+            call["input_gone"] = "aged_out" if aged else "not_kept"
+        calls.append(call)
+    return {"calls": calls, "retention_days": BODY_RETENTION_DAYS}
+
+
+def _call_row(r: Any) -> Dict[str, Any]:
+    attempts = [
+        {k: a[k] for k in _ATTEMPT_KEYS if k in a}
+        for a in (r.attempts if isinstance(r.attempts, list) else [])
+        if isinstance(a, dict)
+    ]
+    # a run opens in Watch run, except chat; a triage call opens its alert
+    run_id = r.run_id if r.source == "run" and r.caller != "chat" else None
+    served = r.served or ""
+    finding = served[len("finding:") :] if served.startswith("finding:") else None
+    case = served[len("case:") :] if served.startswith("case:") else None
+    return {
+        "key": f"{r.source}:{r.key}",
+        "source": r.source,
+        "at": r.at.isoformat(),
+        "caller": r.caller,
+        "model": r.model,
+        "provider_type": r.provider_type,
+        "outcome": r.outcome,
+        "input_tokens": int(r.input_tokens),
+        "output_tokens": int(r.output_tokens),
+        "cost_usd": None if r.cost_usd is None else float(r.cost_usd),
+        "usage_reported": r.usage_reported,
+        "attempts": attempts,
+        "error": r.error,
+        "served": served or None,
+        "run_id": run_id,
+        "finding_id": finding,
+        "case_id": case,
     }
 
 
@@ -701,11 +980,11 @@ async def get_cost_breakdown(db: Session, time_range: str) -> Dict[str, Any]:
 _CLOSURE_VERDICTS = text("""
     SELECT ci.case_id, ci.closure_category, ci.close_channel,
            ci.closed_at, ci.sampled_at, ci.evidence_opened,
-           t.run_id, t.workflow_id, t.disposition, t.confidence
+           t.run_id, t.workflow_id, t.disposition, t.confidence, t.step_score
     FROM case_closure_info ci
     JOIN cases c ON c.case_id = ci.case_id AND c.status = 'closed'
     JOIN LATERAL (
-        SELECT r.run_id, r.workflow_id,
+        SELECT r.run_id, r.workflow_id, r.step_score,
                e.payload->>'disposition' AS disposition,
                e.payload->>'confidence' AS confidence
         FROM workflow_runs r
@@ -736,6 +1015,36 @@ _WILSON_Z = 1.959963984540054
 _REAL = {"malicious", "suspicious", "blocked_attempt"}
 _NOT_REAL = {"benign", "false_positive"}
 _CONFIDENCES = ("low", "medium", "high")
+# Step-score bands as stored (core.response.step_confidence): "none" is no factors
+# in force; unknown, none and unscored are counted apart from the three bands.
+_STEP_BANDS = ("high", "medium", "low", "unknown", "none", "unscored")
+_SCORED_STEPS = ("dismissal", "blocked_attempt")
+
+
+def _band_split() -> Dict[str, Dict[str, Any]]:
+    return {band: {"agreed": 0, "disagreed": 0} for band in _STEP_BANDS}
+
+
+def _stored_band(score: Any) -> str:
+    """The band stored on the run's score, never recomputed from its value."""
+    if not isinstance(score, dict) or score.get("unscored") or not score.get("band"):
+        return "unscored"
+    band = score["band"]
+    return band if band in _STEP_BANDS[:-1] else "unknown"
+
+
+def _step_band(score: Any, disposition: str) -> Tuple[Optional[str], str]:
+    """(step, band) of a scored close; step is None when neither the score nor the
+    disposition names one."""
+    from core.workflows.run_bridge_router import CLOSES
+
+    step = score.get("step") if isinstance(score, dict) else None
+    if not step:
+        close = CLOSES.get(disposition)
+        if close is None:
+            return None, "unscored"
+        step = close[2]
+    return step, _stored_band(score)
 
 
 def _agreement_tally() -> Dict[str, Any]:
@@ -761,6 +1070,10 @@ def _agreement_tally() -> Dict[str, Any]:
             level: {"agreed": 0, "disagreed": 0}
             for level in (*_CONFIDENCES, "unstated")
         },
+        # Agreed and disagreed by the run's stored step and band; a close whose run
+        # names no step is no_step. Sums to agreed and disagreed above.
+        "by_step_score": {step: _band_split() for step in _SCORED_STEPS},
+        "no_step": {"agreed": 0, "disagreed": 0},
     }
 
 
@@ -795,6 +1108,12 @@ def _finish(tally: Dict[str, Any]) -> None:
         bounds = _wilson(tally["false_closes"], answered)
         if bounds is not None:
             tally["wilson_low"], tally["wilson_high"] = bounds
+    for bands in tally["by_step_score"].values():
+        for cell in bands.values():
+            n = cell["agreed"] + cell["disagreed"]
+            cell["rate"] = round(cell["agreed"] / n, 4) if n else None
+            span = _wilson(cell["agreed"], n) or (None, None)
+            cell["wilson_low"], cell["wilson_high"] = span
 
 
 def _run_models(db: Session, run_ids: set) -> Dict[str, str]:
@@ -813,7 +1132,7 @@ def _run_models(db: Session, run_ids: set) -> Dict[str, str]:
     }
 
 
-async def get_agent_agreement(
+def get_agent_agreement(
     db: Session, start_time: datetime, end_time: datetime
 ) -> Dict[str, Any]:
     # Shown to a person: closures of cases they may not read are not scored.
@@ -834,8 +1153,10 @@ def step_score_tally(
     """Each workflow's scored steps in the window, from ``workflow_runs.step_score`` (#5276),
     keyed by the stored step (a row without one is an older dismissal).
 
-    ``bands``: scored runs by band, unscored as unknown. ``held_by_bar``
+    ``bands``: scored runs by stored band; ``none`` is no factors in force,
+    ``unscored`` a score that could not be worked out or carries no band. ``held_by_bar``
     and ``passed_bar``: those a bar held, and those that closed past one.
+    ``held_by_cap``: those a priority cap held (#5770).
     ``held_by_autonomy``: held by the tier, stop, the lock or a crown jewel.
     ``after_hold``: how each kind of hold's cases stand now: still open, or
     closed by a person as not real, real or neither, or closed by an agent.
@@ -865,20 +1186,24 @@ def step_score_tally(
         tally = steps.setdefault(
             score.get("step") or "dismissal",
             {
-                "bands": {"high": 0, "medium": 0, "low": 0, "unknown": 0},
+                "bands": {band: 0 for band in _STEP_BANDS},
                 "held_by_bar": 0,
+                "held_by_cap": 0,
                 "passed_bar": 0,
                 "held_by_autonomy": 0,
-                "after_hold": {"bar": _after_hold(), "autonomy": _after_hold()},
+                "after_hold": {
+                    "bar": _after_hold(),
+                    "cap": _after_hold(),
+                    "autonomy": _after_hold(),
+                },
             },
         )
-        band = score.get("band") if score.get("band") in tally["bands"] else "unknown"
-        tally["bands"][band] += 1
+        tally["bands"][_stored_band(score)] += 1
         check = score.get("check")
         if check == "closed":
             tally["passed_bar"] += score.get("bar") is not None
             continue
-        kind = "bar" if check == "held_by_bar" else "autonomy"
+        kind = {"held_by_bar": "bar", "held_by_cap": "cap"}.get(check, "autonomy")
         tally[f"held_by_{kind}"] += 1
         if status != "closed":
             key = "open"
@@ -958,10 +1283,18 @@ def agent_agreement(
                 else:
                     key = "abstained"
             level = row.confidence if row.confidence in _CONFIDENCES else "unstated"
+            step, band = _step_band(
+                row.step_score, (row.disposition or "").strip().lower()
+            )
             for tally in tallies:
                 tally[key] += 1
                 if key in ("agreed", "disagreed"):
                     tally["by_confidence"][level][key] += 1
+                    if step is None:
+                        tally["no_step"][key] += 1
+                    else:
+                        split = tally["by_step_score"]
+                        split.setdefault(step, _band_split())[band][key] += 1
         if not _in_window(row.sampled_at, start_time, end_time):
             continue
         disposition = (row.disposition or "").strip().lower()

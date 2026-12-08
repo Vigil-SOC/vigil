@@ -6,6 +6,8 @@ import { reportStamp } from './stamp'
 
 // One Parallel Run's independent investigation agreement on a workflow's Cases.
 type RunAgreement = { cases: number; counted: number; apart: number; figures: Figure[] } | null
+// Per step: a figure per stored step-score band, and judged closes counted apart.
+type StepBands = { step: string; bands: Figure[]; apart: Record<string, number> }
 type ParallelEntry = { runId: string; start: string; end: string; agreement: RunAgreement }
 type Workflow = {
   id: string
@@ -21,6 +23,9 @@ type Workflow = {
   heldBy: 'live' | 'replay' | 'raise' | null
   replayStartedAt: string | null
   parallel: ParallelEntry[]
+  // Null in a body stored before the split, or when the model has no record here.
+  steps: StepBands[] | null
+  noStep: number
 }
 type Body = {
   notChecked: string | null
@@ -80,7 +85,55 @@ function workflowOf(value: unknown): Workflow | null {
     heldBy: heldBy === 'live' || heldBy === 'replay' || heldBy === 'raise' ? heldBy : null,
     replayStartedAt: text(value.replay_started_at),
     parallel: Array.isArray(value.parallel_runs) ? value.parallel_runs.flatMap(parallelOf) : [],
+    steps: isRecord(value.step_bands) ? stepsOf(value.step_bands) : null,
+    noStep: num(value.no_step) ?? 0,
   }
+}
+
+const STEP_ORDER = ['dismissal', 'blocked_attempt']
+const STEP_LABELS: Record<string, string> = { dismissal: 'Dismissals', blocked_attempt: 'Blocked attempts' }
+const BANDS = ['high', 'medium', 'low']
+const APART_LABELS: Record<string, string> = { unknown: 'unknown', none: 'no factors in force', unscored: 'unscored' }
+
+function stepsOf(value: Record<string, unknown>): StepBands[] {
+  const rank = (step: string) => (STEP_ORDER.includes(step) ? STEP_ORDER.indexOf(step) : STEP_ORDER.length)
+  return Object.keys(value)
+    .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
+    .flatMap((step) => {
+      const row = value[step]
+      if (!isRecord(row) || !isRecord(row.bands)) return []
+      // A stored body is JSONB, which keeps no key order: read the bands in their own.
+      const bands = BANDS.flatMap((band) => (isRecord(row.bands) ? (figureOf(row.bands[band]) ?? []) : []))
+      const counts = isRecord(row.apart) ? row.apart : {}
+      const apart = Object.fromEntries(Object.keys(APART_LABELS).flatMap((k) => (num(counts[k]) ? [[k, counts[k] as number]] : [])))
+      return [{ step, bands, apart }]
+    })
+}
+
+// The workflow figure's words: the range from 20 judged, the count under it.
+function bandText(f: Figure): string {
+  if (f.n === 0) return 'none judged'
+  if (f.n >= 20) return share(f)
+  const bound = f.k === 0 && f.high != null ? `, upper bound ${pct(f.high)}` : ''
+  return `${f.k} agreed of ${f.n} judged${bound}, not enough judged at this band`
+}
+
+function StepBandLines({ w }: { w: Workflow }) {
+  if (!w.steps) return null
+  return (
+    <>
+      {w.steps.map((s) => {
+        const apart = Object.entries(s.apart).map(([k, n]) => `${n} ${APART_LABELS[k] ?? k}`)
+        return (
+          <p className="d1-facts" key={s.step}>
+            {STEP_LABELS[s.step] ?? s.step} by step score: {s.bands.map((f) => `${f.label} ${bandText(f)}`).join('; ')}.
+            {apart.length > 0 && ` Judged and counted apart: ${apart.join(', ')}.`}
+          </p>
+        )
+      })}
+      {w.noStep > 0 && <p className="d1-facts">{w.noStep} judged on a run that named no step, in no band.</p>}
+    </>
+  )
 }
 
 function parallelOf(value: unknown): ParallelEntry[] {
@@ -181,6 +234,7 @@ function WorkflowRow({ w, model }: { w: Workflow; model: string | null }) {
       ) : (
         <p>{w.verdict ?? (w.lowerEdge != null ? `Agreement at least ${pct(w.lowerEdge)}, the range's lower edge.` : '')}</p>
       )}
+      <StepBandLines w={w} />
       {w.managedBy && <p className="d1-facts">Managed by {w.managedBy}. A local change may only narrow it.</p>}
       {model && w.unattributed > 0 && (
         <p className="d1-facts">{w.unattributed} closes ran under no single model, and are in no model's count.</p>

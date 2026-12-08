@@ -1,8 +1,9 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { SpanKind } from "@opentelemetry/api";
 import OpenAI from "openai";
-import { ZERO_TOKENS, type TokenCounts } from "../contracts/budget.js";
+import { ZERO_TOKENS, type ModelAttempt, type TokenCounts } from "../contracts/budget.js";
 import type { StopCause } from "../contracts/events.js";
-import { AnswerBroken, estimateTokens, Limiter, statusOf } from "./limiter.js";
+import { AnswerBroken, estimateTokens, Limiter, sleep, statusOf, unparsedCall } from "./limiter.js";
 import {
   ProviderError,
   stopCauseOfStatus,
@@ -16,7 +17,7 @@ import {
 } from "./provider.js";
 import type { Effort } from "./spec.js";
 import { logger } from "./log.js";
-import { capture, traced } from "./tracing.js";
+import { capture, traced, traceHeaders } from "./tracing.js";
 import { noVirtualKey, type VirtualKey } from "./vk.js";
 
 // Unset, the gateway's own default cuts a long emission off mid-JSON, which
@@ -32,6 +33,23 @@ export function maxOutputTokens(): number {
 
 const log = logger("agent.wire");
 
+// The requests one stream() call has made so far, so every retry path below records into
+// the same list without threading it through each rung. The limiter never sees it.
+const recording = new AsyncLocalStorage<ModelAttempt[]>();
+
+function attempted(entry: Omit<ModelAttempt, "attempt">): void {
+  const held = recording.getStore();
+  held?.push({ attempt: held.length + 1, ...entry });
+}
+
+// The last request answered, but not with something the call can use.
+function spoiled(outcome: "empty" | "failed", message?: string): void {
+  const last = recording.getStore()?.at(-1);
+  if (last === undefined) return;
+  last.outcome = outcome;
+  if (message !== undefined) last.message = message.slice(0, 500);
+}
+
 export const EMIT_TOOL = "emit";
 
 type Body = Omit<OpenAI.Chat.ChatCompletionCreateParams, "stream" | "stream_options">;
@@ -42,13 +60,14 @@ type Heard = (piece: Extract<ProviderEvent, { type: "text_delta" | "reasoning_de
 // Not every provider honours response_format, so a 400 downgrades once to a tool
 // whose parameters are the schema. Keyed by model and schema together, because the
 // refusal is a property of the schema as much as of the provider.
-const emitModes = new Map<string, "schema" | "tool" | "prompt">();
+type EmitMode = "schema" | "tool" | "prompt";
+const emitModes = new Map<string, EmitMode>();
 
 // assembleSpec bakes each run's domains, techniques and worker ids into the schema, so
 // these keys are per-run in a process that outlives every run. Re-learning costs one call.
 const REMEMBERED_MODES = 256;
 
-function rememberMode(key: string, mode: "schema" | "tool" | "prompt"): void {
+function rememberMode(key: string, mode: EmitMode): void {
   emitModes.set(key, mode);
   if (emitModes.size <= REMEMBERED_MODES) return;
   const oldest = emitModes.keys().next();
@@ -106,22 +125,6 @@ function named(error: unknown): unknown {
   if (error instanceof ProviderError) return error;
   const kind = causeOfCall(error);
   return kind === null ? error : new ProviderError(error instanceof Error ? error.message : String(error), ZERO_TOKENS, kind);
-}
-
-// Ends the pause early when the run is aborted, rather than waiting out the 8 s.
-function pauseFor(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", stop);
-      resolve();
-    }, ms);
-    function stop(): void {
-      clearTimeout(timer);
-      reject(signal?.reason);
-    }
-    if (signal?.aborted) return stop();
-    signal?.addEventListener("abort", stop, { once: true });
-  });
 }
 
 // A forced emit with no arguments counts as nothing: "{}" at zero output tokens is the
@@ -262,27 +265,32 @@ class OpenAiSurface implements Provider {
   // answer form. An emission is JSON and arrives whole, and a run nobody reads keeps
   // the retry a broken answer would lose. Usage still precedes the tool calls.
   async *stream(request: TurnRequest): AsyncGenerator<ProviderEvent> {
+    const attempts: ModelAttempt[] = [];
     try {
-      yield* this.answered(request);
+      yield* this.answered(request, attempts);
     } catch (error) {
-      throw named(error);
+      const failed = named(error);
+      if (failed instanceof ProviderError) failed.attempts = attempts;
+      throw failed;
     }
   }
 
-  private async *answered(request: TurnRequest): AsyncGenerator<ProviderEvent> {
+  private async *answered(request: TurnRequest, attempts: ModelAttempt[]): AsyncGenerator<ProviderEvent> {
     if (request.emit !== undefined || request.live !== true) {
-      const turn = request.emit === undefined ? await this.ask(request) : await this.emit(request, request.emit);
+      const turn = await recording.run(attempts, () => (request.emit === undefined ? this.ask(request) : this.emit(request, request.emit)));
       if (turn.content !== "") yield { type: "text_delta", text: turn.content };
-      yield* this.ended(turn);
+      // Whole, after the answer: the run keeps it; a live reader was handed it as it came.
+      if (turn.reasoning !== undefined && request.live !== true) yield { type: "reasoning_delta", text: turn.reasoning };
+      yield* this.ended(turn, attempts);
       return;
     }
     const heard: ProviderEvent[] = [];
     let wake = (): void => {};
     let over = false;
-    const asked = this.ask(request, (piece) => {
+    const asked = recording.run(attempts, () => this.ask(request, (piece) => {
       heard.push(piece);
       wake();
-    }).finally(() => {
+    })).finally(() => {
       over = true;
       wake();
     });
@@ -295,11 +303,11 @@ class OpenAiSurface implements Provider {
         wake = resolve;
       });
     }
-    yield* this.ended(await asked);
+    yield* this.ended(await asked, attempts);
   }
 
-  private *ended(turn: Turn): Generator<ProviderEvent> {
-    yield { type: "usage", tokens: turn.tokens };
+  private *ended(turn: Turn, attempts: ModelAttempt[]): Generator<ProviderEvent> {
+    yield { type: "usage", tokens: turn.tokens, attempts };
     for (const call of turn.tool_calls) yield { type: "tool_call", call };
   }
 
@@ -363,7 +371,7 @@ class OpenAiSurface implements Provider {
     if ((emitModes.get(mode) ?? "schema") === "schema") {
       try {
         const format = { type: "json_schema" as const, json_schema: { name: "emission", strict: false, schema } };
-        const turn = spend.count(turnOf(await this.call({ model: this.wire_model, messages, response_format: format }, request.signal)));
+        const turn = spend.count(turnOf(await this.call({ model: this.wire_model, messages, response_format: format }, request.signal, undefined, "schema")));
         // A gateway that drops response_format answers 200 with an object of the model's
         // own invention, so fall through to the tool, whose parameters it does forward.
         if (honours(turn.content, schema)) return turn;
@@ -383,19 +391,25 @@ class OpenAiSurface implements Provider {
     // Neither wire carried it, so the schema goes in the prompt, which asks nothing of
     // the gateway. What comes back is JSON the caller already parses and corrects.
     const asked = [...messages, { role: "user" as const, content: prompted(schema) }];
-    const turn = spend.count(turnOf(await this.call({ model: this.wire_model, messages: asked }, request.signal)));
+    const turn = spend.count(turnOf(await this.call({ model: this.wire_model, messages: asked }, request.signal, undefined, "prompt")));
     if (turn.content !== "" || turn.tool_calls.length === 0) return turn;
 
     // No tools were offered and it called one anyway: a provider that finds a name in
-    // the transcript reaches for it rather than answering. Correct it, as viaTool does.
-    return spend.count(
+    // the transcript reaches for it rather than answering. A call whose arguments are
+    // the answer is taken as it; anything else is corrected, as viaTool does.
+    const carried = answeredBy(turn, schema);
+    if (carried !== undefined) return carried;
+    const fixed = spend.count(
       turnOf(
         await this.call(
           { model: this.wire_model, messages: [...asked, { role: "user", content: instead(turn) }] },
           request.signal,
+          undefined,
+          "prompt",
         ),
       ),
     );
+    return (fixed.content === "" ? answeredBy(fixed, schema) : undefined) ?? fixed;
   }
 
   // The emission carried by a forced tool call, or null when this wire cannot carry it.
@@ -406,7 +420,7 @@ class OpenAiSurface implements Provider {
     spend: Tally,
     signal?: AbortSignal,
   ): Promise<Turn | null> {
-    const emit = { name: EMIT_TOOL, description: "Emit your answer.", parameters: schema };
+    const emit = { name: EMIT_TOOL, description: described("Emit your answer.", schema), parameters: schema };
     const forced = {
       model: this.wire_model,
       messages,
@@ -416,7 +430,7 @@ class OpenAiSurface implements Provider {
 
     let turn: Turn;
     try {
-      turn = spend.count(turnOf(await this.call(forced, signal)));
+      turn = spend.count(turnOf(await this.call(forced, signal, undefined, "tool")));
     } catch (error) {
       // Only a refusal: returning null claims this wire never works here, which a local
       // fault (no status) and a ceiling ("not now") do not establish.
@@ -428,6 +442,8 @@ class OpenAiSurface implements Provider {
     // the loop validates one shape whichever mode produced it.
     const emitted = emissionOf(turn);
     if (emitted !== undefined) return { ...turn, content: emitted, tool_calls: [] };
+    const carried = answeredBy(turn, schema);
+    if (carried !== undefined) return carried;
 
     // Asked for the emission and handed a call to something else: a provider that does
     // not enforce tool_choice reaches for a name out of the transcript. Say so plainly.
@@ -436,32 +452,50 @@ class OpenAiSurface implements Provider {
         await this.call(
           { ...forced, messages: [...messages, { role: "user", content: instead(turn, `Call ${EMIT_TOOL} with your final answer, and call nothing else.`) }] },
           signal,
+          undefined,
+          "tool",
         ),
       ),
     );
     const second = emissionOf(corrected);
-    return second === undefined ? null : { ...corrected, content: second, tool_calls: [] };
+    return second === undefined ? (answeredBy(corrected, schema) ?? null) : { ...corrected, content: second, tool_calls: [] };
   }
 
   // Streamed, and not for the deltas: a buffered completion is subject to the gateway's
   // non-streaming ceiling -- 30 seconds in Bifrost, returned as a 504.
-  private async call(body: Body, signal?: AbortSignal, heard?: Heard): Promise<OpenAI.Chat.ChatCompletion> {
+  // `mode` marks an emission's call on its chat span; asks and answers carry none.
+  private async call(body: Body, signal?: AbortSignal, heard?: Heard, mode?: EmitMode): Promise<OpenAI.Chat.ChatCompletion> {
     // Before the limiter, not only inside the request: a call still queued behind
     // a rate limit is the cheapest one to give up on.
     signal?.throwIfAborted();
     if (takesCacheMarker(this.provider_type, this.model)) body = { ...body, messages: cacheable(body.messages) };
+    try {
+      return await this.capped(body, signal, heard, mode);
+    } catch (error) {
+      if (signal?.aborted === true || !unparsedCall(error)) throw error;
+      // A reply the gateway could not read as a tool call is a bad turn, not a dead model: asked
+      // once more with a correction that rides only on this request. Failing again, it surfaces as before.
+      log.warn("model reply was not a readable tool call, asking again with a correction", { model: this.wire_model });
+      const corrected = { ...body, messages: [...body.messages, { role: "user" as const, content: UNPARSED }] };
+      const response = await this.capped(corrected, signal, heard, mode);
+      const burned = error instanceof ProviderError ? error.tokens : ZERO_TOKENS;
+      return { ...response, usage: plus(response.usage, burned) };
+    }
+  }
+
+  private async capped(body: Body, signal?: AbortSignal, heard?: Heard, mode?: EmitMode): Promise<OpenAI.Chat.ChatCompletion> {
     const cap = outputCaps.get(this.model) ?? "max_tokens";
     try {
-      return await this.send(body, cap, signal, heard);
+      return await this.send(body, cap, signal, heard, mode);
     } catch (error) {
       const other = renamed(error, cap);
       if (other === null) throw error;
       outputCaps.set(this.model, other);
-      return await this.send(body, other, signal, heard);
+      return await this.send(body, other, signal, heard, mode);
     }
   }
 
-  private async send(body: Body, cap: OutputCap, signal?: AbortSignal, heard?: Heard): Promise<OpenAI.Chat.ChatCompletion> {
+  private async send(body: Body, cap: OutputCap, signal?: AbortSignal, heard?: Heard, mode?: EmitMode): Promise<OpenAI.Chat.ChatCompletion> {
     let wasted: TokenCounts = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
     // A cancel mid-retry still owes what the empty replies before it burned.
     const cancelled = (error: unknown): unknown => {
@@ -471,11 +505,12 @@ class OpenAiSurface implements Provider {
       return new ProviderError(error instanceof Error ? error.message : String(error), tokens);
     };
     for (let attempt = 0; ; attempt += 1) {
-      const { response, reported } = await this.sendOnce(body, cap, signal, heard).catch((error: unknown) => {
+      const { response, reported } = await this.sendOnce(body, cap, signal, heard, mode).catch((error: unknown) => {
         throw cancelled(error);
       });
       if (response.choices[0]?.finish_reason === "length" && !said(response)) {
         const spent = tokensOf(plus(response.usage, wasted));
+        spoiled("failed", "finish_reason=length with an empty reply");
         throw new OutputCapReached(
           `the model spent all ${maxOutputTokens()} output tokens before answering (finish_reason=length, empty reply) from ${this.wire_model}; ` +
             "reasoning tokens count against the cap -- raise AGENT_MAX_OUTPUT_TOKENS",
@@ -483,6 +518,7 @@ class OpenAiSurface implements Provider {
         );
       }
       if (!reported || !silent(response)) return { ...response, usage: plus(response.usage, wasted) };
+      spoiled("empty", "an empty reply");
       const spent = tokensOf(response.usage);
       wasted = { input: wasted.input + spent.input, output: wasted.output + spent.output, cache_read: 0, cache_write: 0 };
       const pause = silentPauses[attempt];
@@ -490,15 +526,29 @@ class OpenAiSurface implements Provider {
         throw new ModelSilent(`the model stopped answering: ${attempt + 1} empty replies in a row from ${this.wire_model}`, wasted);
       }
       log.warn("model returned an empty reply, asking again", { model: this.wire_model, attempt: attempt + 1, pause_ms: pause });
-      await pauseFor(pause, signal).catch((error: unknown) => {
+      await sleep(pause, signal).catch((error: unknown) => {
         throw cancelled(error);
       });
     }
   }
 
+  private async recorded<T>(request: () => Promise<T>): Promise<T> {
+    const begun = Date.now();
+    try {
+      const answered = await request();
+      attempted({ outcome: "ok", duration_ms: Date.now() - begun });
+      return answered;
+    } catch (error) {
+      const status = statusOf(error);
+      const message = (error instanceof Error ? error.message : String(error)).slice(0, 500);
+      attempted({ outcome: "failed", ...(status === undefined ? {} : { status }), message, duration_ms: Date.now() - begun });
+      throw error;
+    }
+  }
+
   // One request. `reported` says the gateway sent usage: a guessed usage cannot tell
   // an empty reply from one the stream lost.
-  private async sendOnce(body: Body, cap: OutputCap, signal?: AbortSignal, heard?: Heard): Promise<{ response: OpenAI.Chat.ChatCompletion; reported: boolean }> {
+  private async sendOnce(body: Body, cap: OutputCap, signal?: AbortSignal, heard?: Heard, mode?: EmitMode): Promise<{ response: OpenAI.Chat.ChatCompletion; reported: boolean }> {
     let reported = false;
     const ceiling = maxOutputTokens();
     const limit = cap === "max_tokens" ? { max_tokens: ceiling } : { max_completion_tokens: ceiling };
@@ -507,6 +557,7 @@ class OpenAiSurface implements Provider {
       "gen_ai.operation.name": "chat",
       "gen_ai.provider.name": this.provider_type,
       "gen_ai.request.model": this.wire_model,
+      ...(mode === undefined ? {} : { "vigil.emit.mode": mode }),
     };
     // Opened before the limiter, so time queued behind a rate limit is on the span.
     const response = await traced(`chat ${this.wire_model}`, attributes, async (span) => {
@@ -516,14 +567,16 @@ class OpenAiSurface implements Provider {
       capture(span, "gen_ai.input.messages", body.messages.slice(spoke + 1));
       // Assembled inside run() rather than after it, so the rate-limit slot is held
       // for the whole call and a mid-stream failure is retried like any other.
-      const response = await this.limiter.run(estimate, async () => {
+      // Each run of this closure is one request, retried or not: each is recorded as an attempt.
+      const response = await this.limiter.run(estimate, () => this.recorded(async () => {
         span.addEvent("admitted");
         // Per request, not the client's defaultHeaders: the client is shared by every
         // run, and a key changed in Settings has to reach the next call.
         const vk = await this.vk();
         const stream = await this.client.chat.completions.create(
           { ...limit, ...body, ...effortFields(this.provider_type, this.effort), stream: true, stream_options: { include_usage: true } },
-          { ...(signal ? { signal } : {}), ...(vk === null ? {} : { headers: { "x-bf-vk": vk } }) },
+          // traceparent from this chat span, so the gateway can join its record to it; {} untraced.
+          { ...(signal ? { signal } : {}), headers: { ...traceHeaders(), ...(vk === null ? {} : { "x-bf-vk": vk }) } },
         );
         if (!(Symbol.asyncIterator in stream)) {
           throw new ProviderError("the gateway answered a stream request with a whole completion");
@@ -551,7 +604,7 @@ class OpenAiSurface implements Provider {
         // is not one, but what it burned before the cut is still spend.
         if (signal?.aborted === true) throw new ProviderError(`the call was cancelled: ${String(signal.reason)}`, tokensOf(usage));
         return { ...response, usage };
-      }, signal);
+      }), signal);
       const tokens = tokensOf(response.usage);
       span.setAttributes({
         "gen_ai.response.model": response.model,
@@ -559,7 +612,8 @@ class OpenAiSurface implements Provider {
         "gen_ai.usage.input_tokens": tokens.input,
         "gen_ai.usage.output_tokens": tokens.output,
       });
-      capture(span, "gen_ai.output.messages", response.choices.map((choice) => choice.message));
+      // As before: the reasoning assemble() kept is the ledger's, not the trace's.
+      capture(span, "gen_ai.output.messages", response.choices.map(({ message }) => ({ ...message, reasoning: undefined })));
       return response;
     }, { kind: SpanKind.CLIENT });
     return { response, reported };
@@ -584,9 +638,22 @@ function instead(turn: Turn, ask = "Answer with the JSON object only, and call n
   return `You called ${called === "" ? "no function" : called}, which is not available here. ${ask}`;
 }
 
+const UNPARSED = "Your last reply could not be read as a tool call. Reply with exactly one tool call.";
+
 // The forced call's arguments, or undefined when the model called something else.
 function emissionOf(turn: Turn): string | undefined {
   return turn.tool_calls.find((call) => call.tool === EMIT_TOOL)?.args;
+}
+
+// A call to whatever tool, made where an answer was asked for, whose arguments already
+// are the answer: taken as it. Some parsers turn a tool named in the transcript into a
+// call even when none was offered. conform() in the run loop still validates it. A schema
+// with no required keys gives honours() nothing to test, so no call is taken under it.
+function answeredBy(turn: Turn, schema: Record<string, unknown>): Turn | undefined {
+  const required = schema["required"];
+  if (!Array.isArray(required) || required.length === 0) return undefined;
+  const call = turn.tool_calls.find((call) => call.args.trim() !== "" && honours(call.args, schema));
+  return call === undefined ? undefined : { ...turn, content: call.args, tool_calls: [] };
 }
 
 // Whether an emission looks like the schema's rather than the model's own. Shallow on
@@ -609,6 +676,7 @@ function honours(content: string, schema: Record<string, unknown>): boolean {
 async function assemble(stream: AsyncIterable<OpenAI.Chat.ChatCompletionChunk>, heard?: Heard): Promise<OpenAI.Chat.ChatCompletion> {
   const calls = new Map<number, OpenAI.Chat.ChatCompletionMessageFunctionToolCall>();
   let content = "";
+  let reasoning = "";
   let usage: OpenAI.CompletionUsage | undefined;
   let finish: OpenAI.Chat.ChatCompletion.Choice["finish_reason"] = "stop";
   let head: OpenAI.Chat.ChatCompletionChunk | undefined;
@@ -624,6 +692,7 @@ async function assemble(stream: AsyncIterable<OpenAI.Chat.ChatCompletionChunk>, 
     content += text;
     if (text !== "") heard?.({ type: "text_delta", text });
     const thought = reasoningOf(choice.delta);
+    reasoning += thought;
     if (thought !== "") heard?.({ type: "reasoning_delta", text: thought });
     for (const delta of choice.delta.tool_calls ?? []) {
       const held = calls.get(delta.index);
@@ -650,7 +719,8 @@ async function assemble(stream: AsyncIterable<OpenAI.Chat.ChatCompletionChunk>, 
         index: 0,
         finish_reason: finish,
         logprobs: null,
-        message: { role: "assistant", content, refusal: null, ...(tool_calls.length === 0 ? {} : { tool_calls }) },
+        // reasoning is not in the OpenAI schema; turnOf reads it back off the message.
+        message: { role: "assistant", content, refusal: null, ...(tool_calls.length === 0 ? {} : { tool_calls }), ...(reasoning === "" ? {} : { reasoning }) },
       },
     ],
     ...(usage === undefined ? {} : { usage }),
@@ -673,7 +743,13 @@ function turnOf(response: OpenAI.Chat.ChatCompletion): Turn {
   const tokens = tokensOf(response.usage);
   const message = response.choices[0]?.message;
   if (message === undefined) throw new ProviderError("the model returned no message", tokens);
-  return { content: textOf(message.content), tool_calls: callsOf(message.tool_calls), tokens };
+  const reasoning = (message as { reasoning?: unknown }).reasoning;
+  return {
+    content: textOf(message.content),
+    tool_calls: callsOf(message.tool_calls),
+    tokens,
+    ...(typeof reasoning === "string" && reasoning.trim() !== "" ? { reasoning } : {}),
+  };
 }
 
 // A reply to an answer round: what it says, whatever it asked for. Calls with nothing said is the
@@ -742,6 +818,58 @@ function wireCall(call: ToolCall): OpenAI.Chat.ChatCompletionMessageToolCall {
 function wireTools(tools: readonly ToolSchema[]): OpenAI.Chat.ChatCompletionTool[] {
   return tools.map((tool) => ({
     type: "function",
-    function: { name: tool.id, description: tool.description, parameters: tool.parameters },
+    function: { name: tool.id, description: described(tool.description, tool.parameters), parameters: tool.parameters },
   }));
+}
+
+// A tool's description with the parts of its schema a provider's renderer can drop spelled out:
+// allowed values, array items, nested fields, and which arguments are optional. gpt-oss on Ollama
+// renders tools as TypeScript signatures that keep only top-level names and primitive types, and
+// comments out only a description's first line, so this stays on one line.
+// Unchanged when the schema has nothing to add; the same schema always gives the same text.
+function described(description: string, schema: Record<string, unknown>): string {
+  const props = record(schema["properties"]);
+  if (props === undefined) return description;
+  const required = new Set(Array.isArray(schema["required"]) ? schema["required"] : []);
+  const parts = Object.entries(props).flatMap(([name, value]) => {
+    const prop = record(value) ?? {};
+    // A required primitive with no allowed values already renders whole.
+    const dropped = !required.has(name) || "enum" in prop || "const" in prop || prop["type"] === "array" || record(prop["properties"]) !== undefined;
+    return dropped ? [`${name}${required.has(name) ? "" : "?"}: ${shape(prop)}`] : [];
+  });
+  return parts.length === 0 ? description : `${description} Arguments (? marks optional): ${parts.join("; ")}.`;
+}
+
+// The schema as a TypeScript-like type. Top-level descriptions survive the renderer, so only a
+// nested field's goes in, as a comment.
+function shape(schema: Record<string, unknown>): string {
+  if ("const" in schema) return JSON.stringify(schema["const"]);
+  if (Array.isArray(schema["enum"])) return schema["enum"].map((value) => JSON.stringify(value)).join(" | ");
+  const props = record(schema["properties"]);
+  if (props !== undefined) {
+    const required = new Set(Array.isArray(schema["required"]) ? schema["required"] : []);
+    const fields = Object.entries(props).map(([name, value]) => {
+      const prop = record(value) ?? {};
+      const note = typeof prop["description"] === "string" ? ` /* ${firstSentence(prop["description"])} */` : "";
+      return `${name}${required.has(name) ? "" : "?"}: ${shape(prop)}${note}`;
+    });
+    return `{ ${fields.join(", ")} }`;
+  }
+  const items = record(schema["items"]);
+  if (items !== undefined) {
+    const item = shape(items);
+    return item.includes(" | ") && !item.startsWith("{") ? `(${item})[]` : `${item}[]`;
+  }
+  const type = schema["type"];
+  return Array.isArray(type) ? type.join(" | ") : typeof type === "string" ? type : "any";
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+function firstSentence(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  const end = flat.search(/[.!?](\s|$)/);
+  return end === -1 ? flat : flat.slice(0, end + 1);
 }

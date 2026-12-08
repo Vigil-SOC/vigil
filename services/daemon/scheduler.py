@@ -64,7 +64,11 @@ class ScheduledTask:
     name: str
     func: Callable
     interval: int  # seconds
-    last_run: Optional[datetime] = None
+    last_run: Optional[datetime] = None  # last success
+    consecutive_failures: int = 0
+    last_error: Optional[str] = None  # exception class name, never the message
+    # Backoff after a failure; kept apart from last_run so the restored clocks hold.
+    retry_at: Optional[datetime] = None
 
 
 class TaskScheduler:
@@ -89,10 +93,13 @@ class TaskScheduler:
             "probes_scored": 0,
             "cleanups_run": 0,
             "errors": 0,
+            "tasks": {},
         }
 
         # Register default tasks
         self._register_default_tasks()
+        for task in self._tasks:
+            self._note_task(task)
 
     def _register_default_tasks(self):
         """Register default scheduled tasks."""
@@ -200,6 +207,14 @@ class TaskScheduler:
                 )
             )
 
+    def _note_task(self, task: ScheduledTask) -> None:
+        """Publish the task's state on /status (a fresh dict, never mutated)."""
+        self.stats["tasks"][task.name] = {
+            "consecutive_failures": task.consecutive_failures,
+            "last_success": task.last_run.isoformat() if task.last_run else None,
+            "last_error": task.last_error,
+        }
+
     def set_processor_queue(self, queue: asyncio.Queue):
         """Set the processor's input queue that probe sweeps inject onto."""
         self._processor_queue = queue
@@ -233,6 +248,7 @@ class TaskScheduler:
                 task.last_run = await asyncio.to_thread(
                     _last_scheduled_at, queued[task.name]
                 )
+                self._note_task(task)
 
         # Main scheduling loop. A task that blocks holds the counter.
         while not shutdown_event.is_set():
@@ -241,21 +257,35 @@ class TaskScheduler:
             now = utcnow()
 
             for task in self._tasks:
-                # Check if task should run
-                should_run = (
-                    task.last_run is None
-                    or (now - task.last_run).total_seconds() >= task.interval
-                )
-
-                if should_run:
-                    try:
-                        logger.info(f"Running scheduled task: {task.name}")
-                        await task.func()
-                        task.last_run = now
-                        self.stats["tasks_run"] += 1
-                    except Exception as e:
-                        logger.error(f"Scheduled task {task.name} failed: {e}")
-                        self.stats["errors"] += 1
+                if task.retry_at is not None:
+                    should_run = now >= task.retry_at
+                else:
+                    should_run = (
+                        task.last_run is None
+                        or (now - task.last_run).total_seconds() >= task.interval
+                    )
+                if not should_run:
+                    continue
+                try:
+                    logger.info("Running scheduled task: %s", task.name)
+                    await task.func()
+                except Exception as e:
+                    task.consecutive_failures += 1
+                    task.last_error = type(e).__name__
+                    # 60 s, 120 s, 240 s ... capped at the task's own interval.
+                    delay = min(
+                        60 * 2 ** min(task.consecutive_failures - 1, 20), task.interval
+                    )
+                    task.retry_at = utcnow() + timedelta(seconds=delay)
+                    logger.error("Scheduled task %s failed: %s", task.name, e)
+                    self.stats["errors"] += 1
+                else:
+                    task.last_run = now
+                    task.consecutive_failures = 0
+                    task.last_error = None
+                    task.retry_at = None
+                    self.stats["tasks_run"] += 1
+                self._note_task(task)
 
             # Check every minute
             try:
@@ -404,12 +434,19 @@ class TaskScheduler:
 
         facts = await asyncio.to_thread(entity_facts.sweep)
 
+        # Model call bodies past their 30 days; the rows and their facts stay.
+        from core.storage.call_bodies import expire_bodies
+
+        bodies = await asyncio.to_thread(expire_bodies)
+
         logger.info(
             "Cleanup complete: expired %d unanswered approvals, removed %d "
-            "episodic read log rows, removed %d entity facts",
+            "episodic read log rows, removed %d entity facts, cleared the "
+            "bodies of %d model calls",
             expired,
             reads,
             sum(facts.values()),
+            bodies,
         )
 
         return {
@@ -417,6 +454,7 @@ class TaskScheduler:
             "approvals_expired": expired,
             "read_log_removed": reads,
             "entity_facts_removed": facts,
+            "call_bodies_cleared": bodies,
         }
 
     async def _run_supervisory_check(self):

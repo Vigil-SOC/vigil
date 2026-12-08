@@ -28,11 +28,11 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from sqlalchemy import select
 
 from core.auth.principals import SYSTEM_PRINCIPAL_ID
-from core.detections.gaps import TECHNIQUE_ID
 from core.detections.reconstruction import answer_steps, normal_address
 from core.storage import config_service as config_store
 from core.storage.models import SystemConfig
 from core.storage.unit_of_work import unit_of_work
+from core.threat_intel.mitre_lookup import ATTACK_ID
 
 logger = logging.getLogger(__name__)
 
@@ -353,7 +353,7 @@ def refusal(emulation: Emulation, tool: str, args: Dict[str, Any]) -> Optional[s
             f"emulators act only toward: {', '.join(emulation.hosts)}"
         )
     technique = args.get("technique")
-    if technique is not None and not TECHNIQUE_ID.match(str(technique).strip()):
+    if technique is not None and not ATTACK_ID.match(str(technique).strip()):
         return (
             f"technique {technique!r} is not an ATT&CK technique id "
             "(e.g. T1003 or T1003.001)"

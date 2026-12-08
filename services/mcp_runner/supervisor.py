@@ -26,8 +26,15 @@ from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 
-from core.integrations.mcp.child_env import SECURITY_LAKE_SERVER, aws_pointer_env
+from core.integrations.mcp.child_env import (
+    KEY_FILE_DIR,
+    SECURITY_LAKE_SERVER,
+    aws_pointer_env,
+    key_file_name,
+    take_key_files,
+)
 from core.integrations.mcp.client import PersistentServerSession
+from services.mcp_runner import egress
 from services.mcp_runner.catalog import TMP_DIR, Catalog
 
 logger = logging.getLogger(__name__)
@@ -54,7 +61,7 @@ AWS_COPY_MAX_BYTES = 1 << 20
 # and a projected token lives at least 10 minutes).
 AWS_COPY_REFRESH_SECONDS = 60
 # Run as the server's uid: umask 077, then an atomic replace so botocore never
-# reads a half-written token.
+# reads a half-written token. Also writes a card's key file (key_file_vars).
 _WRITE_COPY = 'umask 077 && mkdir -p "${1%/*}" && cat > "$1.tmp" && mv -f "$1.tmp" "$1"'
 
 
@@ -246,6 +253,9 @@ class Supervisor:
                 )
                 self.children[name] = child
                 return "failed", child
+            # Re-resolve the egress allow list: a profile service started
+            # after the runner (elasticsearch) has an address now.
+            await anyio.to_thread.run_sync(egress.refresh)
             child = Child(name, dict(env), self.uids.get(entry, os.getuid()), of)
             self.children[name] = child
             assert self._tg is not None
@@ -289,28 +299,53 @@ class Supervisor:
         if not self.switch_uid:
             (home / TMP_DIR).mkdir(parents=True, exist_ok=True)
             return home
-        done = subprocess.run(
-            [
+        self._as_child(
+            child,
+            ["/bin/mkdir", "-p", "-m", "0700", str(home), str(home / TMP_DIR)],
+        )
+        return home
+
+    def _as_child(self, child: Child, argv: list, data: bytes = b"") -> None:
+        """Run ``argv`` as the child's uid (this process's when not switching);
+        OSError with its stderr when it fails."""
+        if self.switch_uid:
+            argv = [
                 SETPRIV,
                 f"--reuid={child.uid}",
                 f"--regid={child.uid}",
                 "--clear-groups",
                 "--inh-caps=-all",
                 "--",
-                "/bin/mkdir",
-                "-p",
-                "-m",
-                "0700",
-                str(home),
-                str(home / TMP_DIR),
-            ],
+                *argv,
+            ]
+        done = subprocess.run(
+            argv,
+            input=data,
             env={"PATH": "/usr/bin:/bin"},
             capture_output=True,
             timeout=10,
         )
         if done.returncode != 0:
             raise OSError(done.stderr.decode("utf-8", "replace").strip())
-        return home
+
+    def _key_files(self, child: Child, home: Path, env: Dict[str, str]) -> None:
+        """A card's key (a file field) leaves ``env`` for a 0600 file in the
+        child's HOME, written once per spawn: a new key arrives by restart.
+        With none saved, a file left from before is removed."""
+        for pointer, value in take_key_files(env, child.name).items():
+            dst = str(home / KEY_FILE_DIR / key_file_name(child.name, pointer))
+            if value:
+                self._as_child(
+                    child, ["/bin/sh", "-c", _WRITE_COPY, "sh", dst], value.encode()
+                )
+                env[pointer] = dst
+                continue
+            try:
+                self._as_child(child, ["/bin/rm", "-f", dst])
+            except (OSError, subprocess.SubprocessError) as exc:
+                logger.warning(
+                    "MCP server %s: cannot remove %s (%s)", child.name, dst, exc
+                )
 
     def _params(self, child: Child) -> StdioServerParameters:
         home = self._home(child)
@@ -327,6 +362,7 @@ class Supervisor:
                     dst = str(home / AWS_COPY_DIR / var.lower())
                     child.copies[var] = [src, dst, None]
                     launch.env[var] = dst
+        self._key_files(child, home, launch.env)
         if self.switch_uid:
             args = [
                 f"--reuid={child.uid}",
@@ -357,34 +393,14 @@ class Supervisor:
             if digest == last:
                 continue
             try:
-                done = subprocess.run(
-                    [
-                        SETPRIV,
-                        f"--reuid={child.uid}",
-                        f"--regid={child.uid}",
-                        "--clear-groups",
-                        "--inh-caps=-all",
-                        "--",
-                        "/bin/sh",
-                        "-c",
-                        _WRITE_COPY,
-                        "sh",
-                        dst,
-                    ],
-                    input=data,
-                    env={"PATH": "/usr/bin:/bin"},
-                    capture_output=True,
-                    timeout=10,
-                )
-                error = done.stderr.decode("utf-8", "replace").strip()
+                self._as_child(child, ["/bin/sh", "-c", _WRITE_COPY, "sh", dst], data)
             except (OSError, subprocess.SubprocessError) as exc:
-                done, error = None, type(exc).__name__
-            if done is not None and done.returncode == 0:
-                entry[2] = digest
-            else:
+                error = str(exc) if type(exc) is OSError else type(exc).__name__
                 logger.warning(
                     "MCP server %s: copying %s failed: %s", child.name, src, error
                 )
+            else:
+                entry[2] = digest
 
     async def _refresh_copies(self, child: Child) -> None:
         while True:

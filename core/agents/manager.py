@@ -51,6 +51,9 @@ def profile_from_manifest(
         ),
         recommended_tools=needs,
         manifest=text if row["id"].startswith(CUSTOM_AGENT_ID_PREFIX) else None,
+        version=(
+            row.get("version") if row["id"].startswith(CUSTOM_AGENT_ID_PREFIX) else None
+        ),
     )
 
 

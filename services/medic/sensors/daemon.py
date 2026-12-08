@@ -27,6 +27,10 @@ because that route loads every investigation twice. The orchestrator's
 counters come from the daemon's `/status` only: the route's `stats` are the API
 process's own orchestrator.
 
+`daemon_status.scheduler` carries `tasks_run` and a `consecutive_failures` gauge
+per registered task (label `task`, from `scheduler.tasks`); it goes back to 0 on
+the task's next success. `errors` and any count across tasks aren't emitted.
+
 `queue_depth` is the processor's input queue (`qsize`, a gauge; it goes down).
 `federation`, `llm_queue_depth` and `agent_runs_depth` aren't emitted: no rule
 reads them. Where the daemon reports `false`/`0` for a component it doesn't
@@ -193,6 +197,17 @@ def _orchestrator(part: Mapping[str, Any]) -> list[Value]:
     ]
 
 
+def _scheduler(part: Mapping[str, Any]) -> list[Value]:
+    values = [Value.counter("tasks_run", _int(part.get("tasks_run")))]
+    tasks = part.get("tasks")
+    if not isinstance(tasks, dict):
+        tasks = {}
+    for name, row in sorted(tasks.items()):
+        n = row.get("consecutive_failures") if isinstance(row, dict) else None
+        values.append(Value.gauge("consecutive_failures", _int(n), {"task": str(name)}))
+    return values
+
+
 def _vendors(part: Mapping[str, Any]) -> list[Value]:
     values = []
     for vendor, row in sorted(part.items()):
@@ -210,9 +225,7 @@ def _status(body: Mapping[str, Any]) -> dict[str, list[Value]]:
         "daemon_status.poller": _poller(_part(body, "poller")),
         "daemon_status.kafka": _kafka(_part(body, "kafka")),
         "daemon_status.processor": _processor(_part(body, "processor")),
-        "daemon_status.scheduler": [
-            Value.counter("tasks_run", _int(_part(body, "scheduler").get("tasks_run")))
-        ],
+        "daemon_status.scheduler": _scheduler(_part(body, "scheduler")),
         "daemon_status.orchestrator": _orchestrator(_part(body, "orchestrator")),
         "daemon_status.vendors": _vendors(_part(body, "vendors")),
     }

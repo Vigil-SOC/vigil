@@ -57,14 +57,13 @@ entries:
   # core/llm/bifrost/admin.py:180,238
   - {logger: core.llm.bifrost.admin, template: 'Bifrost: provider %s key stored but reports status=%s (%s)'}
   - {logger: core.llm.bifrost.admin, template: 'Bifrost: %s %s returned %s: %s'}
-  # services/worker/jobs.py:87,107-111,126,162,183
+  # services/worker/jobs.py (llm_call, _provider_spec, _dispatch)
   - {logger: services.worker.jobs, template: 'LLM budget spent (%s tier); AI calls are refused until it resets'}
   - {logger: services.worker.jobs, template: 'LLM budget spent (%s tier); AI calls are refused until it resets (still failing, %d failures)'}
   - {logger: services.worker.jobs, template: 'LLM budget available (%s tier)'}
   - {logger: services.worker.jobs, template: 'LLM budget available (%s tier); recovered after %d failures'}
   - {logger: services.worker.jobs, template: 'llm_call failed (returning error dict): %s'}
-  - {logger: services.worker.jobs, template: 'llm_call failed (returning error dict): Empty response (model=%s; ClaudeService returned None - is an API key configured?)'}
-  - {logger: services.worker.jobs, template: 'Provider %s not found; falling back to ClaudeService'}
+  - {logger: services.worker.jobs, template: 'llm_call refused: provider %s is missing or inactive'}
   # core/llm/target.py:71,82
   - {logger: core.llm.target, template: "Provider %s cannot serve its own default_model %s — sending it anyway; the gateway's error is the only signal left"}
   - {logger: core.llm.target, template: 'Provider %s cannot serve %s — falling back to %s'}

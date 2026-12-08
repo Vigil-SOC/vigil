@@ -115,7 +115,7 @@ def _get_recommendations(backend_info: dict) -> list:
 
 
 @router.get("/health")
-async def check_storage_health():
+def check_storage_health():
     """
     Perform health check on the storage backend.
 
@@ -130,8 +130,10 @@ async def check_storage_health():
         demo_mode = is_demo_mode()
 
         try:
-            findings = service.get_findings()
-            cases = service.get_cases()
+            # Counted in SQL: the row reads stop at their default limit, so
+            # their length under-reports a table larger than it.
+            findings_count = service.count_findings()
+            cases_count = service.get_cases_summary()["total"]
 
             if demo_mode:
                 backend = "demo"
@@ -144,8 +146,8 @@ async def check_storage_health():
                 "healthy": backend != "none",
                 "backend": backend,
                 "demo_mode": demo_mode,
-                "findings_count": len(findings),
-                "cases_count": len(cases),
+                "findings_count": findings_count,
+                "cases_count": cases_count,
                 "message": (
                     "Demo mode active with sample data"
                     if demo_mode

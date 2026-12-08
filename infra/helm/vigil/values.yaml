@@ -334,6 +334,25 @@ mcpRunner:
   # mounted read-only, and AWS_CONFIG_FILE pointing at it.
   extraVolumes: []
   extraVolumeMounts: []
+  # The runner's NetworkPolicy (mcp-runner-networkpolicy.yaml) renders whenever
+  # the runner does, whatever networkPolicies.enabled says: every server it
+  # starts shares its network, and must not reach Bifrost, the daemon or other
+  # in-cluster or private addresses. Egress is DNS and the internet outside the
+  # private, link-local and shared ranges (plus the EKS Pod Identity agent).
+  networkPolicy:
+    dns:
+      namespace: kube-system
+      podLabels:
+        k8s-app: kube-dns
+    # Pod, Service or node ranges outside RFC 1918 (e.g. a cluster on public or
+    # 100.64/10-adjacent addresses): blocked in addition to the built-in list.
+    exceptCidrs: []
+    exceptCidrs6: []
+    # NetworkPolicy egress rules appended as-is, for what an enabled server must
+    # reach on a private address: a SIEM, an egress proxy (HTTPS_PROXY), e.g.
+    #   - to: [{ipBlock: {cidr: 10.20.0.15/32}}]
+    #     ports: [{protocol: TCP, port: 8089}]
+    extraEgress: []
 
 # -----------------------------------------------------------------------------
 # Read-only case shell (#4199): the agent image's `node dist/shell.js`, behind
@@ -600,19 +619,29 @@ bifrost:
 #     events are not queued meanwhile. Set --timeout to cover it (default 5m).
 #     If the upgrade fails before a revision ran, the recorded scales come back
 #     and the previous release serves again. If it fails after, workloads stay
-#     at 0: restore your own database backup and run `helm rollback`.
-# Helm takes no Vigil backup. The acknowledgement below stands in for the
-# restore point, so both values are required on install and on every upgrade.
+#     at 0. With backups on, restore the restore point with Vigil's restore
+#     (docs/upgrading.md, "Restoring after a failed upgrade") and run
+#     `helm rollback`; with backups off, restore your own database backup first.
+# With backups on (backups.destination.repo, below) the apply Job takes a Vigil
+# restore point after the scale-down and before the revision runs, and the
+# post-install Job takes one before the schema is created; the id is in the Job log
+# (`restore point <id>`), and the failed-upgrade message repeats it.
+# No acknowledgement is needed then. A failed or timed-out snapshot
+# (backups.restorePointTimeoutSeconds) refuses the upgrade and the recorded
+# scales come back. With backups off the upgrade takes none: the acknowledgement
+# below stands in for it, and both values are required on install and on every
+# upgrade.
 upgrade:
   # false renders none of this: run `python -m core.upgrade` as the owner
   # yourself before app pods can start.
   enabled: true
   # This release's version (the chart appVersion; the backend image must be the
   # same version). A value left over from an earlier upgrade refuses, as does an
-  # empty one.
+  # empty one. Required with backups off.
   acknowledgeVersion: ""
   # Why you are upgrading without a Vigil restore point, e.g. "nightly RDS
-  # snapshot 2026-10-22". Recorded in history.jsonl. Required.
+  # snapshot 2026-10-22". Recorded in history.jsonl. Required with backups off.
+  # With backups on, a valid pair skips the restore point (the override).
   acknowledgeReason: ""
   # How long the stop waits for the release's pods to go before it gives up and
   # restores the scales it recorded.
@@ -629,6 +658,82 @@ upgrade:
     limits:
       cpu: 1000m
       memory: 1Gi
+
+# -----------------------------------------------------------------------------
+# Scheduled backups (core/backup)
+# -----------------------------------------------------------------------------
+# Off unless backups.destination.repo is set (no enabled flag): nothing renders,
+# and the last-backup gauge and the line in /api/storage stay absent, never zero.
+# Named, one pod runs `python -m core.backup run`: an encrypted restic snapshot
+# of the database, the erasure list and the state locations every
+# destination.intervalHours, verified before it counts (a snapshot that fails
+# verification is removed). Bifrost's data and .env are not in that pod: the
+# manifest records them as skipped. Your values file and Secrets are yours to keep.
+#
+# Needs a ReadWriteMany stateDirectory.volume (the erasure list and the status
+# file the API reads live there). The chart refuses to render on the default
+# emptyDir; it cannot tell a ReadWriteOnce claim apart, and that is not
+# supported for scheduled backups.
+#
+# Credentials are environment variables on that pod, not files. Put the
+# repository passphrase and every credential restic needs in one Secret you
+# create (or External Secrets materialises), name it in existingSecret, and name
+# the keys below. Each key must be a valid environment variable name.
+#
+# The restore is a one-shot Job from docs/upgrading.md, not part of this chart; it
+# reads this block's repo, passphrase Secret and credentials, and the same claims.
+#
+# keep_last (keepLast) prunes local repositories only. On s3:, gs:, azure: and
+# other remote repositories retention is yours, set by bucket rules. A repository
+# on an in-cluster volume shares the cluster's failure.
+backups:
+  # The Secret holding the passphrase and the credentials. Required with repo.
+  existingSecret: ""
+  destination:
+    # Any restic repository: an absolute path in the pod (mount it with volume
+    # below; never under stateDirectory, which a snapshot copies), or s3:...,
+    # rest:..., sftp:... A repo that is not an absolute path counts as a network
+    # destination (see egress).
+    repo: ""
+    # A volume spec mounted at repo when it is a local path, like
+    # stateDirectory.volume, e.g. persistentVolumeClaim: {claimName: vigil-backups}.
+    # Unset, a local repo sits in the pod's own filesystem and is lost on restart.
+    volume: {}
+    name: ""                # default "default"
+    # Key in existingSecret holding the repository passphrase. Required with repo.
+    passphraseSecret: ""
+    # restic variable -> key in existingSecret that holds its value, e.g.
+    #   AWS_ACCESS_KEY_ID: AWS_ACCESS_KEY_ID
+    #   AWS_SECRET_ACCESS_KEY: AWS_SECRET_ACCESS_KEY
+    # RESTIC_PASSWORD* is refused here: use passphraseSecret.
+    env: {}
+    # Unset leaves Vigil's defaults (24 hours, keep 14).
+    intervalHours: null
+    keepLast: null
+  # With networkPolicies.enabled and a network destination, one rule is
+  # required here or the chart refuses to render. The scheduler's own egress is
+  # open (the -deny-all policy allows it); these are what the upgrade Jobs'
+  # restricted-egress policy takes, for the restore point and the restore. A local
+  # path needs none.
+  egress:
+    cidrs: []               # addresses outside the cluster (ipBlock)
+    ports: []               # TCP ports at those addresses, e.g. [443]
+    # An in-cluster destination: pods or namespaces by label, not ipBlock.
+    podSelector: {}
+    namespaceSelector: {}
+  # How long the restore point taken before an upgrade may run before it
+  # refuses and the recorded scales come back. For the upgrade Job to use; the
+  # scheduled snapshot ignores it.
+  restorePointTimeoutSeconds: 1800
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  nodeSelector: {}
+  tolerations: []
 
 # -----------------------------------------------------------------------------
 # Ingress
@@ -833,7 +938,9 @@ secrets:
   crowdstrikeClientSecret: ""
   elasticApiKey: ""
   elasticPassword: ""
+  # Cribl Stream: the password for CRIBL_AUTH_TYPE=local, the client secret for cloud.
   criblPassword: ""
+  criblClientSecret: ""
   darktraceWebhookSecret: ""
   vstrikeApiKey: ""
   vstrikeInboundApiKey: ""
@@ -987,8 +1094,6 @@ config:
   AWS_REGION: "us-east-1"
 
   # Daemon behaviour
-  DAEMON_SPLUNK_POLL_INTERVAL: "300"
-  DAEMON_CROWDSTRIKE_POLL_INTERVAL: "60"
   DAEMON_WEBHOOK_ENABLED: "true"
   DAEMON_WEBHOOK_PORT: "8081"
   DAEMON_AUTO_TRIAGE: "true"
@@ -1053,6 +1158,9 @@ config:
   # Agent-layer spans carry prompts, responses and tool I/O only when this is on.
   # They hold customer logs and IOCs, so leave it off outside development.
   VIGIL_OTEL_CAPTURE_CONTENT: "false"
+  # The site's trace viewer, with {run_id} where a run's id goes. Set, Watch run
+  # shows "Open trace" for each run. Empty shows nothing.
+  VIGIL_TRACE_LINK: ""
 
   # Kafka — disabled by default
   KAFKA_ENABLED: "false"
@@ -1312,13 +1420,17 @@ splunk:
   enabled: false
   image:
     repository: splunk/splunk
-    tag: "latest"
+    tag: "10.6.2"
     pullPolicy: IfNotPresent
   auth:
-    # Pre-created Secret with key SPLUNK_PASSWORD — overrides .password
+    # Pre-created Secret with key SPLUNK_PASSWORD — overrides .password.
+    # It may also hold SPLUNK_HEC_TOKEN (optional; unset = Splunk generates one).
+    # Set hecToken below only without this; with both the render fails. Editing
+    # your own Secret does not restart Splunk, as with every other existingSecret.
     existingSecret: ""
     password: "changeme123"
-  # Optional HEC token (empty = Splunk generates one)
+  # Optional HEC token (empty = Splunk generates one). Stored in the chart's
+  # Splunk Secret as SPLUNK_HEC_TOKEN; changing it restarts Splunk.
   hecToken: ""
   persistence:
     size: 50Gi
@@ -1335,7 +1447,7 @@ pgadmin:
   enabled: false
   image:
     repository: dpage/pgadmin4
-    tag: "latest"
+    tag: "9.19.0"
     pullPolicy: IfNotPresent
   auth:
     email: "admin@vigil.local"

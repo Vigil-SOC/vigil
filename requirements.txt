@@ -3,7 +3,7 @@
 # Core
 numpy>=2.5.5
 pyarrow>=26.0.0
-ijson>=3.5.1
+ijson>=3.6.0
 anthropic>=0.45.0
 # In-repo servers use the 2.x lowlevel Server(on_list_tools=..., on_call_tool=...)
 # surface. Cap below 3 so a 3.x drop does not repeat the 1.x→2.x break.
@@ -12,11 +12,11 @@ openai>=1.40.0
 # HTTP client for every integration client and MCP tool server. Arrives
 # transitively via anthropic/openai; pinned so we don't rely on someone
 # else's graph.
-httpx>=0.28.1
+httpx>=0.29.0
 # No longer used by any application code — only the scripts/ utilities.
 requests>=2.34.2
 urllib3>=2.8.0
-boto3>=1.44.12
+boto3>=1.44.13
 aiohttp>=3.14.5
 
 # Core declared transitive deps
@@ -27,12 +27,12 @@ PyYAML>=6.0.4
 # Web Backend
 # 0.129.0 is the first release with Depends(scope=...), which the per-request
 # unit-of-work boundary needs — see core/routing.py.
-fastapi>=0.162.0
+fastapi>=0.165.0
 # Swagger UI and ReDoc assets for /docs and /redoc, served from the image so
 # both work without a CDN. Only its static files are used.
 fastapi-offline==1.7.7
 uvicorn[standard]>=0.54.0
-python-multipart>=0.0.32
+python-multipart>=0.0.34
 email-validator>=2.4.0
 
 # Reads an attached PDF, image or Office file on this machine (Apache-2.0,
@@ -41,7 +41,7 @@ liteparse>=2.19.0
 
 # Database
 sqlalchemy>=2.1.8
-psycopg2-binary>=2.9.12
+psycopg2-binary>=2.9.13
 # Schema revisions (core/upgrade): runs SQL files, no autogenerate.
 alembic>=1.20.1
 
@@ -67,9 +67,9 @@ socksio>=1.0.0
 uv>=0.13.10
 
 # Authentication
-bcrypt>=5.0.0
+bcrypt>=5.1.0
 pyjwt>=2.15.1
-pyotp>=2.10.0
+pyotp>=2.12.4
 cryptography>=50.0.2
 # Security keys (WebAuthn): BSD-3-Clause, server side only.
 webauthn>=3.0.1
@@ -92,7 +92,7 @@ redis>=5.0.0
 bullmq==2.15.0
 
 # Kafka ingestion (optional; only used when KAFKA_ENABLED=true)
-aiokafka>=0.14.0
+aiokafka>=0.15.0
 
 # TAXII threat-intel feed ingestion for the Cloudforce One integration.
 taxii2-client>=2.3.0
@@ -104,7 +104,7 @@ prometheus-client>=0.19.0
 # OpenTelemetry
 opentelemetry-api>=1.45.1
 opentelemetry-sdk>=1.45.1
-opentelemetry-exporter-otlp-proto-grpc>=1.45.1
+opentelemetry-exporter-otlp-proto-grpc>=1.45.2
 opentelemetry-exporter-otlp-proto-http>=1.45.1
 opentelemetry-exporter-prometheus>=0.66b1
 opentelemetry-instrumentation-fastapi>=0.66b1

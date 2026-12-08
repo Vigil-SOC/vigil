@@ -27,7 +27,9 @@ from __future__ import annotations
 import logging
 import os
 import re
-from typing import Dict
+import tempfile
+from pathlib import Path
+from typing import Dict, List
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +104,6 @@ _IN_REPO_VARS = (
     "POSTGRES_PORT",
     "POSTGRES_DB",
     "POSTGRES_USER",
-    "POSTGRES_PASSWORD",
     "POSTGRES_SSL_MODE",
     "DEV_MODE",
     "SECRETS_BACKEND",
@@ -148,6 +149,62 @@ def aws_pointer_env(server_name: str) -> Dict[str, str]:
     }
 
 
+# Under VIGIL_DIR for a stdio child; under the runner, inside the child's HOME.
+KEY_FILE_DIR = "mcp-keys"
+
+
+def key_file_vars(server_name: str) -> Dict[str, List[str]]:
+    """Each pointer a file field of ``server_name`` sets (``IntegrationField.file_env``)
+    -> the env names its value arrives under: the descriptor's own, and an
+    instance's (#5353) beside its base's."""
+    from core.integrations._base.descriptor import get_descriptor, iter_descriptors
+    from core.integrations.integration_bridge_service import base_of, instance_keys
+    from core.integrations.integration_secrets import env_var_for
+
+    base = base_of(server_name)
+    if base:
+        descriptors, own = [get_descriptor(base)], instance_keys(server_name)
+    else:
+        descriptors = [
+            d for d in iter_descriptors() if server_name in d.mcp_server_names
+        ]
+        own = {}
+    out: Dict[str, List[str]] = {}
+    for d in descriptors:
+        for f in d.fields if d else ():
+            if f.file_env:
+                names = out.setdefault(f.file_env, [])
+                names += [n for n in (own.get(f.name), env_var_for(d.id, f.name)) if n]
+    return out
+
+
+def take_key_files(env: Dict[str, str], server_name: str) -> Dict[str, str]:
+    """Pop every file field's value off ``env``: pointer -> value ("" when unset).
+    The child never sees the value itself, only the pointer to its file."""
+    return {
+        pointer: next((v for v in (env.pop(n, "") for n in list(names)) if v), "")
+        for pointer, names in key_file_vars(server_name).items()
+    }
+
+
+def key_file_name(server_name: str, pointer: str) -> str:
+    # Per server, so each instance has its own file.
+    return f"{server_name}.{pointer.lower()}.json"
+
+
+def _write_key_file(path: Path, value: str) -> None:
+    # mkstemp is 0600 and unique: the API workers and the daemon may write at once.
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(value)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 _IN_REPO_ARG = re.compile(r"core/integrations/[^/]+/tool\.py")
 
 
@@ -159,7 +216,9 @@ def stdio_env(server, project_root: str) -> Dict[str, str]:
     child needs: ``VIGIL_DIR`` (it shares the backend's state directory), the
     package launchers' settings, for in-repo servers the database and
     secret-store variables, for ``gcp-*`` / ``aws-security`` the credential
-    file locations, and for ``amazon-security-lake`` its AWS credential pointers. Each extra is passed only when set in the backend. Anything
+    file locations, for ``amazon-security-lake`` its AWS credential pointers,
+    and a file field's value (``key_file_vars``) as a 0600 file under
+    ``VIGIL_DIR``. Each extra is passed only when set in the backend. Anything
     else in the backend's environment, raw cloud keys included, stays there.
     """
     from core.config import vigil_path
@@ -196,6 +255,23 @@ def stdio_env(server, project_root: str) -> Dict[str, str]:
     for name in extra:
         if value := os.environ.get(name):  # noqa: ENV001 - MCP child process env
             env.setdefault(name, value)
+    if any(_IN_REPO_ARG.fullmatch(arg) for arg in server.args):
+        # The child reads the password the way this process does: the file's
+        # pointer when it came from there, never the value.
+        from core.storage.connection import postgres_password_file
+
+        if pointer := postgres_password_file():
+            env.setdefault("POSTGRES_PASSWORD_FILE", pointer)
+        elif value := os.environ.get("POSTGRES_PASSWORD"):  # noqa: ENV001 - MCP child
+            env.setdefault("POSTGRES_PASSWORD", value)
     for name, value in aws_pointer_env(launched).items():
         env.setdefault(name, value)
+    # A saved key file wins over the backend's pointer; none leaves that as it is.
+    for pointer, value in take_key_files(env, server.name).items():
+        path = vigil_path() / KEY_FILE_DIR / key_file_name(server.name, pointer)
+        if value:
+            _write_key_file(path, value)
+            env[pointer] = str(path)
+        else:
+            path.unlink(missing_ok=True)
     return env

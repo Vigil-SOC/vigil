@@ -59,6 +59,7 @@ from core.memory.recall_contract import (
 )
 from core.memory.source_tier import InvestigationKind as TierKind
 from core.memory.source_tier import SourceTier, resolve_source_tier
+from core.storage.entity_context import context_candidates
 from core.storage.models import (
     Case,
     CaseClosureInfo,
@@ -81,7 +82,9 @@ logger = logging.getLogger(__name__)
 # 2: IOC type aliases folded (#4160).
 # 3: POSIX process paths and URL paths keep their case (#4542).
 # 4: coverage entries, one per IOC key, uncapped (#5293).
-CASE_DISTIL_MAPPING_VERSION = 4
+# 5: subjects also take the ``agent:`` keys of the Case's Findings, so a closure
+#    on an undeclared agent is recalled on the agent's key (#5661).
+CASE_DISTIL_MAPPING_VERSION = 5
 
 # A closure's outcome as coverage reads it. Not ``CLOSURE_OUTCOMES``: a false
 # positive is a disproven check here, and duplicate checked nothing.
@@ -272,8 +275,31 @@ def _ioc_keys(session: Session, case_id: str) -> List[Tuple[str, bool]]:
     return list(keys.items())
 
 
-def _subjects(case_id: str, keys: List[Tuple[str, bool]]) -> List[str]:
-    """The entities the Case names, from its IOCs.
+def _agent_keys(session: Session, case_id: str) -> List[str]:
+    """The ``agent:`` keys the Case's Findings name in their entity context.
+
+    That type only; why it is exempt from ADR 0016 is stated on ``_subjects``.
+    """
+    contexts = (
+        session.query(Finding.entity_context)
+        .join(case_findings, case_findings.c.finding_id == Finding.finding_id)
+        .filter(case_findings.c.case_id == case_id)
+        .order_by(Finding.finding_id)
+        .all()
+    )
+    keys = (
+        entity_key(kind, value)
+        for (context,) in contexts
+        for kind, value, _ in context_candidates({"entity_context": context})
+        if kind == "agent"
+    )
+    return list(dict.fromkeys(k for k in keys if k))
+
+
+def _subjects(
+    case_id: str, keys: List[Tuple[str, bool]], agents: Sequence[str] = ()
+) -> List[str]:
+    """The entities the Case names, from its IOCs and its Findings' agents.
 
     Not from the title. ADR 0016 draws a Verdict's subjects from its Hypothesis
     statement, extracted with the harness's typed extractor -- which is
@@ -295,21 +321,30 @@ def _subjects(case_id: str, keys: List[Tuple[str, bool]]) -> List[str]:
     they arrive only from an analyst using the console's IOC form or an agent
     calling ``add_case_ioc``, and across the live estate the table is empty. So
     an ordinary Case names no subjects today and its Verdict is reachable only
-    by narrative recall, exactly as #731's hunt Verdicts are. This is not an
-    argument for the alternatives -- extracting a Case title yields nothing
-    either, and scooping ``Finding.entity_context`` across a Case's Findings
-    yields the shared infrastructure ADR 0016 exists to keep off a Verdict. How
-    a Case names its subjects is an open question with its own issue; this is
-    the half of it that is decided, and it is right whenever the IOCs exist.
+    by narrative recall, exactly as #731's hunt Verdicts are. Extracting a Case
+    title yields nothing either, and scooping ``Finding.entity_context`` across
+    a Case's Findings yields the shared infrastructure ADR 0016 exists to keep
+    off a Verdict -- for every type but one.
+
+    **The exception is ``agent:``** (#5661), the only type taken from the
+    Findings. ADR 0016's objection is to the hosts, addresses and users every
+    Finding touches landing on a Verdict. An ``agent:`` key has two writers, the
+    hunt Distil's undeclared-agent Finding and a LogLM finding naming an agent,
+    and each names the agent the Finding is about, so no shared infrastructure
+    arrives this way. That is what lets a Case closed on an undeclared agent be
+    recalled on the agent's key. How a Case names its other subjects is an open
+    question with its own issue.
     """
-    if len(keys) > VERDICT_SUBJECT_CAP:
+    # Agents first: the cap must not drop the key such a Case is about.
+    subjects = list(dict.fromkeys(list(agents) + [key for key, _ in keys]))
+    if len(subjects) > VERDICT_SUBJECT_CAP:
         logger.warning(
             "Case Distil: %s names %s entities, keeping the first %s (ADR 0016)",
             case_id,
-            len(keys),
+            len(subjects),
             VERDICT_SUBJECT_CAP,
         )
-    return [key for key, _ in keys[:VERDICT_SUBJECT_CAP]]
+    return subjects[:VERDICT_SUBJECT_CAP]
 
 
 def _coverage_rows(
@@ -497,7 +532,7 @@ def write_case_distil(session: Session, case_id: str) -> Dict[str, int]:
             statement=bounded_prose(closed.case.title or ""),
             outcome=outcome.value,
             rationale=bounded_prose(_rationale(closed.closure)),
-            subject_entities=_subjects(case_id, keys),
+            subject_entities=_subjects(case_id, keys, _agent_keys(session, case_id)),
             # A Case's evidence is its Findings, which are our own telemetry,
             # and a Case with none stands on an analyst's assertion. Neither is
             # adversary-authored, which is the thing this flag exists to mark.

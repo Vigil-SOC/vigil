@@ -1,0 +1,42 @@
+# Preferred role names for `roles` in site/*.md (#5839), taken from MITRE
+# D3FEND artifact classes (D3FEND 1.6.0), each with its class identifier.
+# A name outside this list is accepted; a shipped name gains its identifier
+# on Declared rows. Names and identifiers only.
+roles:
+  # Servers
+  - {name: FileServer, d3fend: "d3f:FileServer"}
+  - {name: AuthenticationServer, d3fend: "d3f:AuthenticationServer"}
+  - {name: DirectoryService, d3fend: "d3f:DirectoryService"}
+  - {name: DatabaseServer, d3fend: "d3f:DatabaseServer"}
+  - {name: MailServer, d3fend: "d3f:MailServer"}
+  - {name: WebServer, d3fend: "d3f:WebServer"}
+  - {name: WebApplicationServer, d3fend: "d3f:WebApplicationServer"}
+  - {name: DNSServer, d3fend: "d3f:DNSServer"}
+  - {name: DHCPServer, d3fend: "d3f:DHCPServer"}
+  - {name: NetworkTimeServer, d3fend: "d3f:NetworkTimeServer"}
+  - {name: PrintServer, d3fend: "d3f:PrintServer"}
+  - {name: ProxyServer, d3fend: "d3f:ProxyServer"}
+  - {name: VPNServer, d3fend: "d3f:VPNServer"}
+  - {name: OrchestrationServer, d3fend: "d3f:OrchestrationServer"}
+  - {name: Server, d3fend: "d3f:Server"}
+  # Endpoints
+  - {name: ClientComputer, d3fend: "d3f:ClientComputer"}
+  - {name: DesktopComputer, d3fend: "d3f:DesktopComputer"}
+  - {name: LaptopComputer, d3fend: "d3f:LaptopComputer"}
+  # Operational technology
+  - {name: OTController, d3fend: "d3f:OTController"}
+  - {name: OTEngineeringWorkstation, d3fend: "d3f:OTEngineeringWorkstation"}
+  - {name: OTHumanMachineInterface, d3fend: "d3f:OTHumanMachineInterface"}
+  - {name: OTSensor, d3fend: "d3f:OTSensor"}
+  - {name: OTActuator, d3fend: "d3f:OTActuator"}
+  # Network
+  - {name: Router, d3fend: "d3f:Router"}
+  - {name: Switch, d3fend: "d3f:Switch"}
+  - {name: Firewall, d3fend: "d3f:Firewall"}
+  - {name: IntrusionDetectionSystem, d3fend: "d3f:IntrusionDetectionSystem"}
+  # Accounts
+  - {name: ServiceAccount, d3fend: "d3f:ServiceAccount"}
+  - {name: PrivilegedUserAccount, d3fend: "d3f:PrivilegedUserAccount"}
+  - {name: DomainUserAccount, d3fend: "d3f:DomainUserAccount"}
+  - {name: LocalUserAccount, d3fend: "d3f:LocalUserAccount"}
+  - {name: CloudUserAccount, d3fend: "d3f:CloudUserAccount"}

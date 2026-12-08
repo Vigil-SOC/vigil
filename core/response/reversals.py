@@ -13,7 +13,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Iterable, Optional
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from core.integrations.bindings import ever_carries
 from core.response.containment import CEILING_APPROVER
@@ -22,6 +22,7 @@ from core.response.proposal_targets import (
     DONE_STATE,
     TARGET_RULES,
     UNDONE_STATE,
+    _agent,
     _domain,
     _host,
     _ip,
@@ -62,20 +63,22 @@ def note_key(kind: str, target: Optional[str]) -> Optional[str]:
     shape = TARGET_RULES.get(kind, (0, None))[1]
     if not t or shape is None:
         return None
-    if _is_ip(t) and shape in (_host, _ip):
-        kind_of_key = "ip"
+    if shape is _agent:
+        key = t  # already the agent's key, prefix included (#5815)
+    elif _is_ip(t) and shape in (_host, _ip):
+        key = f"ip:{t}"
     elif shape is _host:
-        kind_of_key = "host"
+        key = f"host:{t}"
     elif shape is _domain:
-        kind_of_key = "domain"
+        key = f"domain:{t}"
     elif shape is _user:
-        kind_of_key = "email" if _UPN.fullmatch(t) else "user"
+        key = f"{'email' if _UPN.fullmatch(t) else 'user'}:{t}"
     else:
         return None
     from core.memory.notes import NoteError, entity_key_of
 
     try:
-        return entity_key_of(f"{kind_of_key}:{t}")
+        return entity_key_of(key)
     except NoteError:
         return None
 
@@ -185,7 +188,9 @@ def reversal_held(tool: str, values: Iterable[str]) -> Optional[str]:
     """Why an act a person reversed on this target is left for a person, or None.
 
     ``tool`` must be a containment act; ``values`` are the call's exact string
-    arguments. Rows that can't be read hold the act.
+    arguments. Rows that can't be read hold the act. A ``block_agent`` row also
+    counts on the identity it denied (its vendor ID), so another agent key
+    that resolves to the same identity is held too (#5815).
     """
     kind = _kind_of_act(tool)
     if kind is None:
@@ -195,6 +200,9 @@ def reversal_held(tool: str, values: Iterable[str]) -> Optional[str]:
         return None
     from core.storage.unit_of_work import unit_of_work
 
+    by_identity = kind == "block_agent"
+    vendor_id = ApprovalActionRow.execution_result["vendor_id"].astext
+    matched = ApprovalActionRow.target.in_(targets)
     try:
         with unit_of_work() as session:
             rows = (
@@ -202,7 +210,11 @@ def reversal_held(tool: str, values: Iterable[str]) -> Optional[str]:
                     select(ApprovalActionRow)
                     .where(
                         ApprovalActionRow.action_type == kind,
-                        ApprovalActionRow.target.in_(targets),
+                        (
+                            or_(matched, vendor_id.in_(targets))
+                            if by_identity
+                            else matched
+                        ),
                         ApprovalActionRow.approved_at >= utcnow() - HOLD,
                     )
                     .order_by(ApprovalActionRow.approved_at.asc())
@@ -212,7 +224,11 @@ def reversal_held(tool: str, values: Iterable[str]) -> Optional[str]:
             )
             by_target: dict[str, list] = {}
             for row in rows:
-                by_target.setdefault(row.target, []).append(row)
+                keys = {row.target}
+                if by_identity:
+                    keys.add(str((row.execution_result or {}).get("vendor_id") or ""))
+                for key in keys & set(targets):
+                    by_target.setdefault(key, []).append(row)
             for target in targets:
                 if held := _held_on(by_target.get(target, []), kind):
                     return held

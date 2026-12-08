@@ -8,6 +8,7 @@ Machine reads stay on the Defender for Endpoint API: Graph has no equivalent.
 
 import asyncio
 import logging
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -22,6 +23,7 @@ from core.integrations._base.config_gap import (
     report_config_gap,
 )
 from core.integrations._base.ids import FINDING_ID_MAX, fit_id, instance_prefix
+from core.integrations.kev_rows import retry_after
 from core.integrations.microsoft_defender.descriptor import MICROSOFT_DEFENDER
 from core.time import utcnow
 
@@ -46,6 +48,8 @@ _SENTINEL_SOURCE = "microsoftsentinel"
 MACHINE_PAGE = 10000
 _MACHINES_URL = "https://api.securitycenter.microsoft.com/api/machines"
 _MACHINES_SCOPE = "https://api.securitycenter.microsoft.com/.default"
+# Advanced hunting, under the same audience (#5918). Public cloud only.
+_ADVANCED_URL = "https://api.securitycenter.microsoft.com/api/advancedqueries/run"
 
 
 class MachineReadError(Exception):
@@ -55,12 +59,30 @@ class MachineReadError(Exception):
         super().__init__(kind)
         self.kind = kind
         self.status_code = status_code
+        # A 429's stated wait, for a caller that waits it out itself.
+        self.retry_after: Optional[float] = None
 
 
 def _push(bucket: List[str], value: Any) -> None:
     text = str(value).strip() if value else ""
     if text and text not in bucket:
         bucket.append(text)
+
+
+def _utc_iso(value: Any) -> Optional[str]:
+    """A Graph DateTimeOffset as UTC ISO-8601, or None when it does not parse."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    # Graph may send 7 fractional digits; fromisoformat takes at most 6.
+    text = re.sub(r"(\.\d{6})\d+", r"\1", text)
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat()
 
 
 def _odata_time(value: datetime) -> str:
@@ -225,6 +247,36 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
             raise MachineReadError("parse")
         self.machines_token = token
         return token
+
+    def advanced_query(self, query: str, timeout: float) -> List[Any]:
+        """The ``Results`` rows of one advanced-hunting query (#5918). Needs
+        AdvancedQuery.Read.All. Logs nothing from the body. Raises
+        ``MachineReadError``."""
+        token = self._machines_token(timeout)
+        try:
+            response = httpx.post(
+                _ADVANCED_URL,
+                headers={"Authorization": f"Bearer {token}"},
+                json={"Query": query},
+                timeout=timeout,
+                follow_redirects=_FOLLOW_REDIRECTS,
+            )
+        except httpx.TimeoutException as exc:
+            raise MachineReadError("timeout") from exc
+        except httpx.HTTPError as exc:
+            raise MachineReadError("unreachable") from exc
+        if response.status_code != 200:
+            error = MachineReadError("http", response.status_code)
+            error.retry_after = retry_after(response.headers)
+            raise error
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise MachineReadError("parse") from exc
+        rows = body.get("Results") if isinstance(body, dict) else None
+        if not isinstance(rows, list):
+            raise MachineReadError("parse")
+        return rows
 
     def count_machine_page(
         self, odata_filter: str, skip: int, timeout: float
@@ -504,6 +556,14 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
                 and alert["detectionSource"]
             ):
                 entity_context["detectionSource"] = alert["detectionSource"]
+            # When the activity happened; a scheduled detection may alert minutes later.
+            for graph_key, key in (
+                ("firstActivityDateTime", "first_activity_at"),
+                ("lastActivityDateTime", "last_activity_at"),
+            ):
+                at = _utc_iso(alert.get(graph_key))
+                if at:
+                    entity_context[key] = at
 
             return {
                 "finding_id": finding_id,

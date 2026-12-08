@@ -3,12 +3,15 @@
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/Vigil-SOC/vigil)](https://github.com/Vigil-SOC/vigil/releases/latest)
 [![CI/CD Pipeline](https://github.com/Vigil-SOC/vigil/actions/workflows/ci-cd.yml/badge.svg)](https://github.com/Vigil-SOC/vigil/actions/workflows/ci-cd.yml)
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-blue.svg)](.python-version)
+[![Discord](https://img.shields.io/badge/Discord-Join_the_community-5865F2?logo=discord&logoColor=white)](https://discord.gg/nVprk5uHGq)
+[![GitHub Stars](https://img.shields.io/github/stars/Vigil-SOC/vigil?style=social)](https://github.com/Vigil-SOC/vigil/stargazers)
 
 Vigil is an open source, agentic AI SOC released under Apache 2.0. Your playbooks are plain-text Markdown files, your agent logic is readable code, and your integrations use an open standard ([MCP](https://modelcontextprotocol.io/)). It is a capability you own, not a black box you rent.
 
 Vigil runs on its own: a local clone, Docker, and any supported LLM provider (a local Ollama model works). [LogLM](https://www.deeptempo.ai/platform), DeepTempo's cybersecurity foundation model for [behavioral anomaly detection](https://www.deeptempo.ai/learning-center/behavioral-anomaly-detection), is an optional MCP integration you enable in Settings, not a prerequisite. Docs and community: [vigilsoc.org](https://vigilsoc.org).
 
-**Vigil is GA.** Stable releases and a daily beta of `main` are published on the [releases page](https://github.com/Vigil-SOC/vigil/releases/latest). We believe it is the first AI SOC built for a human *on* the loop rather than *in* it.
+**Vigil is GA.** Stable releases and a daily beta of `main` are published on the [releases page](https://github.com/Vigil-SOC/vigil/releases/latest). We believe it is the first AI SOC built for a human *on* the loop rather than *in* it: what some call an *autonomous* SOC, as distinct from a merely agentic one.
 
 The project draws on the founders' experience building [StackStorm](https://github.com/StackStorm/st2) and supporting teams, including Netflix, that used it to reach high levels of automation carefully. One lesson carries through: the system can only demote its own autonomy, and only humans can promote it. Vigil checks projected cost and confidence before acting, and asks a human when either looks off.
 
@@ -104,7 +107,7 @@ An integration is one of two things:
 
 What an integration can do depends on its server: some are read-only lookups, others can act (for example, Microsoft Defender isolation or Carbon Black quarantine). The integrations docs list each one's tools.
 
-Some integrations are marked **Experimental** in Settings. These are CrowdStrike Falcon, SentinelOne, Microsoft Sentinel, the official Splunk MCP server, Google SecOps, Google Threat Intelligence, Joe Sandbox, vStrike, Atomic Red Team and CAPE Sandbox. The project has no free instance of these to test against (Atomic Red Team runs an operator's own runner; CAPE needs a KVM host), so they have never been run against a live one. They may not work. If you run one, please open an issue saying whether it worked, with your Vigil version.
+The **Health** column in **Settings → Integrations** shows whether each integration works in your deployment. Some integrations have never been run against a live instance, because the project has no free one to test against. If an integration doesn't work for you, please open an issue saying which one, with your Vigil version.
 
 Enable and configure integrations under **Settings → Integrations**, or generate one from API docs with the **Custom Integration Builder**. If you build an integration you find useful, someone else will too. Please contribute it.
 
@@ -139,7 +142,7 @@ Security keys (WebAuthn) are tied to the hostname the console is reached at: set
 `start.sh` provisions the pinned Python with [uv](https://docs.astral.sh/uv/), installs dependencies, starts PostgreSQL, Redis, and the Bifrost LLM gateway in Docker, starts a host Ollama if one is installed (optional), initializes the schema and reference data, and launches the API, the agent layer, and the frontend. No LogLM or cloud API key is needed to reach a running UI.
 
 - **`AGENT_INTERNAL_TOKEN`** lets the agent layer talk to the API. `start.sh` (and `setup_dev.sh`) creates `.env` from `env.example` and fills an empty token with a random one; a value already set is kept. Without it the agent layer does not start: workflow runs stay queued and chat answers 503.
-- **Database passwords.** `POSTGRES_PASSWORD` (the database owner), `POSTGRES_APP_PASSWORD` (the `vigil_app` login the backend, daemon and workers use) and `POSTGRES_AGENT_PASSWORD` (the `vigil_agent` login the agent layer uses) are generated per install and kept in `.env`. `start.sh` fills an empty one, replaces one still holding a value an older `env.example` shipped, and sets the database to match `.env` on every start; Compose and the backend refuse a published value unless `DEV_MODE=true`.
+- **Database passwords.** `POSTGRES_PASSWORD` (the database owner), `POSTGRES_APP_PASSWORD` (the `vigil_app` login the backend, daemon and workers use) and `POSTGRES_AGENT_PASSWORD` (the `vigil_agent` login the agent layer uses) are generated per install and kept in owner-only files in `~/.vigil` (`postgres_password`, `postgres_app_password`, `postgres_agent_password`, beside `jwt_secret`), never in `.env`. The files are protected by their permissions, not encrypted. `start.sh` creates a missing one, moves a value still in `.env` (or one you exported) into its file and drops the `.env` line, replaces a value an older `env.example` shipped, and sets the database to match the files on every start. The processes it launches get `POSTGRES_PASSWORD_FILE`, never a password. Compose and the backend refuse a published value unless `DEV_MODE=true`. `sudo docker compose` and `sudo ./start.sh` use root's home, so root's `~/.vigil`.
 - **The SOC daemon** (alert polling, auto-triage) runs only with `./start.sh -d`; the foreground start says so. Setup's system checks show whether the daemon and the agent layer are running.
 - **Authentication is on by default.** No account or default password ships; the first visit creates the admin, using the setup code the API prints at startup while no account exists. `start.sh` creates the JWT signing secret at `~/.vigil/jwt_secret`. For an unauthenticated instance on your own machine, set `DEV_MODE=true` in `.env`; the backend announces the bypass on every startup.
 
@@ -217,6 +220,9 @@ Core services come from `.vigil-autostart` (or `$AUTOSTART_SERVICES`), defaultin
 | Frontend | http://localhost:6988 |
 | API | http://localhost:6987 |
 | API docs | http://localhost:6987/docs |
+| Grafana (`--with grafana` or `--all`) | http://localhost:3001 |
+
+Grafana's login is the user `admin` and the `GRAFANA_PASSWORD` in `.env`, which `./start.sh` fills with a random value before Grafana's first start. Grafana keeps that password from its first start, so editing `.env` alone changes nothing later; see "Change the Grafana password" under Run with Docker. Grafana asks for sign-in; `GRAFANA_ANONYMOUS_ENABLED="true"` in `.env` turns on a no-login Viewer view.
 
 ### Shutdown
 
@@ -265,15 +271,15 @@ cd clients/web && npm install && npm run dev
 docker compose --env-file .env -f infra/docker/docker-compose.yml up -d
 ```
 
-Run `./start.sh` (or `./setup_dev.sh` on a fresh checkout) once first: it writes the three database passwords into `.env`, and `up` stops with a one-line message while any is empty. Pass the repo-root `.env` explicitly, or the containers get none of its values and `AGENT_INTERNAL_TOKEN` reaches them empty. The `backend` container refuses to start without `JWT_SECRET_KEY`. Set it in `.env`, for example `export JWT_SECRET_KEY="$(cat ~/.vigil/jwt_secret)"` if `start.sh` has run before, or `openssl rand -base64 48`.
+Run `./start.sh secrets` first and paste the `export` lines it prints into the same shell (see [Run released images](#run-released-images)): the three database passwords live in `~/.vigil`, not `.env`, and `up` stops with a one-line message naming `./start.sh secrets` while any is unset. Pass the repo-root `.env` explicitly, or the containers get none of its values and `AGENT_INTERNAL_TOKEN` reaches them empty. The `backend` container refuses to start without `JWT_SECRET_KEY`. Set it in `.env`, for example `export JWT_SECRET_KEY="$(cat ~/.vigil/jwt_secret)"` if `start.sh` has run before, or `openssl rand -base64 48`.
 
-The default set runs the database, cache, gateway, backup, API, and agent layer: everything a chat-driven workflow needs. Opt-in profiles add more: `daemon` (the SOC daemon plus the ARQ worker, for headless 24/7 monitoring), `dev`, `observability`, `splunk`, `kafka`, `elastic`, and `misp`:
+The default set runs the database, cache, gateway, backup, API, and agent layer: everything a chat-driven workflow needs. Opt-in profiles add more: `daemon` (the SOC daemon plus the ARQ worker, for headless 24/7 monitoring), `dev`, `observability`, `splunk`, `kafka`, `elastic`, and `misp`. The `kafka` broker is `kafka:29092` for a container in the stack and `localhost:9092` on the host. It needs a login on every listener: `./start.sh` fills `KAFKA_SASL_PASSWORD` (Vigil's login, user `vigil`), `KAFKA_PRODUCER_PASSWORD` (a producer's, user `producer`, write only) and the broker's own `KAFKA_BROKER_ADMIN_PASSWORD` in `.env`, which is not a client login. A producer connects with `security.protocol=SASL_PLAINTEXT`, `sasl.mechanism=PLAIN` and the producer login. Any client that can commit offsets for the `vigil-soc` group changes where Vigil resumes reading, so only Vigil's login can. Topics are not auto-created; create each one in `KAFKA_TOPICS` from inside the broker container, which holds a client file for the admin login (`docker exec deeptempo-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --command-config /tmp/admin.properties --create --topic <name>`):
 
 ```bash
 docker compose --env-file .env -f infra/docker/docker-compose.yml --profile daemon up -d
 ```
 
-**Change a database password.** Postgres keeps the owner password in its volume from the first start, so editing `.env` alone locks the owner out. Edit `POSTGRES_PASSWORD`, `POSTGRES_APP_PASSWORD` or `POSTGRES_AGENT_PASSWORD` in `.env` (keep them all different), then run `./start.sh`: it sets all three in the database from `.env` before anything logs in. Without `start.sh`, set them yourself first, then restart the stack:
+**Change a database password.** Postgres keeps the owner password in its volume from the first start, so editing a file alone locks the owner out. With `start.sh`, write the new value to `~/.vigil/postgres_password`, `postgres_app_password` or `postgres_agent_password` (keep them all different, and keep the file `0600`), then run `./start.sh`: it sets all three in the database from the files before anything logs in. Without `start.sh`, set the role in the database first, then update its file:
 
 ```bash
 docker exec -i deeptempo-postgres psql -U deeptempo -d deeptempo_soc <<'SQL'
@@ -281,6 +287,23 @@ ALTER ROLE deeptempo PASSWORD '<new owner password>';
 ALTER ROLE vigil_app PASSWORD '<new vigil_app password>';
 ALTER ROLE vigil_agent PASSWORD '<new vigil_agent password>';
 SQL
+```
+
+Then run `./start.sh secrets` and paste its `export` lines into the shell, and check that `.env` holds no `POSTGRES_PASSWORD`, `POSTGRES_APP_PASSWORD` or `POSTGRES_AGENT_PASSWORD` value: one there wins over its file and is moved into it at the next `./start.sh secrets`.
+
+All three passwords reach containers only as Compose secret files: the owner's reaches `postgres`, `upgrade`, `backup` and `backup-pre-upgrade`; the `vigil_app` and `vigil_agent` passwords reach `upgrade`, `backend`, `agent-worker`, `agent-serve` (and `soc-daemon` and `llm-worker` with the `daemon` profile). Recreate those containers to pick up a change. `docker compose restart` doesn't, because Compose keeps a running container's secret file. `postgres` reads its file only on a first start, so recreating it changes nothing in the database; it just drops the old value:
+
+```bash
+docker compose --env-file .env -f infra/docker/docker-compose.yml [--profile daemon] up -d --force-recreate postgres upgrade backup backend agent-worker agent-serve [soc-daemon llm-worker]
+```
+
+This needs Docker Compose v2.6.1 or newer (the standalone `docker-compose` v1 can't build these secrets).
+
+**Change the Grafana password.** With the `observability` profile, Grafana's login is the user `admin` and `GRAFANA_PASSWORD` in `.env`. An empty value makes the `grafana` container exit with a message naming `./start.sh` instead of starting with Grafana's stock `admin` / `admin`; the other services are unaffected. Grafana stores the password on its first start, and an `.env` copied from an older `env.example` may still hold `GRAFANA_PASSWORD="admin"` for a Grafana that already ran, so editing `.env` alone changes nothing. With Grafana running, change the stored value, then set the same value in `.env`:
+
+```bash
+docker exec deeptempo-grafana grafana cli admin reset-admin-password '<new value>'
+# then set GRAFANA_PASSWORD="<new value>" in .env
 ```
 
 On the host, `./start.sh -d` also runs the daemon (`services/daemon/main.py`), or run it alone against a running stack with `python services/daemon/main.py`.
@@ -302,12 +325,15 @@ Compose can run a release's images with nothing built on the host. Every image c
 | `VIGIL_REDIS_IMAGE` | `redis` | `redis:7-alpine@sha256:…` (pinned) |
 | `VIGIL_BIFROST_IMAGE` | `bifrost` | `maximhq/bifrost:${BIFROST_IMAGE_TAG:-v2.2.1@sha256:…}` (pinned) |
 
-Load (or pull) the images first, set the variables in `.env` or the shell, then mint this install's secrets and start. `./start.sh secrets` needs only openssl, awk and Docker: no virtualenv, no package install, nothing started. It prints the two `export` lines below, because the JWT secret and the Redis password stay in `~/.vigil`, never in `.env`:
+Load (or pull) the images first, set the variables in `.env` or the shell, then mint this install's secrets and start. `./start.sh secrets` needs only openssl, awk and Docker: no virtualenv, no package install, nothing started. It prints the five `export` lines below, because the JWT secret, the Redis password and the three database passwords stay in owner-only files in `~/.vigil`, never in `.env` (a database password still in `.env` from an older release is moved there and its line dropped). Without them, `up` stops with a message naming `./start.sh secrets`:
 
 ```bash
 ./start.sh secrets
 export JWT_SECRET_KEY="$(cat ~/.vigil/jwt_secret)"
 export REDIS_PASSWORD="$(cat ~/.vigil/redis_password)"
+export POSTGRES_PASSWORD="$(cat ~/.vigil/postgres_password)"
+export POSTGRES_APP_PASSWORD="$(cat ~/.vigil/postgres_app_password)"
+export POSTGRES_AGENT_PASSWORD="$(cat ~/.vigil/postgres_agent_password)"
 scripts/medic/enable-compose.sh --secrets-only   # with Medic only
 docker compose --env-file .env --env-file ~/.vigil-medic/secrets/compose.env \
   -f infra/docker/docker-compose.yml -f infra/docker/medic/docker-compose.medic.yml \
@@ -318,7 +344,7 @@ Without Medic, leave out its `compose.env`, its Compose file and `--profile medi
 
 **On Compose, an image's integrity holds when it is loaded, not when it runs.** Compose starts whatever the tag points at when the container is created, and anyone with Docker on the host can retag it afterwards. Verify each image when you load it (`cosign verify`, see [SECURITY.md](SECURITY.md)), and name it by digest (`ghcr.io/vigil-soc/vigil-backend@sha256:…`) to make a retag visible.
 
-The optional profiles (`dev`, `observability`, `splunk`, `kafka`, `elastic`, `misp`, `wazuh-sandbox`) are not covered: their images keep their fixed references and are pulled from their registries.
+The optional profiles (`dev`, `observability`, `splunk`, `kafka`, `elastic`, `misp`, `wazuh-sandbox`) are not covered: their images are pinned to exact upstream releases, pulled from their registries, and kept current by Dependabot's `docker-compose` updates. After an upgrade, `docker compose pull` and recreate a profile's containers to move them to the new release.
 
 ### Install on Kubernetes
 

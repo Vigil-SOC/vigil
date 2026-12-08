@@ -2,11 +2,11 @@ import type { CountRange } from '../services/api'
 import './kit.css'
 
 const OPTIONS: { value: CountRange; label: string }[] = [
-  { value: 'today', label: 'Today' },
+  { value: '24h', label: 'Last 24h' },
   { value: 'all', label: 'All' },
 ]
 
-/** The Today / All segmented control (Overview board, `ov.range`). */
+/** The Last 24h / All segmented control (Overview board, `ov.range`). */
 export function RangeToggle({ range, onChange }: { range: CountRange; onChange: (next: CountRange) => void }) {
   return (
     <span className="range-seg" role="tablist" aria-label="Count over">

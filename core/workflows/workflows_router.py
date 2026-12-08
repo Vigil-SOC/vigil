@@ -4,6 +4,7 @@ import logging
 import re
 from contextlib import suppress
 from typing import Annotated, Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 from fastapi import (
     APIRouter,
@@ -17,7 +18,13 @@ from fastapi import (
 )
 from pydantic import BaseModel, Field, field_validator
 
-from core.agents.projections import read_call, read_projection, read_replay, read_verify
+from core.agents.projections import (
+    read_call,
+    read_frame,
+    read_projection,
+    read_replay,
+    read_verify,
+)
 from core.agents.run_limits import (
     MAX_COST_USD,
     MAX_ITERATIONS,
@@ -26,7 +33,8 @@ from core.agents.run_limits import (
 )
 from core.auth import tool_principal
 from core.auth.current_user import get_current_user
-from core.auth.permissions import permission_gate
+from core.auth.permissions import RUN_CONTENT_GATES, permission_gate
+from core.config import get_settings
 from core.deps import (
     provide_approvals,
     provide_custom_workflows,
@@ -55,7 +63,11 @@ from core.workflows.workflow_run_service import (
     IN_FLIGHT_STATUSES,
     WorkflowRunService,
 )
-from core.workflows.workflows_service import AGENT_RUN_PREFIX, WorkflowsService
+from core.workflows.workflows_service import (
+    AGENT_RUN_PREFIX,
+    AGENT_TRY_PREFIX,
+    WorkflowsService,
+)
 
 router = APIRouter()
 
@@ -63,6 +75,8 @@ _DECIDE = [permission_gate("ai_decisions.approve")]
 # Enabling or saving a workflow changes what every run can do.
 _SETTINGS_WRITE = [permission_gate("automation.write")]
 _CHAT = [permission_gate("ai_chat.use")]
+# A run shows what it read: alert records and case material.
+_RUN_READ = RUN_CONTENT_GATES
 router.dependencies.append(permission_gate("automation.read"))
 
 ROUTER_META = RouterMeta(
@@ -204,7 +218,7 @@ async def set_enabled(
     """Turn a workflow (built-in or custom) on or off. Setting the current state is a no-op."""
     # One agent alone is switched with the agent, not here
     if (
-        workflow_id.startswith(AGENT_RUN_PREFIX)
+        workflow_id.startswith((AGENT_RUN_PREFIX, AGENT_TRY_PREFIX))
         or service.get_workflow(workflow_id) is None
     ):
         raise HTTPException(
@@ -221,48 +235,58 @@ async def set_enabled(
     return {"id": workflow_id, "enabled": body.enabled}
 
 
-class InsiderLeadsBody(BaseModel):
+class LeadListBody(BaseModel):
     sources: List[str] = Field(default_factory=list, max_length=200)
     rule_names: List[str] = Field(default_factory=list, max_length=200)
     readers: List[str] = Field(default_factory=list, max_length=200)
     teams: List[str] = Field(default_factory=list, max_length=200)
 
 
+class InsiderLeadsBody(LeadListBody):
+    # Absent: the decoy list is left as saved, so an older client never wipes it.
+    decoy: Optional[LeadListBody] = None
+
+
 @router.get("/workflows/threat-hunt/insider-leads")
 async def get_insider_leads():
-    """Which findings are insider leads and who reads the cases they open:
-    ``{sources, rule_names, readers, teams}``. With no source or rule name,
-    automatic start is off."""
-    from core.workflows.insider_lead import leads
+    """Which findings are leads and who reads the cases they open: the insider
+    list's ``{sources, rule_names, readers, teams}`` and the same for the decoy
+    list under ``decoy``. With no source or rule name, that kind is off.
+    ``lead_yield`` is, per kind and entry, what its leads came to, read as the
+    caller: an entry they may not see all of is ``not_shown_to_you``."""
+    from core.workflows.insider_lead import lead_yield, leads
 
-    return leads()
+    return {**leads(), "decoy": leads("decoy"), "lead_yield": lead_yield()}
 
 
 @router.put("/workflows/threat-hunt/insider-leads", dependencies=_SETTINGS_WRITE)
 async def set_insider_leads(
     body: InsiderLeadsBody, current_user: User = Depends(get_current_user)
 ):
-    """Replace the lead list. Adding anything is a person's own act, not a token's;
-    a list left on needs a reader or team, each checked as for a restricted case."""
+    """Replace the insider list, and the decoy list when ``decoy`` is given.
+    Adding anything is a person's own act, not a token's; a list left on needs a
+    reader or team, each checked as for a restricted case; one matcher is on one
+    kind only. Both rows are checked before either is written."""
     from core.cases.case_readers import ReadersRefused, http_restricter
     from core.storage.unit_of_work import unit_of_work
-    from core.workflows.insider_lead import LeadRefused, save_leads
+    from core.workflows.insider_lead import LeadRefused, save_lists
 
+    rows = {"insider": body.model_dump(exclude={"decoy"})}
+    if body.decoy is not None:
+        rows["decoy"] = body.decoy.model_dump()
     try:
         with unit_of_work() as session:
-            return save_leads(
+            saved = save_lists(
                 session,
                 http_restricter(session, current_user),
                 str(current_user.user_id),
-                body.sources,
-                body.rule_names,
-                body.readers,
-                body.teams,
+                rows,
             )
     except ReadersRefused as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from None
     except LeadRefused as refused:
         raise HTTPException(status_code=refused.status, detail=refused.detail) from None
+    return {**saved["insider"], "decoy": saved["decoy"]}
 
 
 # -----------------------------------------------------------------------------
@@ -400,7 +424,9 @@ async def read_hunt_document(file: UploadFile = File(...)):
         text = extracted.text.strip()
         condensed = len(text) > MAX_DOCUMENT_CHARS
         if condensed:
-            text = await condense(text, extracted.pages)
+            text = await condense(
+                text, extracted.pages, served=f"document:{file.filename or 'upload'}"
+            )
     except DocumentRefused as refused:
         raise HTTPException(status_code=refused.status, detail=refused.reason) from None
     return {"text": text, "pages": extracted.pages, "condensed": condensed}
@@ -419,11 +445,15 @@ async def propose_feed_hunts(limit: int = 200):
     return propose_hunts_from_recent_indicators(limit=limit)
 
 
-@router.get("/workflows/threat-hunt/lead-proposal", dependencies=_CHAT)
+@router.get(
+    "/workflows/threat-hunt/lead-proposal",
+    dependencies=[*_CHAT, permission_gate("findings.read")],
+)
 async def propose_lead_hunt(finding_id: str):
-    """An execute body hunting the data movement of each account a finding
-    names, on a restricted case. Read-only; 404 for an unknown finding, 400 for
-    one that names no account."""
+    """An execute body on a restricted case, of the kind the lead list puts the
+    finding on: a decoy finding hunts the agent or account that read the decoy,
+    any other the data movement of each account it names. Read-only; 404 for an
+    unknown finding, 400 for one naming no key its kind can hunt."""
     from core.workflows.insider_lead import LeadRefused, lead_proposal
 
     try:
@@ -492,8 +522,10 @@ async def execute_workflow(
     Builds a composite prompt from the workflow definition and agent
     methodologies, then executes it via ClaudeService.run_agent_task().
     """
-    workflow = service.get_workflow(workflow_id)
-    if not workflow:
+    # A try is started only by POST /api/agents/custom/try.
+    if workflow_id.startswith(AGENT_TRY_PREFIX) or not service.get_workflow(
+        workflow_id
+    ):
         raise HTTPException(
             status_code=404,
             detail=f"Workflow not found: {workflow_id}",
@@ -702,7 +734,7 @@ def _stamp_rated_status(
         row["rated_status"] = rated.get(row["run_id"], row.get("status"))
 
 
-@router.get("/workflows/runs/{run_id}")
+@router.get("/workflows/runs/{run_id}", dependencies=_RUN_READ)
 async def get_workflow_run(
     run_id: str,
     run_service: WorkflowRunService = Depends(provide_workflow_runs),
@@ -732,6 +764,11 @@ async def get_workflow_run(
         row["hunt"] = folded
     else:
         row["projection"] = folded
+    # The site's trace viewer at this run's traces, when the site names one.
+    link = get_settings().vigil_trace_link.strip()
+    row["trace_link"] = (
+        link.replace("{run_id}", quote(run_id, safe="")) if link else None
+    )
     return row
 
 
@@ -800,7 +837,7 @@ async def cancel_workflow_run(
     }
 
 
-@router.post("/workflows/runs/{run_id}/narrate", dependencies=_CHAT)
+@router.post("/workflows/runs/{run_id}/narrate", dependencies=[*_CHAT, *_RUN_READ])
 async def narrate_workflow_run(
     run_id: str,
     run_service: WorkflowRunService = Depends(provide_workflow_runs),
@@ -833,7 +870,7 @@ async def narrate_workflow_run(
     return {"success": True, "narrative": narrative}
 
 
-@router.get("/workflows/runs/{run_id}/replay")
+@router.get("/workflows/runs/{run_id}/replay", dependencies=_RUN_READ)
 async def replay_workflow_run(
     run_id: str,
     decision_id: Optional[str] = None,
@@ -859,7 +896,7 @@ async def replay_workflow_run(
     return report
 
 
-@router.get("/workflows/runs/{run_id}/calls/{ref}")
+@router.get("/workflows/runs/{run_id}/calls/{ref}", dependencies=_RUN_READ)
 async def read_workflow_run_call(
     run_id: str,
     ref: str = Path(..., pattern=r"^r\d+$"),
@@ -884,7 +921,37 @@ async def read_workflow_run_call(
     return call
 
 
-@router.get("/workflows/runs/{run_id}/verify")
+@router.get("/workflows/runs/{run_id}/frames/{seq}", dependencies=_RUN_READ)
+async def read_workflow_run_frame(
+    run_id: str,
+    seq: int = Path(..., ge=0, le=2**31 - 1),
+    ledger: Optional[str] = Query(
+        None,
+        pattern=r"^[0-9a-fA-F-]{36}$",
+        description="The run's own ledger or one of its child ledgers",
+    ),
+    run_service: WorkflowRunService = Depends(provide_workflow_runs),
+):
+    """What the model was given on one frame of a run, in labelled parts.
+
+    The agent layer refuses a frame recorded before masking and answers a hash
+    it no longer holds as such; this only gates who may read the run.
+    """
+    if not run_service.get_run(run_id, readable=True):
+        raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+    try:
+        frame = await read_frame(run_id, seq, ledger)
+    except Exception as exc:  # noqa: BLE001 — logged; the reader gets a fixed message
+        logger.error("could not read frame %s of run %s: %s", seq, run_id, exc)
+        raise HTTPException(
+            status_code=502, detail="Could not read the frame from the agent layer"
+        ) from None
+    if frame is None:
+        raise HTTPException(status_code=404, detail=f"No frame {seq} in run {run_id}")
+    return frame
+
+
+@router.get("/workflows/runs/{run_id}/verify", dependencies=_RUN_READ)
 async def verify_workflow_run(
     run_id: str,
     run_service: WorkflowRunService = Depends(provide_workflow_runs),
@@ -950,7 +1017,7 @@ async def delete_workflow_run(
     return {"success": True, "run_id": run_id}
 
 
-@router.get("/workflows/{workflow_id}/runs")
+@router.get("/workflows/{workflow_id}/runs", dependencies=_RUN_READ)
 async def list_workflow_runs(
     workflow_id: str,
     status: Optional[str] = None,

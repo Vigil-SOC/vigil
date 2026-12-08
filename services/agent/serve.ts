@@ -19,12 +19,15 @@ import { chatEvents, sse } from "./plugins/chat/sse.js";
 import { runChat, type Turn } from "./plugins/chat/workflow.js";
 import { harnessFor, internalToken, previousInternalToken, type HarnessFactory } from "./harness.js";
 import { replayRecordedRun, replayRequest } from "./replay-investigation.js";
-import { operatorPlugin } from "./plugins/registry.js";
+import { guardChanges, operatorPlugin, pluginFor } from "./plugins/registry.js";
 import type { ProjectionOptions } from "./plugins/hunt/projection.js";
 import { narrateRun } from "./plugins/hunt/workflow.js";
 import type { HuntEvent, HuntKinds } from "./plugins/hunt/ledger.js";
 import { replay, type ReplayReport } from "./plugins/hunt/replay.js";
-import { agentReplay } from "./core/agent-view.js";
+import { agentReplay, childLedgers } from "./core/agent-view.js";
+import { callsByRef, contentOf, inputOf, MissingContent } from "./core/replay.js";
+import type { FramePayload } from "./contracts/events.js";
+import type { Message } from "./core/provider.js";
 import { investigateReplay } from "./plugins/investigate/legacy/replay.js";
 import { isAgentRun } from "./core/agent.js";
 import { investigateKernelReplay } from "./plugins/investigate/view.js";
@@ -57,6 +60,9 @@ const EVENTS = /^\/runs\/([0-9a-fA-F-]{36})\/events$/;
 // GET /runs/<id>/calls/<ref>: one call as it was journaled -- the query it sent and
 // the result it got back -- for a reader checking a record against its source.
 const CALL = /^\/runs\/([0-9a-fA-F-]{36})\/calls\/(r\d+)$/;
+// GET /runs/<id>/frames/<seq>[?ledger=<id>]: what the model was given on one frame, in labelled
+// parts. The ledger is the run's own or one of its child ledgers; anything else is a 404.
+const FRAME = /^\/runs\/([0-9a-fA-F-]{36})\/frames\/(\d+)$/;
 // A conversation is prose and a config, not an upload. Anything larger is a
 // mistake or an attack, and either way it is refused before it is parsed.
 const MAX_BODY = 1_000_000;
@@ -298,7 +304,9 @@ async function foldedBy(state: State, runId: string, view: "projection" | "disti
   if (opened === undefined || !registeredKinds().includes(opened.run_kind)) return null;
 
   const project = archFor(opened.run_kind)[view];
-  return project === undefined ? null : project(runId, events, options);
+  if (project === undefined) return null;
+  // A judge's or subagent's frames are on its own ledger; only a kernel run has any.
+  return project(runId, events, view === "projection" && isAgentRun(events) ? { ...options, children: await childLedgers(state, runId, events) } : options);
 }
 
 async function readFold(state: State, runId: string, view: "projection" | "distil", res: ServerResponse, options?: ProjectionOptions): Promise<void> {
@@ -349,7 +357,7 @@ async function readReplay(state: State, runId: string, decisionId: string | null
   const opened = events[0];
   if (opened?.run_kind === "investigate") {
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify(isAgentRun(events) ? investigateKernelReplay(runId, events) : investigateReplay(runId, events)));
+    res.end(JSON.stringify(isAgentRun(events) ? investigateKernelReplay(runId, events, await childLedgers(state, runId, events)) : investigateReplay(runId, events)));
     return;
   }
   if (opened?.run_kind === "root_cause") {
@@ -366,7 +374,7 @@ async function readReplay(state: State, runId: string, decisionId: string | null
   if (opened === undefined || !isHuntLike(opened.run_kind)) return refuse(res, 404, `no hunt to replay: ${runId}`);
   // A kernel hunt has no digest to rebuild: what each turn was shown is the calls before it.
   if (isAgentRun(events)) {
-    const report = huntKernelReplay(runId, events, decisionId);
+    const report = huntKernelReplay(runId, events, decisionId, await childLedgers(state, runId, events));
     if (decisionId !== null && report.decisions.length === 0) return refuse(res, 404, `no such decision in ${runId}: ${decisionId}`);
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify(report));
@@ -418,6 +426,52 @@ async function readCall(state: State, runId: string, ref: string, res: ServerRes
   res.end(JSON.stringify({ run_id: runId, ts: found.ts, ...(found.payload as object) }));
 }
 
+const FRAME_ID = /^[0-9a-fA-F-]{36}$/;
+
+// A message as the model was sent it: who said it, what, and the calls an assistant turn asked for.
+function shown(message: Message): string {
+  const asked = message.role === "assistant" ? message.tool_calls.map((call) => `\n-> ${call.tool}(${call.args})`).join("") : "";
+  return `[${message.role}] ${message.content}${asked}`;
+}
+
+// One frame's input, never served unless it was masked when it was sent: a frame from before masking
+// still holds sign-in values, so the refusal is here and not only on the screen.
+async function readFrame(state: State, runId: string, seq: number, asked: string | null, res: ServerResponse): Promise<void> {
+  const ledger = asked ?? runId;
+  if (!FRAME_ID.test(ledger)) return refuse(res, 404, `no frame ${seq} in ${runId}`);
+  const events = await state.read(runId);
+  const own = ledger === runId ? events : (await childLedgers(state, runId, events)).find((one) => one.run_id === ledger)?.events;
+  const event = own?.find((one) => one.seq === seq && one.kind === "frame");
+  if (own === undefined || event === undefined) return refuse(res, 404, `no frame ${seq} in ${runId}`);
+  const frame = event.payload as FramePayload;
+  const head = { run_id: runId, ledger, seq, role: frame.role, call: frame.call, model_id: frame.model_id };
+  const reply = (body: object): void => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ...head, ...body }));
+  };
+  if (frame.masked !== true) return reply({ state: "recorded_before_masking" });
+  try {
+    const { messages, parts } = inputOf(frame, contentOf(own), callsByRef(own));
+    // The conversation is what the call sent between its opening message and the transient tail,
+    // folded as the call folded it.
+    const conversation = messages.slice(2, parts.tail ? -1 : undefined);
+    const labelled: [string, string, string | undefined][] = [
+      ["instructions", "Instructions", parts.system],
+      ["task", "Task", parts.task],
+      ["recall", "Recall", parts.recall],
+      ["facts", "Facts", parts.facts],
+      ["tools", "Tools", parts.tools.map((tool) => tool.id).join("\n")],
+      ["conversation", "Conversation", conversation.map(shown).join("\n\n")],
+      ["tail", "Tail", parts.tail ?? undefined],
+      ["emit", "Answer schema", parts.emit === null ? undefined : JSON.stringify(parts.emit, null, 2)],
+    ];
+    return reply({ state: "shown", parts: labelled.filter(([, , text]) => text !== undefined && text !== "").map(([key, label, text]) => ({ key, label, text })) });
+  } catch (error) {
+    if (error instanceof MissingContent) return reply({ state: "not_held" });
+    return fail(res, 502, "frame", runId, error);
+  }
+}
+
 async function readVerify(runId: string, verify: VerifyRun | undefined, res: ServerResponse): Promise<void> {
   if (verify === undefined) {
     log.error("ledger verify is not wired", { run_id: runId });
@@ -460,7 +514,8 @@ async function checkManifest(req: IncomingMessage, res: ServerResponse): Promise
     if (typeof request !== "object" || request === null) throw new SpecError("a check request must be a JSON object");
     const manifest = operatorPlugin(request.manifest, request.skills);
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ok: true, id: manifest.id }));
+    // Beside the id, how its guards compare with investigate's, in words the console shows as they are.
+    res.end(JSON.stringify({ ok: true, id: manifest.id, guard_notes: guardChanges(manifest, pluginFor("investigate")) }));
   } catch (error) {
     if (error instanceof SpecError || error instanceof SyntaxError) return refuse(res, 422, error.message);
     throw error;
@@ -539,6 +594,9 @@ export function chatServer(state: State, ready: Ready, build: HarnessFactory = h
 
       const called = req.method === "GET" ? CALL.exec(parsed.pathname) : null;
       if (called !== null) return readCall(state, called[1] as string, called[2] as string, res);
+
+      const framed = req.method === "GET" ? FRAME.exec(parsed.pathname) : null;
+      if (framed !== null) return readFrame(state, framed[1] as string, Number(framed[2]), parsed.searchParams.get("ledger"), res);
 
       const logged = req.method === "GET" ? EVENTS.exec(parsed.pathname) : null;
       if (logged !== null) return readEvents(state, logged[1] as string, parsed.searchParams.get("snapshots") === "1", res);

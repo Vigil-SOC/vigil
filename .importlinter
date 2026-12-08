@@ -93,6 +93,15 @@ ignore_imports =
     ; applied_site(), a config row; the import sits inside that lookup, and
     ; core.site reaches federation only through its report view.
     core.memory.source_tier -> core.site
+    ; The hunt Distil matches sighted agents against the applied site's agents
+    ; (#5661) through applied_site() and selector_matches, inside that step;
+    ; the same: core.site reaches federation only through its report view.
+    core.memory.distil -> core.site
+    ; After a hunt sights a declared agent, the Distil reads its identities'
+    ; grants (#5808). The import sits inside read_agent_grants, which only the
+    ; daemon's distil_once calls; ingestion reaches distil for
+    ; clear_investigation alone, never that read.
+    core.memory.distil -> core.integrations.entity_facts
     ; INTENT.md's confidence.* keys come from step_confidence.FACTORS (#5387), a
     ; constant; step_confidence reaches federation only through by-layer reads.
     core.intent -> core.response.step_confidence

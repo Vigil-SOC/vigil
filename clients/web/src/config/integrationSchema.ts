@@ -12,6 +12,22 @@ export interface IntegrationField {
   // body; fields sharing a non-default section render inside a
   // collapsible accordion with that section's label.
   section?: string
+  // A password field holding a pasted document (a key file): a masked textarea.
+  multiline?: boolean
+  // The value must parse as JSON before it is saved.
+  json?: boolean
+}
+
+/** Why a json field's value cannot be saved, or null. Blank is fine: it keeps the saved one. */
+export const fieldValueError = (f: IntegrationField, value: unknown): string | null => {
+  if (!f.json || typeof value !== 'string' || !value.trim()) return null
+  try {
+    const parsed = JSON.parse(value)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return null
+  } catch {
+    // falls through
+  }
+  return 'Not valid JSON: paste the whole key file, from { to }.'
 }
 
 // Human label and default-collapsed state for known sections. Anything

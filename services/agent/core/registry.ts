@@ -9,6 +9,8 @@ export class RegistryError extends Error {}
 export interface Registry {
   granted(role: string): readonly RegisteredTool[];
   get(role: string, id: string): RegisteredTool | undefined;
+  // Whether any role could be granted this id: tells "not granted" from "no such tool".
+  registered(id: string): boolean;
 }
 
 export function registryOf(
@@ -27,6 +29,7 @@ export function registryOf(
   return {
     granted: (role) => roles.get(role) ?? [],
     get: (role, id) => (roles.get(role) ?? []).find((tool) => tool.id === id),
+    registered: (id) => byId.has(id),
   };
 }
 

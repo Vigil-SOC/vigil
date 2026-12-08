@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
 from sqlalchemy import (
+    DateTime,
     String,
     Text,
     and_,
@@ -39,10 +40,12 @@ from sqlalchemy.orm import lazyload, noload, selectinload
 
 from core.exceptions import TeamRefused, default_on_error
 from core.storage import case_read_hook, case_trail_hook
+from core.storage.call_bodies import clear_finding_bodies
 from core.storage.case_insert import insert_case
 from core.storage.case_repository import CASE_FINDING_IDS_ONLY, CaseRepository
 from core.storage.connection import get_db_manager
 from core.storage.intake_return import return_removed_findings
+from core.storage.ip_address import normalize_ip
 from core.storage.ip_exclusion_repository import exclusion_view_filter
 from core.storage.models import (
     LIVE_INVESTIGATION_STATUSES,
@@ -53,7 +56,13 @@ from core.storage.models import (
     Investigation,
     case_findings,
 )
-from core.storage.models.finding import EVENT_END_IS_NUMBER, EVENT_END_MS
+from core.storage.models.finding import (
+    ACTIVITY_FROM,
+    ACTIVITY_TO,
+    EVENT_END_IS_NUMBER,
+    EVENT_END_MS,
+    HAS_ACTIVITY,
+)
 from core.storage.schemas import FindingSchema
 from core.storage.shared_ioc_repository import reconcile_case_safely
 from core.storage.technique_confidence import rank_by_confidence
@@ -123,6 +132,13 @@ def _record_removals(session, case_id: str, *, added, removed) -> None:
                 CaseFindingRemoval.finding_id.in_(added),
             )
         )
+
+
+def _naive(value: datetime) -> datetime:
+    """A datetime as naive UTC, the way Finding.timestamp stores it."""
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def _is_connection_error(e: Exception) -> bool:
@@ -239,6 +255,9 @@ DAEMON_ENRICHMENT_KEYS = (
     "category",
     "recommended_action",
     "triage_reasoning",
+    "triage_retry",  # {"attempts", "next_at"}: backoff after a failed triage
+    "ai_triage_skipped",  # "storm": a storm member left for its storm case
+    "ai_triage_skipped_at",
 )
 
 
@@ -426,11 +445,20 @@ def _finding_filters(
         if not term:
             continue
         pattern = f"%{term}%"
+        address = normalize_ip(term)
         filters.append(
             or_(
                 Finding.finding_id.ilike(pattern),
                 Finding.description.ilike(pattern),
-                cast(Finding.entity_context, Text).ilike(pattern),
+                # A whole address shares its trigrams with most other addresses,
+                # so the text index narrows little and most of a large table is
+                # rechecked. The ip_addresses index finds the address itself.
+                # Left bare: wrapped in a function, that index is not used.
+                (
+                    Finding.ip_addresses.contains([address])
+                    if address
+                    else cast(Finding.entity_context, Text).ilike(pattern)
+                ),
             )
         )
     exclusion_filter = exclusion_view_filter(exclusions)
@@ -785,6 +813,7 @@ class DatabaseService:
         exclusions: str = "include",
         dated_only: bool = False,
         spanning: bool = False,
+        late_until: Optional[datetime] = None,
     ) -> List[Finding]:
         """
         Get findings with optional filters, search, and pagination.
@@ -796,7 +825,9 @@ class DatabaseService:
             min_anomaly_score: Minimum anomaly score
             state: ``open``, ``dismissed`` or ``resolved`` (FINDING_STATES); None is all
             search_query: Terms (split on whitespace/commas) that must all match
-                finding_id, description or entity_context
+                finding_id, description or entity_context. A term that is one
+                whole IP address matches ip_addresses exactly instead of
+                entity_context as text
             limit: Maximum number of results
             offset: Offset for pagination
             sort_by: Column to sort by (timestamp, anomaly_score, severity, created_at)
@@ -806,6 +837,11 @@ class DatabaseService:
             dated_only: leave out findings whose source gave no timestamp
             spanning: also findings timestamped before ``timestamp_start`` whose
                 stored end (entity_context.event_end_time) is at or after it
+            late_until: instead, only findings timestamped after ``timestamp_end``
+                and at or before this whose stored activity window
+                (entity_context.first_activity_at / last_activity_at) overlaps
+                [timestamp_start, timestamp_end]: an alert created after the
+                activity it reports
 
         Returns:
             List of Finding objects
@@ -827,7 +863,25 @@ class DatabaseService:
                 in_window.append(Finding.timestamp >= timestamp_start)
             if timestamp_end is not None:
                 in_window.append(Finding.timestamp <= timestamp_end)
-            if spanning and timestamp_start is not None:
+            if (
+                late_until is not None
+                and timestamp_start is not None
+                and timestamp_end is not None
+            ):
+                # Overlap is filtered before LIMIT, so unrelated late rows never crowd it.
+                frm, to = literal_column(ACTIVITY_FROM), literal_column(ACTIVITY_TO)
+                lo, hi = _naive(timestamp_start), _naive(timestamp_end)
+                filters.extend(
+                    [
+                        Finding.timestamp > timestamp_end,
+                        Finding.timestamp <= late_until,
+                        text(HAS_ACTIVITY),
+                        frm <= hi,
+                        to >= lo,
+                        frm <= to,
+                    ]
+                )
+            elif spanning and timestamp_start is not None:
                 # Or began before the window and stores an end at or after its start.
                 start = timestamp_start
                 if start.tzinfo is None:
@@ -893,7 +947,8 @@ class DatabaseService:
         """Findings the daemon never triaged — ai_enrichment NULL, or holding
         only an on-demand analysis (none of ai_triage, ai_triage_error,
         enriched_at — #2316) — or whose triage failed without a later success
-        (ai_triage_error recorded, no ai_triage — #965), oldest-stored first.
+        (ai_triage_error recorded, no ai_triage — #965) once its
+        ``triage_retry.next_at`` backoff has passed (#5687), oldest-stored first.
         Returns dicts (FindingSchema.dump inside the session) so callers get
         detached-safe data. ``max_age_hours`` bounds the working set by
         ``created_at`` (when Vigil stored the row), not the event ``timestamp``,
@@ -910,11 +965,31 @@ class DatabaseService:
                     or_(
                         Finding.ai_enrichment.is_(None),
                         ~Finding.ai_enrichment.has_any(
-                            pg_array(["ai_triage", "ai_triage_error", "enriched_at"])
+                            pg_array(
+                                [
+                                    "ai_triage",
+                                    "ai_triage_error",
+                                    "enriched_at",
+                                    "ai_triage_skipped",
+                                ]
+                            )
                         ),
                         and_(
                             Finding.ai_enrichment.has_key("ai_triage_error"),
                             ~Finding.ai_enrichment.has_key("ai_triage"),
+                            # Backing-off rows must not take batch slots (#5687).
+                            or_(
+                                Finding.ai_enrichment[
+                                    ("triage_retry", "next_at")
+                                ].astext.is_(None),
+                                cast(
+                                    Finding.ai_enrichment[
+                                        ("triage_retry", "next_at")
+                                    ].astext,
+                                    DateTime,
+                                )
+                                <= utcnow(),
+                            ),
                         ),
                     )
                 )
@@ -1123,6 +1198,8 @@ class DatabaseService:
                 logger.warning(f"Finding not found: {finding_id}")
                 return False
 
+            # Its calls keep their rows and facts, and lose their bodies.
+            clear_finding_bodies(session, [finding_id])
             session.delete(finding)
             logger.info(f"Deleted finding: {finding_id}")
             return True
@@ -1182,12 +1259,15 @@ class DatabaseService:
                 cases = session.execute(
                     delete(Case).where(Case.case_id.in_(case_ids))
                 ).rowcount
-            findings = session.execute(
-                delete(Finding).where(
-                    Finding.data_source == data_source,
-                    Finding.finding_id.not_in(held),
-                )
-            ).rowcount
+            doomed = (
+                Finding.data_source == data_source,
+                Finding.finding_id.not_in(held),
+            )
+            clear_finding_bodies(
+                session,
+                list(session.scalars(select(Finding.finding_id).where(*doomed))),
+            )
+            findings = session.execute(delete(Finding).where(*doomed)).rowcount
             logger.info(
                 "Deleted %d finding(s) and %d case(s) from %s",
                 findings,

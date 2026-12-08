@@ -4,7 +4,7 @@ import { recalledPayloadOf } from "../../contracts/memory.js";
 import { isStructured } from "../../contracts/plugin.js";
 import { defineTool, type RegisteredTool, type ToolResult } from "../../contracts/tool.js";
 import { agentCalls, callsIn, childOrdinal, requiredNeeds, runChild, SKILL_TOOL, type Early, type Ending, type Parked, type PluginContext, type PluginHooks } from "../../core/agent.js";
-import { classOf, okWith, optionalTools, RECORD_TOOLS, refusedWith, type RecordBackend } from "../../core/record.js";
+import { classOf, notProposed, okWith, optionalTools, RECORD_TOOLS, refusedWith, resolved, statementsOf, type ProposedLink, type RecordBackend } from "../../core/record.js";
 import type { Harness } from "../../core/loop.js";
 import { errorFields, logger } from "../../core/log.js";
 import type { State } from "../../core/seams.js";
@@ -68,13 +68,23 @@ function state(ctx: PluginContext): State<HuntKinds> {
 }
 
 // The hunt's record, read fresh off the ledger and written back in one flush. The
-// projection a tool reads is the stored one, so two tools never disagree.
-async function withBook<T>(ctx: PluginContext, ports: HuntPorts, use: (book: HuntBook) => T | Promise<T>): Promise<T> {
+// projection a tool reads is the stored one, so two tools never disagree. A value `keep`
+// turns down is never flushed: what the book took in reaching it is not written.
+async function withBook<T>(ctx: PluginContext, ports: HuntPorts, use: (book: HuntBook) => T | Promise<T>, keep: (value: T) => boolean = () => true): Promise<T> {
   const ledger = await Journal.open(state(ctx), ports.queue, ctx.options.run_id, ctx.options.run_kind);
   const book = new HuntBook(ledger, ctx.harness.budget, optionalTools(ctx.options.plugin, ctx.options.spec.tools));
   const value = await use(book);
-  await ledger.flush();
+  if (keep(value)) await ledger.flush();
   return value;
+}
+
+// What would refuse these links outright. A gap ruled other than neither is skipped by the
+// ruling itself, so a call with any link it can rule keeps that partial ruling.
+function huntProblems(book: HuntBook, links: readonly ProposedLink[]): string[] {
+  return links.flatMap((one, at) => [
+    ...(one.hypothesis_id !== null && !book.projection.hypotheses.has(one.hypothesis_id) ? [notProposed(at, one.hypothesis_id, "board")] : []),
+    ...(book.projection.evidence.has(one.evidence_id) ? [] : [`/links/${at}/evidence_id ${one.evidence_id === "" ? "names no evidence" : `${one.evidence_id} is not on the ledger`}`]),
+  ]);
 }
 
 function adapters(ctx: PluginContext): AdapterOptions {
@@ -98,11 +108,24 @@ function huntRecord(ctx: PluginContext, ports: HuntPorts): RecordBackend {
     stances: ["supports", "weakens", "neither"],
     evidence: "an evidence id record_evidence returned",
     propose: async (statement) => withBook(ctx, ports, (book) => okWith([{ hypothesis_id: book.propose(statement) }])),
+    check: async (links) => withBook(ctx, ports, (book) => huntProblems(book, links)),
+    // Proposed and ruled in one book, flushed only when the call is not refused.
     link: async (links) =>
-      withBook(ctx, ports, (book) => {
-        const ruled = book.rule(links);
-        return ruled.ruled === 0 && ruled.skipped.length > 0 ? refusedWith(ruled.skipped.join("; ")) : okWith([ruled]);
-      }),
+      withBook(
+        ctx,
+        ports,
+        (book) => {
+          const problems = huntProblems(book, links);
+          if (problems.length > 0) return refusedWith(problems.join("; "));
+          const proposed = new Map(statementsOf(links).map((statement) => [statement, book.propose(statement)]));
+          const ruled = book.rule(resolved(links, proposed));
+          // Not written, so a refusal names the claim by its statement, never an id it never got.
+          const named = (text: string) => [...proposed].reduce((said, [statement, id]) => said.replaceAll(id, `"${statement}"`), text);
+          if (ruled.ruled === 0 && ruled.skipped.length > 0) return refusedWith(ruled.skipped.map(named).join("; "));
+          return okWith([ruled, ...(proposed.size === 0 ? [] : [{ proposed: Object.fromEntries(proposed) }])]);
+        },
+        (result) => result.ok,
+      ),
     ask: async (question, hypothesisId) =>
       withBook(ctx, ports, (book) => {
         if (hypothesisId !== null && !book.projection.hypotheses.has(hypothesisId)) return refusedWith(`${hypothesisId} is not on the board`);
@@ -248,18 +271,18 @@ export function huntHooks(ports: HuntPorts): PluginHooks {
 
     halted: async (ctx): Promise<Ending | Parked> => withBook(ctx, ports, (book) => ending(ctx, book)),
 
-    // Experimental (VIGIL_GUARDS=on): an agent that stops with a hypothesis
-    // still active is told so once, with what it can do, rather than ending the hunt
-    // inconclusive on a board it had not finished.
-    unsettled: async (ctx): Promise<string | null> => {
-      if (!guarded(ctx)) return null;
-      return withBook(ctx, ports, (book) => {
-        const open = [...book.projection.hypotheses.values()].filter((one) => one.status === "active");
-        if (open.length === 0 || book.ended()) return null;
+    // An agent that stops on a board conclude would refuse is told once what refuses
+    // it and what it can do, rather than ending the hunt inconclusive mid-way.
+    unsettled: async (ctx): Promise<string | null> =>
+      withBook(ctx, ports, (book) => {
+        if (book.ended()) return null;
+        const verdict = book.verdict();
+        if (verdict.outcome !== null) return null;
+        const open = verdict.blocking ?? [];
+        if (open.length === 0) return `The hunt is not finished: ${verdict.blocked_by}. Pursue it, or say why it no longer matters, then conclude_hunt.`;
         const list = open.map((one) => `${one.hypothesis_id} (${one.statement})`).join("; ");
         return `The hunt is not finished: ${list} ${open.length === 1 ? "is" : "are"} still active. For each, do one of: put it up for a verdict with validate_hypothesis if new evidence bears on it; abandon it with abandon_hypothesis citing the evidence that rules it out; or run the queries that would settle it. Then conclude_hunt.`;
-      });
-    },
+      }),
 
     // The agent stopped calling tools. A hunt ends on its own predicate, not on the
     // agent's say-so: at a ceiling it concludes if it can and parks if it cannot.
@@ -599,7 +622,7 @@ function huntTools(ctx: PluginContext, ports: HuntPorts): RegisteredTool[] {
             ...(served === null ? {} : { served_by: served }),
             ...(read[i] === undefined ? {} : { read_ref: read[i] }),
           }));
-          const records = book.appendEvidence(evidence);
+          const records = book.appendEvidence(evidence, null, calls);
           const raised = (Array.isArray(args["follow_up"]) ? args["follow_up"] : []).map((one) => {
             const lead = one as { question?: unknown; entity?: unknown; hypothesis_id?: unknown };
             return book.raise(String(lead.question ?? ""), {

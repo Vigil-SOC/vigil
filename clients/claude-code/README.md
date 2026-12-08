@@ -15,7 +15,7 @@ Claude Code alone can reason about a log you paste into it. It holds no cases, n
 
 ## What it is
 
-A Claude Code plugin, named `vigil-soc`, that works your own Vigil from a Claude Code session. It holds no logic: an MCP entry that points at your Vigil's `/mcp` surface under a credential you minted, and seven short skills.
+A Claude Code plugin, named `vigil-soc`, that works your own Vigil from a Claude Code session. It holds no logic: an MCP entry that points at your Vigil's `/mcp` surface under a credential you minted, and eight short skills.
 
 Vigil's kernel does the work. The session starts investigations and hunts, steers them and reads what they conclude, with their citations and declared gaps. Vigil enforces role, the autonomy ceiling and approvals, and records every call on its audit trail under the credential's person, the same as the console.
 
@@ -28,6 +28,7 @@ Vigil's kernel does the work. The session starts investigations and hunts, steer
 | `/vigil-soc:hunt <case id> <hypothesis>` | Start a hunt the same way | the same, and `list_completed_hunts` |
 | `/vigil-soc:waiting` | What waits on a person, and reject one | `get_run`, `list_approval_actions`, `get_approval_action`, `reject_action` |
 | `/vigil-soc:trail` | The audit trail | `list_audit_entries` |
+| `/vigil-soc:build <description>` | Build a new custom agent or edit a saved one: draft, check, try on a past case, save (an edit is refused if someone saved it since), and route it off | `get_agent_starter`, `get_operator_agent`, `check_agent`, `try_agent`, `get_run`, `get_case`, `save_agent`, `preview_route`, `save_route`, `list_commands` |
 
 ## Open the surface and mint a credential
 
@@ -62,7 +63,7 @@ Claude Code then asks for two values: your Vigil's address (for example `http://
 
 ## Sign in with OAuth instead of a token
 
-If your Vigil has OAuth turned on for the surface ([OAuth on the MCP surface](../../docs/mcp-oauth.md)), Claude Code can connect from the URL alone: it registers, opens Vigil's consent page in your browser, and keeps the tokens it is given. There is no credential to mint or paste.
+If your Vigil has OAuth turned on for the surface ([OAuth on the MCP surface](../../docs/mcp-oauth.md)), Claude Code can connect from the URL alone: it identifies itself to Vigil (by its client ID metadata document, or by registering), opens Vigil's consent page in your browser, and keeps the tokens it is given. There is no credential to mint or paste.
 
 The plugin's entry always sends the credential as an `Authorization` header, and Claude Code does not attempt OAuth for a server whose `Authorization` header is set, even to an empty value. So for OAuth:
 

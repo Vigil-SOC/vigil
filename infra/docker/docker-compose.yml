@@ -1,3 +1,11 @@
+# The three database passwords reach containers only as the Compose secrets at
+# the bottom of this file. Interpolating them here refuses `up`, `run` and
+# `config` on an unset or empty one before any container starts or logs in.
+x-database-passwords:
+  - ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is empty - run ./start.sh secrets and the export lines it prints, in this shell (./start.sh does this itself)}
+  - ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is empty - run ./start.sh secrets and the export lines it prints, in this shell (./start.sh does this itself)}
+  - ${POSTGRES_AGENT_PASSWORD:?POSTGRES_AGENT_PASSWORD is empty - run ./start.sh secrets and the export lines it prints, in this shell (./start.sh does this itself)}
+
 # Both agent processes run the same image against the same seam, so they take
 # the same environment; only the command and the port differ. Anchored here
 # rather than duplicated, because a URL that drifts between the two is a run
@@ -10,9 +18,10 @@ x-agent-env: &agent-env
   - POSTGRES_DB=deeptempo_soc
   # vigil_agent, not vigil_app: the agent tables and nothing else (0081_agent_role).
   - POSTGRES_USER=vigil_agent
-  # Empty, not `:?`: an unset value renders, and the upgrade one-shot
-  # (initdb/00_apply.sh) refuses it before anything logs in as vigil_agent.
-  - POSTGRES_PASSWORD=${POSTGRES_AGENT_PASSWORD:-}
+  # The password is the postgres_agent_password secret, not an environment value
+  # (agent-worker and agent-serve list it). Unset or empty, x-database-passwords
+  # refuses `up` before anything logs in as vigil_agent.
+  - POSTGRES_PASSWORD_FILE=/run/secrets/postgres_agent_password
   - REDIS_URL=redis://redis:6379/0
   # The agent reads REDIS_PASSWORD only beside REDIS_HOST, and the password is
   # never put in a URL, so the parts are named as the Helm chart names them.
@@ -110,10 +119,11 @@ services:
     environment:
       POSTGRES_DB: deeptempo_soc
       POSTGRES_USER: deeptempo
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is empty - run ./start.sh once, which sets it in .env}
-      # The upgrade one-shot sets vigil_app's password from this. Not the owner password.
-      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is empty - run ./start.sh once, which sets it in .env}
+      # A file, never also POSTGRES_PASSWORD; read only at first initialisation.
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_owner_password
       POSTGRES_INITDB_ARGS: "-E UTF8"
+    secrets:
+      - postgres_owner_password
     ports:
       # Loopback-only. A bare "5432:5432" publishes on 0.0.0.0, which put the
       # findings, cases and llm_provider_configs tables in reach of anything on
@@ -148,10 +158,9 @@ services:
       POSTGRES_PORT: "5432"
       POSTGRES_DB: deeptempo_soc
       POSTGRES_USER: deeptempo
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is empty - run ./start.sh once, which sets it in .env}
-      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is empty - run ./start.sh once, which sets it in .env}
-      # Empty is refused by 00_apply.sh ("run ./start.sh once").
-      POSTGRES_AGENT_PASSWORD: ${POSTGRES_AGENT_PASSWORD:-}
+      # core.upgrade logs in as the owner from this file. upgrade-oneshot.sh
+      # reads all three secrets and checks them before that login.
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_owner_password
       VIGIL_UPGRADE_DIR: /var/lib/vigil-upgrade
       VIGIL_UPGRADE_ACK_VERSION: ${VIGIL_UPGRADE_ACK_VERSION:-}
       VIGIL_UPGRADE_ACK_REASON: ${VIGIL_UPGRADE_ACK_REASON:-}
@@ -165,6 +174,10 @@ services:
     entrypoint:
       - /bin/sh
       - /upgrade-oneshot.sh
+    secrets:
+      - postgres_owner_password
+      - postgres_app_password
+      - postgres_agent_password
     depends_on:
       postgres:
         condition: service_healthy
@@ -190,12 +203,22 @@ services:
       - redis_data:/data
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD is empty - start the stack with ./start.sh, which mints it}
-    # sh -c so the password is read from the environment, not written into the
-    # command line that `docker inspect` and `ps` show.
+    # The password goes to redis-server as config on stdin (`-`), never as an
+    # argument: an expanded --requirepass would sit in redis-server's
+    # /proc/<pid>/cmdline, which every host user can read, until Redis retitles
+    # itself. printf is a shell builtin; sed only sees the escape expression.
+    # It starts through the image's docker-entrypoint.sh, not bare redis-server:
+    # as root with redis-server as $1 the entrypoint re-owns /data to `redis`
+    # (so data written by an older root-run Redis stays readable) and drops to
+    # that user; stdin stays the config. No `user:` here, it would skip the
+    # chown. An image set via VIGIL_REDIS_IMAGE must still ship that script.
     command:
       - sh
       - -c
-      - exec redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD"
+      - |
+        exec docker-entrypoint.sh redis-server - --appendonly yes --maxmemory 512mb --maxmemory-policy noeviction <<EOF
+        requirepass "$$(printf '%s' "$$REDIS_PASSWORD" | sed 's/[\\"]/\\&/g')"
+        EOF
     healthcheck:
       # REDISCLI_AUTH is redis-cli's own way to take the password without argv.
       test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
@@ -219,13 +242,29 @@ services:
       POSTGRES_PORT: "5432"
       POSTGRES_DB: deeptempo_soc
       POSTGRES_USER: vigil_app
-      POSTGRES_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is empty - run ./start.sh once, which sets it in .env}
+      # A Compose secret, not an environment value: nothing in this container's
+      # environment holds the password. The file is built from POSTGRES_APP_PASSWORD.
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_app_password
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       # Pushed to Bifrost at startup (core/llm/bifrost/admin.py sync_env_provider_keys).
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
       BIFROST_URL: ${BIFROST_URL:-http://bifrost:8080}
+      # Watch run's "Open trace": the site's trace viewer, {run_id} filled per run.
+      VIGIL_TRACE_LINK: ${VIGIL_TRACE_LINK:-}
+      # Settings > Kafka reads these (GET /api/kafka/config) and saves all of them,
+      # so they match soc-daemon's. The SASL password and CA path stay off backend.
+      KAFKA_ENABLED: ${KAFKA_ENABLED:-false}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:29092}
+      KAFKA_CONSUMER_GROUP: ${KAFKA_CONSUMER_GROUP:-vigil-soc}
+      KAFKA_TOPICS: ${KAFKA_TOPICS:-}
+      KAFKA_AUTO_OFFSET_RESET: ${KAFKA_AUTO_OFFSET_RESET:-latest}
+      KAFKA_SECURITY_PROTOCOL: ${KAFKA_SECURITY_PROTOCOL:-SASL_PLAINTEXT}
+      KAFKA_SASL_MECHANISM: ${KAFKA_SASL_MECHANISM:-PLAIN}
+      KAFKA_SASL_USERNAME: ${KAFKA_SASL_USERNAME:-vigil}
+      KAFKA_MAX_POLL_RECORDS: ${KAFKA_MAX_POLL_RECORDS:-500}
+      KAFKA_SESSION_TIMEOUT_MS: ${KAFKA_SESSION_TIMEOUT_MS:-30000}
       # Vigil's Wazuh sandbox (#4099); empty unless the wazuh-sandbox profile runs.
       WAZUH_SANDBOX_URL: ${WAZUH_SANDBOX_URL:-}
       WAZUH_SANDBOX_USERNAME: ${WAZUH_SANDBOX_USERNAME:-vigil}
@@ -346,6 +385,8 @@ services:
         condition: service_completed_successfully
       upgrade:
         condition: service_completed_successfully
+    secrets:
+      - postgres_app_password
     restart: unless-stopped
     # Host Ollama: implicit on Docker Desktop, required on native Linux Docker.
     extra_hosts:
@@ -365,13 +406,18 @@ services:
     # no such image on a registry, and the pull's error would be noise.
     image: ${VIGIL_BACKEND_IMAGE:-vigil-backend:local}
     pull_policy: never
+    # Set by start.sh (prepare_backup_mounts) so backup-pre-upgrade, which
+    # `run backup` starts as a dependency, runs as the same user as the shot.
+    # Unset leaves the image's user.
+    user: ${VIGIL_BACKUP_RUN_USER:-}
     environment:
       HOME: /home/vigil
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_DB: deeptempo_soc
       POSTGRES_USER: deeptempo
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is empty - run ./start.sh once, which sets it in .env}
+      # The owner login (core/backup/connection.py). Inherited by backup-pre-upgrade.
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_owner_password
       VIGIL_BACKUP_OWNER_CONNECTION: "1"
       RESTIC_CACHE_DIR: /tmp/restic-cache
       # A restore empties the agent-run queue.
@@ -398,6 +444,8 @@ services:
       - |
         exec python -m core.backup run \
           --bifrost-data /var/lib/vigil/bifrost
+    secrets:
+      - postgres_owner_password
     # The image healthcheck curls the API. This process does not listen.
     healthcheck:
       disable: true
@@ -470,7 +518,9 @@ services:
       POSTGRES_PORT: "5432"
       POSTGRES_DB: deeptempo_soc
       POSTGRES_USER: vigil_app
-      POSTGRES_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is empty - run ./start.sh once, which sets it in .env}
+      # A Compose secret, not an environment value: nothing in this container's
+      # environment holds the password. The file is built from POSTGRES_APP_PASSWORD.
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_app_password
       # On, a published database password is accepted, as in backend.
       DEV_MODE: ${DEV_MODE:-false}
       ENVIRONMENT: ${ENVIRONMENT:-development}
@@ -498,9 +548,6 @@ services:
       MCP_RUNNER_URL: http://mcp-runner:6991
       MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:-}
       MCP_RUNNER_TOKEN_FILE: /run/vigil/mcp-runner/token
-      # Polling intervals (seconds)
-      DAEMON_SPLUNK_POLL_INTERVAL: ${DAEMON_SPLUNK_POLL_INTERVAL:-300}
-      DAEMON_CROWDSTRIKE_POLL_INTERVAL: ${DAEMON_CROWDSTRIKE_POLL_INTERVAL:-60}
       # Response
       DAEMON_DRY_RUN: ${DAEMON_DRY_RUN:-false}
       # Notifications
@@ -543,15 +590,16 @@ services:
       SHODAN_API_KEY: ${SHODAN_API_KEY}
       SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN}
       PAGERDUTY_ROUTING_KEY: ${PAGERDUTY_ROUTING_KEY}
-      # Kafka ingestion (opt-in; UI toggle at /settings?tab=kafka)
+      # Kafka ingestion (opt-in; UI toggle at /settings?tab=kafka). Address:
+      # kafka:29092 inside the Compose stack, localhost:9092 on the host.
       KAFKA_ENABLED: ${KAFKA_ENABLED:-false}
-      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:29092}
       KAFKA_CONSUMER_GROUP: ${KAFKA_CONSUMER_GROUP:-vigil-soc}
       KAFKA_TOPICS: ${KAFKA_TOPICS:-}
       KAFKA_AUTO_OFFSET_RESET: ${KAFKA_AUTO_OFFSET_RESET:-latest}
-      KAFKA_SECURITY_PROTOCOL: ${KAFKA_SECURITY_PROTOCOL:-PLAINTEXT}
-      KAFKA_SASL_MECHANISM: ${KAFKA_SASL_MECHANISM:-}
-      KAFKA_SASL_USERNAME: ${KAFKA_SASL_USERNAME:-}
+      KAFKA_SECURITY_PROTOCOL: ${KAFKA_SECURITY_PROTOCOL:-SASL_PLAINTEXT}
+      KAFKA_SASL_MECHANISM: ${KAFKA_SASL_MECHANISM:-PLAIN}
+      KAFKA_SASL_USERNAME: ${KAFKA_SASL_USERNAME:-vigil}
       KAFKA_SASL_PASSWORD: ${KAFKA_SASL_PASSWORD:-}
       KAFKA_SSL_CA_LOCATION: ${KAFKA_SSL_CA_LOCATION:-}
       KAFKA_MAX_POLL_RECORDS: ${KAFKA_MAX_POLL_RECORDS:-500}
@@ -593,6 +641,8 @@ services:
         condition: service_completed_successfully
       upgrade:
         condition: service_completed_successfully
+    secrets:
+      - postgres_app_password
     restart: unless-stopped
     # At least the daemon's SHUTDOWN_GRACE_SECONDS (45) so a restart can drain.
     stop_grace_period: 50s
@@ -629,7 +679,7 @@ services:
       - POSTGRES_PORT=5432
       - POSTGRES_DB=deeptempo_soc
       - POSTGRES_USER=vigil_app
-      - POSTGRES_PASSWORD=${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is empty - run ./start.sh once, which sets it in .env}
+      - POSTGRES_PASSWORD_FILE=/run/secrets/postgres_app_password
       # On, a published database password is accepted, as in backend.
       - DEV_MODE=${DEV_MODE:-false}
       - ENVIRONMENT=${ENVIRONMENT:-development}
@@ -670,6 +720,8 @@ services:
         condition: service_completed_successfully
       upgrade:
         condition: service_completed_successfully
+    secrets:
+      - postgres_app_password
     restart: unless-stopped
     # Host Ollama: implicit on Docker Desktop, required on native Linux Docker.
     extra_hosts:
@@ -713,6 +765,8 @@ services:
         condition: service_completed_successfully
       upgrade:
         condition: service_completed_successfully
+    secrets:
+      - postgres_agent_password
     restart: unless-stopped
     networks:
       - deeptempo-network
@@ -749,6 +803,8 @@ services:
         condition: service_completed_successfully
       upgrade:
         condition: service_completed_successfully
+    secrets:
+      - postgres_agent_password
     restart: unless-stopped
     networks:
       - deeptempo-network
@@ -1133,6 +1189,12 @@ services:
   # and stop servers here; none runs in their containers.
   # Holds no app secret, no ~/.vigil and no POSTGRES_*, and is on mcp-network
   # only, so it cannot resolve postgres or redis.
+  # Every server shares its network, and mcp-network and the Docker host lead to
+  # the daemon's listeners and to Bifrost (host.docker.internal on Docker
+  # Desktop). So the runner filters its servers' egress (services/mcp_runner/
+  # egress.py): loopback (DNS) and public addresses only, plus what
+  # MCP_RUNNER_EGRESS_ALLOW names, and the proxy and AWS credential endpoint set
+  # below. It refuses to start when it cannot apply the rules.
   mcp-runner:
     # Built by mcp-runner-token; never pulled (see backend).
     image: ${VIGIL_MCP_RUNNER_IMAGE:-vigil-mcp-runner:local}
@@ -1143,6 +1205,11 @@ services:
       MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:-}
       MCP_RUNNER_TOKEN_FILE: /run/vigil/mcp-runner/token
       PYTHONUNBUFFERED: "1"
+      MCP_RUNNER_EGRESS_FILTER: "1"
+      # Private hosts or CIDRs servers may reach, comma-separated; names are
+      # re-resolved each time a server starts. elasticsearch: the elastic
+      # profile's, on mcp-network. Add e.g. a SIEM on your LAN (10.0.0.15).
+      MCP_RUNNER_EGRESS_ALLOW: ${MCP_RUNNER_EGRESS_ALLOW:-elasticsearch}
       # Inspecting-proxy CA. Pass-through; bind-mount the PEM (see x-agent-env).
       SSL_CERT_FILE:
       REQUESTS_CA_BUNDLE:
@@ -1177,10 +1244,11 @@ services:
       AWS_DEFAULT_REGION:
     # Root with only what setpriv and the supervisor need: SETUID/SETGID to drop
     # each child to its uid, KILL to stop a child running under another uid
-    # (stdio_client kills the process group). No CHOWN: the per-server HOME dirs
+    # (stdio_client kills the process group), NET_ADMIN for the egress filter
+    # in its own network namespace (children start with no capabilities). No CHOWN: the per-server HOME dirs
     # are created and chowned at image build (Dockerfile.mcp-runner).
     cap_drop: [ALL]
-    cap_add: [SETUID, SETGID, KILL]
+    cap_add: [SETUID, SETGID, KILL, NET_ADMIN]
     # A stop kills the server's process group; grandchildren (npx -> node) are
     # re-parented to PID 1, which must reap them.
     init: true
@@ -1202,7 +1270,7 @@ services:
 
   # PgAdmin for database management (optional, can be commented out in production)
   pgadmin:
-    image: dpage/pgadmin4:latest
+    image: dpage/pgadmin4:9.19.0
     container_name: deeptempo-pgadmin
     environment:
       PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@deeptempo.ai}
@@ -1233,7 +1301,7 @@ services:
 
   # OpenTelemetry Collector — receives OTLP spans/metrics, fans out to Jaeger + Prometheus
   otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.100.0
+    image: otel/opentelemetry-collector-contrib:0.166.0
     container_name: deeptempo-otel-collector
     command: ["--config=/etc/otel/otel-collector.yaml"]
     volumes:
@@ -1251,10 +1319,8 @@ services:
 
   # Jaeger — distributed trace UI
   jaeger:
-    image: jaegertracing/all-in-one:1.57
+    image: jaegertracing/jaeger:2.23.0  # v2: the v1 all-in-one line ended with 1.76
     container_name: deeptempo-jaeger
-    environment:
-      - COLLECTOR_OTLP_ENABLED=true
     ports:
       - "127.0.0.1:16686:16686"  # Jaeger UI
     networks:
@@ -1264,13 +1330,11 @@ services:
 
   # Prometheus — scrapes /metrics from daemon and backend
   prometheus:
-    image: prom/prometheus:v2.51.2
+    image: prom/prometheus:v3.16.0
     container_name: deeptempo-prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
-      - --web.console.libraries=/usr/share/prometheus/console_libraries
-      - --web.console.templates=/usr/share/prometheus/consoles
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
@@ -1288,15 +1352,28 @@ services:
 
   # Grafana — provisions the single Vigil SOC health dashboard
   grafana:
-    image: grafana/grafana:10.4.0
+    image: grafana/grafana:13.3.2
     container_name: deeptempo-grafana
     environment:
       # dc() in scripts/lib.sh fills an empty GRAFANA_PASSWORD in .env. Grafana
       # stores it on first start; later changes need `grafana cli admin
-      # reset-admin-password`.
-      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
-      - GF_AUTH_ANONYMOUS_ENABLED=true
+      # reset-admin-password`. No default: Grafana ignores an empty override
+      # and would start with its own admin/admin, so the entrypoint refuses.
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-}
+      # Off unless GRAFANA_ANONYMOUS_ENABLED=true; a value Grafana can't read
+      # as a boolean also leaves it off. The role stays Viewer, not a setting.
+      - GF_AUTH_ANONYMOUS_ENABLED=${GRAFANA_ANONYMOUS_ENABLED:-false}
       - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
+      # Grafana ships with its Content Security Policy off; it matters when an
+      # operator opts in to anonymous viewing (any XSS is then reachable without
+      # an account), so it stays on either way.
+      - GF_SECURITY_CONTENT_SECURITY_POLICY=true
+    # Not "${GRAFANA_PASSWORD:?}", which would stop every compose command. Exits
+    # once (no restart policy) instead of starting with the stock login.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'if [ -z "$$GF_SECURITY_ADMIN_PASSWORD" ]; then echo "grafana: GRAFANA_PASSWORD is empty - run ./start.sh once, which sets it in .env" >&2; exit 1; fi; exec /run.sh'
     volumes:
       - grafana_data:/var/lib/grafana
       - ./grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
@@ -1314,7 +1391,7 @@ services:
 
   # Splunk Enterprise for SIEM testing
   splunk:
-    image: splunk/splunk:latest
+    image: splunk/splunk:10.6.2
     platform: linux/amd64
     container_name: deeptempo-splunk
     hostname: splunk
@@ -1395,32 +1472,62 @@ services:
   # ─── Kafka (opt-in: --profile kafka) ─────────────────────────────────────
   # Single-broker KRaft-mode Kafka for local streaming ingestion. See the
   # "Kafka" tab in Settings to enable the consumer and configure topics.
+  # Every listener (host, in-network, controller) requires a SASL/PLAIN login,
+  # and an authorizer limits each login. ./start.sh (dc() in scripts/lib.sh)
+  # fills these in .env:
+  #   KAFKA_SASL_PASSWORD      Vigil's login (user vigil): reads topics as group
+  #                            vigil-soc and commits its offsets. Only this login
+  #                            can move where Vigil resumes reading.
+  #   KAFKA_PRODUCER_PASSWORD  a producer's login (user producer): writes only.
+  #   KAFKA_BROKER_ADMIN_PASSWORD  the broker's own super user (admin). Not a
+  #                            client login; don't hand it to producers.
+  # A producer connects with security.protocol=SASL_PLAINTEXT,
+  # sasl.mechanism=PLAIN and user producer, at kafka:29092 inside the stack or
+  # localhost:9092 on the host. Topic auto-creation is off: create each topic
+  # in KAFKA_TOPICS with a login generated inside the container (the admin
+  # credential never leaves it):
+  #   docker exec deeptempo-kafka /opt/kafka/bin/kafka-topics.sh \
+  #     --bootstrap-server kafka:29092 --command-config /tmp/admin.properties \
+  #     --create --topic <name>
   kafka:
-    image: apache/kafka:3.7.0
+    image: apache/kafka:4.4.0
     container_name: deeptempo-kafka
     hostname: kafka
+    entrypoint: ["/bin/sh", "/vigil/kafka-entrypoint.sh"]
     ports:
-      # Loopback-only: the broker has no authentication, and anyone who reaches
-      # it can read, inject and skip what Vigil ingests.
+      # Loopback-only: a login is required, but the listener is not encrypted.
       - "127.0.0.1:9092:9092"  # External listener (host)
     environment:
       # KRaft single-broker controller/broker combined
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,INTERNAL://0.0.0.0:29092
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092,INTERNAL://kafka:29092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT
+      KAFKA_LISTENERS: HOST://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,INTERNAL://0.0.0.0:29092
+      KAFKA_ADVERTISED_LISTENERS: HOST://localhost:9092,INTERNAL://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: HOST:SASL_PLAINTEXT,CONTROLLER:SASL_PLAINTEXT,INTERNAL:SASL_PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
+      KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL: PLAIN
+      KAFKA_SASL_MECHANISM_CONTROLLER_PROTOCOL: PLAIN
+      # No allow-if-no-ACL: a login can do only what an ACL grants it.
+      KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
+      KAFKA_SUPER_USERS: User:admin
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # The image's default is /tmp, which a recreate loses; keep it on the volume.
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
       CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      # Not KAFKA_*: the image turns every KAFKA_ variable into a broker setting.
+      BROKER_ADMIN_PASSWORD: ${KAFKA_BROKER_ADMIN_PASSWORD:-}
+      VIGIL_PASSWORD: ${KAFKA_SASL_PASSWORD:-}
+      PRODUCER_PASSWORD: ${KAFKA_PRODUCER_PASSWORD:-}
     volumes:
       - kafka_data:/var/lib/kafka/data
+      - ./kafka/entrypoint.sh:/vigil/kafka-entrypoint.sh:ro
     restart: unless-stopped
     networks:
       - deeptempo-network
@@ -1429,16 +1536,25 @@ services:
 
   # ─── Elastic Security (opt-in: --profile elastic) ────────────────────────
   # Single-node Elasticsearch + Kibana for SIEM testing, mirroring the Splunk
-  # profile. Security is disabled for local use, so the integration connects
-  # over plain HTTP with no credentials. Seed data via Kibana's built-in sample
-  # datasets (:5601 → Add data) or bulk-index to a logs-* index.
+  # profile. Seed data via Kibana's built-in sample datasets (:5601 → Add data)
+  # or bulk-index to a logs-* index.
+  # Security is on: Elasticsearch shares mcp-network with every MCP server the
+  # runner starts, and the elastic MCP server is the only one handed a
+  # credential. Over plain HTTP, user `elastic` with ELASTIC_PASSWORD from .env
+  # (dc() in scripts/lib.sh fills it); enter both under Settings › Integrations
+  # › Elastic Security with http://elasticsearch:9200. Elasticsearch stores the
+  # password on first start; later changes need elasticsearch-reset-password.
   elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.0
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.5.7
     container_name: deeptempo-elasticsearch
     hostname: elasticsearch
     environment:
       - discovery.type=single-node
-      - xpack.security.enabled=false
+      - xpack.security.enabled=true
+      - xpack.security.http.ssl.enabled=false
+      - xpack.security.transport.ssl.enabled=false
+      # Empty, the elastic user has no password and nothing can log in.
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:-}
       - ES_JAVA_OPTS=-Xms1g -Xmx1g
     ports:
       - "127.0.0.1:9200:9200"   # REST API
@@ -1449,23 +1565,49 @@ services:
       - deeptempo-network
       - mcp-network   # the elastic MCP server runs in mcp-runner, which is on mcp-network only
     healthcheck:
-      test: ["CMD-SHELL", "curl -fs http://localhost:9200/_cluster/health || exit 1"]
+      test: ["CMD-SHELL", "curl -fs -u \"elastic:$$ELASTIC_PASSWORD\" http://localhost:9200/_cluster/health || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 5
     profiles:
       - elastic
 
+  # Sets kibana_system's password (Kibana may not log in as the elastic
+  # superuser), then exits. Repeats on every start, so .env stays the source.
+  elastic-setup:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.5.7
+    container_name: deeptempo-elastic-setup
+    environment:
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:-}
+      - KIBANA_SYSTEM_PASSWORD=${KIBANA_SYSTEM_PASSWORD:-}
+    entrypoint:
+      - /bin/sh
+      - -c
+      # Retried for up to 5 min: Elasticsearch answers 503 here until its
+      # security index is up. 401 means .env's ELASTIC_PASSWORD isn't the one
+      # Elasticsearch stored on its first start.
+      - 'for i in $$(seq 60); do c=$$(curl -s -o /dev/null -w "%{http_code}" -u "elastic:$$ELASTIC_PASSWORD" -H "Content-Type: application/json" -X POST http://elasticsearch:9200/_security/user/kibana_system/_password -d "{\"password\":\"$$KIBANA_SYSTEM_PASSWORD\"}"); [ "$$c" = 200 ] && echo "kibana_system password set" && exit 0; [ "$$c" = 401 ] && echo "elastic-setup: Elasticsearch refused ELASTIC_PASSWORD from .env" >&2 && exit 1; sleep 5; done; echo "elastic-setup: Elasticsearch not ready after 5 min (last HTTP $$c)" >&2; exit 1'
+    depends_on:
+      - elasticsearch
+    restart: "no"
+    networks:
+      - deeptempo-network
+    profiles:
+      - elastic
+
   kibana:
-    image: docker.elastic.co/kibana/kibana:8.15.0
+    image: docker.elastic.co/kibana/kibana:9.5.7
     container_name: deeptempo-kibana
     hostname: kibana
     environment:
       - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      - ELASTICSEARCH_USERNAME=kibana_system
+      - ELASTICSEARCH_PASSWORD=${KIBANA_SYSTEM_PASSWORD:-}
     ports:
-      - "127.0.0.1:5601:5601"   # Web UI
+      - "127.0.0.1:5601:5601"   # Web UI; log in as elastic
     depends_on:
-      - elasticsearch
+      elastic-setup:
+        condition: service_completed_successfully
     restart: unless-stopped
     networks:
       - deeptempo-network
@@ -1473,13 +1615,13 @@ services:
       - elastic
 
   # ─── MISP threat-intel (opt-in: --profile misp) ──────────────────────────
-  # Official MISP stack (core + modules + its own db/redis). Unlike Splunk/
+  # Official MISP stack (core + nginx + modules + its own db/redis). Unlike Splunk/
   # Elastic there is no credential-less mode: after first boot, log into
   # https://localhost:8443 (admin@admin.test / admin), generate an Auth Key
   # (Administration → Auth Keys), put it in .env as MISP_API_KEY, then enable
   # the `misp` MCP server. First boot takes several minutes to initialise.
   misp-db:
-    image: mariadb:11.4
+    image: mariadb:11.4.14
     container_name: deeptempo-misp-db
     environment:
       - MYSQL_USER=misp
@@ -1496,7 +1638,7 @@ services:
       - misp
 
   misp-redis:
-    image: valkey/valkey:7.2
+    image: valkey/valkey:7.2.16
     container_name: deeptempo-misp-redis
     # misp-core defaults to redis password "redispassword" (incl. the PHP
     # session save_path); require it here so sessions authenticate.
@@ -1508,7 +1650,7 @@ services:
       - misp
 
   misp-modules:
-    image: ghcr.io/misp/misp-docker/misp-modules:latest
+    image: ghcr.io/misp/misp-docker/misp-modules:v3.1.6
     container_name: deeptempo-misp-modules
     environment:
       - REDIS_BACKEND=misp-redis
@@ -1521,7 +1663,7 @@ services:
       - misp
 
   misp-core:
-    image: ghcr.io/misp/misp-docker/misp-core:latest
+    image: ghcr.io/misp/misp-docker/misp-core:v2.5.53
     container_name: deeptempo-misp-core
     environment:
       - BASE_URL=https://localhost:8443
@@ -1537,8 +1679,10 @@ services:
       - REDIS_PORT=6379
       - REDIS_PASSWORD=redispassword
       - DISABLE_IPV6=true
-    ports:
-      - "127.0.0.1:8443:443"   # Web UI + REST (self-signed TLS)
+      # Core runs PHP-FPM only (upstream split nginx out in July 2026);
+      # misp-nginx serves the UI.
+      - PHP_LISTEN_FPM=true
+      - FASTCGI_LISTEN_STATUS=misp-core:9003
     volumes:
       - misp_config:/var/www/MISP/app/Config
       - misp_files:/var/www/MISP/app/files
@@ -1547,6 +1691,49 @@ services:
       - misp-db
       - misp-redis
       - misp-modules
+    restart: unless-stopped
+    networks:
+      - deeptempo-network
+    profiles:
+      - misp
+
+  # misp-nginx serves HTTPS only with a certificate; mint a self-signed one
+  # once, readable by its nginx user (101).
+  misp-certs:
+    image: ghcr.io/misp/misp-docker/misp-core:v2.5.53
+    entrypoint:
+      - /bin/sh
+      - -c
+      - '[ -s /certs/cert.pem ] || openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=localhost -keyout /certs/key.pem -out /certs/cert.pem && chown 101:101 /certs/key.pem /certs/cert.pem && chmod 640 /certs/key.pem'
+    volumes:
+      - misp_certs:/certs
+    network_mode: none
+    profiles:
+      - misp
+
+  misp-nginx:
+    image: ghcr.io/misp/misp-docker/misp-nginx:v2.5.53
+    container_name: deeptempo-misp-nginx
+    user: nginx
+    read_only: true
+    tmpfs:
+      - /etc/nginx/conf.d:mode=0755,uid=101,gid=101
+      - /var/cache/nginx:mode=0755,uid=101,gid=101
+      - /tmp:mode=1777
+    environment:
+      - BASE_URL=https://localhost:8443
+      - DISABLE_IPV6=true
+      - FASTCGI_LISTEN=misp-core:9002
+      - FASTCGI_LISTEN_STATUS=misp-core:9003
+    ports:
+      - "127.0.0.1:8443:8443"   # Web UI + REST (self-signed TLS)
+    volumes:
+      - misp_certs:/etc/nginx/certs:ro
+    depends_on:
+      misp-certs:
+        condition: service_completed_successfully
+      misp-core:
+        condition: service_started
     restart: unless-stopped
     networks:
       - deeptempo-network
@@ -1603,6 +1790,8 @@ volumes:
     driver: local
   misp_logs:
     driver: local
+  misp_certs:
+    driver: local
   # Medic's store (C4): SQLite + JSON Lines, owned by uid 10001, mode 0700.
   medic_data:
     driver: local
@@ -1614,6 +1803,19 @@ volumes:
 # dc makes an empty placeholder for a missing one, which the gateway treats as
 # absent (a missing file would stop the container from starting).
 secrets:
+  # The database passwords, built from the values in this process's environment:
+  # dc (scripts/lib.sh) passes them from the owner-only files in ~/.vigil, and on
+  # bare Compose `./start.sh secrets` prints the lines that export them. The owner's for postgres,
+  # upgrade and backup; vigil_app's and vigil_agent's for the app services and
+  # upgrade. An unset or empty one stops `up` at x-database-passwords above.
+  # After a password changes, `up -d --force-recreate` them (README); `restart`
+  # keeps the old file.
+  postgres_owner_password:
+    environment: POSTGRES_PASSWORD
+  postgres_app_password:
+    environment: POSTGRES_APP_PASSWORD
+  postgres_agent_password:
+    environment: POSTGRES_AGENT_PASSWORD
   medic_gateway_token:
     file: ${VIGIL_MEDIC_SECRETS_DIR:-${HOME:-}/.vigil-medic/secrets}/medic_gateway_token
   medic_viewer_password:

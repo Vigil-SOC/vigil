@@ -44,15 +44,11 @@ function bump(ctx: PluginContext): RegisteredTool {
         required: ["by"],
         properties: { by: { type: "integer", minimum: 1, maximum: MAX_STEP } },
       },
-      execute: async (args) => {
-        const by = args["by"];
-        if (typeof by !== "number" || !Number.isInteger(by) || by < 1 || by > MAX_STEP) {
-          return { ok: false, failure: { kind: "invalid_args", detail: `by must be an integer from 1 to ${MAX_STEP}` } };
-        }
-        return { ok: true, rows: [{ count: (await countOf(ctx)) + by }], rowCount: 1, capped: false, sourceSystem: "counter" };
-      },
+      // The range is the schema's, held where every local tool's arguments are.
+      execute: async (args) => ({ ok: true, rows: [{ count: (await countOf(ctx)) + (args["by"] as number) }], rowCount: 1, capped: false, sourceSystem: "counter" }),
     },
     { maxRows: 1, timeoutMs: 1_000 },
+    true,
   );
 }
 

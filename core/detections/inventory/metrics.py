@@ -58,6 +58,7 @@ from core.storage.models import (
     DetectionRuleStage,
     DetectionRuleVersion,
 )
+from core.threat_intel.mitre_lookup import technique_parent
 
 GAP_DAYS = 90
 GAP_TARGET_HOURS = 24
@@ -105,10 +106,6 @@ def _hours(start: datetime, end: datetime) -> float:
     return round((end - start).total_seconds() / 3600, 1)
 
 
-def _parent(technique: str) -> str:
-    return technique.upper().split(".")[0]
-
-
 def _utc(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
@@ -137,7 +134,10 @@ def gap_to_shadow(
             (min(s for s in rule["shadow_ats"] if s >= at), rule["name"])
             for rule in rules
             if rule["validated"]
-            and any(_parent(t) == _parent(technique) for t in rule["techniques"])
+            and any(
+                technique_parent(t) == technique_parent(technique)
+                for t in rule["techniques"]
+            )
             and any(s >= at for s in rule["shadow_ats"])
         ]
         row: Dict[str, Any] = {

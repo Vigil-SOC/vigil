@@ -12,15 +12,20 @@ their content hash changes it applies the revision:
   ``orchestrator.settings``, the rest to the ``intent.applied`` row, which
   also records revision, per-key file/line, pending keys and state;
 - a ``workflows.<id>`` this install lacks, or that is not investigate-kind,
-  is listed in ``skipped`` and kept out of ``keys``; the rest applies.
+  is listed in ``skipped`` and kept out of ``keys``; the rest applies;
+- ``tools.<server>.<tool>`` goes to the tool's class row (#5811); one of a
+  source not yet accepted is listed in ``skipped``.
 
 A poll with an unchanged hash writes nothing, so a local narrowing survives
-until a commit changes that key. A missing directory keeps the last applied
+until a commit changes that key. Its one exception: a skipped tool entry whose
+source has since been accepted is applied then. A missing directory keeps the last applied
 revision with state ``degraded``.
 
 The same poll applies ``<dir>/site/*.md`` (:mod:`core.site`) to its own
 ``site.applied`` row, in its own ``try``, with or without INTENT.md, and
-``<dir>/sources/*.md`` (:mod:`core.sources`) to ``sources.applied`` in a third.
+``<dir>/sources/*.md`` (:mod:`core.sources`) to ``sources.applied`` in a third,
+and ``<dir>/integrations/*.md`` (:mod:`core.integrations.declared`) to
+``integrations.applied`` in a fourth.
 """
 
 from __future__ import annotations
@@ -34,6 +39,14 @@ from types import MappingProxyType
 from typing import Any, Dict, List, Optional, Set
 
 from core.daemon_config import DaemonConfig
+from core.integrations import declared as declared_integrations
+from core.integrations.bindings import InvalidBinding, catalogue_name, refuse_clashes
+from core.integrations.declared import (
+    INTEGRATIONS_APPLIED_KEY,
+    INTEGRATIONS_DIR_NAME,
+    IntegrationRejected,
+    parse_integrations,
+)
 from core.intent import (
     FIELDS_BY_KEY,
     INTENT_FILE_NAME,
@@ -41,13 +54,16 @@ from core.intent import (
     IntentRejected,
     declared_dir,
     effective_values,
+    is_tool_key,
     is_workflow_key,
     label,
     parse_intent_strict,
     read_revision,
+    tool_of_key,
     workflow_label,
 )
 from core.intent_report import effective_daemon_config
+from core.intent_tools import tool_label, tools_parser
 from core.response.ceiling import (
     ACT,
     ASSIST,
@@ -59,6 +75,10 @@ from core.response.ceiling import (
     environment_locks_act,
     investigation_model,
     own_tool_names,
+    store_tool_binding,
+    store_tool_class,
+    tool_definition_hash,
+    tool_row_state,
     workflow_entry,
     workflow_evidence,
 )
@@ -77,11 +97,14 @@ from core.sources import (
     SOURCES_APPLIED_KEY,
     SOURCES_DIR_NAME,
     SourceRejected,
+    applied_sources,
     is_accepted,
     parse_sources,
     update_applied,
 )
 from core.storage.config_service import get_config_service
+from core.storage.models import ToolEffectClass
+from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
 from core.workflows.custom_workflow_service import CustomWorkflowService
 from core.workflows.workflows_service import INVESTIGATE_RUN_KIND, WorkflowsService
@@ -189,17 +212,22 @@ def _apply_workflows(wants: Dict[str, Any], revision: str, pending: Set[str]) ->
             pending.discard(key)
             if verdict == "same":
                 continue
-            # The declared bar, or none, replaces the stored one.
-            bar = want.get("bar")
-            at_bar = f" bar {bar}" if bar is not None else ""
+            # The declared bar and cap, or none, replace the stored ones.
+            bar, cap = want.get("bar"), want.get("max_priority")
+            at_bar = (f" bar {bar}" if bar is not None else "") + (
+                f" cap {cap}" if cap is not None else ""
+            )
             if want["tier"] == ASSIST:
-                workflows[wid] = workflow_entry(ASSIST, None, None, ACTOR, bar=bar)
+                workflows[wid] = workflow_entry(
+                    ASSIST, None, None, ACTOR, bar=bar, max_priority=cap
+                )
                 done.append(f"{wid}=assist{at_bar}")
-            else:  # a higher floor or bar: the record and model it was earned on stay
+            else:  # a higher floor or bar, or a lower cap: the record and model stay
                 workflows[wid] = {
                     **have,
                     "floor": want["floor"],
                     "bar": bar,
+                    "max_priority": cap,
                     "by": ACTOR,
                     "at": utcnow().isoformat(),
                 }
@@ -255,6 +283,96 @@ def _apply_investigate(
         raise StoreWriteFailed(ORCHESTRATOR_KEY)
 
 
+def _tool_name(key: str) -> str:
+    return catalogue_name(*tool_of_key(key))
+
+
+def _write_tool(
+    session, key: str, want: Dict[str, Any], actor: str, held: Optional[dict] = None
+) -> None:
+    """Write one declared tool entry to its class row, each part with the trail
+    entry its store function records. A changed ``definition_hash`` is pinned
+    as is, beside a definition held for it (``held``, or one the row has)."""
+    name = _tool_name(key)
+    row = session.get(ToolEffectClass, name)
+    have = tool_row_state(row)
+    digest = want.get("definition_hash")
+    repin = digest is not None and digest != have["definition_hash"]
+    if want["class"] != have["class"] or repin:
+        known = [held] + (
+            [row.pinned_definition, row.changed_definition] if row else []
+        )
+        # Only a new pin carries a definition; otherwise the pin stays as it is.
+        pin = (
+            next((d for d in known if d and tool_definition_hash(d) == digest), None)
+            if repin
+            else None
+        )
+        store_tool_class(
+            session,
+            name,
+            have["class"],
+            want["class"],
+            actor,
+            pin=pin,
+            pin_hash=digest if repin else None,
+        )
+    if "binding" in want and want["binding"] != have["binding"]:
+        store_tool_binding(session, name, have["binding"], want["binding"], actor)
+
+
+def _apply_tools(wants: Dict[str, Any], pending: Set[str]) -> None:
+    """Write the tool entries that do not loosen, each labelled against its
+    class row as read now under a row lock, in one transaction."""
+    with unit_of_work() as session:
+        for key, want in wants.items():
+            row = session.get(ToolEffectClass, _tool_name(key), with_for_update=True)
+            verdict = tool_label(key, want, tool_row_state(row))
+            if verdict == "loosen":
+                pending.add(key)
+                continue
+            pending.discard(key)
+            if verdict == "tighten":
+                _write_tool(session, key, want, ACTOR)
+
+
+def _source_names(directory: Path) -> tuple[Set[str], Dict[str, Any]]:
+    """Declared sources: this revision's ``sources/`` stems and the applied
+    row's, with the row ``is_accepted`` reads."""
+    row = applied_sources(fresh=True)
+    names = set(row.get("sources") or {})
+    try:
+        names |= {
+            p.stem
+            for p in (directory / SOURCES_DIR_NAME).iterdir()
+            if p.suffix == ".md"
+        }
+    except OSError:
+        pass  # no sources/, or unreadable: its own poll says so
+    return names, row
+
+
+def _remote_servers() -> Set[str]:
+    """As ``remote_servers()``, but a catalogue that cannot be read fails the
+    poll rather than reading as no remote server, which would reject the file."""
+    from core.integrations.mcp.client import process_mcp_client
+    from core.integrations.mcp.service import MCPService
+
+    service = getattr(process_mcp_client(), "mcp_service", None) or MCPService()
+    return {
+        name
+        for name, server in service.servers.items()
+        if getattr(server, "url", None) or getattr(server, "remote", False)
+    }
+
+
+def _tool_skip(key: str, sources: Set[str], row: Dict[str, Any]) -> Optional[str]:
+    server, _ = tool_of_key(key)
+    if server in sources and not is_accepted(server, row):
+        return f"source {server} is not accepted yet"
+    return None
+
+
 def apply_once(directory: Path) -> None:
     """One poll. Writes only when the directory's content hash changed."""
     row: Dict[str, Any] = (
@@ -270,6 +388,8 @@ def apply_once(directory: Path) -> None:
             _write_row({**base, "state": "degraded", "reason": reason}, reason)
         return
 
+    sources, sources_row = _source_names(directory)
+    retry: Set[str] = set()
     if digest == row.get("hash"):
         if row.get("state") == "degraded":  # back, unchanged: nothing to apply
             rejected = row.get("rejected")
@@ -280,11 +400,26 @@ def apply_once(directory: Path) -> None:
                 else f"revision {row.get('revision')} applied"
             )
             _write_row({**base, "state": state, "reason": reason}, reason)
-        return
+            return
+        # Only a skipped tool entry whose source a person has since accepted.
+        retry = {
+            s["key"]
+            for s in row.get("skipped") or []
+            if is_tool_key(s.get("key") or "")
+            and not _tool_skip(s["key"], sources, sources_row)
+        }
+        if not retry or row.get("state") != "ok":
+            return
 
     try:
-        declared, lines = parse_intent_strict(content)
+        declared, lines = parse_intent_strict(
+            content,
+            parse_tools=tools_parser(sources | _remote_servers(), own_tool_names()),
+        )
     except IntentRejected as exc:
+        if retry:  # the revision applied before; what makes it parse now is not its own
+            logger.warning("intent: retry of skipped tools not parsed: %s", exc)
+            return
         reason = f"revision {revision} rejected: {exc}"
         logger.warning("intent: %s", reason)
         rejected = {
@@ -316,9 +451,13 @@ def apply_once(directory: Path) -> None:
         for key, value in declared.items()
         if key not in previous or previous[key].get("declared") != value
     }
+    # A retry keeps every other skipped entry and considers only its own keys.
+    skipped: List[Dict[str, Any]] = []
+    if retry:
+        changed = {k: v for k, v in changed.items() if k in retry}
+        skipped = [s for s in row.get("skipped") or [] if s.get("key") not in retry]
 
     # Resolved before anything is written: a store error fails the poll whole.
-    skipped: List[Dict[str, Any]] = []
     flows = [k for k in changed if is_workflow_key(k)]
     if flows:
         custom = CustomWorkflowService()
@@ -329,7 +468,10 @@ def apply_once(directory: Path) -> None:
                 skipped.append(
                     {"id": key.split(".", 1)[1], "line": lines[key], "reason": why}
                 )
-    gone = {f"workflows.{s['id']}" for s in skipped}
+    for key in changed:
+        if is_tool_key(key) and (why := _tool_skip(key, sources, sources_row)):
+            skipped.append({"id": key, "key": key, "line": lines[key], "reason": why})
+    gone = {s.get("key") or f"workflows.{s['id']}" for s in skipped}
     pending -= gone
 
     applied_intent(fresh=True)
@@ -337,9 +479,13 @@ def apply_once(directory: Path) -> None:
     act: Dict[str, Any] = {}
     investigate: Dict[str, Any] = {}
     flow_wants: Dict[str, Any] = {}
+    tool_wants: Dict[str, Any] = {}
     for key, want in changed.items():
         group = key.split(".", 1)[0]
         if key in gone:
+            continue
+        if is_tool_key(key):
+            tool_wants[key] = want  # decided under the class row's lock
             continue
         if is_workflow_key(key):
             flow_wants[key] = want  # decided under the ceiling's row lock
@@ -362,6 +508,8 @@ def apply_once(directory: Path) -> None:
         _apply_investigate(investigate, revision, effective, pending)
     if flow_wants:
         _apply_workflows(flow_wants, revision, pending)
+    if tool_wants:
+        _apply_tools(tool_wants, pending)
 
     keys = {
         key: {
@@ -380,7 +528,8 @@ def apply_once(directory: Path) -> None:
         reason += f", {len(pending)} key(s) pending: {', '.join(sorted(pending))}"
     if skipped:
         reason += "; skipped " + ", ".join(
-            f"workflows.{s['id']} (line {s['line']}: {s['reason']})" for s in skipped
+            f"{s.get('key') or 'workflows.' + s['id']} (line {s['line']}: {s['reason']})"
+            for s in skipped
         )
     logger.info("intent: %s (%d key(s) changed)", reason, len(changed))
     _write_row(
@@ -402,14 +551,22 @@ def apply_once(directory: Path) -> None:
 
 
 def accept_pending(
-    keys: List[str], revision: str, digest: Optional[str], user_id: str, who: str
+    keys: List[str],
+    revision: str,
+    digest: Optional[str],
+    user_id: str,
+    who: str,
+    held: Optional[Dict[str, dict]] = None,
+    principal: Optional[str] = None,
 ) -> None:
     """A person's accept of pending loosenings (#5069).
 
     Writes each key's declared value into its store as ``user_id``, so every
     ``config.change`` entry names the person and the revision, then clears
     them from the row's pending list. The caller has checked the person and
-    the stop; the revision is checked again on the row read here.
+    the stop; the revision is checked again on the row read here. ``held`` is
+    the registry's definition by tool name, pinned beside a declared hash it
+    matches; tool rows name ``principal`` as the route's writes do.
     """
     row = get_config_service(ACTOR).read_system_config(INTENT_APPLIED_KEY) or {}
     if row.get("revision") != revision or (digest and row.get("hash") != digest):
@@ -434,6 +591,18 @@ def accept_pending(
         # act.* and confidence.* both store on the ceiling row.
         group = "act" if key in _CEILING_ATTR else key.split(".", 1)[0]
         groups.setdefault(group, {})[key] = value
+
+    # A binding that would make a second carrier refuses the accept before any write.
+    try:
+        refuse_clashes(
+            {
+                _tool_name(k): w["binding"]
+                for k, w in (groups.get("tools") or {}).items()
+                if "binding" in w
+            }
+        )
+    except InvalidBinding as exc:
+        raise CeilingRefusal(409, str(exc)) from exc
 
     def summary(items: Dict[str, Any]) -> str:
         return ", ".join(f"{k}={v}" for k, v in sorted(items.items()))
@@ -464,9 +633,17 @@ def accept_pending(
                     user_id,
                     model,
                     want.get("bar"),
+                    want.get("max_priority"),
                 )
                 if want.get("tier") == ACT
-                else workflow_entry(ASSIST, None, None, user_id, bar=want.get("bar"))
+                else workflow_entry(
+                    ASSIST,
+                    None,
+                    None,
+                    user_id,
+                    bar=want.get("bar"),
+                    max_priority=want.get("max_priority"),
+                )
             )
 
         def change_flows(current: Ceiling) -> tuple[Ceiling, str]:
@@ -479,6 +656,15 @@ def accept_pending(
             )
 
         _locked_update(change_flows, user_id)
+
+    if "tools" in groups:
+        with unit_of_work() as session:
+            for key, want in groups["tools"].items():
+                name = _tool_name(key)
+                session.get(ToolEffectClass, name, with_for_update=True)
+                _write_tool(
+                    session, key, want, principal or user_id, (held or {}).get(name)
+                )
 
     if "investigate" in groups:
         service = get_config_service(user_id)
@@ -499,7 +685,7 @@ def accept_pending(
         k: v
         for k, v in declared.items()
         if k not in _CEILING_ATTR
-        and k.split(".", 1)[0] not in ("investigate", "workflows")
+        and k.split(".", 1)[0] not in ("investigate", "workflows", "tools")
     }
     # Re-read just before writing, so a poll since the first read is kept.
     row = get_config_service(ACTOR).read_system_config(INTENT_APPLIED_KEY) or row
@@ -766,6 +952,246 @@ def clear_sources() -> None:
         )
 
 
+def _settle(
+    decls: Dict[str, Dict[str, Any]], ids: List[str], revision: str, row: Dict[str, Any]
+) -> tuple[
+    Dict[str, str], Dict[str, Dict[str, Any]], Dict[str, str], Dict[str, Any], List[str]
+]:
+    """Plan and apply each of ``ids``: ``(applied, pending, skipped, created, notes)``."""
+    applied: Dict[str, str] = {}
+    pending: Dict[str, Dict[str, Any]] = {}
+    skipped: Dict[str, str] = {}
+    created: Dict[str, Any] = {}
+    notes: List[str] = []
+    for integration_id in ids:
+        decl = decls[integration_id]
+        try:
+            verdict, why = declared_integrations.plan(
+                decl, declared_integrations.accepted_hash(row, integration_id)
+            )
+        except Exception as exc:  # noqa: BLE001 - one file never holds up the rest
+            logger.exception("integrations: %s not planned", integration_id)
+            verdict, why = "skipped", f"not applied ({type(exc).__name__}); retried"
+        if verdict == "pending":
+            pending[integration_id] = {"hash": decl["hash"], "why": why}
+            notes.append(f"{integration_id} pending")
+            continue
+        if verdict == "skipped":
+            skipped[integration_id] = why or "skipped"
+            notes.append(f"{integration_id} skipped: {why}")
+            continue
+        is_new = bool(decl.get("instance_of")) and not get_config_service(
+            ACTOR
+        ).get_integration_config(integration_id)
+        reason = f"integrations revision {revision}: {decl['file']}"
+        try:
+            with unit_of_work() as session:
+                switched = declared_integrations.apply(decl, ACTOR, reason, session)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("integrations: %s not applied", integration_id)
+            skipped[integration_id] = f"not applied ({type(exc).__name__}); retried"
+            continue
+        applied[integration_id] = decl["hash"]
+        if is_new:
+            created[integration_id] = {
+                "not_copied": declared_integrations.NOT_COPIED,
+                "at": utcnow().isoformat(),
+            }
+        note = f"{integration_id} {'on' if decl['enabled'] else 'off'}"
+        if switched:
+            note += f" (switched {', '.join(switched)})"
+        if is_new:
+            note += (
+                f" (created; classes not copied: {declared_integrations.NOT_COPIED})"
+            )
+        notes.append(note)
+    return applied, pending, skipped, created, notes
+
+
+def integrations_apply_once(directory: Path) -> None:
+    """One poll of ``integrations/`` (#5812), to ``integrations.applied``.
+
+    Only files whose hash changed since the last revision are considered;
+    each applies, waits for a person (a move of a set credential), or is
+    skipped and retried each poll (an instance that cannot be created yet).
+    A removed file leaves its integration as it is, unmanaged. A refused or
+    unreadable revision keeps the last one. Every row write goes through the
+    row lock, carrying a person's accept forward.
+    """
+    update = declared_integrations.update_applied
+    row: Dict[str, Any] = (
+        get_config_service(ACTOR).read_system_config(INTEGRATIONS_APPLIED_KEY) or {}
+    )
+    try:
+        digest, revision, files = _site_snapshot(directory, INTEGRATIONS_DIR_NAME)
+    except OSError as exc:
+        reason = f"{directory} not readable ({exc.strerror or exc}); kept integrations revision {row.get('revision') or 'none'}"
+        if row.get("state") != "degraded" or row.get("reason") != reason:
+            logger.warning("integrations: %s", reason)
+            update(
+                lambda cur, _s: (
+                    {
+                        **cur,
+                        "directory": str(directory),
+                        "state": "degraded",
+                        "reason": reason,
+                    },
+                    reason,
+                ),
+                ACTOR,
+            )
+        return
+
+    if digest == row.get("hash") and row.get("directory") == str(directory):
+        retry = sorted(row.get("skipped") or {})
+        if row.get("state") == "degraded" or retry:
+            decls = row.get("integrations") or {}
+            applied, pending, skipped, created, notes = _settle(
+                decls, retry, row.get("revision") or "unknown", row
+            )
+
+            def settle(cur: Dict[str, Any], _s) -> tuple[Dict[str, Any], str]:
+                still = {
+                    i: w
+                    for i, w in (cur.get("skipped") or {}).items()
+                    if i not in retry
+                }
+                out = {
+                    **cur,
+                    "applied": {**(cur.get("applied") or {}), **applied},
+                    "pending": {**(cur.get("pending") or {}), **pending},
+                    "skipped": {**still, **skipped},
+                    "created": {**(cur.get("created") or {}), **created},
+                }
+                if cur.get("state") == "degraded":
+                    rejected = cur.get("rejected")
+                    out["state"] = "rejected" if rejected else "ok"
+                    out["reason"] = (
+                        rejected["reason"]
+                        if rejected
+                        else f"integrations revision {cur.get('revision')} applied"
+                    )
+                if applied or pending:
+                    out["reason"] = (
+                        f"integrations revision {cur.get('revision')} retried: "
+                        + "; ".join(notes)
+                    )
+                return out, out.get("reason") or "retried"
+
+            update(settle, ACTOR)
+        return
+
+    try:
+        decls = parse_integrations(files)
+    except IntegrationRejected as exc:
+        reason = f"integrations revision {revision} rejected: {exc}"
+        logger.warning("integrations: %s", reason)
+        rejected = {
+            "revision": revision,
+            "file": exc.file,
+            "line": exc.line,
+            "reason": reason,
+        }
+        update(
+            lambda cur, _s: (
+                {
+                    **cur,
+                    "directory": str(directory),
+                    "hash": digest,
+                    "state": "rejected",
+                    "reason": reason,
+                    "rejected": rejected,
+                },
+                reason,
+            ),
+            ACTOR,
+        )
+        return
+
+    before = (
+        (row.get("integrations") or {})
+        if row.get("directory") == str(directory)
+        else {}
+    )
+    # A changed file, a new one, and one still skipped are considered.
+    considered = sorted(
+        i
+        for i, d in decls.items()
+        if (before.get(i) or {}).get("hash") != d["hash"]
+        or i in (row.get("skipped") or {})
+    )
+    applied, pending, skipped, created, notes = _settle(
+        decls, considered, revision, row
+    )
+
+    def change(current: Dict[str, Any], _s) -> tuple[Dict[str, Any], str]:
+        keep = [i for i in decls if i not in considered]
+        was_pending = current.get("pending") or {}
+        updated = {
+            "directory": str(directory),
+            "revision": revision,
+            "hash": digest,
+            "state": "ok",
+            "applied_at": utcnow().isoformat(),
+            "integrations": decls,
+            "applied": {
+                **{
+                    i: h for i, h in (current.get("applied") or {}).items() if i in keep
+                },
+                **applied,
+            },
+            "pending": {
+                **{i: p for i, p in was_pending.items() if i in keep},
+                **pending,
+            },
+            # One a person's accept marked since the read above is kept.
+            "skipped": {
+                **{
+                    i: w for i, w in (current.get("skipped") or {}).items() if i in keep
+                },
+                **skipped,
+            },
+            "accepted": {
+                i: a for i, a in (current.get("accepted") or {}).items() if i in decls
+            },
+            "created": {
+                **{
+                    i: c
+                    for i, c in (current.get("created") or {}).items()
+                    if i in decls
+                },
+                **created,
+            },
+            "rejected": None,
+        }
+        reason = f"integrations revision {revision} applied ({len(decls)} file(s)"
+        reason += f"; {'; '.join(notes)})" if notes else ")"
+        if gone := sorted(set(before) - set(decls)):
+            reason += f"; no longer managed: {', '.join(gone)}"
+        return {**updated, "reason": reason}, reason
+
+    written = update(change, ACTOR)
+    logger.info("integrations: %s", written.get("reason"))
+
+
+def clear_integrations() -> None:
+    """With no declared directory: clear ``integrations.applied`` once, at
+    daemon start, leaving every integration as it is and unmanaged."""
+    row = get_config_service(ACTOR).read_system_config(INTEGRATIONS_APPLIED_KEY)
+    if row and row.get("directory"):
+        logger.info(
+            "integrations: VIGIL_INTENT_DIR is unset; clearing declared integrations"
+        )
+        nothing = declared_integrations.NOTHING_DECLARED
+        declared_integrations.update_applied(
+            lambda _c, _s: (
+                {"directory": None, "state": "none", "reason": nothing},
+                nothing,
+            ),
+            ACTOR,
+        )
+
+
 async def run_applier(directory: Path, shutdown_event: asyncio.Event) -> None:
     """Poll until shutdown. A failed poll is logged and retried next time."""
     logger.info("intent: applying %s every %ds", directory, POLL_SECONDS)
@@ -782,6 +1208,10 @@ async def run_applier(directory: Path, shutdown_event: asyncio.Event) -> None:
             await asyncio.to_thread(sources_apply_once, directory)
         except Exception:  # noqa: BLE001 - never stops the daemon
             logger.exception("sources: poll of %s failed; retrying", directory)
+        try:  # and integrations/ in a fourth, after sources/ (an instance needs its names)
+            await asyncio.to_thread(integrations_apply_once, directory)
+        except Exception:  # noqa: BLE001 - never stops the daemon
+            logger.exception("integrations: poll of %s failed; retrying", directory)
         try:
             await asyncio.wait_for(shutdown_event.wait(), timeout=POLL_SECONDS)
         except asyncio.TimeoutError:

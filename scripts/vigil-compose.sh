@@ -15,8 +15,11 @@
 # exported snapshot, vigil_home incl. master.key/secrets.enc, investigations,
 # Bifrost) writing an encrypted restic repo to a HOST directory, then adds
 #   - an independent pg_dump -Fc (restorable with plain pg_restore), and
-#   - an encrypted extras bundle: the compose .env (POSTGRES_PASSWORD, JWT...),
-#     local code diff, image and volume lists,
+#   - an encrypted extras bundle: the compose .env (JWT...), the three database
+#     password files from ~/.vigil (postgres_password, postgres_app_password,
+#     postgres_agent_password) as db-passwords/, local code diff, image and
+#     volume lists. A restore leaves the live files alone; on a NEW host put
+#     them back before `up` (docs/upgrading.md, "Bare Compose backups"),
 # and proves the snapshot with `restore --test` before reporting success.
 #
 # RESTORE needs the stack quiet: everything holding a DB session or Bifrost's
@@ -77,7 +80,16 @@ redis_password() {
     [ -n "$REDIS_PASSWORD" ] || die "no Redis password: run ./start.sh once so Redis starts with one"
     export REDIS_PASSWORD
 }
-dc() { redis_password; docker compose -f "$COMPOSE_FILE" "$@"; }
+# The database passwords: the caller's (or an older .env's), else the files
+# ./start.sh secrets keeps in ~/.vigil. Given to this compose command only.
+dc() {
+    redis_password
+    local sd="${VIGIL_DIR:-$HOME/.vigil}"
+    POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(cat "$sd/postgres_password" 2>/dev/null || true)}" \
+    POSTGRES_APP_PASSWORD="${POSTGRES_APP_PASSWORD:-$(cat "$sd/postgres_app_password" 2>/dev/null || true)}" \
+    POSTGRES_AGENT_PASSWORD="${POSTGRES_AGENT_PASSWORD:-$(cat "$sd/postgres_agent_password" 2>/dev/null || true)}" \
+        docker compose -f "$COMPOSE_FILE" "$@"
+}
 psql_q() { docker exec deeptempo-postgres psql -U "$PG_USER" -d "$PG_DB" -Atc "$1"; }
 counts() {
     psql_q "select 'findings='||count(*) from findings union all
@@ -182,6 +194,11 @@ do_backup() {
     log "extras bundle"
     local stage; stage="$(mktemp -d "$run_dir/stage.XXXXXX")"
     [ -f "$ENV_FILE" ] && cp "$ENV_FILE" "$stage/dot-env"
+    local pw sd="${VIGIL_DIR:-$HOME/.vigil}"
+    mkdir "$stage/db-passwords"
+    for pw in postgres_password postgres_app_password postgres_agent_password; do
+        [ -f "$sd/$pw" ] && cp "$sd/$pw" "$stage/db-passwords/$pw"
+    done
     ( cd "$VIGIL_REPO_DIR" 2>/dev/null && { git rev-parse HEAD; git diff HEAD; } > "$stage/git.txt" ) || true
     cp "$VIGIL_REPO_DIR/VERSION" "$stage/VERSION" 2>/dev/null || true
     docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}' > "$stage/images.txt"
@@ -304,6 +321,6 @@ case "${1:-}" in
     backup)  shift; do_backup "$@" ;;
     restore) shift; do_restore "$@" ;;
     list)    do_list ;;
-    -h|--help|"") sed -n '2,28p' "$0" ;;
+    -h|--help|"") sed -n '2,31p' "$0" ;;
     *) die "unknown command: $1 (backup | restore | list)" ;;
 esac

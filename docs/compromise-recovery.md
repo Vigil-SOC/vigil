@@ -1,6 +1,6 @@
 # Key compromise: a recovery plan template
 
-Copy this page, fill in the blanks for your site, and keep the copy where the on-call person can read it without Vigil running. It covers Compose and host installs. Helm takes no Vigil backup (see [upgrading](upgrading.md)), and its keys come from the chart's Secret.
+Copy this page, fill in the blanks for your site, and keep the copy where the on-call person can read it without Vigil running. It covers Compose and host installs. On Helm the keys come from the chart's Secret, and a backup exists only when `backups.destination.repo` is set; restoring one there is the Helm restore in [upgrading](upgrading.md#restoring-after-a-failed-upgrade-backups-on).
 
 Vigil keeps one key per purpose in a key ring: `signin`, `run`, `setup`, `mfa`, `pepper`, `webauthn`, `sso` and `identifier`. Password reset links are not signed: each is a database row, revoked from Settings > Users or closed by any change to the account's password, email or status. The ring is stored in the database, wrapped under `JWT_SECRET_KEY`, which stays outside it. All the commands below run on the host (or in a one-shot of the backend image) as `python -m core.auth.key_ring`.
 

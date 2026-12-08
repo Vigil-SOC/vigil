@@ -31,6 +31,8 @@ export interface BindEnv {
   openCaseId: string | null
   jira: JiraReadiness
   attachment: HuntAttachment | null
+  /** automation.write, which /build needs */
+  canBuild: boolean
 }
 
 /** What a run may reach in the console around the bar. */
@@ -55,6 +57,8 @@ interface CommandText {
 
 export interface LiveCommand extends CommandText {
   later: false
+  /** The custom agent whose command this is (#5775). */
+  agentId?: string
   /** It reads an attached file; the paperclip is off for the rest. */
   takesFile?: boolean
   /** The workflow it starts, when it starts one. */
@@ -91,6 +95,8 @@ async function keepDocument(caseId: string, document: Extract<HuntAttachment, { 
     .catch((error: unknown) => ctx.notify('err', `${started}, but ${document.name} could not be kept on the case: ${errorText(error, 'upload failed')}`))
 }
 
+// The built-ins. Their ids are mirrored by RESERVED_COMMANDS in
+// core/workflows/agent_routes.py, which keeps an agent from taking one: change the two together.
 export const COMMANDS: CommandDef[] = [
   {
     id: 'investigate',
@@ -212,13 +218,97 @@ export const COMMANDS: CommandDef[] = [
       ctx.notify('ok', await casesApi.exportJira(id, ctx.jira.projectKey))
     },
   },
+  {
+    id: 'build',
+    name: '/build',
+    hint: '<description>',
+    desc: 'Build a custom agent from a description, drafted from the investigation agent',
+    runs: 'Opens the agent builder',
+    later: false,
+    args: { kind: 'free' },
+    blocked: ({ text }, { canBuild }) =>
+      !canBuild ? 'Building an agent needs automation.write, which you do not have' : text ? null : 'Describe the agent',
+    preview: ({ text }) => ({ line: `Build an agent: ${text}`, note: 'Opens the builder on investigate, drafting from this.' }),
+    run: async ({ text }, ctx) => {
+      ctx.onGo('workflows', { search: `?tab=agents&build=${encodeURIComponent(text)}` })
+    },
+  },
   { id: 'hold', name: '/hold', hint: '<case or kind>', desc: 'Hold a case, or every case of one kind', runs: '—', later: true },
   { id: 'isolate', name: '/isolate', hint: '<host>', desc: 'Isolate a host. Irreversible, always asks you to confirm', runs: '—', later: true },
-  { id: 'phish', name: '/phish', hint: '<message or sender>', desc: 'Run Phishing triage on a reported email', runs: '—', later: true },
-  { id: 'custom', name: 'Custom commands', hint: '', desc: 'Create a command for any workflow', runs: '—', later: true },
 ]
 
 export const LIVE_COMMANDS = COMMANDS.filter((c): c is LiveCommand => !c.later)
+
+/** `case` on an agent command is the open case. */
+const isCaseWord = (text: string) => text.toLowerCase() === 'case'
+
+/** What an agent's run starts on: the open case for `case`, a finding or case id, else what the person saw. */
+async function agentTarget(text: string, openCaseId: string | null): Promise<{ case_id: string } | { finding_id: string } | { context: string }> {
+  if (isCaseWord(text) && openCaseId) return { case_id: openCaseId }
+  const found = await findingOrContext(text)
+  if ('finding_id' in found) return found
+  try {
+    await casesApi.getById(encodeURIComponent(text))
+    return { case_id: text }
+  } catch {
+    return found
+  }
+}
+
+export type AgentCommandRead = { name: string; agent_id: string; agent_name: string }
+
+function agentCommand({ name, agent_id, agent_name }: AgentCommandRead): LiveCommand {
+  const workflowId = `agent-run-${agent_id}`
+  return {
+    id: `agent:${agent_id}`,
+    agentId: agent_id,
+    name: `/${name}`,
+    hint: '<finding or case>',
+    desc: `Run ${agent_name} on a finding, a case or what you saw`,
+    runs: agent_name,
+    later: false,
+    workflowId,
+    args: { kind: 'free', rows: 'alert' },
+    blocked: ({ text }, { openCaseId }) => {
+      if (!text) return 'Add a finding id, a case id or context'
+      return isCaseWord(text) && !openCaseId ? 'Open a case to run on it, or name its id' : null
+    },
+    preview: ({ text }, { openCaseId }) => ({ line: `Run ${agent_name} on ${isCaseWord(text) && openCaseId ? `case ${openCaseId}` : text}` }),
+    run: async ({ text }, ctx) => {
+      // As /investigate: the server opens the case, or reuses the one holding the alert.
+      const started = await workflowApi.execute(workflowId, await agentTarget(text, ctx.openCaseId))
+      const caseId = started.data.case_id
+      if (!caseId) throw new Error('The run started without a case')
+      ctx.onOpenCase(caseId)
+      ctx.notify('ok', `Started ${agent_name}`)
+    },
+  }
+}
+
+// The agents' commands from GET /api/commands, after the built-ins; none until it answers.
+let agentCommands: LiveCommand[] = []
+
+/** The agents' commands, read on mount and again each time `refresh` changes. A failed read keeps the last list, and says nothing. */
+export function useAgentCommands(refresh?: unknown): LiveCommand[] {
+  const [list, setList] = useState(agentCommands)
+  useEffect(() => {
+    let live = true
+    workflowApi.commands().then(
+      ({ data }) => {
+        // The server leaves built-in names out; a stale console never lets one shadow its own.
+        agentCommands = (data.agents ?? []).filter((a) => !COMMANDS.some((c) => c.name === `/${a.name}`)).map(agentCommand)
+        if (live) setList(agentCommands)
+      },
+      () => {},
+    )
+    return () => {
+      live = false
+    }
+  }, [refresh])
+  return list
+}
+
+const liveCommands = (): LiveCommand[] => [...LIVE_COMMANDS, ...agentCommands]
 
 /** The ordinary turn that follows a run started from the bar or the dock, so the conversation on its case is kept. */
 export const startedText = (command: LiveCommand) => `I started the ${command.runs.toLowerCase()} on this case with ${command.name}. Give me the case brief.`
@@ -357,7 +447,8 @@ export function attachRefusal(file: { name: string; size: number }): string | nu
 export function attachBlockedBy(query: string): string | null {
   const line = parseLine(query)
   if (line?.kind === 'later') return `${line.command.name} is not available yet and takes no file`
-  return line?.kind === 'command' && !line.command.takesFile ? `${line.command.name} takes a case, not a file` : null
+  if (line?.kind !== 'command' || line.command.takesFile) return null
+  return line.command.agentId ? `${line.command.name} takes no file` : `${line.command.name} takes a case, not a file`
 }
 
 /** Over this many characters, or on more than one line, a paste attaches as a file instead of landing in the input. */
@@ -513,7 +604,7 @@ function editDistance(a: string, b: string): number {
 /** What a mistyped token was probably meant to be, nearest first. A second slash is a path, not a typo. */
 function nearCommands(token: string): LiveCommand[] {
   if (token.indexOf('/', 1) > 0) return []
-  return LIVE_COMMANDS
+  return liveCommands()
     .map((command) => ({ command, distance: editDistance(token, command.name) }))
     .filter(({ distance }) => distance <= NEAR_DISTANCE)
     .sort((a, b) => a.distance - b.distance)
@@ -526,7 +617,7 @@ export function parseLine(query: string): Line | null {
   const token = trimmed.split(/\s+/)[0]
   const rest = trimmed.slice(token.length).trim()
   const lower = token.toLowerCase()
-  const command = COMMANDS.find((c) => c.name === lower)
+  const command = COMMANDS.find((c) => c.name === lower) ?? agentCommands.find((c) => c.name === lower)
   if (command?.later) return { kind: 'later', command }
   if (command) return { kind: 'command', command, word: rest }
   return { kind: 'unknown', token, tail: rest, near: commandsFor(lower).length > 0 ? [] : nearCommands(lower) }
@@ -640,41 +731,54 @@ export function keyAction(key: 'Enter' | 'Tab', view: BarView): KeyAction {
   return fallback
 }
 
+/** Built-ins first, then the agents' commands, so each lands in its own section. */
 function commandsFor(query: string): CommandDef[] {
   const q = query.trim().toLowerCase()
-  if (!q) return LIVE_COMMANDS
+  if (!q) return liveCommands()
+  const all = [...COMMANDS, ...agentCommands]
   if (q.startsWith('/')) {
     const token = q.split(/\s+/)[0]
-    return COMMANDS.filter((command) => {
-      if (command.name.startsWith('/')) return command.name.toLowerCase().startsWith(token)
-      return token === '/' || token === 'custom' || token.startsWith('custom')
-    })
+    return all.filter((command) => command.name.startsWith(token))
   }
-  return COMMANDS.filter((command) => command.id !== 'custom' && command.name.toLowerCase().includes(q))
+  return all.filter((command) => command.name.includes(q))
 }
 
 function commandRow(command: CommandDef, tail = ''): PaletteRow {
-  const custom = command.id === 'custom'
+  const agent = !command.later && command.agentId !== undefined
   return {
     key: `cmd:${command.id}`,
-    label: custom ? command.desc : command.name,
+    label: command.name,
     hint: command.hint,
     dest: 'Command',
-    section: custom ? 'Custom commands' : 'Commands',
-    icon: custom ? 'plus' : 'bolt',
-    desc: custom ? 'Agents & workflows › Commands' : command.desc,
+    section: agent ? 'Custom commands' : 'Commands',
+    icon: agent ? 'bot' : 'bolt',
+    desc: command.desc,
     disabled: command.later,
     commandId: command.id,
     ...(!command.later && { fill: `${command.name} ${tail}` }),
   }
 }
 
+/** The way to give an agent a command: its tab in Agents & workflows. */
+const CREATE_ROW: PaletteRow = {
+  key: 'page:create-command',
+  label: 'Create a command for a custom agent',
+  hint: '',
+  dest: 'Page',
+  section: 'Custom commands',
+  icon: 'plus',
+  desc: 'Agents & workflows › Agents',
+  disabled: false,
+  page: 'workflows',
+  search: '?tab=agents',
+}
+
 function slashRows(line: Line): PaletteRow[] {
   if (line.kind === 'later') return [commandRow(line.command)]
   if (line.kind === 'command') return [{ ...commandRow(line.command, line.word), echo: true }]
   if (line.near.length > 0) return line.near.map((command) => ({ ...commandRow(command, line.tail), desc: `Did you mean ${command.name}?` }))
-  // COMMANDS lists the custom row last, so it lands in its own section.
-  return commandsFor(line.token).map((command) => commandRow(command, line.tail))
+  const rows = commandsFor(line.token).map((command) => commandRow(command, line.tail))
+  return line.token === '/' ? [...rows, CREATE_ROW] : rows
 }
 
 function recentRow(text: string): PaletteRow {
@@ -735,7 +839,7 @@ export function buildRows(
 ): PaletteRow[] {
   const q = query.trim()
   const ql = q.toLowerCase()
-  if (!q) return [...recents.map(recentRow), ...LIVE_COMMANDS.map((command) => commandRow(command)), askRow('')]
+  if (!q) return [...recents.map(recentRow), ...liveCommands().map((command) => commandRow(command)), askRow('')]
 
   const line = parseLine(q)
   if (line) return slashRows(line)

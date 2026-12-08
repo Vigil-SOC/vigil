@@ -18,7 +18,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core.auth.permissions import require_permission
-from core.reporting.checks import MODULES
+from core.reporting import kev_hosts
+from core.reporting.checks import KEV, MODULES
 from core.reporting.day1 import read_record, run_on_demand, status
 from core.reporting.enablement import (
     RECURRING_MAX_DAYS,
@@ -91,6 +92,42 @@ class Day1Evidence(BaseModel):
     # sensor listed, and with nothing to match on. Unset when not checked.
     unmatched: Optional[int] = None
     nothing_to_match: Optional[int] = None
+    # A crown jewel's declared dependencies the seen check counted (#5840).
+    dependencies: Optional[int] = None
+    dependencies_unseen: Optional[int] = None
+    # The role check (#5840): systems of record's stated roles against the
+    # declared ones. Counts only; the run before's are in its reason.
+    agrees: Optional[int] = None
+    differs: Optional[int] = None
+    not_stated: Optional[int] = None
+    # Deployment Hardening, from the survey (#5533): the workload a check is
+    # about, the documented exception it passed under, how many items failed,
+    # and a source that applies to this install's declared kind (DISA).
+    workload: Optional[str] = None
+    exception: Optional[str] = None
+    count: Optional[int] = None
+    also_applies: List[str] = Field(default_factory=list)
+    # The rule the check applies, with its source, clause and date checked.
+    rule: Optional[str] = None
+    # Known-exploited vulnerabilities (#5915): totals naming no CVE and no host.
+    entries: Optional[int] = None
+    hosts: Optional[int] = None
+    ransomware: Optional[int] = None
+    covered: Optional[int] = None
+    # Records stored before #5918; later ones count every vendor's in set_aside.
+    under_evaluation: Optional[int] = None
+    # Records the vendor set aside (#5918), hosts its sensor doesn't cover, and
+    # "unverified: not yet run against a real <vendor> tenant" until one has been.
+    set_aside: Optional[int] = None
+    uncovered: Optional[int] = None
+    unverified: Optional[str] = None
+    # The KEV copy matched against: its release, how it arrived, its stale
+    # text and how many entries it removed; and the source's last complete read.
+    release: Optional[str] = None
+    arrived: Optional[str] = None
+    stale: Optional[str] = None
+    removed: Optional[int] = None
+    refreshed_at: Optional[str] = None
 
 
 class Day1Comparison(BaseModel):
@@ -375,6 +412,46 @@ class LayersComparison(BaseModel):
     moves: List[LayerMove] = Field(default_factory=list)
 
 
+class KevHost(BaseModel):
+    host: str
+    short_name: str
+    source: str
+
+
+class KevEntry(BaseModel):
+    cve: str
+    ransomware: bool
+    # "detected", or the vendor's own label for a record it set aside
+    # ("under evaluation in Wazuh", "suppressed in CrowdStrike").
+    state: str
+    hosts: List[KevHost]
+
+
+class KevSourceList(BaseModel):
+    source: str
+    label: str
+    # Set instead of a list when the last complete read isn't served.
+    not_checked: Optional[str] = None
+    # "unverified: not yet run against a real <vendor> tenant", until one has been.
+    unverified: Optional[str] = None
+    refreshed_at: Optional[str] = None
+    release: Optional[str] = None
+    copy_notes: Optional[str] = None
+    covered: Optional[int] = None
+    # Registered hosts the read didn't cover; None when not counted.
+    uncovered: Optional[int] = None
+    entries: List[KevEntry] = Field(default_factory=list)
+    other: List[KevEntry] = Field(default_factory=list)
+
+
+class KevList(BaseModel):
+    """The KEV module's per-entry list, read from the store when viewed (#5916)."""
+
+    # The permission the list needs, when the reader lacks it.
+    needs: Optional[str] = None
+    sources: List[KevSourceList] = Field(default_factory=list)
+
+
 class Day1Report(BaseModel):
     id: str
     run_id: str
@@ -407,6 +484,7 @@ class Day1Report(BaseModel):
     coverage_comparison: Union[
         LayersComparison, Literal["not_in_compared_run"], None
     ] = None
+    kev_list: Optional[KevList] = None
 
 
 class Day1Module(BaseModel):
@@ -468,9 +546,16 @@ def set_day1_module(
     """Turn a report module on or off for the next run. The record stays as written."""
     if module_id not in MODULES:
         raise HTTPException(status_code=404, detail="Unknown report module.")
+    switched_on = body.enabled and module_id in disabled_module_ids()
     saved = set_module_enabled(module_id, body.enabled, str(user.user_id))
     if not saved:
         raise HTTPException(status_code=500, detail="Could not save the report module.")
+    if switched_on and module_id == KEV.id:
+        # Switching the KEV module on starts a refresh; the toggle doesn't wait for it.
+        try:
+            kev_hosts.request()
+        except Exception:  # noqa: BLE001 - the daily pass reads it anyway
+            logger.exception("KEV refresh could not be requested")
     return Day1Module(id=module_id, enabled=body.enabled)
 
 

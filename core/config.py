@@ -244,6 +244,10 @@ class Settings(BaseSettings):
     # OAuth on that surface (#4763), the floor for the Settings toggle. Only takes
     # effect with the surface open and an https or loopback VIGIL_FRONTEND_URL.
     vigil_mcp_oauth_enabled: bool = False
+    # Dynamic client registration (RFC 7591) beside client ID metadata documents.
+    # MCP 2026-07-28 deprecated it; on until real clients are seen to use
+    # documents. The floor for the Settings toggle.
+    vigil_mcp_oauth_dynamic_registration: bool = True
     # Medic's master switch (C8), read by Medic and by the backend so Off never
     # shows as Down. A string, parsed by core/platform/medic_status.py exactly as
     # Medic parses it: a bool here would accept spellings Medic reads as off and
@@ -289,7 +293,6 @@ class Settings(BaseSettings):
     # Where the agent worker listens. Two calls go this way rather than through
     # the queue: a chat turn, which is synchronous, and a run's projection.
     agent_url: str = "http://localhost:6989"
-    anthropic_base_url: str = ""
     ollama_url: str = "http://localhost:11434"
     default_model: str = "claude-sonnet-4-6"
     ollama_extra_tool_models: str = ""
@@ -322,11 +325,11 @@ class Settings(BaseSettings):
 
     # Daemon
     daemon_log_level: str = "INFO"
-    daemon_splunk_poll_interval: int = 300
-    daemon_crowdstrike_poll_interval: int = 60
     daemon_webhook_enabled: bool = True
     daemon_webhook_port: int = 8081
     daemon_auto_triage: bool = True
+    # People's precedent a triage dismissal needs to stand; 0 is off (#5772).
+    daemon_triage_dismiss_precedent: float = 0.5
     daemon_auto_enrich: bool = True
     daemon_triage_timeout: int = 60
     daemon_enrich_max_inflight: int = 50
@@ -430,6 +433,9 @@ class Settings(BaseSettings):
     # Ingestion / webhooks
     darktrace_enabled: bool = False
     darktrace_url: str = ""
+    # The site's trace viewer, with {run_id} where a run's id goes (VIGIL_TRACE_LINK).
+    # Empty: Watch run offers no "Open trace".
+    vigil_trace_link: str = ""
     darktrace_max_body_kb: int = 1024
     cloudy_ingestion_enabled: bool = False
     cloudy_webhook_max_body_kb: int = 1024
@@ -480,6 +486,11 @@ class Settings(BaseSettings):
         if isinstance(v, str) and not v.strip():
             return None
         return v
+
+
+def in_container() -> bool:
+    """Whether this process runs in a Docker container (the usual marker file)."""
+    return os.path.exists("/.dockerenv")
 
 
 @lru_cache(maxsize=1)

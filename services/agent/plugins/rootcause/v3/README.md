@@ -41,7 +41,7 @@ What the port changed:
   that turns the run's bound telemetry tool into the evidence tool and the survey. Splunk
   is the one backend so far (`tools/splunk-source.ts`), and the prompts' search rules are SPL.
 - Schemas are hand-written JSON Schema (`model/schemas.ts`, `tools/splunk-tool.ts`) with matching
-  interfaces. The agent's one ajv (`core/stream.ts`) holds an emission to them in the kernel, and
-  `schemaErrors` holds a search's input (`Registry.run`), a scripted submission and a salvage to them.
+  interfaces. The agent's one ajv (`core/stream.ts`) holds an emission to them in the kernel, `conform`
+  holds a search's input (`Registry.run`), and `schemaErrors` a scripted submission and a salvage.
 - Type-checked by the package's tsconfig like the rest, `noUncheckedIndexedAccess`
   included, which the loop never compiled under.
