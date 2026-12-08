@@ -18,6 +18,9 @@ import FindingDetails from '../../shared/FindingDetails'
 import { IntakeBanners } from '../../shared/AutoOpsOffBanner'
 import { useAutoOpsOff } from '../../shared/useAutoOpsOff'
 import { RangeToggle } from '../../shared/RangeToggle'
+import { ModelLine, modelRow } from '../workflows/runSteps'
+import type { RecordedCall } from '../workflows/runRead'
+import { errorText } from '../../shared/errorText'
 import { rangeWhen, useCountRange } from '../../shared/countRange'
 
 const POLL_MS = 10_000
@@ -277,7 +280,42 @@ function Verdict({ verdict }: { verdict: TriageVerdict | null }) {
   )
 }
 
-function VerdictPanel({ verdict }: { verdict: TriageVerdict }) {
+/** The alert's model calls, read once the row is open and again when its verdict changes. */
+function useTriageCalls(findingId: string | null, verdict: TriageVerdict) {
+  const [calls, setCalls] = useState<RecordedCall[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const seen = JSON.stringify(verdict)
+  useEffect(() => {
+    if (!findingId) return
+    let live = true
+    triageApi.calls(findingId).then(
+      (r) => { if (live) { setCalls(r.data.calls); setError(null) } },
+      (e) => { if (live) setError(errorText(e, 'Couldn’t read its model calls')) },
+    )
+    return () => { live = false }
+  }, [findingId, seen])
+  return { calls, error }
+}
+
+// Each model call triage made, oldest first so the one that answered follows the ones that failed.
+// No cost: no case surface shows a dollar figure (#3287).
+function TriageCalls({ findingId, verdict }: { findingId: string | null; verdict: TriageVerdict }) {
+  const { calls, error } = useTriageCalls(findingId, verdict)
+  if (error) return <BreakdownRow label="Model calls">{error}</BreakdownRow>
+  if (calls.length === 0) return null
+  return (
+    <ul className="tq-calls" aria-label="Model calls">
+      {[...calls].reverse().map((c) => (
+        <li key={c.key}>
+          <span className="tq-call-at">{utcClock(c.at)}</span>
+          <ModelLine model={modelRow(c)} />
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function VerdictPanel({ verdict, findingId }: { verdict: TriageVerdict; findingId: string | null }) {
   return (
     <>
       <span className="tq-h">What triage decided</span>
@@ -293,6 +331,7 @@ function VerdictPanel({ verdict }: { verdict: TriageVerdict }) {
       {verdict.state === 'failed' && <BreakdownRow label={TRIAGE_FAILED}>{verdict.error}</BreakdownRow>}
       {verdict.state === 'none' && <BreakdownRow label={NOT_TRIAGED}>No verdict is saved for this alert</BreakdownRow>}
       {verdict.state === 'skipped' && <BreakdownRow label={STORM_MEMBER}>{STORM_MEMBER_WHY}</BreakdownRow>}
+      <TriageCalls findingId={findingId} verdict={verdict} />
     </>
   )
 }
@@ -391,7 +430,7 @@ function Expanded({ row, data, openCase }: { row: TriageRow; data: TriagePayload
       {row.reason && <BreakdownRow label="Why it was not picked up">{row.reason}</BreakdownRow>}
       {row.payload?.dismiss_precedent && <BreakdownRow label="Triage dismissal">{precedentText(row.payload.dismiss_precedent)}</BreakdownRow>}
       <WorkDone row={row} openCase={openCase} />
-      {row.triage && <VerdictPanel verdict={row.triage} />}
+      {row.triage && <VerdictPanel verdict={row.triage} findingId={row.finding_id} />}
       {row.kind === 'detection' && <BreakdownRow label="Threat-intel check">{threatIntelText(row.threat_intel_check)}</BreakdownRow>}
       <span className="tq-h">How the ranking was worked out</span>
       <BreakdownRow label="Severity band">{row.severity_band}</BreakdownRow>
