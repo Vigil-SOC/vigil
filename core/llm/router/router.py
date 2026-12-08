@@ -17,6 +17,7 @@ from core.llm.router.format import (
 )
 from core.llm.security import (
     PromptInjectionBlocked,
+    redact_credentials,
     scan_for_injection,
     wrap_tool_result,
 )
@@ -292,10 +293,22 @@ def _pre_dispatch_sanitize(
     """Issue #87 chokepoint: wrap tool_results, log injection patterns,
     optionally block when ``PROMPT_INJECTION_BLOCK=true``.
 
-    Returns the (possibly rewritten) ``messages`` and the system prompt
-    (returned as-is — we never silently mutate user system prompts).
+    Returns the (possibly rewritten) ``messages`` and the system prompt. Sign-in
+    values (core/llm/credentials.json) in the system prompt and in every message's
+    content and tool-call arguments are masked in the copy sent; the caller's
+    own records are untouched, and nothing else in a prompt is edited.
     """
 
+    system_prompt = redact_credentials(system_prompt)
+    messages = [
+        {
+            **m,
+            **{
+                k: redact_credentials(m[k]) for k in ("content", "tool_calls") if k in m
+            },
+        }
+        for m in messages
+    ]
     wrapped = _wrap_tool_results_in_messages(messages)
 
     msg_patterns = _scan_messages_for_injection(messages)

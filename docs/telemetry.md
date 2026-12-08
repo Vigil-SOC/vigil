@@ -190,3 +190,7 @@ headers, private keys) already replaced by `[redacted credential]`. The
 tool-call arguments, tool results and output messages are captured as produced
 and are not masked. That content is customer logs and IOCs, so leave it off
 outside development. The ledger holds all of it anyway, under `vigil.run_id`.
+
+Model input from the Python paths (triage, insights, the brief, drafting, document
+condensing, hunt claims, the skill test) is masked from the same list before it is
+queued or sent; see [Sign-in values in model input](model-input-masking.md).
