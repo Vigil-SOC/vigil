@@ -91,6 +91,7 @@ dc() {
     ensure_postgres_passwords >&2
     ensure_grafana_password >&2
     ensure_elastic_passwords >&2
+    ensure_kafka_logins >&2
     local -a medic_files=() medic_env=()
     _dc_medic
     OLLAMA_URL="$(_container_ollama_url)" \
@@ -662,6 +663,60 @@ ensure_elastic_passwords() {
     _fill_env_secret ELASTIC_PASSWORD "the bundled Elasticsearch's elastic password"
     _fill_env_secret KIBANA_SYSTEM_PASSWORD "the bundled Kibana's kibana_system password"
 }
+# Comment out KEY's line in .env, in place (same way _fill_env_secret rewrites
+# it). Only a single, uncommented line; the shell's copy of KEY goes with it.
+_comment_out_env_line() {
+    local key="$1" env="$REPO_ROOT/.env" re="${_ENV_LINE_RE}${1}="
+    [ "$(grep -cE "$re" "$env" || true)" = 1 ] || return 0
+    (umask 077; awk -v re="$re" '$0 ~ re { print "# " $0; next } { print }' "$env" > "$env.tmp.$$") \
+        && cat "$env.tmp.$$" > "$env" || { rm -f "$env.tmp.$$"; return 0; }
+    rm -f "$env.tmp.$$"
+    unset "$key"
+}
+
+# The bundled Kafka broker's logins (kafka profile), per install: Vigil's
+# (KAFKA_SASL_PASSWORD, user vigil), a producer's, and the broker's own
+# super user. Fill-only. Vigil's is left alone when .env names another login.
+# An .env copied from an older env.example still carries the old open-broker
+# lines (PLAINTEXT, no mechanism, no login, a bundled address): they are
+# commented out, so each install shape's default (the bundled broker's login)
+# applies. Any other value is the operator's and stays.
+ensure_kafka_logins() {
+    [ -f "$REPO_ROOT/.env" ] || return 0
+    local user key v addr
+    user="$(env_file_value KAFKA_SASL_USERNAME)"
+    if [ -z "$user" ] || [ "$user" = vigil ]; then
+        _fill_env_secret KAFKA_SASL_PASSWORD "Vigil's login to the bundled Kafka broker"
+    fi
+    _fill_env_secret KAFKA_PRODUCER_PASSWORD "the bundled Kafka broker's producer login"
+    _fill_env_secret KAFKA_BROKER_ADMIN_PASSWORD "the bundled Kafka broker's own admin credential"
+    for key in KAFKA_SASL_PASSWORD KAFKA_PRODUCER_PASSWORD KAFKA_BROKER_ADMIN_PASSWORD; do
+        [ -n "$(printenv "$key" 2>/dev/null || true)" ] && continue
+        v="$(env_file_value "$key")"
+        [ -z "$v" ] || export "$key=$v"
+    done
+    addr="$(env_file_value KAFKA_BOOTSTRAP_SERVERS)"
+    if [ -z "$user" ] && [ "$(env_file_value KAFKA_SECURITY_PROTOCOL)" = PLAINTEXT ] \
+            && [ -z "$(env_file_value KAFKA_SASL_MECHANISM)" ]; then
+        case "$addr" in ""|localhost:9092|kafka:29092|kafka:9092)
+            _comment_out_env_line KAFKA_SECURITY_PROTOCOL
+            _comment_out_env_line KAFKA_SASL_MECHANISM
+            [ -z "$addr" ] || _comment_out_env_line KAFKA_BOOTSTRAP_SERVERS
+            echo "Kafka: .env's old open-broker lines are commented out; Vigil now signs in to the bundled broker" >&2 ;;
+        esac
+    fi
+}
+
+# Host-run daemon and backend: sign in to the bundled broker unless .env points
+# elsewhere. core/config.py keeps PLAINTEXT as its default, so an operator's own
+# plain broker still works. Call after load_env and ensure_kafka_logins.
+export_kafka_defaults() {
+    case "${KAFKA_BOOTSTRAP_SERVERS:-}" in ""|localhost:9092|kafka:*) ;; *) return 0 ;; esac
+    export KAFKA_SECURITY_PROTOCOL="${KAFKA_SECURITY_PROTOCOL:-SASL_PLAINTEXT}"
+    export KAFKA_SASL_MECHANISM="${KAFKA_SASL_MECHANISM:-PLAIN}"
+    export KAFKA_SASL_USERNAME="${KAFKA_SASL_USERNAME:-vigil}"
+}
+
 # True when Grafana has (or may have) stored its admin password: its container
 # or grafana_data volume exists, or Docker can't say.
 _grafana_may_have_stored() {

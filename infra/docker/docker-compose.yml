@@ -258,9 +258,9 @@ services:
       KAFKA_CONSUMER_GROUP: ${KAFKA_CONSUMER_GROUP:-vigil-soc}
       KAFKA_TOPICS: ${KAFKA_TOPICS:-}
       KAFKA_AUTO_OFFSET_RESET: ${KAFKA_AUTO_OFFSET_RESET:-latest}
-      KAFKA_SECURITY_PROTOCOL: ${KAFKA_SECURITY_PROTOCOL:-PLAINTEXT}
-      KAFKA_SASL_MECHANISM: ${KAFKA_SASL_MECHANISM:-}
-      KAFKA_SASL_USERNAME: ${KAFKA_SASL_USERNAME:-}
+      KAFKA_SECURITY_PROTOCOL: ${KAFKA_SECURITY_PROTOCOL:-SASL_PLAINTEXT}
+      KAFKA_SASL_MECHANISM: ${KAFKA_SASL_MECHANISM:-PLAIN}
+      KAFKA_SASL_USERNAME: ${KAFKA_SASL_USERNAME:-vigil}
       KAFKA_MAX_POLL_RECORDS: ${KAFKA_MAX_POLL_RECORDS:-500}
       KAFKA_SESSION_TIMEOUT_MS: ${KAFKA_SESSION_TIMEOUT_MS:-30000}
       # Vigil's Wazuh sandbox (#4099); empty unless the wazuh-sandbox profile runs.
@@ -591,9 +591,9 @@ services:
       KAFKA_CONSUMER_GROUP: ${KAFKA_CONSUMER_GROUP:-vigil-soc}
       KAFKA_TOPICS: ${KAFKA_TOPICS:-}
       KAFKA_AUTO_OFFSET_RESET: ${KAFKA_AUTO_OFFSET_RESET:-latest}
-      KAFKA_SECURITY_PROTOCOL: ${KAFKA_SECURITY_PROTOCOL:-PLAINTEXT}
-      KAFKA_SASL_MECHANISM: ${KAFKA_SASL_MECHANISM:-}
-      KAFKA_SASL_USERNAME: ${KAFKA_SASL_USERNAME:-}
+      KAFKA_SECURITY_PROTOCOL: ${KAFKA_SECURITY_PROTOCOL:-SASL_PLAINTEXT}
+      KAFKA_SASL_MECHANISM: ${KAFKA_SASL_MECHANISM:-PLAIN}
+      KAFKA_SASL_USERNAME: ${KAFKA_SASL_USERNAME:-vigil}
       KAFKA_SASL_PASSWORD: ${KAFKA_SASL_PASSWORD:-}
       KAFKA_SSL_CA_LOCATION: ${KAFKA_SSL_CA_LOCATION:-}
       KAFKA_MAX_POLL_RECORDS: ${KAFKA_MAX_POLL_RECORDS:-500}
@@ -1466,32 +1466,62 @@ services:
   # ─── Kafka (opt-in: --profile kafka) ─────────────────────────────────────
   # Single-broker KRaft-mode Kafka for local streaming ingestion. See the
   # "Kafka" tab in Settings to enable the consumer and configure topics.
+  # Every listener (host, in-network, controller) requires a SASL/PLAIN login,
+  # and an authorizer limits each login. ./start.sh (dc() in scripts/lib.sh)
+  # fills these in .env:
+  #   KAFKA_SASL_PASSWORD      Vigil's login (user vigil): reads topics as group
+  #                            vigil-soc and commits its offsets. Only this login
+  #                            can move where Vigil resumes reading.
+  #   KAFKA_PRODUCER_PASSWORD  a producer's login (user producer): writes only.
+  #   KAFKA_BROKER_ADMIN_PASSWORD  the broker's own super user (admin). Not a
+  #                            client login; don't hand it to producers.
+  # A producer connects with security.protocol=SASL_PLAINTEXT,
+  # sasl.mechanism=PLAIN and user producer, at kafka:29092 inside the stack or
+  # localhost:9092 on the host. Topic auto-creation is off: create each topic
+  # in KAFKA_TOPICS with a login generated inside the container (the admin
+  # credential never leaves it):
+  #   docker exec deeptempo-kafka /opt/kafka/bin/kafka-topics.sh \
+  #     --bootstrap-server kafka:29092 --command-config /tmp/admin.properties \
+  #     --create --topic <name>
   kafka:
     image: apache/kafka:4.4.0
     container_name: deeptempo-kafka
     hostname: kafka
+    entrypoint: ["/bin/sh", "/vigil/kafka-entrypoint.sh"]
     ports:
-      # Loopback-only: the broker has no authentication, and anyone who reaches
-      # it can read, inject and skip what Vigil ingests.
+      # Loopback-only: a login is required, but the listener is not encrypted.
       - "127.0.0.1:9092:9092"  # External listener (host)
     environment:
       # KRaft single-broker controller/broker combined
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,INTERNAL://0.0.0.0:29092
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092,INTERNAL://kafka:29092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT
+      KAFKA_LISTENERS: HOST://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,INTERNAL://0.0.0.0:29092
+      KAFKA_ADVERTISED_LISTENERS: HOST://localhost:9092,INTERNAL://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: HOST:SASL_PLAINTEXT,CONTROLLER:SASL_PLAINTEXT,INTERNAL:SASL_PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
+      KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL: PLAIN
+      KAFKA_SASL_MECHANISM_CONTROLLER_PROTOCOL: PLAIN
+      # No allow-if-no-ACL: a login can do only what an ACL grants it.
+      KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
+      KAFKA_SUPER_USERS: User:admin
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # The image's default is /tmp, which a recreate loses; keep it on the volume.
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
       CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      # Not KAFKA_*: the image turns every KAFKA_ variable into a broker setting.
+      BROKER_ADMIN_PASSWORD: ${KAFKA_BROKER_ADMIN_PASSWORD:-}
+      VIGIL_PASSWORD: ${KAFKA_SASL_PASSWORD:-}
+      PRODUCER_PASSWORD: ${KAFKA_PRODUCER_PASSWORD:-}
     volumes:
       - kafka_data:/var/lib/kafka/data
+      - ./kafka/entrypoint.sh:/vigil/kafka-entrypoint.sh:ro
     restart: unless-stopped
     networks:
       - deeptempo-network
