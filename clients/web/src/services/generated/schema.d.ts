@@ -567,12 +567,35 @@ export interface paths {
         };
         /**
          * Get Cost Analytics
-         * @description Return LLM cost + token breakdown for the given window.
+         * @description Spend over every model call in the window (#5905).
          *
-         *     Totals and a per-model grouping of `LLMInteractionLog` rows. Cache hit
-         *     rate is cached-input / total-input across the window.
+         *     Agent-run spend from the ledger plus the router's per-call rows: totals, by
+         *     model, by caller, and cost, failed calls and per-request time over the window.
+         *     ``start``/``end`` override ``time_range``.
          */
         get: operations["get_api_analytics_cost"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/analytics/cost/calls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cost Calls List
+         * @description The newest model calls in the window: their facts, error and requests.
+         *
+         *     No input or reply. ``source`` is ``run`` (the agent ledger) or ``call``.
+         */
+        get: operations["get_api_analytics_cost_calls"];
         put?: never;
         post?: never;
         delete?: never;
@@ -22967,6 +22990,50 @@ export interface operations {
         parameters: {
             query?: {
                 time_range?: string;
+                start?: string | null;
+                end?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_analytics_cost_calls: {
+        parameters: {
+            query?: {
+                time_range?: string;
+                start?: string | null;
+                end?: string | null;
+                caller?: string | null;
+                source?: string | null;
+                outcome?: string | null;
+                model?: string | null;
+                limit?: number;
             };
             header?: {
                 authorization?: string | null;

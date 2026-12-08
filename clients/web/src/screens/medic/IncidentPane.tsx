@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
 import { FilterChip } from '../../shared/FilterChip'
 import { InfoTip } from '../../shared/InfoTip'
 import { EmptyState } from '../../shared/ui'
 import { Icon } from '../../shared/icons'
-import type { DecisionRecord, FeedbackBody, IncidentOpened, StatusRead } from './medicTypes'
+import type { DecisionRecord, FeedbackBody, Incident, IncidentOpened, StatusRead } from './medicTypes'
 import { safeText, safeTitle } from './safeText'
 import { postFeedback, postFix, problemCode, problemReason, useIncidentDetail } from './useMedic'
 import { durationWord, evidenceOf, feedbackWord, fixClickError, fixFailureCount, hasRunbook, ratingWord, stamp, stateTone, stateWord, timeline, wouldHave } from './words'
@@ -20,6 +21,21 @@ const SAVE_FAILED: Record<string, string> = {
   medic_off: 'Medic is off, so nothing was saved.',
   medic_unavailable: "Medic isn't answering, so nothing was saved. Try again in a moment.",
   payload_too_large: 'That comment is too long. Nothing was saved.',
+}
+
+// medic-core rules whose signal is a failed llm-worker call ("llm_call failed (returning error
+// dict)"): their incident links to the failed calls of its window in Settings › AI models ›
+// Spend (#5905). State rules (cost cap, keyless provider, gateway, worker) get no link.
+const FAILED_CALL_RULES = new Set(['llm.calls-failing', 'llm.rate-limited', 'llm.model-unservable', 'llm.provider-key-unusable'])
+
+function failedCallsLink(s: Incident): string | null {
+  if (s.subject !== 'vigil' || !s.rule.id || !FAILED_CALL_RULES.has(s.rule.id)) return null
+  const from = Date.parse(s.opened_at)
+  if (Number.isNaN(from)) return null
+  const resolved = s.resolved_at ? Date.parse(s.resolved_at) : NaN
+  const to = Number.isNaN(resolved) ? new Date() : new Date(resolved)
+  const q = new URLSearchParams({ section: 'ai-config', tab: 'spend', outcome: 'failed', from: new Date(from).toISOString(), to: to.toISOString() })
+  return `/settings?${q}`
 }
 
 /** Incident detail (UX-15…17): the "would have" panel, the timeline and the evidence, all text. */
@@ -159,6 +175,11 @@ export function IncidentPane({ id, status, onBack, onOpen }: {
         </p>
       </header>
 
+      {failedCallsLink(s) && (
+        <p className="mdc-note">
+          <Link className="mdc-link" to={failedCallsLink(s)!}>Open the failed LLM calls</Link> from this incident’s window in Settings › AI models › Spend.
+        </p>
+      )}
       {s.suppressed_by && (
         <p className="mdc-note">
           Suppressed by <button type="button" className="mdc-link mdc-mono" onClick={() => onOpen(s.suppressed_by!)}>{safeText(s.suppressed_by)}</button>; its cause is rated for both.

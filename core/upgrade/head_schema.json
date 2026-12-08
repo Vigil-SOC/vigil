@@ -6086,6 +6086,7 @@
  "index history_tickets_pkey": "CREATE UNIQUE INDEX history_tickets_pkey ON public.history_tickets USING btree (id)",
  "index identifier_reservations_pkey": "CREATE UNIQUE INDEX identifier_reservations_pkey ON public.identifier_reservations USING btree (hash)",
  "index idx_agent_directives_run": "CREATE INDEX idx_agent_directives_run ON public.agent_directives USING btree (run_id, id)",
+ "index idx_agent_events_spend_ts": "CREATE INDEX idx_agent_events_spend_ts ON public.agent_events USING btree (ts) WHERE (kind = 'spend'::text)",
  "index idx_agent_events_terminal": "CREATE INDEX idx_agent_events_terminal ON public.agent_events USING btree (run_id) WHERE (kind = 'terminal'::text)",
  "index idx_agent_run_leases_due": "CREATE INDEX idx_agent_run_leases_due ON public.agent_run_leases USING btree (claim_until)",
  "index idx_ai_decision_actual_outcome": "CREATE INDEX idx_ai_decision_actual_outcome ON public.ai_decision_logs USING btree (actual_outcome)",

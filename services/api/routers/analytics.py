@@ -10,7 +10,8 @@ This module exposes analytics data including:
 
 import asyncio
 import logging
-from typing import Any, Dict
+from datetime import datetime
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Query
 from fastapi.concurrency import run_in_threadpool
@@ -24,6 +25,7 @@ from core.reporting.analytics_service import (
     get_agent_agreement,
     get_attack_time_heatmap,
     get_cost_breakdown,
+    get_cost_calls,
     get_mitre_technique_distribution,
     get_severity_distribution,
     get_time_series_data,
@@ -178,12 +180,37 @@ async def get_analytics_insights(
 @router.get("/analytics/cost")
 def get_cost_analytics(
     time_range: str = Query("7d", pattern="^(24h|7d|30d|all)$"),
+    start: Optional[datetime] = Query(None),
+    end: Optional[datetime] = Query(None),
     *,
     db: UnitOfWorkSession,
 ) -> Dict[str, Any]:
-    """Return LLM cost + token breakdown for the given window.
+    """Spend over every model call in the window (#5905).
 
-    Totals and a per-model grouping of `LLMInteractionLog` rows. Cache hit
-    rate is cached-input / total-input across the window.
+    Agent-run spend from the ledger plus the router's per-call rows: totals, by
+    model, by caller, and cost, failed calls and per-request time over the window.
+    ``start``/``end`` override ``time_range``.
     """
-    return get_cost_breakdown(db, time_range)
+    return get_cost_breakdown(db, time_range, start, end)
+
+
+@router.get("/analytics/cost/calls")
+def get_cost_calls_list(
+    time_range: str = Query("7d", pattern="^(24h|7d|30d|all)$"),
+    start: Optional[datetime] = Query(None),
+    end: Optional[datetime] = Query(None),
+    caller: Optional[str] = Query(None, max_length=120),
+    source: Optional[str] = Query(None, pattern="^(run|call)$"),
+    outcome: Optional[str] = Query(None, pattern="^(ok|failed|stopped|not_recorded)$"),
+    model: Optional[str] = Query(None, max_length=200),
+    limit: int = Query(50, ge=1, le=200),
+    *,
+    db: UnitOfWorkSession,
+) -> Dict[str, Any]:
+    """The newest model calls in the window: their facts, error and requests.
+
+    No input or reply. ``source`` is ``run`` (the agent ledger) or ``call``.
+    """
+    return get_cost_calls(
+        db, time_range, start, end, caller, source, outcome, model, limit
+    )
