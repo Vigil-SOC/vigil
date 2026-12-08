@@ -677,7 +677,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // non-negative, so the symptom is not a crash but a ceiling that quietly shrinks
     // -- the overrun this release exists to prevent, arriving by the other door.
     // The call's outcome and its requests ride on its one spend, so the cost folds stay as they are.
-    const settle = async (tokens: TokenCounts, how: Pick<SpendPayload, "outcome" | "error" | "attempts">): Promise<SpendPayload> => {
+    const settle = async (tokens: TokenCounts, how: Pick<SpendPayload, "outcome" | "error" | "attempts" | "usage_reported">): Promise<SpendPayload> => {
       const payload = { ...(await this.priced(tokens)), ...how };
       settled = true;
       await this.journal(payload);
@@ -704,10 +704,14 @@ class Run<T, Kinds extends Record<string, unknown>> {
       // precisely so a failure before the usage event is not spend the pool loses.
       if (!billed) {
         const attempts = error instanceof ProviderError ? error.attempts : undefined;
-        await settle(error instanceof ProviderError ? error.tokens : ZERO_TOKENS, {
+        // A ProviderError's default tokens are zeros nobody reported, the same as no error tokens at all.
+        const tokens = error instanceof ProviderError ? error.tokens : ZERO_TOKENS;
+        const reported = tokens.input + tokens.output + tokens.cache_read + tokens.cache_write > 0;
+        await settle(tokens, {
           outcome: "failed",
           error: (error instanceof Error ? error.message : String(error)).slice(0, 500),
           ...(attempts === undefined ? {} : { attempts }),
+          ...(reported ? {} : { usage_reported: false as const }),
         });
       }
       throw error;

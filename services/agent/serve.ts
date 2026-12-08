@@ -24,7 +24,7 @@ import type { ProjectionOptions } from "./plugins/hunt/projection.js";
 import { narrateRun } from "./plugins/hunt/workflow.js";
 import type { HuntEvent, HuntKinds } from "./plugins/hunt/ledger.js";
 import { replay, type ReplayReport } from "./plugins/hunt/replay.js";
-import { agentReplay } from "./core/agent-view.js";
+import { agentReplay, childLedgers } from "./core/agent-view.js";
 import { investigateReplay } from "./plugins/investigate/legacy/replay.js";
 import { isAgentRun } from "./core/agent.js";
 import { investigateKernelReplay } from "./plugins/investigate/view.js";
@@ -298,7 +298,9 @@ async function foldedBy(state: State, runId: string, view: "projection" | "disti
   if (opened === undefined || !registeredKinds().includes(opened.run_kind)) return null;
 
   const project = archFor(opened.run_kind)[view];
-  return project === undefined ? null : project(runId, events, options);
+  if (project === undefined) return null;
+  // A judge's or subagent's frames are on its own ledger; only a kernel run has any.
+  return project(runId, events, view === "projection" && isAgentRun(events) ? { ...options, children: await childLedgers(state, runId, events) } : options);
 }
 
 async function readFold(state: State, runId: string, view: "projection" | "distil", res: ServerResponse, options?: ProjectionOptions): Promise<void> {
@@ -349,7 +351,7 @@ async function readReplay(state: State, runId: string, decisionId: string | null
   const opened = events[0];
   if (opened?.run_kind === "investigate") {
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify(isAgentRun(events) ? investigateKernelReplay(runId, events) : investigateReplay(runId, events)));
+    res.end(JSON.stringify(isAgentRun(events) ? investigateKernelReplay(runId, events, await childLedgers(state, runId, events)) : investigateReplay(runId, events)));
     return;
   }
   if (opened?.run_kind === "root_cause") {
@@ -366,7 +368,7 @@ async function readReplay(state: State, runId: string, decisionId: string | null
   if (opened === undefined || !isHuntLike(opened.run_kind)) return refuse(res, 404, `no hunt to replay: ${runId}`);
   // A kernel hunt has no digest to rebuild: what each turn was shown is the calls before it.
   if (isAgentRun(events)) {
-    const report = huntKernelReplay(runId, events, decisionId);
+    const report = huntKernelReplay(runId, events, decisionId, await childLedgers(state, runId, events));
     if (decisionId !== null && report.decisions.length === 0) return refuse(res, 404, `no such decision in ${runId}: ${decisionId}`);
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify(report));

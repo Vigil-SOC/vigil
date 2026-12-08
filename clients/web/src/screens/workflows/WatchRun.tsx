@@ -176,8 +176,9 @@ function Replay({ steps, total, live, halt, note, panels }: { steps: Step[]; tot
         <Segments n={steps.length} cursor={at} playing={playing} ended={!live} onJump={jump} labels={steps.map((s, i) => `Step ${numberOf(i)}: ${moveWord(s.action)}`)} />
         {stopped
           ? <span className="min-w-0 max-w-[45%] truncate text-[12px] font-semibold text-[var(--tx1)]" title={haltCaption(halt)}>{haltCaption(halt)}</span>
-          : <span className="text-[12px] font-semibold text-[var(--tx1)] whitespace-nowrap">{`Step ${numberOf(at)} of ${of} · ${moveWord(step.action)}`}</span>}
-        <span className="text-[12px] text-[var(--tx2)] whitespace-nowrap">{time ? `${time} · ${clock}` : clock}</span>
+          : <span className="min-w-0 truncate text-[12px] font-semibold text-[var(--tx1)]">{`Step ${numberOf(at)} of ${of} · ${moveWord(step.action)}`}</span>}
+        {/* truncated, not pushed out of the card, on a narrow screen */}
+        <span className="min-w-0 truncate text-[12px] text-[var(--tx2)]" title={time ? `${time} · ${clock}` : clock}>{time ? `${time} · ${clock}` : clock}</span>
       </div>
       {/* under 700px of content the three columns read as one (DESIGN.md, reflow tier) */}
       <div ref={columns} className={`grid ${width < 700 ? 'grid-cols-1' : 'grid-cols-[minmax(0,1.25fr)_minmax(0,1.1fr)_minmax(0,0.8fr)]'} gap-3.5 items-start`}>
@@ -190,7 +191,7 @@ function Replay({ steps, total, live, halt, note, panels }: { steps: Step[]; tot
                 key={s.key} step={s} i={i} mark={markOf(i, at, s, i === last, live, halt)} error={i === last && (halt?.kind === 'failed' || halt?.kind === 'cancelled') ? halt.reason || null : null} selected={i === at}
                 open={Boolean(opened[s.key])} onPick={() => jump(i)}
                 onToggle={() => setOpened((o) => ({ ...o, [s.key]: !o[s.key] }))}
-                cardRef={(el) => { cards.current[i] = el }}
+                cardRef={(el) => { cards.current[i] = el }} cost
               />
             ))}
           </div>
@@ -313,6 +314,15 @@ function Header({ d, hypothesis, tail, onBack }: { d: WfRunDetail; hypothesis: s
         </h2>
         {hypothesis && <span className="text-[13px] leading-[1.4] text-[var(--tx1)] line-clamp-2 break-words" title={hypothesis}>{hypothesis}</span>}
         <span className="text-[12px] leading-[1.45] text-[var(--tx2)]">{subtitle}</span>
+        {/* the site's own viewer (VIGIL_TRACE_LINK); it keeps what it keeps, the bundled Jaeger only in memory */}
+        {d.trace_link && (
+          <span className="text-[12px] leading-[1.45] text-[var(--tx2)] break-words">
+            <a href={d.trace_link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-[var(--ac)] underline-offset-2 hover:underline">
+              <Icon name="link" size={12} /> Open trace
+            </a>
+            {' · '}The site’s trace viewer may no longer hold this run’s trace, and a run made with trace export off has none.
+          </span>
+        )}
       </div>
     </div>
   )

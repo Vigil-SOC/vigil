@@ -152,19 +152,23 @@ export interface HuntMove {
   cost_usd?: number
   rejected_attempts?: string[]
   duration_ms?: number
-  model?: ModelStatus
+  models?: ModelRow[]
   created_at?: string
 }
 
 /** One request of a model call: a limiter retry, an empty reply asked again, a corrective re-ask. */
 export interface ModelAttempt { attempt: number; outcome: 'ok' | 'failed' | 'empty'; status?: number; message?: string; duration_ms?: number }
-/** The model call(s) behind a step (agent-view.ts ModelStatus). `unrecorded` is a run journaled
- *  before spends carried an outcome: not known to be ok. */
-export interface ModelStatus {
-  outcome: 'ok' | 'failed' | 'unrecorded'
-  calls: number
+/** One model call behind a step, any role's (agent-view.ts ModelRow). `unrecorded` is a call journaled
+ *  before spends carried an outcome: not known to be ok. `no_outcome` is a call nothing settled: cut off,
+ *  or its run ended first. `tokens` is null when the provider reported none; `cost_usd` null when nothing
+ *  priced the call or its usage is unknown. */
+export interface ModelRow {
+  role: string
+  model_id: string
+  outcome: 'ok' | 'failed' | 'unrecorded' | 'no_outcome'
   duration_ms?: number
-  tokens: { input: number; output: number }
+  tokens: { input: number; output: number } | null
+  cost_usd: number | null
   retries: number
   attempts?: ModelAttempt[]
   error?: string
@@ -332,6 +336,8 @@ export interface WfRunDetail extends WfRun {
   hunt?: HuntView | null
   /** What the agent layer folds for a run that is not a hunt. Its shape is the kind's. */
   projection?: unknown
+  /** The site's trace viewer at this run's traces (VIGIL_TRACE_LINK); null when the site names none. */
+  trace_link?: string | null
 }
 
 const RUN_POLL_MS = 5_000
@@ -383,18 +389,19 @@ export interface InvestigateDecisionView {
   at?: string
   worker?: string | null
   duration_ms?: number
-  model?: ModelStatus
+  models?: ModelRow[]
 }
 
 /** One entry of a root-cause replay, in ledger order. `recorded_at` is when the
  *  ledger wrote it; a step's own `at` is when its event happened. */
-export type RootCauseEntry =
+export type RootCauseEntry = (
   | { kind: 'search'; recorded_at: string; tool: string; args: string; rows?: number; failed: boolean; failure?: CallFailure }
   | {
       kind: 'step'; recorded_at: string; step_id: string; event: string; who: string; at: string; link: string
       cause_id: string | null; origin: boolean; link_status: string; origin_status: string
     }
   | { kind: 'notice'; recorded_at: string; text: string }
+) & { models?: ModelRow[] }
 
 /** Absent on a ledger that predates the run event's budgets. */
 export interface RootCauseBudgets { max_calls?: number }
@@ -410,6 +417,11 @@ function statusOf(e: unknown): number | undefined {
   return (e as { response?: { status?: number } }).response?.status
 }
 
+/** Rows a newer or older agent service sends that are not model rows are dropped. */
+function modelsOf(raw: unknown): ModelRow[] {
+  return Array.isArray(raw) ? raw.filter((m): m is ModelRow => typeof m === 'object' && m !== null && typeof (m as ModelRow).outcome === 'string' && typeof (m as ModelRow).role === 'string') : []
+}
+
 function decisionsOf(raw: unknown[]): InvestigateDecisionView[] {
   return raw.map((item, at) => {
     const row = (typeof item === 'object' && item !== null ? item : {}) as Partial<InvestigateDecisionView>
@@ -422,7 +434,7 @@ function decisionsOf(raw: unknown[]): InvestigateDecisionView[] {
       ...(typeof row.at === 'string' ? { at: row.at } : {}),
       ...(typeof row.worker === 'string' ? { worker: row.worker } : {}),
       ...(typeof row.duration_ms === 'number' ? { duration_ms: row.duration_ms } : {}),
-      ...(typeof row.model === 'object' && row.model !== null && typeof row.model.outcome === 'string' ? { model: row.model } : {}),
+      ...(modelsOf(row.models).length > 0 ? { models: modelsOf(row.models) } : {}),
     }
   })
 }
@@ -435,22 +447,27 @@ export function entriesOf(raw: unknown[]): RootCauseEntry[] {
   return raw.flatMap((item): RootCauseEntry[] => {
     const row = (typeof item === 'object' && item !== null ? item : {}) as Record<string, unknown>
     const recorded_at = str(row.recorded_at)
-    if (row.kind === 'search') {
-      const failure = FAILURES.includes(str(row.failure)) ? (row.failure as CallFailure) : undefined
-      return [{
-        kind: 'search', recorded_at, tool: str(row.tool) || 'search', args: str(row.args),
-        ...(typeof row.rows === 'number' ? { rows: row.rows } : {}), failed: row.failed === true, ...(failure ? { failure } : {}),
-      }]
-    }
-    if (row.kind === 'step') {
-      return [{
-        kind: 'step', recorded_at, step_id: str(row.step_id), event: str(row.event), who: str(row.who), at: str(row.at),
-        link: str(row.link), cause_id: typeof row.cause_id === 'string' ? row.cause_id : null, origin: row.origin === true,
-        link_status: str(row.link_status) || 'none', origin_status: str(row.origin_status) || 'none',
-      }]
-    }
-    return row.kind === 'notice' ? [{ kind: 'notice', recorded_at, text: str(row.text) }] : []
+    const models = modelsOf(row.models)
+    return entryOf(row, recorded_at).map((entry) => (models.length > 0 ? { ...entry, models } : entry))
   })
+}
+
+function entryOf(row: Record<string, unknown>, recorded_at: string): RootCauseEntry[] {
+  if (row.kind === 'search') {
+    const failure = FAILURES.includes(str(row.failure)) ? (row.failure as CallFailure) : undefined
+    return [{
+      kind: 'search', recorded_at, tool: str(row.tool) || 'search', args: str(row.args),
+      ...(typeof row.rows === 'number' ? { rows: row.rows } : {}), failed: row.failed === true, ...(failure ? { failure } : {}),
+    }]
+  }
+  if (row.kind === 'step') {
+    return [{
+      kind: 'step', recorded_at, step_id: str(row.step_id), event: str(row.event), who: str(row.who), at: str(row.at),
+      link: str(row.link), cause_id: typeof row.cause_id === 'string' ? row.cause_id : null, origin: row.origin === true,
+      link_status: str(row.link_status) || 'none', origin_status: str(row.origin_status) || 'none',
+    }]
+  }
+  return row.kind === 'notice' ? [{ kind: 'notice', recorded_at, text: str(row.text) }] : []
 }
 
 function pullReplay(runId: string, live: () => boolean, setRead: (next: ReplayRead) => void) {
