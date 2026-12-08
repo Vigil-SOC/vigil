@@ -33,6 +33,9 @@ set -Eeuo pipefail
 umask 077
 
 VIGIL_DIR="${VIGIL_DIR:-/home/vigil/vigil}"
+# The checkout here, not the State Directory start.sh reads VIGIL_DIR as: never
+# exported, so start.sh and dc keep the secrets in ~/.vigil.
+export -n VIGIL_DIR
 BACKUP_ROOT="${BACKUP_ROOT:-/home/vigil/vigil-backups}"
 BACKUP_SCRIPT="${VIGIL_BACKUP_SCRIPT:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/vigil-backup.sh}"
 PG_CONTAINER="${PG_CONTAINER:-deeptempo-postgres}"
@@ -213,7 +216,7 @@ main() {
         warn "skipping the backup as instructed"
         [ -f "$BACKUP_ROOT/last-backup.env" ] || die "no earlier backup recorded either; refusing"
     else
-        "$BACKUP_SCRIPT" || die "backup failed; nothing has been changed"
+        VIGIL_DIR="$VIGIL_DIR" "$BACKUP_SCRIPT" || die "backup failed; nothing has been changed"
     fi
     # shellcheck disable=SC1091
     source "$BACKUP_ROOT/last-backup.env"

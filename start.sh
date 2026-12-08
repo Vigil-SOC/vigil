@@ -161,7 +161,8 @@ run_restore() {
 # The secrets start.sh mints below, for a Compose install that runs released
 # images. Only openssl, awk and docker. No --replace-published: replacing a
 # published database password needs the database set to match, which only a
-# full ./start.sh does (sync_postgres_passwords).
+# full ./start.sh does (sync_postgres_passwords). Moves database passwords left
+# in .env into their files, as every start does.
 run_secrets() {
     [ $# -eq 0 ] || { usage >&2; exit 1; }
     load_env
@@ -169,16 +170,20 @@ run_secrets() {
     ensure_agent_token
     ensure_bifrost_admin_password
     ensure_redis_password || exit 1
-    ensure_postgres_passwords
-    # The JWT secret and Redis password live in ~/.vigil, never in .env, so the
-    # shell running `docker compose` has to export them.
-    local dir="${VIGIL_DIR:-$HOME/.vigil}" key file
+    ensure_postgres_passwords || exit 1
+    # These live in the State Directory, never in .env, so the shell running
+    # `docker compose` has to export them. A JWT secret or Redis password .env
+    # sets itself needs no line.
+    local dir key file
+    dir="$(vigil_state_dir)" || exit 1
     echo ""
     echo "Before docker compose, in the same shell:"
-    for key in JWT_SECRET_KEY:jwt_secret REDIS_PASSWORD:redis_password; do
+    for key in JWT_SECRET_KEY:jwt_secret REDIS_PASSWORD:redis_password \
+            POSTGRES_PASSWORD:postgres_password POSTGRES_APP_PASSWORD:postgres_app_password \
+            POSTGRES_AGENT_PASSWORD:postgres_agent_password; do
         file="$dir/${key#*:}"
-        [ -z "$(env_file_value "${key%%:*}")" ] && [ -s "$file" ] \
-            && echo "  export ${key%%:*}=\"\$(cat $file)\""
+        case "${key%%:*}" in POSTGRES_*) ;; *) [ -z "$(env_file_value "${key%%:*}")" ] || continue ;; esac
+        [ -s "$file" ] && echo "  export ${key%%:*}=\"\$(cat $file)\""
     done
     return 0
 }
@@ -229,6 +234,9 @@ install_python_deps
 
 # --- Environment ---
 _CALLER_BIND_HOST="${BIND_HOST:-}"
+# Database passwords the caller exported, before .env's replace them: they are
+# moved into their files below, like .env's.
+stash_exported_postgres_passwords
 load_env
 [ -n "$_CALLER_BIND_HOST" ] && BIND_HOST="$_CALLER_BIND_HOST"
 export BIND_HOST="${BIND_HOST:-127.0.0.1}"
@@ -246,9 +254,14 @@ ensure_bifrost_admin_password
 # Redis requires a password; host-run backend, daemon, worker and agents inherit
 # it as REDIS_PASSWORD (REDIS_URL stays password-free).
 ensure_redis_password || exit 1
-# The three database passwords, per install. A published one (env.example's old
-# values) is replaced here, and the database is set to match once it is up.
-ensure_postgres_passwords --replace-published
+# The three database passwords, per install, in owner-only files in the State
+# Directory. Before the pre-upgrade snapshot and before anything logs in: values
+# still in .env (or exported) move into the files here, a published one is
+# replaced, and the database is set to match once it is up. The shell keeps none:
+# host processes read the owner's file (owner-role login, as before).
+ensure_postgres_passwords --replace-published || exit 1
+POSTGRES_PASSWORD_FILE="$(vigil_state_dir)/postgres_password" || exit 1
+export POSTGRES_PASSWORD_FILE
 ensure_grafana_password >&2
 note_stored_grafana_admin
 
@@ -271,7 +284,7 @@ esac
 
 # --- Services (autostart list + any --with/--all extras) ---
 start_autostart_services
-# Before anything logs in: .env may have just got new values.
+# Before anything logs in: the files may have just got new values.
 sync_postgres_passwords || exit 1
 for svc in $EXTRA_SERVICES; do
     ensure_container "$(service_container "$svc")" "$svc" "$(service_profile "$svc")"
@@ -297,6 +310,9 @@ MCP_CONNECTORS_PROBLEM=""
 install_mcp_connectors "$NODE_PROBLEM"
 
 # --- Launch ---
+# Nothing launched below carries a database password: a line .env could not
+# drop was exported again by load_env, and the files are what counts.
+unset POSTGRES_PASSWORD POSTGRES_APP_PASSWORD POSTGRES_AGENT_PASSWORD
 export PYTHONPATH="${PWD}:${PYTHONPATH:-}"
 LOGS_DIR="${PWD}/logs"
 mkdir -p "$LOGS_DIR"

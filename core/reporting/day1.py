@@ -500,15 +500,21 @@ _HELM_SECRETS_DOD = (
 )
 
 
-# Worded from infra/docker/docker-compose.yml (decision 19).
+# Worded from infra/docker/docker-compose.yml, scripts/lib.sh (dc,
+# ensure_postgres_passwords) and start.sh's `secrets` (decision 19).
 _COMPOSE_SECRETS = (
-    "Compose reads the database passwords from the checkout's `.env` and hands "
-    "them to containers only as Compose secret files (`POSTGRES_PASSWORD_FILE` "
+    "The three database passwords live in owner-only files in the host's "
+    "`~/.vigil` (`postgres_password`, `postgres_app_password`, "
+    "`postgres_agent_password`), protected by file permissions, not encrypted. "
+    "Compose builds its secrets from values in the environment of the `docker "
+    "compose` command: `./start.sh secrets` prints the lines that export them from "
+    "those files, so the operator's shell holds them while it runs Compose. "
+    "Containers get them only as Compose secret files (`POSTGRES_PASSWORD_FILE` "
     "and `/run/secrets`): the owner's to `postgres`, `upgrade`, `backup` and "
     "`backup-pre-upgrade`, vigil_app's and vigil_agent's to the app services and "
-    "`upgrade`. No database password reaches any container's environment, but "
-    "`.env` still holds all three, and `REDIS_PASSWORD` and "
-    "`BIFROST_ADMIN_PASSWORD` still reach the services as plain environment settings."
+    "`upgrade`. No database password is in `.env` or any container's environment, "
+    "but `REDIS_PASSWORD` and `BIFROST_ADMIN_PASSWORD` still reach the services as "
+    "plain environment settings."
 )
 
 
@@ -517,15 +523,18 @@ _COMPOSE_SECRETS = (
 _NATIVE_SECRETS = (
     "`start.sh` passes Vigil's secrets to the processes it runs on the host as "
     "environment variables: it exports every setting in the checkout's `.env`, "
-    "including the three database passwords (`POSTGRES_PASSWORD`, "
-    "`POSTGRES_APP_PASSWORD`, `POSTGRES_AGENT_PASSWORD`), `AGENT_INTERNAL_TOKEN` and "
-    "`BIFROST_ADMIN_PASSWORD`, and adds `JWT_SECRET_KEY` and `REDIS_PASSWORD` from "
-    "`~/.vigil` when `.env` does not set them. The backend (uvicorn), the LLM worker, "
-    "the Vite frontend and, under `start.sh -d`, the SOC daemon inherit all of them; "
-    "the agent layer's worker and serve do too, except that `scripts/agent_up.sh` "
-    "drops `POSTGRES_APP_PASSWORD` and sets `POSTGRES_PASSWORD` to vigil_agent's. "
-    "Nothing on that path sets `POSTGRES_PASSWORD_FILE`, which Vigil can read "
-    "instead. The containers `start.sh` runs get the database passwords from "
+    "including `AGENT_INTERNAL_TOKEN` and `BIFROST_ADMIN_PASSWORD`, and adds "
+    "`JWT_SECRET_KEY` and `REDIS_PASSWORD` from `~/.vigil` when `.env` does not "
+    "set them. The backend (uvicorn), the LLM worker, the Vite frontend and, under "
+    "`start.sh -d`, the SOC daemon inherit all of them, as do the agent layer's "
+    "worker and serve. The three database passwords are not among them: they live "
+    "in owner-only files in `~/.vigil` (`postgres_password`, "
+    "`postgres_app_password`, `postgres_agent_password`), protected by file "
+    "permissions, not encrypted, and `start.sh` moves any left in `.env` there and "
+    "removes them from the environment of what it starts. The backend, worker and "
+    "daemon read the owner's file through `POSTGRES_PASSWORD_FILE` and log in as "
+    "the database owner; `scripts/agent_up.sh` points the agent layer at "
+    "vigil_agent's. The containers `start.sh` runs get the database passwords from "
     "Compose as secret files, never in their environment, as on a Compose install; "
     "`redis` and `bifrost` still get their passwords as plain environment settings."
 )
