@@ -17,8 +17,8 @@ import { Trend } from '../../shared/charts'
 import './spend.css'
 import { Cost, PROVENANCE_LABEL, fmtCost, type PricingSource } from '../../shared/cost'
 import { utcClock, utcDay, utcDayClock } from '../../shared/utc'
-import { fmtDuration, type ModelRow } from '../workflows/runRead'
-import { ModelLine } from '../workflows/runSteps'
+import { fmtDuration } from '../workflows/runRead'
+import { ModelLine, callerLabel, modelRow } from '../workflows/runSteps'
 import {
   useCostAnalytics, useCostCalls,
   type CostCall, type CostCallsFilter, type CostData, type CostPoint, type CostTimeRange, type CostWindow,
@@ -36,16 +36,6 @@ const PRICING_COLOR: Record<PricingSource, string> = {
   unknown: 'var(--crit)',
 }
 
-// agent run kinds (services/agent/contracts/events.ts RUN_KINDS), then the router's callers
-const CALLER_LABEL: Record<string, string> = {
-  investigate: 'Investigations', hunt: 'Hunts', chat: 'Chat', compose: 'Compose', root_cause: 'Root cause',
-  adjudicate: 'Adjudication', tally: 'Tally', subagent: 'Sub-agents',
-  triage: 'Triage', ai_insights: 'AI insights', condense: 'Condense', hunt_claim: 'Hunt claims',
-  skill_test: 'Skill tests', detection_drafting: 'Detection drafting', agent_generator: 'Agent generator',
-  workflow_generator: 'Workflow generator', skill_generator: 'Skill generator', integration_generator: 'Integration generator',
-  not_recorded: 'Not recorded',
-}
-const callerLabel = (c: string) => CALLER_LABEL[c] ?? c
 
 const fmtTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1_000 ? `${(n / 1_000).toFixed(1)}k` : String(n))
 const fmtPct = (n: number) => `${(n * 100).toFixed(1)}%`
@@ -292,23 +282,6 @@ function TrendBlock({ data, pick, onClear }: { data: CostData; pick: Focus | nul
 }
 
 const Swatch = ({ color }: { color: string }) => <span className="spend-swatch" style={{ background: color }} />
-
-/** A recorded call in ModelLine's shape: who made it, its model, its requests, its error. Tokens
- *  are null when the provider reported no usage, as ModelLine reads them. */
-function modelRow(c: CostCall): ModelRow {
-  const timed = c.attempts.filter((a) => typeof a.duration_ms === 'number')
-  return {
-    role: callerLabel(c.caller),
-    model_id: c.model,
-    outcome: c.outcome === 'ok' ? 'ok' : c.outcome === 'not_recorded' ? 'unrecorded' : 'failed',
-    duration_ms: timed.length ? timed.reduce((n, a) => n + (a.duration_ms ?? 0), 0) : undefined,
-    tokens: c.usage_reported === false ? null : { input: c.input_tokens, output: c.output_tokens },
-    cost_usd: c.cost_usd,
-    retries: Math.max(0, c.attempts.length - 1),
-    attempts: c.attempts,
-    error: c.outcome === 'stopped' ? `stopped before an answer${c.error ? ` · ${c.error}` : ''}` : c.error ?? undefined,
-  }
-}
 
 function CallCost({ c }: { c: CostCall }) {
   if (c.cost_usd !== null) return <>{fmtCost(c.cost_usd, undefined, 4)}</>

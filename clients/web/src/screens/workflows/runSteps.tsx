@@ -6,7 +6,7 @@ import { STOP_CAUSES, stopCauseOf } from '../../shared/stopCause'
 import { utcClock as hhmm } from '../../shared/utc'
 import {
   callFailure, callLine, exitCodeOf, fmtDuration, moveWord, shownStatus,
-  type CallFailure, type HuntView, type InvestigateDecisionView, type ModelAttempt, type ModelRow, type RootCauseEntry, type WfRunDetail,
+  type CallFailure, type HuntView, type InvestigateDecisionView, type ModelAttempt, type ModelRow, type RecordedCall, type RootCauseEntry, type WfRunDetail,
 } from './runRead'
 import { Prose } from './WatchPanels'
 
@@ -281,6 +281,34 @@ export function ModelLine({ model, cost = false }: { model: ModelRow; cost?: boo
       </span>
     </span>
   )
+}
+
+// agent run kinds (services/agent/contracts/events.ts RUN_KINDS), then the router's callers
+export const CALLER_LABEL: Record<string, string> = {
+  investigate: 'Investigations', hunt: 'Hunts', chat: 'Chat', compose: 'Compose', root_cause: 'Root cause',
+  adjudicate: 'Adjudication', tally: 'Tally', subagent: 'Sub-agents',
+  triage: 'Triage', ai_insights: 'AI insights', condense: 'Condense', hunt_claim: 'Hunt claims',
+  skill_test: 'Skill tests', detection_drafting: 'Detection drafting', agent_generator: 'Agent generator',
+  workflow_generator: 'Workflow generator', skill_generator: 'Skill generator', integration_generator: 'Integration generator',
+  not_recorded: 'Not recorded',
+}
+export const callerLabel = (c: string) => CALLER_LABEL[c] ?? c
+
+/** A recorded call in ModelLine's shape: who made it, its model, its requests, its error. Tokens
+ *  are null when the provider reported no usage, as ModelLine reads them. */
+export function modelRow(c: RecordedCall): ModelRow {
+  const timed = c.attempts.filter((a) => typeof a.duration_ms === 'number')
+  return {
+    role: callerLabel(c.caller),
+    model_id: c.model,
+    outcome: c.outcome === 'ok' ? 'ok' : c.outcome === 'not_recorded' ? 'unrecorded' : 'failed',
+    duration_ms: timed.length ? timed.reduce((n, a) => n + (a.duration_ms ?? 0), 0) : undefined,
+    tokens: c.usage_reported === false ? null : { input: c.input_tokens, output: c.output_tokens },
+    cost_usd: c.cost_usd,
+    retries: Math.max(0, c.attempts.length - 1),
+    attempts: c.attempts,
+    error: c.outcome === 'stopped' ? `stopped before an answer${c.error ? ` · ${c.error}` : ''}` : c.error ?? undefined,
+  }
 }
 
 /** What a root-cause entry says for itself. Nothing here is a rationale: the trace journals none. */

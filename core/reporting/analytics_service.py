@@ -603,14 +603,17 @@ _RUN_CALLS = """
     FROM agent_events e
     WHERE e.kind = 'spend' AND e.ts >= :start AND e.ts <= :end {run}
 """
+# Named columns, so it also reads on its own (an alert's triage calls, #5906).
 _TABLE_CALLS = """
-    SELECT 'call', l.created_at AT TIME ZONE 'UTC', coalesce(l.caller, 'not_recorded'),
-           coalesce(l.model, 'unknown'), l.provider_type,
+    SELECT 'call' AS source, l.created_at AT TIME ZONE 'UTC' AS at,
+           coalesce(l.caller, 'not_recorded') AS caller,
+           coalesce(l.model, 'unknown') AS model, l.provider_type,
            l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_creation_tokens,
-           l.cost_usd, coalesce(l.outcome, 'not_recorded'), l.usage_reported,
-           l.attempts, left(l.error, 500), NULL, l.served, l.id::text
+           l.cost_usd, coalesce(l.outcome, 'not_recorded') AS outcome, l.usage_reported,
+           l.attempts, left(l.error, 500) AS error, NULL::text AS run_id, l.served,
+           l.id::text AS key
     FROM llm_interaction_logs l
-    WHERE l.created_at >= :start_naive AND l.created_at <= :end_naive {call}
+    WHERE true {call}
 """
 
 # Unpriced: answered, yet nothing could price it (#1115). Unreported: answered, but the
@@ -668,9 +671,8 @@ _SET_NAMES = {
 
 
 def _calls_sql(run: str = "", call: str = "") -> str:
-    return (
-        f"({_RUN_CALLS.format(run=run)}) UNION ALL ({_TABLE_CALLS.format(call=call)})"
-    )
+    window = " AND l.created_at >= :start_naive AND l.created_at <= :end_naive"
+    return f"({_RUN_CALLS.format(run=run)}) UNION ALL ({_TABLE_CALLS.format(call=window + call)})"
 
 
 def _spend_window(
@@ -885,6 +887,23 @@ def get_cost_calls(
             f"SELECT * FROM ({_calls_sql(run_sql, call_sql)}) c ORDER BY at DESC LIMIT :limit"
         ),
         params,
+    ).all()
+    return {"calls": [_call_row(r) for r in rows]}
+
+
+def get_finding_calls(db: Session, finding_id: str, limit: int = 50) -> Dict[str, Any]:
+    """The newest model calls made for one alert (triage's, #5906), any age.
+
+    Same facts as ``get_cost_calls``; never the input or reply. Uses
+    idx_llm_interaction_served.
+    """
+    rows = db.execute(
+        text(
+            _TABLE_CALLS.format(
+                call=" AND l.served = :served ORDER BY l.created_at DESC, l.id DESC LIMIT :limit"
+            )
+        ),
+        {"served": f"finding:{finding_id}", "limit": limit},
     ).all()
     return {"calls": [_call_row(r) for r in rows]}
 

@@ -173,6 +173,28 @@ export interface ModelRow {
   attempts?: ModelAttempt[]
   error?: string
 }
+/** One recorded model call (analytics_service._call_row): the spend panel's calls and an alert's
+ *  triage calls. Its facts and error, never its input or reply. */
+export interface RecordedCall {
+  key: string
+  source: 'run' | 'call'
+  at: string
+  caller: string
+  model: string
+  provider_type: string | null
+  outcome: 'ok' | 'failed' | 'stopped' | 'not_recorded'
+  input_tokens: number
+  output_tokens: number
+  cost_usd: number | null
+  usage_reported: boolean | null
+  attempts: ModelAttempt[]
+  error: string | null
+  served: string | null
+  /** set for a ledger call outside chat: opens in Watch run */
+  run_id: string | null
+  /** set for a triage call: opens its alert */
+  finding_id: string | null
+}
 /** The account of the run, as data. next_steps arrive already normalised to
  *  strings, so this side never has two shapes to read. */
 interface HuntNarrative {

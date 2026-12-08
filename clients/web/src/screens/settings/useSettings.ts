@@ -35,6 +35,7 @@ import api, {
 } from '../../services/api'
 import type { ApiWorkflow } from '../../data/mappers'
 import type { Schema } from '../../services/apiTypes'
+import type { RecordedCall } from '../workflows/runRead'
 import { loadCustomIntegrations } from '../../config/integrations'
 import { errorText } from '../../shared/errorText'
 import type { LastTest } from './integrationHealth'
@@ -1301,26 +1302,7 @@ export function useCostAnalytics(timeRange: CostTimeRange, window: CostWindow | 
   return { data, phase, error, reload }
 }
 
-export interface CostCall {
-  key: string
-  source: 'run' | 'call'
-  at: string
-  caller: string
-  model: string
-  provider_type: string | null
-  outcome: 'ok' | 'failed' | 'stopped' | 'not_recorded'
-  input_tokens: number
-  output_tokens: number
-  cost_usd: number | null
-  usage_reported: boolean | null
-  attempts: { attempt: number; outcome: 'ok' | 'failed' | 'empty'; status?: number; message?: string; duration_ms?: number }[]
-  error: string | null
-  served: string | null
-  /** set for a ledger call outside chat: opens in Watch run */
-  run_id: string | null
-  /** set for a triage call: opens its alert */
-  finding_id: string | null
-}
+export type CostCall = RecordedCall
 
 export interface CostCallsFilter {
   caller?: string

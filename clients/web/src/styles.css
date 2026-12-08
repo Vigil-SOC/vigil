@@ -8865,6 +8865,10 @@
    text-overflow: ellipsis;
    color: var(--tx2);
 }
+/* An alert's triage model calls: the time, then ModelLine. */
+.tq-calls { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.tq-calls > li { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.tq-call-at { flex-shrink: 0; font-family: var(--mono); font-size: 11px; line-height: 1.6; color: var(--tx-2); }
 .tq-reasoning {
    margin: 4px 0 10px;
    color: var(--tx1);
