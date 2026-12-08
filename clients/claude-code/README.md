@@ -28,7 +28,7 @@ Vigil's kernel does the work. The session starts investigations and hunts, steer
 | `/vigil-soc:hunt <case id> <hypothesis>` | Start a hunt the same way | the same, and `list_completed_hunts` |
 | `/vigil-soc:waiting` | What waits on a person, and reject one | `get_run`, `list_approval_actions`, `get_approval_action`, `reject_action` |
 | `/vigil-soc:trail` | The audit trail | `list_audit_entries` |
-| `/vigil-soc:build <description>` | Build a new custom agent: draft, check, try on a past case, save, and route it off | `get_agent_starter`, `get_operator_agent`, `check_agent`, `try_agent`, `get_run`, `get_case`, `save_agent`, `preview_route`, `save_route`, `list_commands` |
+| `/vigil-soc:build <description>` | Build a new custom agent or edit a saved one: draft, check, try on a past case, save (an edit is refused if someone saved it since), and route it off | `get_agent_starter`, `get_operator_agent`, `check_agent`, `try_agent`, `get_run`, `get_case`, `save_agent`, `preview_route`, `save_route`, `list_commands` |
 
 ## Open the surface and mint a credential
 

@@ -889,6 +889,18 @@
         "minLength": 1,
         "title": "Manifest",
         "type": "string"
+      },
+      "updated_at": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Updated At"
       }
     },
     "required": [
