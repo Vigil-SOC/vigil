@@ -907,13 +907,25 @@ CHECKS: tuple[ReportCheck, ...] = (
         "kev.setup",
         KEV.id,
         KEV.permission,
-        "A self-hosted source (Wazuh 4.8 or a later 4.x, with its indexer credential) is set up. With none, not checked.",
+        "A source is switched on: Wazuh 4.8 or a later 4.x with its indexer credential, CrowdStrike, or Microsoft Defender. With none, not checked.",
     ),
     ReportCheck(
         "kev.wazuh",
         KEV.id,
         KEV.permission,
         "Wazuh's last complete read, matched against Vigil's KEV copy. Fail when a covered host carries an entry CISA marks Known for ransomware use; pass when the read finds none. A read that failed, has not run, or is over 7 days old is not checked.",
+    ),
+    ReportCheck(
+        "kev.crowdstrike",
+        KEV.id,
+        KEV.permission,
+        "CrowdStrike Spotlight's last complete read of open and reopened records, matched against Vigil's KEV copy. Fail when a host with a sensor carries an entry CISA marks Known for ransomware use; pass when the read finds none. Suppressed records and assets with no sensor are not counted. A read that failed, has not run, or is over 7 days old is not checked.",
+    ),
+    ReportCheck(
+        "kev.defender",
+        KEV.id,
+        KEV.permission,
+        "Microsoft Defender's last complete advanced-hunting read, matched against Vigil's KEV copy. Fail when an onboarded device carries an entry CISA marks Known for ransomware use; pass when the read finds none. Devices not onboarded are not counted. A read that failed, has not run, or is over 7 days old is not checked.",
     ),
     ReportCheck(
         "site.crown_jewel_seen",

@@ -1628,7 +1628,9 @@ def set_integrations_config(
     # persistence. Apply secret writes to the encrypted store.
     sanitized_integrations: dict = {}
     not_stored: list[str] = []
-    wazuh_changed = False
+    kev_changed: list[str] = []
+    from core.reporting import kev_hosts
+
     for integration_id, raw_config in config.integrations.items():
         if integration_id == AUDIT_FEED_INTEGRATION_ID:
             continue
@@ -1657,15 +1659,16 @@ def set_integrations_config(
         sanitized_integrations[integration_id] = non_secrets
 
         enabled = integration_id in config.enabled_integrations
-        if integration_id == "wazuh" and enabled:
-            # A changed Wazuh save starts a KEV results refresh (#5915); a
-            # toggle re-saves every row, so an unchanged one does not.
+        if integration_id in kev_hosts.SOURCES and enabled:
+            # A changed save of a KEV source starts a KEV results refresh
+            # (#5915, #5918); a toggle re-saves every row, so an unchanged one does not.
             before = config_service.get_integration_config(integration_id) or {}
-            wazuh_changed = (
+            if (
                 credential_changed
                 or not before.get("enabled")
                 or (before.get("config") or {}) != non_secrets
-            )
+            ):
+                kev_changed.append(integration_id)
         success = config_service.set_integration_config(
             integration_id=integration_id,
             config=non_secrets,
@@ -1702,11 +1705,9 @@ def set_integrations_config(
     except Exception as e:
         logger.warning(f"Could not derive remote MCP env vars: {e}")
 
-    if wazuh_changed:
-        from core.reporting import kev_hosts
-
+    if kev_changed:
         try:
-            kev_hosts.request()  # starts the pass in its own thread
+            kev_hosts.request(kev_changed)  # starts the pass in its own thread
         except Exception:  # noqa: BLE001 - the daily pass reads it anyway
             logger.exception("KEV refresh could not be requested")
 

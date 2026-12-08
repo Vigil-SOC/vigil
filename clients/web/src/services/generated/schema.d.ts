@@ -14963,12 +14963,16 @@ export interface components {
             rule?: string | null;
             /** Screen */
             screen?: string | null;
+            /** Set Aside */
+            set_aside?: number | null;
             /** Source Id */
             source_id?: string | null;
             /** Stale */
             stale?: string | null;
             /** State */
             state?: string | null;
+            /** Uncovered */
+            uncovered?: number | null;
             /** Undeclared */
             undeclared?: number | null;
             /** Under Evaluation */
@@ -14979,6 +14983,8 @@ export interface components {
             unowned?: number | null;
             /** Unseen */
             unseen?: number | null;
+            /** Unverified */
+            unverified?: string | null;
             /** Workload */
             workload?: string | null;
         };
@@ -17184,6 +17190,8 @@ export interface components {
             source: string;
             /** Uncovered */
             uncovered?: number | null;
+            /** Unverified */
+            unverified?: string | null;
         };
         /** KevStatus */
         KevStatus: {

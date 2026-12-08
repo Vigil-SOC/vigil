@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from dataclasses import dataclass
 from typing import Iterator, Optional
 
 import httpx
@@ -21,14 +20,19 @@ import httpx
 from core.integrations._base.config import missing, resolve
 from core.integrations._base.proxy import integration_proxy
 from core.integrations._base.tls import tls_verify
+from core.integrations.kev_rows import (
+    BUDGET_S,
+    DETECTED,
+    NotRead,
+    Rows,
+    fold,
+    retry_after,
+)
 from core.integrations.wazuh.client import WazuhError, WazuhService
 from core.integrations.wazuh.descriptor import WAZUH, WAZUH_INDEXER, WAZUH_REQUIRED
 
 INDEX = "wazuh-states-vulnerabilities-*"
-DETECTED = "detected"
 UNDER_EVALUATION = "under evaluation in Wazuh"
-# Per pass, retry waits included.
-BUDGET_S = 600.0
 PAGE = 1000
 _CALL_S = 60.0
 
@@ -40,33 +44,10 @@ CANT_READ = "the Wazuh indexer user can't read the vulnerability index"
 _VERSION = re.compile(r"v?(\d+)\.(\d+)")
 
 
-@dataclass
-class Rows:
-    """A complete read: (host, device id, CVE ID, vendor state), the hosts covered,
-    and how many registered agents the read didn't cover (None: not counted)."""
-
-    rows: list[tuple[str, Optional[str], str, str]]
-    covered: set[str]
-    uncovered: Optional[int] = None
-
-
-@dataclass
-class NotRead:
-    reason: str
-
-
 class _Stop(Exception):
     def __init__(self, reason: str):
         super().__init__(reason)
         self.reason = reason
-
-
-def fold(name: str) -> tuple[str, str]:
-    """The host key: lower-cased, plus the first label of a dotted name (not an IP)."""
-    host = name.strip().lower()
-    labels = host.split(".")
-    short = host if all(p.isdigit() for p in labels) else labels[0]
-    return host, short
 
 
 def _config() -> dict:
@@ -177,7 +158,7 @@ def _post(client: httpx.Client, body: dict, deadline: float) -> dict:
                 f"the Wazuh indexer could not be reached ({type(exc).__name__})"
             ) from None
         if res.status_code in (429, 503):
-            wait = _retry_after(res)
+            wait = retry_after(res.headers)
             if wait is None or time.monotonic() + wait >= deadline:
                 raise _Stop("rate limited by Wazuh")
             time.sleep(wait)
@@ -192,14 +173,6 @@ def _post(client: httpx.Client, body: dict, deadline: float) -> dict:
             return res.json()
         except ValueError:
             raise _Stop("the Wazuh indexer's answer wasn't JSON") from None
-
-
-def _retry_after(res: httpx.Response) -> Optional[float]:
-    raw = res.headers.get("Retry-After") or res.headers.get("X-RateLimit-RetryAfter")
-    try:
-        return max(float(raw), 0.0) if raw is not None else None
-    except ValueError:
-        return None
 
 
 def _buckets(
@@ -299,7 +272,7 @@ def read(cves: list[str]) -> Rows | NotRead:
         return NotRead(str(exc))
     return Rows(
         sorted(rows, key=lambda r: (r[0], r[2], r[3], r[1] or "")),
-        covered,
+        len(covered),
         uncovered(config, covered),
     )
 

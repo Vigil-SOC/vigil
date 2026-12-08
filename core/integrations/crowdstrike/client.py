@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from core.integrations.kev_rows import retry_after
 from core.time import utcnow
 
 logger = logging.getLogger(__name__)
@@ -233,7 +234,12 @@ class CrowdStrikeService:
         self.last_status = response.status_code
         if response.status_code != 200:
             self.last_error = f"devices query: HTTP {response.status_code}"
-            return {"total": None, "status": response.status_code, "kind": "http"}
+            return {
+                "total": None,
+                "status": response.status_code,
+                "kind": "http",
+                "retry_after": retry_after(response.headers),
+            }
         try:
             body = response.json()
         except ValueError:
@@ -309,7 +315,13 @@ class CrowdStrikeService:
         self.last_status = response.status_code
         if response.status_code != 200:
             self.last_error = f"devices read: HTTP {response.status_code}"
-            return {"hosts": None, "status": response.status_code, "kind": "http"}
+            # The wait a 429 states, for a caller that waits it out itself.
+            return {
+                "hosts": None,
+                "status": response.status_code,
+                "kind": "http",
+                "retry_after": retry_after(response.headers),
+            }
         try:
             body = response.json()
         except ValueError:
@@ -318,6 +330,17 @@ class CrowdStrikeService:
             self.last_error = "devices read unreadable"
             return {"hosts": None, "status": response.status_code, "kind": "parse"}
         return {"body": body, "status": response.status_code, "kind": "ok"}
+
+    def spotlight_page(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """One page of Spotlight ``combined/vulnerabilities`` (#5918): ``body`` and
+        ``kind`` ``ok``, or ``_device_read``'s failure. Needs Vulnerabilities: READ.
+        Logs nothing from the body."""
+        if not self._device_token():
+            kind = "http" if self.last_status is not None else "unreachable"
+            return {"status": self.last_status, "kind": kind, "token": True}
+        return self._device_read(
+            "get", "/spotlight/combined/vulnerabilities/v1", params=params
+        )
 
     def _device_token(self) -> bool:
         """Token for a host-total read. Logs nothing from the error.
