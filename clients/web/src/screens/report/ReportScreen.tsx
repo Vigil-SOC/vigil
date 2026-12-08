@@ -9,6 +9,7 @@ import { NumberInput, Toggle, ToggleRow } from '../../shared/ui'
 import { useToast } from '../../shell/toast'
 import { stepUpDetailOf } from '../../services/stepUp'
 import { HistorySections } from './HistorySections'
+import { KevListSection } from './KevList'
 import { CoverageLayers, comparisonLine, layerNamer, layersBody, measureLines, nameMasker } from './CoverageLayers'
 import { ProductionFigures } from './ProductionFigures'
 import { DeliverySection } from './DeliverySection'
@@ -2246,6 +2247,7 @@ export default function ReportScreen() {
             ) : (
               <p className="d1-quiet">Nothing to report in this section.</p>
             )}
+            {day1 && <KevListSection list={day1.kev_list} />}
           </section>
         )}
         {siteRan && withheld.includes('site') && <Withheld id="site" />}

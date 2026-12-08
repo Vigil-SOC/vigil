@@ -406,6 +406,43 @@ class LayersComparison(BaseModel):
     moves: List[LayerMove] = Field(default_factory=list)
 
 
+class KevHost(BaseModel):
+    host: str
+    short_name: str
+    source: str
+
+
+class KevEntry(BaseModel):
+    cve: str
+    ransomware: bool
+    # "detected", or the vendor's own label (e.g. "under evaluation in Wazuh").
+    state: str
+    hosts: List[KevHost]
+
+
+class KevSourceList(BaseModel):
+    source: str
+    label: str
+    # Set instead of a list when the last complete read isn't served.
+    not_checked: Optional[str] = None
+    refreshed_at: Optional[str] = None
+    release: Optional[str] = None
+    copy_notes: Optional[str] = None
+    covered: Optional[int] = None
+    # Registered hosts the read didn't cover; None when not counted.
+    uncovered: Optional[int] = None
+    entries: List[KevEntry] = Field(default_factory=list)
+    other: List[KevEntry] = Field(default_factory=list)
+
+
+class KevList(BaseModel):
+    """The KEV module's per-entry list, read from the store when viewed (#5916)."""
+
+    # The permission the list needs, when the reader lacks it.
+    needs: Optional[str] = None
+    sources: List[KevSourceList] = Field(default_factory=list)
+
+
 class Day1Report(BaseModel):
     id: str
     run_id: str
@@ -438,6 +475,7 @@ class Day1Report(BaseModel):
     coverage_comparison: Union[
         LayersComparison, Literal["not_in_compared_run"], None
     ] = None
+    kev_list: Optional[KevList] = None
 
 
 class Day1Module(BaseModel):

@@ -77,6 +77,7 @@ from core.reporting.forecast import failed as forecast_failed
 from core.reporting.forecast import produce as produce_forecast
 from core.reporting.history_sections import present as present_history
 from core.reporting.history_sections import produce as produce_history
+from core.reporting.kev_hosts import present as present_kev
 from core.reporting.kev_hosts import produce as produce_kev
 from core.reporting.selection import SelectionError, SelectionView, read_view
 from core.reporting.site_report import CHECK_IDS as SITE_CHECKS
@@ -1097,6 +1098,8 @@ def _present(
             user_id,
         ),
         "coverage_comparison": coverage_comparison,
+        # Read from the store for this reader; never on the record.
+        "kev_list": present_kev(session, list(record.modules or []), hidden, user_id),
         **present_history(
             session,
             evidence,
