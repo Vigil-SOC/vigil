@@ -1984,6 +1984,36 @@
   "nullable": true,
   "type": "character varying(50)"
  },
+ "column custom_agent_versions.agent_id": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column custom_agent_versions.manifest": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column custom_agent_versions.saved_at": {
+  "default": null,
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column custom_agent_versions.saved_by": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column custom_agent_versions.saved_via": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column custom_agent_versions.version": {
+  "default": null,
+  "nullable": false,
+  "type": "integer"
+ },
  "column custom_agents.created_at": {
   "default": "now()",
   "nullable": false,
@@ -2013,6 +2043,11 @@
   "default": "now()",
   "nullable": false,
   "type": "timestamp without time zone"
+ },
+ "column custom_agents.version": {
+  "default": null,
+  "nullable": true,
+  "type": "integer"
  },
  "column custom_workflows.created_at": {
   "default": "now()",
@@ -5692,6 +5727,7 @@
  "constraint chat_messages.uq_chat_messages_conv_seq": "UNIQUE (conversation_id, seq)",
  "constraint config_audit_log.config_audit_log_pkey": "PRIMARY KEY (id)",
  "constraint conversations.conversations_pkey": "PRIMARY KEY (id)",
+ "constraint custom_agent_versions.custom_agent_versions_pkey": "PRIMARY KEY (agent_id, version)",
  "constraint custom_agents.custom_agents_pkey": "PRIMARY KEY (id)",
  "constraint custom_workflows.custom_workflows_pkey": "PRIMARY KEY (workflow_id)",
  "constraint detection_proposal_events.detection_proposal_events_actor_check": "CHECK ((actor <> ''::text))",
@@ -6051,6 +6087,7 @@
  "index chat_messages_pkey": "CREATE UNIQUE INDEX chat_messages_pkey ON public.chat_messages USING btree (id)",
  "index config_audit_log_pkey": "CREATE UNIQUE INDEX config_audit_log_pkey ON public.config_audit_log USING btree (id)",
  "index conversations_pkey": "CREATE UNIQUE INDEX conversations_pkey ON public.conversations USING btree (id)",
+ "index custom_agent_versions_pkey": "CREATE UNIQUE INDEX custom_agent_versions_pkey ON public.custom_agent_versions USING btree (agent_id, version)",
  "index custom_agents_pkey": "CREATE UNIQUE INDEX custom_agents_pkey ON public.custom_agents USING btree (id)",
  "index custom_workflows_pkey": "CREATE UNIQUE INDEX custom_workflows_pkey ON public.custom_workflows USING btree (workflow_id)",
  "index detection_proposal_events_pkey": "CREATE UNIQUE INDEX detection_proposal_events_pkey ON public.detection_proposal_events USING btree (id)",
@@ -7324,6 +7361,28 @@
   "sequence": "[\"integer\", 1, 1, 1, 2147483647, 1, false]"
  },
  "relation conversations": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation custom_agent_versions": {
   "acl": [
    "app:DELETE",
    "app:INSERT",

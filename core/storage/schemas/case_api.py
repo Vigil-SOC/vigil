@@ -144,6 +144,9 @@ class CaseInvestigationRef(BaseModel):
     workflow_id: str
     # As the run recorded it. A run with no entry in the workflow list has only this.
     workflow_name: Optional[str] = None
+    # The version the run recorded; null when it recorded none (a try, or a
+    # custom-agent run from before versions).
+    workflow_version: Optional[int] = None
     run_id: str
     live: bool = False
     cost_usd: float = 0
