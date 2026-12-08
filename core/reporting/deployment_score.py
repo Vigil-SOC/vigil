@@ -1122,8 +1122,7 @@ def _marked(item: dict, host: bool = False) -> Optional[str]:
 
 def _unread(items: list[tuple[str, str]]) -> str:
     return "; ".join(
-        f"{'the State Directory volume' if n == 'state' else n} ({r})"
-        for n, r in items
+        f"{'the State Directory volume' if n == 'state' else n} ({r})" for n, r in items
     )
 
 
