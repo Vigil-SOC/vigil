@@ -47,6 +47,12 @@ on:
       version:
         description: "The version the images were tagged with"
         value: ${{ inputs.version }}
+      newest:
+        description: "true when a stable version is the highest vX.Y.Z tag, so it took latest and stable"
+        value: ${{ jobs.prepare.outputs.newest }}
+      highest:
+        description: "The highest vX.Y.Z tag (no leading v); stable channel only"
+        value: ${{ jobs.prepare.outputs.highest }}
       backend_digest:
         description: "Multi-arch index digest of vigil-backend"
         value: ${{ jobs.build-backend.outputs.digest }}
@@ -89,6 +95,8 @@ jobs:
       sha: ${{ steps.p.outputs.sha }}
       short_sha: ${{ steps.p.outputs.short_sha }}
       minor: ${{ steps.p.outputs.minor }}
+      newest: ${{ steps.p.outputs.newest }}
+      highest: ${{ steps.p.outputs.highest }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -110,6 +118,19 @@ jobs:
             echo "short_sha=${sha:0:7}"
             echo "minor=$(echo "$VERSION" | cut -d. -f1,2)"
           } >> "$GITHUB_OUTPUT"
+          # latest/stable go only to the highest vX.Y.Z tag (betas, peeled refs and
+          # other tag families dropped). The tag being built is already pushed, so equal is newest.
+          if [ "$CHANNEL" = stable ]; then
+            highest=$(git ls-remote --tags origin | awk '{print $2}' \
+              | grep -E '^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's|^refs/tags/v||' | sort -V | tail -1)
+            highest=${highest:-$VERSION}
+            [ "$(printf '%s\n%s\n' "$highest" "$VERSION" | sort -V | tail -1)" = "$VERSION" ] && newest=true || newest=false
+            echo "highest=$highest" >> "$GITHUB_OUTPUT"
+            [ "$newest" = true ] || echo "$VERSION is below the highest tag v$highest: latest and stable were left on $highest." >> "$GITHUB_STEP_SUMMARY"
+          else
+            newest=false
+          fi
+          echo "newest=$newest" >> "$GITHUB_OUTPUT"
 
   build-backend:
     name: Build backend image
@@ -147,8 +168,8 @@ jobs:
             type=raw,value=${{ inputs.version }}
             type=raw,value=${{ needs.prepare.outputs.minor }},enable=${{ inputs.channel == 'stable' }}
             type=raw,value=sha-${{ needs.prepare.outputs.short_sha }},enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=latest,enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=stable,enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=latest,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
+            type=raw,value=stable,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
             type=raw,value=beta,enable=${{ inputs.channel == 'beta' }}
           labels: |
             org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
@@ -216,8 +237,8 @@ jobs:
             type=raw,value=${{ inputs.version }}
             type=raw,value=${{ needs.prepare.outputs.minor }},enable=${{ inputs.channel == 'stable' }}
             type=raw,value=sha-${{ needs.prepare.outputs.short_sha }},enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=latest,enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=stable,enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=latest,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
+            type=raw,value=stable,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
             type=raw,value=beta,enable=${{ inputs.channel == 'beta' }}
           labels: |
             org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
@@ -283,8 +304,8 @@ jobs:
             type=raw,value=${{ inputs.version }}
             type=raw,value=${{ needs.prepare.outputs.minor }},enable=${{ inputs.channel == 'stable' }}
             type=raw,value=sha-${{ needs.prepare.outputs.short_sha }},enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=latest,enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=stable,enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=latest,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
+            type=raw,value=stable,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
             type=raw,value=beta,enable=${{ inputs.channel == 'beta' }}
           labels: |
             org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
@@ -350,8 +371,8 @@ jobs:
             type=raw,value=${{ inputs.version }}
             type=raw,value=${{ needs.prepare.outputs.minor }},enable=${{ inputs.channel == 'stable' }}
             type=raw,value=sha-${{ needs.prepare.outputs.short_sha }},enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=latest,enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=stable,enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=latest,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
+            type=raw,value=stable,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
             type=raw,value=beta,enable=${{ inputs.channel == 'beta' }}
           labels: |
             org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
@@ -417,8 +438,8 @@ jobs:
             type=raw,value=${{ inputs.version }}
             type=raw,value=${{ needs.prepare.outputs.minor }},enable=${{ inputs.channel == 'stable' }}
             type=raw,value=sha-${{ needs.prepare.outputs.short_sha }},enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=latest,enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=stable,enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=latest,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
+            type=raw,value=stable,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
             type=raw,value=beta,enable=${{ inputs.channel == 'beta' }}
           labels: |
             org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
@@ -484,8 +505,8 @@ jobs:
             type=raw,value=${{ inputs.version }}
             type=raw,value=${{ needs.prepare.outputs.minor }},enable=${{ inputs.channel == 'stable' }}
             type=raw,value=sha-${{ needs.prepare.outputs.short_sha }},enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=latest,enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=stable,enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=latest,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
+            type=raw,value=stable,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
             type=raw,value=beta,enable=${{ inputs.channel == 'beta' }}
           labels: |
             org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
@@ -551,8 +572,8 @@ jobs:
             type=raw,value=${{ inputs.version }}
             type=raw,value=${{ needs.prepare.outputs.minor }},enable=${{ inputs.channel == 'stable' }}
             type=raw,value=sha-${{ needs.prepare.outputs.short_sha }},enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=latest,enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=stable,enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=latest,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
+            type=raw,value=stable,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
             type=raw,value=beta,enable=${{ inputs.channel == 'beta' }}
           labels: |
             org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
