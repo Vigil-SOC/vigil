@@ -84,6 +84,12 @@ jobs:
       id-token: write          # keyless cosign signing
 
     steps:
+      - name: Checkout the SBOM check
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/check-image-sboms.sh
+          sparse-checkout-cone-mode: false
+
       - name: Log in to GHCR
         uses: docker/login-action@v4
         with:
@@ -96,7 +102,7 @@ jobs:
 
       # Sign digests, not tags: tags are mutable. --recursive signs each index
       # and every manifest it lists, so a single platform verifies on its own.
-      - name: Sign images, chart and release list (keyless)
+      - name: Sign images, chart and release list (keyless), check the SBOMs
         env:
           BACKEND: ghcr.io/vigil-soc/vigil-backend@${{ needs.build.outputs.backend_digest }}
           DAEMON: ghcr.io/vigil-soc/vigil-daemon@${{ needs.build.outputs.daemon_digest }}
@@ -116,6 +122,14 @@ jobs:
             cosign sign --yes --recursive --timeout 5m "$img"
           done
           cosign sign --yes "$CHART" "$RELEASE"
+
+          # Every image must carry a signed SPDX SBOM for amd64 and arm64, signed
+          # by this workflow. Fails the run (and, in release.yml, update-release
+          # never starts) if one is missing or unsigned.
+          CERT_ID="https://github.com/${GITHUB_WORKFLOW_REF}" \
+          CERT_ISSUER=https://token.actions.githubusercontent.com \
+            scripts/check-image-sboms.sh "$BACKEND" "$DAEMON" "$AGENT" "$MCP_RUNNER" \
+              "$MEDIC" "$MEDIC_GATEWAY" "$MEDIC_DOCKERPROXY"
 
   # ---------------------------------------------------------------------------
   # Attach image digests to the GitHub Release
@@ -172,6 +186,8 @@ jobs:
 
             Every artifact is signed keyless by `release.yml`. Images are multi-arch (amd64, arm64); each platform manifest is signed too.
 
+            Each platform of each of the seven images also has a signed SPDX SBOM, stored in the image's index. The check that every one is there and signed passed before this note was written.
+
             | Artifact | Tag | Digest |
             |----------|-----|--------|
             | `ghcr.io/vigil-soc/vigil-backend` | `${{ needs.version.outputs.version }}` | `${{ needs.build.outputs.backend_digest }}` |
@@ -191,7 +207,7 @@ jobs:
             docker pull ghcr.io/vigil-soc/vigil-backend:${{ needs.version.outputs.version }}
             helm pull oci://ghcr.io/vigil-soc/charts/vigil --version ${{ needs.version.outputs.version }}
 
-            # Verify: an image, one of its platform manifests, the chart and the list.
+            # Verify: an image, one of its platform manifests, that platform's SBOM, the chart and the list.
             # Every image above verifies the same way.
             ID=https://github.com/Vigil-SOC/vigil/.github/workflows/release.yml@refs/tags/v${{ needs.version.outputs.version }}
             ISSUER=https://token.actions.githubusercontent.com
@@ -201,6 +217,15 @@ jobs:
               | jq -r '.manifests[] | select(.platform.architecture == "amd64") | .digest')
             cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" \
               "ghcr.io/vigil-soc/vigil-backend@$AMD64"
+            # That platform's SBOM: the attestation manifest in the same index that describes it, signed the same way
+            SBOM=$(docker buildx imagetools inspect --raw ghcr.io/vigil-soc/vigil-backend@${{ needs.build.outputs.backend_digest }} \
+              | jq -r --arg p "$AMD64" '.manifests[] | select(.annotations["vnd.docker.reference.digest"] == $p) | .digest')
+            cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" \
+              "ghcr.io/vigil-soc/vigil-backend@$SBOM"
+            # Print it (SPDX JSON; use "linux/arm64" for the other platform)
+            docker buildx imagetools inspect ghcr.io/vigil-soc/vigil-backend@${{ needs.build.outputs.backend_digest }} \
+              --format '{{ json (index .SBOM "linux/amd64") }}'
+            # The chart and the list
             cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" \
               ghcr.io/vigil-soc/charts/vigil@${{ needs.build.outputs.chart_digest }}
             cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" \

@@ -48,6 +48,12 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
     steps:
+      - name: Checkout the SBOM check
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/check-image-sboms.sh
+          sparse-checkout-cone-mode: false
+
       - name: Log in to GHCR
         uses: docker/login-action@v4
         with:
@@ -124,6 +130,12 @@ jobs:
       id-token: write          # keyless cosign signing
 
     steps:
+      - name: Checkout the SBOM check
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/check-image-sboms.sh
+          sparse-checkout-cone-mode: false
+
       - name: Log in to GHCR
         uses: docker/login-action@v4
         with:
@@ -136,7 +148,7 @@ jobs:
 
       # Sign digests, not tags: tags are mutable. --recursive signs each index
       # and every manifest it lists, so a single platform verifies on its own.
-      - name: Sign images, chart and release list (keyless)
+      - name: Sign images, chart and release list (keyless), check the SBOMs
         env:
           BACKEND: ghcr.io/vigil-soc/vigil-backend@${{ needs.build.outputs.backend_digest }}
           DAEMON: ghcr.io/vigil-soc/vigil-daemon@${{ needs.build.outputs.daemon_digest }}
@@ -156,3 +168,10 @@ jobs:
             cosign sign --yes --recursive --timeout 5m "$img"
           done
           cosign sign --yes "$CHART" "$RELEASE"
+
+          # Every image must carry a signed SPDX SBOM for amd64 and arm64, signed
+          # by this workflow. A beta has no release notes: the failed run is the signal.
+          CERT_ID="https://github.com/${GITHUB_WORKFLOW_REF}" \
+          CERT_ISSUER=https://token.actions.githubusercontent.com \
+            scripts/check-image-sboms.sh "$BACKEND" "$DAEMON" "$AGENT" "$MCP_RUNNER" \
+              "$MEDIC" "$MEDIC_GATEWAY" "$MEDIC_DOCKERPROXY"

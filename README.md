@@ -156,9 +156,9 @@ Security keys (WebAuthn) are tied to the hostname the console is reached at: set
 >
 > Every `ghcr.io/vigil-soc/vigil-*` image (`backend`, `daemon`, `agent`, `mcp-runner`, `medic`, `medic-gateway`, `medic-dockerproxy`) is tagged this way. A beta also carries its own version, like `1.2.0-beta.20261115.42`; it never gets `latest` or `stable`, and that version tag is deleted 14 days after it is built, so pin to one only for a short test. `beta` is a daily build of `main` that may include database changes, and it is one-way: a database that has run a beta can't go back to the previous stable release.
 >
-> Each release and beta also publishes, under its version only: the Helm chart at `oci://ghcr.io/vigil-soc/charts/vigil`, its dependencies vendored, and `ghcr.io/vigil-soc/vigil-release`, a scratch image holding `list.json` (every image an install runs, Vigil's and third-party, by index digest and per-platform digest) and the source tree it was built from. The release notes list each artifact's digest.
+> Each release and beta also publishes, under its version only: the Helm chart at `oci://ghcr.io/vigil-soc/charts/vigil`, its dependencies vendored, and `ghcr.io/vigil-soc/vigil-release`, a scratch image holding `list.json` (every image an install runs, Vigil's and third-party, by index digest and per-platform digest) and the source tree it was built from. From `1.4.0`, each platform of each of the seven images also has a signed SPDX SBOM inside the image's own index (earlier releases, and patch releases on lines cut before `1.4.0`, have none); see [SECURITY.md](SECURITY.md#sboms) for what it covers and how it travels to a mirror. The release notes list each artifact's digest.
 >
-> All of them are signed keyless: releases by [`.github/workflows/release.yml`](.github/workflows/release.yml), betas by [`beta.yml`](.github/workflows/beta.yml). Images are signed per index and per platform manifest. Verify an image, one of its platform manifests, the chart and the list (image tags drop the leading `v`; the certificate identity uses the git tag):
+> All of them are signed keyless: releases by [`.github/workflows/release.yml`](.github/workflows/release.yml), betas by [`beta.yml`](.github/workflows/beta.yml). Images are signed per index and per platform manifest. Verify an image, one of its platform manifests, that platform's SBOM, the chart and the list (image tags drop the leading `v`; the certificate identity uses the git tag):
 >
 > ```bash
 > ID=https://github.com/Vigil-SOC/vigil/.github/workflows/release.yml@refs/tags/v<version>
@@ -168,6 +168,13 @@ Security keys (WebAuthn) are tied to the hostname the console is reached at: set
 > AMD64=$(docker buildx imagetools inspect --raw ghcr.io/vigil-soc/vigil-backend:<version> \
 >   | jq -r '.manifests[] | select(.platform.architecture == "amd64") | .digest')
 > cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" "ghcr.io/vigil-soc/vigil-backend@$AMD64"
+> # That platform's SBOM: the attestation manifest in the same index that describes it, signed the same way
+> SBOM=$(docker buildx imagetools inspect --raw ghcr.io/vigil-soc/vigil-backend:<version> \
+>   | jq -r --arg p "$AMD64" '.manifests[] | select(.annotations["vnd.docker.reference.digest"] == $p) | .digest')
+> cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" "ghcr.io/vigil-soc/vigil-backend@$SBOM"
+> # Print it (SPDX JSON; use "linux/arm64" for the other platform)
+> docker buildx imagetools inspect ghcr.io/vigil-soc/vigil-backend:<version> --format '{{ json (index .SBOM "linux/amd64") }}'
+> # The chart and the list
 > cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" ghcr.io/vigil-soc/charts/vigil:<version>
 > cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" ghcr.io/vigil-soc/vigil-release:<version>
 > ```
