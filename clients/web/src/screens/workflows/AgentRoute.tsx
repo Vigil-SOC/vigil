@@ -83,7 +83,7 @@ export function RouteStep({ agentId, draft, onDraft, saved }: {
         })
         .finally(() => { if (!ctl.signal.aborted) setPreviewing(false) })
     }, 600)
-    return () => { clearTimeout(timer); ctl.abort() }
+    return () => { clearTimeout(timer); ctl.abort(); setPreviewing(false) }
   }, [agentId, daysN, daysOk, key])
 
   const noAnchor = !rules.sources.length && !rules.techniques.length
@@ -154,10 +154,11 @@ const RULES: [keyof AgentRoute, string][] = [['sources', 'Sources'], ['technique
 
 /** A saved agent's route on its page: the rules read only, its place in the order with a move earlier, and the two
  *  switches. Each change goes to the server at once; a refusal is shown as the server words it. */
-export function RoutePage({ agentId, route, onRoute, onEdit }: {
+export function RoutePage({ agentId, route, loadErr, onRoute, onEdit }: {
   agentId: string
   /** undefined while loading, null when the agent has none */
   route: AgentRoute | null | undefined
+  loadErr: string | null
   onRoute: (r: AgentRoute) => void
   onEdit: () => void
 }) {
@@ -197,7 +198,7 @@ export function RoutePage({ agentId, route, onRoute, onEdit }: {
   return (
     <div className="vg-side-card" aria-label="Route">
       <span className="vg-side-title">Route</span>
-      {route === undefined && <span className="vg-side-hint">Loading the route…</span>}
+      {route === undefined && (loadErr ? <div className="vg-side-err">Couldn’t load the route: {loadErr}</div> : <span className="vg-side-hint">Loading the route…</span>)}
       {route === null && (
         <span className="vg-side-hint">
           No route, so it takes no alerts. <button type="button" className="vg-side-link" onClick={onEdit}>Set one in the Route step</button>.
@@ -355,7 +356,12 @@ function TryRun({ title, start }: { title: string; start: { runId: string } | { 
         if (r.data.status !== 'terminal') { timer = setTimeout(poll, RUN_POLL_MS); return }
         return workflowApi.getRun(runId).then((d) => !cancelled && setDetail(d.data as WfRunDetail))
       })
-      .catch((e) => { if (!cancelled) { setReadErr(errMsg(e)); timer = setTimeout(poll, RUN_POLL_MS) } })
+      .catch((e) => {
+        if (cancelled) return
+        setReadErr(errMsg(e))
+        // a refusal or a missing run won't change on its own; anything else is read again
+        if (![401, 403, 404].includes(e?.response?.status)) timer = setTimeout(poll, RUN_POLL_MS)
+      })
     void poll()
     return () => { cancelled = true; clearTimeout(timer) }
   }, [runId])

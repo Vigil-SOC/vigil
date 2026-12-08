@@ -217,7 +217,12 @@ def preview_route(
                 {**base, **rules, "agent_id": agent_id, "on": False}
             )
             refused = agent_routes.refusals(checked)
-            clash = agent_routes.command_clash(checked, routes, session)
+            # As a save: only a changed command is checked for a clash.
+            clash = (
+                agent_routes.command_clash(checked, routes, session)
+                if checked["command"] != base.get("command")
+                else None
+            )
             if refused or clash:
                 raise PreviewRefused(422, (refused + [clash])[0])
         if unsaved:

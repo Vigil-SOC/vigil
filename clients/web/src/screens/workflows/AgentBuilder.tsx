@@ -198,6 +198,10 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
   const [routeDraft, setRouteDraft] = useState<RouteDraft>(draftOf(null))
   // the agent saved but its route did not: the server's reason, and a retry of the route alone
   const [routeErr, setRouteErr] = useState<string | null>(null)
+  // a route read that failed for a reason other than "none": the route is left unsaved rather than guessed at
+  const [routeLoadErr, setRouteLoadErr] = useState<string | null>(null)
+  const routeDraftNow = useRef(routeDraft)
+  routeDraftNow.current = routeDraft
   const command = route?.command ?? null
   const routeDirty = route !== undefined && routeChanged(routeDraft, route)
 
@@ -242,7 +246,7 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
     if (start.agentId) {
       agentsApi.getRoute(start.agentId)
         .then((r) => { if (!cancelled) { setRoute(r.data); setRouteDraft(draftOf(r.data)) } })
-        .catch(() => !cancelled && setRoute(null))
+        .catch((e) => { if (!cancelled) { if (e?.response?.status === 404) setRoute(null); else setRouteLoadErr(errMsg(e)) } })
     }
     return () => { cancelled = true }
   }, [start])
@@ -346,10 +350,12 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
   const target = openId ?? (id || PREFIX)
   // A new route is saved off and an edit keeps its on/off: a save never turns anything on. The server gates the rest.
   const saveRoute = async (aid: string) => {
+    const sent = routeDraft
     try {
-      const r = await agentsApi.putRoute(aid, { ...rulesOf(routeDraft, route), on: route?.on ?? false })
+      const r = await agentsApi.putRoute(aid, { ...rulesOf(sent, route), on: route?.on ?? false })
       setRoute(r.data)
-      setRouteDraft(draftOf(r.data))
+      // rules typed while it saved stay, still marked unsaved
+      if (routeDraftNow.current === sent) setRouteDraft(draftOf(r.data))
       setRouteErr(null)
     } catch (e) {
       setRouteErr(errMsg(e))
@@ -493,7 +499,9 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
       </>
     )
     if (n === 1) return route === undefined
-      ? <span className="vg-side-hint">Loading the route…</span>
+      ? routeLoadErr
+        ? <div className="vg-side-err">Couldn’t load the route, so it can’t be edited here: {routeLoadErr}</div>
+        : <span className="vg-side-hint">Loading the route…</span>
       : <RouteStep agentId={openId ?? (id.startsWith(PREFIX) && id.length > PREFIX.length ? id : null)} draft={routeDraft} onDraft={setRouteDraft} saved={route} />
     if (n === 2) return (
       <>
@@ -716,7 +724,7 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
         </div>
       )}
       {!isCreate && openId!.startsWith(PREFIX)
-        ? <RoutePage agentId={openId!} route={route} onRoute={(r) => { setRoute(r); if (!routeDirty) setRouteDraft(draftOf(r)) }} onEdit={() => setStep(1)} />
+        ? <RoutePage agentId={openId!} route={route} loadErr={routeLoadErr} onRoute={(r) => { setRoute(r); if (!routeDirty) setRouteDraft(draftOf(r)) }} onEdit={() => setStep(1)} />
         : <span className="vg-side-hint">Its route’s switches and place in the order come after the first save.</span>}
     </div>
   )
