@@ -12,11 +12,14 @@ export const FACTS_TOOL = "read_entity_facts";
 // label, when the source answered (UTC), and the projected fields. A "Declared" row
 // (#5211) is an item of the applied site revision instead: fetched_at is when that
 // revision was applied, and its fields carry kind, name, file, line and revision.
+// A "kev" row (#5917) is a host's KEV result from Vigil's store: fetched_at is
+// its source's last complete read, and its fields say what it holds.
 export interface FactRow {
   readonly entity: string;
   readonly value: string;
   readonly source: string;
   readonly fetched_at: string;
+  readonly kind?: "kev";
   readonly fields: Readonly<Record<string, unknown>>;
 }
 
@@ -44,6 +47,8 @@ export type FactsPayload = EntityFacts | FactsUnavailable;
 
 // The source of a row from the operator's site files rather than from a source.
 export const DECLARED = "Declared";
+
+export const isKev = (fact: FactRow): boolean => fact.kind === "kev";
 
 const RESULT_KEYS = ["keys", "facts", "sources_unavailable", "dropped_keys"] as const;
 
@@ -82,6 +87,9 @@ const sorted = (held: Readonly<Record<string, unknown>>): [string, unknown][] =>
 
 const shown = (value: unknown): string => (Array.isArray(value) ? value.map(String).join(", ") : String(value));
 
+// A KEV row on an ambiguous short name names its own full host.
+const named = (fact: FactRow): string => (isKev(fact) && fact.value.toLowerCase() !== fact.entity.slice(fact.entity.indexOf(":") + 1) ? ` (${fact.value})` : "");
+
 // The lines the prefix block holds, one renderer for the run and its replay. Empty
 // when nothing was asked: a run whose findings named no user or host sees no block.
 export function factLines(payload: FactsPayload): readonly string[] {
@@ -89,12 +97,13 @@ export function factLines(payload: FactsPayload): readonly string[] {
   if (payload.keys.length === 0) return [];
   const lines = payload.facts.map(
     (fact) =>
-      `${fact.source} on ${fact.entity} (${fact.source === DECLARED ? "applied" : "fetched"} ${fact.fetched_at}): ` +
+      `${fact.source} on ${fact.entity}${named(fact)} (${fact.source === DECLARED ? "applied" : isKev(fact) ? "as of" : "fetched"} ${fact.fetched_at}): ` +
       sorted(fact.fields)
         .map(([name, value]) => `${name}: ${shown(value)}`)
         .join("; "),
   );
   for (const [source, reason] of sorted(payload.sources_unavailable)) lines.push(`${source}: unavailable (${String(reason)})`);
   if (payload.dropped_keys > 0) lines.push(`${payload.dropped_keys} more users or hosts were not looked up.`);
+  // Never with a KEV row: its "no KEV entries" or "not read yet" is a line of its own.
   return lines.length === 0 ? ["No source had anything on these users or hosts."] : lines;
 }
