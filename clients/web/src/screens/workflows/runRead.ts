@@ -194,6 +194,8 @@ export interface RecordedCall {
   run_id: string | null
   /** set for a triage call: opens its alert */
   finding_id: string | null
+  /** set for a replay call: opens its case */
+  case_id: string | null
 }
 /** The account of the run, as data. next_steps arrive already normalised to
  *  strings, so this side never has two shapes to read. */

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Optional
@@ -21,6 +22,8 @@ from sqlalchemy.orm import Session
 from core.agents.projections import _headers, agent_route
 from core.auth.permissions import case_read_clause
 from core.cases.closure import closed_by_person, closure_says_real
+from core.llm.cost.calls import CallQuote
+from core.llm.router.router import call_row
 from core.reporting.analytics_service import (
     _CLOSURE_VERDICTS,
     _NOT_REAL,
@@ -361,6 +364,70 @@ def _save(
         return True
 
 
+def _number(value: Any) -> Optional[float]:
+    return float(value) if isinstance(value, (int, float)) else None
+
+
+def _call_record(case_id: str, call: dict[str, Any]) -> Any:
+    """One replayed call as its facts-only row, priced as the agent ledger priced it."""
+    outcome = call.get("outcome") or "not_recorded"
+    # A stopped call, or one whose provider reported no usage, has no price.
+    reported = call.get("usage_reported") is not False and outcome != "stopped"
+    held = call.get("tokens") if isinstance(call.get("tokens"), dict) else {}
+    tokens = {
+        column: int(_number(held.get(key)) or 0)
+        for column, key in (
+            ("input_tokens", "input"),
+            ("output_tokens", "output"),
+            ("cache_read_tokens", "cache_read"),
+            ("cache_creation_tokens", "cache_write"),
+        )
+    }
+    rates = call.get("rates") if isinstance(call.get("rates"), dict) else None
+    priced = reported and rates is not None
+    quote = CallQuote(
+        _number(call.get("cost_usd")) if reported else None,
+        _number(rates.get("input")) if priced else None,
+        _number(rates.get("output")) if priced else None,
+        _number(rates.get("cache_read")) if priced else None,
+        _number(rates.get("cache_write")) if priced else None,
+        call.get("fetched_at") if priced else None,
+    )
+    attempts = [a for a in call.get("attempts") or [] if isinstance(a, dict)]
+    return call_row(
+        interaction_id=uuid.uuid4().hex,
+        model=str(call.get("model_id") or "unknown"),
+        provider_type=str(call.get("provider_type") or ""),
+        caller="replay",
+        served=f"case:{case_id}",
+        outcome=outcome,
+        error=call.get("error"),
+        attempts=attempts,
+        tokens=tokens,
+        reported=reported,
+        quote=quote,
+        stop_reason=None,
+        duration_ms=int(
+            sum(_number(a.get("duration_ms")) or 0 for a in attempts)
+        ),
+    )
+
+
+def _record_calls(case_id: str, body: dict[str, Any]) -> None:
+    """Write one row per replayed call. Kept like every other facts-only row:
+    nothing here or in the next replay deletes them. Never fails the replay."""
+    calls = body.get("calls")
+    if not isinstance(calls, list):
+        return
+    try:
+        rows = [_call_record(case_id, c) for c in calls if isinstance(c, dict)]
+        if rows:
+            with unit_of_work() as db:
+                db.add_all(rows)
+    except Exception as exc:  # noqa: BLE001 -- the record never fails the replay
+        logger.error("replay calls of case %s not recorded: %s", case_id, exc)
+
+
 async def _one(
     client: httpx.AsyncClient, case: Selected, provider: str, model: str
 ) -> dict[str, Any]:
@@ -405,6 +472,8 @@ async def drive(
             if stopped:
                 return
             body = await _one(client, case, provider, model)
+            # Real money was spent even if this drive was superseded meanwhile.
+            await asyncio.to_thread(_record_calls, case.case_id, body)
         async with lock:
             if stopped:
                 return

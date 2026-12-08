@@ -149,7 +149,7 @@ function NotCounted({ data }: { data: CostData }) {
   const scanner = data.not_counted.skill_scanner_model
   return (
     <p className="spend-note">
-      Not in the total: investigation replay (its calls aren’t recorded yet)
+      Not in the total: calls of an investigation replay case that didn’t answer
       {scanner && <>, the skill scanner (<span className="font-mono">{scanner}</span> runs outside Vigil’s record)</>}
       , and tokens billed on requests whose usage the provider didn’t report.
     </p>
@@ -293,6 +293,7 @@ function CallCost({ c }: { c: CostCall }) {
 function CallLink({ c }: { c: CostCall }) {
   if (c.run_id) return <Link to={`/workflows?run=${encodeURIComponent(c.run_id)}`}>Open run</Link>
   if (c.finding_id) return <Link to={`/overview?alert=${encodeURIComponent(c.finding_id)}`}>Open alert</Link>
+  if (c.case_id) return <Link to={`/cases?case=${encodeURIComponent(c.case_id)}`}>Open case</Link>
   return null
 }
 
@@ -325,7 +326,7 @@ function CallsList({ pick, failedOnly, onFailedOnly, onClose, calls, phase, erro
               <span className="font-mono text-[12px] text-tx-2 whitespace-nowrap">{utcDayClock(c.at)}</span>
               <span className="min-w-0 flex flex-col gap-0.5">
                 <ModelLine model={modelRow(c)} />
-                {c.served && !c.finding_id && <span className="text-[11px] text-tx-2 font-mono break-words">for {c.served}</span>}
+                {c.served && !c.finding_id && !c.case_id && <span className="text-[11px] text-tx-2 font-mono break-words">for {c.served}</span>}
               </span>
               <span className="text-[12px] whitespace-nowrap text-right"><CallCost c={c} /></span>
               <span className="text-[12px] whitespace-nowrap text-right"><CallLink c={c} /></span>

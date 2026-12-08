@@ -824,8 +824,8 @@ def get_cost_breakdown(
         "by_model": by_model,
         "by_caller": by_caller,
         "trend": {"buckets": buckets, **trend},
-        # Calls the total leaves out: replay writes no record yet, and the skill
-        # scanner calls Bifrost from its own process.
+        # Calls the total leaves out: a replayed case that didn't answer has no
+        # calls to read, and the skill scanner calls Bifrost from its own process.
         "not_counted": {"replay": True, "skill_scanner_model": scanner or None},
     }
 
@@ -918,6 +918,7 @@ def _call_row(r: Any) -> Dict[str, Any]:
     run_id = r.run_id if r.source == "run" and r.caller != "chat" else None
     served = r.served or ""
     finding = served[len("finding:") :] if served.startswith("finding:") else None
+    case = served[len("case:") :] if served.startswith("case:") else None
     return {
         "key": f"{r.source}:{r.key}",
         "source": r.source,
@@ -935,6 +936,7 @@ def _call_row(r: Any) -> Dict[str, Any]:
         "served": served or None,
         "run_id": run_id,
         "finding_id": finding,
+        "case_id": case,
     }
 
 

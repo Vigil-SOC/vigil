@@ -274,10 +274,11 @@ const unsettled = (frame: Opened): ModelCall => ({
 // off. step picks the calls that open a step; every call does by default.
 export function modelCallsByTurn(
   events: readonly Envelope[],
-  options: { children?: readonly ChildLedger[]; step?: (call: CallPayload) => boolean } = {},
+  options: { children?: readonly ChildLedger[]; step?: (call: CallPayload) => boolean; over?: boolean } = {},
 ): { turns: Map<number, ModelCall[]>; trailing: ModelCall[] } {
-  const ended = events.some((event) => event.kind === "terminal");
-  const endedAt = Date.parse(events.find((event) => event.kind === "terminal")?.ts ?? "");
+  // over: the caller knows the run is finished even though its ledger has no terminal (a run that threw).
+  const ended = options.over === true || events.some((event) => event.kind === "terminal");
+  const endedAt = options.over === true ? Number.POSITIVE_INFINITY : Date.parse(events.find((event) => event.kind === "terminal")?.ts ?? "");
   // A child's frames merged into the run's events by time, the run's own order kept. A child's
   // frame is settled for good once the child ended, or when the parent ended after it: a narrator
   // writing up an ended run is still in flight.

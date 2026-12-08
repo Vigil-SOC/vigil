@@ -50,6 +50,55 @@ def _block_on_injection() -> bool:
     return get_settings().prompt_injection_block
 
 
+def call_row(
+    *,
+    interaction_id: str,
+    model: str,
+    provider_type: str,
+    caller: str,
+    served: Optional[str],
+    outcome: str,
+    error: Optional[str],
+    attempts: List[Dict[str, Any]],
+    tokens: Dict[str, int],
+    reported: bool,
+    quote: CallQuote,
+    stop_reason: Optional[str],
+    duration_ms: int,
+):
+    """The one definition of a facts-only ``llm_interaction_logs`` row.
+
+    Written by ``_record_call`` and by investigation replay (which carries the
+    price the agent ledger already set). Neither the request nor the reply is
+    stored (#5903). ``tokens`` holds the four ``*_tokens`` columns.
+    """
+    from core.storage.models import LLMInteractionLog
+
+    return LLMInteractionLog(
+        interaction_id=interaction_id,
+        model=model[:80],
+        request_messages=[],
+        tool_calls=[],
+        tool_results=[],
+        stop_reason=stop_reason,
+        cost_usd=quote.cost_usd,
+        input_cost_per_token=quote.input_cost_per_token,
+        output_cost_per_token=quote.output_cost_per_token,
+        cache_read_cost_per_token=quote.cache_read_cost_per_token,
+        cache_write_cost_per_token=quote.cache_write_cost_per_token,
+        rates_fetched_at=quote.rates_fetched_at,
+        duration_ms=duration_ms,
+        error=error,
+        caller=caller[:200],
+        served=served[:500] if served else None,
+        provider_type=provider_type,
+        outcome=outcome,
+        attempts=attempts,
+        usage_reported=reported,
+        **tokens,
+    )
+
+
 def _record_call(
     *,
     provider: ProviderSpec,
@@ -97,31 +146,21 @@ def _record_call(
         logger.warning("pricing an LLM call failed: %s", exc)
     try:
         from core.storage.connection import get_db_manager
-        from core.storage.models import LLMInteractionLog
 
-        row = LLMInteractionLog(
+        row = call_row(
             interaction_id=interaction_id,
-            model=model[:80],
-            # Neither the request nor the reply is stored (#5903).
-            request_messages=[],
-            tool_calls=[],
-            tool_results=[],
-            stop_reason=(result.get("finish_reason") or None),
-            cost_usd=quote.cost_usd,
-            input_cost_per_token=quote.input_cost_per_token,
-            output_cost_per_token=quote.output_cost_per_token,
-            cache_read_cost_per_token=quote.cache_read_cost_per_token,
-            cache_write_cost_per_token=quote.cache_write_cost_per_token,
-            rates_fetched_at=quote.rates_fetched_at,
-            duration_ms=int(duration_s * 1000),
-            error=error,
-            caller=caller[:200],
-            served=served[:500] if served else None,
+            model=model,
             provider_type=provider.provider_type,
+            caller=caller,
+            served=served,
             outcome=outcome,
+            error=error,
             attempts=attempts,
-            usage_reported=reported,
-            **tokens,
+            tokens=tokens,
+            reported=reported,
+            quote=quote,
+            stop_reason=result.get("finish_reason") or None,
+            duration_ms=int(duration_s * 1000),
         )
         with get_db_manager().session_scope() as session:
             session.add(row)
