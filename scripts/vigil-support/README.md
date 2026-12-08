@@ -157,8 +157,8 @@ read-only user to see the `needs elevation` entries.
 
 Recorded as `configuration/never-included/<name>`, `not collected`, reason
 `never included; present` or `never included; absent`, source the path. The
-content is not read: `secrets.enc`, `master.key`, `jwt_secret`, `postgres_password`,
-`postgres_app_password`, `postgres_agent_password`, the State
+content is not read: `secrets.enc`, `master.key`, `jwt_secret`, `redis_password`,
+`postgres_password`, `postgres_app_password`, `postgres_agent_password`, the State
 Directory `.env`, `~/.deeptempo/.env`, the Desktop app's `config.json`, the
 State Directory's `bifrost/` data, and each local backup repository named by
 `backups.json` (a remote repository is noted as not checked). Passphrases live
@@ -491,15 +491,22 @@ gives its mode, a `.env` the names of its keys whose value is non-empty.
 - **`files[]`** is `{name, mode, owner_only}` for each file that exists:
   `checkout/.env`; `medic/<file>` for each file in `VIGIL_MEDIC_SECRETS_DIR`
   (default `~/.vigil-medic/secrets`); and `state/secrets.enc`,
-  `state/master.key`, `state/jwt_secret`, `state/postgres_password`,
-  `state/postgres_app_password`, `state/postgres_agent_password` and `state/.env`
-  in the State Directory. `mode` is the octal permission bits from `stat`; `owner_only` is
-  true when no group or other bit is set. The State Directory is the host side
-  of the backend container's `/home/vigil/.vigil` mount, else the project's
-  `vigil_home` volume, and is read with `stat` there. When it cannot be read it
+  `state/master.key`, `state/jwt_secret`, `state/redis_password`,
+  `state/postgres_password`, `state/postgres_app_password`,
+  `state/postgres_agent_password` and `state/.env` in the State Directory.
+  `mode` is the octal permission bits from `stat`; `owner_only` is
+  true when no group or other bit is set. On Compose the State Directory is
+  read in two places, with `stat` only: `secrets.enc`, `master.key` and `.env`
+  from the host side of the backend container's `/home/vigil/.vigil` mount, else
+  the project's `vigil_home` volume; and `jwt_secret`, `redis_password` and the
+  three `postgres_*` files from the host's State Directory (`$VIGIL_DIR`, else
+  `~/.vigil` of the invoking user under sudo), where the host scripts write them
+  (macOS reads it directly too). When the volume cannot be read it
   is one entry, `{"name": "state", "state": "not_collected", "reason": R}`:
   without root on Linux the volume's mountpoint under `/var/lib/docker` gives
-  `needs_elevation`.
+  `needs_elevation`. When the host directory cannot be read, each of the five
+  files is its own `{"name": "state/<file>", "state": "not_collected", "reason": R}`
+  entry.
 - **`env_credentials[]`**, for `checkout/.env` and `state/.env`: the names in
   `secret-names.txt` whose value is non-empty there (the last assignment wins).
   The upload keeps only the integration credentials (the secret fields of
@@ -556,7 +563,8 @@ is <y>" above the results (the survey is still scored).
   address (`*`) is `0.0.0.0`, or `::` for an IPv6 socket on macOS.
 - **Host items** are the Compose ones, with one difference: the State Directory
   is the host directory the bundle resolves (`$VIGIL_DIR`, else `~/.vigil` of
-  the invoking user under sudo), read with `stat` directly; there is no volume.
+  the invoking user under sudo), read with `stat` directly; there is no volume,
+  and `state/redis_password` is among the files.
 
 ### Helm survey
 

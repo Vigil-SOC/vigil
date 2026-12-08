@@ -46,7 +46,8 @@ RESERVED=
 MEDIC_SIDE=
 MEDIC_BYTES=
 KEEP=0
-# The database passwords' files in the State Directory (beside jwt_secret).
+# The database passwords' files in the State Directory (beside jwt_secret and
+# redis_password).
 DB_PASSWORD_FILES="postgres_password postgres_app_password postgres_agent_password"
 
 die() {
@@ -940,13 +941,33 @@ survey_host() {
         _sw=$(hwhy 10)
     fi
     if [ "$_sw" = ok ]; then
-        for _b in secrets.enc master.key jwt_secret $DB_PASSWORD_FILES .env; do
+        # On Compose the volume holds only these; the host scripts write the
+        # others to the host's State Directory (read below).
+        _vf="secrets.enc master.key .env"
+        [ "$MODE" = native ] && _vf="secrets.enc master.key jwt_secret redis_password $DB_PASSWORD_FILES .env"
+        for _b in $_vf; do
             [ -f "$_mp/$_b" ] && file_row "state/$_b" "$_mp/$_b"
         done
         [ -f "$_mp/.env" ] && envc_row state/.env "$_mp/.env"
     else
         printf 'state\t-\t%s\n' "$_sw" >>"$S/files"
         printf 'state/.env\t-\t%s\n' "$_sw" >>"$S/envc"
+    fi
+
+    # Compose: jwt_secret, redis_password and the database passwords live in the
+    # host's State Directory ($VIGIL_DIR, else ~/.vigil), not in the volume. Only
+    # their mode is read, and a macOS host reads it directly too.
+    if [ "$MODE" != native ]; then
+        _hd=${VIGIL_DIR:-$EFF_HOME/.vigil}
+        hrun 10 ls -d "$_hd/."
+        _hw=$(hwhy 10)
+        for _b in jwt_secret redis_password $DB_PASSWORD_FILES; do
+            if [ "$_hw" != ok ]; then
+                printf 'state/%s\t-\t%s\n' "$_b" "$_hw" >>"$S/files"
+            elif [ -f "$_hd/$_b" ]; then
+                file_row "state/$_b" "$_hd/$_b"
+            fi
+        done
     fi
 
     # disk_encryption: FileVault on macOS; on Linux, whether a crypt device is
@@ -1907,6 +1928,7 @@ collect_configuration() {
     never secrets.enc "$STATE_DIR/secrets.enc"
     never master.key "$STATE_DIR/master.key"
     never jwt_secret "$STATE_DIR/jwt_secret"
+    never redis_password "$STATE_DIR/redis_password"
     for _f in $DB_PASSWORD_FILES; do never "$_f" "$STATE_DIR/$_f"; done
     never state-dir-env "$STATE_DIR/.env"
     never home-deeptempo-env "$EFF_HOME/.deeptempo/.env"

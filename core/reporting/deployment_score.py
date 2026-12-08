@@ -1078,6 +1078,15 @@ def _data_at_rest(survey: dict) -> list[dict[str, Any]]:
 
 _STATE_FIX = "docker exec deeptempo-backend chmod 600 /home/vigil/.vigil/{name}"
 _NATIVE_STATE_FIX = "chmod 600 ~/.vigil/{name}"  # or under VIGIL_DIR
+# The files the host scripts write to the host's State Directory, on both shapes;
+# the rest of state/ is in the backend's volume on Compose.
+_HOST_STATE = {
+    "state/jwt_secret",
+    "state/redis_password",
+    "state/postgres_password",
+    "state/postgres_app_password",
+    "state/postgres_agent_password",
+}
 # scripts/medic/enable-compose.sh gives api_key root:10010 0640 on purpose: Medic
 # and the backend read it through that group. Only an "other" bit fails it.
 _GROUP_READ = {"medic/api_key"}
@@ -1091,8 +1100,9 @@ def _loose(f: dict) -> bool:
 
 def _file_fix(name: str, mode: str) -> str:
     if name.startswith("state/"):
-        fix = _NATIVE_STATE_FIX if mode == "native" else _STATE_FIX
-        tail = " (or under VIGIL_DIR)" if mode == "native" else ""
+        host = mode == "native" or name in _HOST_STATE
+        fix = _NATIVE_STATE_FIX if host else _STATE_FIX
+        tail = " (or under VIGIL_DIR)" if host else ""
         return "`" + fix.format(name=name.removeprefix("state/")) + "`" + tail
     if name.startswith("medic/"):
         base = name.removeprefix("medic/")
@@ -1112,7 +1122,8 @@ def _marked(item: dict, host: bool = False) -> Optional[str]:
 
 def _unread(items: list[tuple[str, str]]) -> str:
     return "; ".join(
-        f"{'the State Directory' if n == 'state' else n} ({r})" for n, r in items
+        f"{'the State Directory volume' if n == 'state' else n} ({r})"
+        for n, r in items
     )
 
 
