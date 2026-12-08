@@ -12,7 +12,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from core.agents import tool_registry
-from core.agents.custom_agent_service import CustomAgentService
+from core.agents.custom_agent_service import CustomAgentService, StaleEdit
 from core.agents.custom_agent_service import start_try as start_try_run
 from core.audit import reads, trail
 from core.auth.permissions import RUN_CONTENT_READ, permission_refusal
@@ -1845,24 +1845,39 @@ async def try_agent(
 
 @tool("Save an operator agent", destructive=True)
 @requires("automation.write")
-def save_agent(agent_id: str, manifest: Annotated[str, Field(min_length=1)]) -> str:
+def save_agent(
+    agent_id: str,
+    manifest: Annotated[str, Field(min_length=1)],
+    updated_at: Optional[str] = None,
+) -> str:
     """Create or replace the operator agent ``agent_id``, as PUT
     /api/v1/agents/{agent_id} does: the same check first, refused with its first
     refusal. Returns the agent with ``notes``, ``saved_by``, ``saved_via`` (mcp)
     and ``created``. A new agent starts at assist; start it with start_run on
-    ``agent-run-<agent_id>``."""
+    ``agent-run-<agent_id>``.
+
+    ``updated_at`` is optional: the ``updated_at`` read from get_operator_agent
+    (or a previous save_agent). With it, the save is refused if the agent was
+    saved or deleted since; without it, the last save wins."""
     from sqlalchemy.exc import IntegrityError
 
     from core.agents.operator_manifest import CheckUnavailable, ManifestRefused
 
+    opened = None
+    if updated_at is not None:
+        try:
+            # Kept to the microsecond: put_manifest compares for equality.
+            opened = datetime.fromisoformat(updated_at.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return jdump({"error": f"updated_at is not a valid time: {updated_at!r}"})
     user = _caller_user()
     if user is None:
         return jdump({"error": "Saving an agent needs a signed-in person"})
     try:
         row, created = CustomAgentService().save_manifest(
-            agent_id, manifest, user, "mcp", _builder["registry"]
+            agent_id, manifest, user, "mcp", _builder["registry"], opened=opened
         )
-    except ManifestRefused as e:
+    except (ManifestRefused, StaleEdit) as e:
         return jdump({"error": str(e)})
     except CheckUnavailable as e:
         logger.warning("could not check the manifest for %s: %s", agent_id, e)
