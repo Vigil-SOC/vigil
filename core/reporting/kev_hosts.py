@@ -10,12 +10,14 @@ is switched off nothing is served and nothing is read.
 
 The refresh runs in the KEV task (services/api/kev.py) daily, and on a trigger:
 a copy change (``core.kev.replace`` / ``return_to_shipped``), a save of the
-Wazuh integration, and the module being switched on. Passes serialise on
+Wazuh, CrowdStrike or Defender integration, and the module being switched on. Passes serialise on
 ``LOCK``; a pass reads a source only when it is due, so two never read twice.
 
-Each source is one plain function returning rows or a reason. CrowdStrike and
-Defender (#5918) go beside Wazuh's. No host name or CVE ID goes into a log, a
-reason, a trail entry or the report record.
+Each source is one plain function returning ``Rows`` or ``NotRead``
+(``core/integrations/kev_rows.py``): Wazuh's indexer, CrowdStrike Spotlight and
+Defender's advanced hunting (#5918). A source is read when it is switched on.
+No host name or CVE ID goes into a log, a reason, a trail entry or the report
+record.
 """
 
 from __future__ import annotations
@@ -32,6 +34,9 @@ from sqlalchemy.orm import Session
 
 from core import kev
 from core.integrations import health
+from core.integrations.crowdstrike import vulnerabilities as crowdstrike_vulns
+from core.integrations.kev_rows import DETECTED, NotRead, fold
+from core.integrations.microsoft_defender import vulnerabilities as defender_vulns
 from core.integrations.wazuh import vulnerabilities as wazuh_vulns
 from core.reporting.checks import KEV
 from core.reporting.enablement import disabled_module_ids
@@ -46,15 +51,39 @@ LOCK = 59151
 KEEP = timedelta(days=7)
 DAILY = timedelta(days=1)
 WAZUH = "wazuh"
+CROWDSTRIKE = "crowdstrike"
+DEFENDER = "microsoft-defender"
+# Each source's label and reader, in report order.
+SOURCES = {WAZUH: "Wazuh", CROWDSTRIKE: "CrowdStrike", DEFENDER: "Defender"}
+_READERS = {
+    WAZUH: wazuh_vulns.read,
+    CROWDSTRIKE: crowdstrike_vulns.read,
+    DEFENDER: defender_vulns.read,
+}
+# Carried on every result of a source not yet run against a real tenant.
+_UNVERIFIED = {
+    CROWDSTRIKE: crowdstrike_vulns.UNVERIFIED,
+    DEFENDER: defender_vulns.UNVERIFIED,
+}
+# What "covered" counts, per source.
+_COVERED = {
+    WAZUH: "hosts Wazuh's last complete read covered",
+    CROWDSTRIKE: "hosts with a CrowdStrike sensor",
+    DEFENDER: "devices onboarded to Defender",
+}
+_NONE_COVERED = {
+    WAZUH: "Wazuh holds no vulnerability state for any host",
+    CROWDSTRIKE: "CrowdStrike lists no host with a sensor",
+    DEFENDER: "Defender lists no onboarded device",
+}
 
 PASS = "pass"
 FAIL = "fail"
 NOT_CHECKED = "not_checked"
 _SETUP_ID = "kev.setup"
-_WAZUH_ID = "kev.wazuh"
 NO_SOURCE = (
-    "not checked: no self-hosted source; set up Wazuh 4.8 or a later 4.x with "
-    "its indexer credential"
+    "not checked: no source; set up Wazuh 4.8 or a later 4.x with its indexer "
+    "credential, CrowdStrike, or Microsoft Defender"
 )
 _UNREAD = "not checked: could not read which source is set up"
 
@@ -108,9 +137,13 @@ def _time(stamp: str) -> str:
 # --- the refresh --------------------------------------------------------------
 
 
-def _wazuh_set_up() -> bool:
+def _set_up(source: str) -> bool:
     # The same "switched on" the report's sources (health) use.
-    return health.switched_on(WAZUH)
+    return health.switched_on(source)
+
+
+def _check_id(source: str) -> str:
+    return "kev.defender" if source == DEFENDER else f"kev.{source}"
 
 
 def _due(state: dict, release: str, now: datetime, interval: timedelta) -> bool:
@@ -160,8 +193,9 @@ def refresh(interval: timedelta = DAILY) -> None:
             _prune(session)
         if KEV.id in disabled_module_ids():
             return
-        if _wazuh_set_up():
-            _refresh_source(WAZUH, wazuh_vulns.read, interval)
+        for source, read in _READERS.items():
+            if _set_up(source):
+                _refresh_source(source, read, interval)
 
 
 def _refresh_source(source: str, read, interval: timedelta) -> None:
@@ -182,13 +216,13 @@ def _refresh_source(source: str, read, interval: timedelta) -> None:
     except Exception as exc:  # noqa: BLE001 - not checked; the next pass tries again
         # The type only: a message could carry a host name or CVE ID.
         logger.error("KEV refresh of %s failed: %s", source, type(exc).__name__)
-        found = wazuh_vulns.NotRead(f"{source} could not be read")
+        found = NotRead(f"{SOURCES[source]} could not be read")
     try:
         _store(source, copy["dateReleased"], found)
     except Exception as exc:  # noqa: BLE001 - its parameters are host names and CVE IDs
         logger.error("KEV refresh of %s not stored: %s", source, type(exc).__name__)
         return
-    if isinstance(found, wazuh_vulns.NotRead):
+    if isinstance(found, NotRead):
         logger.warning("KEV refresh of %s not checked: %s", source, found.reason)
     else:
         logger.info("KEV refresh of %s complete", source)
@@ -197,7 +231,7 @@ def _refresh_source(source: str, read, interval: timedelta) -> None:
 def _store(source: str, release: str, found) -> None:
     """A complete read replaces the source's rows in one transaction; a failed one leaves them."""
     with unit_of_work() as session:
-        if isinstance(found, wazuh_vulns.NotRead):
+        if isinstance(found, NotRead):
             _patch(
                 session,
                 source,
@@ -218,7 +252,7 @@ def _store(source: str, release: str, found) -> None:
                     {
                         "source": source,
                         "host": host,
-                        "short": wazuh_vulns.fold(host)[1],
+                        "short": fold(host)[1],
                         "device": device,
                         "cve": cve,
                         "state": state,
@@ -232,7 +266,7 @@ def _store(source: str, release: str, found) -> None:
             {
                 "complete_at": _now(session),
                 "complete_release": release,
-                "covered": len(found.covered),
+                "covered": found.covered,
                 # Registered hosts the read didn't cover: a count, never names.
                 "uncovered": found.uncovered,
                 "failure": None,
@@ -241,13 +275,14 @@ def _store(source: str, release: str, found) -> None:
         )
 
 
-def request() -> None:
-    """Ask for a read of every source now, and start a pass without waiting for it.
+def request(sources: Optional[list[str]] = None) -> None:
+    """Ask for a read of ``sources`` (None: every one) now, and start a pass
+    without waiting for it.
 
     For an integration save and the module being switched on. The request is
     stored first, so whichever process holds the lock next reads once."""
     with unit_of_work() as session:
-        for source in (WAZUH,):
+        for source in sources or SOURCES:
             _patch(session, source, {"requested_at": _now(session)})
     start()
 
@@ -295,15 +330,19 @@ def _counts(session: Session, source: str, copy: dict) -> dict[str, int]:
         ),
         {"s": source, "cves": [e["cveID"] for e in copy["vulnerabilities"]]},
     ).all()
-    detected = [(h, c) for h, c, s in rows if s == wazuh_vulns.DETECTED]
+    detected = [(h, c) for h, c, s in rows if s == DETECTED]
     entries = {c for _, c in detected}
+    # Set aside by the vendor, by its label; an entry also detected elsewhere is counted there.
+    set_aside: dict[str, set[str]] = {}
+    for _, c, s in rows:
+        if s != DETECTED and c not in entries:
+            set_aside.setdefault(s, set()).add(c)
     return {
         "entries": len(entries),
         "hosts": len({h for h, _ in detected}),
         "ransomware": len(entries & known),
-        "under_evaluation": len(
-            {c for _, c, s in rows if s != wazuh_vulns.DETECTED} - entries
-        ),
+        "set_aside": sum(len(c) for c in set_aside.values()),
+        "set_aside_as": {label: len(c) for label, c in sorted(set_aside.items())},
     }
 
 
@@ -326,34 +365,45 @@ def _copy_notes(session: Session, copy: dict) -> tuple[str, dict]:
     }
 
 
-def wazuh_check(session: Session) -> dict[str, Any]:
-    """Wazuh's check from its last complete read, matched against the copy in effect."""
-    state = states(session).get(WAZUH, {})
+def source_check(session: Session, source: str) -> dict[str, Any]:
+    """One source's check from its last complete read, matched against the copy in effect."""
+    check_id, label = _check_id(source), SOURCES[source]
+    state = states(session).get(source, {})
     copy = kev.effective(session)
     notes, copy_evidence = _copy_notes(session, copy)
+    unverified = _UNVERIFIED.get(source)
+    if unverified:
+        notes = f"{notes} {unverified[0].upper()}{unverified[1:]}."
     done: Optional[str] = state.get("complete_at")
     now = datetime.fromisoformat(_now(session))
     fresh = done is not None and now - datetime.fromisoformat(done) <= KEEP
     failed_since = state.get("failure") and (
         done is None or state.get("failed_at", "") > done
     )
-    evidence: dict[str, Any] = dict(copy_evidence)
+    evidence: dict[str, Any] = dict(copy_evidence, unverified=unverified)
     current = state.get("complete_release") == copy["dateReleased"]
     totals = ""
     if done is not None and fresh and current:
-        counts = _counts(session, WAZUH, copy)
+        counts = _counts(session, source, copy)
+        set_aside_as = counts.pop("set_aside_as")
         evidence.update(counts, covered=state.get("covered"), refreshed_at=_z(done))
-        evidence["under_evaluation"] = counts["under_evaluation"] or None
+        evidence["set_aside"] = counts["set_aside"] or None
+        evidence["uncovered"] = state.get("uncovered") or None
         totals = (
             f"{_n(counts['entries'], 'KEV entry', 'KEV entries')} on "
-            f"{counts['hosts']} of the {_n(state.get('covered') or 0, 'host', 'hosts')} "
-            f"Wazuh's last complete read covered; {counts['ransomware']} of them "
+            f"{counts['hosts']} of the {state.get('covered') or 0} "
+            f"{_COVERED[source]}; {counts['ransomware']} of them "
             "CISA marks as used in ransomware campaigns (Known)."
         )
-        if counts["under_evaluation"]:
-            totals += f" {counts['under_evaluation']} more under evaluation in Wazuh."
+        for vendor_label, count in set_aside_as.items():
+            totals += f" {count} more {vendor_label}."
+        if state.get("uncovered"):
+            totals += (
+                f" {_n(state['uncovered'], 'host', 'hosts')} not covered by "
+                f"{label}'s sensor, not counted."
+            )
         totals += (
-            " As Wazuh reports it, from its own CVE data. Devices sharing a name "
+            f" As {label} reports it, from its own CVE data. Devices sharing a name "
             f"count once. Read {_time(done)}."
         )
     if failed_since:
@@ -361,7 +411,7 @@ def wazuh_check(session: Session) -> dict[str, Any]:
         reason = f"not checked: {state['failure']}{last}."
         if totals:
             reason += f" That read: {totals}"
-        return _check(_WAZUH_ID, NOT_CHECKED, f"{reason} {notes}", evidence)
+        return _check(check_id, NOT_CHECKED, f"{reason} {notes}", evidence)
     if done is None:
         started = state.get("started_at")
         reason = (
@@ -369,19 +419,19 @@ def wazuh_check(session: Session) -> dict[str, Any]:
             if started
             else "not checked: not read yet"
         )
-        return _check(_WAZUH_ID, NOT_CHECKED, f"{reason}. {notes}", evidence)
+        return _check(check_id, NOT_CHECKED, f"{reason}. {notes}", evidence)
     if not fresh:
         return _check(
-            _WAZUH_ID,
+            check_id,
             NOT_CHECKED,
             f"not checked: last complete read {_time(done)}. {notes}",
             evidence,
         )
     if not current:
-        # Read against another copy: it asked Wazuh about other CVE IDs.
+        # Read against another copy: it asked the source about other CVE IDs.
         evidence["refreshed_at"] = _z(done)
         return _check(
-            _WAZUH_ID,
+            check_id,
             NOT_CHECKED,
             "not checked: not read against Vigil's current KEV copy yet; last "
             f"complete read {_time(done)} against the release of "
@@ -390,39 +440,49 @@ def wazuh_check(session: Session) -> dict[str, Any]:
         )
     if not state.get("covered"):
         return _check(
-            _WAZUH_ID,
+            check_id,
             NOT_CHECKED,
-            f"not checked: Wazuh holds no vulnerability state for any host. {notes}",
+            f"not checked: {_NONE_COVERED[source]}. {notes}",
             evidence,
         )
     outcome = FAIL if evidence["ransomware"] else PASS
-    return _check(_WAZUH_ID, outcome, f"{totals} {notes}", evidence)
+    return _check(check_id, outcome, f"{totals} {notes}", evidence)
 
 
 def produce(sources: Optional[list], health_failed: bool) -> list[dict[str, Any]]:
-    """One check per source set up; with none, one not-checked line."""
+    """One check per source switched on; with none, one not-checked line."""
     if health_failed or sources is None:
         return [_check(_SETUP_ID, NOT_CHECKED, _UNREAD, {})]
-    wazuh_on = any(
-        row.get("source_id") == WAZUH and row.get("switched_on") for row in sources
-    )
-    if not wazuh_on:
-        return [_check(_SETUP_ID, NOT_CHECKED, NO_SOURCE, {})]
+    on = {row.get("source_id") for row in sources if row.get("switched_on")}
     try:
-        with unit_of_work() as session:
-            return [wazuh_check(session)]
-    except Exception:  # noqa: BLE001 - the report still completes
-        logger.exception("day1 KEV check %s", _WAZUH_ID)
-        return [
-            _check(
-                _WAZUH_ID, NOT_CHECKED, "not checked: KEV results could not be read", {}
+        # The refresh's own test too: a polled source's row ignores its MCP switch.
+        set_up = [source for source in SOURCES if source in on and _set_up(source)]
+    except Exception as exc:  # noqa: BLE001 - the report still completes
+        logger.error("day1 KEV sources not read: %s", type(exc).__name__)
+        return [_check(_SETUP_ID, NOT_CHECKED, _UNREAD, {})]
+    if not set_up:
+        return [_check(_SETUP_ID, NOT_CHECKED, NO_SOURCE, {})]
+    out = []
+    for source in set_up:
+        # Each on its own: one source that can't be read never hides another.
+        try:
+            with unit_of_work() as session:
+                out.append(source_check(session, source))
+        except Exception as exc:  # noqa: BLE001 - the report still completes
+            logger.error("day1 KEV check %s: %s", source, type(exc).__name__)
+            out.append(
+                _check(
+                    _check_id(source),
+                    NOT_CHECKED,
+                    "not checked: KEV results could not be read",
+                    {"unverified": _UNVERIFIED.get(source)},
+                )
             )
-        ]
+    return out
 
 
 # --- the per-entry list, read when viewed (#5916) ----------------------------------
 
-_SOURCES = {WAZUH: "Wazuh"}
 NEEDS = "findings.read"
 
 
@@ -440,12 +500,12 @@ def present(
     if missing_permission(user_id, NEEDS, session) is not None:
         return {"needs": NEEDS, "sources": []}
     out = []
-    for source, label in _SOURCES.items():
+    for source, label in SOURCES.items():
         try:
             # A savepoint: a failed read here leaves the rest of the view's session usable.
             with session.begin_nested():
                 state = states(session).get(source)
-                if state is None or (source == WAZUH and not _wazuh_set_up()):
+                if state is None or not _set_up(source):
                     continue
                 out.append(_present_source(session, source, label, state))
         except Exception as exc:  # noqa: BLE001 - the report still shows
@@ -454,14 +514,23 @@ def present(
                 {
                     "source": source,
                     "label": label,
-                    "not_checked": "not checked: KEV results could not be read",
+                    "not_checked": " ".join(
+                        filter(
+                            None,
+                            [
+                                "not checked: KEV results could not be read.",
+                                _UNVERIFIED.get(source),
+                            ],
+                        )
+                    ),
+                    "unverified": _UNVERIFIED.get(source),
                 }
             )
     return {"needs": None, "sources": out}
 
 
 def _unserved(
-    session: Session, state: dict, copy: dict, now: datetime
+    session: Session, source: str, state: dict, copy: dict, now: datetime
 ) -> Optional[str]:
     """The check's serve rules: a read over 7 days old, against another copy, or
     covering no host serves nothing; why, in the check's words. None: served."""
@@ -472,7 +541,7 @@ def _unserved(
         or state.get("complete_release") != copy["dateReleased"]
         or not state.get("covered")
     ):
-        return wazuh_check(session)["reason"]
+        return source_check(session, source)["reason"]
     return None
 
 
@@ -480,8 +549,12 @@ def _present_source(session: Session, source: str, label: str, state: dict) -> d
     copy = kev.effective(session)
     done: Optional[str] = state.get("complete_at")
     now = datetime.fromisoformat(_now(session))
-    body: dict[str, Any] = {"source": source, "label": label}
-    if why := _unserved(session, state, copy, now):
+    body: dict[str, Any] = {
+        "source": source,
+        "label": label,
+        "unverified": _UNVERIFIED.get(source),
+    }
+    if why := _unserved(session, source, state, copy, now):
         body["not_checked"] = why
         return body
     notes, _ = _copy_notes(session, copy)
@@ -519,8 +592,8 @@ def _present_source(session: Session, source: str, label: str, state: dict) -> d
         copy_notes=notes,
         covered=state.get("covered") or 0,
         uncovered=state.get("uncovered"),
-        entries=[e for e in entries if e["state"] == wazuh_vulns.DETECTED],
-        other=[e for e in entries if e["state"] != wazuh_vulns.DETECTED],
+        entries=[e for e in entries if e["state"] == DETECTED],
+        other=[e for e in entries if e["state"] != DETECTED],
     )
     return body
 
@@ -530,6 +603,10 @@ def _present_source(session: Session, source: str, label: str, state: dict) -> d
 OFF = "KEV results switched off"
 NOT_READ = "not read yet"
 CUT = 20
+
+
+def _kept(fields: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in fields.items() if v not in (None, "", [])}
 
 
 def _age(seconds: float) -> str:
@@ -550,7 +627,7 @@ def host_results(pairs: list[tuple[str, str]]) -> list[dict[str, Any]]:
     KEV entries", "not read yet", or "KEV results switched off". Inform only:
     nothing branches on it. Blocking: call off the loop."""
     hosts = [(k, v) for k, v in pairs if k.split(":", 1)[0] == "host" and v.strip()]
-    set_up = [s for s in _SOURCES if s != WAZUH or _wazuh_set_up()]
+    set_up = [s for s in SOURCES if _set_up(s)]
     if not hosts or not set_up:
         return []
     off = KEV.id in disabled_module_ids()
@@ -560,13 +637,17 @@ def host_results(pairs: list[tuple[str, str]]) -> list[dict[str, Any]]:
         copy = None if off else kev.effective(session)
         every = states(session)
         for source in set_up:
-            label = f"{_SOURCES[source]} KEV"
+            label = f"{SOURCES[source]} KEV"
             state = every.get(source, {})
             done = state.get("complete_at")
             why = (
                 OFF
                 if copy is None
-                else NOT_READ if done is None else _unserved(session, state, copy, now)
+                else (
+                    NOT_READ
+                    if done is None
+                    else _unserved(session, source, state, copy, now)
+                )
             )
             if why:
                 at = datetime.fromisoformat(done) if done and copy else now
@@ -575,7 +656,9 @@ def host_results(pairs: list[tuple[str, str]]) -> list[dict[str, Any]]:
                         "key": k,
                         "value": v,
                         "label": label,
-                        "fields": {"kev": why},
+                        "fields": _kept(
+                            {"kev": why, "unverified": _UNVERIFIED.get(source)}
+                        ),
                         "at": at,
                     }
                     for k, v in hosts
@@ -601,11 +684,15 @@ def _host_entries(
     read = f"{_time(state['complete_at'])}, {_age((now - done).total_seconds())} ago"
     by_id = {e["cveID"]: e for e in copy["vulnerabilities"]}
     none = f"read {_time(state['complete_at'])}, no KEV entries"
-    common = {"release": copy["dateReleased"][:10], "copy": notes}
+    common = {
+        "release": copy["dateReleased"][:10],
+        "copy": notes,
+        "unverified": _UNVERIFIED.get(source),
+    }
     out = []
     for key, value in hosts:
         # The key's value: defanged and trimmed, where the alert's spelling may not be.
-        host, short = wazuh_vulns.fold(key.partition(":")[2])
+        host, short = fold(key.partition(":")[2])
         match = "host IN (:host, :short)" if host != short else "short_name = :short"
         rows = session.execute(
             text(
@@ -624,21 +711,26 @@ def _host_entries(
                     "value": value,
                     "label": label,
                     "at": done,
-                    "fields": {"kev": none, **common},
+                    "fields": _kept({"kev": none, **common}),
                 }
             )
             continue
         # Two store hosts on one short name: each with its full name, never one picked.
         ambiguous = f"ambiguous: {', '.join(sorted(found))}" if len(found) > 1 else None
         for name in sorted(found):
-            detected = {c for c, st in found[name] if st == wazuh_vulns.DETECTED}
+            detected = {c for c, st in found[name] if st == DETECTED}
             # Ransomware-Known first, then most recently added.
             ranked = sorted(
                 detected, key=lambda c: (by_id[c]["dateAdded"], c), reverse=True
             )
             ranked.sort(key=lambda c: by_id[c]["knownRansomwareCampaignUse"] != "Known")
-            other = sorted(
-                {c for c, st in found[name] if st != wazuh_vulns.DETECTED} - detected
+            # The vendor set these aside: each with its label, never a match.
+            set_aside = sorted(
+                {
+                    f"{c} ({st})"
+                    for c, st in found[name]
+                    if st != DETECTED and c not in detected
+                }
             )
             fields: dict[str, Any] = {
                 "kev": (
@@ -658,8 +750,7 @@ def _host_entries(
                 "not_shown": (
                     f"{len(ranked) - CUT} more not shown" if len(ranked) > CUT else None
                 ),
-                # The vendor set these aside: labelled, never a match.
-                "under_evaluation_in_wazuh": other,
+                "set_aside": set_aside,
                 **common,
             }
             out.append(
@@ -669,9 +760,7 @@ def _host_entries(
                     "value": name if ambiguous else value,
                     "label": label,
                     "at": done,
-                    "fields": {
-                        k: v for k, v in fields.items() if v not in (None, "", [])
-                    },
+                    "fields": _kept(fields),
                 }
             )
     return out

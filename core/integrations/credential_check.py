@@ -486,7 +486,12 @@ async def _defender(iid: Optional[str] = None) -> Outcome:
         ),
         ("Microsoft Defender API", _DEFENDER_API, "/api/machines", "Machine.Read.All"),
     )
-    # Concurrently, so both fit inside CHECK_TIMEOUT.
+    from core.integrations.microsoft_defender.vulnerabilities import probe as vuln_probe
+
+    # Concurrently, so all three fit inside CHECK_TIMEOUT.
+    vulns = asyncio.ensure_future(
+        asyncio.to_thread(vuln_probe, dict(config), CHECK_TIMEOUT - 2.5)
+    )
     answers = await asyncio.gather(
         *(asyncio.to_thread(probe, host, path) for _, host, path, _ in probes),
         return_exceptions=True,
@@ -520,9 +525,18 @@ async def _defender(iid: Optional[str] = None) -> Outcome:
                 )
             )
     if failures:
+        vulns.cancel()
         # Each failure named; the first one's kind classifies the check.
         return False, "; ".join(f[1] for f in failures), failures[0][2]
-    return True, "Read Microsoft Defender alerts (Graph) and machines (Defender API)"
+    # Optional, never in ``failures``: the KEV refresh's vulnerability read (#5918).
+    try:
+        line = await vulns
+    except Exception as exc:  # noqa: BLE001 - a probe never fails the check
+        line = f"vulnerability read not checked: {type(exc).__name__}"
+    return (
+        True,
+        f"Read Microsoft Defender alerts (Graph) and machines (Defender API); {line}",
+    )
 
 
 async def _crowdstrike(iid: Optional[str] = None) -> Outcome:
@@ -539,6 +553,10 @@ async def _crowdstrike(iid: Optional[str] = None) -> Outcome:
         timeout=_REQUEST_TIMEOUT,
     )
 
+    from core.integrations.crowdstrike.vulnerabilities import probe as vuln_probe
+
+    deadline = time.monotonic() + CHECK_TIMEOUT - 1
+
     def read() -> Outcome:
         # The adapter's token exchange, then its alerts ID query for one ID
         # and no product filter. HTTP 200, including an empty list, passes.
@@ -552,7 +570,9 @@ async def _crowdstrike(iid: Optional[str] = None) -> Outcome:
             return failed(
                 f"CrowdStrike {service.last_error}", status=service.last_status
             )
-        return True, "Read CrowdStrike alerts"
+        # Optional: the KEV refresh's Spotlight read (#5918). Never a failure.
+        left = max(deadline - time.monotonic(), 0.5)
+        return True, f"Read CrowdStrike alerts; {vuln_probe(service, left)}"
 
     try:
         return await asyncio.to_thread(read)

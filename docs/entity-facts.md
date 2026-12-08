@@ -187,6 +187,20 @@ NetBox ships bound. Any other CMDB or inventory is connected and bound by an ope
 
 **Declared** rows come from no source. When a site is declared (`site/*.md` in the declared directory), each read also carries one row for every zone, crown jewel, owner or blind spot whose selector matches a key the finding or run names, `ip:` keys included: its kind, name, mission or what is unseen, zone, owner (resolved against active teams, or `unassigned: no team named …`), selector, file, line and revision. They are read from the applied revision each time, never stored in `entity_facts`, never counted against a source or the key limit, and a key the read would otherwise leave out joins it only when a declared item matched. A hunt reads these rows only (`read_entity_facts` with `declared_only`), and asks no source.
 
+## KEV results beside host facts
+
+Each `host:` key also carries its KEV result from Vigil's own store (`core/reporting/kev_hosts.py`): which entries of Vigil's copy of CISA's Known Exploited Vulnerabilities catalog each set-up source last reported on that host. These rows come from no tool binding. They are never written to `entity_facts`, never counted against a limit, and they rank and inform and settle nothing. Only Vigil's copy decides what is KEV; a vendor's own KEV flag is not read.
+
+The store is refreshed daily, on a copy change, when a source's integration is saved, and when the module is switched on. Each source is read with Vigil's own client, filtered server-side to the copy's CVE IDs, inside a 10-minute budget per pass that waits out a stated `Retry-After` / `X-RateLimit-RetryAfter`. A failed or partial read keeps the last complete one; one over 7 days old is not served.
+
+| Source | What is read | Needs |
+|---|---|---|
+| Wazuh 4.8 or a later 4.x | The indexer's `wazuh-states-vulnerabilities-*`. A record under evaluation is kept, labelled "under evaluation in Wazuh". | An indexer user that can read that index. |
+| CrowdStrike | Spotlight `combined/vulnerabilities`, `cve.id` in batches plus `status:['open','reopen']`, paged with `after`. A suppressed record is kept, labelled "suppressed in CrowdStrike". An asset Spotlight lists with no sensor is never a host, only counted as not covered by CrowdStrike's sensor. Hosts covered are the sensor hosts CrowdStrike lists. | **Vulnerabilities: Read** and a Spotlight subscription. |
+| Microsoft Defender | One advanced-hunting query over `DeviceTvmSoftwareVulnerabilities`, `CveId in (<copy>)`, one row per onboarded device; above 100,000 onboarded devices, partitioned on a hash of `DeviceId`. Devices not onboarded are only counted. Public cloud only. | **AdvancedQuery.Read.All**, admin-consented, and MDE P2 or Defender Vulnerability Management. |
+
+A labelled record is shown under its label and never counted as present. Test on each integration adds one optional line: "read <vendor>'s vulnerability records", or "vulnerability read not checked: <reason>". It never fails the check. A 401 or 403 on the read says "<vendor> refused the vulnerability read (<status>): the module licence or the read permission may be missing". Until a run against a real tenant, every CrowdStrike and Defender result says "unverified: not yet run against a real <vendor> tenant".
+
 ## Recommended read-only scopes
 
 Vigil only reads. Give each source a credential that can do nothing else.
@@ -196,7 +210,7 @@ Vigil only reads. Give each source a credential that can do nothing else.
 | Entra | Microsoft Graph application permissions `User.Read.All` (the user and their manager) and `GroupMember.Read.All` (group names). If `memberOf` is denied, the other fields still come back. Optionally `Application.Read.All` (service principals, their owners, app role assignments and delegated grants, and app registrations); without it, an app identity's key reads as not found and a person's facts are unaffected. Optionally `RoleManagement.Read.Directory` (directory role assignments); without it, `directory roles` is listed under `not read` and the other fields still come back. |
 | Okta | An API token of a **Read-only Administrator**, or, for OAuth, `okta.users.read` and `okta.groups.read`. |
 | NetBox | An API token with **Write enabled** unchecked, on a user whose permissions allow only the `view` action, on at least sites, devices, virtual machines, prefixes, IP addresses, VLANs, roles and tenants. Test lists one site. |
-| Falcon | **Hosts: Read** for host facts, and **Alerts: Read** for alert collection and the credential read. Hosts: Read is also optional for the Day 1 Report's counts of hosts CrowdStrike still lists, and it lets agents search Falcon hosts. |
+| Falcon | **Hosts: Read** for host facts, and **Alerts: Read** for alert collection and the credential read. Hosts: Read is also optional for the Day 1 Report's counts of hosts CrowdStrike still lists, and it lets agents search Falcon hosts. Optionally **Vulnerabilities: Read**, with Spotlight, for KEV results (above). |
 
 For Falcon, that same API client is also the CrowdStrike tool server's credential: agents can call that server's other tools (for example `falcon_search_detects`, which the hunt resolver prefers), and each tool needs its own scope in CrowdStrike and is refused without it.
 

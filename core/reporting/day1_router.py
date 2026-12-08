@@ -114,7 +114,13 @@ class Day1Evidence(BaseModel):
     hosts: Optional[int] = None
     ransomware: Optional[int] = None
     covered: Optional[int] = None
+    # Records stored before #5918; later ones count every vendor's in set_aside.
     under_evaluation: Optional[int] = None
+    # Records the vendor set aside (#5918), hosts its sensor doesn't cover, and
+    # "unverified: not yet run against a real <vendor> tenant" until one has been.
+    set_aside: Optional[int] = None
+    uncovered: Optional[int] = None
+    unverified: Optional[str] = None
     # The KEV copy matched against: its release, how it arrived, its stale
     # text and how many entries it removed; and the source's last complete read.
     release: Optional[str] = None
@@ -415,7 +421,8 @@ class KevHost(BaseModel):
 class KevEntry(BaseModel):
     cve: str
     ransomware: bool
-    # "detected", or the vendor's own label (e.g. "under evaluation in Wazuh").
+    # "detected", or the vendor's own label for a record it set aside
+    # ("under evaluation in Wazuh", "suppressed in CrowdStrike").
     state: str
     hosts: List[KevHost]
 
@@ -425,6 +432,8 @@ class KevSourceList(BaseModel):
     label: str
     # Set instead of a list when the last complete read isn't served.
     not_checked: Optional[str] = None
+    # "unverified: not yet run against a real <vendor> tenant", until one has been.
+    unverified: Optional[str] = None
     refreshed_at: Optional[str] = None
     release: Optional[str] = None
     copy_notes: Optional[str] = None

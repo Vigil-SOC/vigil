@@ -39,17 +39,19 @@ function SourceList({ source }: { source: Source }) {
     <div className="d1-kev">
       <p className="d1-sub">{source.label}</p>
       {source.not_checked ? (
+        // The not-checked reason already carries the unverified label.
         <p className="d1-facts">{source.not_checked}</p>
       ) : (
         <>
+          {source.unverified && <p className="d1-facts">{source.unverified[0].toUpperCase() + source.unverified.slice(1)}.</p>}
           <p className="d1-facts">
             Current as of {source.refreshed_at ? reportStamp(source.refreshed_at) : 'its last complete read'}. {source.copy_notes}
           </p>
           <p className="d1-facts">
             {hosts(source.covered ?? 0)} covered.{' '}
             {source.uncovered == null
-              ? 'Hosts no sensor covers: not counted.'
-              : `${hosts(source.uncovered)} no sensor covers.`}
+              ? `Hosts not covered by ${source.label}'s sensor: not counted.`
+              : `${hosts(source.uncovered)} not covered by ${source.label}'s sensor.`}
           </p>
           {entries.length > 0 ? (
             <div className="d1-rows">

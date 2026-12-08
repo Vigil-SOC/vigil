@@ -421,8 +421,11 @@ const ESTATE_COUNTS: { key: keyof Evidence; label: string; one?: string }[] = [
   { key: 'entries', label: 'KEV entries', one: 'KEV entry' },
   { key: 'hosts', label: 'hosts carrying one', one: 'host carrying one' },
   { key: 'ransomware', label: 'used in ransomware campaigns' },
+  // A record stored before #5918 says under_evaluation; later ones set_aside.
   { key: 'under_evaluation', label: 'under evaluation in Wazuh' },
+  { key: 'set_aside', label: 'set aside by the vendor' },
   { key: 'covered', label: 'hosts covered', one: 'host covered' },
+  { key: 'uncovered', label: 'hosts not covered by its sensor', one: 'host not covered by its sensor' },
 ]
 
 function countParts(evidence: Evidence): string[] {
