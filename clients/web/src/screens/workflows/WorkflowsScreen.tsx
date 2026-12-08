@@ -15,6 +15,7 @@ import { HuntDetections } from './HuntDetections'
 import DescribeDialog from './DescribeDialog'
 import WorkflowReaderPane from './WorkflowReaderPane'
 import { AgentDrawer } from './AgentDrawer'
+import { AgentBuilder } from './AgentBuilder'
 import { SkillDeleteModal, SkillDrawer } from './SkillDrawer'
 import { SkillLibraryPanel } from './SkillLibraryPanel'
 import { SkillImportDialog } from './SkillImportDialog'
@@ -4239,9 +4240,17 @@ const ASSIGNMENT_NOTE = 'Workflow runs use the investigation assignment in Setti
 function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; onToggled: () => void; openChat: ConsoleScreenProps['openChat'] }) {
   const { rows, phase, error, reload } = feed
   const [editId, setEditId] = useOpenItem('agent', 'agents')
-  const [creating, setCreating] = useState<false | 'blank' | 'describe' | 'starter'>(false)
-  // a custom agent being copied: a new drawer opens on its manifest under a new id
-  const [copyOf, setCopyOf] = useState<string | null>(null)
+  // the builder opens from the address: ?agent=<id> a saved one, ?new=investigate or ?new=<custom id> to start
+  // from investigate or a copy, ?build=<description> as /build opens it
+  const [params, setParams] = useSearchParams()
+  const newFrom = editId ? null : params.get('new')
+  const build = editId || newFrom ? null : params.get('build')
+  const startNew = (from: string) => setParams({ tab: 'agents', new: from }, { replace: true })
+  // a create moves the address to the new id without reopening the builder
+  const adopted = useRef<{ id: string; key: string } | null>(null)
+  // one key for /build: a second one drafts into the open builder instead of replacing it
+  const want = editId ? `agent:${editId}` : newFrom ? `new:${newFrom}` : build !== null ? 'build' : null
+  const builderKey = adopted.current && adopted.current.id === editId ? adopted.current.key : want
   const [deleteAgent, setDeleteAgent] = useState<AgentTemplate | null>(null)
   const [runAgent, setRunAgent] = useState<AgentTemplate | null>(null)
   const navigate = useNavigate()
@@ -4272,15 +4281,13 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
           {phase === 'ready' ? `${builtins.length} built-in agent${builtins.length === 1 ? '' : 's'} plus your own, each a manifest.` : 'Built-in agents plus your own, each a manifest.'}
         </span>
         <button className="ag-btn" title="Refresh" aria-label="Refresh" onClick={reload}><Icon name="refresh" /></button>
-        <button className="ag-btn" onClick={() => setCreating('starter')}><Icon name="copy" /> Start from the investigation agent</button>
-        <button className="ag-btn" onClick={() => setCreating('describe')}><Icon name="sparkle" /> Describe a new agent</button>
-        <button className="ag-btn primary" onClick={() => setCreating('blank')}><Icon name="plus" /> New agent</button>
+        <button className="ag-btn primary" onClick={() => startNew('investigate')}><Icon name="copy" /> Start from the investigation agent</button>
       </div>
 
       {toggleErr && <div className="ag-err" role="alert">{toggleErr}</div>}
       {phase === 'loading' && <StateMsg><EmptyState loading compact icon="brain" title="Loading agents…" /></StateMsg>}
       {phase === 'error' && <StateMsg><EmptyState error icon="alert" title="Couldn’t load agents" body={error} primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} /></StateMsg>}
-      {phase === 'ready' && rows.length === 0 && <StateMsg><EmptyState icon="brain" title="No agents yet" body="Create a custom SOC agent or refresh to load built-in templates." primary={{ label: 'New agent', onClick: () => setCreating('blank'), icon: 'plus' }} secondary={{ label: 'Refresh', onClick: reload, icon: 'refresh' }} /></StateMsg>}
+      {phase === 'ready' && rows.length === 0 && <StateMsg><EmptyState icon="brain" title="No agents yet" body="Build a custom SOC agent or refresh to load built-in templates." primary={{ label: 'Start from the investigation agent', onClick: () => startNew('investigate'), icon: 'copy' }} secondary={{ label: 'Refresh', onClick: reload, icon: 'refresh' }} /></StateMsg>}
 
       {phase === 'ready' && rows.length > 0 && (
         <>
@@ -4292,7 +4299,7 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
               <span className="row-act">
                 <RunAgentButton agent={a} onRun={setRunAgent} />
                 <button title="Edit" aria-label={`Edit ${a.name}`} onClick={() => setEditId(a.handle)}><Icon name="edit" /></button>
-                <button title="Copy into a new agent" aria-label={`Copy ${a.name}`} onClick={() => { setEditId(null); setCopyOf(a.handle); setCreating('blank') }}><Icon name="copy" /></button>
+                <button title="Copy into a new agent" aria-label={`Copy ${a.name}`} onClick={() => startNew(a.handle)}><Icon name="copy" /></button>
                 <button title="Delete" aria-label={`Delete ${a.name}`} onClick={() => setDeleteAgent(a)}><Icon name="trash" /></button>
               </span>
             ) : (
@@ -4306,23 +4313,35 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
         </>
       )}
 
-      {(creating || editId) && (
+      {builtinOpen && editId && (
         <AgentDrawer
-          key={editId ?? `new:${creating}:${copyOf ?? ''}`}
+          key={editId}
           agentId={editId}
-          builtIn={builtinOpen}
-          describe={creating === 'describe'}
-          seedFrom={editId ? null : copyOf}
-          starter={!editId && creating === 'starter'}
+          onAsk={editOpen && (enabledNow[editOpen.handle] ?? editOpen.enabled) ? () => {
+            setEditId(null)
+            openChat(undefined, { agent: { id: editOpen.handle, name: editOpen.name } })
+          } : undefined}
+          onClose={() => setEditId(null)}
+        />
+      )}
+      {!builtinOpen && builderKey && (
+        <AgentBuilder
+          key={builderKey}
+          agentId={editId}
+          from={newFrom}
+          intent={build}
           toolChanges={rows.find((a) => a.handle === editId)?.toolChanges}
           // offered while the agent is on: chat refuses one that is off
           onAsk={editOpen && (enabledNow[editOpen.handle] ?? editOpen.enabled) ? () => {
             setEditId(null)
             openChat(undefined, { agent: { id: editOpen.handle, name: editOpen.name } })
           } : undefined}
-          onClose={() => { setEditId(null); setCreating(false); setCopyOf(null) }}
-          // the drawer stays open on what the save noted; the list reads the agent again
-          onSaved={reload}
+          onClose={() => { adopted.current = null; setEditId(null) }}
+          // the builder stays open on what the save noted; the list reads the agent again
+          onSaved={(id, created) => {
+            reload()
+            if (created && builderKey) { adopted.current = { id, key: builderKey }; setEditId(id) }
+          }}
         />
       )}
       {deleteAgent && <AgentDeleteModal agent={deleteAgent} onClose={() => setDeleteAgent(null)} onDeleted={() => { setDeleteAgent(null); reload() }} />}

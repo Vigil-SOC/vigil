@@ -37,6 +37,7 @@ RESERVED_COMMANDS = (
     "replay",
     "ask",
     "ticket",
+    "build",
     "hold",
     "isolate",
 )
