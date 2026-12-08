@@ -358,6 +358,10 @@ services:
     # no such image on a registry, and the pull's error would be noise.
     image: ${VIGIL_BACKEND_IMAGE:-vigil-backend:local}
     pull_policy: never
+    # Set by start.sh (prepare_backup_mounts) so backup-pre-upgrade, which
+    # `run backup` starts as a dependency, runs as the same user as the shot.
+    # Unset leaves the image's user.
+    user: ${VIGIL_BACKUP_RUN_USER:-}
     environment:
       HOME: /home/vigil
       POSTGRES_HOST: postgres
