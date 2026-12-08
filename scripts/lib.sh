@@ -1247,7 +1247,10 @@ prepare_backup_mounts() {
     export VIGIL_BACKUP_INVESTIGATIONS_DIR="$(cd "$investigations" && pwd)"
     mkdir -p "$upgrade"
     export VIGIL_UPGRADE_HOST_DIR="$(cd "$upgrade" && pwd)"
-    BACKUP_RUN_ARGS=(--user "$(backup_run_user)")
+    # Exported too: compose reads it for the backup services it starts as
+    # dependencies of a one-shot (backup-pre-upgrade), which --user does not reach.
+    export VIGIL_BACKUP_RUN_USER="$(backup_run_user)"
+    BACKUP_RUN_ARGS=(--user "$VIGIL_BACKUP_RUN_USER")
     if [ -f "$REPO_ROOT/.env" ]; then
         BACKUP_RUN_ARGS+=(-v "$REPO_ROOT/.env:/app/.env:$env_mode")
     fi
