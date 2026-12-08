@@ -17,10 +17,9 @@ name: Erasure nightly
 #
 # Only what the API needs runs: the backend (built from Dockerfile.backend and loaded
 # into kind), the chart's Postgres and Redis. No Medic, daemon, workers or Bifrost.
-# The RWX storage is the nfs-ganesha server-and-external provisioner (a pod that
-# serves NFS and carves a directory per claim); kind's node image ships the NFS
-# client (the "NFS client" step installs nfs-common on a node if one ever stops
-# shipping it). Not a pull request check: the epic (#4275) accepts none.
+# The RWX storage is the runner's own kernel NFS server, exported to the nodes;
+# kind's node image ships the NFS client (the "NFS client" step installs nfs-common
+# on a node if one ever stops shipping it). Not a pull request check: the epic (#4275) accepts none.
 
 on:
   schedule:
@@ -88,13 +87,32 @@ jobs:
             docker exec "$node" sh -c 'command -v mount.nfs'
           done
 
-      - name: NFS ReadWriteMany storage
+      # The runner's own kernel NFS server, exported to the kind nodes over the docker
+      # network. (The nfs-ganesha provisioner pod's mounts went to "Remote I/O error"
+      # soon after install, with no restart, OOM or kernel message to explain it.)
+      - name: NFS ReadWriteMany storage, the runner's kernel server
         run: |
-          helm repo add nfs-ganesha https://kubernetes-sigs.github.io/nfs-ganesha-server-and-external-provisioner/
-          helm repo update nfs-ganesha
-          helm install nfs nfs-ganesha/nfs-server-provisioner -n nfs --create-namespace \
-            --set storageClass.name=nfs --set 'storageClass.mountOptions[0]=vers=4.1' \
-            --wait --timeout 300s
+          sudo apt-get update -qq && sudo apt-get install -y -qq nfs-kernel-server
+          sudo mkdir -p /srv/vigil-state && sudo chown 1000:1000 /srv/vigil-state && sudo chmod 0770 /srv/vigil-state
+          subnet=$(docker network inspect kind -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' | tr ' ' '\n' | grep -v : | head -1)
+          server=$(docker network inspect kind -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' | tr ' ' '\n' | grep -v : | head -1)
+          echo "/srv/vigil-state $subnet(rw,sync,no_subtree_check,no_root_squash)" | sudo tee /etc/exports
+          sudo exportfs -ra
+          sudo systemctl restart nfs-server
+          kubectl create namespace durable
+          kubectl apply -f - <<EOF
+          apiVersion: v1
+          kind: PersistentVolume
+          metadata: {name: vigil-state}
+          spec:
+            capacity: {storage: 1Gi}
+            accessModes: [ReadWriteMany]
+            persistentVolumeReclaimPolicy: Retain
+            storageClassName: ""
+            claimRef: {namespace: durable, name: vigil-state}
+            mountOptions: [vers=4.1]
+            nfs: {server: $server, path: /srv/vigil-state}
+          EOF
 
       # The chart without its subcharts (all off here), as medic-tests/kind/e2e.sh does,
       # so no repo fetch is needed. Both releases install from this copy.
@@ -191,14 +209,14 @@ jobs:
       # volume and leave VIGIL_ERASURE_DIR unset.
       - name: Install Vigil on the shared claim
         run: |
-          kubectl create namespace durable
           kubectl apply -n durable -f - <<'EOF'
           apiVersion: v1
           kind: PersistentVolumeClaim
           metadata: {name: vigil-state}
           spec:
             accessModes: [ReadWriteMany]
-            storageClassName: nfs
+            storageClassName: ""
+            volumeName: vigil-state
             resources: {requests: {storage: 1Gi}}
           EOF
           kubectl -n durable wait --for=jsonpath='{.status.phase}'=Bound pvc/vigil-state --timeout=120s
