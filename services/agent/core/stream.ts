@@ -325,7 +325,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
       this.nudge = null;
       // One tail message: the record board, then whatever this call is asked.
       const board = (await this.cfg.board?.()) ?? "";
-      const joined = [board, said ?? ""].filter((part) => part !== "").join("\n\n");
+      const joined = [board, closing ? "" : this.turnsLeft(submit, prose), said ?? ""].filter((part) => part !== "").join("\n\n");
       const tail = joined === "" ? null : mask(joined);
       const messages = this.assembled(tail ?? "");
       if (this.lastFold > 0) yield { type: "folded", folded: this.lastFold, remaining: messages.length };
@@ -403,6 +403,16 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // still answers over what it gathered, and says the set was truncated.
     this.capped = true;
     return null;
+  }
+
+  // The budget, stated: a model that cannot see its turns cannot pace itself to them. Counted
+  // in the cap's own terms, this call included; the last ones are told to settle the record.
+  private turnsLeft(submit: boolean, prose: boolean): string {
+    const left = this.searches - this.turns;
+    const answered = submit || (prose && this.cfg.max_turns > 0);
+    const line = `Turn budget: ${left} ${answered ? "search " : ""}turn${left === 1 ? "" : "s"} left, this one included${answered ? ", then one turn for the final answer" : ""}.`;
+    if (left > 3) return line;
+    return `${line} Put what you need on the record now; ${answered ? "after the last of them" : "your last turn must be"} your final answer.`;
   }
 
   // The submit call as the answer when it holds to the schema. When it does not, the
@@ -582,6 +592,8 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // The ask and any correction are the transient tail: they belong to this
     // attempt, so they are re-rendered rather than written into the transcript.
     const refused = this.refusedSubmit;
+    // A run the cap stopped answers over its open record, and says what the cap left open.
+    const lead = this.capped && this.cfg.board !== undefined ? [(await this.cfg.board()), CAPPED_ASK].join("\n\n") : "";
     let tail = refused === null ? EMIT_ASK : corrected(refused.content, refused.reason, refused.parsed === undefined && cutOff(refused.content));
     // The schema is shown masked; the answer is still held to the schema as written.
     const shown = mask(schema);
@@ -599,7 +611,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
       let turn;
       try {
         // A rejected emission is quoted back in the tail, so the tail is masked each time it is shown.
-        const masked = mask(tail);
+        const masked = mask(lead === "" ? tail : `${lead}\n\n${tail}`);
         turn = yield* this.burn({ messages: this.assembled(masked), tools: [], emit: shown }, masked);
       } catch (error) {
         // A silent model is a gateway fault, not a transcript too big to answer: asking
@@ -852,6 +864,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
 }
 
 const EMIT_ASK = "Emit your answer now as JSON matching the schema.";
+const CAPPED_ASK = "You ran out of turns. In the answer's gaps, name any hypothesis still active and any open question on your record above: they were not settled.";
 
 // What an emission is told when it follows a failed one. The rejected body goes back as the
 // assistant turn it was, or the model is asked to correct something it cannot see. A cut-off

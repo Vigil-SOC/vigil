@@ -442,7 +442,8 @@ function concludeToolFor(ctx: PluginContext): RegisteredTool[] {
               return { ok: false, failure: { kind: "refused", detail: persistAsk(typeof said === "string" ? said : "", looked, null, CONCLUDE_TOOL) } };
             }
           }
-          const alternatives = alternativesAsk(guardFor(plugin, args), await ctx.harness.state.read(ctx.options.run_id));
+          const limit = (await ctx.options.hooks?.turns?.(ctx)) ?? plugin.max_turns ?? ctx.options.spec.runtime.max_turns;
+          const alternatives = alternativesAsk(guardFor(plugin, args), await ctx.harness.state.read(ctx.options.run_id), limit - ctx.turn());
           if (alternatives !== null) return { ok: false, failure: { kind: "refused", detail: alternatives } };
           return { ok: true, rows: [{ concluded: true }], rowCount: 1, capped: false, sourceSystem: "kernel" };
         },
@@ -458,16 +459,24 @@ function concludeToolFor(ctx: PluginContext): RegisteredTool[] {
 // than the reviewer finding them missing afterwards.
 const ALTERNATIVES_ASK = "put the other explanations on the record first";
 
-function alternativesAsk(guard: GuardSpec | undefined, events: readonly { kind: string; payload: unknown }[]): string | null {
+// `left` is the turns after this one. Meeting the ask takes two: the other readings proposed
+// (independent calls batch into one turn), then conclude again. With fewer, the conclude stands:
+// the guard and the reviewer hold a thin answer, and a refusal would spend the last turn.
+function alternativesAsk(guard: GuardSpec | undefined, events: readonly { kind: string; payload: unknown }[], left: number): string | null {
   const min = guard?.min_hypotheses;
   if (guard === undefined || min === undefined) return null;
   const held = claimCount(events);
   if (held >= min) return null;
-  if (callsIn(events).some((call) => call.tool === CONCLUDE_TOOL && call.result.includes(ALTERNATIVES_ASK))) return null;
-  return (
+  if (left < 2 || callsIn(events).some((call) => call.tool === CONCLUDE_TOOL && call.result.includes(ALTERNATIVES_ASK))) return null;
+  const opening =
     `Not yet: ${ALTERNATIVES_ASK}. The record holds ${held} claim${held === 1 ? "" : "s"}; ` +
     `an answer of ${guard.guarded.join(" or ")} needs at least ${min}, one of them the most likely ` +
-    "harmless explanation that fits what you saw. Put it on the record, look for what would confirm or " +
+    "harmless explanation that fits what you saw. ";
+  if (left === 2) {
+    return `${opening}You have 2 turns left, so shape this to fit: in your next turn, call the record tools together to propose the other explanations, and open a question for any you cannot check. Then conclude on the turn after.`;
+  }
+  return (
+    `${opening}You have ${left} turns left. Put it on the record, look for what would confirm or ` +
     "rule it out, link what you find, then conclude again. If nothing you can query settles it, open a question for it."
   );
 }
