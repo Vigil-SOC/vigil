@@ -41,7 +41,7 @@ _CALL_S = 300.0
 
 # Each device's latest onboarding state, over advanced hunting's 30 days.
 _LATEST = (
-    "DeviceInfo | where Timestamp > ago(30d) "
+    "DeviceInfo | where Timestamp > ago(30d) | where isnotempty(OnboardingStatus) "
     "| summarize arg_max(Timestamp, OnboardingStatus) by DeviceId"
 )
 _COUNT = (

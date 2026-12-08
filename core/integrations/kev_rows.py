@@ -53,7 +53,8 @@ def refused(vendor: str, status: int) -> str:
 
 def retry_after(headers: Mapping[str, str]) -> Optional[float]:
     """Seconds to wait from ``Retry-After`` or ``X-RateLimit-RetryAfter``; the
-    latter may be an epoch time (CrowdStrike's is). None when neither is usable."""
+    latter may be an epoch time (CrowdStrike's is). At least a second, so a
+    stated zero never retries at once. None when neither is usable."""
     raw = headers.get("Retry-After") or headers.get("X-RateLimit-RetryAfter")
     try:
         wait = float(raw) if raw is not None else None
@@ -63,4 +64,4 @@ def retry_after(headers: Mapping[str, str]) -> Optional[float]:
         return None
     if wait > 1e9:  # an epoch time, not a delay
         wait -= time.time()
-    return max(wait, 0.0)
+    return max(wait, 1.0)

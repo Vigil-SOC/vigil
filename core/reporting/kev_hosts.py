@@ -454,7 +454,12 @@ def produce(sources: Optional[list], health_failed: bool) -> list[dict[str, Any]
     if health_failed or sources is None:
         return [_check(_SETUP_ID, NOT_CHECKED, _UNREAD, {})]
     on = {row.get("source_id") for row in sources if row.get("switched_on")}
-    set_up = [source for source in SOURCES if source in on]
+    try:
+        # The refresh's own test too: a polled source's row ignores its MCP switch.
+        set_up = [source for source in SOURCES if source in on and _set_up(source)]
+    except Exception as exc:  # noqa: BLE001 - the report still completes
+        logger.error("day1 KEV sources not read: %s", type(exc).__name__)
+        return [_check(_SETUP_ID, NOT_CHECKED, _UNREAD, {})]
     if not set_up:
         return [_check(_SETUP_ID, NOT_CHECKED, NO_SOURCE, {})]
     out = []
@@ -509,7 +514,15 @@ def present(
                 {
                     "source": source,
                     "label": label,
-                    "not_checked": "not checked: KEV results could not be read",
+                    "not_checked": " ".join(
+                        filter(
+                            None,
+                            [
+                                "not checked: KEV results could not be read.",
+                                _UNVERIFIED.get(source),
+                            ],
+                        )
+                    ),
                     "unverified": _UNVERIFIED.get(source),
                 }
             )

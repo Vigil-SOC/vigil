@@ -110,11 +110,10 @@ def _pages(cs: CrowdStrikeService, fql: str, deadline: float):
 
 def _sensor(record: dict) -> bool:
     """A record on a host with a Falcon sensor. Spotlight marks the assets it
-    knows without one (unmanaged) by ``host_info.managed_by``."""
+    knows without one by ``host_info.managed_by``; only an explicit unmanaged
+    label or no agent id excludes a record, so an unknown label hides nothing."""
     managed_by = str((record.get("host_info") or {}).get("managed_by") or "")
-    return bool(record.get("aid")) and (
-        not managed_by or "sensor" in managed_by.lower()
-    )
+    return bool(record.get("aid")) and "unmanaged" not in managed_by.lower()
 
 
 def read(cves: list[str]) -> Rows | NotRead:
