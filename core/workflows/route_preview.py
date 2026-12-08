@@ -190,8 +190,9 @@ def preview_route(
     as on at the route's saved place in the order, or last when it has none.
 
     A ``custom-`` agent not yet saved is previewed when ``rules`` are sent: last,
-    able to run, ``as_if_saved`` true and no check notes. Its rules (and their
-    ``command``) are first refused as a save would refuse them, a 422."""
+    able to run, ``as_if_saved`` true and no check notes. Sent rules (and their
+    ``command``), saved agent or not, are first refused as a save would refuse
+    them, a 422."""
     if not isinstance(days, int) or not 1 <= days <= MAX_DAYS:
         raise PreviewRefused(422, f"days is 1 to {MAX_DAYS}")
     from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
@@ -208,15 +209,23 @@ def preview_route(
         )
         if not unsaved:
             agent_routes._stored_agent(session, agent_id)
-        if unsaved:
-            # Refused as a save of it would be: the rules as an off route, and the command.
+        if rules is not None:
+            # Refused as a save of it would be: the rules over the saved route
+            # (none when unsaved) as an off route, and the command.
+            base = {} if unsaved else (saved or {})
             checked = agent_routes.normalize(
-                {**rules, "agent_id": agent_id, "on": False}
+                {**base, **rules, "agent_id": agent_id, "on": False}
             )
             refused = agent_routes.refusals(checked)
-            clash = agent_routes.command_clash(checked, routes, session)
+            # As a save: only a changed command is checked for a clash.
+            clash = (
+                agent_routes.command_clash(checked, routes, session)
+                if checked["command"] != base.get("command")
+                else None
+            )
             if refused or clash:
                 raise PreviewRefused(422, (refused + [clash])[0])
+        if unsaved:
             saved = None  # a route left by a deleted agent of this id is not its
     if rules is None and saved is None:
         raise PreviewRefused(404, f"{agent_id} has no route and none was sent")

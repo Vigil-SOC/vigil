@@ -2,11 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '../../shared/icons'
 import { ConfirmDialog, OverlayPortal } from '../../shared/ui'
 import { TabStrip } from '../../shared/TabStrip'
-import { agentsApi, workflowApi } from '../../services/api'
+import { agentsApi, workflowApi, type AgentRoute } from '../../services/api'
 import { skillsApi, skillsManagedText, type ApiSkill } from '../../services/skillsApi'
 import type { ToolChange } from '../../data/appData'
 import { errMsg } from './runRead'
-import { RouteSection, Said, TryOnCase } from './AgentRoute'
+import { RoutePage, RoutePermission, RouteStep, Said, TryCompare } from './AgentRoute'
+import { draftOf, routeChanged, rulesOf, type RouteDraft } from './routeDraft'
 import {
   GUARD_LABELS, PREFIX, STARTER_BASE, asList, asMap, asText, blindSpotNote, brief, canClose, isGuardNote, labelOf,
   VIA_LABEL, linesGone, paragraphMarks, paragraphs, readText, same, withKey, withSubKey, words, type Doc,
@@ -192,7 +193,17 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
   const [catalog, setCatalog] = useState<CatalogTool[] | null>(null)
   const [skills, setSkills] = useState<ApiSkill[] | null>(null)
   const [commands, setCommands] = useState<{ builtin: string[]; agents: { name: string; agent_id: string }[] } | null>(null)
-  const [command, setCommand] = useState<string | null>(null)
+  // the saved route (undefined while it loads, null when there is none) and the Route step's rules as typed
+  const [route, setRoute] = useState<AgentRoute | null | undefined>(start.agentId ? undefined : null)
+  const [routeDraft, setRouteDraft] = useState<RouteDraft>(draftOf(null))
+  // the agent saved but its route did not: the server's reason, and a retry of the route alone
+  const [routeErr, setRouteErr] = useState<string | null>(null)
+  // a route read that failed for a reason other than "none": the route is left unsaved rather than guessed at
+  const [routeLoadErr, setRouteLoadErr] = useState<string | null>(null)
+  const routeDraftNow = useRef(routeDraft)
+  routeDraftNow.current = routeDraft
+  const command = route?.command ?? null
+  const routeDirty = route !== undefined && routeChanged(routeDraft, route)
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -211,7 +222,7 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
   const [draftErr, setDraftErr] = useState<string | null>(null)
   const [changed, setChanged] = useState<string[] | null>(null)
 
-  const dirty = text !== opened || (isCreate && phase === 'ready' && changed !== null)
+  const dirty = text !== opened || routeDirty || (isCreate && phase === 'ready' && changed !== null)
   const close = useCallback(() => (dirty ? setConfirmClose(true) : onClose()), [dirty, onClose])
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') close() }
@@ -232,7 +243,11 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
     }).catch(() => {})
     skillsApi.list().then((rows) => !cancelled && setSkills(rows)).catch(() => {})
     workflowApi.commands().then((r) => !cancelled && setCommands(r.data)).catch(() => {})
-    if (start.agentId) agentsApi.getRoute(start.agentId).then((r) => !cancelled && setCommand(r.data.command)).catch(() => {})
+    if (start.agentId) {
+      agentsApi.getRoute(start.agentId)
+        .then((r) => { if (!cancelled) { setRoute(r.data); setRouteDraft(draftOf(r.data)) } })
+        .catch((e) => { if (!cancelled) { if (e?.response?.status === 404) setRoute(null); else setRouteLoadErr(errMsg(e)) } })
+    }
     return () => { cancelled = true }
   }, [start])
 
@@ -333,10 +348,35 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
   }
 
   const target = openId ?? (id || PREFIX)
+  // A new route is saved off and an edit keeps its on/off: a save never turns anything on. The server gates the rest.
+  const saveRoute = async (aid: string) => {
+    const sent = routeDraft
+    try {
+      const r = await agentsApi.putRoute(aid, { ...rulesOf(sent, route), on: route?.on ?? false })
+      setRoute(r.data)
+      // rules typed while it saved stay, still marked unsaved
+      if (routeDraftNow.current === sent) setRouteDraft(draftOf(r.data))
+      setRouteErr(null)
+    } catch (e) {
+      setRouteErr(errMsg(e))
+    }
+  }
+  const retryRoute = async () => {
+    setBusy(true)
+    await saveRoute(openId!)
+    setBusy(false)
+  }
+  // the agent first, then its route; an edit that changes only the route leaves the agent's file as it is
   const save = async () => {
     const sent = text
     setBusy(true)
     setError(null)
+    setRouteErr(null)
+    if (!isCreate && sent === opened) {
+      await saveRoute(openId!)
+      setBusy(false)
+      return
+    }
     try {
       // a PUT replaces: a new agent must not land on an id that is taken
       if (isCreate) {
@@ -352,6 +392,7 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
       setSaved({ by: res.data.saved_by ?? null, via: res.data.saved_via ?? null })
       setCheck(null)
       if (textNow.current === sent) setSaveNotes(res.data.notes ?? [])
+      if (routeDirty) await saveRoute(res.data.id)
       onSaved(res.data.id, isCreate)
     } catch (e) {
       setError(errMsg(e))
@@ -452,17 +493,16 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
         <Part label="Slash command">
           {command
             ? <span className="vg-side-note"><span className="mono">/{command}</span> · <span className={commandMark?.ok ? 'vg-build-ok' : 'vg-build-no'}>{commandMark?.text ?? 'Checking…'}</span></span>
-            : <span className="vg-side-hint">None. A command is set on the route, over the API or MCP.</span>}
+            : <span className="vg-side-hint">None saved.</span>}
+          <span className="vg-side-hint">Set in the <button type="button" className="vg-side-link" onClick={() => setStep(1)}>Route step</button>, which checks it as you type.</span>
         </Part>
       </>
     )
-    if (n === 1) return (
-      <span className="vg-side-hint">
-        {isCreate
-          ? 'Which alerts it takes is set after the first save: its route shows in the summary then.'
-          : 'Its route, with the switches and a preview, is in the summary. The rules are set over the API or MCP.'}
-      </span>
-    )
+    if (n === 1) return route === undefined
+      ? routeLoadErr
+        ? <div className="vg-side-err">Couldn’t load the route, so it can’t be edited here: {routeLoadErr}</div>
+        : <span className="vg-side-hint">Loading the route…</span>
+      : <RouteStep agentId={openId ?? (id.startsWith(PREFIX) && id.length > PREFIX.length ? id : null)} draft={routeDraft} onDraft={setRouteDraft} saved={route} />
     if (n === 2) return (
       <>
         <Part label="Instructions" htmlFor="vg-b-system" mark={<Mark base={base} mine={doc.system} theirs={bdoc.system} />}>
@@ -626,7 +666,7 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
     )
     return (
       <>
-        <span className="vg-side-hint">The check is the one a save runs, shown word for word. Try it on a case is in the summary once it is saved.</span>
+        <span className="vg-side-hint">The check is the one a save runs, shown word for word.</span>
         {check === 'unavailable' && <div className="vg-side-err" role="alert">Couldn’t check: the agent service did not answer. Saving waits until the check can run; try again.</div>}
         {check && check !== 'unavailable' && (
           <div className="vg-side-card" aria-label="Check">
@@ -642,7 +682,15 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
           </div>
         )}
         {error && <div className="vg-side-err" role="alert">{error}</div>}
-        {!check && !saveNotes && !error && <span className="vg-side-hint">Check it, then save. {isCreate ? `It is saved at assist, recording ${base.id ?? STARTER_BASE} as its base.` : ''}</span>}
+        {routeErr && (
+          <div className="vg-side-card" aria-label="Route not saved">
+            <div className="vg-side-err" role="alert">The agent is saved; its route is not: {routeErr}</div>
+            <button type="button" className="vg-side-btn small line self-start" disabled={busy} onClick={retryRoute}>{busy ? 'Saving…' : 'Save the route again'}</button>
+          </div>
+        )}
+        {!check && !saveNotes && !error && <span className="vg-side-hint">Check it, then save. {isCreate ? `It is saved at assist, recording ${base.id ?? STARTER_BASE} as its base${routeDirty ? ', then its route, off' : ''}.` : ''}</span>}
+        {routeDirty && <RoutePermission saved={route} />}
+        <TryCompare manifest={text} />
       </>
     )
   }
@@ -676,8 +724,8 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
         </div>
       )}
       {!isCreate && openId!.startsWith(PREFIX)
-        ? <><RouteSection key={openId} agentId={openId!} /><TryOnCase manifest={text} /></>
-        : <span className="vg-side-hint">Its route and a try on a case come after the first save.</span>}
+        ? <RoutePage agentId={openId!} route={route} loadErr={routeLoadErr} onRoute={(r) => { setRoute(r); if (!routeDirty) setRouteDraft(draftOf(r)) }} onEdit={() => setStep(1)} />
+        : <span className="vg-side-hint">Its route’s switches and place in the order come after the first save.</span>}
     </div>
   )
 
@@ -752,7 +800,7 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
                   type="button"
                   className="vg-side-btn primary"
                   title={check === 'unavailable' ? 'The check can’t run, so it can’t be saved' : undefined}
-                  disabled={busy || check === 'unavailable' || (!isCreate && text === opened)}
+                  disabled={busy || check === 'unavailable' || (!isCreate && text === opened && !routeDirty)}
                   onClick={() => { setStep(5); save() }}
                 >
                   {busy ? (isCreate ? 'Creating…' : 'Saving…') : isCreate ? 'Create agent' : 'Save'}
