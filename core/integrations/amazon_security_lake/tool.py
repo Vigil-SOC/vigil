@@ -84,11 +84,12 @@ def _describe(found: lake.Discovery, allowed: Tuple[str, ...]) -> str:
         "limits it to [start, end) on its date partition and event time. Do not name "
         "Security Lake databases or tables directly. Only a single SELECT or WITH "
         "statement runs. Select cloud.region and cloud.account.uid to keep each row's "
-        "provenance. Every answer reports region, query_id, the range, bytes_scanned "
-        "and row_count; rows come back under ocsf_events. A region not allowed to "
-        "return rows answers with a pointer only (row count and bytes, no rows). A "
-        "query still running when the call ends keeps running: collect it with the "
-        "same region and its query_id.",
+        "provenance. Every answer reports region, query_id and the range; an allowed "
+        "region adds bytes_scanned and row_count, with rows under ocsf_events. A "
+        "region not allowed to return rows answers with the query id only: no rows, "
+        "count, outcome or failure reason. A query still running when the call ends "
+        "keeps running: collect it with the same region and its query_id (only "
+        "queries this server started can be collected).",
     ]
     if found.error:
         lines.append(f"Discovery could not read AWS at start ({found.error}).")

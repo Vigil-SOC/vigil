@@ -1,12 +1,13 @@
 """Read-only Triage queue. Nothing on this router writes."""
 
-from typing import Literal, Optional
+from typing import Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
 from core.auth.permissions import permission_gate
-from core.routing import Auth, RouterMeta
+from core.reporting.analytics_service import get_finding_calls
+from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from services.api.triage_read import triage_payload
 
 router = APIRouter()
@@ -43,3 +44,19 @@ def get_triage(
             range=range,
         )
     )
+
+
+@router.get("/triage/{finding_id}/calls")
+def get_triage_calls(
+    finding_id: str,
+    limit: int = Query(50, ge=1, le=200),
+    *,
+    db: UnitOfWorkSession,
+) -> Dict[str, Any]:
+    """Every model call triage made for one alert, newest first (#5906).
+
+    Read when a row is expanded, never by the poll. The facts of each call and its
+    error; never its input or reply. An attempt that never reached a model has no
+    row here and stays on the verdict as ``ai_triage_error``.
+    """
+    return get_finding_calls(db, finding_id, limit)

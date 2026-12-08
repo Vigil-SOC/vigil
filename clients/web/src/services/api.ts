@@ -2,6 +2,7 @@ import axios from 'axios'
 import type { SelectionDraft, SelectionView } from '../screens/settings/selectionForm'
 import { basePath } from '../config/basePath'
 import type { Schema } from './apiTypes'
+import type { RecordedCall } from '../screens/workflows/runRead'
 import type { operations } from './generated/schema'
 import { USER_ACTION_HEADER, justActed } from './userAction'
 import { endReasonOf, isMfaSetupRequired, reportMfaSetupRequired, reportSignInEnded } from './signInEnd'
@@ -3093,6 +3094,8 @@ export interface TriageQuery {
 
 export const triageApi = {
   get: (params: TriageQuery = {}) => api.get<TriagePayload>('/triage', { params }),
+  /** Every model call triage made for one alert, newest first. Read on expand, never polled. */
+  calls: (findingId: string) => api.get<{ calls: RecordedCall[] }>(`/triage/${encodeURIComponent(findingId)}/calls`),
 }
 
 export const bootstrapApi = {
