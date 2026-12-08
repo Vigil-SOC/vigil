@@ -1,8 +1,11 @@
-"""The KEV catalog's background pass (#5914): the opt-in daily download.
+"""The KEV catalog's background pass: the opt-in daily download (#5914), then
+the KEV results refresh (#5915).
 
 Runs on every replica; a transaction advisory lock held for the whole pass, and
 the last check read under it, make one replica fetch per interval. With the
-download switched off the pass returns before any network call.
+download switched off the pass returns before any network call. The refresh
+takes its own lock (``kev_hosts.LOCK``) and reads a source only when it is due,
+so one replica reads it per interval too.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from datetime import timedelta
 from sqlalchemy import text
 
 from core import kev
+from core.reporting import kev_hosts
 from core.storage.unit_of_work import unit_of_work
 
 logger = logging.getLogger(__name__)
@@ -43,3 +47,4 @@ def tick() -> None:
         # 0.9: a pass that ran a little early still counts for this interval.
         if kev.download_due(session, timedelta(seconds=INTERVAL_SECONDS * 0.9)):
             logger.info("KEV download: %s", kev.download(session))
+    kev_hosts.refresh(timedelta(seconds=INTERVAL_SECONDS))

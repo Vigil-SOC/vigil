@@ -110,6 +110,7 @@ const MODULE_TITLE: Record<string, string> = {
   settings: "Vigil's own settings",
   coverage: 'Detection coverage',
   estate: 'What CrowdStrike, Defender and Wazuh still list',
+  kev: 'Known-exploited vulnerabilities',
   deployment: 'Deployment Hardening',
   site: 'The declared site against what Wazuh, CrowdStrike and Defender list',
   'history.before': 'Your "before"',
@@ -138,6 +139,7 @@ const MODULE_PERMISSION: Record<string, string> = {
   settings: 'platform.read',
   coverage: 'detections.read',
   estate: 'integrations.read',
+  kev: 'integrations.read',
   site: 'platform.read',
   deployment: 'platform.write',
   'history.before': 'findings.read',
@@ -209,6 +211,15 @@ const ESTATE_TIP = {
     'A host last heard 7 days or more ago needs a person. Degraded protection the tool itself states fails. Zero of either passes. A tool that lists nothing is not checked.',
   limit:
     "Hidden without integrations.read. A read that cannot cover the list is not checked, and no partial count is kept. Not checked is never a pass.",
+}
+
+const KEV_TIP = {
+  source:
+    "The Wazuh indexer's vulnerability state (Wazuh 4.8 or a later 4.x), read daily and on every change of Vigil's KEV copy, matched against that copy",
+  calculation:
+    'Fails when a covered host carries an entry CISA marks Known for ransomware use. Passes when the last complete read finds none. Under evaluation in Wazuh is shown and not counted. Devices sharing a name count once.',
+  limit:
+    'Hidden without integrations.read. Totals only: no CVE and no host name. A read that failed, has not run, or is over 7 days old is not checked. Not checked is never a pass.',
 }
 
 const SITE_TIP = {
@@ -406,6 +417,11 @@ const ESTATE_COUNTS: { key: keyof Evidence; label: string; one?: string }[] = [
   { key: 'agrees', label: 'agree' },
   { key: 'differs', label: 'differ' },
   { key: 'not_stated', label: 'not stated' },
+  { key: 'entries', label: 'KEV entries', one: 'KEV entry' },
+  { key: 'hosts', label: 'hosts carrying one', one: 'host carrying one' },
+  { key: 'ransomware', label: 'used in ransomware campaigns' },
+  { key: 'under_evaluation', label: 'under evaluation in Wazuh' },
+  { key: 'covered', label: 'hosts covered', one: 'host covered' },
 ]
 
 function countParts(evidence: Evidence): string[] {
@@ -434,6 +450,8 @@ function storedLine(evidence: Evidence | null | undefined): string | null {
   }
   parts.push(...countParts(evidence))
   if (evidence.checked_at) parts.push(`Checked ${reportStamp(evidence.checked_at)}`)
+  if (evidence.refreshed_at) parts.push(`Read ${reportStamp(evidence.refreshed_at)}`)
+  if (evidence.release) parts.push(`KEV copy released ${evidence.release.slice(0, 10)}`)
   return parts.length > 0 ? parts.join(' · ') : null
 }
 
@@ -1762,6 +1780,7 @@ export default function ReportScreen() {
   const coverageChecks = checks.filter((check) => check.module === 'coverage')
   const estateChecks = checks.filter((check) => check.module === 'estate')
   const siteChecks = checks.filter((check) => check.module === 'site')
+  const kevChecks = checks.filter((check) => check.module === 'kev')
   const problems = visibilityChecks.filter((check) => check.outcome !== 'pass')
   const settled = visibilityChecks.filter(
     (check) => check.outcome === 'pass' && !check.id.startsWith('visibility.source.'),
@@ -1778,6 +1797,8 @@ export default function ReportScreen() {
   const showCoverage = coverageRan && !withheld.includes('coverage')
   const estateRan = (report?.modules ?? []).includes('estate')
   const showEstate = estateRan && !withheld.includes('estate')
+  const kevRan = (report?.modules ?? []).includes('kev')
+  const showKev = kevRan && !withheld.includes('kev')
   const siteRan = (report?.modules ?? []).includes('site')
   const showSite = siteRan && !withheld.includes('site')
   // Without platform.write the section is left out, with no "not included" card
@@ -2201,6 +2222,24 @@ export default function ReportScreen() {
             {estateChecks.length > 0 ? (
               <div className="d1-rows">
                 {estateChecks.map((check) => (
+                  <CheckRow key={check.id} check={check} comparedAt={comparedAt} />
+                ))}
+              </div>
+            ) : (
+              <p className="d1-quiet">Nothing to report in this section.</p>
+            )}
+          </section>
+        )}
+        {kevRan && withheld.includes('kev') && <Withheld id="kev" />}
+        {showKev && (
+          <section className="d1-card" aria-label={MODULE_TITLE.kev}>
+            <div className="d1-card-head">
+              <h2>{MODULE_TITLE.kev}</h2>
+              <InfoTip label="How known-exploited vulnerabilities are judged" align="start" {...KEV_TIP} />
+            </div>
+            {kevChecks.length > 0 ? (
+              <div className="d1-rows">
+                {kevChecks.map((check) => (
                   <CheckRow key={check.id} check={check} comparedAt={comparedAt} />
                 ))}
               </div>

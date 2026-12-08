@@ -18,7 +18,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core.auth.permissions import require_permission
-from core.reporting.checks import MODULES
+from core.reporting import kev_hosts
+from core.reporting.checks import KEV, MODULES
 from core.reporting.day1 import read_record, run_on_demand, status
 from core.reporting.enablement import (
     RECURRING_MAX_DAYS,
@@ -108,6 +109,19 @@ class Day1Evidence(BaseModel):
     also_applies: List[str] = Field(default_factory=list)
     # The rule the check applies, with its source, clause and date checked.
     rule: Optional[str] = None
+    # Known-exploited vulnerabilities (#5915): totals naming no CVE and no host.
+    entries: Optional[int] = None
+    hosts: Optional[int] = None
+    ransomware: Optional[int] = None
+    covered: Optional[int] = None
+    under_evaluation: Optional[int] = None
+    # The KEV copy matched against: its release, how it arrived, its stale
+    # text and how many entries it removed; and the source's last complete read.
+    release: Optional[str] = None
+    arrived: Optional[str] = None
+    stale: Optional[str] = None
+    removed: Optional[int] = None
+    refreshed_at: Optional[str] = None
 
 
 class Day1Comparison(BaseModel):
@@ -485,9 +499,16 @@ def set_day1_module(
     """Turn a report module on or off for the next run. The record stays as written."""
     if module_id not in MODULES:
         raise HTTPException(status_code=404, detail="Unknown report module.")
+    switched_on = body.enabled and module_id in disabled_module_ids()
     saved = set_module_enabled(module_id, body.enabled, str(user.user_id))
     if not saved:
         raise HTTPException(status_code=500, detail="Could not save the report module.")
+    if switched_on and module_id == KEV.id:
+        # Switching the KEV module on starts a refresh; the toggle doesn't wait for it.
+        try:
+            kev_hosts.request()
+        except Exception:  # noqa: BLE001 - the daily pass reads it anyway
+            logger.exception("KEV refresh could not be requested")
     return Day1Module(id=module_id, enabled=body.enabled)
 
 
