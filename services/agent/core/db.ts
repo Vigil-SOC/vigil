@@ -29,9 +29,10 @@ function postgresPassword(): string | undefined {
     why = `it could not be read (${(err as NodeJS.ErrnoException).code ?? err})`;
   }
   if (fromFile === "") {
-    throw new Error(
-      `POSTGRES_PASSWORD_FILE names ${file}, but ${why}. The value behind it is unset or empty in .env; ./start.sh creates it.`,
-    );
+    const fix = file.startsWith("/run/secrets/")
+      ? "On Compose, run ./start.sh secrets, export the lines it prints, then recreate the services that read it (docker compose up -d --force-recreate)."
+      : "./start.sh creates it and sets the database to match.";
+    throw new Error(`POSTGRES_PASSWORD_FILE names ${file}, but ${why}. ${fix}`);
   }
   return fromFile;
 }

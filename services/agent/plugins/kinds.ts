@@ -95,8 +95,8 @@ const REGISTERED: Partial<Record<RunKind, ArchEntry>> = {
     actions: ["EXAMINE", "CONCLUDE"],
     plugin: "investigate",
     // Either engine answers in the lead's shape, so the console needs no second view.
-    projection: (runId, events) =>
-      isAgentRun(events) ? investigateView(runId, events) : leadProjection(runId, events as readonly AgentEvent<LeadKinds>[]),
+    projection: (runId, events, options) =>
+      isAgentRun(events) ? investigateView(runId, events, options?.children) : leadProjection(runId, events as readonly AgentEvent<LeadKinds>[]),
   },
   // No actions: nothing emits one. A step ends when its agent answers, and the run
   // ends when the list does, so there is no verb for a model to choose or to halt on.

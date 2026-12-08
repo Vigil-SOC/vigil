@@ -2,9 +2,9 @@
 # the bottom of this file. Interpolating them here refuses `up`, `run` and
 # `config` on an unset or empty one before any container starts or logs in.
 x-database-passwords:
-  - ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is empty - run ./start.sh once (or ./start.sh secrets for released images)}
-  - ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is empty - run ./start.sh once (or ./start.sh secrets for released images)}
-  - ${POSTGRES_AGENT_PASSWORD:?POSTGRES_AGENT_PASSWORD is empty - run ./start.sh once (or ./start.sh secrets for released images)}
+  - ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is empty - run ./start.sh secrets and the export lines it prints, in this shell (./start.sh does this itself)}
+  - ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is empty - run ./start.sh secrets and the export lines it prints, in this shell (./start.sh does this itself)}
+  - ${POSTGRES_AGENT_PASSWORD:?POSTGRES_AGENT_PASSWORD is empty - run ./start.sh secrets and the export lines it prints, in this shell (./start.sh does this itself)}
 
 # Both agent processes run the same image against the same seam, so they take
 # the same environment; only the command and the port differ. Anchored here
@@ -251,6 +251,8 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
       BIFROST_URL: ${BIFROST_URL:-http://bifrost:8080}
+      # Watch run's "Open trace": the site's trace viewer, {run_id} filled per run.
+      VIGIL_TRACE_LINK: ${VIGIL_TRACE_LINK:-}
       # Settings > Kafka reads these (GET /api/kafka/config) and saves all of them,
       # so they match soc-daemon's. The SASL password and CA path stay off backend.
       KAFKA_ENABLED: ${KAFKA_ENABLED:-false}
@@ -1767,7 +1769,9 @@ volumes:
 # dc makes an empty placeholder for a missing one, which the gateway treats as
 # absent (a missing file would stop the container from starting).
 secrets:
-  # The database passwords, built from .env's values: the owner's for postgres,
+  # The database passwords, built from the values in this process's environment:
+  # dc (scripts/lib.sh) passes them from the owner-only files in ~/.vigil, and on
+  # bare Compose `./start.sh secrets` prints the lines that export them. The owner's for postgres,
   # upgrade and backup; vigil_app's and vigil_agent's for the app services and
   # upgrade. An unset or empty one stops `up` at x-database-passwords above.
   # After a password changes, `up -d --force-recreate` them (README); `restart`

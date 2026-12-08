@@ -55,6 +55,9 @@ export interface SpendPayload {
   outcome?: "ok" | "failed";
   error?: string;
   attempts?: ModelAttempt[];
+  // False when the provider died before reporting usage, so tokens are zeros nobody measured.
+  // Readers say "not reported" and leave the cost unknown; budgets fold cost_usd as written.
+  usage_reported?: false;
 }
 
 // One request of a model call. `empty` is a reply with nothing in it, asked again.

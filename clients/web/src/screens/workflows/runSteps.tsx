@@ -6,7 +6,7 @@ import { STOP_CAUSES, stopCauseOf } from '../../shared/stopCause'
 import { utcClock as hhmm } from '../../shared/utc'
 import {
   callFailure, callLine, exitCodeOf, fmtDuration, moveWord, shownStatus,
-  type CallFailure, type HuntView, type InvestigateDecisionView, type ModelAttempt, type ModelStatus, type RootCauseEntry, type WfRunDetail,
+  type CallFailure, type HuntView, type InvestigateDecisionView, type ModelAttempt, type ModelRow, type RootCauseEntry, type WfRunDetail,
 } from './runRead'
 import { Prose } from './WatchPanels'
 
@@ -23,8 +23,8 @@ export interface Step {
   at: string | null
   cost: number | null
   thoughtMs: number | null
-  /** The model call that produced the step; null where the record has none (root-cause, an older service). */
-  model: ModelStatus | null
+  /** The model calls before the step, every role's, one row each; empty where the record has none. */
+  models: ModelRow[]
   rationale: string
   calls: CallRow[] | null
   /** A root-cause entry draws its own body in place of the call trace and the model text. */
@@ -76,7 +76,7 @@ export function huntSteps(hunt: HuntView): Step[] {
     at: m.created_at ?? null,
     cost: m.cost_usd ?? null,
     thoughtMs: m.duration_ms ?? null,
-    model: m.model ?? null,
+    models: m.models ?? [],
     rationale: m.rationale,
     calls: tied
       ? calls.filter((c) => c.iteration === m.iteration)
@@ -94,7 +94,7 @@ export function investigateSteps(decisions: InvestigateDecisionView[]): Step[] {
     at: d.at ?? null,
     cost: d.cost_usd,
     thoughtMs: d.duration_ms ?? null,
-    model: d.model ?? null,
+    models: d.models ?? [],
     rationale: d.rationale,
     calls: d.calls.map((call) => {
       const rec = (typeof call === 'object' && call !== null ? call : {}) as { result?: unknown; duration_ms?: unknown }
@@ -109,6 +109,12 @@ export function investigateSteps(decisions: InvestigateDecisionView[]): Step[] {
   }))
 }
 
+/** What a step's model calls cost, where any was priced. */
+const pricedSum = (models: ModelRow[]): number | null => {
+  const priced = models.map((m) => m.cost_usd).filter((c): c is number => c !== null)
+  return priced.length === 0 ? null : priced.reduce((sum, c) => sum + c, 0)
+}
+
 /** One step per ledger entry. A failed search carries its failure on its one call, so markOf marks it. */
 export function rootCauseSteps(entries: RootCauseEntry[]): Step[] {
   return entries.map((entry, i) => ({
@@ -117,9 +123,9 @@ export function rootCauseSteps(entries: RootCauseEntry[]): Step[] {
     action: entry.kind === 'step' ? 'record' : entry.kind,
     worker: null,
     at: entry.recorded_at || null,
-    cost: null,
+    cost: pricedSum(entry.models ?? []),
     thoughtMs: null,
-    model: null,
+    models: entry.models ?? [],
     rationale: '',
     // a failed search with no kind recorded is the store answering with an error row
     calls: entry.kind === 'search'
@@ -236,24 +242,40 @@ export function CallLine({ call }: { call: CallRow }) {
 
 const attemptWord = (a: ModelAttempt) => a.outcome === 'ok' ? 'ok' : a.outcome === 'empty' ? 'empty reply' : a.status !== undefined ? String(a.status) : 'failed'
 
-/** The model call above the tool rows, in CallLine's look: how it ended, its time and tokens,
- *  each request when it took more than one, and the provider's words when it failed. */
-export function ModelLine({ model }: { model: ModelStatus }) {
-  if (model.outcome === 'unrecorded') return <span className="text-[12px] leading-[1.45] text-[var(--tx2)]">Model · no model status recorded</span>
+/** One model call above the tool rows, in CallLine's look: its role and model, how it ended, its time,
+ *  tokens (or that none were reported), each request when it took more than one, and the provider's
+ *  words when it failed. The cost only where `cost` is set: Watch run, never the chat dock. */
+export function ModelLine({ model, cost = false }: { model: ModelRow; cost?: boolean }) {
+  const who = <><span className="font-semibold">{model.role}</span><span className="font-mono text-[var(--tx2)]"> · {model.model_id}</span></>
+  if (model.outcome === 'unrecorded' || model.outcome === 'no_outcome') {
+    const cut = model.outcome === 'no_outcome'
+    return (
+      <span className="flex items-start gap-2 text-[12px] leading-[1.45] text-[var(--tx1)]">
+        <span className="inline-flex shrink-0 pt-0.5" style={{ color: cut ? 'var(--fair)' : 'var(--tx3)' }}><Icon name="alert" size={12} /></span>
+        <span className="min-w-0 break-words">
+          {who}
+          <span style={{ color: cut ? 'var(--fair)' : 'var(--tx2)' }}> · {cut ? 'no outcome recorded' : 'no model status recorded'}</span>
+        </span>
+      </span>
+    )
+  }
   const failed = model.outcome === 'failed'
   const color = failed ? 'var(--poor)' : 'var(--good)'
-  const tokens = model.tokens.input + model.tokens.output > 0 ? `${model.tokens.input.toLocaleString()} in · ${model.tokens.output.toLocaleString()} out tokens` : null
-  const meta = [model.calls > 1 ? `${model.calls} calls` : null, model.duration_ms === undefined ? null : fmtDuration(model.duration_ms), tokens]
+  const tokens = model.tokens === null ? 'tokens not reported' : `${model.tokens.input.toLocaleString()} in · ${model.tokens.output.toLocaleString()} out tokens`
+  const meta = [model.duration_ms === undefined ? null : fmtDuration(model.duration_ms), tokens]
   const attempts = model.attempts ?? []
   return (
     <span className="flex items-start gap-2 text-[12px] leading-[1.45] text-[var(--tx1)]">
       <span className="inline-flex shrink-0 pt-0.5" style={{ color }}><Icon name={failed ? 'close' : 'check'} size={12} /></span>
       <span className="min-w-0 break-words">
-        <span className="font-semibold">Model</span>
+        {who}
         <span style={{ color }}> · {failed ? 'failed' : 'ok'}</span>
         {meta.filter(Boolean).map((m) => <span key={m} className="text-[var(--tx2)]"> · {m}</span>)}
+        {cost && (
+          <span className="text-[var(--tx2)]"> · {model.tokens === null ? 'cost unknown' : <Cost usd={model.cost_usd} digits={4} />}</span>
+        )}
         {model.retries > 0 && (
-          <span className="text-[var(--fair)]"> · retried ×{model.retries} <span className="font-mono">({attempts.map(attemptWord).join(' → ')})</span></span>
+          <span className="text-[var(--fair)]"> · {attempts.length} attempts <span className="font-mono">({attempts.map(attemptWord).join(' → ')})</span></span>
         )}
         {failed && model.error && <span className="block font-mono text-[11px]" style={{ color }}>{model.error}</span>}
       </span>
@@ -304,13 +326,13 @@ export function callSummary(calls: CallRow[]): string | null {
   return parts.length > 0 ? parts.join(' · ') : null
 }
 
-export function Trace({ step, open, onToggle }: { step: Step; open: boolean; onToggle: () => void }) {
+export function Trace({ step, open, onToggle, cost = false }: { step: Step; open: boolean; onToggle: () => void; cost?: boolean }) {
   const n = step.calls?.length ?? 0
   // "Thought for Ns" when the record has the lead's time, else the call count; a step whose
   // calls were not all ok says so here, collapsed, rather than only in the call rows (#5711);
   // a step with only its model call still opens: the call that failed before any tool ran
   const summary = step.calls === null ? null : callSummary(step.calls)
-  const label = step.thoughtMs !== null ? `Thought for ${fmtDuration(step.thoughtMs)}` : n > 0 ? `${n} call${n === 1 ? '' : 's'}` : step.model ? 'Model call' : null
+  const label = step.thoughtMs !== null ? `Thought for ${fmtDuration(step.thoughtMs)}` : n > 0 ? `${n} call${n === 1 ? '' : 's'}` : step.models.length > 1 ? `${step.models.length} model calls` : step.models.length === 1 ? 'Model call' : null
   if (label === null) return null
   return (
     <>
@@ -325,7 +347,7 @@ export function Trace({ step, open, onToggle }: { step: Step; open: boolean; onT
       </button>
       {open && (
         <div className="flex flex-col gap-1.5 ml-1.5 py-0.5 pl-3 border-l border-[var(--ln1)]">
-          {step.model && <ModelLine model={step.model} />}
+          {step.models.map((m, at) => <ModelLine key={at} model={m} cost={cost} />)}
           {step.calls === null && <span className="text-[12px] text-[var(--tx2)]">Which calls followed isn’t recorded for this run.</span>}
           {step.calls?.length === 0 && <span className="text-[12px] text-[var(--tx2)]">No calls followed.</span>}
           {step.calls?.map((call, at) => <CallLine key={at} call={call} />)}
@@ -339,9 +361,10 @@ export function Words({ label, text }: { label: string; text: string }) {
   return <Prose label={label} text={text} className="text-[12px] leading-[1.4] text-[var(--tx1)]" />
 }
 
-export function StepCard({ step, i, mark, error, selected, open, onPick, onToggle, cardRef }: {
+/** `cost` shows dollar figures, Watch run's alone: no case surface, the chat dock included, shows one (#3287). */
+export function StepCard({ step, i, mark, error, selected, open, onPick, onToggle, cardRef, cost = false }: {
   step: Step; i: number; mark: Mark; error: string | null; selected: boolean; open: boolean
-  onPick: () => void; onToggle: () => void; cardRef: (el: HTMLDivElement | null) => void
+  onPick: () => void; onToggle: () => void; cardRef: (el: HTMLDivElement | null) => void; cost?: boolean
 }) {
   const time = hhmm(step.at)
   const shown = mark !== 'pending'
@@ -361,15 +384,16 @@ export function StepCard({ step, i, mark, error, selected, open, onPick, onToggl
           <span className="text-[12px] font-bold text-[var(--tx0)] shrink-0">{moveWord(step.action)}</span>
           {step.worker && <span className="font-mono text-[11px] text-[var(--tx2)] truncate min-w-0">{step.worker}</span>}
           <span className="ml-auto flex items-baseline gap-2 shrink-0 text-[11px] text-[var(--tx3)]">
-            {step.cost !== null && <Cost usd={step.cost} digits={3} />}
+            {cost && step.cost !== null && <Cost usd={step.cost} digits={3} />}
             {time && <span className="font-mono">{time}</span>}
           </span>
         </button>
         {shown && step.entry && <EntryBody entry={step.entry} call={step.calls?.[0]} />}
+        {shown && step.entry && step.models.map((m, at) => <ModelLine key={at} model={m} cost={cost} />)}
         {shown && !step.entry && mark === 'running' && step.calls?.length === 0 && (
           <span className="text-[12px] font-semibold text-[var(--tx2)]">Working on it…</span>
         )}
-        {shown && !step.entry && <Trace step={step} open={open} onToggle={onToggle} />}
+        {shown && !step.entry && <Trace step={step} open={open} onToggle={onToggle} cost={cost} />}
         {shown && !step.entry && (
           <>
             {/* the run's error can stand in for the rationale; it is never the model's words */}

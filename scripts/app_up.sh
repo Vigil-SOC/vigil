@@ -11,6 +11,8 @@ step() { echo "STEP $1 $2"; }
 
 step env start
 _CALLER_BIND_HOST="${BIND_HOST:-}"
+# Set aside before .env's replace them; named below when they differ from the files.
+stash_exported_postgres_passwords
 load_env
 [ -n "$_CALLER_BIND_HOST" ] && BIND_HOST="$_CALLER_BIND_HOST"
 export BIND_HOST="${BIND_HOST:-127.0.0.1}"
@@ -37,6 +39,13 @@ ensure_jwt_secret >&2 || { step env fail; exit 1; }
 ensure_bifrost_admin_password >&2
 # Host backend and workers inherit it; compose gives Redis the same value.
 ensure_redis_password >&2 || { step env fail; exit 1; }
+# Database passwords stay in their files (dc moves any left in .env there). The
+# API reads the owner's file; this script doesn't set the database to match, so
+# an exported value that differs is named and not used.
+ensure_postgres_passwords >&2 || { step env fail; exit 1; }
+note_exported_postgres_passwords differing
+POSTGRES_PASSWORD_FILE="$(vigil_state_dir)/postgres_password" || { step env fail; exit 1; }
+export POSTGRES_PASSWORD_FILE
 step env ok
 
 step docker start
@@ -100,6 +109,7 @@ if [ -n "$(pgrep -f 'uvicorn services.api.main:app')" ]; then
 else
     mkdir -p "$REPO_ROOT/logs"
     cd "$REPO_ROOT"
+    unset POSTGRES_PASSWORD POSTGRES_APP_PASSWORD POSTGRES_AGENT_PASSWORD
     rotate_log "$REPO_ROOT/logs/backend.log"
     # Fully detach the daemon: stdin from /dev/null and disown so this script
     # doesn't wait4() the backgrounded uvicorn and can return once it's healthy.

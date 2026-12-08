@@ -9,7 +9,7 @@
 # With --check, only the checks run: upgrade-oneshot.sh calls that before
 # core.upgrade logs in.
 secrets=/run/secrets
-fix="run ./start.sh once (or ./start.sh secrets for released images), then recreate the upgrade service"
+fix="run ./start.sh (or, on Compose, ./start.sh secrets and the export lines it prints), then recreate the upgrade service"
 
 # The secret's value trimmed at both ends, as Python's str.strip() reads it;
 # missing or empty is fatal.

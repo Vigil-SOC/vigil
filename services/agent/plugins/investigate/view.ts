@@ -1,4 +1,4 @@
-import { agentProjection, agentReplay, dispositionOf, failedTrailing, heldOf, modelCallsByTurn, modelStatusOf, type AgentProjection, type AgentReplay, type Held, type ModelCall, type ModelStatus } from "../../core/agent-view.js";
+import { agentProjection, agentReplay, dispositionOf, endedTrailing, heldOf, modelCallsByTurn, modelMs, modelRows, type AgentProjection, type AgentReplay, type ChildLedger, type Held, type ModelCall, type ModelRow } from "../../core/agent-view.js";
 import type { CallPayload, JoinKey } from "../../contracts/events.js";
 import { classOf, guideItems, recordOf, recordRows, type GuideItem, type RecordQuestion, type RecordStanding } from "../../core/record.js";
 import { callViews } from "../../core/call-view.js";
@@ -38,26 +38,28 @@ export interface InvestigateRecord {
   held: Held | null;
 }
 
-// A decision's model call: how long it took and how it went, absent where nothing was journaled.
-function modelled(calls: readonly ModelCall[]): { duration_ms?: number; model?: ModelStatus } {
-  const model = modelStatusOf(calls);
-  if (model === null) return {};
-  return { ...(model.duration_ms === undefined ? {} : { duration_ms: model.duration_ms }), model };
+// A decision's model calls, one row each, every role's: how long they took and how each went,
+// absent where nothing was journaled.
+function modelled(calls: readonly ModelCall[]): { duration_ms?: number; models?: ModelRow[] } {
+  if (calls.length === 0) return {};
+  const ms = modelMs(calls);
+  return { ...(ms === null ? {} : { duration_ms: ms }), models: modelRows(calls) };
 }
 
-// Per turn, what the concluding decision's model calls were, and a failed call that ended the
-// run with no call after it, which is drawn as a decision of its own.
-function modelsOf(events: readonly Envelope[], concluded: boolean) {
-  const { turns, trailing } = modelCallsByTurn(events);
+// Per turn, what the concluding decision's model calls were, and what trails the last turn of a
+// run that ended without concluding, which is drawn as a decision of its own.
+function modelsOf(events: readonly Envelope[], concluded: boolean, children: readonly ChildLedger[]) {
+  const { turns, trailing } = modelCallsByTurn(events, { children });
   const last = turns.get(Math.max(0, ...turns.keys())) ?? [];
+  const ended = endedTrailing(events, trailing);
   return {
     turns,
     conclusion: trailing.length > 0 ? trailing : last,
-    failed: !concluded && failedTrailing(events, trailing) !== null ? trailing : null,
+    failed: !concluded && ended.length > 0 ? ended : null,
   };
 }
 
-// The failed model call's own decision. No rationale: the provider's message is not the model's words.
+// The trailing model calls' own decision. No rationale: the provider's message is not the model's words.
 function failedDecision(calls: readonly ModelCall[]) {
   return { action: "MODEL_CALL", rationale: "", worker: null, ...modelled(calls) };
 }
@@ -65,11 +67,12 @@ function failedDecision(calls: readonly ModelCall[]) {
 export function investigateView(
   runId: string,
   events: readonly Envelope[],
+  children: readonly ChildLedger[] = [],
 ): LeadProjection & InvestigateRecord & { guide?: GuideItem[]; engine: "plugin"; kernel: AgentProjection } {
   const kernel = agentProjection(runId, events);
   const byTurn = groupByTurn(kernel.calls);
-  const models = modelsOf(events, kernel.conclusion !== null);
-  const decisions: { action: string; rationale: string; worker: null; duration_ms?: number; model?: ModelStatus }[] = [...byTurn.entries()].map(([turn, steps]) => ({
+  const models = modelsOf(events, kernel.conclusion !== null, children);
+  const decisions: { action: string; rationale: string; worker: null; duration_ms?: number; models?: ModelRow[] }[] = [...byTurn.entries()].map(([turn, steps]) => ({
     action: "EXAMINE",
     rationale: steps.find((one) => one.thought !== undefined)?.thought ?? "",
     worker: null,
@@ -170,9 +173,9 @@ function excerpt(result: string): string {
   return text.length > 240 ? `${text.slice(0, 240)}…` : text;
 }
 
-export function investigateKernelReplay(runId: string, events: readonly Envelope[]): InvestigateReplay & { engine: "plugin"; kernel: AgentReplay } {
+export function investigateKernelReplay(runId: string, events: readonly Envelope[], children: readonly ChildLedger[] = []): InvestigateReplay & { engine: "plugin"; kernel: AgentReplay } {
   const kernel = agentReplay(runId, events);
-  const models = modelsOf(events, kernel.conclusion !== null);
+  const models = modelsOf(events, kernel.conclusion !== null, children);
   const decisions: InvestigateReplay["decisions"] = kernel.turns.map((turn, index) => ({
     iteration: index + 1,
     at: turn.at,
@@ -197,7 +200,7 @@ export function investigateKernelReplay(runId: string, events: readonly Envelope
     });
   }
   if (models.failed !== null) {
-    const cost = models.failed.reduce((sum, one) => sum + (one.spend.cost_usd ?? 0), 0);
+    const cost = models.failed.reduce((sum, one) => sum + (one.spend?.cost_usd ?? 0), 0);
     decisions.push({ iteration: decisions.length + 1, at: models.failed.at(-1)?.at ?? "", ...failedDecision(models.failed), cost_usd: Number(cost.toFixed(6)), calls: [] });
   }
   return { run_id: runId, run_kind: "investigate", decisions, engine: "plugin", kernel };

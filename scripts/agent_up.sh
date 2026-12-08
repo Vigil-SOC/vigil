@@ -31,16 +31,17 @@ export POSTGRES_HOST="${POSTGRES_HOST:-localhost}"
 export POSTGRES_PORT="${POSTGRES_PORT:-5432}"
 export POSTGRES_DB="${POSTGRES_DB:-deeptempo_soc}"
 export POSTGRES_USER="${POSTGRES_USER:-vigil_agent}"
-# vigil_agent's password: the agent tables and nothing else. POSTGRES_PASSWORD in
-# .env is the owner password and POSTGRES_APP_PASSWORD vigil_app's; this process
-# takes neither.
-_agent_pw="${POSTGRES_AGENT_PASSWORD:-$(env_file_value POSTGRES_AGENT_PASSWORD)}"
-if [ -z "$_agent_pw" ]; then
-    echo "POSTGRES_AGENT_PASSWORD is unset in .env; run ./start.sh once, which sets it" >&2
+# vigil_agent's password (the agent tables and nothing else), read from its file
+# in the State Directory. No password value reaches these processes: this script
+# doesn't set the database to match, so an exported one is ignored and named.
+stash_exported_postgres_passwords
+note_exported_postgres_passwords
+_agent_pw_file="$(vigil_state_dir)/postgres_agent_password" || exit 1
+if [ ! -s "$_agent_pw_file" ] || [ ! -r "$_agent_pw_file" ]; then
+    echo "$_agent_pw_file is missing or empty; run ./start.sh once, which creates it and sets the database to match" >&2
     exit 1
 fi
-export POSTGRES_PASSWORD="$_agent_pw"
-unset POSTGRES_APP_PASSWORD
+export POSTGRES_PASSWORD_FILE="$_agent_pw_file"
 export REDIS_URL="${REDIS_URL:-redis://localhost:6379/0}"
 # Redis requires a password (a REDIS_PASSWORD in .env wins, as for the backend).
 # The agent reads it only alongside REDIS_HOST, so name the parts of a plain
