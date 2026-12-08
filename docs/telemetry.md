@@ -70,6 +70,13 @@ one applies.
 A run parked on an approval resumes as a second job, hours later: it gets its
 own `invoke_agent` span in its own trace. `vigil.run_id` ties the two together.
 
+A run job that leaves its run ended `failed` marks its `invoke_agent` span as an
+error, even when nothing threw, with `vigil.run.outcome` and, when a model call
+stopped the run, `vigil.run.stop_cause`. Each limiter retry of a model call is a
+`retry` event on its `chat` span, with `vigil.retry.attempt`,
+`vigil.retry.backoff_ms`, `http.response.status_code` (when the provider gave
+one) and `error.message`.
+
 The code-made searches of a root-cause trace (`root_cause` runs) go through the
 same `execute_tool` span but carry no `gen_ai.tool.call.id`: they are journaled
 after the call, under an id minted there.
@@ -142,6 +149,24 @@ Outside Vigil, W3C trace context is the join key:
 - The model gateway receives `traceparent` as an HTTP header on each model
   call, from the `chat` span. Whether it keeps it depends on the gateway: no
   vendor-specific header is sent.
+
+### Opening a run's traces from Watch run
+
+`VIGIL_TRACE_LINK` names the site's own trace viewer: a URL with `{run_id}`
+where a run's id goes. The backend fills it in on the run read Watch run makes,
+and Watch run then shows "Open trace" beside the run. Empty (the default), no
+link shows. Any viewer that can search by a span attribute works; Vigil has no
+code for any one of them. For the bundled Jaeger
+(`docker compose --profile observability`):
+
+```
+VIGIL_TRACE_LINK=http://localhost:16686/search?service=vigil-agent-worker&lookback=2d&tags=%7B%22vigil.run_id%22%3A%22{run_id}%22%7D
+```
+
+Jaeger's search needs a time range in the URL, which `lookback` gives it. The link opens whatever the viewer still holds. A run made with export off has
+no traces, and the bundled Jaeger keeps traces in memory, so a restart or an
+older run finds nothing; Watch run says so beside the link. Compose passes the
+variable to the backend; Helm sets it under `config.VIGIL_TRACE_LINK`.
 
 The JSON log lines of the Python processes carry `trace_id` and `span_id` of the
 span active when they were written.

@@ -433,6 +433,9 @@ class Settings(BaseSettings):
     # Ingestion / webhooks
     darktrace_enabled: bool = False
     darktrace_url: str = ""
+    # The site's trace viewer, with {run_id} where a run's id goes (VIGIL_TRACE_LINK).
+    # Empty: Watch run offers no "Open trace".
+    vigil_trace_link: str = ""
     darktrace_max_body_kb: int = 1024
     cloudy_ingestion_enabled: bool = False
     cloudy_webhook_max_body_kb: int = 1024

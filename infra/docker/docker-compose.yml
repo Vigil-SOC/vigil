@@ -251,6 +251,8 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
       BIFROST_URL: ${BIFROST_URL:-http://bifrost:8080}
+      # Watch run's "Open trace": the site's trace viewer, {run_id} filled per run.
+      VIGIL_TRACE_LINK: ${VIGIL_TRACE_LINK:-}
       # Settings > Kafka reads these (GET /api/kafka/config) and saves all of them,
       # so they match soc-daemon's. The SASL password and CA path stay off backend.
       KAFKA_ENABLED: ${KAFKA_ENABLED:-false}

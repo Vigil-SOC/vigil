@@ -1,3 +1,4 @@
+import { trace } from "@opentelemetry/api";
 import pLimit from "p-limit";
 import { ZERO_TOKENS } from "../contracts/budget.js";
 import { errorFields, logger } from "./log.js";
@@ -172,6 +173,13 @@ export class Limiter {
         }
         const backoff = Math.min(retryAfterMs(error) ?? 2 ** attempt * 500, MAX_BACKOFF_MS);
         log.warn("model call failed, retrying", { status, attempt: attempt + 1, attempts: this.attempts, backoff_ms: backoff, ...errorFields(error) });
+        // On the call's own span (wire.ts opens it around this), so a trace shows every request.
+        trace.getActiveSpan()?.addEvent("retry", {
+          "vigil.retry.attempt": attempt + 1,
+          "vigil.retry.backoff_ms": backoff,
+          ...(status === undefined ? {} : { "http.response.status_code": status }),
+          "error.message": (error instanceof Error ? error.message : String(error)).slice(0, 500),
+        });
         await sleep(Math.min(backoff + Math.random() * 250, MAX_BACKOFF_MS), signal);
       }
     }

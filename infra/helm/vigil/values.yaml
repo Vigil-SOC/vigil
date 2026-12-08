@@ -1158,6 +1158,9 @@ config:
   # Agent-layer spans carry prompts, responses and tool I/O only when this is on.
   # They hold customer logs and IOCs, so leave it off outside development.
   VIGIL_OTEL_CAPTURE_CONTENT: "false"
+  # The site's trace viewer, with {run_id} where a run's id goes. Set, Watch run
+  # shows "Open trace" for each run. Empty shows nothing.
+  VIGIL_TRACE_LINK: ""
 
   # Kafka — disabled by default
   KAFKA_ENABLED: "false"

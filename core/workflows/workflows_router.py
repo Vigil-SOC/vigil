@@ -4,6 +4,7 @@ import logging
 import re
 from contextlib import suppress
 from typing import Annotated, Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 from fastapi import (
     APIRouter,
@@ -27,6 +28,7 @@ from core.agents.run_limits import (
 from core.auth import tool_principal
 from core.auth.current_user import get_current_user
 from core.auth.permissions import RUN_CONTENT_GATES, permission_gate
+from core.config import get_settings
 from core.deps import (
     provide_approvals,
     provide_custom_workflows,
@@ -756,6 +758,11 @@ async def get_workflow_run(
         row["hunt"] = folded
     else:
         row["projection"] = folded
+    # The site's trace viewer at this run's traces, when the site names one.
+    link = get_settings().vigil_trace_link.strip()
+    row["trace_link"] = (
+        link.replace("{run_id}", quote(run_id, safe="")) if link else None
+    )
     return row
 
 

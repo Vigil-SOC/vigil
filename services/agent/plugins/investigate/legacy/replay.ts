@@ -1,5 +1,5 @@
 import type { DispatchPayload } from "../../../contracts/events.js";
-import type { ModelStatus } from "../../../core/agent-view.js";
+import type { ModelRow } from "../../../core/agent-view.js";
 import type { DecisionPayload } from "./vocabulary.js";
 
 // What an investigate run decided, and the calls that followed each decision.
@@ -20,8 +20,8 @@ export interface InvestigateDecision {
   cost_usd: number;
   // Wall time of the lead's model turn; omitted when the ledger did not record it.
   duration_ms?: number;
-  // The model call that asked for the decision; a kernel run's alone (#5712).
-  model?: ModelStatus;
+  // The model calls before the decision, every role's, one row each; a kernel run's alone (#5712).
+  models?: ModelRow[];
   calls: unknown[];
 }
 
