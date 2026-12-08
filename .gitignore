@@ -9,6 +9,8 @@ node_modules/
 # Distribution / packaging
 .Python
 build/
+# The Claude Code plugin's /vigil-soc:build skill, not a build output.
+!clients/claude-code/skills/build/
 develop-eggs/
 dist/
 downloads/
