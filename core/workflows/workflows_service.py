@@ -389,6 +389,7 @@ def _agent_run_definition(workflow_id: str) -> Optional[WorkflowDefinition]:
             agent.description or f"Runs {agent.name} on one alert or case.",
             agent.manifest,
             list(agent.recommended_tools),
+            agent.version,
         )
     return WorkflowDefinition(
         workflow_id=workflow_id,
@@ -415,10 +416,16 @@ def _agent_run_definition(workflow_id: str) -> Optional[WorkflowDefinition]:
 
 
 def _operator_definition(
-    workflow_id: str, name: str, description: str, manifest: str, needs: List[str]
+    workflow_id: str,
+    name: str,
+    description: str,
+    manifest: str,
+    needs: List[str],
+    version: Optional[int] = None,
 ) -> WorkflowDefinition:
     """An operator manifest run as investigate: its conclusion reaches the case
-    through the same bridge the built-in's does."""
+    through the same bridge the built-in's does. ``version`` is the saved
+    agent's, which its run records."""
     return WorkflowDefinition(
         workflow_id=workflow_id,
         file_path=None,
@@ -430,6 +437,7 @@ def _operator_definition(
             "needs": needs,
         },
         body="",
+        version=version,
     )
 
 
@@ -448,6 +456,8 @@ def _trial_definition(workflow_id: str, manifest: str) -> WorkflowDefinition:
         manifest_needs(doc),
     )
     definition.metadata["try"] = True
+    # An unsaved file has no version: the run records none, not the default 1.
+    definition.version = None
     return definition
 
 

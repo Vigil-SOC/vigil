@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from sqlalchemy import text as sql
+from sqlalchemy import func
 
 from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
 from core.agents.operator_manifest import (
@@ -16,11 +16,10 @@ from core.agents.operator_manifest import (
     manifest_needs,
     read_manifest,
 )
-from core.audit import trail
 from core.auth import principals
 from core.storage.config_service import write_config_audit
 from core.storage.connection import get_db_manager
-from core.storage.models import ConfigAuditLog, CustomAgent, User
+from core.storage.models import CustomAgent, CustomAgentVersion, User
 
 logger = logging.getLogger(__name__)
 
@@ -99,55 +98,43 @@ def _first_free(source: str, claim: Callable[[str], bool]) -> Optional[str]:
     return None
 
 
-# Who saved each agent last and from where, from its newest custom_agent entry.
-# An entry written before saves carried their source has no via.
-def _saved(
+# Who saved each agent's current version and from where, by id. A version the
+# upgrade could not attribute has no saver, and is left out.
+def _savers(
     session: Any, agent_ids: Iterable[str]
 ) -> Dict[str, Tuple[str, Optional[str]]]:
     ids = list(agent_ids)
     if not ids:
         return {}
-    if trail.in_use(session):
-        # Per id, newest first down the seq key, stopping at its latest entry.
-        rows = session.execute(
-            sql(
-                "SELECT k.id, t.actor, t.via FROM unnest(CAST(:ids AS text[])) AS k(id)"
-                " CROSS JOIN LATERAL (SELECT payload->>'actor' AS actor,"
-                " payload->>'via' AS via FROM public.audit_trail"
-                " WHERE payload->>'action' = 'config.change'"
-                " AND payload->>'config_type' = 'custom_agent'"
-                " AND payload->>'config_key' = k.id"
-                " ORDER BY seq DESC LIMIT 1) AS t"
-            ),
-            {"ids": ids},
-        ).all()
-        latest = {key: (actor, via) for key, actor, via in rows}
-    else:
-        latest = {}
-        for row in (
-            session.query(ConfigAuditLog)
-            .filter(
-                ConfigAuditLog.config_type == "custom_agent",
-                ConfigAuditLog.config_key.in_(ids),
-            )
-            .order_by(ConfigAuditLog.id.desc())
-        ):
-            reason = row.change_reason or ""
-            via = reason[4:] if reason.startswith("via ") else None
-            latest.setdefault(row.config_key, (row.changed_by, via))
-    actors = {actor for actor, _ in latest.values() if actor}
-    names = (
-        dict(
-            session.query(User.user_id, User.username).filter(User.user_id.in_(actors))
+    rows = (
+        session.query(
+            CustomAgentVersion.agent_id,
+            CustomAgentVersion.saved_by,
+            CustomAgentVersion.saved_via,
         )
-        if actors
-        else {}
+        .join(
+            CustomAgent,
+            (CustomAgent.id == CustomAgentVersion.agent_id)
+            & (CustomAgent.version == CustomAgentVersion.version),
+        )
+        .filter(CustomAgentVersion.agent_id.in_(ids))
+        .all()
     )
+    names = _names(session, {by for _, by, _ in rows if by})
     return {
-        key: (names.get(actor, actor), via if via in VIAS else None)
-        for key, (actor, via) in latest.items()
-        if actor
+        key: (names.get(by, by), via if via in VIAS else None)
+        for key, by, via in rows
+        if by
     }
+
+
+def _names(session: Any, user_ids: Iterable[str]) -> Dict[str, str]:
+    ids = set(user_ids)
+    if not ids:
+        return {}
+    return dict(
+        session.query(User.user_id, User.username).filter(User.user_id.in_(ids))
+    )
 
 
 class CustomAgentService:
@@ -157,7 +144,7 @@ class CustomAgentService:
         db_manager = get_db_manager()
         with db_manager.session_scope() as session:
             rows = session.query(CustomAgent).order_by(CustomAgent.id).all()
-            saved = _saved(session, [row.id for row in rows])
+            saved = _savers(session, [row.id for row in rows])
             return [_manifest_row(row, saved.get(row.id)) for row in rows]
 
     def get_manifest(self, agent_id: str) -> Optional[Dict[str, Any]]:
@@ -166,7 +153,29 @@ class CustomAgentService:
             row = session.get(CustomAgent, agent_id)
             if row is None:
                 return None
-            return _manifest_row(row, _saved(session, [agent_id]).get(agent_id))
+            return _manifest_row(row, _savers(session, [agent_id]).get(agent_id))
+
+    def list_versions(self, agent_id: str) -> List[Dict[str, Any]]:
+        """Every version of ``agent_id``, newest first, without files; a deleted
+        agent's too. Empty when it has none."""
+        with get_db_manager().session_scope() as session:
+            rows = (
+                session.query(CustomAgentVersion)
+                .filter(CustomAgentVersion.agent_id == agent_id)
+                .order_by(CustomAgentVersion.version.desc())
+                .all()
+            )
+            names = _names(session, {row.saved_by for row in rows if row.saved_by})
+            return [_version_row(row, names) for row in rows]
+
+    def get_version(self, agent_id: str, number: int) -> Optional[Dict[str, Any]]:
+        """One version of ``agent_id`` with its exact file; None when absent."""
+        with get_db_manager().session_scope() as session:
+            row = session.get(CustomAgentVersion, (agent_id, number))
+            if row is None:
+                return None
+            names = _names(session, [row.saved_by] if row.saved_by else [])
+            return {**_version_row(row, names), "manifest": row.manifest}
 
     def check_manifest(
         self, text: str, registry: Any = None, user_id: Optional[str] = None
@@ -244,7 +253,7 @@ class CustomAgentService:
                 raise StaleEdit(f"{agent_id} was deleted after you opened it.")
             if not created and opened is not None:
                 if agent.updated_at != _naive_utc(opened):
-                    who = _saved(session, [agent_id]).get(agent_id)
+                    who = _savers(session, [agent_id]).get(agent_id)
                     when = agent.updated_at.isoformat(timespec="seconds") + "Z"
                     by = f" by {who[0]}" + (f" ({who[1]})" if who[1] else "")
                     raise StaleEdit(
@@ -252,6 +261,20 @@ class CustomAgentService:
                         "you opened it. Reopen it to see that change, then save again."
                     )
             before = None if created else agent.manifest
+            # The same file again writes nothing: no version, no audit entry, no new updated_at.
+            if before == text:
+                return (
+                    _manifest_row(agent, _savers(session, [agent_id]).get(agent_id)),
+                    False,
+                )
+            # Past the highest number ever stored for this id, so a re-save after
+            # a delete keeps counting. Two creates of one id collide on the key.
+            number = (
+                session.query(func.max(CustomAgentVersion.version))
+                .filter(CustomAgentVersion.agent_id == agent_id)
+                .scalar()
+                or 0
+            ) + 1
             if created:
                 # First, before any insert or trail append: the ceiling row is
                 # locked before the trail, the order every ceiling write takes.
@@ -272,10 +295,23 @@ class CustomAgentService:
                 changed_by,
                 via,
             )
+            agent.version = number
             session.flush()
-            # A trigger sets updated_at on update; return what is stored, the token a later save sends.
+            # A trigger sets updated_at on update; return what is stored, the token
+            # a later save sends, and the version's save time, so it names this one.
             session.refresh(agent, ["updated_at"])
-            saved = _saved(session, [agent_id]).get(agent_id)
+            session.add(
+                CustomAgentVersion(
+                    agent_id=agent_id,
+                    version=agent.version,
+                    manifest=text,
+                    saved_at=agent.updated_at,
+                    saved_by=changed_by,
+                    saved_via=via,
+                )
+            )
+            session.flush()
+            saved = _savers(session, [agent_id]).get(agent_id)
             return _manifest_row(agent, saved), created
 
     def starter_manifest(self) -> Dict[str, str]:
@@ -397,4 +433,15 @@ def _manifest_row(
         "saved_via": saved[1] if saved else None,
         "created_at": row.created_at,
         "updated_at": row.updated_at,
+        "version": row.version,
+    }
+
+
+def _version_row(row: CustomAgentVersion, names: Dict[str, str]) -> Dict[str, Any]:
+    return {
+        "agent_id": row.agent_id,
+        "version": row.version,
+        "saved_at": row.saved_at,
+        "saved_by": names.get(row.saved_by, row.saved_by) if row.saved_by else None,
+        "saved_via": row.saved_via if row.saved_via in VIAS else None,
     }

@@ -14,6 +14,8 @@ export interface CaseInvestigationRef {
   status: string
   workflow_id: string
   workflow_name?: string | null
+  /** The version the run recorded; null when it recorded none. */
+  workflow_version?: number | null
   run_id: string
   live: boolean
   cost_usd: number
@@ -218,6 +220,7 @@ function asInvestigations(raw: unknown): CaseInvestigationRef[] {
       status: typeof o.status === 'string' ? o.status : '',
       workflow_id: typeof o.workflow_id === 'string' ? o.workflow_id : '',
       workflow_name: typeof o.workflow_name === 'string' ? o.workflow_name : null,
+      workflow_version: typeof o.workflow_version === 'number' ? o.workflow_version : null,
       run_id: o.run_id,
       live: o.live === true,
       cost_usd: typeof o.cost_usd === 'number' ? o.cost_usd : 0,

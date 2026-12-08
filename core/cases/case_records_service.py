@@ -216,7 +216,9 @@ def list_case_runs(session: Session, case_id: str) -> List[WorkflowRun]:
 
 def list_run_facts(session: Session, run_ids: Sequence[str]) -> Dict[str, dict]:
     """What each run's report stands on, in one query: ``outcome``, ``capped``,
-    ``citation_count``, ``grounded``. A null column is left out; so is a run with none.
+    ``citation_count``, ``grounded``, and the ``workflow_version`` it ran, so an
+    investigation's ref carries its run's. A null column is left out; so is a run
+    with none.
     """
     if not run_ids:
         return {}
@@ -226,8 +228,9 @@ def list_run_facts(session: Session, run_ids: Sequence[str]) -> Dict[str, dict]:
         WorkflowRun.capped,
         WorkflowRun.citation_count,
         WorkflowRun.grounded,
+        WorkflowRun.workflow_version,
     ).filter(WorkflowRun.run_id.in_(run_ids))
-    keys = ("outcome", "capped", "citation_count", "grounded")
+    keys = ("outcome", "capped", "citation_count", "grounded", "workflow_version")
     facts = {
         run_id: {key: value for key, value in zip(keys, values) if value is not None}
         for run_id, *values in rows

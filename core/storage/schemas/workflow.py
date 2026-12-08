@@ -90,6 +90,7 @@ class CustomAgentSchema(ORMSchema):
     created_by: Optional[str] = None
     created_at: OptDateTime = None
     updated_at: OptDateTime = None
+    version: Optional[int] = None
 
 
 class ApprovalActionSchema(ORMSchema):

@@ -46,6 +46,8 @@ ROUTER_META = RouterMeta(
 
 # A saved manifest's prompt and grants are loaded into runs.
 _SETTINGS_WRITE = [permission_gate("automation.write")]
+# Versioned, not frozen: the contract snapshot skips x-vigil-beta.
+_BETA = {"openapi_extra": {"x-vigil-beta": True}}
 
 service = CustomAgentService()
 
@@ -76,6 +78,29 @@ class AgentManifestResponse(BaseModel):
     saved_via: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+    # The current version's number; GET /{agent_id}/versions lists them all.
+    version: Optional[int] = None
+
+
+class AgentVersionResponse(BaseModel):
+    agent_id: str
+    version: int
+    # The agent's updated_at when this version was saved.
+    saved_at: datetime
+    # Who saved it and from where (console, api, mcp); null when not recorded.
+    saved_by: Optional[str] = None
+    saved_via: Optional[str] = None
+
+
+class AgentVersionListResponse(BaseModel):
+    # Newest first, without files.
+    versions: List[AgentVersionResponse] = Field(default_factory=list)
+    count: int
+
+
+class AgentVersionFileResponse(AgentVersionResponse):
+    # The file as it was saved, byte for byte.
+    manifest: str
 
 
 class AgentManifestSaveResponse(AgentManifestResponse):
@@ -103,6 +128,37 @@ def get_agent(agent_id: str):
     row = service.get_manifest(agent_id)
     if row is None:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
+    return row
+
+
+@router.get(
+    "/{agent_id}/versions",
+    response_model=AgentVersionListResponse,
+    openapi_extra=_BETA["openapi_extra"],
+)
+def list_agent_versions(agent_id: str):
+    """Every saved version of the agent, newest first, without files; a deleted
+    agent's too. 404 only when it has none. Beta."""
+    versions = service.list_versions(agent_id)
+    if not versions:
+        raise HTTPException(status_code=404, detail=f"No versions of {agent_id}")
+    return {"versions": versions, "count": len(versions)}
+
+
+@router.get(
+    "/{agent_id}/versions/{version}",
+    response_model=AgentVersionFileResponse,
+    openapi_extra=_BETA["openapi_extra"],
+)
+def get_agent_version(agent_id: str, version: int):
+    """One saved version with its exact file; a deleted agent's too. Beta.
+
+    Rollback is saving this file again: it becomes the next version."""
+    row = service.get_version(agent_id, version)
+    if row is None:
+        raise HTTPException(
+            status_code=404, detail=f"No version {version} of {agent_id}"
+        )
     return row
 
 

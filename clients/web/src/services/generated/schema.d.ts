@@ -10047,6 +10047,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agents/{agent_id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Agent Versions
+         * @description Every saved version of the agent, newest first, without files; a deleted
+         *     agent's too. 404 only when it has none. Beta.
+         */
+        get: operations["get_api_v1_agents_agent_id_versions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agent_id}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Agent Version
+         * @description One saved version with its exact file; a deleted agent's too. Beta.
+         *
+         *     Rollback is saving this file again: it becomes the next version.
+         */
+        get: operations["get_api_v1_agents_agent_id_versions_version"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/approvals": {
         parameters: {
             query?: never;
@@ -12396,6 +12439,8 @@ export interface components {
             skills?: string[];
             /** Updated At */
             updated_at?: string | null;
+            /** Version */
+            version?: number | null;
         };
         /** AgentManifestSaveResponse */
         AgentManifestSaveResponse: {
@@ -12424,6 +12469,49 @@ export interface components {
             skills?: string[];
             /** Updated At */
             updated_at?: string | null;
+            /** Version */
+            version?: number | null;
+        };
+        /** AgentVersionFileResponse */
+        AgentVersionFileResponse: {
+            /** Agent Id */
+            agent_id: string;
+            /** Manifest */
+            manifest: string;
+            /**
+             * Saved At
+             * Format: date-time
+             */
+            saved_at: string;
+            /** Saved By */
+            saved_by?: string | null;
+            /** Saved Via */
+            saved_via?: string | null;
+            /** Version */
+            version: number;
+        };
+        /** AgentVersionListResponse */
+        AgentVersionListResponse: {
+            /** Count */
+            count: number;
+            /** Versions */
+            versions?: components["schemas"]["AgentVersionResponse"][];
+        };
+        /** AgentVersionResponse */
+        AgentVersionResponse: {
+            /** Agent Id */
+            agent_id: string;
+            /**
+             * Saved At
+             * Format: date-time
+             */
+            saved_at: string;
+            /** Saved By */
+            saved_by?: string | null;
+            /** Saved Via */
+            saved_via?: string | null;
+            /** Version */
+            version: number;
         };
         /** AlertOut */
         AlertOut: {
@@ -13451,6 +13539,8 @@ export interface components {
             workflow_id: string;
             /** Workflow Name */
             workflow_name?: string | null;
+            /** Workflow Version */
+            workflow_version?: number | null;
         };
         /**
          * CaseLinkedFinding
@@ -40308,6 +40398,73 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_v1_agents_agent_id_versions: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentVersionListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_v1_agents_agent_id_versions_version: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                agent_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentVersionFileResponse"];
+                };
             };
             /** @description Validation Error */
             422: {

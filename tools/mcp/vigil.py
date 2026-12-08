@@ -1701,7 +1701,7 @@ def get_workflow(workflow_id: str) -> str:
 
 
 # The keys GET /api/v1/agents serves (AgentManifestResponse).
-_AGENT_KEYS = ("id", "description", "needs", "skills", "manifest")
+_AGENT_KEYS = ("id", "description", "needs", "skills", "manifest", "version")
 _AGENT_TIMES = ("created_at", "updated_at")
 
 
@@ -1737,6 +1737,45 @@ def get_operator_agent(agent_id: str) -> str:
     if row is None:
         return jdump({"error": f"Agent not found: {agent_id}"})
     return jdump(_agent(row))
+
+
+def _agent_version(row: dict) -> dict:
+    return {**row, "saved_at": row["saved_at"].isoformat()}
+
+
+@tool("List operator agent versions", reads=True)
+@requires("automation.read")
+def list_agent_versions(agent_id: str) -> str:
+    """Every saved version of an operator agent, newest first, without files, as
+    GET /api/v1/agents/{agent_id}/versions does: ``{versions, count}``, each with
+    its number, save time, who saved it and from where. A deleted agent's too.
+    Beta."""
+    try:
+        versions = CustomAgentService().list_versions(agent_id)
+    except Exception as e:
+        logger.error("list_agent_versions failed: %s", e)
+        return jdump({"error": str(e)})
+    if not versions:
+        return jdump({"error": f"No versions of {agent_id}"})
+    return jdump(
+        {"versions": [_agent_version(v) for v in versions], "count": len(versions)}
+    )
+
+
+@tool("Get operator agent version", reads=True)
+@requires("automation.read")
+def get_agent_version(agent_id: str, version: int) -> str:
+    """One saved version of an operator agent with its exact file, as GET
+    /api/v1/agents/{agent_id}/versions/{version} does. To roll back, save its
+    manifest with save_agent: it becomes the next version. Beta."""
+    try:
+        row = CustomAgentService().get_version(agent_id, version)
+    except Exception as e:
+        logger.error("get_agent_version failed: %s", e)
+        return jdump({"error": str(e)})
+    if row is None:
+        return jdump({"error": f"No version {version} of {agent_id}"})
+    return jdump(_agent_version(row))
 
 
 # --- Building an operator agent (#5675) ----------------------------------------
