@@ -460,20 +460,29 @@ def present(
     return {"needs": None, "sources": out}
 
 
-def _present_source(session: Session, source: str, label: str, state: dict) -> dict:
-    copy = kev.effective(session)
+def _unserved(
+    session: Session, state: dict, copy: dict, now: datetime
+) -> Optional[str]:
+    """The check's serve rules: a read over 7 days old, against another copy, or
+    covering no host serves nothing; why, in the check's words. None: served."""
     done: Optional[str] = state.get("complete_at")
-    now = datetime.fromisoformat(_now(session))
-    body: dict[str, Any] = {"source": source, "label": label}
-    # The check's serve rules: a read over 7 days old, against another copy,
-    # or covering no host lists nothing.
     if (
         done is None
         or now - datetime.fromisoformat(done) > KEEP
         or state.get("complete_release") != copy["dateReleased"]
         or not state.get("covered")
     ):
-        body["not_checked"] = wazuh_check(session)["reason"]
+        return wazuh_check(session)["reason"]
+    return None
+
+
+def _present_source(session: Session, source: str, label: str, state: dict) -> dict:
+    copy = kev.effective(session)
+    done: Optional[str] = state.get("complete_at")
+    now = datetime.fromisoformat(_now(session))
+    body: dict[str, Any] = {"source": source, "label": label}
+    if why := _unserved(session, state, copy, now):
+        body["not_checked"] = why
         return body
     notes, _ = _copy_notes(session, copy)
     known = {
@@ -514,3 +523,155 @@ def _present_source(session: Session, source: str, label: str, state: dict) -> d
         other=[e for e in entries if e["state"] != wazuh_vulns.DETECTED],
     )
     return body
+
+
+# --- an alert's hosts, joined beside the entity-facts read (#5917) -----------------
+
+OFF = "KEV results switched off"
+NOT_READ = "not read yet"
+CUT = 20
+
+
+def _age(seconds: float) -> str:
+    minutes = max(0, int(seconds // 60))
+    if minutes < 60:
+        return f"{minutes}m"
+    hours = minutes // 60
+    return f"{hours}h{minutes % 60:02d}m" if hours < 48 else f"{hours // 24}d"
+
+
+def host_results(pairs: list[tuple[str, str]]) -> list[dict[str, Any]]:
+    """Per ``host:`` key in ``pairs`` (key, value as spelled) and per source set up,
+    its KEV result from the store: ``key``, ``value``, ``label``, ``fields`` and
+    ``at`` (the read's ``complete_at``, else the database's now; naive UTC).
+
+    Each result's ``kev`` field is exactly one of: how many entries it carries
+    (listed in ``entries``), the source's not-checked reason, "read <date>, no
+    KEV entries", "not read yet", or "KEV results switched off". Inform only:
+    nothing branches on it. Blocking: call off the loop."""
+    hosts = [(k, v) for k, v in pairs if k.split(":", 1)[0] == "host" and v.strip()]
+    set_up = [s for s in _SOURCES if s != WAZUH or _wazuh_set_up()]
+    if not hosts or not set_up:
+        return []
+    off = KEV.id in disabled_module_ids()
+    out: list[dict[str, Any]] = []
+    with unit_of_work() as session:
+        now = datetime.fromisoformat(_now(session))
+        copy = None if off else kev.effective(session)
+        every = states(session)
+        for source in set_up:
+            label = f"{_SOURCES[source]} KEV"
+            state = every.get(source, {})
+            done = state.get("complete_at")
+            why = (
+                OFF
+                if copy is None
+                else NOT_READ if done is None else _unserved(session, state, copy, now)
+            )
+            if why:
+                at = datetime.fromisoformat(done) if done and copy else now
+                out += [
+                    {
+                        "key": k,
+                        "value": v,
+                        "label": label,
+                        "fields": {"kev": why},
+                        "at": at,
+                    }
+                    for k, v in hosts
+                ]
+                continue
+            out += _host_entries(session, source, label, state, copy, hosts, now)
+    return out
+
+
+def _host_entries(
+    session: Session,
+    source: str,
+    label: str,
+    state: dict,
+    copy: dict,
+    hosts: list[tuple[str, str]],
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """A served source's rows for each alert host, folded as the store's key is: a
+    full name finds the full name or its short label, a short name the short name."""
+    notes, _ = _copy_notes(session, copy)
+    done = datetime.fromisoformat(state["complete_at"])
+    read = f"{_time(state['complete_at'])}, {_age((now - done).total_seconds())} ago"
+    by_id = {e["cveID"]: e for e in copy["vulnerabilities"]}
+    none = f"read {_time(state['complete_at'])}, no KEV entries"
+    common = {"release": copy["dateReleased"][:10], "copy": notes}
+    out = []
+    for key, value in hosts:
+        # The key's value: defanged and trimmed, where the alert's spelling may not be.
+        host, short = wazuh_vulns.fold(key.partition(":")[2])
+        match = "host IN (:host, :short)" if host != short else "short_name = :short"
+        rows = session.execute(
+            text(
+                "SELECT DISTINCT host, cve_id, vendor_state FROM kev_host_entries "
+                f"WHERE source = :s AND cve_id = ANY(:cves) AND {match}"
+            ),
+            {"s": source, "cves": list(by_id), "host": host, "short": short},
+        ).all()
+        found: dict[str, list[tuple[str, str]]] = {}
+        for name, cve, vendor_state in rows:
+            found.setdefault(name, []).append((cve, vendor_state))
+        if not found:
+            out.append(
+                {
+                    "key": key,
+                    "value": value,
+                    "label": label,
+                    "at": done,
+                    "fields": {"kev": none, **common},
+                }
+            )
+            continue
+        # Two store hosts on one short name: each with its full name, never one picked.
+        ambiguous = f"ambiguous: {', '.join(sorted(found))}" if len(found) > 1 else None
+        for name in sorted(found):
+            detected = {c for c, st in found[name] if st == wazuh_vulns.DETECTED}
+            # Ransomware-Known first, then most recently added.
+            ranked = sorted(
+                detected, key=lambda c: (by_id[c]["dateAdded"], c), reverse=True
+            )
+            ranked.sort(key=lambda c: by_id[c]["knownRansomwareCampaignUse"] != "Known")
+            other = sorted(
+                {c for c, st in found[name] if st != wazuh_vulns.DETECTED} - detected
+            )
+            fields: dict[str, Any] = {
+                "kev": (
+                    _n(len(ranked), "KEV entry", "KEV entries") if ranked else none
+                ),
+                "read": read,
+                "ambiguous": ambiguous,
+                "host": name,
+                "entries": [
+                    (
+                        f"{c} (ransomware: Known)"
+                        if by_id[c]["knownRansomwareCampaignUse"] == "Known"
+                        else c
+                    )
+                    for c in ranked[:CUT]
+                ],
+                "not_shown": (
+                    f"{len(ranked) - CUT} more not shown" if len(ranked) > CUT else None
+                ),
+                # The vendor set these aside: labelled, never a match.
+                "under_evaluation_in_wazuh": other,
+                **common,
+            }
+            out.append(
+                {
+                    "key": key,
+                    # Ambiguous: each result names its own host, so citations stay apart.
+                    "value": name if ambiguous else value,
+                    "label": label,
+                    "at": done,
+                    "fields": {
+                        k: v for k, v in fields.items() if v not in (None, "", [])
+                    },
+                }
+            )
+    return out

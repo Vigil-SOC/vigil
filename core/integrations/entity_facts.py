@@ -23,6 +23,12 @@ Each read also carries "Declared" rows (#5211): what the applied site revision
 (``core/site.py``) declares about every key it names, ``ip:`` keys included. They
 come from no source, are never stored or counted, and a key joins the read for
 them only when a declared item matched it.
+
+Beside them, each ``host:`` key's KEV results (#5917): what Vigil's KEV store
+(``core/reporting/kev_hosts.py``) holds for it per source set up, served by that
+store's rules. Like Declared rows they are joined, never stored or counted, absent
+from every listing, and never read by a gate or verdict. Hunts' Declared-only
+read carries none.
 """
 
 from __future__ import annotations
@@ -249,6 +255,11 @@ class Fact:
     def declared(self) -> bool:
         return self.label == DECLARED
 
+    @property
+    def kev(self) -> bool:
+        """A KEV result from Vigil's store: its read time and age are in its fields."""
+        return self.source == KEV_SOURCE
+
     def age(self, now: datetime) -> str:
         minutes = max(0, int((now - self.fetched_at).total_seconds() // 60))
         if minutes < 60:
@@ -288,6 +299,7 @@ class FactRead:
                     "value": f.value,
                     "source": f.label,
                     "fetched_at": f.fetched_at.isoformat() + "Z",
+                    **({"kind": "kev"} if f.kev else {}),
                     "fields": f.facts,
                 }
                 for f in self.facts
@@ -304,7 +316,8 @@ class FactRead:
                     "entity": f.key,
                     "source": f.label,
                     "fetched_at": f.fetched_at.isoformat(),
-                    **({} if f.declared else {"age": f.age(now)}),
+                    **({"kind": "kev"} if f.kev else {}),
+                    **({} if f.declared or f.kev else {"age": f.age(now)}),
                     "fields": f.facts,
                 }
                 for f in self.facts
@@ -748,8 +761,13 @@ async def _guarded(
 ) -> FactRead:
     result = FactRead()
     started = time.monotonic()
-    # Beside the source read, not after it, so the two share one wait.
+    # Beside the source read, not after it, so they share one wait.
     declared = asyncio.ensure_future(asyncio.to_thread(lambda: declared_rows(every())))
+    kev = (
+        None
+        if declared_only
+        else asyncio.ensure_future(asyncio.to_thread(lambda: kev_rows(every())))
+    )
     if not declared_only:
         try:
             await _read(asked(), result, entry, case_id)
@@ -762,10 +780,46 @@ async def _guarded(
         )
     except Exception as exc:  # noqa: BLE001 - the source rows stand without them
         logger.warning("declared site rows not read: %s", type(exc).__name__)
-        return result
+        rows = []
+    if kev is not None:
+        try:
+            found, over = await asyncio.wait_for(
+                kev, _left(started + DEFAULTS.budget_seconds) or 0.1
+            )
+            # Hosts the source read asked: only those, its dropped count covers
+            # the rest. None asked: the first max_keys, the rest counted here.
+            asked_hosts = {k for k in result.keys if _kind(k) == "host"}
+            if asked_hosts:
+                found = [f for f in found if f.key in asked_hosts]
+            else:
+                result.dropped += over
+            rows = rows + found
+        except Exception as exc:  # noqa: BLE001 - the source rows stand without them
+            # The type only: a message could carry a host name or CVE ID.
+            logger.warning("KEV results not read: %s", type(exc).__name__)
     result.facts.extend(rows)
+    # A host no source answers still gets a section for these rows.
     result.keys.extend(dict.fromkeys(f.key for f in rows if f.key not in result.keys))
     return result
+
+
+# ---- KEV results: Vigil's per-host store (#5917) ----
+
+KEV_SOURCE = "kev"
+
+
+def kev_rows(pairs: List[Tuple[str, str]]) -> Tuple[List[Fact], int]:
+    """One row per host key (the first ``max_keys``), source set up and matched
+    store host, and how many host keys were past the cap. The serve rules and
+    their words are ``kev_hosts``'. Blocking: call off the loop."""
+    from core.reporting import kev_hosts
+
+    hosts = [p for p in pairs if _kind(p[0]) == "host"]
+    cap = read_limits().max_keys
+    return [
+        Fact(r["key"], r["value"], KEV_SOURCE, r["label"], r["fields"], r["at"])
+        for r in kev_hosts.host_results(hosts[:cap])
+    ], max(0, len(hosts) - cap)
 
 
 # ---- Declared rows: the applied site revision (#5211) ----
