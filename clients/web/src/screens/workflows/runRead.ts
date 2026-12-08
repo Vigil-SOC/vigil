@@ -172,6 +172,14 @@ export interface ModelRow {
   retries: number
   attempts?: ModelAttempt[]
   error?: string
+  /** Where the call's frame is, to open its input: `ledger` is a child's, absent when it is the run's own. No `frame_seq`, no input to open. */
+  ledger?: string
+  frame_seq?: number
+}
+/** What the model was given on one frame (agent layer readFrame). Only `shown` carries parts. */
+export interface FrameInput {
+  state: 'shown' | 'recorded_before_masking' | 'not_held'
+  parts?: { key: string; label: string; text: string }[]
 }
 /** One recorded model call (analytics_service._call_row): the spend panel's calls and an alert's
  *  triage calls. Its facts and error, never its reply; only a triage call carries its input. */

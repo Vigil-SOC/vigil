@@ -116,7 +116,7 @@ function Segments({ n, cursor, playing, ended, onJump, labels }: { n: number; cu
 }
 
 /** The player and the three columns. Owns the one selected step the panels read. */
-function Replay({ steps, total, live, halt, note, panels }: { steps: Step[]; total?: number; live: boolean; halt: Halt | null; note: string | null; panels: (at: number) => ReactNode }) {
+function Replay({ runId, steps, total, live, halt, note, panels }: { runId: string; steps: Step[]; total?: number; live: boolean; halt: Halt | null; note: string | null; panels: (at: number) => ReactNode }) {
   const last = steps.length - 1
   const numberOf = (i: number) => steps[i]?.number ?? i + 1
   const of = Math.max(total ?? steps.length, numberOf(last))
@@ -191,7 +191,7 @@ function Replay({ steps, total, live, halt, note, panels }: { steps: Step[]; tot
                 key={s.key} step={s} i={i} mark={markOf(i, at, s, i === last, live, halt)} error={i === last && (halt?.kind === 'failed' || halt?.kind === 'cancelled') ? halt.reason || null : null} selected={i === at}
                 open={Boolean(opened[s.key])} onPick={() => jump(i)}
                 onToggle={() => setOpened((o) => ({ ...o, [s.key]: !o[s.key] }))}
-                cardRef={(el) => { cards.current[i] = el }} cost
+                cardRef={(el) => { cards.current[i] = el }} cost runId={runId}
               />
             ))}
           </div>
@@ -222,7 +222,7 @@ function HuntReplay({ d, hunt, live, halt }: { d: WfRunDetail; hunt: HuntView | 
   const panels = (at: number) => (
     <HuntPanels runId={d.run_id} hunt={hunt} iteration={steps[at].iteration} at={steps[at].at} decisionId={steps[at].key} last={at === steps.length - 1} />
   )
-  return <Replay key={d.run_id} steps={steps} total={hunt.iteration} live={live} halt={halt} note={cut ? `Showing the last ${steps.length} steps` : null} panels={panels} />
+  return <Replay key={d.run_id} runId={d.run_id} steps={steps} total={hunt.iteration} live={live} halt={halt} note={cut ? `Showing the last ${steps.length} steps` : null} panels={panels} />
 }
 
 function InvestigateReplay({ d, live, halt }: { d: WfRunDetail; live: boolean; halt: Halt | null }) {
@@ -240,7 +240,7 @@ function InvestigateReplay({ d, live, halt }: { d: WfRunDetail; live: boolean; h
 function InvestigateSteps({ decisions, live, halt, d }: { decisions: InvestigateDecisionView[]; live: boolean; halt: Halt | null; d: WfRunDetail }) {
   if (decisions.length === 0) return <NoSteps live={live} halt={halt} />
   const costs = decisions.map((x) => x.cost_usd)
-  return <Replay key={d.run_id} steps={investigateSteps(decisions)} live={live} halt={halt} note={null} panels={(at) => <InvestigatePanels d={d} costs={costs} at={at} />} />
+  return <Replay key={d.run_id} runId={d.run_id} steps={investigateSteps(decisions)} live={live} halt={halt} note={null} panels={(at) => <InvestigatePanels d={d} costs={costs} at={at} />} />
 }
 
 function RootCauseReplay({ d, live, halt }: { d: WfRunDetail; live: boolean; halt: Halt | null }) {
@@ -261,7 +261,7 @@ function RootCauseReplay({ d, live, halt }: { d: WfRunDetail; live: boolean; hal
 
 function RootCauseSteps({ entries, budgets, live, halt, d }: { entries: RootCauseEntry[]; budgets: RootCauseBudgets; live: boolean; halt: Halt | null; d: WfRunDetail }) {
   if (entries.length === 0) return <NoSteps live={live} halt={halt} />
-  return <Replay key={d.run_id} steps={rootCauseSteps(entries)} live={live} halt={halt} note={null} panels={(at) => <RootCausePanels d={d} entries={entries} budgets={budgets} at={at} />} />
+  return <Replay key={d.run_id} runId={d.run_id} steps={rootCauseSteps(entries)} live={live} halt={halt} note={null} panels={(at) => <RootCausePanels d={d} entries={entries} budgets={budgets} at={at} />} />
 }
 
 function versionText(d: WfRunDetail): string {

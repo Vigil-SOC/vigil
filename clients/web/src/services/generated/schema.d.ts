@@ -11439,6 +11439,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workflows/runs/{run_id}/frames/{seq}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Workflow Run Frame
+         * @description What the model was given on one frame of a run, in labelled parts.
+         *
+         *     The agent layer refuses a frame recorded before masking and answers a hash
+         *     it no longer holds as such; this only gates who may read the run.
+         */
+        get: operations["get_api_workflows_runs_run_id_frames_seq"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workflows/runs/{run_id}/narrate": {
         parameters: {
             query?: never;
@@ -42623,6 +42646,43 @@ export interface operations {
                 "application/json": components["schemas"]["WorkflowRunCancelRequest"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_workflows_runs_run_id_frames_seq: {
+        parameters: {
+            query?: {
+                /** @description The run's own ledger or one of its child ledgers */
+                ledger?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                run_id: string;
+                seq: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

@@ -18,7 +18,13 @@ from fastapi import (
 )
 from pydantic import BaseModel, Field, field_validator
 
-from core.agents.projections import read_call, read_projection, read_replay, read_verify
+from core.agents.projections import (
+    read_call,
+    read_frame,
+    read_projection,
+    read_replay,
+    read_verify,
+)
 from core.agents.run_limits import (
     MAX_COST_USD,
     MAX_ITERATIONS,
@@ -913,6 +919,36 @@ async def read_workflow_run_call(
     if call is None:
         raise HTTPException(status_code=404, detail=f"No call {ref} in run {run_id}")
     return call
+
+
+@router.get("/workflows/runs/{run_id}/frames/{seq}", dependencies=_RUN_READ)
+async def read_workflow_run_frame(
+    run_id: str,
+    seq: int = Path(..., ge=0, le=2**31 - 1),
+    ledger: Optional[str] = Query(
+        None,
+        pattern=r"^[0-9a-fA-F-]{36}$",
+        description="The run's own ledger or one of its child ledgers",
+    ),
+    run_service: WorkflowRunService = Depends(provide_workflow_runs),
+):
+    """What the model was given on one frame of a run, in labelled parts.
+
+    The agent layer refuses a frame recorded before masking and answers a hash
+    it no longer holds as such; this only gates who may read the run.
+    """
+    if not run_service.get_run(run_id, readable=True):
+        raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+    try:
+        frame = await read_frame(run_id, seq, ledger)
+    except Exception as exc:  # noqa: BLE001 — logged; the reader gets a fixed message
+        logger.error("could not read frame %s of run %s: %s", seq, run_id, exc)
+        raise HTTPException(
+            status_code=502, detail="Could not read the frame from the agent layer"
+        ) from None
+    if frame is None:
+        raise HTTPException(status_code=404, detail=f"No frame {seq} in run {run_id}")
+    return frame
 
 
 @router.get("/workflows/runs/{run_id}/verify", dependencies=_RUN_READ)
