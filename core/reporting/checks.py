@@ -1122,7 +1122,7 @@ CHECKS: tuple[ReportCheck, ...] = (
         DEPLOYMENT.permission,
         _SURVEY_RULE_1204.format(
             sources="NIST SP 800-53 Rev. 5 IA-5 g. (protect authenticator content from unauthorized disclosure)",
-            rule="Compose and start.sh only. No integration credential (a secret field of an integration form) is set in the checkout's .env or the State Directory's .env: they belong in the encrypted store. The infrastructure keys Compose needs (database, Redis, Bifrost) are not counted. Only names are read, never values.",
+            rule="Compose and start.sh only. No integration credential (a secret field of an integration form) and no database password (POSTGRES_PASSWORD, POSTGRES_APP_PASSWORD, POSTGRES_AGENT_PASSWORD) is set in the checkout's .env or the State Directory's .env: integration credentials belong in the encrypted store, database passwords in their owner-only files in the State Directory. The other keys Compose needs (Redis, Bifrost) are not counted. Only names are read, never values.",
         ),
     ),
     ReportCheck(
