@@ -233,6 +233,8 @@ def _store(source: str, release: str, found) -> None:
                 "complete_at": _now(session),
                 "complete_release": release,
                 "covered": len(found.covered),
+                # Registered hosts the read didn't cover: a count, never names.
+                "uncovered": found.uncovered,
                 "failure": None,
                 "failed_at": None,
             },
@@ -416,3 +418,99 @@ def produce(sources: Optional[list], health_failed: bool) -> list[dict[str, Any]
                 _WAZUH_ID, NOT_CHECKED, "not checked: KEV results could not be read", {}
             )
         ]
+
+
+# --- the per-entry list, read when viewed (#5916) ----------------------------------
+
+_SOURCES = {WAZUH: "Wazuh"}
+NEEDS = "findings.read"
+
+
+def present(
+    session: Session, modules: list[str], hidden: set[str], user_id: str
+) -> Optional[dict[str, Any]]:
+    """Each source's entries and hosts, read from the store for this reader.
+
+    Never stored: no CVE ID or host name enters the record. Without
+    ``findings.read`` only the permission it needs is returned."""
+    from core.auth.permissions import missing_permission
+
+    if KEV.id not in modules or KEV.id in hidden or KEV.id in disabled_module_ids():
+        return None
+    if missing_permission(user_id, NEEDS, session) is not None:
+        return {"needs": NEEDS, "sources": []}
+    out = []
+    for source, label in _SOURCES.items():
+        try:
+            # A savepoint: a failed read here leaves the rest of the view's session usable.
+            with session.begin_nested():
+                state = states(session).get(source)
+                if state is None or (source == WAZUH and not _wazuh_set_up()):
+                    continue
+                out.append(_present_source(session, source, label, state))
+        except Exception as exc:  # noqa: BLE001 - the report still shows
+            logger.error("KEV list of %s not read: %s", source, type(exc).__name__)
+            out.append(
+                {
+                    "source": source,
+                    "label": label,
+                    "not_checked": "not checked: KEV results could not be read",
+                }
+            )
+    return {"needs": None, "sources": out}
+
+
+def _present_source(session: Session, source: str, label: str, state: dict) -> dict:
+    copy = kev.effective(session)
+    done: Optional[str] = state.get("complete_at")
+    now = datetime.fromisoformat(_now(session))
+    body: dict[str, Any] = {"source": source, "label": label}
+    # The check's serve rules: a read over 7 days old, against another copy,
+    # or covering no host lists nothing.
+    if (
+        done is None
+        or now - datetime.fromisoformat(done) > KEEP
+        or state.get("complete_release") != copy["dateReleased"]
+        or not state.get("covered")
+    ):
+        body["not_checked"] = wazuh_check(session)["reason"]
+        return body
+    notes, _ = _copy_notes(session, copy)
+    known = {
+        e["cveID"]
+        for e in copy["vulnerabilities"]
+        if e["knownRansomwareCampaignUse"] == "Known"
+    }
+    rows = session.execute(
+        text(
+            "SELECT DISTINCT cve_id, vendor_state, host, short_name "
+            "FROM kev_host_entries WHERE source = :s AND cve_id = ANY(:cves)"
+        ),
+        {"s": source, "cves": [e["cveID"] for e in copy["vulnerabilities"]]},
+    ).all()
+    grouped: dict[tuple[str, str], list[dict]] = {}
+    for cve, vendor_state, host, short in rows:
+        grouped.setdefault((cve, vendor_state), []).append(
+            {"host": host, "short_name": short, "source": label}
+        )
+    entries = [
+        {
+            "cve": cve,
+            "ransomware": cve in known,
+            "state": vendor_state,
+            "hosts": sorted(hosts, key=lambda h: h["host"]),
+        }
+        for (cve, vendor_state), hosts in grouped.items()
+    ]
+    # Ransomware-Known first, then by host count.
+    entries.sort(key=lambda e: (not e["ransomware"], -len(e["hosts"]), e["cve"]))
+    body.update(
+        refreshed_at=_z(done),
+        release=copy["dateReleased"],
+        copy_notes=notes,
+        covered=state.get("covered") or 0,
+        uncovered=state.get("uncovered"),
+        entries=[e for e in entries if e["state"] == wazuh_vulns.DETECTED],
+        other=[e for e in entries if e["state"] != wazuh_vulns.DETECTED],
+    )
+    return body

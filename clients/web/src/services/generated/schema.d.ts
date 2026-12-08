@@ -15175,6 +15175,7 @@ export interface components {
             history_tuning?: components["schemas"]["HistoryTuning"] | null;
             /** Id */
             id: string;
+            kev_list?: components["schemas"]["KevList"] | null;
             /** Modules */
             modules: string[];
             /** Not Run */
@@ -17130,6 +17131,59 @@ export interface components {
         KevDownloadSwitch: {
             /** Enabled */
             enabled: boolean;
+        };
+        /** KevEntry */
+        KevEntry: {
+            /** Cve */
+            cve: string;
+            /** Hosts */
+            hosts: components["schemas"]["KevHost"][];
+            /** Ransomware */
+            ransomware: boolean;
+            /** State */
+            state: string;
+        };
+        /** KevHost */
+        KevHost: {
+            /** Host */
+            host: string;
+            /** Short Name */
+            short_name: string;
+            /** Source */
+            source: string;
+        };
+        /**
+         * KevList
+         * @description The KEV module's per-entry list, read from the store when viewed (#5916).
+         */
+        KevList: {
+            /** Needs */
+            needs?: string | null;
+            /** Sources */
+            sources?: components["schemas"]["KevSourceList"][];
+        };
+        /** KevSourceList */
+        KevSourceList: {
+            /** Copy Notes */
+            copy_notes?: string | null;
+            /** Covered */
+            covered?: number | null;
+            /** Entries */
+            entries?: components["schemas"]["KevEntry"][];
+            /** Label */
+            label: string;
+            /** Not Checked */
+            not_checked?: string | null;
+            /** Other */
+            other?: components["schemas"]["KevEntry"][];
+            /** Refreshed At */
+            refreshed_at?: string | null;
+            /** Release */
+            release?: string | null;
+            /** Source */
+            source: string;
+            /** Uncovered */
+            uncovered?: number | null;
         };
         /** KevStatus */
         KevStatus: {

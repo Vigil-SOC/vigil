@@ -42,10 +42,12 @@ _VERSION = re.compile(r"v?(\d+)\.(\d+)")
 
 @dataclass
 class Rows:
-    """A complete read: (host, device id, CVE ID, vendor state) and the hosts covered."""
+    """A complete read: (host, device id, CVE ID, vendor state), the hosts covered,
+    and how many registered agents the read didn't cover (None: not counted)."""
 
     rows: list[tuple[str, Optional[str], str, str]]
     covered: set[str]
+    uncovered: Optional[int] = None
 
 
 @dataclass
@@ -98,6 +100,38 @@ def manager_version(config: dict) -> str:
             await service.close()
 
     return asyncio.run(ask())
+
+
+def uncovered(config: dict, covered: set[str]) -> Optional[int]:
+    """Registered agents whose name the read didn't cover: a count, never names.
+
+    None when the manager can't list them; the read itself still stands."""
+
+    async def ask() -> list[dict]:
+        service = WazuhService(
+            api_url=config["api_url"],
+            username=config["username"],
+            password=config["password"],
+            verify_ssl=(
+                True if config.get("verify_ssl") is None else config["verify_ssl"]
+            ),
+            ca_cert_path=config.get("ca_cert_path"),
+            timeout=_CALL_S,
+        )
+        try:
+            agents, total = await service.list_agents(select="name")
+        finally:
+            await service.close()
+        if len(agents) < total:
+            raise WazuhError("Wazuh agent list was cut short")
+        return agents
+
+    try:
+        agents = asyncio.run(ask())
+        names = {fold(str(a["name"]))[0] for a in agents if a.get("name")}
+    except Exception:  # noqa: BLE001 - not counted; the read itself still stands
+        return None
+    return len(names - covered)
 
 
 def unread_version(version: str) -> Optional[str]:
@@ -263,7 +297,11 @@ def read(cves: list[str]) -> Rows | NotRead:
         return NotRead(stop.reason)
     except OSError as exc:  # tls_verify: an unusable CA path, which it names
         return NotRead(str(exc))
-    return Rows(sorted(rows, key=lambda r: (r[0], r[2], r[3], r[1] or "")), covered)
+    return Rows(
+        sorted(rows, key=lambda r: (r[0], r[2], r[3], r[1] or "")),
+        covered,
+        uncovered(config, covered),
+    )
 
 
 def probe(config: dict, timeout: float = 5.0) -> str:
