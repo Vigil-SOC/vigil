@@ -1818,43 +1818,49 @@ def unattended_refusal(
     )
 
 
-def direct_act_refusal(tool: str, run_id: Optional[str] = None) -> Optional[str]:
-    """Why an unattended run may not call an outside act tool directly.
+def direct_act_refusal(tool: str, run_id: Optional[str]) -> Optional[str]:
+    """Why a run no person started may not call a gated outside tool directly.
 
-    A proposal waits for a person at four-eyes and step-bar time in
-    ``containment.release_under_ceiling``. A direct call has no proposal row, so
-    it must pass those gates here or it would change the estate with neither.
-    This re-reads the ceiling itself and refuses when it does not allow the act,
-    rather than relying on the earlier ``unattended_refusal`` read. The hourly cap is
-    deliberately not here: it counts ceiling-released approval rows, and a
-    direct call creates none, so reading it here would neither count the call
-    nor bound it. Unreadable state holds the call.
+    ``unattended_refusal`` has already held the call to the ceiling's act
+    flags, crown jewels and reversals. A proposal of the same act also waits on
+    four-eyes, the workflow's priority cap and its step bar in
+    ``containment._release``; a direct call has no row, so it meets them here.
+    The run's step score is the one its terminal stored, usually none mid-run,
+    so under a bar the call holds as unknown, as a row filed with no score does.
+    The hourly cap counts released rows, which a direct call does not create.
+    Unreadable state holds the call.
     """
     try:
         stored = read_ceiling()
-        workflow, read = _workflow_held(run_id)
-        if not read:
-            return "the run's workflow could not be read"
-        effect = tool_classes([tool]).get(tool)
-        if not effective_act(stored, effect, workflow):
-            return "the autonomy ceiling does not let a run no person started take it"
         if stored.four_eyes:
             return "four-eyes is on"
+        workflow = workflow_of(run_id)
+        if why := cap_held(stored, workflow, lambda: _run_case_priority(run_id)):
+            return str(why)
         score = None
-        if run_id:
+        if run_id and workflow_bar(stored, workflow) is not None:
             from core.workflows.workflow_run_service import WorkflowRunService
 
-            row = WorkflowRunService().get_run(run_id)
-            value = (row or {}).get("step_score") or {}
-            candidate = value.get("value")
-            if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
-                score = float(candidate)
+            row = WorkflowRunService().get_run(run_id) or {}
+            score = (row.get("step_score") or {}).get("value")
         if why := bar_held(stored, workflow, score):
             return str(why)
     except Exception as exc:  # noqa: BLE001 — unreadable is not allowed
         logger.error("direct act gates not read for %s; held: %s", tool, exc)
-        return f"the autonomy setting could not be read ({type(exc).__name__})"
+        return f"the autonomy ceiling could not be read ({type(exc).__name__})"
     return None
+
+
+def _run_case_priority(run_id: Optional[str]) -> Optional[str]:
+    """The priority of the case the run was started on; None (unrated) without one."""
+    from core.cases.case_access import run_case_id
+    from core.storage.models import Case
+
+    with unit_of_work() as session:
+        case_id = run_case_id(session, run_id)
+        if not case_id:
+            return None
+        return session.scalar(select(Case.priority).where(Case.case_id == case_id))
 
 
 def store_tool_class(
