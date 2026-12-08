@@ -7,10 +7,13 @@ request-scoped ``Session``; nothing here commits — the unit of work owns that.
 import logging
 import math
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from sqlalchemy import and_, func, literal, select, text
-from sqlalchemy.orm import Session, noload
+from sqlalchemy import Text, and_
+from sqlalchemy import case as sql_case
+from sqlalchemy import column, func, literal, literal_column, select, text, true
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Session
 
 from core.auth.permissions import CaseReader, case_read_clause
 from core.cases.closure import closed_by_person, closure_says_real
@@ -32,6 +35,22 @@ logger = logging.getLogger(__name__)
 # entity and heatmap breakdowns, so those add up to the total. Left in the
 # per-source breakdown, so they stay visible there as what they are.
 _NOT_PROBE = Finding.data_source != "probe"
+
+_ENTITY_KEYS = (
+    "hostname",
+    "host",
+    "device",
+    "src_ip",
+    "dst_ip",
+    "dest_ip",
+    "ip_address",
+    "src_host",
+    "dst_host",
+    "username",
+    "user",
+    "user_id",
+    "account",
+)
 
 
 def collect_insights_inputs(
@@ -369,88 +388,67 @@ def get_affected_entities(
 ) -> List[Dict[str, Any]]:
     """Get top affected entities/devices from findings."""
 
-    findings = (
-        db.query(Finding)
-        .options(noload(Finding.cases), noload(Finding.mitre_prediction_rows))
-        .filter(Finding.created_at.between(start_time, end_time), _NOT_PROBE)
+    # Only counted entity fields leave the database. Loading whole findings here
+    # moved every row's stored evidence to the API for each read: 9 s on 34,000
+    # findings. Grouping by the stored value keeps the text rules in Python.
+    context = sql_case(
+        (func.jsonb_typeof(Finding.entity_context) == "object", Finding.entity_context),
+        else_=literal_column("'{}'::jsonb"),
+    )
+    field = (
+        func.jsonb_each(context)
+        .table_valued(column("key", Text), column("value", JSONB))
+        .lateral()
+    )
+    rows = (
+        db.query(Finding.severity, field.c.value, func.count())
+        .select_from(Finding)
+        .join(field, true())
+        .filter(
+            Finding.created_at.between(start_time, end_time),
+            _NOT_PROBE,
+            field.c.key.in_(_ENTITY_KEYS),
+        )
+        .group_by(Finding.severity, field.c.value)
         .all()
     )
+    return rank_entities(rows, limit)
 
-    entity_counts = {}
-    entity_severities = {}
 
-    for finding in findings:
-        if not finding.entity_context:
+def rank_entities(
+    rows: Iterable[Tuple[Optional[str], Any, int]], limit: int
+) -> List[Dict[str, Any]]:
+    """The riskiest entities from (finding severity, entity value, sightings) rows."""
+    severities: Dict[str, Dict[str, int]] = {}
+    counts: Dict[str, int] = {}
+    for severity, value, sightings in rows:
+        if not value or value == "null":
             continue
+        entity = str(value)
+        by_severity = severities.setdefault(
+            entity, {"critical": 0, "high": 0, "medium": 0, "low": 0}
+        )
+        counts[entity] = counts.get(entity, 0) + sightings
+        severity = severity or "low"
+        if severity in by_severity:
+            by_severity[severity] += sightings
 
-        # Extract entities from entity_context
-        entities = []
-        ctx = finding.entity_context
-
-        # Common entity types
-        if isinstance(ctx, dict):
-            # Network entities
-            for key in [
-                "hostname",
-                "host",
-                "device",
-                "src_ip",
-                "dst_ip",
-                "dest_ip",
-                "ip_address",
-                "src_host",
-                "dst_host",
-            ]:
-                if key in ctx and ctx[key]:
-                    value = ctx[key]
-                    if value and value != "null":  # Skip null values
-                        entities.append(str(value))
-
-            # User entities
-            for key in ["username", "user", "user_id", "account"]:
-                if key in ctx and ctx[key]:
-                    value = ctx[key]
-                    if value and value != "null":
-                        entities.append(str(value))
-
-        for entity in entities:
-            if entity not in entity_counts:
-                entity_counts[entity] = 0
-                entity_severities[entity] = {
-                    "critical": 0,
-                    "high": 0,
-                    "medium": 0,
-                    "low": 0,
-                }
-
-            entity_counts[entity] += 1
-            severity = finding.severity or "low"
-            if severity in entity_severities[entity]:
-                entity_severities[entity][severity] += 1
-
-    # Convert to list and sort by count
-    entities_list = [
+    entities = [
         {
             "entity": entity,
-            "count": count,
-            "critical": entity_severities[entity]["critical"],
-            "high": entity_severities[entity]["high"],
-            "medium": entity_severities[entity]["medium"],
-            "low": entity_severities[entity]["low"],
+            "count": counts[entity],
+            **by_severity,
             "riskScore": (
-                entity_severities[entity]["critical"] * 10
-                + entity_severities[entity]["high"] * 5
-                + entity_severities[entity]["medium"] * 2
-                + entity_severities[entity]["low"]
+                by_severity["critical"] * 10
+                + by_severity["high"] * 5
+                + by_severity["medium"] * 2
+                + by_severity["low"]
             ),
         }
-        for entity, count in entity_counts.items()
+        for entity, by_severity in severities.items()
     ]
-
-    # Sort by risk score
-    entities_list.sort(key=lambda x: x["riskScore"], reverse=True)
-
-    return entities_list[:limit]
+    entities.sort(key=lambda e: (-e["riskScore"], e["entity"]))
+    return entities[:limit]
 
 
 def get_attack_time_heatmap(

@@ -1341,10 +1341,13 @@ services:
       # reset-admin-password`. No default: Grafana ignores an empty override
       # and would start with its own admin/admin, so the entrypoint refuses.
       - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-}
-      - GF_AUTH_ANONYMOUS_ENABLED=true
+      # Off unless GRAFANA_ANONYMOUS_ENABLED=true; a value Grafana can't read
+      # as a boolean also leaves it off. The role stays Viewer, not a setting.
+      - GF_AUTH_ANONYMOUS_ENABLED=${GRAFANA_ANONYMOUS_ENABLED:-false}
       - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
-      # Grafana ships with its Content Security Policy off; anonymous viewing
-      # makes any XSS reachable without an account, so turn it on.
+      # Grafana ships with its Content Security Policy off; it matters when an
+      # operator opts in to anonymous viewing (any XSS is then reachable without
+      # an account), so it stays on either way.
       - GF_SECURITY_CONTENT_SECURITY_POLICY=true
     # Not "${GRAFANA_PASSWORD:?}", which would stop every compose command. Exits
     # once (no restart policy) instead of starting with the stock login.

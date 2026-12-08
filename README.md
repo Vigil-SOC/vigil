@@ -222,7 +222,7 @@ Core services come from `.vigil-autostart` (or `$AUTOSTART_SERVICES`), defaultin
 | API docs | http://localhost:6987/docs |
 | Grafana (`--with grafana` or `--all`) | http://localhost:3001 |
 
-Grafana's login is the user `admin` and the `GRAFANA_PASSWORD` in `.env`, which `./start.sh` fills with a random value before Grafana's first start. Grafana keeps that password from its first start, so editing `.env` alone changes nothing later; see "Change the Grafana password" under Run with Docker.
+Grafana's login is the user `admin` and the `GRAFANA_PASSWORD` in `.env`, which `./start.sh` fills with a random value before Grafana's first start. Grafana keeps that password from its first start, so editing `.env` alone changes nothing later; see "Change the Grafana password" under Run with Docker. Grafana asks for sign-in; `GRAFANA_ANONYMOUS_ENABLED="true"` in `.env` turns on a no-login Viewer view.
 
 ### Shutdown
 
