@@ -62,9 +62,14 @@ def _record_call(
     attempts: List[Dict[str, Any]],
     result: Optional[Dict[str, Any]],
     duration_s: float,
+    sent: Optional[Tuple[List[Dict[str, Any]], Optional[str]]] = None,
 ) -> None:
     """Price the call, count it on the GenAI instruments and write its one
     ``llm_interaction_logs`` row. Runs in a thread; never raises.
+
+    Only triage keeps its input: ``sent`` is the masked messages and system prompt
+    ``dispatch`` held after ``_pre_dispatch_sanitize`` (already masked, never masked
+    again). Every other caller, and no reply, keeps ``[]`` and NULL.
 
     Priced on the requested bare ``model``: the catalog is keyed by it, and
     Bifrost may echo a ``provider/model`` string. A call whose provider reported
@@ -81,6 +86,7 @@ def _record_call(
             "cache_creation_tokens",
         )
     }
+    kept = sent if caller == "triage" else None
     quote = CallQuote.unpriced()
     try:
         if reported:
@@ -102,8 +108,9 @@ def _record_call(
         row = LLMInteractionLog(
             interaction_id=interaction_id,
             model=model[:80],
-            # Neither the request nor the reply is stored (#5903).
-            request_messages=[],
+            # No reply is stored; the request only for triage (masked, 30 days).
+            request_messages=kept[0] if kept else [],
+            system_prompt=kept[1] if kept else None,
             tool_calls=[],
             tool_results=[],
             stop_reason=(result.get("finish_reason") or None),
@@ -325,7 +332,10 @@ def _pre_dispatch_sanitize(
             },
         )
         if _block_on_injection():
-            raise PromptInjectionBlocked(msg_patterns + sys_patterns)
+            blocked = PromptInjectionBlocked(msg_patterns + sys_patterns)
+            # What was masked, so the failed call's record never holds the original.
+            blocked.masked = (messages, system_prompt)
+            raise blocked
 
     return wrapped, system_prompt
 
@@ -382,10 +392,18 @@ class LLMRouter:
         attempts: List[Dict[str, Any]] = []
         result: Optional[Dict[str, Any]] = None
         outcome, error = "failed", None
+        sent = None  # what the model was given, masked; None until sanitised
         span = _model_span(provider, model)
         started = time.monotonic()
         try:
-            messages, system_prompt = _pre_dispatch_sanitize(messages, system_prompt)
+            try:
+                messages, system_prompt = _pre_dispatch_sanitize(
+                    messages, system_prompt
+                )
+            except PromptInjectionBlocked as blocked:
+                sent = getattr(blocked, "masked", None)
+                raise
+            sent = (messages, system_prompt)
             extra_headers = bifrost_headers(interaction_id) or None
             # One schema out (ADR 0011). Anthropic used to take Bifrost's /anthropic
             # passthrough to keep extended thinking and cache_control; both were
@@ -430,6 +448,7 @@ class LLMRouter:
                         attempts=attempts,
                         result=result,
                         duration_s=time.monotonic() - started,
+                        sent=sent,
                     )
                 )
             except Exception as exc:  # noqa: BLE001 -- e.g. the executor is shut down
