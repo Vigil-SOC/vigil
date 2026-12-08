@@ -194,6 +194,8 @@ export interface RecordedCall {
   run_id: string | null
   /** set for a triage call: opens its alert */
   finding_id: string | null
+  /** set for a replay call: opens its case */
+  case_id: string | null
   /** an alert's triage call only: the masked prompt it was sent */
   input?: { system_prompt: string | null; messages: { role: string; content: unknown }[] }
   /** an alert's triage call with no input: never kept, or cleared after the retention period */

@@ -98,7 +98,7 @@ class AIDecisionLog(Base):
 class LLMInteractionLog(Base):
     """One row per model call Vigil makes outside an agent run (#5903).
 
-    Written only by ``LLMRouter.dispatch``, success or failure: who asked
+    Written by ``LLMRouter.dispatch`` and by investigation replay (``caller`` ``replay``), success or failure: who asked
     (``caller``), for what (``served``), how it ended (``outcome``), each request
     it took (``attempts``), its usage and cost. The reply is never stored; the
     request only for triage (masked), and ``core.storage.call_bodies`` clears every

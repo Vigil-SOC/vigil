@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import type { SpendPayload } from "./contracts/budget.js";
 import type { CallPayload, ContentPayload, FramePayload } from "./contracts/events.js";
 import { runAgent, type AgentKinds } from "./core/agent.js";
-import { agentProjection, dispositionOf } from "./core/agent-view.js";
+import { agentProjection, childLedgers, dispositionOf, modelCallsByTurn } from "./core/agent-view.js";
 import { noAnswers } from "./core/answers.js";
 import { noAnnounce } from "./core/checkpoints.js";
 import { stable } from "./core/frames.js";
@@ -29,7 +29,17 @@ export interface ReplayRequest {
   model: string;
 }
 
-export type ReplayOutcome = { disposition: string | null; cost_usd: number } | { skipped: string };
+// A frame nothing settled. Its own entry, not a SpendPayload outcome: budgets fold that contract.
+export interface StoppedCall {
+  role: string;
+  model_id: string;
+  provider_type: string;
+  outcome: "stopped";
+}
+
+export type ReplayCall = SpendPayload | StoppedCall;
+
+export type ReplayOutcome = { disposition: string | null; cost_usd: number; calls: ReplayCall[] } | { skipped: string };
 
 export function replayRequest(value: unknown): ReplayRequest {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -103,6 +113,14 @@ function costUsd(events: readonly { kind: string; payload: unknown }[]): number 
   return Number(cost.toFixed(6));
 }
 
+// Every model call of the replayed run, own and subagents', in order: the spend payloads as
+// journaled, and a frame with no spend after it as a stopped call. The run is over here.
+async function callsOf(state: InProcessState<AgentKinds>, runId: string, events: Parameters<typeof modelCallsByTurn>[0]): Promise<ReplayCall[]> {
+  const children = await childLedgers(state, runId, events);
+  const { trailing } = modelCallsByTurn(events, { children, step: () => false, over: true });
+  return trailing.map((one) => one.spend ?? { role: one.role, model_id: one.model_id, provider_type: one.provider_type, outcome: "stopped" as const });
+}
+
 export async function replayRecordedRun(state: State, request: ReplayRequest, provider?: Provider): Promise<ReplayOutcome> {
   const events = await state.read(request.run_id);
   const task = openingTask(events);
@@ -148,9 +166,9 @@ export async function replayRecordedRun(state: State, request: ReplayRequest, pr
     });
   } catch {
     const partial = await fresh.read(runId);
-    return { disposition: null, cost_usd: costUsd(partial) };
+    return { disposition: null, cost_usd: costUsd(partial), calls: await callsOf(fresh, runId, partial) };
   }
   const replayed = await fresh.read(runId);
   const disposition = dispositionOf(agentProjection(runId, replayed));
-  return { disposition, cost_usd: costUsd(replayed) };
+  return { disposition, cost_usd: costUsd(replayed), calls: await callsOf(fresh, runId, replayed) };
 }
