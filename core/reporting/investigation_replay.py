@@ -407,9 +407,7 @@ def _call_record(case_id: str, call: dict[str, Any]) -> Any:
         reported=reported,
         quote=quote,
         stop_reason=None,
-        duration_ms=int(
-            sum(_number(a.get("duration_ms")) or 0 for a in attempts)
-        ),
+        duration_ms=int(sum(_number(a.get("duration_ms")) or 0 for a in attempts)),
     )
 
 
