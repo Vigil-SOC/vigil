@@ -14,7 +14,7 @@ import { historyFrom } from "./frames.js";
 import type { Message, ToolSchema } from "./provider.js";
 import { classOf } from "./record.js";
 import { redactCredentials } from "./security.js";
-import { contentHash, rebuiltInput } from "./stream.js";
+import { contentHash, rebuiltInput, type InputParts } from "./stream.js";
 
 // Replay, from the ledger alone: each model call's input is rebuilt and its hash diffed
 // against the one sent. Nothing is called or recalled: that would test today's estate.
@@ -49,7 +49,7 @@ export interface FrameReplay {
   facts_matches: boolean | null;
 }
 
-function contentOf(events: readonly Envelope[]): Map<string, string> {
+export function contentOf(events: readonly Envelope[]): Map<string, string> {
   const held = new Map<string, string>();
   for (const event of events) {
     if (event.kind !== "content") continue;
@@ -59,7 +59,7 @@ function contentOf(events: readonly Envelope[]): Map<string, string> {
   return held;
 }
 
-function callsByRef(events: readonly Envelope[]): Map<string, CallPayload> {
+export function callsByRef(events: readonly Envelope[]): Map<string, CallPayload> {
   const held = new Map<string, CallPayload>();
   for (const event of events) if (event.kind === "call") held.set((event.payload as CallPayload).ref, event.payload as CallPayload);
   return held;
@@ -94,8 +94,9 @@ export function transcriptOf(calls: readonly CallPayload[], masked = false): Mes
   return messages;
 }
 
-// The input one frame describes, rebuilt. Throws on a hash the ledger cannot answer.
-export function inputOf(frame: FramePayload, content: ReadonlyMap<string, string>, calls: ReadonlyMap<string, CallPayload>): { messages: Message[]; input: string; folded: number } {
+// The input one frame describes, rebuilt, with the parts it was built from.
+// Throws MissingContent on a hash the ledger cannot answer.
+export function inputOf(frame: FramePayload, content: ReadonlyMap<string, string>, calls: ReadonlyMap<string, CallPayload>): { messages: Message[]; input: string; folded: number; parts: InputParts } {
   const text = (hash: string): string => {
     const held = content.get(hash);
     if (held === undefined) throw new MissingContent(hash);
@@ -108,7 +109,7 @@ export function inputOf(frame: FramePayload, content: ReadonlyMap<string, string
     return call;
   });
   const history = frame.history === null ? [] : historyFrom(text(frame.history));
-  const parts = {
+  const parts: InputParts = {
     system: text(frame.system),
     tools: frame.tools.map((tool) => JSON.parse(text(tool.hash)) as ToolSchema),
     recall: text(frame.recall),
@@ -120,10 +121,10 @@ export function inputOf(frame: FramePayload, content: ReadonlyMap<string, string
     policy: frame.fold.policy as FoldPolicy | null,
     ...(frame.fold.ceiling === undefined ? {} : { ceiling: frame.fold.ceiling }),
   };
-  return rebuiltInput(parts);
+  return { ...rebuiltInput(parts), parts };
 }
 
-class MissingContent extends Error {
+export class MissingContent extends Error {
   constructor(readonly hash: string) {
     super(`no content event holds ${hash}`);
   }

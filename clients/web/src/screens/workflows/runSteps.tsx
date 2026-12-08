@@ -1,12 +1,14 @@
 /* A run's steps, as Watch run and the Ask Vigil dock both draw them: the step model read off the
    run's record, and the cards that show one step each. */
+import { useEffect, useState } from 'react'
+import { workflowApi } from '../../services/api'
 import { Cost } from '../../shared/cost'
 import { Icon } from '../../shared/icons'
 import { STOP_CAUSES, stopCauseOf } from '../../shared/stopCause'
 import { utcClock as hhmm } from '../../shared/utc'
 import {
   callFailure, callLine, exitCodeOf, fmtDuration, moveWord, shownStatus,
-  type CallFailure, type HuntView, type InvestigateDecisionView, type ModelAttempt, type ModelRow, type RecordedCall, type RootCauseEntry, type WfRunDetail,
+  type CallFailure, type FrameInput, type HuntView, type InvestigateDecisionView, type ModelAttempt, type ModelRow, type RecordedCall, type RootCauseEntry, type WfRunDetail,
 } from './runRead'
 import { Prose } from './WatchPanels'
 
@@ -242,10 +244,74 @@ export function CallLine({ call }: { call: CallRow }) {
 
 const attemptWord = (a: ModelAttempt) => a.outcome === 'ok' ? 'ok' : a.outcome === 'empty' ? 'empty reply' : a.status !== undefined ? String(a.status) : 'failed'
 
+const PART_CHARS = 280
+const PART_LINES = 4
+
+/** One labelled part of a call's input, mono and as sent; a long one shows its first lines until opened. */
+function InputPart({ label, text }: { label: string; text: string }) {
+  const [open, setOpen] = useState(false)
+  const long = text.length > PART_CHARS || text.split('\n').length > PART_LINES
+  return (
+    <div className="flex flex-col gap-0.5 min-w-0">
+      <span className="text-[11px] uppercase tracking-[0.06em] text-[var(--tx2)]">{label}</span>
+      <div className={`p-2 rounded-[10px] bg-[var(--bg2)] ${long && open ? 'max-h-[360px] overflow-y-auto' : ''}`}>
+        <pre className={`m-0 font-mono text-[11px] leading-[1.45] text-[var(--tx1)] whitespace-pre-wrap break-words ${long && !open ? 'line-clamp-4' : ''}`}>{text}</pre>
+      </div>
+      {long && (
+        <button
+          type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+          className="self-start p-0 bg-transparent text-[11px] font-semibold text-[var(--ac)] cursor-pointer"
+        >{open ? 'Show less' : 'Show all'}</button>
+      )}
+    </div>
+  )
+}
+
+/** What the model was given on one frame, read when opened: its parts, or the reason none are shown. */
+function FrameParts({ runId, model }: { runId: string; model: ModelRow }) {
+  const [frame, setFrame] = useState<FrameInput | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    workflowApi.getFrame(runId, model.frame_seq as number, model.ledger)
+      .then((res) => !cancelled && setFrame(res.data as FrameInput))
+      .catch((e) => !cancelled && setError(e?.response?.data?.detail || 'Could not read this input'))
+    return () => { cancelled = true }
+  }, [runId, model.frame_seq, model.ledger])
+  const note = error ?? (frame === null ? 'Loading input…'
+    : frame.state === 'recorded_before_masking' ? 'Input recorded before masking; not shown.'
+    : frame.state === 'not_held' ? 'Input not held.'
+    : null)
+  return (
+    <div className="flex flex-col gap-1.5 min-w-0 pl-5">
+      {note !== null && <span className="text-[12px] text-[var(--tx2)]">{note}</span>}
+      {frame?.state === 'shown' && frame.parts?.map((part) => <InputPart key={part.key} label={part.label} text={part.text} />)}
+    </div>
+  )
+}
+
 /** One model call above the tool rows, in CallLine's look: its role and model, how it ended, its time,
  *  tokens (or that none were reported), each request when it took more than one, and the provider's
- *  words when it failed. The cost only where `cost` is set: Watch run, never the chat dock. */
-export function ModelLine({ model, cost = false }: { model: ModelRow; cost?: boolean }) {
+ *  words when it failed. The cost only where `cost` is set: Watch run, never the chat dock. `runId`
+ *  opens the call's input from its row, Watch run's alone: a chat's input is its owner's. */
+export function ModelLine({ model, cost = false, runId }: { model: ModelRow; cost?: boolean; runId?: string }) {
+  const [open, setOpen] = useState(false)
+  const opens = runId !== undefined && model.frame_seq !== undefined
+  const toggle = opens && (
+    <button
+      type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+      className="ml-1.5 p-0 bg-transparent text-[11px] font-semibold text-[var(--ac)] cursor-pointer align-baseline"
+    >{open ? 'Hide input' : 'Input'}</button>
+  )
+  return (
+    <span className="flex flex-col gap-1.5 min-w-0">
+      <ModelFacts model={model} cost={cost} after={toggle} />
+      {opens && open && <FrameParts runId={runId} model={model} />}
+    </span>
+  )
+}
+
+function ModelFacts({ model, cost, after }: { model: ModelRow; cost: boolean; after: React.ReactNode }) {
   const who = <><span className="font-semibold">{model.role}</span><span className="font-mono text-[var(--tx2)]"> · {model.model_id}</span></>
   if (model.outcome === 'unrecorded' || model.outcome === 'no_outcome') {
     const cut = model.outcome === 'no_outcome'
@@ -255,6 +321,7 @@ export function ModelLine({ model, cost = false }: { model: ModelRow; cost?: boo
         <span className="min-w-0 break-words">
           {who}
           <span style={{ color: cut ? 'var(--fair)' : 'var(--tx2)' }}> · {cut ? 'no outcome recorded' : 'no model status recorded'}</span>
+          {after}
         </span>
       </span>
     )
@@ -277,6 +344,7 @@ export function ModelLine({ model, cost = false }: { model: ModelRow; cost?: boo
         {model.retries > 0 && (
           <span className="text-[var(--fair)]"> · {attempts.length} attempts <span className="font-mono">({attempts.map(attemptWord).join(' → ')})</span></span>
         )}
+        {after}
         {failed && model.error && <span className="block font-mono text-[11px]" style={{ color }}>{model.error}</span>}
       </span>
     </span>
@@ -354,7 +422,7 @@ export function callSummary(calls: CallRow[]): string | null {
   return parts.length > 0 ? parts.join(' · ') : null
 }
 
-export function Trace({ step, open, onToggle, cost = false }: { step: Step; open: boolean; onToggle: () => void; cost?: boolean }) {
+export function Trace({ step, open, onToggle, cost = false, runId }: { step: Step; open: boolean; onToggle: () => void; cost?: boolean; runId?: string }) {
   const n = step.calls?.length ?? 0
   // "Thought for Ns" when the record has the lead's time, else the call count; a step whose
   // calls were not all ok says so here, collapsed, rather than only in the call rows (#5711);
@@ -375,7 +443,7 @@ export function Trace({ step, open, onToggle, cost = false }: { step: Step; open
       </button>
       {open && (
         <div className="flex flex-col gap-1.5 ml-1.5 py-0.5 pl-3 border-l border-[var(--ln1)]">
-          {step.models.map((m, at) => <ModelLine key={at} model={m} cost={cost} />)}
+          {step.models.map((m, at) => <ModelLine key={at} model={m} cost={cost} runId={runId} />)}
           {step.calls === null && <span className="text-[12px] text-[var(--tx2)]">Which calls followed isn’t recorded for this run.</span>}
           {step.calls?.length === 0 && <span className="text-[12px] text-[var(--tx2)]">No calls followed.</span>}
           {step.calls?.map((call, at) => <CallLine key={at} call={call} />)}
@@ -390,9 +458,9 @@ export function Words({ label, text }: { label: string; text: string }) {
 }
 
 /** `cost` shows dollar figures, Watch run's alone: no case surface, the chat dock included, shows one (#3287). */
-export function StepCard({ step, i, mark, error, selected, open, onPick, onToggle, cardRef, cost = false }: {
+export function StepCard({ step, i, mark, error, selected, open, onPick, onToggle, cardRef, cost = false, runId }: {
   step: Step; i: number; mark: Mark; error: string | null; selected: boolean; open: boolean
-  onPick: () => void; onToggle: () => void; cardRef: (el: HTMLDivElement | null) => void; cost?: boolean
+  onPick: () => void; onToggle: () => void; cardRef: (el: HTMLDivElement | null) => void; cost?: boolean; runId?: string
 }) {
   const time = hhmm(step.at)
   const shown = mark !== 'pending'
@@ -417,11 +485,11 @@ export function StepCard({ step, i, mark, error, selected, open, onPick, onToggl
           </span>
         </button>
         {shown && step.entry && <EntryBody entry={step.entry} call={step.calls?.[0]} />}
-        {shown && step.entry && step.models.map((m, at) => <ModelLine key={at} model={m} cost={cost} />)}
+        {shown && step.entry && step.models.map((m, at) => <ModelLine key={at} model={m} cost={cost} runId={runId} />)}
         {shown && !step.entry && mark === 'running' && step.calls?.length === 0 && (
           <span className="text-[12px] font-semibold text-[var(--tx2)]">Working on it…</span>
         )}
-        {shown && !step.entry && <Trace step={step} open={open} onToggle={onToggle} cost={cost} />}
+        {shown && !step.entry && <Trace step={step} open={open} onToggle={onToggle} cost={cost} runId={runId} />}
         {shown && !step.entry && (
           <>
             {/* the run's error can stand in for the rationale; it is never the model's words */}

@@ -224,6 +224,18 @@ async def read_call(run_id: str, ref: str) -> Optional[Dict[str, Any]]:
     return await _ask(run_id, f"calls/{ref}")
 
 
+async def read_frame(
+    run_id: str, seq: int, ledger: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    """What the model was given on one frame of ``run_id``, in labelled parts.
+
+    ``ledger`` is the run's own or one of its child ledgers. None is serve's
+    404: an unknown seq, or a ledger that is not this run's. Anything else
+    raises, because an operator opened the input and is owed the reason.
+    """
+    return await _ask(run_id, f"frames/{seq}", {"ledger": ledger} if ledger else None)
+
+
 async def read_events(run_id: str) -> Optional[List[Dict[str, Any]]]:
     """The run's ledger, without snapshots.
 

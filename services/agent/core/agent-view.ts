@@ -242,10 +242,13 @@ export interface ModelCall {
   spend: SpendPayload | null;
   // The child ledger the frame is on, when it is not the run's own.
   child?: string;
+  // The frame's seq on its ledger, so the row can open its input. Absent when no frame preceded the spend.
+  frame_seq?: number;
 }
 
 interface Opened {
   at: string;
+  seq: number;
   call: number;
   role: string;
   model_id: string;
@@ -264,6 +267,7 @@ const unsettled = (frame: Opened): ModelCall => ({
   provider_type: frame.provider_type,
   spend: null,
   ...(frame.ledger === "" ? {} : { child: frame.ledger }),
+  frame_seq: frame.seq,
 });
 
 // Every model call grouped under the step whose calls followed it: a step's call is made after
@@ -308,7 +312,7 @@ export function modelCallsByTurn(
       const key = `${ledger}|${frame.role}`;
       const cut = open.get(key);
       if (cut !== undefined) pending.push(unsettled(cut));
-      open.set(key, { at: event.ts, call: frame.call, role: frame.role, model_id: frame.model_id, provider_type: frame.provider_type, ledger, done });
+      open.set(key, { at: event.ts, seq: event.seq, call: frame.call, role: frame.role, model_id: frame.model_id, provider_type: frame.provider_type, ledger, done });
     } else if (event.kind === "spend") {
       const spend = event.payload as SpendPayload;
       const own = open.get(`|${spend.role}`);
@@ -325,6 +329,7 @@ export function modelCallsByTurn(
         provider_type: spend.provider_type,
         spend,
         ...(framed === undefined || framed.ledger === "" ? {} : { child: framed.ledger }),
+        ...(framed === undefined ? {} : { frame_seq: framed.seq }),
       });
     } else if (event.kind === "call" && (options.step?.(event.payload as CallPayload) ?? true)) {
       const turn = (event.payload as CallPayload).turn;
@@ -353,6 +358,10 @@ export interface ModelRow {
   // Every request of the call, listed only when there was more than one or the call failed.
   attempts?: ModelAttempt[];
   error?: string;
+  // Where the call's frame is, to open what the model was given: its ledger when that is a child's
+  // (absent: the run's own) and its seq there. No frame_seq, no input to open.
+  ledger?: string;
+  frame_seq?: number;
 }
 
 export function modelRowOf(one: ModelCall): ModelRow {
@@ -370,6 +379,7 @@ export function modelRowOf(one: ModelCall): ModelRow {
     retries: Math.max(0, attempts.length - 1),
     ...(attempts.length > 1 || outcome === "failed" ? { attempts } : {}),
     ...(outcome === "failed" && spend?.error !== undefined ? { error: spend.error } : {}),
+    ...(one.frame_seq === undefined ? {} : { frame_seq: one.frame_seq, ...(one.child === undefined ? {} : { ledger: one.child }) }),
   };
 }
 

@@ -2352,6 +2352,9 @@ export const workflowApi = {
   verifyRun: (runId: string) => api.get(`/workflows/runs/${runId}/verify`),
   /** One call as journaled: the query it sent and the result it got back. */
   getCall: (runId: string, ref: string) => api.get(`/workflows/runs/${runId}/calls/${encodeURIComponent(ref)}`),
+  /** What the model was given on one frame: labelled parts, or why none are shown. `ledger` is a child's, when it is not the run's own. */
+  getFrame: (runId: string, seq: number, ledger?: string) =>
+    api.get(`/workflows/runs/${runId}/frames/${seq}`, ledger ? { params: { ledger } } : undefined),
   // Hides a finished run from History. The row and its ledger stay: what the
   // agents did is still auditable by run_id after an operator tidies the list.
   deleteRun: (runId: string) => api.delete(`/workflows/runs/${runId}`),
