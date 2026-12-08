@@ -90,6 +90,7 @@ export class Framer {
       tail: seen.tail === null ? null : hash(seen.tail),
       emit: seen.emit === null ? null : hash(stable(seen.emit)),
       input: seen.input,
+      masked: true,
     };
     return [...content, this.event("frame", payload)];
   }

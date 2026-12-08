@@ -184,6 +184,9 @@ no opt-in. On the agent layer, `VIGIL_OTEL_CAPTURE_CONTENT=true` adds:
 | `gen_ai.tool.call.arguments` | `execute_tool` |
 | `gen_ai.tool.call.result`    | `execute_tool` |
 
-Each value is capped at 16 KiB. That content is customer logs and IOCs, and the
-agent layer does not scrub secrets from it, so leave it off outside
-development. The ledger holds all of it anyway, under `vigil.run_id`.
+Each value is capped at 16 KiB. `gen_ai.input.messages` holds the input as it was
+sent to the model, with sign-in values (passwords, API keys, tokens, bearer
+headers, private keys) already replaced by `[redacted credential]`. The
+tool-call arguments, tool results and output messages are captured as produced
+and are not masked. That content is customer logs and IOCs, so leave it off
+outside development. The ledger holds all of it anyway, under `vigil.run_id`.
