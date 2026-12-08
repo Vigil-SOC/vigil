@@ -85,7 +85,8 @@ from core.auth.identity import (
     identifier_in_use,
     matching_accounts,
 )
-from core.auth.mcp_credential_service import looks_like_api_token
+from core.auth.mcp_credential_service import list_for_user as list_credentials_for_user
+from core.auth.mcp_credential_service import looks_like_api_token, revoke as revoke_credential
 from core.auth.password_reset import default_base_url, reset_link
 from core.auth.password_validator import (
     USERS_LINK,
@@ -364,6 +365,29 @@ class PasswordResetConfirm(BaseModel):
     new_password: str
 
 
+def _revoke_tokens_on_password_change(session, user: User) -> int:
+    """Withdraw every API/MCP token the person held before this password change.
+
+    A bearer token authenticates on its own hash without reading the password
+    (core/auth/mcp_credential_service.authenticate). Ending sign-ins alone is not
+    enough: a token minted before a change or reset keeps working for months.
+    Called from _apply_new_password, which both self-service paths share.
+    """
+    revoked = 0
+    for credential in list_credentials_for_user(user.user_id, session=session):
+        if revoke_credential(credential.credential_id, session=session):
+            trail_events.record(
+                session,
+                "credential.revoked",
+                actor=user.principal_id,
+                principal=user.principal_id,
+                credential_id=credential.credential_id,
+                password_changed=True,
+            )
+            revoked += 1
+    return revoked
+
+
 def _apply_new_password(user: User, plaintext: str) -> dict:
     """Enforce history, hash, set, update history + changed_at in one place.
     The request's unit of work owns the commit. Entries under a retired pepper
@@ -394,9 +418,11 @@ def _apply_new_password(user: User, plaintext: str) -> dict:
     user.password_hash = new_hash
     user.password_changed_at = utcnow()
     # A new password closes every reset link still open (a confirm's own is used).
+    session = object_session(user)
     invites.revoke_resets(
-        object_session(user), user.principal_id, user.principal_id, "password_changed"
+        session, user.principal_id, user.principal_id, "password_changed"
     )
+    _revoke_tokens_on_password_change(session, user)
     skipped = sum(password_hash.unreadable(h) for h in checked)
     codes_removed = any(
         password_hash.unreadable(c) for c in user.mfa_recovery_codes or []
