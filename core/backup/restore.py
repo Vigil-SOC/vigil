@@ -727,7 +727,14 @@ def _under_target(root: Path, original: str) -> Path:
     path = Path(original)
     if path.is_absolute():
         path = Path(*path.parts[1:])
-    return root / path
+    resolved = (root / path).resolve()
+    # A snapshot's manifest is data from restic, not a trusted path: a relative
+    # ../../.. escaped the staging root and moved live files on restore, even
+    # in --test mode. Refuse rather than flattening: a path that leaves the
+    # target is not a location this restore may touch.
+    if not resolved.is_relative_to(root.resolve()):
+        raise BackupError(f"path escapes the restore target: {original}")
+    return resolved
 
 
 def _check_secrets(placed: list[_Placed]) -> str:

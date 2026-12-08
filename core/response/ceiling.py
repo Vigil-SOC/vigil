@@ -1818,6 +1818,51 @@ def unattended_refusal(
     )
 
 
+def direct_act_refusal(tool: str, run_id: Optional[str]) -> Optional[str]:
+    """Why a run no person started may not call a gated outside tool directly.
+
+    ``unattended_refusal`` has already held the call to the ceiling's act
+    flags, crown jewels and reversals. A proposal of the same act also waits on
+    four-eyes, the workflow's priority cap and its step bar in
+    ``containment._release``; a direct call has no row, so it meets them here.
+    The run's step score is the one its terminal stored, usually none mid-run,
+    so under a bar the call holds as unknown, as a row filed with no score does.
+    The hourly cap counts released rows, which a direct call does not create.
+    Unreadable state holds the call.
+    """
+    try:
+        stored = read_ceiling()
+        if stored.four_eyes:
+            return "four-eyes is on"
+        workflow = workflow_of(run_id)
+        if capped := cap_held(stored, workflow, lambda: _run_case_priority(run_id)):
+            return str(capped)
+        score = None
+        if run_id and workflow_bar(stored, workflow) is not None:
+            from core.workflows.workflow_run_service import WorkflowRunService
+
+            row = WorkflowRunService().get_run(run_id) or {}
+            score = (row.get("step_score") or {}).get("value")
+        if barred := bar_held(stored, workflow, score):
+            return str(barred)
+    except Exception as exc:  # noqa: BLE001 — unreadable is not allowed
+        logger.error("direct act gates not read for %s; held: %s", tool, exc)
+        return f"the autonomy ceiling could not be read ({type(exc).__name__})"
+    return None
+
+
+def _run_case_priority(run_id: Optional[str]) -> Optional[str]:
+    """The priority of the case the run was started on; None (unrated) without one."""
+    from core.cases.case_access import run_case_id
+    from core.storage.models import Case
+
+    with unit_of_work() as session:
+        case_id = run_case_id(session, run_id)
+        if not case_id:
+            return None
+        return session.scalar(select(Case.priority).where(Case.case_id == case_id))
+
+
 def store_tool_class(
     session,
     name: str,

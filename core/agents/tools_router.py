@@ -45,6 +45,7 @@ from core.response import emulation
 from core.response.approval_service import ActionStatus, ApprovalService
 from core.response.ceiling import (
     STOPPED,
+    direct_act_refusal,
     execution_held,
     gated_tools,
     tool_definition_hash,
@@ -629,10 +630,20 @@ async def _run(
             return result, True, SOURCE_SYSTEM, None, dropped
         # After the backend, so a Vigil tool is not caught by a verb in its name.
         # The arguments compared are the ones the model sent, before the row cap
-        # lowered a limit the approval was not asked about. A run no person
-        # started was already held to the ceiling above; nobody approves for it.
-        person = claims is not None and bool(claims.username)
-        refusal = _direct_action_refusal(body, tool, raw) if person else None
+        # lowered a limit the approval was not asked about. A person's call parks
+        # on an exact approval. A run no person started was held to the ceiling
+        # above; calling a gated tool directly, it also meets the four-eyes, cap
+        # and bar a proposal of the act waits on. An approved row's carry-out
+        # (action_id, set only in-process) was gated when it was released.
+        refusal = None
+        if claims is not None and claims.username:
+            refusal = _direct_action_refusal(body, tool, raw)
+        elif (
+            claims is not None
+            and body.action_id is None
+            and tool in await asyncio.to_thread(gated_tools, [tool])
+        ):
+            refusal = await asyncio.to_thread(direct_act_refusal, tool, claims.run_id)
         if refusal is not None:
             outcome = "refused"
             raise MCPFailure("refused", refusal)
