@@ -352,8 +352,9 @@ export interface paths {
          *     and the agent's check notes. Stores nothing; never required before a save.
          *
          *     A ``custom-`` agent not saved yet is previewed when ``rules`` are sent, as
-         *     if saved (``as_if_saved``): last, able to run, with no check notes. Rules
-         *     (and ``command``) a save would refuse are a 422 with the save's reason.
+         *     if saved (``as_if_saved``): last, able to run, with no check notes. Sent
+         *     rules (and ``command``) a save would refuse are a 422 with the save's
+         *     reason, for a saved agent too.
          */
         post: operations["post_api_agents_custom_agent_id_route_preview"];
         delete?: never;

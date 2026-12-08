@@ -699,6 +699,8 @@ export const agentsApi = {
   // an unsaved manifest run on one case or one finding, never both; files nothing on it
   tryManifest: (manifest: string, target: { case_id: string } | { finding_id: string }) =>
     api.post<{ run_id: string }>('/agents/custom/try', { manifest, ...target }),
+  // a run's status as the agent layer reports it: queued, running or terminal, with its outcome once it ends
+  runStatus: (run_id: string) => api.get<Schema<'RunStatusResponse'>>(`/v1/agent-runs/${run_id}`),
   // `base` with the top-level fields the description changes spliced in, checked as a PUT would be;
   // `changed` names those fields. A refused draft is a 422 with the reason.
   generateManifest: (data: { description: string; base: string }) =>
@@ -716,9 +718,16 @@ export const agentsApi = {
   // The server types these replies as plain dicts, so their shapes are written out below.
   getRoute: (agent_id: string) => api.get<AgentRoute>(`/agents/custom/${agent_id}/route`),
   listRoutes: () => api.get<{ routes: AgentRoute[] }>('/agents/custom/routes'),
-  // no rules sent, so the saved route is the one tried; stores nothing
-  previewRoute: (agent_id: string, days: number) =>
-    api.post<RoutePreview>(`/agents/custom/${agent_id}/route/preview`, { days } satisfies Schema<'RoutePreviewBody'>, { timeout: LLM_TIMEOUT }),
+  // with no rules the saved route is tried; sent rules (and command) a save would refuse are a 422 with its reason.
+  // An unsaved custom agent is tried as if saved. Stores nothing.
+  previewRoute: (agent_id: string, days: number, rules?: Schema<'RouteRules'>, signal?: AbortSignal) =>
+    api.post<RoutePreview>(`/agents/custom/${agent_id}/route/preview`, { days, rules } satisfies Schema<'RoutePreviewBody'>, { timeout: LLM_TIMEOUT, signal }),
+  // the whole route; the server gates a widening of a route that is on (ai_autonomy.write) and a narrowing (ai_autonomy.stop)
+  putRoute: (agent_id: string, route: Schema<'RouteBody'>) =>
+    api.put<AgentRoute>(`/agents/custom/${agent_id}/route`, route satisfies Schema<'RouteBody'>),
+  // every routed agent's id once, in the order tried; moving a route that is on is a widening
+  setRouteOrder: (agent_ids: string[]) =>
+    api.put<{ routes: AgentRoute[] }>('/agents/custom/routes/order', { agent_ids } satisfies Schema<'RouteOrder'>),
   switchRoute: (agent_id: string, on: boolean) =>
     api.put<AgentRoute>(`/agents/custom/${agent_id}/route/on`, { on } satisfies Schema<'RouteSwitch'>),
   setTakeCritical: (agent_id: string, take_critical: boolean) =>
@@ -766,6 +775,8 @@ export interface RoutePreview {
   since: string
   route: AgentRoute
   saved: boolean
+  /** an unsaved custom agent, tried last as if saved, with no check notes */
+  as_if_saved: boolean
   position: number
   matched: number
   taken: number

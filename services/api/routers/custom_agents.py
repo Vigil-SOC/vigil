@@ -317,7 +317,7 @@ class RouteRules(BaseModel):
     severities: List[str] = Field(default_factory=list)
     title_words: List[str] = Field(default_factory=list)
     take_critical: bool = False
-    # Checked for a clash when the agent is unsaved; it matches nothing.
+    # Checked as a save would check it; it matches nothing.
     command: Optional[str] = None
 
 
@@ -459,8 +459,9 @@ def preview_route(
     and the agent's check notes. Stores nothing; never required before a save.
 
     A ``custom-`` agent not saved yet is previewed when ``rules`` are sent, as
-    if saved (``as_if_saved``): last, able to run, with no check notes. Rules
-    (and ``command``) a save would refuse are a 422 with the save's reason."""
+    if saved (``as_if_saved``): last, able to run, with no check notes. Sent
+    rules (and ``command``) a save would refuse are a 422 with the save's
+    reason, for a saved agent too."""
     body = body or RoutePreviewBody()
     try:
         return route_preview.preview_route(
