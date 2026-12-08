@@ -232,6 +232,8 @@ ENV_CREDENTIAL_NAMES: frozenset[str] = frozenset(
         "METRICS_TOKEN",
         "OPENAI_API_KEY",
         "PAGERDUTY_ROUTING_KEY",
+        # vigil_agent's password (the agent layer's login).
+        "POSTGRES_AGENT_PASSWORD",
         # vigil_app's password. Init, Compose and Helm read this name. App
         # processes receive the value as POSTGRES_PASSWORD, so Python does not.
         "POSTGRES_APP_PASSWORD",

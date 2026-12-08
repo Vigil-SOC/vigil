@@ -157,7 +157,8 @@ read-only user to see the `needs elevation` entries.
 
 Recorded as `configuration/never-included/<name>`, `not collected`, reason
 `never included; present` or `never included; absent`, source the path. The
-content is not read: `secrets.enc`, `master.key`, `jwt_secret`, the State
+content is not read: `secrets.enc`, `master.key`, `jwt_secret`, `postgres_password`,
+`postgres_app_password`, `postgres_agent_password`, the State
 Directory `.env`, `~/.deeptempo/.env`, the Desktop app's `config.json`, the
 State Directory's `bifrost/` data, and each local backup repository named by
 `backups.json` (a remote repository is noted as not checked). Passphrases live
@@ -490,8 +491,9 @@ gives its mode, a `.env` the names of its keys whose value is non-empty.
 - **`files[]`** is `{name, mode, owner_only}` for each file that exists:
   `checkout/.env`; `medic/<file>` for each file in `VIGIL_MEDIC_SECRETS_DIR`
   (default `~/.vigil-medic/secrets`); and `state/secrets.enc`,
-  `state/master.key`, `state/jwt_secret` and `state/.env` in the State
-  Directory. `mode` is the octal permission bits from `stat`; `owner_only` is
+  `state/master.key`, `state/jwt_secret`, `state/postgres_password`,
+  `state/postgres_app_password`, `state/postgres_agent_password` and `state/.env`
+  in the State Directory. `mode` is the octal permission bits from `stat`; `owner_only` is
   true when no group or other bit is set. The State Directory is the host side
   of the backend container's `/home/vigil/.vigil` mount, else the project's
   `vigil_home` volume, and is read with `stat` there. When it cannot be read it
@@ -717,7 +719,7 @@ stops with a message and writes nothing. With no release found, no `kubectl` or
 | Code | Meaning |
 | --- | --- |
 | 0 | A bundle (survey: a survey file) was written. Not-collected items are listed in the final output. |
-| 1 | No bundle was written: several installs found (several Helm releases too), not enough free space, a missing redaction filter, bad options, or a write failure. A survey: no release found or not covered, or a kube context name outside the allowed charset. |
+| 1 | No bundle was written: several installs found (several Helm releases too), not enough free space, a missing redaction filter, a database password file that exists but cannot be read (its value could not be redacted; nothing is written), bad options, or a write failure. A survey: no release found or not covered, or a kube context name outside the allowed charset. |
 
 ## `SUMMARY.txt`
 
@@ -740,7 +742,8 @@ Every captured byte goes through `redact.awk` with `secret-names.txt`
 (`awk -f redact.awk -v names=... -v values=... -v counts=... -v name=<file>`)
 before it enters the bundle. `medic/section.json` does not (see
 [Medic section](#medic-section)). The `.env` and the rendered Compose config are read
-first, and the filter run with `-v learn=1` prints the values worth catching
+first, then the three database password files in the State Directory (`postgres_password`,
+`postgres_app_password`, `postgres_agent_password`; each file's first line is the value), and the filter run with `-v learn=1` prints the values worth catching
 elsewhere; they go into a file in the private work directory and are passed as
 `values`, so the same value is also replaced in free text such as container logs
 and the process list. Only credential-class fields are learned: names ending in

@@ -46,6 +46,8 @@ RESERVED=
 MEDIC_SIDE=
 MEDIC_BYTES=
 KEEP=0
+# The database passwords' files in the State Directory (beside jwt_secret).
+DB_PASSWORD_FILES="postgres_password postgres_app_password postgres_agent_password"
 
 die() {
     printf 'vigil-support: %s\n' "$*" >&2
@@ -938,7 +940,7 @@ survey_host() {
         _sw=$(hwhy 10)
     fi
     if [ "$_sw" = ok ]; then
-        for _b in secrets.enc master.key jwt_secret .env; do
+        for _b in secrets.enc master.key jwt_secret $DB_PASSWORD_FILES .env; do
             [ -f "$_mp/$_b" ] && file_row "state/$_b" "$_mp/$_b"
         done
         [ -f "$_mp/.env" ] && envc_row state/.env "$_mp/.env"
@@ -1849,9 +1851,27 @@ collect_compose_config() {
         'docker compose "$@" config 2>/dev/null || docker compose "$@" config --no-interpolate' _ "$@"
 }
 
+# The database passwords are bare values in owner-only files of the State
+# Directory, so `learn` (which wants name=value lines) cannot read them. An
+# unreadable file stops the run: shipping logs without knowing its value would
+# leave it in them.
+learn_db_passwords() {
+    for _f in $DB_PASSWORD_FILES; do
+        _p=$STATE_DIR/$_f
+        [ -e "$_p" ] || [ -L "$_p" ] || continue
+        # No trailing newline in these files: add one, or the values run together.
+        if [ -f "$_p" ] && [ -r "$_p" ] && _v=$(tr -d '\000\r' <"$_p" 2>/dev/null); then
+            printf '%s\n' "$_v" | sed -n 1p >>"$VALUES"
+        else
+            die "cannot read $_p; refusing to collect without its value to redact (fix its mode, or run as its owner or with sudo). Nothing written."
+        fi
+    done
+}
+
 collect_configuration() {
     # The files that hold secret values go first, so their values are known
     # before anything else is stored.
+    learn_db_passwords
     if [ "$MODE" = desktop ]; then
         skip configuration/env "the Desktop has no .env"
     else
@@ -1887,6 +1907,7 @@ collect_configuration() {
     never secrets.enc "$STATE_DIR/secrets.enc"
     never master.key "$STATE_DIR/master.key"
     never jwt_secret "$STATE_DIR/jwt_secret"
+    for _f in $DB_PASSWORD_FILES; do never "$_f" "$STATE_DIR/$_f"; done
     never state-dir-env "$STATE_DIR/.env"
     never home-deeptempo-env "$EFF_HOME/.deeptempo/.env"
     never bifrost-data "$STATE_DIR/bifrost"

@@ -409,6 +409,15 @@ The database owner's, `vigil_app`'s and `vigil_agent`'s passwords now live in ow
 - **`start.sh`:** nothing to do. The first start on the new release writes each `.env` value (or one you exported) to its file, reads it back, then drops the `.env` line, and prints one line naming what moved, never a value. If a file already held a different value, the line says `.env`'s won. It runs before the pre-upgrade snapshot, so the restore point holds the files, and before anything logs in. A line it can't read one way (set twice, or an expansion such as `$OTHER`) or can't drop (a read-only `.env`) stays, and every start names it; delete it by hand. This move runs on every start, so a value written into `.env` later, or brought back by a restore of an older snapshot, moves too. The host processes it starts get `POSTGRES_PASSWORD_FILE` and no password.
 - **Desktop source mode** (`scripts/app_up.sh`): nothing to do; the values move at its next start. It doesn't set the database to match, so an exported value that differs from its file is named and not used.
 - **Compose without `start.sh`:** run `./start.sh secrets` once on the new release and paste the five `export` lines it prints into the shell that runs `docker compose`, now and in every later shell. A bare `up` without them stops before anything starts, naming `./start.sh secrets`. `sudo docker compose` uses root's home, so run `./start.sh secrets` as the same user.
+- **Backups:** `./start.sh backup` snapshots the State Directory, so the three files come back with a restore, and the next `./start.sh` sets the roles to match them. A snapshot from before the move holds the values in `.env`; the next start moves them again. On Compose without `start.sh`, `scripts/vigil-compose.sh backup` also puts the three files in the encrypted extras bundle (`db-passwords/`), and a restore there leaves the live files alone. On a new host, decrypt the bundle and put them back in `~/.vigil` before `up`:
+
+  ```bash
+  mkdir -p ~/.vigil && chmod 700 ~/.vigil
+  openssl enc -d -aes-256-cbc -pbkdf2 -pass file:~/vigil-compose-backups/passphrase \
+      -in ~/vigil-compose-backups/runs/<run>/vigil-extras-<run>.tar.enc | tar -xf - -C ~/.vigil --strip-components=2 ./db-passwords
+  chmod 600 ~/.vigil/postgres_*password
+  ```
+
 - **Change a password:** on `start.sh`, edit its file and run `./start.sh`. On Compose without it, `ALTER ROLE` first, then update the file, run `./start.sh secrets` and its exports, `up -d --force-recreate` the services that read it, and check `.env` holds no value for that role (README, "Change a database password").
 
 **Rolling back.**

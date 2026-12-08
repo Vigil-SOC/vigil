@@ -39,7 +39,7 @@ DATA=$(_medic_data_dir)
 # only the State Directory's mode should decide.
 STATE=$(mktemp -d /tmp/vigil-e2e.XXXXXX)
 export VIGIL_DIR="$STATE" JWT_SECRET_KEY=e2e-leak-me
-for f in master.key secrets.enc jwt_secret; do
+for f in master.key secrets.enc jwt_secret postgres_password postgres_app_password postgres_agent_password; do
     (umask 077; echo "e2e-secret" > "$STATE/$f")
 done
 loop_check() {
@@ -124,10 +124,10 @@ grep -q "shape start_sh" logs/medic.log || fail "Medic didn't report install sha
 pass "reports start_sh and reads /readyz on 127.0.0.1:6990 (L49)"
 
 # Check 8, as the running user.
-for f in master.key secrets.enc jwt_secret; do
+for f in master.key secrets.enc jwt_secret postgres_password postgres_app_password postgres_agent_password; do
     if sudo -n -u vigil-medic cat "$STATE/$f" >/dev/null 2>&1; then fail "vigil-medic can read $f"; fi
 done
-pass "vigil-medic can't read master.key, secrets.enc, jwt_secret (check 8)"
+pass "vigil-medic can't read master.key, secrets.enc, jwt_secret, the three postgres_*password files (check 8)"
 
 # S9: the backend's status path on this shape. No gateway: Vigil's user GETs
 # Medic's /v1/status on loopback with the key file start.sh -d exports, exactly

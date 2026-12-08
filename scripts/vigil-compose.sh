@@ -15,9 +15,11 @@
 # exported snapshot, vigil_home incl. master.key/secrets.enc, investigations,
 # Bifrost) writing an encrypted restic repo to a HOST directory, then adds
 #   - an independent pg_dump -Fc (restorable with plain pg_restore), and
-#   - an encrypted extras bundle: the compose .env (JWT...; the database
-#     passwords live in ~/.vigil since #5860 and are not in it),
-#     local code diff, image and volume lists,
+#   - an encrypted extras bundle: the compose .env (JWT...), the three database
+#     password files from ~/.vigil (postgres_password, postgres_app_password,
+#     postgres_agent_password) as db-passwords/, local code diff, image and
+#     volume lists. A restore leaves the live files alone; on a NEW host put
+#     them back before `up` (docs/upgrading.md, "Bare Compose backups"),
 # and proves the snapshot with `restore --test` before reporting success.
 #
 # RESTORE needs the stack quiet: everything holding a DB session or Bifrost's
@@ -192,6 +194,11 @@ do_backup() {
     log "extras bundle"
     local stage; stage="$(mktemp -d "$run_dir/stage.XXXXXX")"
     [ -f "$ENV_FILE" ] && cp "$ENV_FILE" "$stage/dot-env"
+    local pw sd="${VIGIL_DIR:-$HOME/.vigil}"
+    mkdir "$stage/db-passwords"
+    for pw in postgres_password postgres_app_password postgres_agent_password; do
+        [ -f "$sd/$pw" ] && cp "$sd/$pw" "$stage/db-passwords/$pw"
+    done
     ( cd "$VIGIL_REPO_DIR" 2>/dev/null && { git rev-parse HEAD; git diff HEAD; } > "$stage/git.txt" ) || true
     cp "$VIGIL_REPO_DIR/VERSION" "$stage/VERSION" 2>/dev/null || true
     docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}' > "$stage/images.txt"
@@ -314,6 +321,6 @@ case "${1:-}" in
     backup)  shift; do_backup "$@" ;;
     restore) shift; do_restore "$@" ;;
     list)    do_list ;;
-    -h|--help|"") sed -n '2,28p' "$0" ;;
+    -h|--help|"") sed -n '2,31p' "$0" ;;
     *) die "unknown command: $1 (backup | restore | list)" ;;
 esac
