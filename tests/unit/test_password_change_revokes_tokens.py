@@ -1,4 +1,4 @@
-"""A password change or reset takes away tokens minted under the old password (#0000).
+"""A password change or reset takes away tokens minted under the old password.
 
 Ending sign-ins does not revoke a bearer API/MCP credential: authenticate() reads
 only its own hash and revocation state. These tests hold the shared helper used

@@ -1,14 +1,13 @@
-"""Unattended direct outside-tool calls pass the proposal path's gates (#0000).
+"""Unattended direct outside-tool calls pass the proposal path's gates.
 
 A tool granted straight to an unattended run has no approval row, so it used to
-execute without four-eyes, the workflow's step bar, or the hourly release cap,
-even though a proposed act of the same class waits on all three. These tests
-hold that gate; they patch only the reads, not the decision.
+execute without four-eyes or the workflow's step bar, even though a proposed
+act of the same class waits on both. An approved row's carry-out arrives at the
+same door and must NOT be re-gated: it was already gated at release time.
 """
 
+from types import SimpleNamespace
 from unittest.mock import patch
-
-import pytest
 
 from core.response import ceiling as c
 
@@ -33,9 +32,8 @@ def test_four_eyes_holds_a_direct_act():
         patch.object(c, "read_ceiling", return_value=_stored(four_eyes=True)),
         patch.object(c, "tool_classes", return_value={ACT: c.REVERSIBLE}),
         patch.object(c, "_workflow_held", return_value=(None, True)),
-        patch("core.response.containment.released_last_hour", return_value=0),
     ):
-        assert c.direct_act_refusal(ACT, {}, RUN) == "four-eyes is on"
+        assert c.direct_act_refusal(ACT, RUN) == "four-eyes is on"
 
 
 def test_bar_holds_a_direct_act_with_no_known_score():
@@ -45,20 +43,23 @@ def test_bar_holds_a_direct_act_with_no_known_score():
         patch.object(c, "tool_classes", return_value={ACT: c.REVERSIBLE}),
         patch.object(c, "_workflow_held", return_value=("wf", True)),
         patch("core.workflows.workflow_run_service.WorkflowRunService.get_run", return_value=None),
-        patch("core.response.containment.released_last_hour", return_value=0),
     ):
-        why = c.direct_act_refusal(ACT, {}, RUN)
+        why = c.direct_act_refusal(ACT, RUN)
     assert why is not None and "under the bar" in why
 
 
-def test_hourly_cap_holds_a_direct_act():
+def test_a_bar_workflow_needs_the_score_from_the_run():
+    stored = _stored(workflows={"wf": {"tier": "act", "bar": 0.8}})
     with (
-        patch.object(c, "read_ceiling", return_value=_stored(released_per_hour=3)),
+        patch.object(c, "read_ceiling", return_value=stored),
         patch.object(c, "tool_classes", return_value={ACT: c.REVERSIBLE}),
-        patch.object(c, "_workflow_held", return_value=(None, True)),
-        patch("core.response.containment.released_last_hour", return_value=3),
+        patch.object(c, "_workflow_held", return_value=("wf", True)),
+        patch(
+            "core.workflows.workflow_run_service.WorkflowRunService.get_run",
+            return_value={"step_score": {"value": 0.9}},
+        ),
     ):
-        assert "hourly cap" in c.direct_act_refusal(ACT, {}, RUN)
+        assert c.direct_act_refusal(ACT, RUN) is None
 
 
 def test_an_allowed_direct_act_passes():
@@ -66,16 +67,20 @@ def test_an_allowed_direct_act_passes():
         patch.object(c, "read_ceiling", return_value=_stored()),
         patch.object(c, "tool_classes", return_value={ACT: c.REVERSIBLE}),
         patch.object(c, "_workflow_held", return_value=(None, True)),
-        patch("core.response.containment.released_last_hour", return_value=0),
     ):
-        assert c.direct_act_refusal(ACT, {}, RUN) is None
+        assert c.direct_act_refusal(ACT, RUN) is None
 
 
 def test_an_unreadable_ceiling_holds_the_act():
     with patch.object(c, "read_ceiling", side_effect=RuntimeError("db down")):
-        assert "could not be read" in c.direct_act_refusal(ACT, {}, RUN)
+        assert "could not be read" in c.direct_act_refusal(ACT, RUN)
 
 
-def test_a_disallowed_act_is_left_to_unattended_refusal():
-    with patch.object(c, "read_ceiling", return_value=_stored(act_reversible=False)):
-        assert c.direct_act_refusal(ACT, {}, RUN) is None
+def test_a_disallowed_act_is_refused_here_not_deferred():
+    with (
+        patch.object(c, "read_ceiling", return_value=_stored(act_reversible=False)),
+        patch.object(c, "tool_classes", return_value={ACT: c.REVERSIBLE}),
+        patch.object(c, "_workflow_held", return_value=(None, True)),
+    ):
+        why = c.direct_act_refusal(ACT, RUN)
+    assert why is not None and "does not let a run" in why

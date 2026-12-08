@@ -1,4 +1,4 @@
-"""A snapshot manifest is data, not a trusted path list (#0000)."""
+"""A snapshot manifest is data, not a trusted path list."""
 
 import pytest
 

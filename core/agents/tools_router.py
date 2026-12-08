@@ -389,6 +389,29 @@ def _approved_row_refusal(
     return f"{tool} changes the estate and no approval covers this call"
 
 
+def _unattended_direct_gate(body: InvokeRequest, claims: Optional[Claims]) -> bool:
+    """Whether this is an unattended *direct* call, not an approved row's carry-out.
+
+    A call released under the ceiling arrives here with unattended claims and
+    ``action_id`` set (core/response/containment.py:_call); it was gated at
+    release time and must not be gated again with a different score. The class
+    registry read stays off this predicate so it can be tested without a DB and
+    called off the event loop.
+    """
+    return bool(
+        claims is not None
+        and not claims.username
+        and body.action_id is None
+    )
+
+
+def _gated_direct_refusal(tool: str, run_id: Optional[str]) -> Optional[str]:
+    """The direct-act gates, run off the loop; a non-gated tool has no gate."""
+    if tool not in gated_tools([tool]):
+        return None
+    return direct_act_refusal(tool, run_id)
+
+
 def _stopped(tool: str) -> bool:
     """A stop refuses every gated outside call, whoever makes it (#5059)."""
     return tool in gated_tools([tool]) and execution_held()
@@ -528,15 +551,16 @@ async def _run(
         # After the backend, so a Vigil tool is not caught by a verb in its name.
         # The arguments compared are the ones the model sent, before the row cap
         # lowered a limit the approval was not asked about. A person's call parks
-        # on an exact approval; an unattended call has nobody to ask, so the
-        # proposal path's gates (four-eyes, bar, hourly cap) apply to it here.
+        # on an exact approval. An unattended *direct* call has nobody to ask, so
+        # the proposal's four-eyes and bar gates apply here. An approved row's
+        # carry-out also arrives here with unattended claims and action_id set;
+        # it was gated when released and must not be gated a second time with a
+        # different score, or every release under a bar fails at execution.
         person = claims is not None and bool(claims.username)
         if person:
             refusal = _direct_action_refusal(body, tool, raw)
-        elif claims is not None and tool in gated_tools([tool]):
-            refusal = await asyncio.to_thread(
-                direct_act_refusal, tool, raw, claims.run_id
-            )
+        elif _unattended_direct_gate(body, claims):
+            refusal = await asyncio.to_thread(_gated_direct_refusal, tool, claims.run_id)
         else:
             refusal = None
         if refusal is not None:
