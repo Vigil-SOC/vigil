@@ -68,8 +68,8 @@ def tool(title: str, *, reads: bool = False, destructive: bool = False):
 
 # The frozen tools: names and input schemas promised to external callers, held
 # by tools/mcp/frozen_tools.snapshot.json. Rule: a tool is frozen when the HTTP
-# operation it mirrors is frozen in /api/v1. Any tool not listed is served under
-# the 0.x terms and may change; adding one here is additive, removing it is not.
+# operation it mirrors is frozen in /api/v1. Any tool not listed may change in
+# any minor; adding one here is additive, removing it is not.
 FROZEN_TOOLS = frozenset(
     {
         "list_findings",
