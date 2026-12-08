@@ -9,10 +9,11 @@ import type {
 } from "../contracts/events.js";
 import { factsPayloadOf } from "../contracts/facts.js";
 import { hasRecall, recalledNotesOf } from "../contracts/memory.js";
-import { renderFacts, renderRecall, type FoldPolicy } from "./context.js";
+import { maskedMessage, renderFacts, renderRecall, type FoldPolicy } from "./context.js";
 import { historyFrom } from "./frames.js";
 import type { Message, ToolSchema } from "./provider.js";
 import { classOf } from "./record.js";
+import { redactCredentials } from "./security.js";
 import { contentHash, rebuiltInput } from "./stream.js";
 
 // Replay, from the ledger alone: each model call's input is rebuilt and its hash diffed
@@ -65,19 +66,23 @@ function callsByRef(events: readonly Envelope[]): Map<string, CallPayload> {
 }
 
 // The transcript a frame lists, as the stream held it: each turn's thought and
-// the calls it asked for, then their results in order.
-export function transcriptOf(calls: readonly CallPayload[]): Message[] {
+// the calls it asked for, then their results in order. The journal holds them as written; a
+// frame marked masked was sent with them masked, so they are masked here the same way.
+export function transcriptOf(calls: readonly CallPayload[], masked = false): Message[] {
   const messages: Message[] = [];
   let turn: number | null = null;
   let asking: CallPayload[] = [];
   const flush = (): void => {
     if (asking.length === 0) return;
-    messages.push({
-      role: "assistant",
-      content: asking.find((one) => one.thought !== undefined)?.thought ?? "",
-      tool_calls: asking.map((one) => ({ id: one.call_id, tool: one.tool, args: one.arguments })),
-    });
-    for (const one of asking) messages.push({ role: "tool", call_id: one.call_id, content: one.shown ?? one.result });
+    const kept = (message: Message): Message => (masked ? maskedMessage(message) : message);
+    messages.push(
+      kept({
+        role: "assistant",
+        content: asking.find((one) => one.thought !== undefined)?.thought ?? "",
+        tool_calls: asking.map((one) => ({ id: one.call_id, tool: one.tool, args: one.arguments })),
+      }),
+    );
+    for (const one of asking) messages.push(kept({ role: "tool", call_id: one.call_id, content: one.shown ?? one.result }));
     asking = [];
   };
   for (const call of calls) {
@@ -109,7 +114,7 @@ export function inputOf(frame: FramePayload, content: ReadonlyMap<string, string
     recall: text(frame.recall),
     ...(frame.facts === undefined ? {} : { facts: text(frame.facts) }),
     task: text(frame.task),
-    transcript: [...history, ...transcriptOf(listed)],
+    transcript: [...history, ...transcriptOf(listed, frame.masked === true)],
     tail: frame.tail === null ? null : text(frame.tail),
     emit: frame.emit === null ? null : (JSON.parse(text(frame.emit)) as Record<string, unknown>),
     policy: frame.fold.policy as FoldPolicy | null,
@@ -159,10 +164,14 @@ function factsMatch(events: readonly Envelope[], content: ReadonlyMap<string, st
   const held = factsPayloadOf(events as never);
   if (held === null) return null;
   const rendered = renderFacts(held);
-  const hash = rendered === "" ? undefined : contentHash(rendered);
   const agent = events.filter((event) => event.kind === "frame" && (event.payload as FramePayload).role === "agent");
   if (agent.length === 0) return null;
-  return agent.every((event) => (event.payload as FramePayload).facts === hash && (hash === undefined || content.has(hash)));
+  return agent.every((event) => {
+    const frame = event.payload as FramePayload;
+    const shown = frame.masked === true ? redactCredentials(rendered).value : rendered;
+    const hash = shown === "" ? undefined : contentHash(shown);
+    return frame.facts === hash && (hash === undefined || content.has(hash));
+  });
 }
 
 // A keyed read journals its rows, and the agent's frames carry the block they render to,
@@ -170,10 +179,14 @@ function factsMatch(events: readonly Envelope[], content: ReadonlyMap<string, st
 function recallMatches(events: readonly Envelope[], content: ReadonlyMap<string, string>): boolean | null {
   const log = events as never;
   if (!hasRecall(log)) return null;
-  const rendered = contentHash(renderRecall(recalledNotesOf(log)));
+  const rendered = renderRecall(recalledNotesOf(log));
   const agent = events.filter((event) => event.kind === "frame" && (event.payload as FramePayload).role === "agent");
   if (agent.length === 0) return null;
-  return agent.every((event) => (event.payload as FramePayload).recall === rendered && content.has(rendered));
+  return agent.every((event) => {
+    const frame = event.payload as FramePayload;
+    const hash = contentHash(frame.masked === true ? redactCredentials(rendered).value : rendered);
+    return frame.recall === hash && content.has(hash);
+  });
 }
 
 // --- trajectories --------------------------------------------------------------

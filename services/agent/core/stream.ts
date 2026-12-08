@@ -20,7 +20,7 @@ import {
   type TurnConfig,
 } from "./loop.js";
 import { ProviderError, stopCauseOf, type Message, type ToolCall, type ToolSchema, type Turn, type TurnRequest } from "./provider.js";
-import { assemble, canonical, DEFAULT_FOLD, prefixOf, renderFacts, withInstructions, windowCeiling, type FoldPolicy, type Prefix } from "./context.js";
+import { assemble, canonical, DEFAULT_FOLD, maskedMessage, prefixOf, renderFacts, withInstructions, windowCeiling, type FoldPolicy, type Prefix } from "./context.js";
 import { createHash } from "node:crypto";
 import { reasoned, redactCredentials, scannerFor, scrub, wrap } from "./security.js";
 import type { State } from "./seams.js";
@@ -91,6 +91,11 @@ export function streamTurn<T, Kinds extends Record<string, unknown> = Record<nev
   return new Run<T, Kinds>(cfg, harness).execute();
 }
 
+// Credentials out of a part of a model call's input, in place; a second pass changes nothing.
+function mask<V>(value: V): V {
+  return redactCredentials(value).value;
+}
+
 // For a caller that wants the outcome and nothing that happened on the way to it.
 export async function drain<T>(stream: TurnStream<T>): Promise<Outcome<T>> {
   for (;;) {
@@ -127,7 +132,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
   private readonly folder: Folder<Kinds>;
 
   constructor(
-    private readonly cfg: TurnConfig,
+    private cfg: TurnConfig,
     private readonly harness: Harness<Kinds>,
   ) {
     this.scan = scannerFor(cfg.verbs);
@@ -150,6 +155,11 @@ class Run<T, Kinds extends Record<string, unknown>> {
   }
 
   private async *attempt(): TurnStream<T> {
+    // Sign-in values are masked where they enter the model's input, once, and everything
+    // after reads the masked copy: the frame, the fold note, the recall query, the transcript.
+    // Tool definitions, the run's spec and the sources of recall and facts stay as written.
+    const { cfg } = this;
+    this.cfg = { ...cfg, task: mask(cfg.task), ...(cfg.history === undefined ? {} : { history: cfg.history.map(maskedMessage) }) };
     this.transcript.push(...(this.cfg.history ?? []));
 
     // Recalled once and rendered into the opening turn, never re-recalled per
@@ -157,12 +167,13 @@ class Run<T, Kinds extends Record<string, unknown>> {
     const schema = this.cfg.schema;
     const submit = schema !== null && this.cfg.submit !== false;
     const offered = this.tools.map(schemaOf);
-    this.prefix = prefixOf(
+    const built = prefixOf(
       withInstructions(this.cfg.system, this.harness.instructions),
       submit ? [...offered, { id: SUBMIT_TOOL, description: "Give your final answer, in the shape its parameters describe. Call it alone, once you can answer.", parameters: schema }] : offered,
       await this.recalled(),
       await this.facts(),
     );
+    this.prefix = { ...built, system: mask(built.system), recall: mask(built.recall), ...(built.facts === undefined ? {} : { facts: mask(built.facts) }) };
 
     const reserved = submit ? this.cfg.answer_within_cap === true : schema === null && this.cfg.max_turns > 0;
     this.searches = reserved ? Math.max(0, this.cfg.max_turns - 1) : this.cfg.max_turns;
@@ -283,7 +294,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
     const tool = this.tools.find((granted) => granted.id === parked.tool);
     if (tool === undefined) return null;
     const call: ToolCall = { id: `call_${parked.checkpoint_id}`, tool: tool.id, args: parked.args };
-    this.transcript.push({ role: "assistant", content: "", tool_calls: [call] });
+    this.transcript.push(maskedMessage({ role: "assistant", content: "", tool_calls: [call] }));
     const measured = await this.invoke(tool, call.args, call.id, parked.checkpoint_id);
     yield* this.record(call, measured.result, parked.checkpoint_id, measured.duration_ms, measured.redacted);
     if (this.cfg.park_on_denial === true && !measured.result.ok && measured.result.failure.kind === "denied") {
@@ -314,7 +325,8 @@ class Run<T, Kinds extends Record<string, unknown>> {
       this.nudge = null;
       // One tail message: the record board, then whatever this call is asked.
       const board = (await this.cfg.board?.()) ?? "";
-      const tail = [board, said ?? ""].filter((part) => part !== "").join("\n\n") || null;
+      const joined = [board, said ?? ""].filter((part) => part !== "").join("\n\n");
+      const tail = joined === "" ? null : mask(joined);
       const messages = this.assembled(tail ?? "");
       if (this.lastFold > 0) yield { type: "folded", folded: this.lastFold, remaining: messages.length };
 
@@ -358,7 +370,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
         return submitted === undefined ? null : this.accepted(submitted);
       }
 
-      this.transcript.push({ role: "assistant", content: turn.content, tool_calls: asked });
+      this.transcript.push(maskedMessage({ role: "assistant", content: turn.content, tool_calls: asked }));
       for (const call of asked) {
         const tool = this.tools.find((granted) => granted.id === call.tool);
         if (tool === undefined) {
@@ -571,6 +583,8 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // attempt, so they are re-rendered rather than written into the transcript.
     const refused = this.refusedSubmit;
     let tail = refused === null ? EMIT_ASK : corrected(refused.content, refused.reason, refused.parsed === undefined && cutOff(refused.content));
+    // The schema is shown masked; the answer is still held to the schema as written.
+    const shown = mask(schema);
 
     // The last attempt's emission when it parsed but missed the schema: a caller may keep what in it is sound.
     let rejectedValue: unknown;
@@ -584,7 +598,9 @@ class Run<T, Kinds extends Record<string, unknown>> {
       // worth changing before asking again is how much it is asked over.
       let turn;
       try {
-        turn = yield* this.burn({ messages: this.assembled(tail), tools: [], emit: schema }, tail);
+        // A rejected emission is quoted back in the tail, so the tail is masked each time it is shown.
+        const masked = mask(tail);
+        turn = yield* this.burn({ messages: this.assembled(masked), tools: [], emit: shown }, masked);
       } catch (error) {
         // A silent model is a gateway fault, not a transcript too big to answer: asking
         // again over less would only spend the empty replies again. Nor does folding

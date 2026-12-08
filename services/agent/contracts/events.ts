@@ -381,6 +381,10 @@ export interface FramePayload {
   emit: string | null;
   // The hash of the whole request: messages, tool schemas and emission schema.
   input: string;
+  // Every part of the input above was masked of sign-in values before it was hashed, so a
+  // replay masks what it rebuilds from the journal the same way. Absent on a frame recorded
+  // before masking, which rebuilds exactly as it was sent.
+  masked?: true;
 }
 
 export interface ContentPayload {
