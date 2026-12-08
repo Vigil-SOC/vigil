@@ -153,7 +153,7 @@ Host-native Medic is opt-in only. It can reach the backend, Redis and Bifrost on
    On macOS the user is created with `dscl` instead (a hidden user and group with a free id below 500, shell `/usr/bin/false`, home `/var/empty`), and the data directory is `/Library/Application Support/vigil-medic`. Use the block `start.sh` prints: it picks the free id on your machine, and it skips the user lines if `vigil-medic` already exists, so an existing user is never re-numbered.
 
    The sudo rule lets `<you>` run exactly one program as `vigil-medic`: Medic's restart loop. It also means that anyone who controls `<you>` can act as `vigil-medic` (see [Limits](data-handling.md#limits)).
-3. Run `./start.sh -d` again. Before starting Medic it checks, as `vigil-medic`, that Medic can't read Vigil's secrets: `~/.vigil/master.key`, `secrets.enc`, `jwt_secret` and the repo `.env`. If it can read any of them, Medic isn't started and the exact fix is printed, for example:
+3. Run `./start.sh -d` again. Before starting Medic it checks, as `vigil-medic`, that Medic can't read Vigil's secrets: `~/.vigil/master.key`, `secrets.enc`, `jwt_secret`, `postgres_password`, `postgres_app_password`, `postgres_agent_password` and the repo `.env`. If it can read any of them, Medic isn't started and the exact fix is printed, for example:
 
    ```
    Medic not started: vigil-medic can read Vigil secrets (privilege-model check 8):

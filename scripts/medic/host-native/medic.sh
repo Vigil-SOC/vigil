@@ -254,7 +254,8 @@ medic_host_start() {
     local state="${VIGIL_DIR:-$HOME/.vigil}" err
     err=$(mktemp) || return 1
     if ! readable=$(_medic_sudo "$runtime/bin/medic-loop" --probe \
-        "$state/master.key" "$state/secrets.enc" "$state/jwt_secret" "$REPO_ROOT/.env" 2>"$err"); then
+        "$state/master.key" "$state/secrets.enc" "$state/jwt_secret" \
+        "$state/postgres_password" "$state/postgres_app_password" "$state/postgres_agent_password" "$REPO_ROOT/.env" 2>"$err"); then
         _medic_setup "no sudo rule lets $(id -un) run $runtime/bin/medic-loop as $_MEDIC_USER ($(head -c 300 "$err"))"
         rm -f "$err"
         return 1

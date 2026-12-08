@@ -1113,7 +1113,7 @@ CHECKS: tuple[ReportCheck, ...] = (
         DEPLOYMENT.permission,
         _SURVEY_RULE_1204.format(
             sources=f"NIST SP 800-53 Rev. 5 IA-5(7) (No Embedded Unencrypted Static Authenticators) and {_SP190} 4.1.4",
-            rule="Compose and start.sh only. Vigil's secret files are readable by their owner only (no group or other bits): the checkout's .env, Medic's secret files, and the State Directory's secrets.enc, master.key, jwt_secret and .env. Medic's api_key may also be group-readable (0640), as scripts/medic/enable-compose.sh sets it for Medic and the backend. The sources set no file mode; owner-only is Vigil's own reading. A file the survey could not stat is not checked.",
+            rule="Compose and start.sh only. Vigil's secret files are readable by their owner only (no group or other bits): the checkout's .env, Medic's secret files, and the State Directory's secrets.enc, master.key, jwt_secret, postgres_password, postgres_app_password, postgres_agent_password and .env. Medic's api_key may also be group-readable (0640), as scripts/medic/enable-compose.sh sets it for Medic and the backend. The sources set no file mode; owner-only is Vigil's own reading. A file the survey could not stat is not checked.",
         ),
     ),
     ReportCheck(

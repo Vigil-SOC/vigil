@@ -77,6 +77,9 @@ _FILES = (
     "state/secrets.enc",
     "state/master.key",
     "state/jwt_secret",
+    "state/postgres_password",
+    "state/postgres_app_password",
+    "state/postgres_agent_password",
     "state/.env",
 )
 _MEDIC_FILE = re.compile(r"^medic/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
