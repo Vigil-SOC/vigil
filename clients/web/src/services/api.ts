@@ -3314,6 +3314,19 @@ export const breachedListApi = {
   },
 }
 
+// Vigil's copy of CISA's Known Exploited Vulnerabilities catalog (#5914).
+export type KevStatus = Schema<'KevStatus'>
+export const kevApi = {
+  get: () => api.get<KevStatus>('/kev'),
+  upload: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return api.post<KevStatus>('/kev', form, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 0 })
+  },
+  returnToShipped: () => api.delete<KevStatus>('/kev'),
+  setDownload: (enabled: boolean) => api.put<KevStatus>('/kev/download', { enabled }),
+}
+
 /** The Deployment Survey Vigil keeps for the Day 1 Report's Deployment Hardening section. */
 export type DeploymentSurveyStatus = Schema<'SurveyStatus'>
 export const deploymentSurveyApi = {

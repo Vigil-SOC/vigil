@@ -50,3 +50,22 @@ Last refreshed
   old. Update it with the file at each release.
 
 Checked: 2026-11-10
+
+
+data/kev.json — CISA Known Exploited Vulnerabilities catalog
+=============================================================
+
+Source
+  CISA's Known Exploited Vulnerabilities catalog, from its own feed:
+  https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
+
+Licence
+  CC0 1.0 Universal (public domain dedication):
+  https://creativecommons.org/publicdomain/zero/1.0/
+
+Reduction
+  scripts/kev_refresh.py keeps the catalog's dateReleased and count, the
+  SHA-256 of the source file, and three fields per entry: cveID, dateAdded and
+  knownRansomwareCampaignUse. CISA's prose (names, descriptions, required
+  actions, notes) is not copied. .github/workflows/kev-refresh.yml opens a PR
+  when CISA's dateReleased moves.

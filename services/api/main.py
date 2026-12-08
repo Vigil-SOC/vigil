@@ -52,6 +52,7 @@ from core.auth.bootstrap_code import announce_setup_code
 from core.auth.key_ring import adopt_when_ready
 from core.auth.medic_notices import register as register_medic_notices
 from core.cases.indicator_notices import register as register_indicator_notices
+from core.kev import register as register_kev_notice
 from core.platform.monitoring import (
     get_metrics_response,
     init_sentry,
@@ -264,6 +265,7 @@ token_policy.register()
 token_unused.register()
 key_age.register()
 break_glass.register()
+register_kev_notice()
 register_medic_notices()
 register_indicator_notices()
 register_ceiling_cap()
@@ -745,6 +747,10 @@ async def _startup(app: FastAPI):
 
         app.state.opencti_facts_task = asyncio.create_task(opencti_facts())
 
+        from services.api.kev import run as kev_pass
+
+        app.state.kev_task = asyncio.create_task(kev_pass())
+
         from services.api.metrics_facts import run as metrics_facts
 
         app.state.metrics_facts_task = asyncio.create_task(metrics_facts())
@@ -808,6 +814,7 @@ async def _stop_setup_code(app) -> None:
         "readiness_task",
         "capped_recheck_task",
         "opencti_facts_task",
+        "kev_task",
         "metrics_facts_task",
         "skill_sweep_task",
         "token_sweep_task",
