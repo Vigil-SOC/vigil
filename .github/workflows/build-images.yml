@@ -37,6 +37,12 @@ on:
       version:
         description: "The version the images were tagged with"
         value: ${{ inputs.version }}
+      newest:
+        description: "true when a stable version is the highest vX.Y.Z tag, so it took latest and stable"
+        value: ${{ jobs.prepare.outputs.newest }}
+      highest:
+        description: "The highest vX.Y.Z tag (no leading v); stable channel only"
+        value: ${{ jobs.prepare.outputs.highest }}
       backend_digest:
         description: "Multi-arch index digest of vigil-backend"
         value: ${{ jobs.build-backend.outputs.digest }}
@@ -64,6 +70,8 @@ jobs:
       sha: ${{ steps.p.outputs.sha }}
       short_sha: ${{ steps.p.outputs.short_sha }}
       minor: ${{ steps.p.outputs.minor }}
+      newest: ${{ steps.p.outputs.newest }}
+      highest: ${{ steps.p.outputs.highest }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -85,6 +93,19 @@ jobs:
             echo "short_sha=${sha:0:7}"
             echo "minor=$(echo "$VERSION" | cut -d. -f1,2)"
           } >> "$GITHUB_OUTPUT"
+          # latest/stable go only to the highest vX.Y.Z tag (betas, peeled refs and
+          # other tag families dropped). The tag being built is already pushed, so equal is newest.
+          if [ "$CHANNEL" = stable ]; then
+            highest=$(git ls-remote --tags origin | awk '{print $2}' \
+              | grep -E '^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's|^refs/tags/v||' | sort -V | tail -1)
+            highest=${highest:-$VERSION}
+            [ "$(printf '%s\n%s\n' "$highest" "$VERSION" | sort -V | tail -1)" = "$VERSION" ] && newest=true || newest=false
+            echo "highest=$highest" >> "$GITHUB_OUTPUT"
+            [ "$newest" = true ] || echo "$VERSION is below the highest tag v$highest: latest and stable were left on $highest." >> "$GITHUB_STEP_SUMMARY"
+          else
+            newest=false
+          fi
+          echo "newest=$newest" >> "$GITHUB_OUTPUT"
 
   build-backend:
     name: Build backend image
@@ -122,8 +143,8 @@ jobs:
             type=raw,value=${{ inputs.version }}
             type=raw,value=${{ needs.prepare.outputs.minor }},enable=${{ inputs.channel == 'stable' }}
             type=raw,value=sha-${{ needs.prepare.outputs.short_sha }},enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=latest,enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=stable,enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=latest,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
+            type=raw,value=stable,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
             type=raw,value=beta,enable=${{ inputs.channel == 'beta' }}
           labels: |
             org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
@@ -191,8 +212,8 @@ jobs:
             type=raw,value=${{ inputs.version }}
             type=raw,value=${{ needs.prepare.outputs.minor }},enable=${{ inputs.channel == 'stable' }}
             type=raw,value=sha-${{ needs.prepare.outputs.short_sha }},enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=latest,enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=stable,enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=latest,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
+            type=raw,value=stable,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
             type=raw,value=beta,enable=${{ inputs.channel == 'beta' }}
           labels: |
             org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
@@ -258,8 +279,8 @@ jobs:
             type=raw,value=${{ inputs.version }}
             type=raw,value=${{ needs.prepare.outputs.minor }},enable=${{ inputs.channel == 'stable' }}
             type=raw,value=sha-${{ needs.prepare.outputs.short_sha }},enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=latest,enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=stable,enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=latest,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
+            type=raw,value=stable,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
             type=raw,value=beta,enable=${{ inputs.channel == 'beta' }}
           labels: |
             org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
@@ -289,6 +310,210 @@ jobs:
             PYTHON_VERSION=${{ steps.pin.outputs.version }}
           platforms: linux/amd64,linux/arm64
 
+<<<<<<< HEAD
+=======
+  build-medic:
+    name: Build Medic image
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}   # the index digest cosign signs
+    needs: [prepare]
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/vigil-soc/vigil-medic
+          tags: |
+            type=raw,value=${{ inputs.version }}
+            type=raw,value=${{ needs.prepare.outputs.minor }},enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=sha-${{ needs.prepare.outputs.short_sha }},enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=latest,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
+            type=raw,value=stable,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
+            type=raw,value=beta,enable=${{ inputs.channel == 'beta' }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
+            org.opencontainers.image.title=vigil-medic
+            org.opencontainers.image.description=Vigil SOC — Medic, the ops-health watcher
+            org.opencontainers.image.vendor=Vigil-SOC
+            org.opencontainers.image.source=https://github.com/Vigil-SOC/vigil
+            org.opencontainers.image.licenses=Apache-2.0
+
+      - name: Read the Python pin
+        id: pin
+        run: echo "version=$(tr -d '[:space:]' < .python-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push Medic
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: infra/docker/Dockerfile.medic
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=ghcr.io/vigil-soc/vigil-medic:buildcache
+          cache-to:   type=registry,ref=ghcr.io/vigil-soc/vigil-medic:buildcache,mode=max
+          build-args: |
+            VIGIL_VERSION=${{ inputs.version }}
+            PYTHON_VERSION=${{ steps.pin.outputs.version }}
+          platforms: linux/amd64,linux/arm64
+
+  build-medic-gateway:
+    name: Build Medic gateway image
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}   # the index digest cosign signs
+    needs: [prepare]
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/vigil-soc/vigil-medic-gateway
+          tags: |
+            type=raw,value=${{ inputs.version }}
+            type=raw,value=${{ needs.prepare.outputs.minor }},enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=sha-${{ needs.prepare.outputs.short_sha }},enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=latest,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
+            type=raw,value=stable,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
+            type=raw,value=beta,enable=${{ inputs.channel == 'beta' }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
+            org.opencontainers.image.title=vigil-medic-gateway
+            org.opencontainers.image.description=Vigil SOC — Medic gateway (the only path between Medic and the backend)
+            org.opencontainers.image.vendor=Vigil-SOC
+            org.opencontainers.image.source=https://github.com/Vigil-SOC/vigil
+            org.opencontainers.image.licenses=Apache-2.0
+
+      - name: Read the Python pin
+        id: pin
+        run: echo "version=$(tr -d '[:space:]' < .python-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push Medic gateway
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: infra/docker/Dockerfile.medic-gateway
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=ghcr.io/vigil-soc/vigil-medic-gateway:buildcache
+          cache-to:   type=registry,ref=ghcr.io/vigil-soc/vigil-medic-gateway:buildcache,mode=max
+          build-args: |
+            VIGIL_VERSION=${{ inputs.version }}
+            PYTHON_VERSION=${{ steps.pin.outputs.version }}
+          platforms: linux/amd64,linux/arm64
+
+  build-medic-dockerproxy:
+    name: Build Medic Docker proxy image
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}   # the index digest cosign signs
+    needs: [prepare]
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/vigil-soc/vigil-medic-dockerproxy
+          tags: |
+            type=raw,value=${{ inputs.version }}
+            type=raw,value=${{ needs.prepare.outputs.minor }},enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=sha-${{ needs.prepare.outputs.short_sha }},enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=latest,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
+            type=raw,value=stable,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
+            type=raw,value=beta,enable=${{ inputs.channel == 'beta' }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
+            org.opencontainers.image.title=vigil-medic-dockerproxy
+            org.opencontainers.image.description=Vigil SOC — Medic Docker proxy (read-only Docker Engine API allowlist)
+            org.opencontainers.image.vendor=Vigil-SOC
+            org.opencontainers.image.source=https://github.com/Vigil-SOC/vigil
+            org.opencontainers.image.licenses=Apache-2.0
+
+      - name: Read the Python pin
+        id: pin
+        run: echo "version=$(tr -d '[:space:]' < .python-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push Medic Docker proxy
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: infra/docker/Dockerfile.medic-dockerproxy
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=ghcr.io/vigil-soc/vigil-medic-dockerproxy:buildcache
+          cache-to:   type=registry,ref=ghcr.io/vigil-soc/vigil-medic-dockerproxy:buildcache,mode=max
+          build-args: |
+            VIGIL_VERSION=${{ inputs.version }}
+            PYTHON_VERSION=${{ steps.pin.outputs.version }}
+          platforms: linux/amd64,linux/arm64
+
+>>>>>>> c794dcbb (Release: latest, stable and the Latest badge stay on the highest vX.Y.Z tag (#5930))
   build-agent:
     name: Build agent image
     runs-on: ubuntu-latest
@@ -325,8 +550,8 @@ jobs:
             type=raw,value=${{ inputs.version }}
             type=raw,value=${{ needs.prepare.outputs.minor }},enable=${{ inputs.channel == 'stable' }}
             type=raw,value=sha-${{ needs.prepare.outputs.short_sha }},enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=latest,enable=${{ inputs.channel == 'stable' }}
-            type=raw,value=stable,enable=${{ inputs.channel == 'stable' }}
+            type=raw,value=latest,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
+            type=raw,value=stable,enable=${{ inputs.channel == 'stable' && needs.prepare.outputs.newest == 'true' }}
             type=raw,value=beta,enable=${{ inputs.channel == 'beta' }}
           labels: |
             org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
