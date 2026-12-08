@@ -57,11 +57,19 @@ _EXCEPTION_CAPS = {
     ("agent-shell", "helm"): _UID_CAPS,
     ("mcp-runner", "compose"): _UID_CAPS | {"NET_ADMIN"},
     ("mcp-runner", "helm"): _UID_CAPS,
+    # Helm init containers (templates/redis-statefulset.yaml, agent-shell-deployment.yaml).
+    ("data-owner", "helm"): frozenset({"CHOWN"}),
+    ("work-mode", "helm"): frozenset({"CHOWN", "FOWNER"}),
 }
 _EXCEPTIONS = {
     "agent-shell": "drops each call to its own uid",
     "mcp-runner": "drops each MCP server to its own uid",
+    "data-owner": "only re-owns the volume before the main container starts",
+    "work-mode": "only re-owns the volume before the main container starts",
 }
+# Init container -> the chart workload it is an exception in (a same-named
+# container elsewhere is not).
+_INIT_EXCEPTIONS = {"data-owner": "redis", "work-mode": "agent-shell"}
 # Why NET_ADMIN is there: Vigil's own exception, not one Pod Security baseline admits.
 _NET_ADMIN_WHY = (
     "NET_ADMIN is only for the runner's own egress filter, in its own network "
@@ -225,14 +233,54 @@ def _kind(mode: str) -> str:
     return "helm" if mode == "helm" else "compose"
 
 
-def _fix(mode: str, workload: str, keys: list[str]) -> str:
+# Compose services whose data only the image's own uid can read: its entrypoint
+# re-owns the data to it, so any other uid fails.
+_COMPOSE_ROOT = {
+    "postgres": 'set `user: "70:70"` (the postgres:16-alpine image\'s own ids, which its entrypoint re-owns the data to; any other uid cannot read that data)',
+    "redis": 'set `user: "999:1000"` (the redis image\'s own ids, which its entrypoint re-owns the data to; any other uid cannot read that data)',
+}
+# Helm workloads whose security context the chart hard-codes: no value reaches it.
+_CHART_SET = (
+    "postgres",
+    "postgresql",
+    "redis",
+    "agent-shell",
+    "medic",
+    "medic-gateway",
+)
+_EXTERNAL = {
+    "postgres": "postgresql.enabled=false with the `postgresql.external` values",
+    "postgresql": "postgresql.enabled=false with the `postgresql.external` values",
+    "redis": "redis.enabled=false with the `redis.external` values",
+}
+
+
+def _fix(mode: str, c: dict, keys: list[str]) -> str:
     kind = _kind(mode)
+    workload = c["workload"]
+    if kind == "helm" and (base := _base(workload, _CHART_SET)):
+        out = (
+            f"The chart sets the security context of {workload}"
+            f"{' (' + c['container'] + ')' if c.get('container') else ''} "
+            "and no value changes it, so this is a change to the chart's template, not to values.yaml."
+        )
+        if base in _EXTERNAL:
+            out += f" To run without the bundled one, set {_EXTERNAL[base]}."
+        return out
     where = (
         f"In infra/docker/docker-compose.yml (or an override file), on the {workload} service: "
         if kind == "compose"
         else f"In values.yaml, in the security context of {workload} (else the top-level ones): "
     )
-    return where + "; ".join(_FIXES[kind][k] for k in keys) + "."
+    fixes = [
+        (
+            _COMPOSE_ROOT[workload]
+            if kind == "compose" and k == "root" and workload in _COMPOSE_ROOT
+            else _FIXES[kind][k]
+        )
+        for k in keys
+    ]
+    return where + "; ".join(fixes) + "."
 
 
 def _keys(containers: list[dict], mode: str) -> list[str]:
@@ -251,11 +299,14 @@ def _keys(containers: list[dict], mode: str) -> list[str]:
 
 def _exception(c: dict, mode: str) -> Optional[str]:
     """The documented exception a container is: Compose by its service name, Helm
-    by its container name in the chart's own workload (init containers are not)."""
+    by its container name in the chart's own workload (the two init containers by
+    the workload they belong to)."""
     if mode != "helm":
-        return c["workload"] if c["workload"] in _EXCEPTIONS else None
+        return c["workload"] if (c["workload"], "compose") in _EXCEPTION_CAPS else None
     name = c.get("container") or ""
-    if name in _EXCEPTIONS and _base(c["workload"], (name,)):
+    if name in _EXCEPTIONS and _base(
+        c["workload"], (_INIT_EXCEPTIONS.get(name, name),)
+    ):
         return name
     return None
 
@@ -356,7 +407,7 @@ def _one(check_id: str, c: dict, mode: str) -> dict[str, Any]:
             check_id,
             FAIL,
             "It " + "; ".join(r for _, r in problems) + ".",
-            _fix(mode, c["workload"], keys),
+            _fix(mode, c, keys),
             **extra,
         )
     if unknown:
