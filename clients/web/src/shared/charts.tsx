@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 
 // Measured wrapper width, so a chart draws in CSS pixels (1 SVG unit = 1px)
 // and its text and strokes stay the page's size at any width. 0 until known.
@@ -66,24 +66,33 @@ export function Trend({
   pointLabels,
   names = ['Series A', 'Series B'],
   h = 220,
+  colors = ['var(--accent)', 'var(--ok)'],
+  fmt,
 }: {
   seriesA: number[]
+  /** empty draws series A alone */
   seriesB: number[]
   labels: string[]
   pointLabels?: string[]
   names?: [string, string]
   h?: number
+  colors?: [string, string]
+  /** formats the axis and the tooltip; with it the axis tops at 1, 2, 4, 6 or 8 × 10ⁿ, so fractions show */
+  fmt?: (v: number) => string
 }) {
   const [wrapRef, w] = useWidth()
+  const uid = `trend${useId().replace(/[^a-zA-Z0-9]/g, '')}` // a CSS-safe id: url(#…) has no escaping
   const svgRef = useRef<SVGSVGElement>(null)
   const [hover, setHover] = useState<number | null>(null)
   const n = seriesA.length
   const padB = 26
-  const padL = 34 // gutter so the y-axis labels sit beside, not under, the area
+  const padL = fmt ? 48 : 34 // gutter so the y-axis labels sit beside, not under, the area
   const padR = 26 // room for half the last x label
   const top = 12
   const all = [...seriesA, ...seriesB]
-  const max = Math.ceil(Math.max(...all) / 10) * 10 || 10
+  const max = fmt ? niceCeil(Math.max(0, ...all)) : Math.ceil(Math.max(...all) / 10) * 10 || 10
+  const show = (v: number) => (fmt ? fmt(v) : v)
+  const hasB = seriesB.length > 0
   const plotH = h - padB - top
   const plotW = w - padL - padR
   const X = (i: number) => padL + (i / Math.max(seriesA.length - 1, 1)) * plotW
@@ -147,7 +156,7 @@ export function Trend({
   const grid = []
   for (let i = 0; i <= 4; i++) {
     const gy = top + (plotH / 4) * i
-    const val = Math.round(max - (max / 4) * i)
+    const val = fmt ? fmt(max - (max / 4) * i) : Math.round(max - (max / 4) * i)
     grid.push(
       <g key={`g${i}`}>
         <line x1={padL} y1={gy} x2={w - padR} y2={gy} stroke="var(--line-soft)" strokeWidth={1} strokeDasharray="2 5" />
@@ -191,27 +200,27 @@ export function Trend({
         onPointerLeave={() => setHover(null)}
       >
         <defs>
-          <linearGradient id="trendA" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.32} />
-            <stop offset="100%" stopColor="var(--accent)" stopOpacity={0} />
+          <linearGradient id={`${uid}A`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={colors[0]} stopOpacity={0.32} />
+            <stop offset="100%" stopColor={colors[0]} stopOpacity={0} />
           </linearGradient>
-          <linearGradient id="trendB" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--ok)" stopOpacity={0.24} />
-            <stop offset="100%" stopColor="var(--ok)" stopOpacity={0} />
+          <linearGradient id={`${uid}B`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={colors[1]} stopOpacity={0.24} />
+            <stop offset="100%" stopColor={colors[1]} stopOpacity={0} />
           </linearGradient>
         </defs>
-        <path d={area(bLine)} fill="url(#trendB)" />
-        <path d={area(aLine)} fill="url(#trendA)" />
+        {hasB && <path d={area(bLine)} fill={`url(#${uid}B)`} />}
+        <path d={area(aLine)} fill={`url(#${uid}A)`} />
         {/* grid + axis labels render above the fill so the area never covers them */}
         {grid}
-        <path d={bLine} fill="none" stroke="var(--ok)" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" opacity={0.85} />
-        <path d={aLine} fill="none" stroke="var(--accent)" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" />
+        {hasB && <path d={bLine} fill="none" stroke={colors[1]} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" opacity={0.85} />}
+        <path d={aLine} fill="none" stroke={colors[0]} strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" />
         {xlab}
         {hover != null && (
           <g pointerEvents="none">
             <line x1={hx} y1={top} x2={hx} y2={base} stroke="var(--tx-faint)" strokeWidth={1} strokeDasharray="3 3" />
-            <circle cx={hx} cy={Y(seriesB[hover])} r={3.2} fill="var(--panel)" stroke="var(--ok)" strokeWidth={2} />
-            <circle cx={hx} cy={Y(seriesA[hover])} r={3.2} fill="var(--panel)" stroke="var(--accent)" strokeWidth={2} />
+            {hasB && <circle cx={hx} cy={Y(seriesB[hover])} r={3.2} fill="var(--panel)" stroke={colors[1]} strokeWidth={2} />}
+            <circle cx={hx} cy={Y(seriesA[hover])} r={3.2} fill="var(--panel)" stroke={colors[0]} strokeWidth={2} />
           </g>
         )}
       </svg>}
@@ -221,12 +230,20 @@ export function Trend({
           style={{ left: `${(frac * 100).toFixed(2)}%`, transform: `translateX(${tipShift})` }}
         >
           {tipLabels[hover] && <div className="tt-h">{tipLabels[hover]}</div>}
-          <div className="tt-row"><span className="tt-dot" style={{ background: 'var(--accent)' }} />{names[0]}<b>{seriesA[hover]}</b></div>
-          <div className="tt-row"><span className="tt-dot" style={{ background: 'var(--ok)' }} />{names[1]}<b>{seriesB[hover]}</b></div>
+          <div className="tt-row"><span className="tt-dot" style={{ background: colors[0] }} />{names[0]}<b>{show(seriesA[hover])}</b></div>
+          {hasB && <div className="tt-row"><span className="tt-dot" style={{ background: colors[1] }} />{names[1]}<b>{show(seriesB[hover])}</b></div>}
         </div>
       )}
     </div>
   )
+}
+
+// the smallest 1, 2, 4, 6 or 8 x 10^n at or above v, so its quarters read whole on an
+// axis of cents, calls or seconds
+function niceCeil(v: number): number {
+  if (v <= 0) return 1
+  const p = 10 ** Math.floor(Math.log10(v))
+  return [1, 2, 4, 6, 8, 10].map((m) => m * p).find((m) => m >= v * (1 - 1e-9)) ?? 10 * p
 }
 
 interface GroupRow {

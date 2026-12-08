@@ -1,0 +1,54 @@
+/* Settings → AI models → Spend (#5905). Colours and type from docs/design/console/tokens. */
+.spend-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.spend-note { margin: 0 0 14px; font-size: 12px; line-height: 1.5; color: var(--tx2); max-width: var(--text-max); }
+.spend-window { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 12px; font-size: 13px; color: var(--tx1); }
+.spend-window b { color: var(--tx0); font-weight: 600; }
+
+.spend-trend { margin-bottom: 16px; }
+.spend-trend h4,
+.spend-calls h4 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--tx0); }
+.spend-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 12px; }
+.spend-charts figure { margin: 0; min-width: 0; padding: 10px 12px 4px; background: var(--bg2); border: 1px solid var(--ln0); border-radius: 10px; }
+.spend-charts figcaption { display: flex; align-items: center; gap: 5px; margin-bottom: 4px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--tx2); }
+.spend-swatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
+
+/* the caller table beside the model table where the card is wide enough, else stacked */
+.spend-tables { display: grid; grid-template-columns: 1fr; gap: 12px; }
+@container main (min-width: 1400px) {
+  .spend-tables { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+  /* two tables abreast: compact cell padding, so the model table's cost stays on screen */
+  .spend-tables .tbl th,
+  .spend-tables .tbl td { padding-left: 12px; padding-right: 12px; }
+}
+.spend-pick { padding: 0; background: none; border: 0; color: var(--ac); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.spend-pick:hover { text-decoration: underline; }
+.spend-pick.text-xs { font-size: 12px; }
+
+.spend-calls { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--ln0); }
+.spend-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 400; color: var(--tx1); }
+.spend-call-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.spend-call-list li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  gap: 4px 14px;
+  align-items: start;
+  padding: 8px 0;
+  border-top: 1px solid var(--ln0);
+}
+.spend-call-list li:first-child { border-top: 0; }
+.spend-call-list a { color: var(--ac); }
+@container main (max-width: 699px) {
+  /* one column: the time and the call each take a row, the cost and the link share the last */
+  .spend-call-list li { grid-template-columns: minmax(0, 1fr) auto; }
+  .spend-call-list li > :nth-child(-n + 2) { grid-column: 1 / -1; }
+  .spend-call-list li > :nth-child(3) { text-align: left; }
+}
+/* the provider's words stop at two lines in a row with a link to tab to, and open in full while
+   focus is inside it; a row with nothing to focus shows them whole */
+.spend-call-list li.clamp .block.font-mono { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.spend-call-list li.clamp:focus-within .block.font-mono { display: block; -webkit-line-clamp: unset; }

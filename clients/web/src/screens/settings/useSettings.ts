@@ -1209,49 +1209,80 @@ export function useMcpServers() {
 }
 
 export type CostTimeRange = '24h' | '7d' | '30d' | 'all'
+/** A deep link's window (ISO instants), in place of a range tab. */
+export interface CostWindow { start: string; end: string }
 
+/** One group's spend (#5905). `cost_usd` sums priced calls only: unpriced and
+ *  usage-not-reported calls are counted beside it, never as $0 (#1115). Request
+ *  times are each request's own, median and slowest tenth; null with none timed. */
 interface CostTotals {
   calls: number
-  /** Calls stored with no cost (unpriced); `cost_usd` sums the rest (#1115). */
+  failed_calls: number
+  stopped_calls: number
+  /** written before calls carried an outcome: not known to be ok */
+  unrecorded_calls: number
   unpriced_calls: number
+  unreported_calls: number
   input_tokens: number
   output_tokens: number
   cache_read_tokens: number
   cache_creation_tokens: number
   cost_usd: number
   cache_hit_rate: number
+  p50_ms: number | null
+  p90_ms: number | null
 }
 
-interface CostModelRow {
+export interface CostModelRow extends CostTotals {
   model: string
   provider_type: string
   pricing_source: 'exact' | 'zero' | 'unknown'
+}
+
+/** `run` = an agent run kind, from the ledger; `call` = the router's own callers. */
+export interface CostCallerRow extends CostTotals {
+  caller: string
+  source: 'run' | 'call'
+}
+
+export interface CostPoint {
+  at: string
   calls: number
-  unpriced_calls: number
-  input_tokens: number
-  output_tokens: number
+  failed_calls: number
   cost_usd: number
-  cache_hit_rate: number
+  p50_ms: number | null
+  p90_ms: number | null
 }
 
 export interface CostData {
+  window: { start: string; end: string; bucket: 'hour' | 'day' }
   totals: CostTotals
   by_model: CostModelRow[]
+  by_caller: CostCallerRow[]
+  /** Points only where calls were made; `buckets` lists every bucket of the window.
+   *  by_caller is keyed `${source}:${caller}`. */
+  trend: { buckets: string[]; overall: CostPoint[]; by_model: Record<string, CostPoint[]>; by_caller: Record<string, CostPoint[]> }
+  not_counted: { replay: boolean; skill_scanner_model: string | null }
 }
 
-export function useCostAnalytics(timeRange: CostTimeRange) {
+const costParams = (timeRange: CostTimeRange, window: CostWindow | null) =>
+  window ? { start: window.start, end: window.end } : { time_range: timeRange }
+
+export function useCostAnalytics(timeRange: CostTimeRange, window: CostWindow | null = null) {
   const [data, setData] = useState<CostData | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
+  const start = window?.start
+  const end = window?.end
 
   useEffect(() => {
     let cancelled = false
     setPhase('loading')
     setError(null)
     api
-      .get<CostData>('/analytics/cost', { params: { time_range: timeRange } })
+      .get<CostData>('/analytics/cost', { params: costParams(timeRange, start && end ? { start, end } : null) })
       .then((res) => {
         if (cancelled) return
         setData(res.data)
@@ -1259,15 +1290,78 @@ export function useCostAnalytics(timeRange: CostTimeRange) {
       })
       .catch((e) => {
         if (cancelled) return
-        setError(e?.response?.data?.detail || e?.message || 'Failed to load cost analytics')
+        setError(errorText(e, 'request failed'))
         setPhase('error')
       })
     return () => {
       cancelled = true
     }
-  }, [timeRange, reloadKey])
+  }, [timeRange, start, end, reloadKey])
 
   return { data, phase, error, reload }
+}
+
+export interface CostCall {
+  key: string
+  source: 'run' | 'call'
+  at: string
+  caller: string
+  model: string
+  provider_type: string | null
+  outcome: 'ok' | 'failed' | 'stopped' | 'not_recorded'
+  input_tokens: number
+  output_tokens: number
+  cost_usd: number | null
+  usage_reported: boolean | null
+  attempts: { attempt: number; outcome: 'ok' | 'failed' | 'empty'; status?: number; message?: string; duration_ms?: number }[]
+  error: string | null
+  served: string | null
+  /** set for a ledger call outside chat: opens in Watch run */
+  run_id: string | null
+  /** set for a triage call: opens its alert */
+  finding_id: string | null
+}
+
+export interface CostCallsFilter {
+  caller?: string
+  source?: 'run' | 'call'
+  model?: string
+  outcome?: 'failed'
+}
+
+/** The newest calls of the window for one caller, model or outcome; null filter reads nothing. */
+export function useCostCalls(timeRange: CostTimeRange, window: CostWindow | null, filter: CostCallsFilter | null) {
+  const [calls, setCalls] = useState<CostCall[]>([])
+  const [phase, setPhase] = useState<Phase>('loading')
+  const [error, setError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
+  const reload = useCallback(() => setReloadKey((k) => k + 1), [])
+  const key = filter && JSON.stringify([timeRange, window, filter])
+
+  useEffect(() => {
+    if (!key) return
+    const [range, win, f] = JSON.parse(key) as [CostTimeRange, CostWindow | null, CostCallsFilter]
+    let cancelled = false
+    setPhase('loading')
+    setError(null)
+    api
+      .get<{ calls: CostCall[] }>('/analytics/cost/calls', { params: { ...costParams(range, win), ...f } })
+      .then((res) => {
+        if (cancelled) return
+        setCalls(res.data.calls)
+        setPhase('ready')
+      })
+      .catch((e) => {
+        if (cancelled) return
+        setError(errorText(e, 'request failed'))
+        setPhase('error')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [key, reloadKey])
+
+  return { calls, phase, error, reload }
 }
 
 export interface IntegrationsConfig {
