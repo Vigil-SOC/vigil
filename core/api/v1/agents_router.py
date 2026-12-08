@@ -17,7 +17,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
-from core.agents.custom_agent_service import CustomAgentService, request_via
+from core.agents.custom_agent_service import (
+    CustomAgentService,
+    StaleEdit,
+    request_via,
+)
 from core.agents.enablement import set_agent_enabled
 from core.agents.operator_manifest import CheckUnavailable, ManifestRefused
 from core.auth.current_user import get_current_user
@@ -49,6 +53,12 @@ service = CustomAgentService()
 class AgentManifestBody(BaseModel):
     # The plugin manifest, as YAML text.
     manifest: str = Field(..., min_length=1)
+    # The agent this one was started from: investigate or a saved custom- id.
+    # Recorded as forked_from on create; ignored on replace.
+    base: Optional[str] = None
+    # The updated_at the caller opened. A replace of an agent saved since is a
+    # 409 naming who saved it and when; without it the last save wins.
+    updated_at: Optional[datetime] = None
 
 
 class AgentManifestResponse(BaseModel):
@@ -58,6 +68,8 @@ class AgentManifestResponse(BaseModel):
     skills: List[str] = Field(default_factory=list)
     # The stored manifest, byte for byte as it was PUT.
     manifest: str
+    # The agent it was started from, recorded on its first save; null when none was.
+    forked_from: Optional[str] = None
     # Who saved it last and from where (console, api, mcp); null for a save
     # recorded before the source was.
     saved_by: Optional[str] = None
@@ -110,15 +122,25 @@ def put_agent(
 ):
     """Create or replace the operator agent ``agent_id`` with ``manifest``.
 
-    201 on create, 200 on replace. 422 carries the check's first refusal;
-    ``notes`` what it noted and did not refuse.
+    201 on create, 200 on replace. 422 carries the check's first refusal, or a
+    ``base`` that is neither investigate nor a saved custom agent; ``notes``
+    what it noted and did not refuse. 409 when ``updated_at`` is sent and the
+    agent was saved, or deleted, since.
     """
     try:
         row, created = service.save_manifest(
-            agent_id, body.manifest, current_user, request_via(request), registry
+            agent_id,
+            body.manifest,
+            current_user,
+            request_via(request),
+            registry,
+            base=body.base,
+            opened=body.updated_at,
         )
     except ManifestRefused as exc:
         raise _refused(str(exc)) from exc
+    except StaleEdit as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except CheckUnavailable as exc:
         logger.warning("could not check the manifest for %s: %s", agent_id, exc)
         raise HTTPException(
