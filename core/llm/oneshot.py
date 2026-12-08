@@ -21,6 +21,13 @@ class NoProviderConfigured(Exception):
     """Nothing is assigned to the component and no default provider is active."""
 
 
+CUT_SHORT = "The model's reply was cut short before it finished; nothing was used."
+
+
+class ReplyCutShort(Exception):
+    """The model stopped at its output limit, so its reply is incomplete."""
+
+
 async def complete(
     *,
     message: str,
@@ -32,7 +39,8 @@ async def complete(
     served: Optional[str] = None,
 ) -> str:
     """The model's text reply. Raises ``NoProviderConfigured`` when nothing can
-    serve ``component``; dispatch errors propagate to the caller. ``caller`` and
+    serve ``component`` and ``ReplyCutShort`` when the reply hit ``max_tokens``;
+    dispatch errors propagate to the caller. ``caller`` and
     ``served`` go on the call's ``llm_interaction_logs`` row."""
     from core.llm.router.router import LLMRouter
     from core.llm.target import resolve_dispatch, resolve_effort
@@ -55,4 +63,6 @@ async def complete(
         caller=caller,
         served=served,
     )
+    if result.get("finish_reason") == "length":
+        raise ReplyCutShort(CUT_SHORT)
     return (result.get("content") or "").strip()

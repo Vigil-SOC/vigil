@@ -18,7 +18,7 @@ from core.auth import trail_events
 from core.auth.current_user import get_current_user
 from core.auth.permissions import permission_gate, require_permission
 from core.llm.cost.budget import BudgetExceeded
-from core.llm.oneshot import NoProviderConfigured
+from core.llm.oneshot import NoProviderConfigured, ReplyCutShort
 from core.llm.providers.registry import get_registry
 from core.llm.router.router import LLMRouter, get_provider_spec
 from core.llm.security import PromptInjectionBlocked
@@ -674,6 +674,8 @@ async def generate_skill(req: SkillGenerateRequest):
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     except NoProviderConfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ReplyCutShort as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except PromptInjectionBlocked as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except BudgetExceeded:

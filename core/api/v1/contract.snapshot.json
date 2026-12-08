@@ -3,10 +3,33 @@
     "schemas": {
       "AgentManifestBody": {
         "properties": {
+          "base": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base"
+          },
           "manifest": {
             "minLength": 1,
             "title": "Manifest",
             "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
           }
         },
         "required": [
@@ -53,6 +76,17 @@
             "default": "",
             "title": "Description",
             "type": "string"
+          },
+          "forked_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forked From"
           },
           "id": {
             "title": "Id",
@@ -136,6 +170,17 @@
             "default": "",
             "title": "Description",
             "type": "string"
+          },
+          "forked_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forked From"
           },
           "id": {
             "title": "Id",
@@ -682,6 +727,7 @@
         "type": "object"
       },
       "BindingBody": {
+        "description": "A binding as ``PUT /api/v1/autonomy/tools/{name}`` and INTENT.md's\n``tools`` section spell it.",
         "properties": {
           "act": {
             "anyOf": [
@@ -2320,6 +2366,16 @@
             "title": "Finding Id",
             "type": "string"
           },
+          "rule_guide": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseRuleGuide"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "source_link": {
             "anyOf": [
               {
@@ -2931,6 +2987,32 @@
           "worst"
         ],
         "title": "CaseRuleCard",
+        "type": "object"
+      },
+      "CaseRuleGuide": {
+        "description": "What a finding's rule author said to check: a note and known false positives.",
+        "properties": {
+          "false_positives": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "False Positives",
+            "type": "array"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "title": "CaseRuleGuide",
         "type": "object"
       },
       "CaseRulesResponse": {
