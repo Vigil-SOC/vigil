@@ -8867,7 +8867,11 @@
 }
 /* An alert's triage model calls: the time, then ModelLine. */
 .tq-calls { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
-.tq-calls > li { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.tq-calls > li { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 8px; min-width: 0; }
+/* A call's input: closed by default, plain preformatted text held to the column's width. */
+.tq-call-input, .tq-call-input-gone { flex: 1 1 100%; min-width: 0; margin: 0; font-size: 11px; color: var(--tx-2); }
+.tq-call-input summary { cursor: pointer; }
+.tq-call-input pre { margin: 4px 0 0; padding: 8px; max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); color: var(--tx1); background: var(--bg-2); border: 1px solid var(--line); border-radius: 4px; }
 .tq-call-at { flex-shrink: 0; font-family: var(--mono); font-size: 11px; line-height: 1.6; color: var(--tx-2); }
 .tq-reasoning {
    margin: 4px 0 10px;

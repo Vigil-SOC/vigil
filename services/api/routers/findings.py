@@ -18,6 +18,7 @@ from core.auth.permissions import permission_gate
 from core.cases import case_trail
 from core.cases.closure import ClosedByKind, FalsePositiveCause
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
+from core.storage.call_bodies import clear_finding_bodies
 from core.storage.config_service import get_config_service
 from core.storage.intake_queue import insert_intake_trigger, intake_severity_band
 from core.storage.models import Finding, User
@@ -80,6 +81,7 @@ def clear_all_findings(
         new_value=None,
         change_reason="All findings deleted via API",
     )
+    clear_finding_bodies(session)  # the calls keep their rows and facts
     session.query(Finding).delete()
 
     logger.info(f"Cleared {count} findings")

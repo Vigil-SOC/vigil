@@ -2,6 +2,7 @@
 
 import logging
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -51,6 +52,17 @@ def request_via(request: Any) -> Optional[str]:
 
 
 NEW_AGENT_NOTE = "It's a new agent, so it will start at the assist tier."
+
+
+class StaleEdit(Exception):
+    """The agent was saved after the caller opened it (#5927)."""
+
+
+def _naive_utc(value: datetime) -> datetime:
+    # updated_at is stored as naive UTC.
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
 
 
 # One entry per manifest change, on the caller's session so it commits with it.
@@ -174,20 +186,35 @@ class CustomAgentService:
         user: Any,
         via: Optional[str],
         registry: Any = None,
+        base: Optional[str] = None,
+        opened: Optional[datetime] = None,
     ) -> Tuple[Dict[str, Any], bool]:
         """Check, then store, ``text`` under ``agent_id`` for ``user``; (row with
         the check's notes, created). Every save path calls this.
 
+        ``base``, the agent this one was started from, is recorded as
+        ``forked_from`` on create and ignored on replace. ``opened`` is the
+        ``updated_at`` the caller read: a replace of a row saved since is refused.
+
         ManifestRefused carries the first refusal, CheckUnavailable a check that
-        could not run, IntegrityError another create of the same id first.
+        could not run, IntegrityError another create of the same id first,
+        StaleEdit a save over a change made after ``opened``.
         """
         user_id = str(user.user_id)
+        if base is not None and not self._stored(agent_id):
+            if base != STARTER_SOURCE and not (
+                base.startswith(CUSTOM_AGENT_ID_PREFIX) and self._stored(base)
+            ):
+                raise ManifestRefused(
+                    f"Its base {base} is neither {STARTER_SOURCE} nor a saved "
+                    "custom agent."
+                )
         check = self.check_manifest(text, registry, user_id)
         if not check.ok:
             raise ManifestRefused(check.refusals[0])
         if check.id != agent_id:
             raise ManifestRefused(f"Its id is {check.id}, not {agent_id}.")
-        row, created = self.put_manifest(agent_id, text, user_id, via)
+        row, created = self.put_manifest(agent_id, text, user_id, via, base, opened)
         return {**row, "notes": check.notes}, created
 
     def put_manifest(
@@ -196,21 +223,41 @@ class CustomAgentService:
         text: str,
         changed_by: Optional[str] = None,
         via: Optional[str] = None,
+        base: Optional[str] = None,
+        opened: Optional[datetime] = None,
     ) -> Tuple[Dict[str, Any], bool]:
         """Store a manifest under ``agent_id``; (row, created). A create also
-        writes the agent's workflow at assist, in the same transaction; a
-        replace leaves whatever tier a person gave it."""
+        writes the agent's workflow at assist, in the same transaction, and
+        records ``base`` as ``forked_from``; a replace leaves whatever tier a
+        person gave it, and is StaleEdit when the row changed after ``opened``."""
         db_manager = get_db_manager()
         with db_manager.session_scope() as session:
-            agent = session.get(CustomAgent, agent_id)
+            # Locked, so no save lands between the comparison and this write.
+            agent = (
+                session.query(CustomAgent)
+                .filter_by(id=agent_id)
+                .with_for_update()
+                .one_or_none()
+            )
             created = agent is None
+            if created and opened is not None:
+                raise StaleEdit(f"{agent_id} was deleted after you opened it.")
+            if not created and opened is not None:
+                if agent.updated_at != _naive_utc(opened):
+                    who = _saved(session, [agent_id]).get(agent_id)
+                    when = agent.updated_at.isoformat(timespec="seconds") + "Z"
+                    by = f" by {who[0]}" + (f" ({who[1]})" if who[1] else "")
+                    raise StaleEdit(
+                        f"{agent_id} was saved{by if who else ''} at {when}, after "
+                        "you opened it. Reopen it to see that change, then save again."
+                    )
             before = None if created else agent.manifest
             if created:
                 # First, before any insert or trail append: the ceiling row is
                 # locked before the trail, the order every ceiling write takes.
                 if changed_by:
                     _start_at_assist(session, agent_id, changed_by)
-                agent = CustomAgent(id=agent_id, manifest=text)
+                agent = CustomAgent(id=agent_id, manifest=text, forked_from=base)
                 principals.ensure_agent(
                     session, agent_id, agent_id.removeprefix(CUSTOM_AGENT_ID_PREFIX)
                 )
@@ -226,6 +273,8 @@ class CustomAgentService:
                 via,
             )
             session.flush()
+            # A trigger sets updated_at on update; return what is stored, the token a later save sends.
+            session.refresh(agent, ["updated_at"])
             saved = _saved(session, [agent_id]).get(agent_id)
             return _manifest_row(agent, saved), created
 
@@ -248,7 +297,13 @@ class CustomAgentService:
     def delete_agent(self, agent_id: str, changed_by: Optional[str] = None) -> bool:
         db_manager = get_db_manager()
         with db_manager.session_scope() as session:
-            agent = session.get(CustomAgent, agent_id)
+            # The row before the trail, the order a save takes them in, so the two can't deadlock.
+            agent = (
+                session.query(CustomAgent)
+                .filter_by(id=agent_id)
+                .with_for_update()
+                .one_or_none()
+            )
             if not agent:
                 return False
             _audit_manifest(

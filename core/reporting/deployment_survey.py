@@ -70,13 +70,16 @@ _ENC_KEYS = (
 _ENC_VALUE = re.compile(r"^[A-Za-z0-9._-]{1,63}$")
 _OPERATORS = ("In", "NotIn", "Exists", "DoesNotExist")
 # Compose host items: the secret files the collector stats (README.md, "Host
-# items"); "state" stands for the State Directory when it could not be read.
+# items"); "state" stands for the State Directory volume when it could not be
+# read. jwt_secret, redis_password and postgres_* are read from the host's
+# State Directory, so each can also carry its own not_collected marker.
 _FILES = (
     "checkout/.env",
     "state",
     "state/secrets.enc",
     "state/master.key",
     "state/jwt_secret",
+    "state/redis_password",
     "state/postgres_password",
     "state/postgres_app_password",
     "state/postgres_agent_password",

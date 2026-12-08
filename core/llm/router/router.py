@@ -65,19 +65,22 @@ def call_row(
     quote: CallQuote,
     stop_reason: Optional[str],
     duration_ms: int,
+    sent: Optional[Tuple[List[Dict[str, Any]], Optional[str]]] = None,
 ):
     """The one definition of a facts-only ``llm_interaction_logs`` row.
 
     Written by ``_record_call`` and by investigation replay (which carries the
-    price the agent ledger already set). Neither the request nor the reply is
-    stored (#5903). ``tokens`` holds the four ``*_tokens`` columns.
+    price the agent ledger already set). No reply is stored (#5903); the request
+    only when ``sent`` is given (triage: masked, 30 days), else ``[]`` and NULL.
+    ``tokens`` holds the four ``*_tokens`` columns.
     """
     from core.storage.models import LLMInteractionLog
 
     return LLMInteractionLog(
         interaction_id=interaction_id,
         model=model[:80],
-        request_messages=[],
+        request_messages=sent[0] if sent else [],
+        system_prompt=sent[1] if sent else None,
         tool_calls=[],
         tool_results=[],
         stop_reason=stop_reason,
@@ -111,9 +114,14 @@ def _record_call(
     attempts: List[Dict[str, Any]],
     result: Optional[Dict[str, Any]],
     duration_s: float,
+    sent: Optional[Tuple[List[Dict[str, Any]], Optional[str]]] = None,
 ) -> None:
     """Price the call, count it on the GenAI instruments and write its one
     ``llm_interaction_logs`` row. Runs in a thread; never raises.
+
+    Only triage keeps its input: ``sent`` is the masked messages and system prompt
+    ``dispatch`` held after ``_pre_dispatch_sanitize`` (already masked, never masked
+    again). Every other caller, and no reply, keeps ``[]`` and NULL.
 
     Priced on the requested bare ``model``: the catalog is keyed by it, and
     Bifrost may echo a ``provider/model`` string. A call whose provider reported
@@ -130,6 +138,7 @@ def _record_call(
             "cache_creation_tokens",
         )
     }
+    kept = sent if caller == "triage" else None
     quote = CallQuote.unpriced()
     try:
         if reported:
@@ -161,6 +170,7 @@ def _record_call(
             quote=quote,
             stop_reason=result.get("finish_reason") or None,
             duration_ms=int(duration_s * 1000),
+            sent=kept,
         )
         with get_db_manager().session_scope() as session:
             session.add(row)
@@ -364,7 +374,10 @@ def _pre_dispatch_sanitize(
             },
         )
         if _block_on_injection():
-            raise PromptInjectionBlocked(msg_patterns + sys_patterns)
+            blocked = PromptInjectionBlocked(msg_patterns + sys_patterns)
+            # What was masked, so the failed call's record never holds the original.
+            blocked.masked = (messages, system_prompt)
+            raise blocked
 
     return wrapped, system_prompt
 
@@ -421,10 +434,18 @@ class LLMRouter:
         attempts: List[Dict[str, Any]] = []
         result: Optional[Dict[str, Any]] = None
         outcome, error = "failed", None
+        sent = None  # what the model was given, masked; None until sanitised
         span = _model_span(provider, model)
         started = time.monotonic()
         try:
-            messages, system_prompt = _pre_dispatch_sanitize(messages, system_prompt)
+            try:
+                messages, system_prompt = _pre_dispatch_sanitize(
+                    messages, system_prompt
+                )
+            except PromptInjectionBlocked as blocked:
+                sent = getattr(blocked, "masked", None)
+                raise
+            sent = (messages, system_prompt)
             extra_headers = bifrost_headers(interaction_id) or None
             # One schema out (ADR 0011). Anthropic used to take Bifrost's /anthropic
             # passthrough to keep extended thinking and cache_control; both were
@@ -469,6 +490,7 @@ class LLMRouter:
                         attempts=attempts,
                         result=result,
                         duration_s=time.monotonic() - started,
+                        sent=sent,
                     )
                 )
             except Exception as exc:  # noqa: BLE001 -- e.g. the executor is shut down

@@ -19,6 +19,7 @@ from core.auth.permissions import CaseReader, case_read_clause
 from core.cases.closure import closed_by_person, closure_says_real
 from core.config import get_settings
 from core.llm.providers.registry import get_registry, infer_provider_type
+from core.storage.call_bodies import BODY_RETENTION_DAYS
 from core.storage.models import (
     Case,
     CaseClosureInfo,
@@ -894,8 +895,9 @@ def get_cost_calls(
 def get_finding_calls(db: Session, finding_id: str, limit: int = 50) -> Dict[str, Any]:
     """The newest model calls made for one alert (triage's, #5906), any age.
 
-    Same facts as ``get_cost_calls``; never the input or reply. Uses
-    idx_llm_interaction_served.
+    Same facts as ``get_cost_calls`` plus each call's masked input, read by id
+    here and nowhere else (``_TABLE_CALLS`` feeds Spend, which stays facts-only).
+    No reply is kept. Uses idx_llm_interaction_served.
     """
     rows = db.execute(
         text(
@@ -905,7 +907,34 @@ def get_finding_calls(db: Session, finding_id: str, limit: int = 50) -> Dict[str
         ),
         {"served": f"finding:{finding_id}", "limit": limit},
     ).all()
-    return {"calls": [_call_row(r) for r in rows]}
+    if not rows:
+        return {"calls": [], "retention_days": BODY_RETENTION_DAYS}
+    bodies = {
+        str(b.id): b
+        for b in db.execute(
+            text(
+                "SELECT id, request_messages, system_prompt FROM llm_interaction_logs"
+                " WHERE id = ANY(:ids)"
+            ),
+            {"ids": [int(r.key) for r in rows]},
+        )
+    }
+    calls = []
+    for r in rows:
+        call, b = _call_row(r), bodies.get(r.key)
+        messages = (
+            b.request_messages if b and isinstance(b.request_messages, list) else []
+        )
+        if messages or (b and b.system_prompt):
+            call["input"] = {"system_prompt": b.system_prompt, "messages": messages}
+        else:
+            # never kept (older code), or cleared by the 30-day sweep
+            aged = r.at < datetime.now(timezone.utc) - timedelta(
+                days=BODY_RETENTION_DAYS
+            )
+            call["input_gone"] = "aged_out" if aged else "not_kept"
+        calls.append(call)
+    return {"calls": calls, "retention_days": BODY_RETENTION_DAYS}
 
 
 def _call_row(r: Any) -> Dict[str, Any]:

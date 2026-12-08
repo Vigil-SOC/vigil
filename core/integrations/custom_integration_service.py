@@ -149,7 +149,7 @@ class CustomIntegrationService:
             Dictionary with integration metadata and server code
         """
         try:
-            from core.llm.oneshot import NoProviderConfigured, complete
+            from core.llm.oneshot import NoProviderConfigured, ReplyCutShort, complete
 
             system_prompt = "You are an expert at analyzing API documentation and generating Python MCP (Model Context Protocol) server code for security integrations."
 
@@ -179,7 +179,9 @@ class CustomIntegrationService:
                         caller="integration_generator",
                     )
             except NoProviderConfigured as e:
-                return {"success": False, "error": str(e)}
+                return {"success": False, "error": str(e), "status": 503}
+            except ReplyCutShort as e:
+                return {"success": False, "error": str(e), "status": 502}
 
             # Check if Claude is asking questions or ready to generate
             if self._is_asking_questions(response):

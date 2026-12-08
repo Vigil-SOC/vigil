@@ -56,7 +56,8 @@ def get_triage_calls(
     """Every model call triage made for one alert, newest first (#5906).
 
     Read when a row is expanded, never by the poll. The facts of each call and its
-    error; never its input or reply. An attempt that never reached a model has no
+    error, and its masked input (kept 30 days, or ``input_gone`` saying why not);
+    never its reply. An attempt that never reached a model has no
     row here and stays on the verdict as ``ai_triage_error``.
     """
     return get_finding_calls(db, finding_id, limit)

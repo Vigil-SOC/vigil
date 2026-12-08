@@ -434,12 +434,19 @@ class TaskScheduler:
 
         facts = await asyncio.to_thread(entity_facts.sweep)
 
+        # Model call bodies past their 30 days; the rows and their facts stay.
+        from core.storage.call_bodies import expire_bodies
+
+        bodies = await asyncio.to_thread(expire_bodies)
+
         logger.info(
             "Cleanup complete: expired %d unanswered approvals, removed %d "
-            "episodic read log rows, removed %d entity facts",
+            "episodic read log rows, removed %d entity facts, cleared the "
+            "bodies of %d model calls",
             expired,
             reads,
             sum(facts.values()),
+            bodies,
         )
 
         return {
@@ -447,6 +454,7 @@ class TaskScheduler:
             "approvals_expired": expired,
             "read_log_removed": reads,
             "entity_facts_removed": facts,
+            "call_bodies_cleared": bodies,
         }
 
     async def _run_supervisory_check(self):

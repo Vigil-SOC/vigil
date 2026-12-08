@@ -187,25 +187,55 @@ def preview_route(
     user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """What ``rules`` (or the saved route) would have taken over ``days``, tried
-    as on at the route's saved place in the order, or last when it has none."""
+    as on at the route's saved place in the order, or last when it has none.
+
+    A ``custom-`` agent not yet saved is previewed when ``rules`` are sent: last,
+    able to run, ``as_if_saved`` true and no check notes. Its rules (and their
+    ``command``) are first refused as a save would refuse them, a 422."""
     if not isinstance(days, int) or not 1 <= days <= MAX_DAYS:
         raise PreviewRefused(422, f"days is 1 to {MAX_DAYS}")
+    from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
+    from core.storage.models import CustomAgent
+
     routes = agent_routes.read_routes()
     saved = agent_routes.route_of(routes, agent_id)
     with get_db_manager().session_scope() as session:
-        agent_routes._stored_agent(session, agent_id)
+        # An unsaved custom agent with rules sent is tried as if saved (#5927).
+        unsaved = (
+            rules is not None
+            and agent_id.startswith(CUSTOM_AGENT_ID_PREFIX)
+            and session.get(CustomAgent, agent_id) is None
+        )
+        if not unsaved:
+            agent_routes._stored_agent(session, agent_id)
+        if unsaved:
+            # Refused as a save of it would be: the rules as an off route, and the command.
+            checked = agent_routes.normalize(
+                {**rules, "agent_id": agent_id, "on": False}
+            )
+            refused = agent_routes.refusals(checked)
+            clash = agent_routes.command_clash(checked, routes, session)
+            if refused or clash:
+                raise PreviewRefused(422, (refused + [clash])[0])
+            saved = None  # a route left by a deleted agent of this id is not its
     if rules is None and saved is None:
         raise PreviewRefused(404, f"{agent_id} has no route and none was sent")
     candidate = agent_routes.normalize(
         {**(saved or {}), **(rules or {}), "agent_id": agent_id, "on": True}
     )
-    order = [candidate if r["agent_id"] == agent_id else r for r in routes]
+    order = [
+        candidate if r["agent_id"] == agent_id else r
+        for r in routes
+        if not (unsaved and r["agent_id"] == agent_id)
+    ]
     if saved is None:
         order.append(candidate)
     disabled = disabled_agent_ids()
     why_not: Dict[str, Optional[str]] = {}
 
     def blocked(aid: str) -> Optional[str]:
+        if unsaved and aid == agent_id:
+            return None  # an unsaved agent counts as able to run
         if aid not in why_not:
             why_not[aid] = agent_routes.cannot_run(aid, disabled)
         return why_not[aid]
@@ -270,6 +300,7 @@ def preview_route(
         "since": since.isoformat(),
         "route": candidate,
         "saved": saved is not None,
+        "as_if_saved": unsaved,
         "position": next(i for i, r in enumerate(order) if r is candidate),
         "matched": len(found),
         "taken": taken,
@@ -283,5 +314,9 @@ def preview_route(
         "other_routes": [{"agent_id": a, **c} for a, c in others.items()],
         "findings": rows[:SHOWN],
         "findings_shown": min(len(rows), SHOWN),
-        **_check_notes(agent_id, registry, user_id),
+        **(
+            {"check_notes": None, "check_unavailable": "agent is not saved"}
+            if unsaved
+            else _check_notes(agent_id, registry, user_id)
+        ),
     }

@@ -1987,17 +1987,23 @@ def preview_route(
     severities: Optional[list[str]] = None,
     title_words: Optional[list[str]] = None,
     take_critical: Optional[bool] = None,
+    command: Optional[str] = None,
 ) -> str:
     """What the custom agent's route would have taken over the last ``days``
     (1-90), as POST /api/agents/custom/{agent_id}/route/preview does. Each rule
     field given replaces the saved route's; with none, the saved route is tried
     (an agent with no route needs at least one). It is tried
-    as on, at its place in the order (last when unsaved). Returns the matching
-    findings with where each went (a run's case and workflow, a case review,
-    "joined an open case with no review", or nowhere) and which route wins it,
-    the critical and containment count and whether take_critical takes them,
-    findings with no severity, the other routes that match, and the agent's
-    check notes. Runs and stores nothing."""
+    as on, at its place in the order (last when it has no route). Returns the
+    matching findings with where each went (a run's case and workflow, a case
+    review, "joined an open case with no review", or nowhere) and which route
+    wins it, the critical and containment count and whether take_critical takes
+    them, findings with no severity, the other routes that match, and the agent's
+    check notes. Runs and stores nothing.
+
+    A ``custom-`` agent that isn't saved yet can be previewed by giving its
+    rules: it is tried as if saved (``as_if_saved``), last and able to run, with
+    no check notes. Rules a save would refuse, or a ``command`` that clashes, are
+    refused with the save's reason. ``command`` is used only for that check."""
     from core.workflows import agent_routes
     from core.workflows import route_preview as rp
 
@@ -2007,6 +2013,7 @@ def preview_route(
         "severities": severities,
         "title_words": title_words,
         "take_critical": take_critical,
+        "command": command,
     }
     # The fields given replace the saved route's; none given tries it as saved.
     rules = {k: v for k, v in given.items() if v is not None} or None

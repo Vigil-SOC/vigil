@@ -174,7 +174,7 @@ export interface ModelRow {
   error?: string
 }
 /** One recorded model call (analytics_service._call_row): the spend panel's calls and an alert's
- *  triage calls. Its facts and error, never its input or reply. */
+ *  triage calls. Its facts and error, never its reply; only a triage call carries its input. */
 export interface RecordedCall {
   key: string
   source: 'run' | 'call'
@@ -196,6 +196,10 @@ export interface RecordedCall {
   finding_id: string | null
   /** set for a replay call: opens its case */
   case_id: string | null
+  /** an alert's triage call only: the masked prompt it was sent */
+  input?: { system_prompt: string | null; messages: { role: string; content: unknown }[] }
+  /** an alert's triage call with no input: never kept, or cleared after the retention period */
+  input_gone?: 'not_kept' | 'aged_out'
 }
 /** The account of the run, as data. next_steps arrive already normalised to
  *  strings, so this side never has two shapes to read. */

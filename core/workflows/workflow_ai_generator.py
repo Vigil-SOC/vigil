@@ -47,7 +47,7 @@ class WorkflowAIGenerator:
                 "raw": "",
             }
 
-        from core.llm.oneshot import NoProviderConfigured, complete
+        from core.llm.oneshot import NoProviderConfigured, ReplyCutShort, complete
 
         system_prompt = self._build_system_prompt()
         user_prompt = self._build_user_prompt(description)
@@ -59,7 +59,7 @@ class WorkflowAIGenerator:
                 max_tokens=4096,
                 caller="workflow_generator",
             )
-        except NoProviderConfigured as e:
+        except (NoProviderConfigured, ReplyCutShort) as e:
             return {"success": False, "draft": None, "error": str(e), "raw": ""}
         except Exception as e:
             logger.exception("Workflow generation call failed")

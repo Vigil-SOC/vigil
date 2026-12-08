@@ -699,9 +699,10 @@ export const agentsApi = {
   // an unsaved manifest run on one case or one finding, never both; files nothing on it
   tryManifest: (manifest: string, target: { case_id: string } | { finding_id: string }) =>
     api.post<{ run_id: string }>('/agents/custom/try', { manifest, ...target }),
-  // a draft manifest, checked as a PUT would be; a refused draft is a 422 with the reason
-  generateManifest: (data: { description: string; current_draft?: string | null; feedback?: string }) =>
-    api.post<{ manifest: string }>('/agents/custom/generate', data, { timeout: LLM_TIMEOUT }),
+  // `base` with the top-level fields the description changes spliced in, checked as a PUT would be;
+  // `changed` names those fields. A refused draft is a 422 with the reason.
+  generateManifest: (data: { description: string; base: string }) =>
+    api.post<{ manifest: string; changed: string[] }>('/agents/custom/generate', data, { timeout: LLM_TIMEOUT }),
 
   // Operator agents are manifests (/api/v1/agents): read, PUT whole, delete.
   listManifests: () => api.get<Schema<'AgentManifestListResponse'>>('/v1/agents'),
@@ -3095,7 +3096,7 @@ export interface TriageQuery {
 export const triageApi = {
   get: (params: TriageQuery = {}) => api.get<TriagePayload>('/triage', { params }),
   /** Every model call triage made for one alert, newest first. Read on expand, never polled. */
-  calls: (findingId: string) => api.get<{ calls: RecordedCall[] }>(`/triage/${encodeURIComponent(findingId)}/calls`),
+  calls: (findingId: string) => api.get<{ calls: RecordedCall[]; retention_days: number }>(`/triage/${encodeURIComponent(findingId)}/calls`),
 }
 
 export const bootstrapApi = {

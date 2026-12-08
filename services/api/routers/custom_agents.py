@@ -25,7 +25,7 @@ from core.deps import provide_agent_ai, provide_mcp_registry, provide_workflows
 from core.integrations.mcp.registry import MCPRegistry, refresh_from_client
 from core.integrations.mcp.surface import VIGIL_SERVER
 from core.llm.tool_schemas import ALL_TOOLS
-from core.response.ceiling import asks_first, read_ceiling
+from core.response.ceiling import asks_first, read_ceiling, tool_classes
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.storage.models import User
 from core.workflows import agent_routes, route_preview
@@ -38,6 +38,14 @@ from services.api.routers.autonomy import _loosen_gate
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# A stored effect class as the builder shows it; anything else is unknown.
+_EFFECTS = {
+    "read": "read",
+    "read_unverified": "read",
+    "reversible": "reversible",
+    "irreversible": "irreversible",
+}
 
 ROUTER_META = RouterMeta(
     prefix="/api",
@@ -52,12 +60,11 @@ router.dependencies.append(permission_gate("automation.read"))
 
 
 class GenerateAgentRequest(BaseModel):
-    """First call: ``description`` only. Refinement: also the ``current_draft``
-    manifest and ``feedback``."""
+    """What should differ from ``base``, a whole manifest's text. Refining is the
+    same call with the current text as ``base``."""
 
     description: str = Field(..., min_length=1)
-    current_draft: Optional[str] = None
-    feedback: Optional[str] = None
+    base: str = Field(..., min_length=1)
 
 
 def _first_sentence(text: Optional[str]) -> str:
@@ -75,7 +82,10 @@ def list_available_tools(
     ``catalog`` has one row per tool: its name, the server that serves it
     ("vigil" for Vigil's own) and the first sentence of its description.
     ``changes`` marks each of them read_only or asks_first from its stored
-    effect class; a name missing there is not connected. ``tools`` lists the
+    effect class; a name missing there is not connected. ``effects`` maps each
+    outside tool to ``read``, ``reversible``, ``irreversible`` or ``unknown``
+    (unclassified); Vigil's own tools have no stored class and are left out of
+    it rather than called unknown. ``tools`` lists the
     connected MCP tool names. ``capabilities`` are the other names a manifest's
     needs may hold, each with the tools that can answer it.
 
@@ -149,6 +159,8 @@ def list_available_tools(
     # What each tool does to the outside world, from its stored effect class.
     # A name missing here is not connected.
     asking = asks_first(rows)
+    # Outside tools only: Vigil's own have no stored class, and unknown would read as can't undo.
+    effects = {n: _EFFECTS.get(c, "unknown") for n, c in tool_classes(rows).items()}
     return {
         "capabilities": [
             {"name": name, "tools": [tool for _, tool in candidates_for(name)]}
@@ -158,6 +170,7 @@ def list_available_tools(
         "changes": {
             n: "asks_first" if n in asking else "read_only" for n in sorted(rows)
         },
+        "effects": dict(sorted(effects.items())),
         "catalog": sorted(
             rows.values(),
             key=lambda r: (r["server"] != VIGIL_SERVER, r["server"], r["name"]),
@@ -207,22 +220,21 @@ async def generate_custom_agent(
     payload: GenerateAgentRequest,
     generator: AgentAIGenerator = Depends(provide_agent_ai),
 ) -> Dict[str, Any]:
-    """Draft (or refine) an operator manifest. Does not save.
+    """Draft changes to ``base``. Does not save.
 
-    ``{"manifest": <yaml>}``, checked as a PUT /api/v1/agents/{id} would be. A
-    draft the check refuses is a 422 carrying the reason; it is not returned.
+    ``{"manifest", "changed"}``: ``base`` with only the top-level fields the
+    model changed spliced in, every other line kept byte for byte, and the names
+    of those fields. Checked as a PUT /api/v1/agents/{id} would be. A draft that
+    removes a field, changes nothing or that the check refuses is a 422 carrying
+    the reason; a model that can't answer (none set up, reply cut short) a 502.
     """
-    result = await generator.generate(
-        description=payload.description,
-        current_draft=payload.current_draft,
-        feedback=payload.feedback,
-    )
+    result = await generator.generate(payload.description, payload.base)
     if not result.get("success"):
         raise HTTPException(
             status_code=422 if result.get("refused") else 502,
             detail=result.get("error") or "Agent generation failed",
         )
-    return {"manifest": result["manifest"]}
+    return {"manifest": result["manifest"], "changed": result["changed"]}
 
 
 class TryAgentRequest(BaseModel):
@@ -305,6 +317,8 @@ class RouteRules(BaseModel):
     severities: List[str] = Field(default_factory=list)
     title_words: List[str] = Field(default_factory=list)
     take_critical: bool = False
+    # Checked for a clash when the agent is unsaved; it matches nothing.
+    command: Optional[str] = None
 
 
 class RoutePreviewBody(BaseModel):
@@ -442,12 +456,16 @@ def preview_route(
     1 to 90), tried as on at its place in the order (last when unsaved): the
     matching findings, where each went and which route wins it, critical and
     containment alerts, findings with no severity, the other routes that match,
-    and the agent's check notes. Stores nothing; never required before a save."""
+    and the agent's check notes. Stores nothing; never required before a save.
+
+    A ``custom-`` agent not saved yet is previewed when ``rules`` are sent, as
+    if saved (``as_if_saved``): last, able to run, with no check notes. Rules
+    (and ``command``) a save would refuse are a 422 with the save's reason."""
     body = body or RoutePreviewBody()
     try:
         return route_preview.preview_route(
             agent_id,
-            body.rules.model_dump() if body.rules else None,
+            body.rules.model_dump(exclude_none=True) if body.rules else None,
             body.days,
             registry,
             str(current_user.user_id),

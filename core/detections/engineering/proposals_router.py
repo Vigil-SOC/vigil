@@ -189,6 +189,9 @@ async def draft_with_vigil(
             )
         except oneshot.NoProviderConfigured as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except oneshot.ReplyCutShort as exc:
+            # The model answered, but incompletely: a bad upstream reply, not an outage.
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         return _shown(current_user, view)
 
 

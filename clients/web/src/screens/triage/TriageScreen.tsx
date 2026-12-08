@@ -283,24 +283,47 @@ function Verdict({ verdict }: { verdict: TriageVerdict | null }) {
 /** The alert's model calls, read once the row is open and again when its verdict changes. */
 function useTriageCalls(findingId: string | null, verdict: TriageVerdict) {
   const [calls, setCalls] = useState<RecordedCall[]>([])
+  const [days, setDays] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const seen = JSON.stringify(verdict)
   useEffect(() => {
     if (!findingId) return
     let live = true
     triageApi.calls(findingId).then(
-      (r) => { if (live) { setCalls(r.data.calls); setError(null) } },
+      (r) => { if (live) { setCalls(r.data.calls); setDays(r.data.retention_days); setError(null) } },
       (e) => { if (live) setError(errorText(e, 'Couldn’t read its model calls')) },
     )
     return () => { live = false }
   }, [findingId, seen])
-  return { calls, error }
+  return { calls, days, error }
+}
+
+/** What the model was given, as sent (masked): the prompt as one block, or why it is not held. */
+function CallInput({ call, days }: { call: RecordedCall; days: number }) {
+  const { input } = call
+  if (!input) {
+    return (
+      <p className="tq-call-input-gone">
+        {call.input_gone === 'aged_out' ? `Input removed after ${days} days` : 'Input not kept (written before this release)'}
+      </p>
+    )
+  }
+  const text = [
+    input.system_prompt,
+    ...input.messages.map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content, null, 2))),
+  ].filter(Boolean).join('\n\n')
+  return (
+    <details className="tq-call-input">
+      <summary>Input</summary>
+      <pre>{text}</pre>
+    </details>
+  )
 }
 
 // Each model call triage made, oldest first so the one that answered follows the ones that failed.
 // No cost: no case surface shows a dollar figure (#3287).
 function TriageCalls({ findingId, verdict }: { findingId: string | null; verdict: TriageVerdict }) {
-  const { calls, error } = useTriageCalls(findingId, verdict)
+  const { calls, days, error } = useTriageCalls(findingId, verdict)
   if (error) return <BreakdownRow label="Model calls">{error}</BreakdownRow>
   if (calls.length === 0) return null
   return (
@@ -309,6 +332,7 @@ function TriageCalls({ findingId, verdict }: { findingId: string | null; verdict
         <li key={c.key}>
           <span className="tq-call-at">{utcClock(c.at)}</span>
           <ModelLine model={modelRow(c)} />
+          <CallInput call={c} days={days} />
         </li>
       ))}
     </ul>
