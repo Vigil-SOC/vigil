@@ -8,9 +8,10 @@ import type { ToolChange } from '../../data/appData'
 import { errMsg } from './runRead'
 import { RoutePage, RoutePermission, RouteStep, Said, TryCompare } from './AgentRoute'
 import { draftOf, routeChanged, rulesOf, type RouteDraft } from './routeDraft'
+import { AgentVersions, SameMark } from './AgentVersions'
 import {
-  GUARD_LABELS, PREFIX, STARTER_BASE, asList, asMap, asText, blindSpotNote, brief, canClose, isGuardNote, labelOf,
-  VIA_LABEL, linesGone, paragraphMarks, paragraphs, readText, same, withKey, withSubKey, words, type Doc,
+  GUARD_LABELS, PREFIX, STARTER_BASE, asList, asMap, asText, blindSpotNote, brief, canClose, isGuardNote, labelOf, shown,
+  VIA_LABEL, linesGone, paragraphMarks, paragraphs, readText, withKey, withSubKey, words, type Doc,
 } from './agentText'
 
 /** One row of GET /agents/custom/_meta/tools' `catalog`: "vigil" serves Vigil's own tools. */
@@ -128,9 +129,7 @@ function RemoveX({ name, onRemove }: { name: string; onRemove: () => void }) {
 /** "Same as <base>" or "Differs from <base>"; nothing when there is no base to compare with. */
 function Mark({ base, mine, theirs }: { base: Base; mine: unknown; theirs: unknown }) {
   if (!base.doc || !base.id) return null
-  return same(mine, theirs)
-    ? <span className="vg-build-mark">Same as <span className="mono">{base.id}</span></span>
-    : <span className="vg-build-mark differs">Differs from <span className="mono">{base.id}</span></span>
+  return <SameMark label={<span className="mono">{base.id}</span>} mine={mine} theirs={theirs} />
 }
 
 /** A labelled field with its mark beside the label. */
@@ -149,7 +148,6 @@ function Part({ label, htmlFor, mark, children }: { label: string; htmlFor?: str
 const numOrNone = (raw: string) => (raw.trim() === '' ? undefined : Number(raw))
 // split as typed, so a trailing comma survives until the next item
 const listOrNone = (raw: string) => (raw.trim() === '' ? undefined : raw.split(/,\s*/))
-const shown = (v: unknown) => (v === undefined || v === null || v === '' ? 'Not set' : Array.isArray(v) ? (v.length ? v.map(words).join(', ') : 'None') : typeof v === 'number' ? String(v) : words(v))
 
 function skillState(s: ApiSkill): { text: string; cls: string } {
   if (s.scan?.held && s.scan.state === 'pending') return { text: 'Being scanned', cls: 'asks_first' }
@@ -186,7 +184,7 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
   const [base, setBase] = useState<Base>({ id: null, doc: null, reason: null })
   // the open step; null shows the summary alone, as a saved agent opens
   const [step, setStep] = useState<number | null>(start.agentId ? null : 0)
-  const [side, setSide] = useState<'summary' | 'yaml'>('summary')
+  const [side, setSide] = useState<'summary' | 'yaml' | 'versions'>('summary')
   const [confirmClose, setConfirmClose] = useState(false)
 
   const [meta, setMeta] = useState<{ changes: Record<string, ToolChange>; effects: Record<string, string>; capabilities: Map<string, string[]> } | null>(null)
@@ -208,6 +206,9 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState<{ by: string | null; via: string | null }>({ by: null, via: null })
+  const [version, setVersion] = useState<number | null>(null)
+  // a roll back loaded this version's file; its note shows while the text is still that file
+  const [rolledBack, setRolledBack] = useState<{ n: number; text: string } | null>(null)
   // the last Check ('unavailable' on a 503) and the last save's notes, both of the text as it then stood
   const [check, setCheck] = useState<{ refusals: string[]; notes: string[] } | 'unavailable' | null>(null)
   const [checking, setChecking] = useState(false)
@@ -273,6 +274,7 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
       ? agentsApi.getManifest(id).then((r) => {
         setSaved({ by: r.data.saved_by ?? null, via: r.data.saved_via ?? null })
         setUpdatedAt(r.data.updated_at ?? null)
+        setVersion(r.data.version ?? null)
         return loadBase(r.data.forked_from).then((b) => ({ text: r.data.manifest, base: b }))
       })
       : copy
@@ -337,8 +339,7 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
     draft(start.intent)
   }, [phase, start, draft])
 
-  const runCheck = () => {
-    const sent = text
+  const runCheck = (sent = text) => {
     setChecking(true)
     setError(null)
     agentsApi.checkManifest(sent)
@@ -390,6 +391,8 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
       setCreatedId(res.data.id)
       setUpdatedAt(res.data.updated_at ?? null)
       setSaved({ by: res.data.saved_by ?? null, via: res.data.saved_via ?? null })
+      setVersion(res.data.version ?? null)
+      setRolledBack(null)
       setCheck(null)
       if (textNow.current === sent) setSaveNotes(res.data.notes ?? [])
       if (routeDirty) await saveRoute(res.data.id)
@@ -415,6 +418,7 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
     return holder ? { ok: true, text: 'Available' } : { ok: false, text: 'Not offered in the bar: the agent is off, or another route holds it.' }
   })()
 
+  const hasVersions = !isCreate && openId!.startsWith(PREFIX)
   const title = isCreate ? 'New agent' : `Agent · ${openId!.replace(PREFIX, '')}`
   const sys = asText(doc.system)
   const bsys = asText(bdoc.system)
@@ -667,6 +671,16 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
     return (
       <>
         <span className="vg-side-hint">The check is the one a save runs, shown word for word.</span>
+        {rolledBack && rolledBack.text === text && (
+          <div className="vg-side-card" aria-label="Roll back">
+            <span className="vg-side-title">Rolling back to v{rolledBack.n}</span>
+            <span className="vg-side-hint">
+              {text === opened
+                ? `v${rolledBack.n}’s file is the current file, so there is nothing to save.`
+                : `Saving makes a new version with v${rolledBack.n}’s file, checked as any save is. The agent’s route is not versioned, so it stays as it is.`}
+            </span>
+          </div>
+        )}
         {check === 'unavailable' && <div className="vg-side-err" role="alert">Couldn’t check: the agent service did not answer. Saving waits until the check can run; try again.</div>}
         {check && check !== 'unavailable' && (
           <div className="vg-side-card" aria-label="Check">
@@ -737,9 +751,10 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
             <span className="flex flex-col gap-[3px] grow min-w-0">
               <span className="text-[20px] font-bold leading-[1.25] tracking-[-0.2px] text-tx break-words">{title}</span>
               <span className="vg-side-hint">
+                {version != null && <><span className="mono">v{version}</span> · </>}
                 {saved.by
                   ? <>Last saved by {saved.by}{saved.via ? ` from ${VIA_LABEL[saved.via] ?? saved.via}` : ''}</>
-                  : 'An agent is its manifest. Every step and the YAML edit the same text.'}
+                  : version != null ? 'Saver not recorded' : 'An agent is its manifest. Every step and the YAML edit the same text.'}
               </span>
             </span>
             {onAsk && (
@@ -776,8 +791,21 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
                   ))}
                 </div>
                 <div className="vg-build-side">
-                  <TabStrip label="Agent views" tabs={[{ id: 'summary', label: 'Summary' }, { id: 'yaml', label: 'YAML' }] as const} active={side} onChange={setSide} />
+                  <TabStrip
+                    label="Agent views"
+                    tabs={[{ id: 'summary', label: 'Summary' }, { id: 'yaml', label: 'YAML' }, ...(hasVersions ? [{ id: 'versions', label: 'Versions' } as const] : [])] as const}
+                    active={side}
+                    onChange={setSide}
+                  />
                   {side === 'summary' && summary}
+                  {side === 'versions' && hasVersions && (
+                    <AgentVersions
+                      agentId={openId!}
+                      current={version}
+                      dirty={dirty}
+                      onRollBack={(n, file) => { setText(file); setRolledBack({ n, text: file }); setStep(STEPS.length - 1); runCheck(file) }}
+                    />
+                  )}
                   {side === 'yaml' && (
                     <div className="vg-side-field">
                       <label htmlFor="vg-b-yaml" className="vg-side-label">Manifest (YAML)</label>
