@@ -25,13 +25,21 @@ const SAVE_FAILED: Record<string, string> = {
 
 // medic-core rules whose signal is a failed llm-worker call ("llm_call failed (returning error
 // dict)"): their incident links to the failed calls of its window in Settings › AI models ›
-// Spend (#5905). State rules (cost cap, keyless provider, gateway, worker) get no link.
-const FAILED_CALL_RULES = new Set(['llm.calls-failing', 'llm.rate-limited', 'llm.model-unservable', 'llm.provider-key-unusable'])
+// Spend (#5905). State rules (cost cap, keyless provider, gateway, worker) get no link. The
+// window starts each rule's count window plus its `for` hold before opened_at, where the
+// failures that opened it are (services/medic/packs/medic-core/rules/llm-*.yaml).
+const FAILED_CALL_RULES: Record<string, number> = {
+  'llm.calls-failing': 20,
+  'llm.rate-limited': 20,
+  'llm.model-unservable': 32,
+  'llm.provider-key-unusable': 17,
+}
 
 function failedCallsLink(s: Incident): string | null {
-  if (s.subject !== 'vigil' || !s.rule.id || !FAILED_CALL_RULES.has(s.rule.id)) return null
-  const from = Date.parse(s.opened_at)
-  if (Number.isNaN(from)) return null
+  const lookback = s.subject === 'vigil' && s.rule.id ? FAILED_CALL_RULES[s.rule.id] : undefined
+  const opened = Date.parse(s.opened_at)
+  if (lookback === undefined || Number.isNaN(opened)) return null
+  const from = opened - lookback * 60_000
   const resolved = s.resolved_at ? Date.parse(s.resolved_at) : NaN
   const to = Number.isNaN(resolved) ? new Date() : new Date(resolved)
   const q = new URLSearchParams({ section: 'ai-config', tab: 'spend', outcome: 'failed', from: new Date(from).toISOString(), to: to.toISOString() })

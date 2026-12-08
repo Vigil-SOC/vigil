@@ -796,7 +796,9 @@ def get_cost_breakdown(
 
     # every bucket from the window's first (or, for All, the first call's) to its last
     first = start
-    if time_range == "all" and trend["overall"]:
+    if time_range == "all" and not trend["overall"]:
+        first = end  # no calls at all: one bucket, not every day since 2000
+    elif time_range == "all":
         first = datetime.fromisoformat(trend["overall"][0]["at"]).replace(tzinfo=None)
     step = timedelta(hours=1) if unit == "hour" else timedelta(days=1)
     at = first.replace(minute=0, second=0, microsecond=0)
