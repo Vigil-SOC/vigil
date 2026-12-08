@@ -480,7 +480,9 @@ class QueryContext:
 
 
 _output_checked: Dict[Tuple[str, str], bool] = {}
-_ranges: Dict[str, Tuple[str, str, List[str]]] = {}
+# Queries this server started, by id: (region, start, end, source names). Collect
+# accepts only these, so another principal's query in the workgroup is never read.
+_started: Dict[str, Tuple[str, str, str, List[str]]] = {}
 _lock = threading.Lock()
 
 
@@ -533,12 +535,6 @@ def _failure(ctx: QueryContext, query_id: str, status: Mapping[str, Any]) -> Lak
             f"({versions or 'version unknown'}). Ask again without it (query {query_id})."
         )
     kind = error.get("ErrorType") or error.get("ErrorCategory") or "unknown"
-    if not ctx.allowed:
-        # Athena's reason can quote row values (a failed cast, fail()): withheld.
-        return LakeError(
-            f"Athena failed query {query_id} in {ctx.region} (error {kind}). The "
-            "reason is withheld: this region does not return rows to Vigil."
-        )
     return LakeError(
         f"Athena failed query {query_id} in {ctx.region} (error {kind}): "
         f"{reason[:400] or 'no reason given'}"
@@ -573,16 +569,8 @@ def _wait(
         pause = min(pause * 1.5, 3.0)
 
 
-def answer(
-    athena, ctx: QueryContext, query_id: str, execution: Mapping[str, Any]
-) -> Dict[str, Any]:
-    """The one place rows are fetched, and only for an allowed region.
-
-    A region not allowed answers the pointer: row count from runtime statistics and
-    bytes from the execution. ``GetQueryResults`` is never reached for it.
-    """
-    stats = execution.get("Statistics") or {}
-    out: Dict[str, Any] = {
+def _pointer(ctx: QueryContext, query_id: str) -> Dict[str, Any]:
+    return {
         "region": ctx.region,
         "query_id": query_id,
         "start": ctx.start.isoformat() if ctx.start else None,
@@ -590,6 +578,35 @@ def answer(
         "sources": [
             {"name": s.name, "ocsf_version": s.ocsf_version} for s in ctx.sources
         ],
+    }
+
+
+def withheld(ctx: QueryContext, query_id: str) -> Dict[str, Any]:
+    """A region not allowed: nothing the query's data could shape reaches Vigil.
+
+    No state, failure reason, error type, row count or bytes are read, since a
+    query can make any of them depend on a row value. The id points to the query
+    in that region's Athena console.
+    """
+    return {
+        **_pointer(ctx, query_id),
+        "rows_withheld": True,
+        "note": (
+            f"{ctx.region} is not in allowed_regions, so Vigil receives nothing from "
+            "this query: not its rows, row count, outcome or failure reason. Look it "
+            "up by query_id in that region's Athena console."
+        ),
+    }
+
+
+def answer(
+    athena, ctx: QueryContext, query_id: str, execution: Mapping[str, Any]
+) -> Dict[str, Any]:
+    """The one place rows are fetched; an allowed region only."""
+    assert ctx.allowed
+    stats = execution.get("Statistics") or {}
+    out: Dict[str, Any] = {
+        **_pointer(ctx, query_id),
         "bytes_scanned": stats.get("DataScannedInBytes"),
     }
     try:
@@ -599,16 +616,6 @@ def answer(
         ).get("OutputRows")
     except ClientError:
         total = None
-    if not ctx.allowed:
-        out.update(
-            row_count=total,
-            rows_withheld=True,
-            note=(
-                f"{ctx.region} is not in allowed_regions, so Vigil does not receive "
-                "its result rows: this is a pointer to the query, not its results."
-            ),
-        )
-        return out
     events: List[Dict[str, Any]] = []
     columns: List[str] = []
     token: Optional[str] = None
@@ -667,11 +674,14 @@ def run_query(
         QueryString=final_sql, WorkGroup=ctx.workgroup
     )["QueryExecutionId"]
     with _lock:
-        _ranges[query_id] = (
+        _started[query_id] = (
+            ctx.region,
             ctx.start.isoformat(),
             ctx.end.isoformat(),
             [s.name for s in ctx.sources],
         )
+    if not ctx.allowed:
+        return withheld(ctx, query_id)
     try:
         execution = _wait(athena, ctx, query_id, started)
         return answer(athena, ctx, query_id, execution)
@@ -692,32 +702,20 @@ def collect(
     region_sources: Mapping[str, Source],
     started: float,
 ) -> Dict[str, Any]:
-    """An earlier query, under the same region rule as a fresh one."""
-    athena = client(session, "athena", ctx.region, _QUERY_CONFIG)
-    try:
-        execution = athena.get_query_execution(QueryExecutionId=query_id)[
-            "QueryExecution"
-        ]
-    except ClientError as exc:
-        if describe_exc(exc) == "InvalidRequestException":
-            raise LakeError(
-                f"No Athena query {query_id} in {ctx.region}: a query is collected "
-                "from the region it ran in."
-            ) from None
-        raise
-    if (
-        execution.get("WorkGroup") != ctx.workgroup
-        or execution.get("StatementType") != "DML"
-    ):
-        raise LakeError(
-            f"Query {query_id} in {ctx.region} is not a query this server ran "
-            f"(workgroup {ctx.workgroup!r}); it cannot be collected here."
-        )
+    """An earlier query this server started, under the same region rule as a fresh one."""
     with _lock:
-        known = _ranges.get(query_id)
-    if known:
-        ctx.start = datetime.fromisoformat(known[0])
-        ctx.end = datetime.fromisoformat(known[1])
-        ctx.sources = [region_sources[n] for n in known[2] if n in region_sources]
+        known = _started.get(query_id)
+    if not known or known[0] != ctx.region:
+        raise LakeError(
+            f"Query {query_id} is not one this server started in {ctx.region}; it "
+            "cannot be collected here. A query from before a server restart is read "
+            "in the Athena console."
+        )
+    ctx.start = datetime.fromisoformat(known[1])
+    ctx.end = datetime.fromisoformat(known[2])
+    ctx.sources = [region_sources[n] for n in known[3] if n in region_sources]
+    if not ctx.allowed:
+        return withheld(ctx, query_id)
+    athena = client(session, "athena", ctx.region, _QUERY_CONFIG)
     execution = _wait(athena, ctx, query_id, started)
     return answer(athena, ctx, query_id, execution)
