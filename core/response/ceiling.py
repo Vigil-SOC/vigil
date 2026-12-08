@@ -1653,6 +1653,49 @@ def unattended_refusal(
     )
 
 
+def direct_act_refusal(
+    tool: str, args: Optional[Mapping[str, Any]] = None, run_id: Optional[str] = None
+) -> Optional[str]:
+    """Why an unattended run may not call an outside act tool directly (#0000).
+
+    A proposal waits for a person at four-eyes/off/bar/cap time in
+    ``containment.release_under_ceiling``. A direct call has no proposal row, so
+    it must pass those same gates here or it would change the estate with none
+    of them. ``unattended_refusal`` still decides whether the act is allowed at
+    all; this adds the gates a proposal applies to every allowed act. Unreadable
+    state holds the call — a ceiling that cannot be read grants nothing.
+    """
+    from core.response.containment import released_last_hour
+
+    try:
+        stored = read_ceiling()
+        effect = tool_classes([tool]).get(tool)
+        if not effective_act(stored, effect, _workflow_held(run_id)[0]):
+            return None  # unattended_refusal already refuses a disallowed act
+        if stored.four_eyes:
+            return "four-eyes is on"
+        workflow, read = _workflow_held(run_id)
+        if not read:
+            return "the run's workflow could not be read"
+        score = None
+        if run_id:
+            from core.workflows.workflow_run_service import WorkflowRunService
+
+            row = WorkflowRunService().get_run(run_id)
+            value = (row or {}).get("step_score") or {}
+            candidate = value.get("value")
+            if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+                score = float(candidate)
+        if why := bar_held(stored, workflow, score):
+            return str(why)
+        if released_last_hour() >= stored.released_per_hour:
+            return f"the ceiling's hourly cap of {stored.released_per_hour} is reached"
+    except Exception as exc:  # noqa: BLE001 — unreadable is not allowed
+        logger.error("direct act gates not read for %s; held: %s", tool, exc)
+        return f"the autonomy setting could not be read ({type(exc).__name__})"
+    return None
+
+
 def loosens(before: Optional[str], after: str) -> bool:
     """Classifying an unclassified name counts as loosening."""
     return before is None or EFFECT_CLASSES.index(after) < EFFECT_CLASSES.index(before)
