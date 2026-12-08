@@ -23,7 +23,7 @@ from core.integrations.shodan.descriptor import SHODAN
 from core.integrations.virustotal.descriptor import VIRUSTOTAL
 from core.llm.gateway.gateway import JOB_TIMEOUT
 from core.llm.outage import report_outage, report_recovered
-from core.llm.security import alert_text
+from core.llm.security import alert_text, redact_credentials
 from core.redis_client import open_async_redis, redact_logged_text
 from core.response.config import applied_values
 from core.storage.intake_queue import finding_has_intake_row
@@ -129,7 +129,9 @@ def _alert_fields(finding: Dict[str, Any]) -> Dict[str, str]:
         "Finding ID": str(finding.get("finding_id") or "N/A"),
         "Source": str(finding.get("data_source") or "unknown"),
         "Title": str(finding.get("title") or "N/A"),
-        "Description": str(finding.get("description") or "N/A")[:500],
+        "Description": redact_credentials(str(finding.get("description") or "N/A"))[
+            :500
+        ],
         "Source IPs": str(src_ips),
         "Hostnames": str(hostnames),
         "Users": str(users),

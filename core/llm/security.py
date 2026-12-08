@@ -1,6 +1,6 @@
 """Prompt-injection defenses for the Vigil LLM call path (issue #87).
 
-Three responsibilities, all small:
+Four responsibilities, all small:
 
 * ``scan_for_injection`` — pattern-based detection, used at the API boundary
   (validating user-supplied ``system_prompt`` values), inside the LLM router
@@ -10,6 +10,9 @@ Three responsibilities, all small:
 * ``wrap_tool_result`` — wraps untrusted tool-result text in a delimiter
   block the model can recognize. Internal ``<`` is escaped so an attacker
   can't smuggle a fake closing tag in the content.
+
+* ``redact_credentials`` — masks sign-in values in model input from the one
+  list the agent layer uses too (``core/llm/credentials.json``).
 
 * ``sanitize_system_prompt`` — convenience wrapper that returns the original
   value plus detections (we don't mutate the prompt — silently editing user
@@ -21,10 +24,12 @@ validators so the API boundary and the library agree on shape.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+from pathlib import Path
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 from core.config import get_settings
 
@@ -145,6 +150,109 @@ def has_disallowed_control_chars(text: str) -> bool:
         if codepoint == 0x7F:  # DEL
             return True
     return False
+
+
+# ---------------------------------------------------------------------------
+# Credential masking
+# ---------------------------------------------------------------------------
+
+# The one list, shared with the agent layer (services/agent/core/security.ts),
+# which this module matches byte for byte. re.ASCII makes \w, \b and \s read
+# as JavaScript's do.
+_LIST = json.loads((Path(__file__).parent / "credentials.json").read_text("utf8"))
+_MARKER: str = _LIST["marker"]
+_NAMES = frozenset(_LIST["names"])
+_ENDINGS = tuple(_LIST["endings"])
+_ALLOWED = frozenset(_LIST["allow"])
+
+# pwd is also the working directory in sudo and audit records, and a path is evidence.
+_WORKING_DIRECTORY = re.compile(r"""^["']?(?:[/~]|[A-Za-z]:\\)""")
+
+
+def _holds_credential(field_name: str, value: str) -> bool:
+    """Whole names (case and - _ ignored) and names with a credential ending
+    hold one, unless the allow list keeps them."""
+    name = field_name.lower().replace("-", "").replace("_", "")
+    if value == "" or value == _MARKER or name in _ALLOWED:
+        return False
+    if name not in _NAMES and not name.endswith(_ENDINGS):
+        return False
+    return not (name == "pwd" and _WORKING_DIRECTORY.match(value))
+
+
+def _spelled(name: str) -> str:
+    return "[-_]?".join(name)
+
+
+_FIELD_NAMES = "|".join(
+    [
+        r"(?:\w[\w-]*)?(?:" + "|".join(_spelled(e) for e in _ENDINGS) + ")",
+        *(_spelled(n) for n in _LIST["names"]),
+    ]
+)
+# The same names inside free text: embedded JSON or a Python dict, at the one level of
+# escaping a log wrapping a log adds, or name=value in a command line or a query string.
+_FIELDS_IN_TEXT = [
+    re.compile(
+        r"(?P<head>(?P<quote>\\?[\"'])(?P<field>"
+        + _FIELD_NAMES
+        + r")(?P=quote)\s*:\s*(?P=quote))"
+        r"(?P<value>[\s\S]*?)(?P<tail>(?<!\\)(?P=quote))",
+        re.ASCII | re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?P<head>(?<![\w-])-*(?P<field>" + _FIELD_NAMES + r")=)(?!\[redacted )"
+        r"""(?P<value>"[^"]*"|'[^']*'|[^\s&;,"']+)""",
+        re.ASCII | re.IGNORECASE,
+    ),
+]
+# By shape, under any field. Group 1, where a shape has one, is context left for the reader.
+_SHAPES = [
+    re.compile(s["pattern"], re.ASCII | (re.IGNORECASE if s["flags"] == "i" else 0))
+    for s in _LIST["shapes"]
+]
+
+
+def _mask_field(m: re.Match[str]) -> str:
+    if not _holds_credential(m["field"], m["value"]):
+        return m[0]
+    return m["head"] + _MARKER + (m.groupdict().get("tail") or "")
+
+
+def _mask_text(text: str) -> str:
+    for pattern in _FIELDS_IN_TEXT:
+        text = pattern.sub(_mask_field, text)
+    for shape in _SHAPES:
+        text = shape.sub(lambda m: (m.group(1) if shape.groups else "") + _MARKER, text)
+    return text
+
+
+def redact_credentials(value: Any, _field: Optional[str] = None) -> Any:
+    """*value* with every sign-in value replaced by ``[redacted credential]``.
+
+    Strings, and the strings in lists and dicts, are masked: a value under a
+    credential's name, the same names written inside text, and values by shape
+    (keys, tokens, JWTs, ``Bearer`` values, private keys, ``user:pass@host``).
+    Nothing else changes, so addresses, hosts, accounts, hashes and ARNs
+    stay readable. Masking twice, or masking text the agent layer masked,
+    changes nothing.
+    """
+    if isinstance(value, str):
+        if _field is not None and _holds_credential(_field, value):
+            return _MARKER
+        return _mask_text(value)
+    # A list under a credential's name is the credential's (Set-Cookie arrives as one);
+    # an object is not.
+    if isinstance(value, (list, tuple)):
+        return [redact_credentials(one, _field) for one in value]
+    if isinstance(value, dict):
+        return {
+            (_mask_text(k) if isinstance(k, str) else k): redact_credentials(
+                one, k if isinstance(k, str) else None
+            )
+            for k, one in value.items()
+        }
+    return value
 
 
 # ---------------------------------------------------------------------------
