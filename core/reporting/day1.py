@@ -2107,7 +2107,10 @@ def _judge_session(
         if keys and check["outcome"] == FAIL:
             lines = _key_prerequisites()
             # Why Vigil's own default is lower; on the everyone check only.
-            if check_id == "settings.phishing_resistant_everyone" and actual == "nobody":
+            if (
+                check_id == "settings.phishing_resistant_everyone"
+                and actual == "nobody"
+            ):
                 lines.insert(0, _KEY_DEFAULT)
             check["evidence"]["prerequisites"] = lines
         checks.append(check)
