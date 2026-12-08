@@ -282,6 +282,18 @@ def _servers_switched_off(
     return not any(MCPService.is_server_enabled(s, switches) for s in servers)
 
 
+def switched_on(integration_id: str) -> bool:
+    """Whether ``collect`` reads this server-backed integration as switched on:
+    saved enabled, and not every one of its MCP servers switched off."""
+    row = next(
+        (r for r in _integration_rows() if r["integration_id"] == integration_id),
+        None,
+    )
+    return bool(row and row.get("enabled")) and not _servers_switched_off(
+        integration_id, _server_switches()
+    )
+
+
 def _integration_rows() -> List[Dict[str, Any]]:
     """``{integration_id, enabled}`` per saved integration; a store error raises
     (the config service's list reads an error as no integrations)."""

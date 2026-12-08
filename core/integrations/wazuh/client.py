@@ -220,6 +220,11 @@ class WazuhService:
             return False, str(exc), kind_of(exc)
         return True, f"Connected to Wazuh API {info.get('api_version', 'unknown')}"
 
+    async def api_version(self) -> str:
+        """The manager's version from ``GET /``, as it states it (``v4.9.2``)."""
+        info = await self._request("GET", "/")
+        return str(info.get("api_version") or "")
+
     async def list_rules(
         self,
         rule_ids: Any = None,

@@ -222,9 +222,18 @@ async def _wazuh(iid: Optional[str] = None) -> Outcome:
     try:
         # JWT login, then GET / on the manager API. A 401 and a connect error
         # come back as their own messages.
-        return await service.test_connection()
+        outcome = await service.test_connection()
     finally:
         await service.close()
+    if not outcome[0]:
+        return outcome
+    # Optional: the indexer's vulnerability index (#5915). Never a failure.
+    from core.integrations.wazuh.vulnerabilities import probe
+
+    return (
+        True,
+        f"{outcome[1]}; {await asyncio.to_thread(probe, config, _REQUEST_TIMEOUT)}",
+    )
 
 
 async def _opencti(iid: Optional[str] = None) -> Outcome:

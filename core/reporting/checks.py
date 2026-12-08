@@ -274,6 +274,8 @@ COVERAGE = ReportModule("coverage", "detections.read")
 DEPLOYMENT = ReportModule("deployment", "platform.write")
 # Hosts CrowdStrike, Defender and Wazuh still list. Counts only.
 ESTATE = ReportModule("estate", "integrations.read")
+# Known-exploited vulnerabilities (#5915): totals only, no CVE and no host.
+KEV = ReportModule("kev", "integrations.read")
 # The declared site against what a sensor lists. Counts and item states only.
 SITE = ReportModule("site", "platform.read")
 # Report Sections: figures and lists, no checks. Stored under evidence.
@@ -902,6 +904,18 @@ CHECKS: tuple[ReportCheck, ...] = (
         "Wazuh agents last heard 7 days or more before the read, and never-connected agents once registration is 7 days old. The manager is not counted.",
     ),
     ReportCheck(
+        "kev.setup",
+        KEV.id,
+        KEV.permission,
+        "A self-hosted source (Wazuh 4.8 or a later 4.x, with its indexer credential) is set up. With none, not checked.",
+    ),
+    ReportCheck(
+        "kev.wazuh",
+        KEV.id,
+        KEV.permission,
+        "Wazuh's last complete read, matched against Vigil's KEV copy. Fail when a covered host carries an entry CISA marks Known for ransomware use; pass when the read finds none. A read that failed, has not run, or is over 7 days old is not checked.",
+    ),
+    ReportCheck(
         "site.crown_jewel_seen",
         SITE.id,
         SITE.permission,
@@ -1149,6 +1163,7 @@ MODULES = {
     COVERAGE.id: COVERAGE,
     DEPLOYMENT.id: DEPLOYMENT,
     ESTATE.id: ESTATE,
+    KEV.id: KEV,
     SITE.id: SITE,
     HISTORY_BEFORE.id: HISTORY_BEFORE,
     HISTORY_RECHECK.id: HISTORY_RECHECK,

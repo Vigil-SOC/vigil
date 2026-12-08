@@ -14895,6 +14895,8 @@ export interface components {
             agrees?: number | null;
             /** Also Applies */
             also_applies?: string[];
+            /** Arrived */
+            arrived?: string | null;
             /** Brings */
             brings?: string | null;
             /** Checked */
@@ -14909,6 +14911,8 @@ export interface components {
             count?: number | null;
             /** Coverage */
             coverage?: string | null;
+            /** Covered */
+            covered?: number | null;
             /** Days 7 To 30 */
             days_7_to_30?: number | null;
             /** Degraded */
@@ -14919,10 +14923,14 @@ export interface components {
             dependencies_unseen?: number | null;
             /** Differs */
             differs?: number | null;
+            /** Entries */
+            entries?: number | null;
             /** Exception */
             exception?: string | null;
             /** Fix */
             fix?: string | null;
+            /** Hosts */
+            hosts?: number | null;
             /** Labels */
             labels?: string[];
             /** Last Data */
@@ -14943,16 +14951,28 @@ export interface components {
             prerequisites?: string[];
             /** Providers */
             providers?: components["schemas"]["Day1Provider"][];
+            /** Ransomware */
+            ransomware?: number | null;
+            /** Refreshed At */
+            refreshed_at?: string | null;
+            /** Release */
+            release?: string | null;
+            /** Removed */
+            removed?: number | null;
             /** Rule */
             rule?: string | null;
             /** Screen */
             screen?: string | null;
             /** Source Id */
             source_id?: string | null;
+            /** Stale */
+            stale?: string | null;
             /** State */
             state?: string | null;
             /** Undeclared */
             undeclared?: number | null;
+            /** Under Evaluation */
+            under_evaluation?: number | null;
             /** Unmatched */
             unmatched?: number | null;
             /** Unowned */

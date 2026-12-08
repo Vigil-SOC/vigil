@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -200,6 +200,17 @@ def _diff(before: dict, after: dict) -> tuple[int, int]:
     return len(new - old), len(old - new)
 
 
+def _refresh_after_commit(session: Session) -> None:
+    """A copy change starts a KEV results refresh once it is committed (#5915)."""
+
+    def start(_session) -> None:
+        from core.reporting import kev_hosts
+
+        kev_hosts.start()
+
+    event.listen(session, "after_commit", start, once=True)
+
+
 def _record(session: Session, actor: str, copy: dict, added: int, removed: int):
     trail_events.record(
         session,
@@ -240,6 +251,7 @@ def replace(session: Session, copy: dict, arrived: str, actor: str) -> dict:
     }
     _write(session, KEY, held, "KEV catalog: the held copy")
     _record(session, actor, held, added, removed)
+    _refresh_after_commit(session)
     return held
 
 
@@ -261,6 +273,7 @@ def return_to_shipped(session: Session, actor: str) -> dict:
     }
     _write(session, KEY, stamp, "KEV catalog: returned to the shipped copy")
     _record(session, actor, {**ship, "arrived": SHIPPED_SOURCE}, added, removed)
+    _refresh_after_commit(session)
     return effective(session)
 
 
