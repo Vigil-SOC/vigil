@@ -245,6 +245,8 @@ temp/
 
 # Runtime data (stored in PostgreSQL)
 data/*.json
+# The shipped KEV catalog copy (#5914) is source, not runtime data.
+!data/kev.json
 data/investigations/
 
 # Test data

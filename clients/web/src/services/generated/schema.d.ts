@@ -6582,6 +6582,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/kev": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Status
+         * @description The copy in effect: its release, size, how it arrived, its age and the download switch.
+         */
+        get: operations["get_api_kev"];
+        put?: never;
+        /**
+         * Upload
+         * @description Hold CISA's ``known_exploited_vulnerabilities.json`` when it is a newer release.
+         *
+         *     Refused, with the reason, when it is the same release or older than the copy
+         *     in effect, dated more than a day ahead, or malformed.
+         */
+        post: operations["post_api_kev"];
+        /**
+         * Return To Shipped
+         * @description Drop the held copy and use the one shipped with this release.
+         */
+        delete: operations["delete_api_kev"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kev/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Download
+         * @description Switch the daily download from CISA's feed on or off.
+         */
+        put: operations["put_api_kev_download"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/llm/health": {
         parameters: {
             query?: never;
@@ -12597,6 +12648,11 @@ export interface components {
              */
             source_system: string;
         };
+        /** Body_upload_api_kev_post */
+        Body_upload_api_kev_post: {
+            /** File */
+            file: string;
+        };
         /** Body_upload_skill_api_skills_upload_post */
         Body_upload_skill_api_skills_upload_post: {
             /** File */
@@ -17007,6 +17063,55 @@ export interface components {
             session_timeout_ms: number;
             /** Topics */
             topics?: string[];
+        };
+        /** KevDownload */
+        KevDownload: {
+            /** Checked At */
+            checked_at?: string | null;
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /** Error */
+            error?: string | null;
+            /** Outcome */
+            outcome?: string | null;
+            /** Set At */
+            set_at?: string | null;
+            /** Set By */
+            set_by?: string | null;
+        };
+        /** KevDownloadSwitch */
+        KevDownloadSwitch: {
+            /** Enabled */
+            enabled: boolean;
+        };
+        /** KevStatus */
+        KevStatus: {
+            /** Age Days */
+            age_days: number;
+            /** Arrived */
+            arrived: string;
+            /** Arrived At */
+            arrived_at?: string | null;
+            /** Arrived By */
+            arrived_by?: string | null;
+            /** Count */
+            count: number;
+            /** Date Released */
+            date_released: string;
+            download: components["schemas"]["KevDownload"];
+            /** Removed */
+            removed?: number | null;
+            /** Sha256 */
+            sha256: string;
+            /** Shipped Date Released */
+            shipped_date_released: string;
+            /** Stale */
+            stale: boolean;
+            /** Stale Text */
+            stale_text?: string | null;
         };
         /**
          * KeyVerdict
@@ -33659,6 +33764,138 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_kev: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KevStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_kev: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_api_kev_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KevStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_api_kev: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KevStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_api_kev_download: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KevDownloadSwitch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KevStatus"];
                 };
             };
             /** @description Validation Error */
