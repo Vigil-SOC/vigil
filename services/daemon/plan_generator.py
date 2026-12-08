@@ -4,6 +4,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from core.documents.fence import FINDING_NOTE, fenced, fenced_document
+from core.llm.security import redact_credentials
 from core.threat_intel.mitre_lookup import iter_techniques, top_technique
 from core.time import utcnow
 from core.workflows.routing import FALLBACK_WORKFLOW, is_critical_or_containment
@@ -121,9 +122,16 @@ def generate_initial_context(
     if case_id:
         lines.extend([f"case_id: {case_id}", ""])
     if goal:
-        lines.extend(["## Goal", "", goal.strip(), ""])
+        lines.extend(["## Goal", "", redact_credentials(goal).strip(), ""])
     if document:
-        lines.extend(["## Attached Document", "", *fenced_document(document), ""])
+        lines.extend(
+            [
+                "## Attached Document",
+                "",
+                *fenced_document(redact_credentials(document)),
+                "",
+            ]
+        )
     lines.extend(["## Trigger Findings", ""])
     if findings:
         lines.extend([FINDING_NOTE, ""])
@@ -145,7 +153,7 @@ def generate_initial_context(
                 )
             )
         else:
-            desc = (f.get("description") or "No description")[:200]
+            desc = redact_credentials(f.get("description") or "No description")[:200]
             lines.append(fenced(f"{f['title']}\n{desc}" if f.get("title") else desc))
         lines.append("")
 

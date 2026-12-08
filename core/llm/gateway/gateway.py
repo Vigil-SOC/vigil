@@ -17,6 +17,7 @@ from arq.jobs import DeserializationError, JobStatus
 from arq.worker import JobExecutionFailed
 
 from core.llm.defaults import DEFAULT_MODEL
+from core.llm.security import redact_credentials
 from core.redis_client import arq_redis_settings
 
 logger = logging.getLogger(__name__)
@@ -152,7 +153,11 @@ class LLMGateway:
         end whether anyone waits or not, so its result is waited for, up to
         ``JOB_TIMEOUT``, instead of being thrown away. A local model can spend
         most of ``timeout`` loading before it answers.
+
+        Sign-in values in ``prompt`` are masked first, so the Redis job, its
+        retries and every path the worker takes hold only masked text.
         """
+        prompt = redact_credentials(prompt)
         job = await self._pool.enqueue_job(
             "llm_call",
             prompt=prompt,

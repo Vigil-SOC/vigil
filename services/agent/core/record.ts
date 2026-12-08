@@ -108,6 +108,14 @@ export function classOf(call: CallPayload): CallClass {
   return call.failure === "timeout" || call.failure === "unavailable" || call.failure === "backend_error" ? "visibility_gap" : "defect";
 }
 
+// Cited refs by what they name: a served call, a call that failed (it supports nothing), or no call at all.
+export function citedBy(calls: readonly CallPayload[], cited: readonly string[]): { served: string[]; failed: string[]; unknown: string[] } {
+  const class_ = new Map(calls.map((call) => [call.ref, classOf(call)]));
+  const served = cited.filter((ref) => class_.get(ref) === "served");
+  const failed = cited.filter((ref) => class_.has(ref) && class_.get(ref) !== "served");
+  return { served, failed, unknown: cited.filter((ref) => !class_.has(ref)) };
+}
+
 // The tools that answer only an optional need: their failure is no blind spot.
 export function optionalTools(plugin: PluginManifest, tools: readonly ToolSpec[]): ReadonlySet<string> {
   const optional = new Set(plugin.optional ?? []);

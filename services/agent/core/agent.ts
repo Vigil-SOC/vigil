@@ -37,7 +37,7 @@ import { unboundCapabilities, type RunSpec, type ToolSpec } from "./spec.js";
 import { conform, hardStop, persistAsk, streamTurn, type StreamEvent } from "./stream.js";
 import { childRunId, Framer } from "./frames.js";
 import { bridgeHeaders } from "./principal.js";
-import { claimCount, classify, recordBoard, classOf, servedBy, declaredGaps, grounded, guideItems, kernelRecord, RECORD_GUIDANCE, recordTools, optionalTools, SKILL_TOOL, starved, type RecordBackend } from "./record.js";
+import { citedBy, claimCount, classify, recordBoard, classOf, servedBy, declaredGaps, grounded, guideItems, kernelRecord, RECORD_GUIDANCE, recordTools, optionalTools, SKILL_TOOL, starved, type RecordBackend } from "./record.js";
 import { CONFIDENCES, type RunEventKind, type StopCause } from "../contracts/events.js";
 
 // The kernel: streamTurn's loop driven by a plugin, adding what every plugin needs: calls
@@ -445,6 +445,8 @@ function concludeToolFor(ctx: PluginContext): RegisteredTool[] {
           const limit = (await ctx.options.hooks?.turns?.(ctx)) ?? plugin.max_turns ?? ctx.options.spec.runtime.max_turns;
           const alternatives = alternativesAsk(guardFor(plugin, args), await ctx.harness.state.read(ctx.options.run_id), limit - ctx.turn());
           if (alternatives !== null) return { ok: false, failure: { kind: "refused", detail: alternatives } };
+          const failed = failedAsk(structured.citations_field === undefined ? [] : citedRefs(args[structured.citations_field]), callsIn(await ctx.harness.state.read(ctx.options.run_id)));
+          if (failed !== null) return { ok: false, failure: { kind: "refused", detail: failed } };
           return { ok: true, rows: [{ concluded: true }], rowCount: 1, capped: false, sourceSystem: "kernel" };
         },
       },
@@ -458,6 +460,26 @@ function concludeToolFor(ctx: PluginContext): RegisteredTool[] {
 // first: the run names the other readings and checks them before it answers, rather
 // than the reviewer finding them missing afterwards.
 const ALTERNATIVES_ASK = "put the other explanations on the record first";
+
+// Said once at conclude to an answer citing calls that failed: they support nothing, so the
+// agent is told which, and where a later served call of the same tool holds the same ground.
+const FAILED_ASK = "cite the results you used";
+
+function failedAsk(cited: readonly string[], calls: readonly CallPayload[]): string | null {
+  const { failed } = citedBy(calls, cited);
+  if (failed.length === 0 || calls.some((call) => call.tool === CONCLUDE_TOOL && call.result.includes(FAILED_ASK))) return null;
+  const hints = failed
+    .map((ref) => {
+      const at = calls.findIndex((call) => call.ref === ref);
+      return calls.slice(at + 1).find((call) => call.tool === calls[at]?.tool && classOf(call) === "served")?.ref;
+    })
+    .filter((ref): ref is string => ref !== undefined);
+  return (
+    `Not yet: ${failed.join(", ")} ${failed.length === 1 ? "is a failed call" : "are failed calls"} and can't support an answer; ${FAILED_ASK}.` +
+    (hints.length === 0 ? "" : ` ${[...new Set(hints)].join(", ")} came from the same tool and succeeded.`) +
+    " Conclude again with the refs of calls that returned what the answer rests on."
+  );
+}
 
 // `left` is the turns after this one. Meeting the ask takes two: the other readings proposed
 // (independent calls batch into one turn), then conclude again. With fewer, the conclude stands:
@@ -680,10 +702,19 @@ async function* work(ctx: PluginContext, held: Ledger, clock: { turn: number }):
 
   // Not journaled yet: whether the run ends on this answer is the plugin's to say,
   // and a conclusion on the ledger is what a resume reads as "this run is done".
+  let value = typeof outcome.value === "string" ? { text: outcome.value } : (outcome.value as Record<string, unknown>);
+  // An answer nobody could ask to cite again loses the refs of failed calls, and says so.
+  const field = isStructured(options.plugin.conclusion) ? options.plugin.conclusion.citations_field : undefined;
+  let dropped: string[] = [];
+  if (field !== undefined && Array.isArray(value[field])) {
+    dropped = citedBy(callsIn(await harness.state.read(options.run_id)), citedRefs(value[field])).failed;
+    if (dropped.length > 0) value = { ...value, [field]: (value[field] as unknown[]).filter((ref) => typeof ref !== "string" || !dropped.includes(ref.trim())) };
+  }
   const conclusion: ConclusionPayload = {
     plugin: options.plugin.id,
     // Prose is carried as text, so every conclusion is an object a reader can open.
-    value: typeof outcome.value === "string" ? { text: outcome.value } : (outcome.value as Record<string, unknown>),
+    value,
+    ...(dropped.length === 0 ? {} : { dropped_refs: dropped }),
     capped: outcome.capped,
     turns: used + outcome.turns,
     cost_usd: outcome.cost_usd,
@@ -1315,13 +1346,12 @@ export async function reviewOf(ctx: PluginContext, conclusion: ConclusionPayload
   const { plugin } = ctx.options;
   const structured = isStructured(plugin.conclusion) ? plugin.conclusion : null;
   const cited = structured?.citations_field === undefined ? [] : citedRefs(conclusion.value[structured.citations_field]);
-  const known = new Set(calls.map((call) => call.ref));
-  const unknown_refs = cited.filter((ref) => !known.has(ref));
-  const real = cited.filter((ref) => known.has(ref));
+  // Only a served call's ref supports the answer; a failed call's is listed apart.
+  const { served: real, failed: failed_refs, unknown: unknown_refs } = citedBy(calls, cited);
 
   const guard = guardFor(plugin, conclusion.value);
   if (guard === undefined) {
-    return { stance: "skipped", reasons: "no guarded value was asked for", missing: [], cited, unknown_refs };
+    return { stance: "skipped", reasons: "no guarded value was asked for", missing: [], cited, unknown_refs, failed_refs };
   }
   const asked = String(conclusion.value[guard.field] ?? "");
 
@@ -1338,6 +1368,7 @@ export async function reviewOf(ctx: PluginContext, conclusion: ConclusionPayload
     ...reviewed,
     cited,
     unknown_refs,
+    failed_refs,
     guarded: { field: guard.field, asked, final: stands ? asked : guard.fallback },
     ...(isGrounded === undefined ? {} : { grounded: isGrounded }),
     ...(sources === undefined ? {} : { sources }),
@@ -1528,9 +1559,10 @@ export function heldBecause(review: ReviewPayload): string | null {
   const guarded = review.guarded;
   if (guarded === undefined || guarded.asked === guarded.final) return null;
   if (review.stance === "uphold" && review.grounded === false) return "no cited result is linked to a claim on the record";
-  // Without a required record, an uphold still needs a cited result this run holds.
-  if (review.stance === "uphold" && review.grounded === undefined && review.cited.every((ref) => review.unknown_refs.includes(ref))) {
-    return `no cited result this run holds stands behind ${guarded.asked}`;
+  // Without a required record, an uphold still needs a cited result from a call that was served.
+  const unserved = [...review.unknown_refs, ...(review.failed_refs ?? [])];
+  if (review.stance === "uphold" && review.grounded === undefined && review.cited.every((ref) => unserved.includes(ref))) {
+    return `no cited result from a call that succeeded stands behind ${guarded.asked}`;
   }
   if (review.stance === "uphold" && review.sources !== undefined && review.sources.counted.length < review.sources.required) {
     return `it cites ${review.sources.counted.length} independent source${review.sources.counted.length === 1 ? "" : "s"} that found something, and ${review.sources.required} are needed`;
@@ -1689,7 +1721,7 @@ async function end(
 }
 
 // What the report stands on, for the case to rank its runs by (#4962): the last
-// conclusion's cap, its cited refs the run holds (as reviewOf counts `real`), and the
+// conclusion's cap, its cited refs that name a served call (as reviewOf counts `real`), and the
 // last review's grounding. A fact the run never had is left out, not false; a run with
 // no conclusion was not capped. blind_spots (#5275) counts the calls the estate
 // failed to a required tool that no later call to it served; an unbound need is
@@ -1707,7 +1739,6 @@ export function standing(
   const guideField = isStructured(plugin.conclusion) ? plugin.conclusion.guide_field : undefined;
   const calls = callsIn(events);
   const guide = guideField === undefined || conclusion === undefined ? null : guideItems(conclusion.value[guideField], calls);
-  const held = new Set(calls.map((call) => call.ref));
   const optional = optionalTools(plugin, tools);
   const unserved = calls.filter(
     (call, at) =>
@@ -1720,7 +1751,7 @@ export function standing(
     blind_spots: unserved.length,
     unserved_tools: [...new Set(unserved.map((call) => call.tool))],
     // No conclusion cited nothing it could be held to: unsaid, not zero.
-    ...(field === undefined || conclusion === undefined ? {} : { citation_count: citedRefs(conclusion.value[field]).filter((ref) => held.has(ref)).length }),
+    ...(field === undefined || conclusion === undefined ? {} : { citation_count: citedBy(calls, citedRefs(conclusion.value[field])).served.length }),
     ...(typeof review?.grounded === "boolean" ? { grounded: review.grounded } : {}),
     ...(guide === null ? {} : { guide_questions: guide.length, guide_answered: guide.filter((item) => item.answered).length }),
   };
