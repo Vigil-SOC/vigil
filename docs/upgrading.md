@@ -436,6 +436,14 @@ On Compose, `soc-daemon` now defaults to the bundled broker's in-network address
 - A host-run install (`./start.sh -d`) may keep it.
 - If Settings › Kafka shows `localhost:9092` on Compose, change it to `kafka:29092` and save: a saved row wins over the environment.
 
+## The bundled Kafka broker needs a login
+
+The broker of the `kafka` profile now requires a SASL/PLAIN login on every listener, has an authorizer, and no longer creates topics on its own. `./start.sh` writes `KAFKA_SASL_PASSWORD` (Vigil's login, user `vigil`), `KAFKA_PRODUCER_PASSWORD` (user `producer`, write only) and `KAFKA_BROKER_ADMIN_PASSWORD` (the broker's own, not a client login) into `.env` when they are empty, and the broker needs them after its next start. The broker's data now lives on the `kafka_data` volume; before, it was in the container and a recreate dropped it, so recreate the topics once (see the comment on the `kafka` service in `infra/docker/docker-compose.yml`).
+
+- An `.env` still holding the shipped `KAFKA_SECURITY_PROTOCOL="PLAINTEXT"`, an empty `KAFKA_SASL_MECHANISM`, no `KAFKA_SASL_USERNAME` and a bundled broker address has those lines commented out by `./start.sh`, so Vigil signs in with its login. Any other value is yours and stays.
+- A Settings › Kafka row saved with a bundled broker address, `PLAINTEXT` and no username is read as `SASL_PLAINTEXT`, `PLAIN` and `vigil`; its address is not changed. Saving the form keeps it.
+- Producers connect with `security.protocol=SASL_PLAINTEXT`, `sasl.mechanism=PLAIN` and the producer login.
+
 ## Medic's gateway token on Compose
 
 Medic's gateway on Compose reads the backend with an API token now, in a `medic_gateway_token` file beside `viewer_password` (#4429, epic #4425). A site enabled before keeps reading on its password with no step on upgrade day: both files are optional, and `./start.sh` creates an empty placeholder for a missing one, which the gateway treats as absent (a `docker compose` command typed by hand doesn't; see `docs/medic/enable.md`). To move the site, re-run `scripts/medic/enable-compose.sh`; it mints the token and recreates the gateway, and the backend ends the account's password when it first accepts the token. Nothing moves a site on its own. The password path is kept through an announced window and is removed no earlier than the release that ends it. After restoring a database from before the mint, mint again: delete `medic_gateway_token` and re-run the script (see `docs/medic/enable.md`).

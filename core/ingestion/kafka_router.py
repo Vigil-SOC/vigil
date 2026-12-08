@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from core.auth.current_user import get_current_user
 from core.auth.permissions import permission_gate
 from core.config import get_settings
-from core.ingestion.kafka_config import KafkaConfig
+from core.ingestion.kafka_config import KafkaConfig, upgrade_saved_settings
 from core.ingestion.kafka_consumer_service import idle_stats
 from core.routing import Auth, RouterMeta
 from core.storage.config_service import get_config_service
@@ -119,7 +119,10 @@ async def get_kafka_config() -> Dict[str, Any]:
 
     stored = get_config_service().get_system_config(SYSTEMCONFIG_KEY) or {}
 
-    merged = {**_default_config(), **(stored if isinstance(stored, dict) else {})}
+    merged = {
+        **_default_config(),
+        **(upgrade_saved_settings(stored) if isinstance(stored, dict) else {}),
+    }
     # SASL password is env-only; never return it from the API
     merged.pop("sasl_password", None)
     return merged
@@ -154,7 +157,10 @@ async def get_kafka_status() -> Dict[str, Any]:
         stored = get_config_service().get_system_config(SYSTEMCONFIG_KEY) or {}
     except Exception:
         stored = {}
-    merged = {**_default_config(), **(stored if isinstance(stored, dict) else {})}
+    merged = {
+        **_default_config(),
+        **(upgrade_saved_settings(stored) if isinstance(stored, dict) else {}),
+    }
     merged.pop("sasl_password", None)
 
     stats = await _fetch_daemon_kafka_stats()

@@ -50,8 +50,35 @@ class KafkaConfig:
         )
 
 
+# What the bundled Compose broker requires (infra/docker/kafka/entrypoint.sh).
+BUNDLED_SECURITY = {
+    "security_protocol": "SASL_PLAINTEXT",
+    "sasl_mechanism": "PLAIN",
+    "sasl_username": "vigil",
+}
+_BUNDLED_ADDRESSES = {"localhost:9092", "kafka:29092"}
+
+
+def upgrade_saved_settings(saved: dict) -> dict:
+    """Move a row saved against the old open broker to the bundled login.
+
+    Recognised: the address names the bundled broker, the protocol is the old
+    shipped PLAINTEXT, and there is no username. Anything else is the operator's
+    and is returned unchanged. The address is never touched. Done on every read;
+    the next save in Settings > Kafka persists it.
+    """
+    if (
+        str(saved.get("bootstrap_servers", "")).strip() in _BUNDLED_ADDRESSES
+        and saved.get("security_protocol") == "PLAINTEXT"
+        and not saved.get("sasl_username")
+    ):
+        return {**saved, **BUNDLED_SECURITY}
+    return saved
+
+
 def apply_kafka_settings(config: KafkaConfig, saved: dict) -> None:
     """Overlay the ``kafka.settings`` row that PUT /api/kafka/config saves."""
+    saved = upgrade_saved_settings(saved)
     if "enabled" in saved:
         config.enabled = bool(saved["enabled"])
     if "bootstrap_servers" in saved:

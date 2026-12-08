@@ -263,6 +263,8 @@ ensure_postgres_passwords --replace-published || exit 1
 POSTGRES_PASSWORD_FILE="$(vigil_state_dir)/postgres_password" || exit 1
 export POSTGRES_PASSWORD_FILE
 ensure_grafana_password >&2
+ensure_kafka_logins >&2
+export_kafka_defaults
 note_stored_grafana_admin
 
 # `bifrost` only resolves inside the compose network. Rewrite before starting
