@@ -135,7 +135,10 @@ export interface paths {
          *     ``catalog`` has one row per tool: its name, the server that serves it
          *     ("vigil" for Vigil's own) and the first sentence of its description.
          *     ``changes`` marks each of them read_only or asks_first from its stored
-         *     effect class; a name missing there is not connected. ``tools`` lists the
+         *     effect class; a name missing there is not connected. ``effects`` maps each
+         *     outside tool to ``read``, ``reversible``, ``irreversible`` or ``unknown``
+         *     (unclassified); Vigil's own tools have no stored class and are left out of
+         *     it rather than called unknown. ``tools`` lists the
          *     connected MCP tool names. ``capabilities`` are the other names a manifest's
          *     needs may hold, each with the tools that can answer it.
          *
@@ -207,10 +210,13 @@ export interface paths {
         put?: never;
         /**
          * Generate Custom Agent
-         * @description Draft (or refine) an operator manifest. Does not save.
+         * @description Draft changes to ``base``. Does not save.
          *
-         *     ``{"manifest": <yaml>}``, checked as a PUT /api/v1/agents/{id} would be. A
-         *     draft the check refuses is a 422 carrying the reason; it is not returned.
+         *     ``{"manifest", "changed"}``: ``base`` with only the top-level fields the
+         *     model changed spliced in, every other line kept byte for byte, and the names
+         *     of those fields. Checked as a PUT /api/v1/agents/{id} would be. A draft that
+         *     removes a field, changes nothing or that the check refuses is a 422 carrying
+         *     the reason; a model that can't answer (none set up, reply cut short) a 502.
          */
         post: operations["post_api_agents_custom_generate"];
         delete?: never;
@@ -344,6 +350,10 @@ export interface paths {
          *     matching findings, where each went and which route wins it, critical and
          *     containment alerts, findings with no severity, the other routes that match,
          *     and the agent's check notes. Stores nothing; never required before a save.
+         *
+         *     A ``custom-`` agent not saved yet is previewed when ``rules`` are sent, as
+         *     if saved (``as_if_saved``): last, able to run, with no check notes. Rules
+         *     (and ``command``) a save would refuse are a 422 with the save's reason.
          */
         post: operations["post_api_agents_custom_agent_id_route_preview"];
         delete?: never;
@@ -9153,7 +9163,8 @@ export interface paths {
          * @description Every model call triage made for one alert, newest first (#5906).
          *
          *     Read when a row is expanded, never by the poll. The facts of each call and its
-         *     error; never its input or reply. An attempt that never reached a model has no
+         *     error, and its masked input (kept 30 days, or ``input_gone`` saying why not);
+         *     never its reply. An attempt that never reached a model has no
          *     row here and stays on the verdict as ``ai_triage_error``.
          */
         get: operations["get_api_triage_finding_id_calls"];
@@ -10021,8 +10032,10 @@ export interface paths {
          * Put Agent
          * @description Create or replace the operator agent ``agent_id`` with ``manifest``.
          *
-         *     201 on create, 200 on replace. 422 carries the check's first refusal;
-         *     ``notes`` what it noted and did not refuse.
+         *     201 on create, 200 on replace. 422 carries the check's first refusal, or a
+         *     ``base`` that is neither investigate nor a saved custom agent; ``notes``
+         *     what it noted and did not refuse. 409 when ``updated_at`` is sent and the
+         *     agent was saved, or deleted, since.
          */
         put: operations["put_api_v1_agents_agent_id"];
         post?: never;
@@ -12343,8 +12356,12 @@ export interface components {
         };
         /** AgentManifestBody */
         AgentManifestBody: {
+            /** Base */
+            base?: string | null;
             /** Manifest */
             manifest: string;
+            /** Updated At */
+            updated_at?: string | null;
         };
         /** AgentManifestListResponse */
         AgentManifestListResponse: {
@@ -12362,6 +12379,8 @@ export interface components {
              * @default
              */
             description: string;
+            /** Forked From */
+            forked_from?: string | null;
             /** Id */
             id: string;
             /** Manifest */
@@ -12386,6 +12405,8 @@ export interface components {
              * @default
              */
             description: string;
+            /** Forked From */
+            forked_from?: string | null;
             /** Id */
             id: string;
             /** Manifest */
@@ -15946,16 +15967,14 @@ export interface components {
         };
         /**
          * GenerateAgentRequest
-         * @description First call: ``description`` only. Refinement: also the ``current_draft``
-         *     manifest and ``feedback``.
+         * @description What should differ from ``base``, a whole manifest's text. Refining is the
+         *     same call with the current text as ``base``.
          */
         GenerateAgentRequest: {
-            /** Current Draft */
-            current_draft?: string | null;
+            /** Base */
+            base: string;
             /** Description */
             description: string;
-            /** Feedback */
-            feedback?: string | null;
         };
         /** GroupCounts */
         GroupCounts: {
@@ -19223,6 +19242,8 @@ export interface components {
         };
         /** RouteRules */
         RouteRules: {
+            /** Command */
+            command?: string | null;
             /** Severities */
             severities?: string[];
             /** Sources */

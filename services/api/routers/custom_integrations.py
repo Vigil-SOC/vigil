@@ -74,8 +74,9 @@ async def generate_custom_integration(
     )
 
     if not result["success"]:
+        # A model that can't answer (none set up, reply cut short) is not a server fault.
         raise HTTPException(
-            status_code=500,
+            status_code=result.get("status", 500),
             detail=result.get("error", "Failed to generate integration"),
         )
 

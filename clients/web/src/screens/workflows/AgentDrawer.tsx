@@ -577,17 +577,16 @@ export function AgentDrawer({
     capabilities.has(tool) ? null : connected ? connected[tool] : toolChanges[tool] ?? null
   const addable = useMemo(() => catalog && catalog.filter((t) => !needs.includes(t.name)), [catalog, needs])
 
-  // Creating: the box is the description and a refinement is feedback on the draft. Editing: the box is the
-  // change asked for, against the manifest as it stands. A draft the check refuses is not applied.
+  // The box (or a refinement) is the change asked for, drafted against the manifest as it stands; a new
+  // agent still blank is drafted from the investigation agent's file. A draft the check refuses is not applied.
   const generate = (feedback?: string) => {
     const ask = (feedback ?? aiText).trim()
     if (!ask) return
     setAiBusy(true)
     setAiErr(null)
-    const req = isCreate
-      ? agentsApi.generateManifest({ description: aiText.trim(), current_draft: drafted ? text : null, feedback: feedback?.trim() || undefined })
-      : agentsApi.generateManifest({ description: asText(doc.description) || id, current_draft: text, feedback: ask })
-    req
+    const base = isCreate && text === BLANK ? agentsApi.starterManifest().then((r) => r.data.manifest) : Promise.resolve(text)
+    base
+      .then((b) => agentsApi.generateManifest({ description: ask, base: b }))
       .then((res) => {
         setText(res.data.manifest)
         setDrafted(true)
