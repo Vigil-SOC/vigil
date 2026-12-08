@@ -1835,16 +1835,16 @@ def direct_act_refusal(tool: str, run_id: Optional[str]) -> Optional[str]:
         if stored.four_eyes:
             return "four-eyes is on"
         workflow = workflow_of(run_id)
-        if why := cap_held(stored, workflow, lambda: _run_case_priority(run_id)):
-            return str(why)
+        if capped := cap_held(stored, workflow, lambda: _run_case_priority(run_id)):
+            return str(capped)
         score = None
         if run_id and workflow_bar(stored, workflow) is not None:
             from core.workflows.workflow_run_service import WorkflowRunService
 
             row = WorkflowRunService().get_run(run_id) or {}
             score = (row.get("step_score") or {}).get("value")
-        if why := bar_held(stored, workflow, score):
-            return str(why)
+        if barred := bar_held(stored, workflow, score):
+            return str(barred)
     except Exception as exc:  # noqa: BLE001 — unreadable is not allowed
         logger.error("direct act gates not read for %s; held: %s", tool, exc)
         return f"the autonomy ceiling could not be read ({type(exc).__name__})"
