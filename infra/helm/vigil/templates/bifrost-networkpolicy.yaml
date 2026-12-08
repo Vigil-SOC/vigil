@@ -1,0 +1,40 @@
+{{- if .Values.bifrost.enabled }}
+{{- /*
+Bifrost's ingress: only the Vigil components that make model calls (backend,
+daemon, LLM worker, agent worker, agent-serve), on 8080. Its inference routes
+take no credential and spend the operator's provider keys, and /api/* holds
+those keys, so no other pod, in this namespace or any other, and never the
+ingress controller, may reach it. Operators use `kubectl port-forward` for its UI.
+
+Rendered whenever Bifrost is, NOT only under networkPolicies.enabled (off by
+default), like the agent shell's and the MCP runner's. Policies add up: keep
+this the only policy that admits ingress to the Bifrost pod.
+
+Only a network plugin that enforces NetworkPolicy makes this real.
+*/}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "vigil.fullname" . }}-bifrost
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vigil.componentLabels" (dict "context" . "component" "bifrost") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "vigil.componentSelectorLabels" (dict "context" . "component" "bifrost") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "vigil.selectorLabels" . | nindent 14 }}
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [backend, daemon, llm-worker, agent-worker, agent-serve]
+      ports:
+        - protocol: TCP
+          port: 8080
+    {{- include "vigil.networkPolicy.probeRule" (dict "context" . "port" 8080) | nindent 4 }}
+{{- end }}
