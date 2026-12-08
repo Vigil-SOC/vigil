@@ -100,8 +100,9 @@ class LLMInteractionLog(Base):
 
     Written only by ``LLMRouter.dispatch``, success or failure: who asked
     (``caller``), for what (``served``), how it ended (``outcome``), each request
-    it took (``attempts``), its usage and cost. Neither the request nor the reply
-    is stored. Older rows hold NULL in the #5903 columns and may carry content.
+    it took (``attempts``), its usage and cost. The reply is never stored; the
+    request only for triage (masked), and ``core.storage.call_bodies`` clears every
+    body after 30 days. Older rows hold NULL in the #5903 columns and may carry content.
     Read by the cost and usage reports and the chain-of-custody export.
     """
 

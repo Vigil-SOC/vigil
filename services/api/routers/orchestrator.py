@@ -9,6 +9,7 @@ import asyncio
 import io
 import json
 import logging
+from datetime import timedelta
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -21,6 +22,7 @@ from core.auth.current_user import get_current_user
 from core.auth.permissions import RUN_CONTENT_GATES, permission_gate
 from core.response.ceiling import stop_ceiling
 from core.routing import Auth, RouterMeta
+from core.storage.call_bodies import BODY_RETENTION_DAYS
 from core.storage.config_service import get_config_service
 from core.storage.models import (
     FINISHED_INVESTIGATION_STATUSES,
@@ -766,6 +768,13 @@ def _assemble_chain_of_custody(investigation_id: str) -> Dict[str, Any]:
             .all()
         )
         result["llm_interactions"] = LLMInteractionLogSchema.dump_many(llm_rows)
+        # A body the retention sweep cleared is not an empty call.
+        old = utcnow() - timedelta(days=BODY_RETENTION_DAYS)
+        for row, dumped in zip(llm_rows, result["llm_interactions"]):
+            if row.created_at < old and not (row.request_messages or row.system_prompt):
+                dumped["body_removed_by_retention"] = (
+                    f"input and reply removed after {BODY_RETENTION_DAYS} days"
+                )
 
     # Workdir files (best-effort; missing files are omitted)
     try:

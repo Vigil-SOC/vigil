@@ -3096,7 +3096,7 @@ export interface TriageQuery {
 export const triageApi = {
   get: (params: TriageQuery = {}) => api.get<TriagePayload>('/triage', { params }),
   /** Every model call triage made for one alert, newest first. Read on expand, never polled. */
-  calls: (findingId: string) => api.get<{ calls: RecordedCall[] }>(`/triage/${encodeURIComponent(findingId)}/calls`),
+  calls: (findingId: string) => api.get<{ calls: RecordedCall[]; retention_days: number }>(`/triage/${encodeURIComponent(findingId)}/calls`),
 }
 
 export const bootstrapApi = {

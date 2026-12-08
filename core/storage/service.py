@@ -40,6 +40,7 @@ from sqlalchemy.orm import lazyload, noload, selectinload
 
 from core.exceptions import TeamRefused, default_on_error
 from core.storage import case_read_hook, case_trail_hook
+from core.storage.call_bodies import clear_finding_bodies
 from core.storage.case_insert import insert_case
 from core.storage.case_repository import CASE_FINDING_IDS_ONLY, CaseRepository
 from core.storage.connection import get_db_manager
@@ -1197,6 +1198,8 @@ class DatabaseService:
                 logger.warning(f"Finding not found: {finding_id}")
                 return False
 
+            # Its calls keep their rows and facts, and lose their bodies.
+            clear_finding_bodies(session, [finding_id])
             session.delete(finding)
             logger.info(f"Deleted finding: {finding_id}")
             return True
@@ -1256,12 +1259,15 @@ class DatabaseService:
                 cases = session.execute(
                     delete(Case).where(Case.case_id.in_(case_ids))
                 ).rowcount
-            findings = session.execute(
-                delete(Finding).where(
-                    Finding.data_source == data_source,
-                    Finding.finding_id.not_in(held),
-                )
-            ).rowcount
+            doomed = (
+                Finding.data_source == data_source,
+                Finding.finding_id.not_in(held),
+            )
+            clear_finding_bodies(
+                session,
+                list(session.scalars(select(Finding.finding_id).where(*doomed))),
+            )
+            findings = session.execute(delete(Finding).where(*doomed)).rowcount
             logger.info(
                 "Deleted %d finding(s) and %d case(s) from %s",
                 findings,
