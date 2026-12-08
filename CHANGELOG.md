@@ -315,130 +315,130 @@
 ## 1.3.0 (2026-12-08)
 
 ## What's Changed
-* A second instance of a launched integration connects under its own name, credentials and server by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5357
-* A second instance's alerts reach Vigil and link to its own console by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5359
-* The Integrations screen adds, shows, tests and removes a second instance of an integration by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5360
-* A second Elastic SIEM connects as an instance, by finding an instance's base through the descriptor's own server by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5362
-* investigate: conclude blocked_attempt, reviewed, and close the case as resolved by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5366
-* Read blocked_attempt as a real claim in reporting and the case view (#5365) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5367
-* Posture by layer shows, for each layer, how many of its findings were judged and how many judged real (#5368) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5377
-* An emulated step joins findings that name its host by address; LogLM Parquet imports are stored as loglm by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5378
-* By-layer read: each layer's lift, what could not be scored, and the calling agent's own unfinished run (#5373) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5379
-* A detection-evaluation skill for the MITRE analyst; start_run on /mcp queues its run with no Case by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5380
-* Compare any two kept by-layer results and read a scope's history, on REST, /mcp and analyze_coverage (#5374) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5381
-* By layer: evaluate a scope, each layer's lift, unscored steps and set-asides, compare with a kept record, a technique's history (#5376) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5384
+* A second instance of a launched integration connects under its own name, credentials and server — requested by @rmsferreira (epic #5353) in https://github.com/Vigil-SOC/vigil/pull/5357
+* A second instance's alerts reach Vigil and link to its own console — requested by @rmsferreira (epic #5353) in https://github.com/Vigil-SOC/vigil/pull/5359
+* The Integrations screen adds, shows, tests and removes a second instance of an integration — requested by @rmsferreira (epic #5353) in https://github.com/Vigil-SOC/vigil/pull/5360
+* A second Elastic SIEM connects as an instance, by finding an instance's base through the descriptor's own server — requested by @rmsferreira (epic #5353) in https://github.com/Vigil-SOC/vigil/pull/5362
+* investigate: conclude blocked_attempt, reviewed, and close the case as resolved — requested by @HunterX0R (epic #5363) in https://github.com/Vigil-SOC/vigil/pull/5366
+* Read blocked_attempt as a real claim in reporting and the case view (#5365) — requested by @HunterX0R (epic #5363) in https://github.com/Vigil-SOC/vigil/pull/5367
+* Posture by layer shows, for each layer, how many of its findings were judged and how many judged real (#5368) — requested by @epowell101 in https://github.com/Vigil-SOC/vigil/pull/5377
+* An emulated step joins findings that name its host by address; LogLM Parquet imports are stored as loglm — requested by @epowell101 in https://github.com/Vigil-SOC/vigil/pull/5378
+* By-layer read: each layer's lift, what could not be scored, and the calling agent's own unfinished run (#5373) — requested by @epowell101 (epic #5371) in https://github.com/Vigil-SOC/vigil/pull/5379
+* A detection-evaluation skill for the MITRE analyst; start_run on /mcp queues its run with no Case — requested by @epowell101 (epic #5371) in https://github.com/Vigil-SOC/vigil/pull/5380
+* Compare any two kept by-layer results and read a scope's history, on REST, /mcp and analyze_coverage (#5374) — requested by @epowell101 (epic #5371) in https://github.com/Vigil-SOC/vigil/pull/5381
+* By layer: evaluate a scope, each layer's lift, unscored steps and set-asides, compare with a kept record, a technique's history (#5376) — requested by @epowell101 (epic #5371) in https://github.com/Vigil-SOC/vigil/pull/5384
 * Apply the air-gap release workflow changes left as patches in #5149, #5148 and #5151 by @epowell101 in https://github.com/Vigil-SOC/vigil/pull/5382
-* Return a dismissal's whole step score on its run, over REST and /mcp, and show it on the case page (#5388) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5390
-* Step score: work out proven_detection, detector_score and seen_before on every step (#5386) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5391
-* Posture by layer credits a cited finding that names the technique's tactic, marked tactic_level (#5370) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5402
-* An emulated step joins a Finding whose own time span overlaps the step (#5372) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5403
-* By layer: each emulation run's path: steps in order, depth before first credit, the first layer and the time (#5395) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5405
-* Switch proven_detection, detector_score and seen_before under confidence:, each shipping off (#5387) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5409
-* Run a campaign skill: a second host on the emulator call, one example campaign, and a console start that names a host for each role by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5404
-* Engagements: record a red team engagement and import its steps, scored and kept (#5396) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5406
-* Caught: a newer catch renews a pass, daily 30-day emulation lookback, proof age as a fourth rollout limit (#5397) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5408
-* Step score: a stale Caught pass, or a by-layer result older than the proof age, no longer proves detection (#5407) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5414
-* Coverage map, emulate-next and by layer show a stale Caught pass; stale caught ranks ahead of fresh (#5399) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5416
-* Show a stale Caught pass with its date on rules, search, Case cards and the proof card (#5401) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5415
-* Engagements: their by-layer result and paths, fed to the map by layer, Caught and the gaps report, and compared (#5398) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5417
-* Engagements in the console: record one, import its steps, and read its result (#5400) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5418
-* Lockout ranges widen: failed sign-ins 1–99, timed lock 1–10080 minutes, notices at most once a day in a failure run by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5420
-* Entity facts reads each source from a fact read on its capability binding (#5422) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5428
-* Lock re-lock notice gate counts only the person's own lock notice (#5427) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5429
-* Console: edit a tool's fact read on its row under Settings › Limits & autonomy (#5423) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5430
-* NetBox ships: pinned read-only MCP server, Settings card with Test, and a host_record fact read for hosts and addresses (#5424) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5431
-* Site agent drafts from whatever answers host_record; site questions show what a source states (#5425) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5432
-* Day 1 site module counts what each bound system of record lists (#5426) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5433
+* Return a dismissal's whole step score on its run, over REST and /mcp, and show it on the case page (#5388) — requested by @epowell101 (epic #5385) in https://github.com/Vigil-SOC/vigil/pull/5390
+* Step score: work out proven_detection, detector_score and seen_before on every step (#5386) — requested by @epowell101 (epic #5385) in https://github.com/Vigil-SOC/vigil/pull/5391
+* Posture by layer credits a cited finding that names the technique's tactic, marked tactic_level (#5370) — requested by @epowell101 in https://github.com/Vigil-SOC/vigil/pull/5402
+* An emulated step joins a Finding whose own time span overlaps the step (#5372) — requested by @epowell101 in https://github.com/Vigil-SOC/vigil/pull/5403
+* By layer: each emulation run's path: steps in order, depth before first credit, the first layer and the time (#5395) — requested by @epowell101 (epic #5393) in https://github.com/Vigil-SOC/vigil/pull/5405
+* Switch proven_detection, detector_score and seen_before under confidence:, each shipping off (#5387) — requested by @epowell101 (epic #5385) in https://github.com/Vigil-SOC/vigil/pull/5409
+* Run a campaign skill: a second host on the emulator call, one example campaign, and a console start that names a host for each role — requested by @epowell101 (epic #5393) in https://github.com/Vigil-SOC/vigil/pull/5404
+* Engagements: record a red team engagement and import its steps, scored and kept (#5396) — requested by @epowell101 (epic #5389) in https://github.com/Vigil-SOC/vigil/pull/5406
+* Caught: a newer catch renews a pass, daily 30-day emulation lookback, proof age as a fourth rollout limit (#5397) — requested by @epowell101 (epic #5392) in https://github.com/Vigil-SOC/vigil/pull/5408
+* Step score: a stale Caught pass, or a by-layer result older than the proof age, no longer proves detection (#5407) — requested by @epowell101 (epic #5392) in https://github.com/Vigil-SOC/vigil/pull/5414
+* Coverage map, emulate-next and by layer show a stale Caught pass; stale caught ranks ahead of fresh (#5399) — requested by @epowell101 (epic #5392) in https://github.com/Vigil-SOC/vigil/pull/5416
+* Show a stale Caught pass with its date on rules, search, Case cards and the proof card (#5401) — requested by @epowell101 (epic #5392) in https://github.com/Vigil-SOC/vigil/pull/5415
+* Engagements: their by-layer result and paths, fed to the map by layer, Caught and the gaps report, and compared (#5398) — requested by @epowell101 (epic #5389) in https://github.com/Vigil-SOC/vigil/pull/5417
+* Engagements in the console: record one, import its steps, and read its result (#5400) — requested by @epowell101 (epic #5389) in https://github.com/Vigil-SOC/vigil/pull/5418
+* Lockout ranges widen: failed sign-ins 1–99, timed lock 1–10080 minutes, notices at most once a day in a failure run — requested by @CryptoJones in https://github.com/Vigil-SOC/vigil/pull/5420
+* Entity facts reads each source from a fact read on its capability binding (#5422) — requested by @epowell101 (epic #5421) in https://github.com/Vigil-SOC/vigil/pull/5428
+* Lock re-lock notice gate counts only the person's own lock notice (#5427) — requested by @CryptoJones in https://github.com/Vigil-SOC/vigil/pull/5429
+* Console: edit a tool's fact read on its row under Settings › Limits & autonomy (#5423) — requested by @epowell101 (epic #5421) in https://github.com/Vigil-SOC/vigil/pull/5430
+* NetBox ships: pinned read-only MCP server, Settings card with Test, and a host_record fact read for hosts and addresses (#5424) — requested by @epowell101 (epic #5421) in https://github.com/Vigil-SOC/vigil/pull/5431
+* Site agent drafts from whatever answers host_record; site questions show what a source states (#5425) — requested by @epowell101 (epic #5421) in https://github.com/Vigil-SOC/vigil/pull/5432
+* Day 1 site module counts what each bound system of record lists (#5426) — requested by @epowell101 (epic #5421) in https://github.com/Vigil-SOC/vigil/pull/5433
 * Land Dependabot bumps (#5434–#5444) with regenerated requirements.lock by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5445
-* Sign-in length is set in minutes, from 5 minutes to 24 hours by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5412
-* Widen the other session-policy ranges, defaults unchanged by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5413
-* Refuse a Darktrace body cap outside 1–16384 KB by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5450
-* Production Start Report: early agreement zero under 20 shows its upper bound by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5453
-* Fix Production Start Report failing to build with settings checks on by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5454
+* Sign-in length is set in minutes, from 5 minutes to 24 hours — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5412
+* Widen the other session-policy ranges, defaults unchanged — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5413
+* Refuse a Darktrace body cap outside 1–16384 KB — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5450
+* Production Start Report: early agreement zero under 20 shows its upper bound — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5453
+* Fix Production Start Report failing to build with settings checks on — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5454
 * The supervisory page is called Tuning advisor by @G-r-ay in https://github.com/Vigil-SOC/vigil/pull/5452
-* Read Defender alerts from Microsoft Graph alerts_v2 (#5446) by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5455
-* Day 1 Report capped re-check: a zero under 20 shows its upper bound by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5459
-* Investigation replay leaves out Cases opened from a re-check by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5460
-* An instance of a polled alert source is judged as its base by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5462
-* Proof Report: a third report on the one Report Record, at Production Start + 7 and + 30 days or on demand by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5477
-* Parallel Run: the record and its controls (start, end early, extend, freeze without the tickets) by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5478
-* Proof Report: did each alert source deliver over the last 30 days by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5480
+* Read Defender alerts from Microsoft Graph alerts_v2 (#5446) — requested by @rmsferreira in https://github.com/Vigil-SOC/vigil/pull/5455
+* Day 1 Report capped re-check: a zero under 20 shows its upper bound — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5459
+* Investigation replay leaves out Cases opened from a re-check — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5460
+* An instance of a polled alert source is judged as its base — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5462
+* Proof Report: a third report on the one Report Record, at Production Start + 7 and + 30 days or on demand — requested by @craig-dt (epic #5463) in https://github.com/Vigil-SOC/vigil/pull/5477
+* Parallel Run: the record and its controls (start, end early, extend, freeze without the tickets) — requested by @craig-dt (epic #5463) in https://github.com/Vigil-SOC/vigil/pull/5478
+* Proof Report: did each alert source deliver over the last 30 days — requested by @craig-dt (epic #5463) in https://github.com/Vigil-SOC/vigil/pull/5480
 * Login: accounts with no password can't be locked, and refusals take the same time by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5479
 * Attribute factory PR requesters and epics in release-please release notes by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5481
-* Proof Report: tuning progress against the Day 1 and Production Start tuning lists by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5483
-* Proof Report: autonomy track record per investigate workflow by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5482
-* Hold the Parallel Run window's imported tickets out of Vigil's reads (#5466) by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5487
-* Parallel Run: the analysts' tickets from a file export, the run's own import, and the freeze by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5486
+* Proof Report: tuning progress against the Day 1 and Production Start tuning lists — requested by @craig-dt (epic #5463) in https://github.com/Vigil-SOC/vigil/pull/5483
+* Proof Report: autonomy track record per investigate workflow — requested by @craig-dt (epic #5463) in https://github.com/Vigil-SOC/vigil/pull/5482
+* Hold the Parallel Run window's imported tickets out of Vigil's reads (#5466) — requested by @craig-dt (epic #5463) in https://github.com/Vigil-SOC/vigil/pull/5487
+* Parallel Run: the analysts' tickets from a file export, the run's own import, and the freeze — requested by @craig-dt (epic #5463) in https://github.com/Vigil-SOC/vigil/pull/5486
 * Password reset request: send the reset mail after the response by @samarmstrong in https://github.com/Vigil-SOC/vigil/pull/5485
-* Proof Report: business value from what Vigil measures (+ 30 edition and on demand) by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5488
-* Parallel Run: pull the analysts' tickets from Defender and Sentinel after the cut-off (#5468) by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5490
-* Proof Report: pair the analysts' tickets with Vigil's alerts, agreement in each direction by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5491
-* Proof Report: count a pair apart when Vigil may have read the analysts' answer, or they may have read Vigil's by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5492
-* Proof Report: time to a verdict side by side, and the one close-to-close ratio (#5471) by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5494
+* Proof Report: business value from what Vigil measures (+ 30 edition and on demand) — requested by @craig-dt (epic #5463) in https://github.com/Vigil-SOC/vigil/pull/5488
+* Parallel Run: pull the analysts' tickets from Defender and Sentinel after the cut-off (#5468) — requested by @craig-dt (epic #5463) in https://github.com/Vigil-SOC/vigil/pull/5490
+* Proof Report: pair the analysts' tickets with Vigil's alerts, agreement in each direction — requested by @craig-dt (epic #5463) in https://github.com/Vigil-SOC/vigil/pull/5491
+* Proof Report: count a pair apart when Vigil may have read the analysts' answer, or they may have read Vigil's — requested by @craig-dt (epic #5463) in https://github.com/Vigil-SOC/vigil/pull/5492
+* Proof Report: time to a verdict side by side, and the one close-to-close ratio (#5471) — requested by @craig-dt (epic #5463) in https://github.com/Vigil-SOC/vigil/pull/5494
 * Session policy: count a shorter lock and a longer step-up window as loosening by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5489
-* Confirm it's you and the email change apply the account lock by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5502
-* Proof Report: count a pair apart when an investigation's own search results showed the analysts' alert closed by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5505
-* Proof Report: a one-page print summary per edition, and one pass of the report on Helm by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5506
+* Confirm it's you and the email change apply the account lock — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5502
+* Proof Report: count a pair apart when an investigation's own search results showed the analysts' alert closed — requested by @craig-dt (epic #5463) in https://github.com/Vigil-SOC/vigil/pull/5505
+* Proof Report: a one-page print summary per edition, and one pass of the report on Helm — requested by @craig-dt (epic #5463) in https://github.com/Vigil-SOC/vigil/pull/5506
 * Desktop: bump @types/node to 26.6.11 and electron to 45.5.0 (Dependabot) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5509
-* Proof Report: pair every Parallel Run frozen since the last report, name a run that began before Production Start, and show each workflow's Parallel Run agreement beside its track record by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5507
+* Proof Report: pair every Parallel Run frozen since the last report, name a run that began before Production Start, and show each workflow's Parallel Run agreement beside its track record — requested by @craig-dt (epic #5463) in https://github.com/Vigil-SOC/vigil/pull/5507
 * Bump cross-spawn to 7.1.2 in every lockfile that pins it by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5511
-* Release guard: fail a PR into release/** that adds conflict markers by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5514
-* Proof Report: the + 7 edition waits for a Parallel Run pull still in flight on another replica by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5516
-* Single sign-on: no Confirm it's you window while the account is locked by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5504
+* Release guard: fail a PR into release/** that adds conflict markers — requested by @nestor-deeptempo in https://github.com/Vigil-SOC/vigil/pull/5514
+* Proof Report: the + 7 edition waits for a Parallel Run pull still in flight on another replica — requested by @craig-dt (epic #5463) in https://github.com/Vigil-SOC/vigil/pull/5516
+* Single sign-on: no Confirm it's you window while the account is locked — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5504
 * Unlock, reset link and MFA reset: end sign-ins before this request's trail entry by @johnvanlowe in https://github.com/Vigil-SOC/vigil/pull/5525
-* Require MFA off: sign-in asks nobody for a second factor, people with one set up included by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5521
-* Kafka: stop a consumer whose start failed; keep the ingestor alive after cancelling a stuck consumer task by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5522
-* Daemon Splunk poller: search with the adapter's queries so search-time fields arrive by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5524
+* Require MFA off: sign-in asks nobody for a second factor, people with one set up included — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5521
+* Kafka: stop a consumer whose start failed; keep the ingestor alive after cancelling a stuck consumer task — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5522
+* Daemon Splunk poller: search with the adapter's queries so search-time fields arrive — requested by @molgormx1 in https://github.com/Vigil-SOC/vigil/pull/5524
 * Compose: observability and kafka profiles on loopback only; per-install Grafana password by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5527
-* Image list: keep postgres and redis on Docker Hub so the Beta writes list.json by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5546
-* Deployment Hardening: report-time settings checks, and Compose passes ENVIRONMENT to the backend by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5547
-* Deployment Survey: the survey file format and the Compose collector in the support script by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5548
-* Compose app services read the database password from a file instead of their environment by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5552
-* docs(medic): enable page says Medic changes nothing, but it can restart soc-daemon by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5572
+* Image list: keep postgres and redis on Docker Hub so the Beta writes list.json — requested by @nestor-deeptempo in https://github.com/Vigil-SOC/vigil/pull/5546
+* Deployment Hardening: report-time settings checks, and Compose passes ENVIRONMENT to the backend — requested by @craig-dt (epic #5529) in https://github.com/Vigil-SOC/vigil/pull/5547
+* Deployment Survey: the survey file format and the Compose collector in the support script — requested by @craig-dt (epic #5529) in https://github.com/Vigil-SOC/vigil/pull/5548
+* Compose app services read the database password from a file instead of their environment — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5552
+* docs(medic): enable page says Medic changes nothing, but it can restart soc-daemon — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5572
 * Compose profiles: pin third-party images to maintained releases; Grafana CSP on by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5550
-* AWS Security: hand keys saved on the Security Hub card to the aws-security server by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5567
+* AWS Security: hand keys saved on the Security Hub card to the aws-security server — requested by @G-r-ay in https://github.com/Vigil-SOC/vigil/pull/5567
 * Compose elastic profile: Elasticsearch security on, per-install passwords by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5573
-* Cribl Stream: the Settings card's values reach the server under the CRIBL_* names it reads by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5574
-* Splunk (Official MCP): connect the official Splunk MCP server from Settings by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5575
+* Cribl Stream: the Settings card's values reach the server under the CRIBL_* names it reads — requested by @G-r-ay in https://github.com/Vigil-SOC/vigil/pull/5574
+* Splunk (Official MCP): connect the official Splunk MCP server from Settings — requested by @G-r-ay in https://github.com/Vigil-SOC/vigil/pull/5575
 * Ingestion: import a titled-header CSV (RITA's beacon export) with its entities intact (review fixes for #5566) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5594
 * Dependabot: land 9 bumps with a regenerated requirements.lock by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5593
 * README: drop the Experimental integrations list (follow-up to #5325) by @johnvanlowe in https://github.com/Vigil-SOC/vigil/pull/5602
-* Deployment Survey: the Helm collector in the support script by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5595
+* Deployment Survey: the Helm collector in the support script — requested by @craig-dt (epic #5529) in https://github.com/Vigil-SOC/vigil/pull/5595
 * MCP connectors: bump hono, @hono/node-server, fast-uri and ip-address past open advisories by @johnvanlowe in https://github.com/Vigil-SOC/vigil/pull/5603
 * MCP OAuth: clients identify themselves by a client ID metadata document; dynamic registration becomes a deprecated switch by @johnvanlowe in https://github.com/Vigil-SOC/vigil/pull/5604
 * Desktop: resolve tar 8.0.5 in the desktop client lockfile (GHSA-25mm-r35j-6hgm) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5601
 * Desktop: override tar to 8.0.5 (GHSA-25mm-r35j-6hgm) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5607
 * MCP: catalogue remote entries refuse control characters in headers (GHSA-c3vw-p79h-j93x) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5615
-* SentinelOne: hand the saved console URL to purple-mcp under the name it reads by @G-r-ay in https://github.com/Vigil-SOC/vigil/pull/5551
-* Daemon: a scheduled task that keeps failing backs off, shows on /status, and opens a Medic incident by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5621
-* Docs: INTENT.md states four-eyes as enforced; docs/acts.md says when an act is done by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5617
-* Google Threat Intelligence: launch with the card's own API key, VirusTotal's as fallback by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5619
+* SentinelOne: hand the saved console URL to purple-mcp under the name it reads — requested by @G-r-ay in https://github.com/Vigil-SOC/vigil/pull/5551
+* Daemon: a scheduled task that keeps failing backs off, shows on /status, and opens a Medic incident — requested by @epowell101 (epic #5493) in https://github.com/Vigil-SOC/vigil/pull/5621
+* Docs: INTENT.md states four-eyes as enforced; docs/acts.md says when an act is done — requested by @epowell101 (epic #5493) in https://github.com/Vigil-SOC/vigil/pull/5617
+* Google Threat Intelligence: launch with the card's own API key, VirusTotal's as fallback — requested by @G-r-ay (epic #5537) in https://github.com/Vigil-SOC/vigil/pull/5619
 * Update README with additional badges by @epowell101 in https://github.com/Vigil-SOC/vigil/pull/5618
-* Medic nightly: sign the harness in through two-step setup; fix the stale Helm and live-test expectations by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5606
-* Medic live test: don't assert a failed_login_count the service account no longer accrues by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5612
-* Medic nightly, Compose: P-3.a's revert waits out an open upgrade window by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5613
-* Deployment Hardening: upload and keep a Deployment Survey, score its facts in the module by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5614
+* Medic nightly: sign the harness in through two-step setup; fix the stale Helm and live-test expectations — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5606
+* Medic live test: don't assert a failed_login_count the service account no longer accrues — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5612
+* Medic nightly, Compose: P-3.a's revert waits out an open upgrade window — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5613
+* Deployment Hardening: upload and keep a Deployment Survey, score its facts in the module — requested by @craig-dt (epic #5529) in https://github.com/Vigil-SOC/vigil/pull/5614
 * Proposed calibrations: rename the Tuning advisor page, sliders icon, Calibrate on the bar by @G-r-ay in https://github.com/Vigil-SOC/vigil/pull/5622
-* Hunt: AI agents become an Entity Key type, agent:<service.name>/<gen_ai.agent.name> by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5626
-* Case investigations: join two results only on a shared key, record what could not be joined, and show the chain on the case by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5628
-* MCP and model-call spans carry the keys that join them to the server's and the gateway's records by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5632
-* Entity facts and case investigations read an app identity's owner, grants and consent from Entra by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5633
-* list_cases: page with offset and return compact rows by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5636
-* MCP tools: a VirusTotal or Shodan "no record" reply is a not_found row, not a backend_error by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5637
-* Federation is the only way Vigil polls a source: on by default, legacy poll loops deleted by @nestor-deeptempo in https://github.com/Vigil-SOC/vigil/pull/5639
-* Workflows: clamp a run's reason on a boundary; get_run returns the whole report or head+tail with truncation facts by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5641
-* Google Security Command Center: a Settings card whose service-account key reaches the server as a credential file by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5644
-* One technique rule for ATT&CK and ATLAS: ATLAS-tagged SIEM rules count on the coverage map by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5645
-* The proposal path drafts a Sigma rule for an ATLAS technique gap by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5648
-* An engagement step may name the Entity Key it targets (subject) and is scored on it by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5649
-* A source switched on after the daemon starts is collected without a restart by @nestor-deeptempo in https://github.com/Vigil-SOC/vigil/pull/5646
-* Beta and release sign each image in its own cosign command by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5652
-* Upgrade 0147 no longer sets a catch-up cursor in the future or keeps a stale one by @nestor-deeptempo in https://github.com/Vigil-SOC/vigil/pull/5647
-* Vigil reads Prometheus metrics from any URL and shows them on Integration Health by @nestor-deeptempo in https://github.com/Vigil-SOC/vigil/pull/5657
-* One federation adapter polls any HTTP feed that speaks a published Vigil contract by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5658
-* Vigil reads Prometheus metrics from any endpoint and shows them on Integration Health by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5659
-* Console: show Deployment Hardening, upload a survey, add the Run the Deployment Survey step by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5627
-* Helm: scheduled, verified Vigil backups when a destination is named by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5629
+* Hunt: AI agents become an Entity Key type, agent:<service.name>/<gen_ai.agent.name> — requested by @epowell101 (epic #5554) in https://github.com/Vigil-SOC/vigil/pull/5626
+* Case investigations: join two results only on a shared key, record what could not be joined, and show the chain on the case — requested by @epowell101 (epic #5555) in https://github.com/Vigil-SOC/vigil/pull/5628
+* MCP and model-call spans carry the keys that join them to the server's and the gateway's records — requested by @epowell101 (epic #5555) in https://github.com/Vigil-SOC/vigil/pull/5632
+* Entity facts and case investigations read an app identity's owner, grants and consent from Entra — requested by @epowell101 (epic #5555) in https://github.com/Vigil-SOC/vigil/pull/5633
+* list_cases: page with offset and return compact rows — requested by @HunterX0R in https://github.com/Vigil-SOC/vigil/pull/5636
+* MCP tools: a VirusTotal or Shodan "no record" reply is a not_found row, not a backend_error — requested by @HunterX0R in https://github.com/Vigil-SOC/vigil/pull/5637
+* Federation is the only way Vigil polls a source: on by default, legacy poll loops deleted — requested by @nestor-deeptempo in https://github.com/Vigil-SOC/vigil/pull/5639
+* Workflows: clamp a run's reason on a boundary; get_run returns the whole report or head+tail with truncation facts — requested by @HunterX0R in https://github.com/Vigil-SOC/vigil/pull/5641
+* Google Security Command Center: a Settings card whose service-account key reaches the server as a credential file — requested by @G-r-ay (epic #5537) in https://github.com/Vigil-SOC/vigil/pull/5644
+* One technique rule for ATT&CK and ATLAS: ATLAS-tagged SIEM rules count on the coverage map — requested by @epowell101 (epic #5556) in https://github.com/Vigil-SOC/vigil/pull/5645
+* The proposal path drafts a Sigma rule for an ATLAS technique gap — requested by @epowell101 (epic #5556) in https://github.com/Vigil-SOC/vigil/pull/5648
+* An engagement step may name the Entity Key it targets (subject) and is scored on it — requested by @epowell101 (epic #5556) in https://github.com/Vigil-SOC/vigil/pull/5649
+* A source switched on after the daemon starts is collected without a restart — requested by @nestor-deeptempo in https://github.com/Vigil-SOC/vigil/pull/5646
+* Beta and release sign each image in its own cosign command — requested by @nestor-deeptempo in https://github.com/Vigil-SOC/vigil/pull/5652
+* Upgrade 0147 no longer sets a catch-up cursor in the future or keeps a stale one — requested by @nestor-deeptempo in https://github.com/Vigil-SOC/vigil/pull/5647
+* Vigil reads Prometheus metrics from any URL and shows them on Integration Health — requested by @nestor-deeptempo in https://github.com/Vigil-SOC/vigil/pull/5657
+* One federation adapter polls any HTTP feed that speaks a published Vigil contract — requested by @nestor-deeptempo in https://github.com/Vigil-SOC/vigil/pull/5658
+* Vigil reads Prometheus metrics from any endpoint and shows them on Integration Health — requested by @nestor-deeptempo in https://github.com/Vigil-SOC/vigil/pull/5659
+* Console: show Deployment Hardening, upload a survey, add the Run the Deployment Survey step — requested by @craig-dt (epic #5529) in https://github.com/Vigil-SOC/vigil/pull/5627
+* Helm: scheduled, verified Vigil backups when a destination is named — requested by @craig-dt (epic #5600) in https://github.com/Vigil-SOC/vigil/pull/5629
 * The console reads agent agreement from its own route, not the whole analytics payload by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/5680
 * The storage health check counts rows in SQL and runs off the event loop by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/5677
 * The timeline range read runs off the event loop and no longer sends entity_context with each event by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/5678
@@ -446,154 +446,154 @@
 * Triage reads its totals from its grouped counts by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/5682
 * Overview counts outcomes in SQL, in one snapshot by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/5681
 * Analytics reads run off the event loop by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/5686
-* Tool-call checks name every problem in one refusal, accept an allowed value in any letter case, and leave the record unchanged when they refuse by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5692
-* Tool descriptions spell out the argument shape a renderer can drop by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5693
-* Hunt: mint agent: keys from the search rows a record cites by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5696
-* Hunts and investigations read guardrail and gateway injection verdicts as metadata, file them under ai_guardrail, and learn field names without fetching a row by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5698
-* Response confidence counts a Finding's ATLAS technique labels when it reads by-layer coverage by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5699
-* Investigation agent sees its record's hypotheses every turn by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5700
-* The run read over /mcp returns the evidence joins a case investigation filed by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5702
-* Declared agents in the site, and the agents read on the Site card, GET /api/config/site and get_site_context by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5701
-* Keep a reasoning model's reasoning in the run ledger and show it per turn by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5709
-* Helm survey reads ingress TLS, service-account tokens and data at rest, and states how the chart passes secrets by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5710
-* Unattended hunts leave out subject keys the hunt can't read instead of failing on them by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5713
+* Tool-call checks name every problem in one refusal, accept an allowed value in any letter case, and leave the record unchanged when they refuse — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5692
+* Tool descriptions spell out the argument shape a renderer can drop — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5693
+* Hunt: mint agent: keys from the search rows a record cites — requested by @epowell101 (epic #5554) in https://github.com/Vigil-SOC/vigil/pull/5696
+* Hunts and investigations read guardrail and gateway injection verdicts as metadata, file them under ai_guardrail, and learn field names without fetching a row — requested by @epowell101 (epic #5557) in https://github.com/Vigil-SOC/vigil/pull/5698
+* Response confidence counts a Finding's ATLAS technique labels when it reads by-layer coverage — requested by @epowell101 (epic #5556) in https://github.com/Vigil-SOC/vigil/pull/5699
+* Investigation agent sees its record's hypotheses every turn — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5700
+* The run read over /mcp returns the evidence joins a case investigation filed — requested by @epowell101 (epic #5555) in https://github.com/Vigil-SOC/vigil/pull/5702
+* Declared agents in the site, and the agents read on the Site card, GET /api/config/site and get_site_context — requested by @epowell101 (epic #5554) in https://github.com/Vigil-SOC/vigil/pull/5701
+* Keep a reasoning model's reasoning in the run ledger and show it per turn — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5709
+* Helm survey reads ingress TLS, service-account tokens and data at rest, and states how the chart passes secrets — requested by @craig-dt (epic #5529) in https://github.com/Vigil-SOC/vigil/pull/5710
+* Unattended hunts leave out subject keys the hunt can't read instead of failing on them — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5713
 * Keep database and Redis passwords off process command lines by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5714
-* Reconcile an investigation from its run's row when the run ended before its ledger opened by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5715
-* Compose survey reads secret file modes, .env credential names and host facts, and scores them in Deployment Hardening by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5716
-* Undeclared AI agents become a Finding once, and a Case closure on one is recalled on the agent's key by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5717
-* Keep a tuning suggestion's id when the next check proposes the same change by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5720
+* Reconcile an investigation from its run's row when the run ended before its ledger opened — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5715
+* Compose survey reads secret file modes, .env credential names and host facts, and scores them in Deployment Hardening — requested by @craig-dt (epic #5529) in https://github.com/Vigil-SOC/vigil/pull/5716
+* Undeclared AI agents become a Finding once, and a Case closure on one is recalled on the agent's key — requested by @epowell101 (epic #5554) in https://github.com/Vigil-SOC/vigil/pull/5717
+* Keep a tuning suggestion's id when the next check proposes the same change — requested by @G-r-ay in https://github.com/Vigil-SOC/vigil/pull/5720
 * Hide restricted-case runs on the orchestrator investigation routes by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5721
-* Case page reads the run row when a run ended before its ledger opened by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5722
-* Supervisor ends an executing row that never reported or ran past its runtime ceiling by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5723
-* Deployment Survey covers start.sh and the systemd server: native survey, upload, host-name check and setup step by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5724
-* Run a stopped case investigation again from the case page by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5725
+* Case page reads the run row when a run ended before its ledger opened — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5722
+* Supervisor ends an executing row that never reported or ran past its runtime ceiling — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5723
+* Deployment Survey covers start.sh and the systemd server: native survey, upload, host-name check and setup step — requested by @craig-dt (epic #5529) in https://github.com/Vigil-SOC/vigil/pull/5724
+* Run a stopped case investigation again from the case page — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5725
 * Slack and Teams send, and CAPE submit, are classed irreversible by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5726
-* Google SecOps settings saved in Settings reach its server by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5727
-* Try an unsaved operator agent on a past case; custom agents get only named skills by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5728
-* Agents: one plain-words check for an operator agent, shared by the v1 PUT, a check route and an investigate starter by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5729
-* Tell an unknown tool from an ungranted one, and suggest the granted tool meant by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5731
-* Refused tool arguments fail as invalid_args, not a blind spot by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5732
-* daemon: back off enrichment retries of a failed triage, and don't re-offer the finding by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5733
-* Vigil's own tools name a mis-keyed argument instead of reading it as missing by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5734
-* Daemon reads a saved concurrency cap at the next admission check by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5736
+* Google SecOps settings saved in Settings reach its server — requested by @G-r-ay in https://github.com/Vigil-SOC/vigil/pull/5727
+* Try an unsaved operator agent on a past case; custom agents get only named skills — requested by @krmayankb (epic #5662) in https://github.com/Vigil-SOC/vigil/pull/5728
+* Agents: one plain-words check for an operator agent, shared by the v1 PUT, a check route and an investigate starter — requested by @krmayankb (epic #5662) in https://github.com/Vigil-SOC/vigil/pull/5729
+* Tell an unknown tool from an ungranted one, and suggest the granted tool meant — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5731
+* Refused tool arguments fail as invalid_args, not a blind spot — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5732
+* daemon: back off enrichment retries of a failed triage, and don't re-offer the finding — requested by @sud03rs in https://github.com/Vigil-SOC/vigil/pull/5733
+* Vigil's own tools name a mis-keyed argument instead of reading it as missing — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5734
+* Daemon reads a saved concurrency cap at the next admission check — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5736
 * Keep a restricted case's run notices off Slack and out of PagerDuty pages by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5737
-* Case page: an investigate run shows its own agent in the agents table by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5738
-* Console: start from the investigation agent instead of Fork; show the check's notes, who saved an agent, and try it on a case by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5740
-* MCP: build an operator agent end to end: starter, check, try, save the agent, save a skill by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5742
+* Case page: an investigate run shows its own agent in the agents table — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5738
+* Console: start from the investigation agent instead of Fork; show the check's notes, who saved an agent, and try it on a case — requested by @krmayankb (epic #5662) in https://github.com/Vigil-SOC/vigil/pull/5740
+* MCP: build an operator agent end to end: starter, check, try, save the agent, save a skill — requested by @krmayankb (epic #5662) in https://github.com/Vigil-SOC/vigil/pull/5742
 * MCP runner: limit its servers' egress to public addresses (GHSA-57g7-gg8c-94ph) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5743
-* A failed Elastic or OpenSearch search tells the agent why, instead of "Search failed" by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5744
-* Re-ask once with a correction when Ollama can't parse the reply as a tool call by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5745
-* Investigation row records when a failed run ended and what a running one is doing by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5746
-* Hunt and adjudication: a stop conclude would refuse goes back to the agent once by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5747
-* Overview and Triage default to a rolling Last 24h instead of the UTC day by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5748
+* A failed Elastic or OpenSearch search tells the agent why, instead of "Search failed" — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5744
+* Re-ask once with a correction when Ollama can't parse the reply as a tool call — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5745
+* Investigation row records when a failed run ended and what a running one is doing — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5746
+* Hunt and adjudication: a stop conclude would refuse goes back to the agent once — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5747
+* Overview and Triage default to a rolling Last 24h instead of the UTC day — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5748
 * Overview: a return visit shows the last read at once, then refreshes it by @G-r-ay in https://github.com/Vigil-SOC/vigil/pull/5741
 * medic-dockerproxy: limit reads to the proxy's own Compose project by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5749
-* Console: a step's mark is the worst of its calls, and the collapsed card says which (review fixes for #5750) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5754
-* Emission: take a tool call that is the answer, name one that is not, trace the mode by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5752
-* read_case_shell defaults case_id to the run's case by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5753
-* Re-review an open Case when a merged alert brings a new detection or a higher severity by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5755
-* Watch run: a step's mark reflects its own failed calls and commands by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5756
-* Watch-run steps show their model call's status; the ledger records each retry of it by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5757
-* Deployment Hardening on start.sh: state how start.sh passes Vigil's secrets by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5758
+* Console: a step's mark is the worst of its calls, and the collapsed card says which (review fixes for #5750) — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5754
+* Emission: take a tool call that is the answer, name one that is not, trace the mode — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5752
+* read_case_shell defaults case_id to the run's case — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5753
+* Re-review an open Case when a merged alert brings a new detection or a higher severity — requested by @sud03rs (epic #5688) in https://github.com/Vigil-SOC/vigil/pull/5755
+* Watch run: a step's mark reflects its own failed calls and commands — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5756
+* Watch-run steps show their model call's status; the ledger records each retry of it — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5757
+* Deployment Hardening on start.sh: state how start.sh passes Vigil's secrets — requested by @craig-dt (epic #5529) in https://github.com/Vigil-SOC/vigil/pull/5758
 * Agents' read-only backend tools run off the event loop by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/5760
 * feat(integrations): allow disabling and removing built-in integrations from config dialog by @johnvanlowe in https://github.com/Vigil-SOC/vigil/pull/5761
-* Deployment Hardening: the Compose MCP runner's exception includes the NET_ADMIN its egress filter needs by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5762
-* Each investigate workflow's agreement splits by stored step-score band on the Proof Report and Settings by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5783
-* An investigate workflow's priority cap holds a model's close, or a containment's release, on a case above it (#5770) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5784
-* Triage dismissals of medium and lower findings stand only on people's precedent for their kind (triage.dismiss_precedent) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5785
-* Alert routes for custom agents: stored, matched first in the daemon, turned on or widened only by a person by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5786
-* A workflow's priority cap is declared in INTENT.md beside its tier, floor and bar (#5771) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5787
-* Slash commands for custom agents: one server list of command names, and the agent's command in the console command bar by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5788
-* Elastic alerts and Vigil's own rule copies carry their rule's investigation guide on the finding by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5790
-* Intake opens one storm case per detection and hour past storm_threshold by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5791
-* An investigation accounts for its rule guide's questions in its conclusion; the kernel keeps only the answered ones that cite a result the run holds by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5792
-* Route preview and MCP tools for alert routes: what a route would have taken over the last N days by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5789
-* A redeploy no longer blanks open tabs: a missing lazy screen reloads once, then shows an error by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5794
-* The case page shows the rule guide with its alert and which of its questions the run answered by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5795
-* The step score gains a rule_guide factor under confidence.rule_guide, off unless switched on by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5796
-* Triage skips alerts past the storm threshold while AutoOps is on, and the ledger says why by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5797
-* A run bound to a capped workflow opens a case at no lower than its findings, and linking a higher finding raises it by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5798
-* Agent drawer: a custom agent's route, its preview, an On/Off switch and the critical opt-in by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5799
-* Delayed Defender alerts join the step whose activity they report by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5816
-* Limiter honours Retry-After from the SDK's Web Headers, capped at 60 s and cancelled on abort by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5817
-* Entity facts: a fact read marks its grant fields; Entra reads directory roles, one delegated scope per entry, and names the parts Graph refused by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5818
-* Settings adds, changes and removes a remote MCP source with no declared directory by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5819
-* A person applies the open site proposal from Settings with no declared directory by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5821
-* INTENT.md declares each outside tool's class and binding in a tools section by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5822
-* agentgateway: an in-repo MCP server that adds and removes one identity's Deny in the one AgentgatewayPolicy Vigil owns, with a Settings card, a Test that reads the setup, and docs proven on kind by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5824
-* A declared agent lists the grants it is sanctioned to hold; the agents read shows each agent's held grants and the differences by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5825
-* integrations/<id>.md declares a shipped integration's switch and non-secret fields by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5823
-* block_agent: stop one declared AI agent at agentgateway, resolved to its declared identities, undone with Unblock by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5826
-* After a hunt sights a declared agent, the Distil reads its grants and files each undeclared grant as one agent-grant Finding by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5827
-* One export writes the install's effective settings as a declared directory by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5828
-* Give agent-run-mitre_analyst 24 turns and a 26-call budget by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5837
-* Helm: Splunk's HEC key is read from the chart's Splunk Secret, not written into the StatefulSet by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5832
-* Helm: a restore point in the pre-upgrade hooks when backups are on by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5833
-* Survey records --release-list, Helm running image digests and the start.sh checkout commit by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5834
-* Deployment Hardening: score the release check from the release list in the survey by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5835
-* Declared roles and crown-jewel relations: parsed, read back, on Declared rows, and ranking by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5845
-* NetBox roles: Day 1 role check, dependency seen check, role site question, site agent drafts roles (#5840) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5851
-* detections: cap rule gaps per gaps run, per-technique raised keys, hunt-view parity by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5854
+* Deployment Hardening: the Compose MCP runner's exception includes the NET_ADMIN its egress filter needs — requested by @craig-dt (epic #5529) in https://github.com/Vigil-SOC/vigil/pull/5762
+* Each investigate workflow's agreement splits by stored step-score band on the Proof Report and Settings — requested by @epowell101 (epic #5766) in https://github.com/Vigil-SOC/vigil/pull/5783
+* An investigate workflow's priority cap holds a model's close, or a containment's release, on a case above it (#5770) — requested by @epowell101 (epic #5765) in https://github.com/Vigil-SOC/vigil/pull/5784
+* Triage dismissals of medium and lower findings stand only on people's precedent for their kind (triage.dismiss_precedent) — requested by @epowell101 (epic #5764) in https://github.com/Vigil-SOC/vigil/pull/5785
+* Alert routes for custom agents: stored, matched first in the daemon, turned on or widened only by a person — requested by @krmayankb (epic #5763) in https://github.com/Vigil-SOC/vigil/pull/5786
+* A workflow's priority cap is declared in INTENT.md beside its tier, floor and bar (#5771) — requested by @epowell101 (epic #5765) in https://github.com/Vigil-SOC/vigil/pull/5787
+* Slash commands for custom agents: one server list of command names, and the agent's command in the console command bar — requested by @krmayankb (epic #5763) in https://github.com/Vigil-SOC/vigil/pull/5788
+* Elastic alerts and Vigil's own rule copies carry their rule's investigation guide on the finding — requested by @epowell101 (epic #5767) in https://github.com/Vigil-SOC/vigil/pull/5790
+* Intake opens one storm case per detection and hour past storm_threshold — requested by @epowell101 (epic #5768) in https://github.com/Vigil-SOC/vigil/pull/5791
+* An investigation accounts for its rule guide's questions in its conclusion; the kernel keeps only the answered ones that cite a result the run holds — requested by @epowell101 (epic #5767) in https://github.com/Vigil-SOC/vigil/pull/5792
+* Route preview and MCP tools for alert routes: what a route would have taken over the last N days — requested by @krmayankb (epic #5763) in https://github.com/Vigil-SOC/vigil/pull/5789
+* A redeploy no longer blanks open tabs: a missing lazy screen reloads once, then shows an error — requested by @nestor-deeptempo in https://github.com/Vigil-SOC/vigil/pull/5794
+* The case page shows the rule guide with its alert and which of its questions the run answered — requested by @epowell101 (epic #5767) in https://github.com/Vigil-SOC/vigil/pull/5795
+* The step score gains a rule_guide factor under confidence.rule_guide, off unless switched on — requested by @epowell101 (epic #5767) in https://github.com/Vigil-SOC/vigil/pull/5796
+* Triage skips alerts past the storm threshold while AutoOps is on, and the ledger says why — requested by @epowell101 (epic #5768) in https://github.com/Vigil-SOC/vigil/pull/5797
+* A run bound to a capped workflow opens a case at no lower than its findings, and linking a higher finding raises it — requested by @epowell101 (epic #5765) in https://github.com/Vigil-SOC/vigil/pull/5798
+* Agent drawer: a custom agent's route, its preview, an On/Off switch and the critical opt-in — requested by @krmayankb (epic #5763) in https://github.com/Vigil-SOC/vigil/pull/5799
+* Delayed Defender alerts join the step whose activity they report — requested by @HunterX0R in https://github.com/Vigil-SOC/vigil/pull/5816
+* Limiter honours Retry-After from the SDK's Web Headers, capped at 60 s and cancelled on abort — requested by @HunterX0R in https://github.com/Vigil-SOC/vigil/pull/5817
+* Entity facts: a fact read marks its grant fields; Entra reads directory roles, one delegated scope per entry, and names the parts Graph refused — requested by @epowell101 (epic #5801) in https://github.com/Vigil-SOC/vigil/pull/5818
+* Settings adds, changes and removes a remote MCP source with no declared directory — requested by @epowell101 (epic #5802) in https://github.com/Vigil-SOC/vigil/pull/5819
+* A person applies the open site proposal from Settings with no declared directory — requested by @epowell101 (epic #5802) in https://github.com/Vigil-SOC/vigil/pull/5821
+* INTENT.md declares each outside tool's class and binding in a tools section — requested by @epowell101 (epic #5802) in https://github.com/Vigil-SOC/vigil/pull/5822
+* agentgateway: an in-repo MCP server that adds and removes one identity's Deny in the one AgentgatewayPolicy Vigil owns, with a Settings card, a Test that reads the setup, and docs proven on kind — requested by @epowell101 (epic #5800) in https://github.com/Vigil-SOC/vigil/pull/5824
+* A declared agent lists the grants it is sanctioned to hold; the agents read shows each agent's held grants and the differences — requested by @epowell101 (epic #5801) in https://github.com/Vigil-SOC/vigil/pull/5825
+* integrations/<id>.md declares a shipped integration's switch and non-secret fields — requested by @epowell101 (epic #5802) in https://github.com/Vigil-SOC/vigil/pull/5823
+* block_agent: stop one declared AI agent at agentgateway, resolved to its declared identities, undone with Unblock — requested by @epowell101 (epic #5800) in https://github.com/Vigil-SOC/vigil/pull/5826
+* After a hunt sights a declared agent, the Distil reads its grants and files each undeclared grant as one agent-grant Finding — requested by @epowell101 (epic #5801) in https://github.com/Vigil-SOC/vigil/pull/5827
+* One export writes the install's effective settings as a declared directory — requested by @epowell101 (epic #5802) in https://github.com/Vigil-SOC/vigil/pull/5828
+* Give agent-run-mitre_analyst 24 turns and a 26-call budget — requested by @HunterX0R in https://github.com/Vigil-SOC/vigil/pull/5837
+* Helm: Splunk's HEC key is read from the chart's Splunk Secret, not written into the StatefulSet — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5832
+* Helm: a restore point in the pre-upgrade hooks when backups are on — requested by @craig-dt (epic #5600) in https://github.com/Vigil-SOC/vigil/pull/5833
+* Survey records --release-list, Helm running image digests and the start.sh checkout commit — requested by @craig-dt (epic #5529) in https://github.com/Vigil-SOC/vigil/pull/5834
+* Deployment Hardening: score the release check from the release list in the survey — requested by @craig-dt (epic #5529) in https://github.com/Vigil-SOC/vigil/pull/5835
+* Declared roles and crown-jewel relations: parsed, read back, on Declared rows, and ranking — requested by @epowell101 (epic #5838) in https://github.com/Vigil-SOC/vigil/pull/5845
+* NetBox roles: Day 1 role check, dependency seen check, role site question, site agent drafts roles (#5840) — requested by @epowell101 (epic #5838) in https://github.com/Vigil-SOC/vigil/pull/5851
+* detections: cap rule gaps per gaps run, per-technique raised keys, hunt-view parity — requested by @HunterX0R in https://github.com/Vigil-SOC/vigil/pull/5854
 * Dependabot: land 8 bumps with a regenerated requirements.lock by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5875
-* Lead list: decoy entries with their own readers; decoy proposals and restricted starts hunt the reader by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5879
+* Lead list: decoy entries with their own readers; decoy proposals and restricted starts hunt the reader — requested by @epowell101 (epic #5863) in https://github.com/Vigil-SOC/vigil/pull/5879
 * InternetData integration: IP lookups with an optional key (review fixes for #5880) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5881
-* Daemon: decoy leads start quiet hunts on restricted Cases, join and repeat per kind, and say why a lead started nothing by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5882
-* Lead list: per-entry yield, read as the caller (#5874) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5883
-* http-push: a declared push source maps a tool's own JSON to a finding on the daemon, with its own health record by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5884
-* Helm: restore from a restore point with Vigil's own restore, and the docs for all of it by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5843
-* Comment mentions and new-comment notices go to the bell by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5844
-* Medic nightly: fix the Viewer revocation survival check (sign-out step and gateway wait) by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5848
-* The intake-surge and four run notices go to the people they are for by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5850
-* Docs: what Medic reads, keeps and sends; stop citing documents outside the repo by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5888
-* Compose: Grafana refuses to start on an empty GRAFANA_PASSWORD; document Grafana's login by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5890
-* docs: HTTP push sources, with Canarytokens and HoneyMCP worked examples run against Vigil by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5885
+* Daemon: decoy leads start quiet hunts on restricted Cases, join and repeat per kind, and say why a lead started nothing — requested by @epowell101 (epic #5863) in https://github.com/Vigil-SOC/vigil/pull/5882
+* Lead list: per-entry yield, read as the caller (#5874) — requested by @epowell101 (epic #5863) in https://github.com/Vigil-SOC/vigil/pull/5883
+* http-push: a declared push source maps a tool's own JSON to a finding on the daemon, with its own health record — requested by @epowell101 (epic #5876) in https://github.com/Vigil-SOC/vigil/pull/5884
+* Helm: restore from a restore point with Vigil's own restore, and the docs for all of it — requested by @craig-dt (epic #5600) in https://github.com/Vigil-SOC/vigil/pull/5843
+* Comment mentions and new-comment notices go to the bell — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5844
+* Medic nightly: fix the Viewer revocation survival check (sign-out step and gateway wait) — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5848
+* The intake-surge and four run notices go to the people they are for — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5850
+* Docs: what Medic reads, keeps and sends; stop citing documents outside the repo — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5888
+* Compose: Grafana refuses to start on an empty GRAFANA_PASSWORD; document Grafana's login — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5890
+* docs: HTTP push sources, with Canarytokens and HoneyMCP worked examples run against Vigil — requested by @epowell101 (epic #5876) in https://github.com/Vigil-SOC/vigil/pull/5885
 * Hybrid Analysis: call hybrid-analysis.com and search hashes with GET by @G-r-ay in https://github.com/Vigil-SOC/vigil/pull/5625
-* Compose: no container gets a database password in its environment by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5898
-* Google SecOps: a service-account key on the Settings card reaches the server as a credential file by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5901
-* Medic nightly flood: count the whole-second admit windows a flood is read across by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5891
-* LLM queue: store jobs and results as JSON, not pickle by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5895
-* Redis runs as the image's redis user in Compose, desktop and Helm by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5896
-* Restore: keep the erasure list that is live when the restore starts by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5897
+* Compose: no container gets a database password in its environment — requested by @craig-dt (epic #5858) in https://github.com/Vigil-SOC/vigil/pull/5898
+* Google SecOps: a service-account key on the Settings card reaches the server as a credential file — requested by @G-r-ay (epic #5537) in https://github.com/Vigil-SOC/vigil/pull/5901
+* Medic nightly flood: count the whole-second admit windows a flood is read across — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5891
+* LLM queue: store jobs and results as JSON, not pickle — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5895
+* Redis runs as the image's redis user in Compose, desktop and Helm — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5896
+* Restore: keep the erasure list that is live when the restore starts — requested by @craig-dt (epic #5600) in https://github.com/Vigil-SOC/vigil/pull/5897
 * Run reads take findings.read and cases.read by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5907
-* Helm backups nightly: a live kind suite for the snapshot, the restore point, the refusals and the restore by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5911
+* Helm backups nightly: a live kind suite for the snapshot, the restore point, the refusals and the restore — requested by @craig-dt (epic #5600) in https://github.com/Vigil-SOC/vigil/pull/5911
 * Splunk and Elastic search tools: read-only SPL allow-list, no system indices by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5919
 * Analytics: count affected entities in the database (review fixes for #5922) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5931
-* Compose Grafana: anonymous access off by default, GRAFANA_ANONYMOUS_ENABLED opts in by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5912
-* Release: latest, stable and the Latest badge stay on the highest vX.Y.Z tag by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5930
-* Compose Kafka: soc-daemon reaches the bundled broker by default; backend shows its Kafka settings by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5933
-* Python model calls: one record per call, written by the router; ClaudeService fallback removed by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5920
-* Database passwords live in owner-only files in the State Directory; .env and launched processes hold none by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5932
-* Watch run lists every model call of a run, every role's, and opens the site's trace viewer by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5938
-* Compose Kafka: the bundled broker requires a login on every listener by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5937
-* start.sh backup/restore: run backup-pre-upgrade as the one-shot's user by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5942
-* Deployment Hardening: privilege fixes that take effect for bundled Postgres/Redis and the root init containers by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5945
-* Agent layer: mask every part of a model call's input from one credential list by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5946
-* Settings › AI models › Spend: every model call, by model and by caller, with failures and request time over time by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5943
+* Compose Grafana: anonymous access off by default, GRAFANA_ANONYMOUS_ENABLED opts in — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5912
+* Release: latest, stable and the Latest badge stay on the highest vX.Y.Z tag — requested by @nestor-deeptempo in https://github.com/Vigil-SOC/vigil/pull/5930
+* Compose Kafka: soc-daemon reaches the bundled broker by default; backend shows its Kafka settings — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5933
+* Python model calls: one record per call, written by the router; ClaudeService fallback removed — requested by @craig-dt (epic #5902) in https://github.com/Vigil-SOC/vigil/pull/5920
+* Database passwords live in owner-only files in the State Directory; .env and launched processes hold none — requested by @craig-dt (epic #5858) in https://github.com/Vigil-SOC/vigil/pull/5932
+* Watch run lists every model call of a run, every role's, and opens the site's trace viewer — requested by @craig-dt (epic #5902) in https://github.com/Vigil-SOC/vigil/pull/5938
+* Compose Kafka: the bundled broker requires a login on every listener — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5937
+* start.sh backup/restore: run backup-pre-upgrade as the one-shot's user — requested by @craig-dt (epic #5858) in https://github.com/Vigil-SOC/vigil/pull/5942
+* Deployment Hardening: privilege fixes that take effect for bundled Postgres/Redis and the root init containers — requested by @craig-dt (epic #5529) in https://github.com/Vigil-SOC/vigil/pull/5945
+* Agent layer: mask every part of a model call's input from one credential list — requested by @craig-dt (epic #5889) in https://github.com/Vigil-SOC/vigil/pull/5946
+* Settings › AI models › Spend: every model call, by model and by caller, with failures and request time over time — requested by @craig-dt (epic #5902) in https://github.com/Vigil-SOC/vigil/pull/5943
 * Security Lake tool: collect only this server's queries; withheld regions return nothing query-shaped by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5952
-* Erasure: rewrite the append-only detection actors through a definer function, not a raw UPDATE by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5954
-* Triage queue: "What triage decided" lists every model call triage made for the alert by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5957
-* feat(kev): Vigil's dated copy of CISA's KEV catalog: shipped file, upload, return to shipped, opt-in daily download, staleness notice by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5958
-* Day 1 Report: Known-exploited vulnerabilities module reads Wazuh 4.x into a kept-current store by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5960
-* Day 1 Report: the per-entry KEV list and its host names, read when viewed under findings.read by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5961
-* Triage and run start show an alert's hosts' KEV entries beside entity facts by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5962
-* KEV refresh reads CrowdStrike Spotlight and Defender vulnerability management, filtered to Vigil's copy by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5963
-* Claude Code plugin: /vigil-soc:build builds a new custom agent over Vigil's MCP tools by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5964
-* Backups, the support bundle, Survey, Hardening and Medic know the database password files by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5949
-* Helm backups and erasure nightlies: storage that stays mounted, temporary pieces out by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5953
-* Agent layer: a failed call's ref no longer counts as a citation by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5955
-* Python model paths: mask prompts from the shared credential list before they are queued or dispatched by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5956
-* The agent is told how many turns it has left; the conclude ask and a capped emission fit the budget by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5966
-* Agent builder backend: drafting as changes to a base, preview of an unsaved agent, save with base and stale-edit refusal by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5968
-* Deployment Hardening: score the host's secret files on Compose, and redis_password on every shape by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5969
-* Triage keeps the masked prompt of each call for 30 days and shows it on the alert by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5970
-* Console agent builder: one step-by-step builder replaces the agent drawer, with drafting, same-or-differs marks, check and save, and /build by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5974
-* Investigation replay: each replayed call is recorded and counted on Spend by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5971
-* Watch run: a model row opens what the model was given by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5972
-* Console agent builder: Route step edits and previews rules before save; Try compares with investigate and the case's verdict by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5976
-* Deployment Hardening counts a database password left in a .env, and its fix says how to move it to its file by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5977
-* Custom agent versions: every save keeps its exact file, runs record the version they ran, and the API and MCP list and read versions by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5979
-* MCP save_agent takes the stale-save token, and /vigil-soc:build can edit a saved agent by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5980
-* Console agent builder: a saved agent's versions, compared field by field, with Roll back by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5985
+* Erasure: rewrite the append-only detection actors through a definer function, not a raw UPDATE — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5954
+* Triage queue: "What triage decided" lists every model call triage made for the alert — requested by @craig-dt (epic #5902) in https://github.com/Vigil-SOC/vigil/pull/5957
+* feat(kev): Vigil's dated copy of CISA's KEV catalog: shipped file, upload, return to shipped, opt-in daily download, staleness notice — requested by @craig-dt (epic #5908) in https://github.com/Vigil-SOC/vigil/pull/5958
+* Day 1 Report: Known-exploited vulnerabilities module reads Wazuh 4.x into a kept-current store — requested by @craig-dt (epic #5908) in https://github.com/Vigil-SOC/vigil/pull/5960
+* Day 1 Report: the per-entry KEV list and its host names, read when viewed under findings.read — requested by @craig-dt (epic #5908) in https://github.com/Vigil-SOC/vigil/pull/5961
+* Triage and run start show an alert's hosts' KEV entries beside entity facts — requested by @craig-dt (epic #5908) in https://github.com/Vigil-SOC/vigil/pull/5962
+* KEV refresh reads CrowdStrike Spotlight and Defender vulnerability management, filtered to Vigil's copy — requested by @craig-dt (epic #5908) in https://github.com/Vigil-SOC/vigil/pull/5963
+* Claude Code plugin: /vigil-soc:build builds a new custom agent over Vigil's MCP tools — requested by @krmayankb in https://github.com/Vigil-SOC/vigil/pull/5964
+* Backups, the support bundle, Survey, Hardening and Medic know the database password files — requested by @craig-dt (epic #5858) in https://github.com/Vigil-SOC/vigil/pull/5949
+* Helm backups and erasure nightlies: storage that stays mounted, temporary pieces out — requested by @craig-dt (epic #5600) in https://github.com/Vigil-SOC/vigil/pull/5953
+* Agent layer: a failed call's ref no longer counts as a citation — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5955
+* Python model paths: mask prompts from the shared credential list before they are queued or dispatched — requested by @craig-dt (epic #5889) in https://github.com/Vigil-SOC/vigil/pull/5956
+* The agent is told how many turns it has left; the conclude ask and a capped emission fit the budget — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5966
+* Agent builder backend: drafting as changes to a base, preview of an unsaved agent, save with base and stale-edit refusal — requested by @krmayankb (epic #5921) in https://github.com/Vigil-SOC/vigil/pull/5968
+* Deployment Hardening: score the host's secret files on Compose, and redis_password on every shape — requested by @craig-dt (epic #5529) in https://github.com/Vigil-SOC/vigil/pull/5969
+* Triage keeps the masked prompt of each call for 30 days and shows it on the alert — requested by @craig-dt (epic #5902) in https://github.com/Vigil-SOC/vigil/pull/5970
+* Console agent builder: one step-by-step builder replaces the agent drawer, with drafting, same-or-differs marks, check and save, and /build — requested by @krmayankb (epic #5921) in https://github.com/Vigil-SOC/vigil/pull/5974
+* Investigation replay: each replayed call is recorded and counted on Spend — requested by @craig-dt (epic #5902) in https://github.com/Vigil-SOC/vigil/pull/5971
+* Watch run: a model row opens what the model was given — requested by @craig-dt (epic #5902) in https://github.com/Vigil-SOC/vigil/pull/5972
+* Console agent builder: Route step edits and previews rules before save; Try compares with investigate and the case's verdict — requested by @krmayankb (epic #5921) in https://github.com/Vigil-SOC/vigil/pull/5976
+* Deployment Hardening counts a database password left in a .env, and its fix says how to move it to its file — requested by @craig-dt (epic #5858) in https://github.com/Vigil-SOC/vigil/pull/5977
+* Custom agent versions: every save keeps its exact file, runs record the version they ran, and the API and MCP list and read versions — requested by @krmayankb (epic #5934) in https://github.com/Vigil-SOC/vigil/pull/5979
+* MCP save_agent takes the stale-save token, and /vigil-soc:build can edit a saved agent — requested by @krmayankb (epic #5934) in https://github.com/Vigil-SOC/vigil/pull/5980
+* Console agent builder: a saved agent's versions, compared field by field, with Roll back — requested by @krmayankb (epic #5934) in https://github.com/Vigil-SOC/vigil/pull/5985
 * fix: gate unattended direct acts, confine restore paths, revoke tokens on password change (review fixes for #5978) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5988
 
 ## New Contributors
