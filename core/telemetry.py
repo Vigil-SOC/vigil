@@ -377,12 +377,14 @@ def record_llm_call(
     cache_creation_tokens: int = 0,
     duration_s: float,
     cost_usd: Optional[float],
+    outcome: str = "ok",
 ) -> None:
     """
-    Record one completed LLM call on the four GenAI instruments.
+    Record one LLM call, failed or not, on the four GenAI instruments.
 
-    Attributes are limited to ``model`` / ``provider`` (plus ``token_type`` on
-    the token counter) — never prompt or response content. Runs on the
+    Attributes are limited to ``model`` / ``provider`` / ``outcome`` (``ok``,
+    ``failed``, ``stopped``; plus ``token_type`` on the token counter) — never
+    prompt or response content. Runs on the
     request path, so it swallows every exception; it is a no-op when OTEL is
     disabled. An unpriced call (``cost_usd is None``) is still counted, but
     adds nothing to the cost instrument rather than a guessed $0.
@@ -399,7 +401,11 @@ def record_llm_call(
         }
         duration = max(float(duration_s or 0.0), 0.0)
         cost = None if cost_usd is None else max(float(cost_usd), 0.0)
-        attrs = {"model": model or "unknown", "provider": provider or "unknown"}
+        attrs = {
+            "model": model or "unknown",
+            "provider": provider or "unknown",
+            "outcome": outcome,
+        }
 
         metrics = _genai_metrics
         if metrics is None:

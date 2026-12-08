@@ -372,7 +372,6 @@ class FindingProcessor:
 
         # Services (lazy loaded)
         self._data_service = None
-        self._claude_service = None
         self._enrichment_services = {}
         self._sandbox_submitter = None
         # Built on the first store and reused: its constructor health-checks
@@ -1088,7 +1087,7 @@ class FindingProcessor:
             # started the call; a started one is still answering. This bound
             # is for a stuck Redis connection.
             response, error = await asyncio.wait_for(
-                self._get_ai_triage(prompt),
+                self._get_ai_triage(prompt, finding.get("finding_id")),
                 timeout=self.config.triage_timeout + JOB_TIMEOUT,
             )
 
@@ -1096,7 +1095,7 @@ class FindingProcessor:
                 errors = _citation_errors(response, shown)
                 if errors:
                     response, errors = await self._retry_citations(
-                        shown, prompt, response, errors
+                        shown, prompt, response, errors, finding.get("finding_id")
                     )
                 # Parse and apply AI assessment
                 finding = self._apply_triage_result(finding, response)
@@ -1130,7 +1129,12 @@ class FindingProcessor:
         return finding
 
     async def _retry_citations(
-        self, shown: Dict[str, str], prompt: str, response: str, errors: List[str]
+        self,
+        shown: Dict[str, str],
+        prompt: str,
+        response: str,
+        errors: List[str],
+        finding_id: Optional[str] = None,
     ) -> Tuple[str, List[str]]:
         """Ask once more with what was wrong. The answer, and what is still
         wrong with it; a retry that fails to answer in the line format keeps the
@@ -1140,7 +1144,7 @@ class FindingProcessor:
         )
         try:
             again, _ = await asyncio.wait_for(
-                self._get_ai_triage(retry),
+                self._get_ai_triage(retry, finding_id),
                 timeout=self.config.triage_timeout + JOB_TIMEOUT,
             )
         except asyncio.TimeoutError:
@@ -1240,7 +1244,9 @@ REASONING: one sentence summing up the verdict
             provider, model, component_fallback("triage"), "triage"
         )
 
-    async def _get_ai_triage(self, prompt: str) -> Tuple[Optional[str], Optional[str]]:
+    async def _get_ai_triage(
+        self, prompt: str, finding_id: Optional[str] = None
+    ) -> Tuple[Optional[str], Optional[str]]:
         """Get AI triage response via the LLM queue.
 
         Returns ``(content, error)``: exactly one is set. Errors are returned
@@ -1268,6 +1274,8 @@ REASONING: one sentence summing up the verdict
                 model=model,
                 timeout=self.config.triage_timeout,
                 max_tokens=TRIAGE_MAX_TOKENS,
+                caller="triage",
+                served=f"finding:{finding_id}" if finding_id else None,
             )
         except asyncio.TimeoutError:
             raise  # _triage_finding reports it against DAEMON_TRIAGE_TIMEOUT

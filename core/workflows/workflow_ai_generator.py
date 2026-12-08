@@ -57,6 +57,7 @@ class WorkflowAIGenerator:
                 message=user_prompt,
                 system_prompt=system_prompt,
                 max_tokens=4096,
+                caller="workflow_generator",
             )
         except NoProviderConfigured as e:
             return {"success": False, "draft": None, "error": str(e), "raw": ""}

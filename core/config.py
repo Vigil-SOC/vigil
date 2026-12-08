@@ -293,7 +293,6 @@ class Settings(BaseSettings):
     # Where the agent worker listens. Two calls go this way rather than through
     # the queue: a chat turn, which is synchronous, and a run's projection.
     agent_url: str = "http://localhost:6989"
-    anthropic_base_url: str = ""
     ollama_url: str = "http://localhost:11434"
     default_model: str = "claude-sonnet-4-6"
     ollama_extra_tool_models: str = ""

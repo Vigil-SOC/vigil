@@ -68,6 +68,7 @@ class AgentAIGenerator:
                 ),
                 system_prompt=await asyncio.to_thread(self._build_system_prompt),
                 max_tokens=4096,
+                caller="agent_generator",
             )
         except NoProviderConfigured as e:
             return _failed(str(e))

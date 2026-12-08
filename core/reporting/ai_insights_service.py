@@ -12,9 +12,8 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
-from core.llm.defaults import DEFAULT_MODEL
 from core.time import utcnow
 
 logger = logging.getLogger(__name__)
@@ -31,8 +30,6 @@ class AIInsightsService:
     """Service for generating AI-powered insights from SOC data."""
 
     def __init__(self):
-        self.model = DEFAULT_MODEL
-
         # In-memory cache of insights keyed by time_range.
         # Each entry: {"insights": List[Dict], "generated_at": datetime, "generating": bool}
         # A module-level singleton of this service is instantiated in
@@ -205,21 +202,14 @@ Provide ONLY the JSON array, no other text."""
 
     async def _call_claude(self, context: str) -> str:
         """Call the model assigned to ``reporting`` via the LLM queue for
-        global rate limiting.
-
-        Without a provider_id the worker takes the Anthropic SDK path, so an
-        Ollama- or OpenAI-only install fell back to rule-based insights."""
+        global rate limiting. With no assignment, the default provider and its
+        model, as triage resolves them; with no provider at all it raises and
+        the rule-based insights take over."""
         try:
             from core.llm.gateway.gateway import get_llm_gateway
-            from core.llm.target import resolve_dispatch
 
-            # The assignment lookup reads the database: keep it off the loop.
-            resolved = await asyncio.to_thread(resolve_dispatch, COMPONENT)
-            provider_id, model = (
-                (resolved[0].provider_id, resolved[1])
-                if resolved is not None
-                else (None, self.model)
-            )
+            # The lookups read the database: keep them off the loop.
+            provider_id, model = await asyncio.to_thread(_resolve_target)
             gateway = await get_llm_gateway()
             result = await gateway.submit(
                 prompt=context,
@@ -227,6 +217,7 @@ Provide ONLY the JSON array, no other text."""
                 max_tokens=2000,
                 temperature=0.3,
                 provider_id=provider_id,
+                caller="ai_insights",
             )
             if result is None:
                 raise ValueError("Empty response from LLM queue")
@@ -360,3 +351,16 @@ Provide ONLY the JSON array, no other text."""
                 }
             ]
         )
+
+
+def _resolve_target() -> Tuple[str, str]:
+    """(provider_id, model) for ``reporting``, else the default provider's own."""
+    from core.llm.target import model_for, provider_for, resolve_dispatch
+
+    resolved = resolve_dispatch(COMPONENT)
+    if resolved is not None:
+        return resolved[0].provider_id, resolved[1]
+    provider = provider_for(None)
+    if provider is None:
+        raise RuntimeError("no LLM provider is configured")
+    return provider.provider_id, model_for(provider, None, None, COMPONENT)

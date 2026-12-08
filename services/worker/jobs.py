@@ -2,6 +2,7 @@
 # passes the rate-limiter semaphore, so concurrent callers cannot exceed the cap.
 
 import asyncio
+import contextlib
 import logging
 import socket
 from typing import Any, Dict, Optional
@@ -36,154 +37,117 @@ async def llm_call(
     temperature: Optional[float],
     traceparent: str = "",
     provider_id: Optional[str] = None,
+    caller: str = "gateway",
+    served: Optional[str] = None,
 ) -> Dict[str, Any]:
-    # One stateless completion. provider_id=None keeps the pre-#88
-    # ClaudeService.chat() path exactly.
-    in_flight: asyncio.Semaphore = ctx["in_flight"]
-    claude_service = ctx["claude_service"]
-
-    # Restore parent span context propagated across the ARQ/Redis boundary
+    # One stateless completion through LLMRouter.dispatch, which writes the
+    # call's llm_interaction_logs row. Failures come back as an error dict.
+    worker_span = None
     try:
         from opentelemetry.trace import SpanKind
 
         from core.telemetry import extract_traceparent, get_tracer
 
         parent_ctx = extract_traceparent({"traceparent": traceparent})
-        _tracer = get_tracer("vigil.services.worker.jobs")
-        worker_span = _tracer.start_span(
-            "llm_worker.execute",
-            context=parent_ctx,
-            kind=SpanKind.CONSUMER,
+        worker_span = get_tracer("vigil.services.worker.jobs").start_span(
+            "llm_worker.execute", context=parent_ctx, kind=SpanKind.CONSUMER
         )
-        worker_span.set_attribute("gen_ai.system", "anthropic")
         worker_span.set_attribute("gen_ai.request.model", model)
     except Exception:
         worker_span = None
 
+    from core.llm.router.router import end_span
+
+    error: Optional[str] = None
     try:
-        # Multi-provider routing (GH #88): if a non-default provider_id is set
-        # and the router wants the Bifrost path, dispatch there instead of
-        # hitting ClaudeService directly. provider_id=None preserves the
-        # pre-#88 Anthropic-SDK path exactly.
-        result = await _maybe_dispatch_via_router(
-            ctx,
-            provider_id=provider_id,
-            prompt=prompt,
-            model=model,
-            max_tokens=max_tokens,
-            temperature=temperature,
-        )
-        if result is None:
-            await in_flight.acquire()
-            try:
-                response = await asyncio.to_thread(
-                    claude_service.chat,
-                    message=prompt,
-                    model=model,
-                    max_tokens=max_tokens,
-                )
-            finally:
-                in_flight.release()
-            if response is not None:
-                result = {"content": response, "type": "text"}
-            else:
-                # ClaudeService.chat returns None when no API key is configured.
-                logger.error(
-                    "llm_call failed (returning error dict): Empty response "
-                    "(model=%s; ClaudeService returned None - is an API key configured?)",
-                    model,
-                )
-                result = {"content": "", "type": "error", "error": "Empty response"}
-
+        spec = _provider_spec(ctx, provider_id)
+        if isinstance(spec, str):
+            error = spec
+            return {"content": "", "type": "error", "error": error}
+        scope = contextlib.nullcontext()
         if worker_span is not None:
-            try:
-                worker_span.end()
-            except Exception:
-                pass
+            from opentelemetry import trace
 
-        return result
-
+            worker_span.set_attribute("gen_ai.system", spec.provider_type)
+            # Current for the dispatch, so the router doesn't open a second span.
+            scope = trace.use_span(worker_span, end_on_exit=False)
+        with scope:
+            return await _dispatch(
+                ctx, spec, prompt, model, max_tokens, temperature, caller, served
+            )
     except BudgetExceeded as exc:
-        if worker_span is not None:
-            try:
-                worker_span.end()
-            except Exception:
-                pass
         report_outage(
             logger,
             f"llm-budget-{exc.tier}",
             "LLM budget spent (%s tier); AI calls are refused until it resets",
             exc.tier,
         )
-        return {
-            "content": "",
-            "type": "error",
-            "error": f"{type(exc).__name__}: {exc}",
-        }
+        error = f"{type(exc).__name__}: {exc}"
+        return {"content": "", "type": "error", "error": error}
+    except asyncio.CancelledError:
+        error = "cancelled (job timeout)"
+        raise
     except Exception as exc:
-        if worker_span is not None:
-            try:
-                worker_span.end()
-            except Exception:
-                pass
-        error_msg = f"{type(exc).__name__}: {exc}"
+        error = f"{type(exc).__name__}: {exc}"
         logger.error(
             "llm_call failed (returning error dict): %s",
-            error_msg,
+            error,
             exc_info=True,
         )
-        return {"content": "", "type": "error", "error": error_msg}
+        return {"content": "", "type": "error", "error": error}
+    finally:
+        end_span(worker_span, error)
 
 
-async def _maybe_dispatch_via_router(
+def _provider_spec(ctx: Dict[str, Any], provider_id: Optional[str]):
+    """The provider to dispatch to, or the reason the call can't be made.
+
+    There is no fallback: a job naming no provider, or one that is gone or
+    inactive, fails with that reason."""
+    if ctx.get("llm_router") is None:
+        return "LLM router is not initialized in the worker"
+    spec = None
+    if provider_id:
+        from core.llm.router.router import get_provider_spec
+
+        try:
+            spec = get_provider_spec(provider_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to resolve provider %s: %s", provider_id, exc)
+            return f"provider {provider_id} could not be read: {exc}"
+    if spec is None:
+        # Medic's llm.model-substituted rule watches this line.
+        logger.warning(
+            "llm_call refused: provider %s is missing or inactive", provider_id
+        )
+        return f"provider {provider_id} is missing or inactive"
+    return spec
+
+
+async def _dispatch(
     ctx: Dict[str, Any],
-    *,
-    provider_id: Optional[str],
+    spec,
     prompt: str,
     model: str,
     max_tokens: int,
     temperature: Optional[float],
-) -> Optional[Dict[str, Any]]:
-    # Returns None when the caller should fall back to ClaudeService. Everything
-    # reaches Bifrost either way; the fallback just keeps ClaudeService's tool loop.
-    if provider_id is None:
-        return None
-
-    router = ctx.get("llm_router")
-    if router is None:
-        logger.debug("llm_router not initialized; falling back to ClaudeService")
-        return None
-
-    try:
-        from core.llm.router.router import get_provider_spec
-
-        spec = get_provider_spec(provider_id)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Failed to resolve provider %s: %s", provider_id, exc)
-        return None
-
-    if spec is None:
-        logger.warning(
-            "Provider %s not found; falling back to ClaudeService", provider_id
-        )
-        return None
-
-    # The fallback this used to take was ClaudeService's tool loop, context
-    # reduction and session management. None of the three exist (#629, #631,
-    # #632), so every provider dispatches the one way.
+    caller: str,
+    served: Optional[str],
+) -> Dict[str, Any]:
     in_flight: asyncio.Semaphore = ctx["in_flight"]
     await in_flight.acquire()
     try:
-        result = await router.dispatch(
+        result = await ctx["llm_router"].dispatch(
             provider=spec,
             messages=[{"role": "user", "content": prompt}],
             model=model,
             max_tokens=max_tokens,
             temperature=temperature,
+            caller=caller,
+            served=served,
         )
     finally:
         in_flight.release()
-    # A ClaudeService fallback returns earlier and must not clear these.
     for tier in _BUDGET_TIERS:
         report_recovered(
             logger,
@@ -219,10 +183,6 @@ async def on_startup(ctx: Dict[str, Any]):
             _db_err,
         )
 
-    from core.llm.harness.claude import ClaudeService
-
-    claude_service = ClaudeService()
-    ctx["claude_service"] = claude_service
     # This process prices every call it makes, from its own copy of the
     # gateway's rates; without it each one would record as unpriced.
     await refresh_gateway_rates()
@@ -231,9 +191,8 @@ async def on_startup(ctx: Dict[str, Any]):
     # how a client answers its refusals is core.llm.gateway_retry's.
     ctx["in_flight"] = asyncio.Semaphore(MAX_CONCURRENT_LLM_CALLS)
 
-    # Multi-provider routing (GH #88). Router is optional: if construction
-    # fails (e.g. openai not installed), worker continues in Anthropic-only
-    # mode and provider_id kwargs are silently ignored.
+    # Every call goes through the router; without it each job fails with that
+    # reason rather than the worker refusing to start.
     try:
         from core.llm.router.router import LLMRouter
 

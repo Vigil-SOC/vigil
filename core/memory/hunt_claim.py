@@ -127,6 +127,7 @@ async def model_claim(report: str) -> Optional[str]:
             ],
             max_tokens=MODEL_MAX_TOKENS,
             effort=resolve_effort(COMPONENT),
+            caller="hunt_claim",
         )
     except Exception as exc:  # noqa: BLE001 -- the template is the fallback
         logger.warning("writing a hunt claim with %s failed: %s", model, exc)

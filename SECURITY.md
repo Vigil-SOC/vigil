@@ -98,7 +98,7 @@ A report we can reproduce is a report we can fix in days instead of weeks:
   privilege escalation, SSRF via an integration, prompt injection into an agent
   with tool access, etc.).
 - **Affected component** — path and, ideally, line: `services/api/`,
-  `core/llm/harness/`, an MCP server under `core/integrations/<vendor>/`,
+  `core/llm/`, an MCP server under `core/integrations/<vendor>/`,
   `clients/web/`, an `infra/database/init/` migration, the Helm chart.
 - **Version** — release tag, commit SHA, or image digest.
 - **Reproduction** — minimal steps, a request/response pair, a curl invocation,

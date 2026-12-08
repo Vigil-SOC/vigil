@@ -48,8 +48,7 @@ def build_thinking_kwargs(model: str, budget: Optional[int]) -> Dict[str, Any]:
     """Build the messages.create/stream kwargs that enable extended thinking.
 
     Two model families need different shapes, and the Bifrost gateway that all
-    Anthropic traffic routes through (``core/llm/providers/clients.py``) constrains
-    what we can send:
+    Anthropic traffic routes through constrains what we can send:
 
     * **Adaptive-only models** (Opus 4.7/4.8, Fable 5, Mythos) reject
       ``thinking={"type": "enabled", "budget_tokens": N}`` with a 400. They want

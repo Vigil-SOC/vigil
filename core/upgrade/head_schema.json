@@ -3846,6 +3846,11 @@
   "nullable": true,
   "type": "character varying(60)"
  },
+ "column llm_interaction_logs.attempts": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
  "column llm_interaction_logs.cache_creation_tokens": {
   "default": null,
   "nullable": false,
@@ -3865,6 +3870,11 @@
   "default": null,
   "nullable": true,
   "type": "double precision"
+ },
+ "column llm_interaction_logs.caller": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
  },
  "column llm_interaction_logs.cost_usd": {
   "default": null,
@@ -3916,6 +3926,11 @@
   "nullable": false,
   "type": "character varying(80)"
  },
+ "column llm_interaction_logs.outcome": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
  "column llm_interaction_logs.output_cost_per_token": {
   "default": null,
   "nullable": true,
@@ -3925,6 +3940,11 @@
   "default": null,
   "nullable": false,
   "type": "integer"
+ },
+ "column llm_interaction_logs.provider_type": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
  },
  "column llm_interaction_logs.rates_fetched_at": {
   "default": null,
@@ -3937,6 +3957,11 @@
   "type": "jsonb"
  },
  "column llm_interaction_logs.response_content": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column llm_interaction_logs.served": {
   "default": null,
   "nullable": true,
   "type": "text"
@@ -3980,6 +4005,11 @@
   "default": null,
   "nullable": false,
   "type": "jsonb"
+ },
+ "column llm_interaction_logs.usage_reported": {
+  "default": null,
+  "nullable": true,
+  "type": "boolean"
  },
  "column llm_interaction_logs.virtual_key_id": {
   "default": null,
@@ -6200,8 +6230,10 @@
  "index idx_investigation_workflow_id": "CREATE INDEX idx_investigation_workflow_id ON public.investigations USING btree (workflow_id)",
  "index idx_ip_exclusions_created_at": "CREATE INDEX idx_ip_exclusions_created_at ON public.ip_exclusions USING btree (created_at DESC)",
  "index idx_llm_interaction_agent": "CREATE INDEX idx_llm_interaction_agent ON public.llm_interaction_logs USING btree (agent_id)",
+ "index idx_llm_interaction_caller": "CREATE INDEX idx_llm_interaction_caller ON public.llm_interaction_logs USING btree (caller, created_at)",
  "index idx_llm_interaction_created": "CREATE INDEX idx_llm_interaction_created ON public.llm_interaction_logs USING btree (created_at)",
  "index idx_llm_interaction_investigation": "CREATE INDEX idx_llm_interaction_investigation ON public.llm_interaction_logs USING btree (investigation_id)",
+ "index idx_llm_interaction_served": "CREATE INDEX idx_llm_interaction_served ON public.llm_interaction_logs USING btree (served)",
  "index idx_llm_interaction_session": "CREATE INDEX idx_llm_interaction_session ON public.llm_interaction_logs USING btree (session_id)",
  "index idx_llm_interaction_vk": "CREATE INDEX idx_llm_interaction_vk ON public.llm_interaction_logs USING btree (virtual_key_id, created_at)",
  "index idx_llm_provider_active": "CREATE INDEX idx_llm_provider_active ON public.llm_provider_configs USING btree (is_active)",
