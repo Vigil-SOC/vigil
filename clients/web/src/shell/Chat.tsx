@@ -320,7 +320,9 @@ export default function Chat({
     commit: (width: number | null) => void
   }
 }) {
-  const userId = useAuth().user?.user_id ?? null
+  const auth = useAuth()
+  const userId = auth.user?.user_id ?? null
+  const canBuild = auth.hasPermission('automation.write')
   const [messages, setMessages] = useState<ChatMsg[]>([])
   const [draft, setDraft] = useState('')
   const [loading, setLoading] = useState(false)
@@ -596,7 +598,7 @@ export default function Chat({
   const typed = pinned ? null : parseLine(draft)
   const command = typed?.kind === 'command' && DOCK_COMMANDS.includes(typed.command.id) ? typed : null
   const attachment = attachmentOf(file)
-  const binding = command ? bindLine(command, null, { openCaseId: caseId || null, jira: NO_JIRA, attachment }) : null
+  const binding = command ? bindLine(command, null, { openCaseId: caseId || null, jira: NO_JIRA, attachment, canBuild }) : null
 
   // With no hypothesis typed, the coverage check proposes one from the file, as in the command bar.
   const needsProposal = command?.command.id === 'hunt' && !command.word && file?.status === 'ready' && !!file.file && file.proposal === null
@@ -636,6 +638,7 @@ export default function Chat({
         openCaseId: caseId || null,
         jira: NO_JIRA,
         attachment,
+        canBuild,
         notify,
         // the conversation follows the run's case once it has started; the drawer stays as it is
         onOpenCase: (id) => { started = id },

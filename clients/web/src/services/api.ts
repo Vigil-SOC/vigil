@@ -707,7 +707,9 @@ export const agentsApi = {
   // Operator agents are manifests (/api/v1/agents): read, PUT whole, delete.
   listManifests: () => api.get<Schema<'AgentManifestListResponse'>>('/v1/agents'),
   getManifest: (agent_id: string) => api.get<AgentManifest>(`/v1/agents/${agent_id}`),
-  putManifest: (agent_id: string, manifest: string) => api.put<Schema<'AgentManifestSaveResponse'>>(`/v1/agents/${agent_id}`, { manifest }),
+  // a create sends its `base`; an edit the `updated_at` it opened, and a save made since is a 409 naming who and when
+  putManifest: (agent_id: string, manifest: string, opts: { base?: string; updated_at?: string | null } = {}) =>
+    api.put<Schema<'AgentManifestSaveResponse'>>(`/v1/agents/${agent_id}`, { manifest, ...opts } satisfies Schema<'AgentManifestBody'>),
   deleteManifest: (agent_id: string) => api.delete(`/v1/agents/${agent_id}`),
 
   // A custom agent's alert route (#5773): read, its place in the order, a preview, and the two switches.

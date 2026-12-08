@@ -66,7 +66,7 @@ export default function CommandBar({
   /** Home draws the bar full width under the headline. Everywhere else it stays in the header. */
   placement?: 'header' | 'hero'
 }) {
-  const { user } = useAuth()
+  const { user, hasPermission } = useAuth()
   const { notify } = useToast()
   const userId = user?.user_id
   const slotRef = useRef<HTMLDivElement>(null)
@@ -174,7 +174,7 @@ export default function CommandBar({
   // Rows from another kind are never offered: a case id must not land after /investigate.
   const shownAnswer = answer?.kind === wantKind ? answer : null
   const lookup = shownAnswer?.word === wantWord ? shownAnswer : null
-  const env = { openCaseId, jira, attachment }
+  const env = { openCaseId, jira, attachment, canBuild: hasPermission('automation.write') }
   const binding = commandLine ? bindLine(commandLine, lookup, env) : null
   const argRows = commandLine && binding ? argumentRows(commandLine, binding, shownAnswer) : []
   const rows = [...buildRows(query, hits, recents, boards), ...argRows]

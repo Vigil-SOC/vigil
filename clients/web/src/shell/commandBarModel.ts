@@ -31,6 +31,8 @@ export interface BindEnv {
   openCaseId: string | null
   jira: JiraReadiness
   attachment: HuntAttachment | null
+  /** automation.write, which /build needs */
+  canBuild: boolean
 }
 
 /** What a run may reach in the console around the bar. */
@@ -214,6 +216,21 @@ export const COMMANDS: CommandDef[] = [
     preview: ({ id }, { jira }) => ({ line: `Export case ${id} to Jira project ${jira.projectKey}` }),
     run: async ({ id }, ctx) => {
       ctx.notify('ok', await casesApi.exportJira(id, ctx.jira.projectKey))
+    },
+  },
+  {
+    id: 'build',
+    name: '/build',
+    hint: '<description>',
+    desc: 'Build a custom agent from a description, drafted from the investigation agent',
+    runs: 'Opens the agent builder',
+    later: false,
+    args: { kind: 'free' },
+    blocked: ({ text }, { canBuild }) =>
+      !canBuild ? 'Building an agent needs automation.write, which you do not have' : text ? null : 'Describe the agent',
+    preview: ({ text }) => ({ line: `Build an agent: ${text}`, note: 'Opens the builder on investigate, drafting from this.' }),
+    run: async ({ text }, ctx) => {
+      ctx.onGo('workflows', { search: `?tab=agents&build=${encodeURIComponent(text)}` })
     },
   },
   { id: 'hold', name: '/hold', hint: '<case or kind>', desc: 'Hold a case, or every case of one kind', runs: '—', later: true },
