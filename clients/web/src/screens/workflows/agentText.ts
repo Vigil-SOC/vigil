@@ -103,6 +103,9 @@ function sentence(s: string) {
 /** A code value as words: `keep_open` → "Keep the case open". */
 export const words = (v: unknown) => WORDS[asText(v)] ?? sentence(asText(v))
 
+/** A short value as words: a list by its items, a number as it is. */
+export const shown = (v: unknown) => (v === undefined || v === null || v === '' ? 'Not set' : Array.isArray(v) ? (v.length ? v.map(words).join(', ') : 'None') : typeof v === 'number' ? String(v) : words(v))
+
 /** A field's value in a few words for the summary. */
 export function brief(v: unknown): string {
   if (v === undefined || v === null || v === '') return 'Not set'

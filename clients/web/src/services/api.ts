@@ -713,6 +713,9 @@ export const agentsApi = {
   putManifest: (agent_id: string, manifest: string, opts: { base?: string; updated_at?: string | null } = {}) =>
     api.put<Schema<'AgentManifestSaveResponse'>>(`/v1/agents/${agent_id}`, { manifest, ...opts } satisfies Schema<'AgentManifestBody'>),
   deleteManifest: (agent_id: string) => api.delete(`/v1/agents/${agent_id}`),
+  // every save's version, newest first, without files; one version with its exact file (beta)
+  listVersions: (agent_id: string) => api.get<Schema<'AgentVersionListResponse'>>(`/v1/agents/${agent_id}/versions`),
+  getVersion: (agent_id: string, n: number) => api.get<Schema<'AgentVersionFileResponse'>>(`/v1/agents/${agent_id}/versions/${n}`),
 
   // A custom agent's alert route (#5773): read, its place in the order, a preview, and the two switches.
   // The server types these replies as plain dicts, so their shapes are written out below.

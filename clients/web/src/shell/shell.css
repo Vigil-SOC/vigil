@@ -3572,3 +3572,24 @@ select.vg-side-input {
 .chat .chat-hint.is-command {
   color: var(--tx1);
 }
+
+/* Versions: a list row picks the version to compare */
+.vg-build-version {
+  width: 100%;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.vg-build-version:hover,
+.vg-build-version[aria-pressed='true'] { background: var(--bg3); }
+.vg-build-version-pick { width: auto; padding-top: 4px; padding-bottom: 4px; }
+.vg-build-version-raw {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
