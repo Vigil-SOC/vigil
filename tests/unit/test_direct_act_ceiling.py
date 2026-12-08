@@ -6,7 +6,6 @@ act of the same class waits on both. An approved row's carry-out arrives at the
 same door and must NOT be re-gated: it was already gated at release time.
 """
 
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from core.response import ceiling as c
@@ -83,4 +82,4 @@ def test_a_disallowed_act_is_refused_here_not_deferred():
         patch.object(c, "_workflow_held", return_value=(None, True)),
     ):
         why = c.direct_act_refusal(ACT, RUN)
-    assert why is not None and "does not let a run" in why
+    assert why == "the autonomy ceiling does not let a run no person started take it"

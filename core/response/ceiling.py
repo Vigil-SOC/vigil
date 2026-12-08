@@ -1659,8 +1659,8 @@ def direct_act_refusal(tool: str, run_id: Optional[str] = None) -> Optional[str]
     A proposal waits for a person at four-eyes and step-bar time in
     ``containment.release_under_ceiling``. A direct call has no proposal row, so
     it must pass those gates here or it would change the estate with neither.
-    ``unattended_refusal`` still decides whether the act is allowed at all; this
-    adds the gates a proposal applies to every allowed act. The hourly cap is
+    This re-reads the ceiling itself and refuses when it does not allow the act,
+    rather than relying on the earlier ``unattended_refusal`` read. The hourly cap is
     deliberately not here: it counts ceiling-released approval rows, and a
     direct call creates none, so reading it here would neither count the call
     nor bound it. Unreadable state holds the call.

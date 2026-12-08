@@ -32,3 +32,14 @@ def test_a_person_call_takes_the_approval_path_not_the_ceiling_gate():
 
 def test_no_claims_is_never_a_gated_direct_call():
     assert tr._unattended_direct_gate(_body(), None) is False
+
+
+def test_a_non_gated_tool_has_no_direct_gate(monkeypatch):
+    monkeypatch.setattr(tr, "gated_tools", lambda names: frozenset())
+    assert tr._gated_direct_refusal("get_finding", "wfr-1") is None
+
+
+def test_an_unclassified_tool_is_held_when_the_class_store_fails(monkeypatch):
+    monkeypatch.setattr(tr, "gated_tools", lambda names: frozenset({"mde_isolate"}))
+    monkeypatch.setattr(tr, "direct_act_refusal", lambda tool, run_id: "held")
+    assert tr._gated_direct_refusal("mde_isolate", "wfr-1") == "held"
