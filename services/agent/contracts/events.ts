@@ -318,6 +318,9 @@ export interface ConclusionPayload {
   // What the model reasoned on the turn that answered, beside value and never inside it.
   // An answer by tool keeps it on that call too.
   reasoning?: string;
+  // Refs of failed calls removed from the cited field of an answer that did not come through
+  // conclude, which could not be asked to cite again.
+  dropped_refs?: string[];
   // What the run could not settle, off the ledger: open questions, what its answer said it
   // could not settle, and every call the estate failed. Absent on older ledgers.
   declared_gaps?: {
@@ -334,7 +337,10 @@ export interface ReviewPayload {
   reasons: string;
   missing: string[];
   cited: string[];
+  // Cited refs no call holds, and cited refs whose calls failed: neither supports the answer.
+  // failed_refs is absent on a review written before they were told apart.
   unknown_refs: string[];
+  failed_refs?: string[];
   // Set when the plugin guards a field: the value it asked for, and the value the
   // run ends on once the guard has been applied.
   guarded?: { field: string; asked: string; final: string };
