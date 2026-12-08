@@ -273,7 +273,7 @@ docker compose --env-file .env -f infra/docker/docker-compose.yml up -d
 
 Run `./start.sh` (or `./setup_dev.sh` on a fresh checkout) once first: it writes the three database passwords into `.env`, and `up` stops with a one-line message while any is empty. Pass the repo-root `.env` explicitly, or the containers get none of its values and `AGENT_INTERNAL_TOKEN` reaches them empty. The `backend` container refuses to start without `JWT_SECRET_KEY`. Set it in `.env`, for example `export JWT_SECRET_KEY="$(cat ~/.vigil/jwt_secret)"` if `start.sh` has run before, or `openssl rand -base64 48`.
 
-The default set runs the database, cache, gateway, backup, API, and agent layer: everything a chat-driven workflow needs. Opt-in profiles add more: `daemon` (the SOC daemon plus the ARQ worker, for headless 24/7 monitoring), `dev`, `observability`, `splunk`, `kafka`, `elastic`, and `misp`:
+The default set runs the database, cache, gateway, backup, API, and agent layer: everything a chat-driven workflow needs. Opt-in profiles add more: `daemon` (the SOC daemon plus the ARQ worker, for headless 24/7 monitoring), `dev`, `observability`, `splunk`, `kafka`, `elastic`, and `misp`. The `kafka` broker is `kafka:29092` for a container in the stack and `localhost:9092` on the host:
 
 ```bash
 docker compose --env-file .env -f infra/docker/docker-compose.yml --profile daemon up -d
