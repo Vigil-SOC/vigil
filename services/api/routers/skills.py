@@ -907,6 +907,7 @@ async def test_skill(name: str):
             max_tokens=1024,
             model=model,
             cases=cases,
+            caller="skill_test",
         )
     except PromptInjectionBlocked as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -13,7 +13,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
-from typing import Awaitable, Callable, Optional, TypeVar
+import time
+from typing import Any, Awaitable, Callable, Dict, List, Optional, TypeVar
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +29,8 @@ RETRYABLE = frozenset({429, 500, 502, 503})
 
 # A ceiling was reached rather than a server stumbling. These answer the same way every
 # attempt, so they get one more try and not three, each of which bills tokens the
-# gateway discards. Mirrored in the agent layer's limiter.ts.
+# gateway discards. A failure with no status (a dead socket) shares that one extra
+# try. Mirrored in the agent layer's limiter.ts.
 CEILING = frozenset({408, 504})
 
 # The budget is spent. Retrying spends nothing and answers nothing.
@@ -73,22 +75,39 @@ def backoff_s(attempt: int, error: BaseException) -> float:
 
 
 async def through_gateway(
-    call: Callable[[], Awaitable[T]], *, attempts: int = ATTEMPTS
+    call: Callable[[], Awaitable[T]],
+    *,
+    attempts: int = ATTEMPTS,
+    log: Optional[List[Dict[str, Any]]] = None,
 ) -> T:
     """Run an upstream call, retrying what the gateway says is transient.
 
     Raises ``BudgetExceeded`` on 402 and nothing else: a 429 that survives every
-    attempt is re-raised as itself, so it reads as the rate limit it was.
+    attempt is re-raised as itself, so it reads as the rate limit it was. Each
+    request is appended to ``log`` in the agent layer's ``ModelAttempt`` shape
+    (services/agent/contracts/budget.ts).
     """
     from core.llm.cost.budget import BudgetExceeded
 
     last: BaseException
-    ceilings = 0
+    blind = 0
     for attempt in range(attempts):
+        started = time.monotonic()
         try:
-            return await call()
+            result = await call()
+        except asyncio.CancelledError:
+            # The request was sent: a stopped call still shows it.
+            if log is not None:
+                log.append(_attempt(attempt, started, "cancelled", None))
+            raise
         except Exception as error:  # noqa: BLE001 — re-raised below unless retryable
             status = status_of(error)
+            if log is not None:
+                log.append(
+                    _attempt(
+                        attempt, started, f"{type(error).__name__}: {error}", status
+                    )
+                )
             if status == EXHAUSTED:
                 body = _body_of(error)
                 raise BudgetExceeded(
@@ -96,11 +115,15 @@ async def through_gateway(
                     message=body or "Bifrost reported the budget is spent",
                     status_code=status,
                 ) from error
-            if status in CEILING:
-                ceilings += 1
-                if ceilings > 1:
+            # No status is retried only when nothing came back (a dead socket, a
+            # timeout); an error raised over a reply would bill the retry again.
+            if status is None and not _transport_error(error):
+                raise
+            if status is None or status in CEILING:
+                blind += 1
+                if blind > 1:
                     raise
-            elif status is None or status not in RETRYABLE:
+            elif status not in RETRYABLE:
                 raise
             last = error
             if attempt == attempts - 1:
@@ -119,7 +142,38 @@ async def through_gateway(
                 attempts,
             )
             await asyncio.sleep(wait)
+        else:
+            if log is not None:
+                entry = _attempt(attempt, started, None, None)
+                log.append({**entry, "outcome": "ok"})
+            return result
     raise last
+
+
+def _attempt(
+    attempt: int, started: float, message: Optional[str], status: Optional[int]
+) -> Dict[str, Any]:
+    entry: Dict[str, Any] = {
+        "attempt": attempt + 1,
+        "outcome": "failed",
+        "duration_ms": int((time.monotonic() - started) * 1000),
+    }
+    if message is not None:
+        entry["message"] = message[:500]
+    if status is not None:
+        entry["status"] = status
+    return entry
+
+
+# The SDK's and httpx's names for a request that got no answer, matched by name
+# so this module needs neither import.
+_TRANSPORT = frozenset({"APIConnectionError", "APITimeoutError", "TransportError"})
+
+
+def _transport_error(error: BaseException) -> bool:
+    if isinstance(error, (OSError, TimeoutError, asyncio.TimeoutError)):
+        return True
+    return any(cls.__name__ in _TRANSPORT for cls in type(error).__mro__)
 
 
 # Which budget ran out, when the gateway says so in the body. Only reached on a

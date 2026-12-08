@@ -596,8 +596,8 @@ def _point_openai_host(
     host. So a host change first drops whatever key the gateway holds: it was
     not entered for the new host. ``key_follows`` is the caller about to write
     the key that was; without one, a host change on a gateway that holds a key
-    is refused rather than made. Anthropic ignores ``base_url`` here (see
-    ``core.llm.providers.clients``); Ollama's URL lives on its key.
+    is refused rather than made. Anthropic ignores ``base_url`` here; Ollama's
+    URL lives on its key.
 
     GET/PUT ``/api/providers/openai`` (the provider document, not ``/keys``).
     Other ``network_config`` fields are preserved; only writable provider

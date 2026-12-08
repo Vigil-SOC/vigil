@@ -138,8 +138,13 @@ class LLMGateway:
         temperature: Optional[float] = None,
         timeout: int = 90,
         provider_id: Optional[str] = None,
+        caller: str = "gateway",
+        served: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Enqueue one stateless completion and wait for its result.
+
+        ``caller`` and ``served`` (e.g. ``finding:<id>``) go on the call's
+        ``llm_interaction_logs`` row.
 
         The job expires after ``timeout`` seconds. A worker that picks it up
         later skips it without a model call, so a caller that gave up leaves
@@ -155,6 +160,8 @@ class LLMGateway:
             max_tokens=max_tokens,
             temperature=temperature,
             provider_id=provider_id,
+            caller=caller,
+            served=served,
             traceparent=self._get_traceparent(),
             _queue_name=QUEUE_NAME,
             _expires=timeout,

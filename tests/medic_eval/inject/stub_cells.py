@@ -18,8 +18,8 @@ from tests.medic_eval.inject.contract import Cell
 from tests.medic_eval.inject.stack import Stack
 
 # ---- L-2 / L-5: LLM calls through the llm-worker's router path ---------------
-# A provider row the cell creates makes llm_call take _maybe_dispatch_via_router,
-# the only path through gateway_retry. Any type the router sends to Bifrost will do.
+# A provider row the cell creates is what llm_call dispatches to through the
+# router, the only path through gateway_retry. Any type the router sends to Bifrost will do.
 # No ai_model_configs row names it (that FK is ON DELETE RESTRICT), so revert deletes it.
 
 PROVIDER = "eval-stub-provider"

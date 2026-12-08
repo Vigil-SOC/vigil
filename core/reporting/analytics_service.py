@@ -11,7 +11,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from sqlalchemy import Text, and_
 from sqlalchemy import case as sql_case
-from sqlalchemy import column, func, literal, literal_column, select, text, true
+from sqlalchemy import column, func, literal, literal_column, or_, select, text, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
@@ -577,9 +577,11 @@ def _cache_hit_rate(input_tokens: int, cache_read_tokens: int) -> float:
 
 
 # Rows stored as unpriced (#1115). ``sum`` skips them, so ``cost_usd`` beside
-# this is the total over priced calls only.
+# this is the total over priced calls only. A failed or stopped call (#5903) has
+# no price because it has no answer, so it is not counted as unpriced.
 _UNPRICED_CALLS = func.count(LLMInteractionLog.id).filter(
-    LLMInteractionLog.cost_usd.is_(None)
+    LLMInteractionLog.cost_usd.is_(None),
+    or_(LLMInteractionLog.outcome.is_(None), LLMInteractionLog.outcome == "ok"),
 )
 
 

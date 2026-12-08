@@ -89,5 +89,6 @@ async def generate_skill_draft(description: str) -> SkillDraft:
             f"{_OUTPUT_RULES}"
         ),
         system_prompt=_SYSTEM_PROMPT,
+        caller="skill_generator",
     )
     return _parse_draft(raw)
