@@ -6,7 +6,7 @@ name: Helm backups nightly
 #
 # One release (vigil, namespace vigil) takes the scenarios in order; a second release
 # (plain) is scenario 5. On kind: Calico (NetworkPolicy is enforced, as medic-helm.yml),
-# a worker node, an NFS ReadWriteMany claim as the State Directory and a second one
+# a worker node, a hostPath ReadWriteMany claim as the State Directory and a second one
 # as the local restic repository (never under the State Directory, which a snapshot
 # copies). The backend image is built and loaded twice: "kind" is the release, "next"
 # is the same image plus one empty schema revision, so an upgrade to it runs a
@@ -42,8 +42,6 @@ on:
     # Not nightly.yml's 02:00, medic-nightly.yml's 03:30 or erasure-nightly.yml's 05:00.
     - cron: '30 4 * * *'
   workflow_dispatch:
-  push: # TEMPORARY: verification run on the PR branch; removed before merge
-    branches: [factory/5887-helm-backups-nightly-a-live-kind-62da1ca2]
 
 permissions:
   contents: read
@@ -118,51 +116,53 @@ jobs:
           kubectl wait --for=condition=Ready nodes --all --timeout=300s
           kind load docker-image vigil-backend:kind vigil-backend:next --name "$CLUSTER"
 
-      # The kubelet on the node mounts the NFS volume, so it needs mount.nfs.
-      - name: NFS client on the node
+      # The suite needs volumes several pods share, not NFS: one worker node, so static
+      # hostPath volumes declared ReadWriteMany do. (The nfs-ganesha provisioner's mounts
+      # went to "Remote I/O error" mid-run on Actions.) The directories are made on the
+      # node and opened to the pods' user (uid/gid 1000): kubelet does not apply fsGroup
+      # to hostPath.
+      - name: Shared storage, ReadWriteMany on the worker node
         run: |
           node="$CLUSTER-worker"
-          docker exec "$node" sh -c 'command -v mount.nfs' >/dev/null 2>&1 || {
-            echo "$node has no NFS client; installing nfs-common"
-            docker exec "$node" sh -c 'apt-get update -qq && apt-get install -y -qq nfs-common'
-          }
-          docker exec "$node" sh -c 'command -v mount.nfs'
-
-      - name: NFS ReadWriteMany storage
-        run: |
-          helm repo add nfs-ganesha https://kubernetes-sigs.github.io/nfs-ganesha-server-and-external-provisioner/
-          helm repo update nfs-ganesha
-          helm install nfs nfs-ganesha/nfs-server-provisioner -n nfs --create-namespace \
-            --set storageClass.name=nfs --set 'storageClass.mountOptions[0]=vers=4.1' \
-            --set 'storageClass.mountOptions[1]=fatal_neterrors=none' \
-            --wait --timeout 300s
-
-      # The provisioner is a pod, so it needs the pod network Calico gives it. Before any
-      # scenario rests on the two together: a claim must bind and a pod must write and
-      # read it back.
-      - name: NFS claims work under Calico
-        run: |
+          docker exec "$node" sh -c 'mkdir -p /var/vigil-pv/state /var/vigil-pv/backups && chown -R 1000:1000 /var/vigil-pv && chmod -R 0770 /var/vigil-pv'
           kubectl create namespace vigil
+          for claim in state:1Gi backups:2Gi; do
+            name=${claim%:*}; size=${claim#*:}
+            kubectl apply -f - <<EOF
+          apiVersion: v1
+          kind: PersistentVolume
+          metadata: {name: vigil-$name}
+          spec:
+            capacity: {storage: $size}
+            accessModes: [ReadWriteMany]
+            persistentVolumeReclaimPolicy: Retain
+            storageClassName: ""
+            claimRef: {namespace: vigil, name: vigil-$name}
+            hostPath: {path: /var/vigil-pv/$name, type: Directory}
+            nodeAffinity:
+              required:
+                nodeSelectorTerms:
+                  - matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [$node]}]
+          ---
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata: {name: vigil-$name, namespace: vigil}
+          spec:
+            accessModes: [ReadWriteMany]
+            storageClassName: ""
+            volumeName: vigil-$name
+            resources: {requests: {storage: $size}}
+          EOF
+          done
+
+      # Before any scenario rests on the two claims: both must bind and a pod, as the
+      # chart's user, must write and read each.
+      - name: Storage works, both claims written and read from a pod
+        run: |
           kubectl apply -n vigil -f - <<'EOF'
           apiVersion: v1
-          kind: PersistentVolumeClaim
-          metadata: {name: vigil-state}
-          spec:
-            accessModes: [ReadWriteMany]
-            storageClassName: nfs
-            resources: {requests: {storage: 1Gi}}
-          ---
-          apiVersion: v1
-          kind: PersistentVolumeClaim
-          metadata: {name: vigil-backups}
-          spec:
-            accessModes: [ReadWriteMany]
-            storageClassName: nfs
-            resources: {requests: {storage: 2Gi}}
-          ---
-          apiVersion: v1
           kind: Pod
-          metadata: {name: nfs-probe}
+          metadata: {name: storage-probe}
           spec:
             restartPolicy: Never
             securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
@@ -177,10 +177,10 @@ jobs:
               - {name: backups, persistentVolumeClaim: {claimName: vigil-backups}}
           EOF
           kubectl -n vigil wait --for=jsonpath='{.status.phase}'=Bound pvc/vigil-state pvc/vigil-backups --timeout=120s
-          kubectl -n vigil wait --for=jsonpath='{.status.phase}'=Succeeded pod/nfs-probe --timeout=180s \
-            || { echo "::error::NFS under Calico: a pod could not write and read its claims"; kubectl -n vigil describe pod nfs-probe; exit 1; }
-          kubectl -n vigil logs nfs-probe
-          kubectl -n vigil delete pod nfs-probe
+          kubectl -n vigil wait --for=jsonpath='{.status.phase}'=Succeeded pod/storage-probe --timeout=180s \
+            || { echo "::error::storage: a pod could not write and read its claims"; kubectl -n vigil describe pod storage-probe; exit 1; }
+          kubectl -n vigil logs storage-probe
+          kubectl -n vigil delete pod storage-probe
 
       # The chart without its subcharts (all off here), as erasure-nightly.yml and
       # medic-tests/kind/e2e.sh do, so no repo fetch is needed.
@@ -732,8 +732,6 @@ jobs:
           done
           helm history vigil -n vigil > "$WORK/logs/helm-history.txt" 2>&1 || true
           kubectl get events -A --sort-by=.lastTimestamp > "$WORK/logs/events.txt" || true
-          # TEMPORARY diagnostic
-          kubectl -n vigil exec deploy/vigil-backup -- sh -c 'for p in /proc/[0-9]*; do echo "${p#/proc/} wchan=$(cat $p/wchan 2>/dev/null) state=$(sed -n "s/^State:\t//p" $p/status) $(tr "\0" " " < $p/cmdline)"; done; ls -la /var/lib/vigil /backups; mount | grep -E "vigil|backups"' > "$WORK/logs/backup-procs.txt" 2>&1 || true
 
       - name: Upload the logs
         if: failure()
