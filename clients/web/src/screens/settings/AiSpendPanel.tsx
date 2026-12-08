@@ -17,7 +17,7 @@ import { Trend } from '../../shared/charts'
 import './spend.css'
 import { Cost, PROVENANCE_LABEL, fmtCost, type PricingSource } from '../../shared/cost'
 import { utcClock, utcDay, utcDayClock } from '../../shared/utc'
-import { fmtDuration, type ModelStatus } from '../workflows/runRead'
+import { fmtDuration, type ModelRow } from '../workflows/runRead'
 import { ModelLine } from '../workflows/runSteps'
 import {
   useCostAnalytics, useCostCalls,
@@ -293,14 +293,17 @@ function TrendBlock({ data, pick, onClear }: { data: CostData; pick: Focus | nul
 
 const Swatch = ({ color }: { color: string }) => <span className="spend-swatch" style={{ background: color }} />
 
-/** A recorded call in ModelLine's shape: one call, its requests, its error. */
-function modelStatus(c: CostCall): ModelStatus {
+/** A recorded call in ModelLine's shape: who made it, its model, its requests, its error. Tokens
+ *  are null when the provider reported no usage, as ModelLine reads them. */
+function modelRow(c: CostCall): ModelRow {
   const timed = c.attempts.filter((a) => typeof a.duration_ms === 'number')
   return {
+    role: callerLabel(c.caller),
+    model_id: c.model,
     outcome: c.outcome === 'ok' ? 'ok' : c.outcome === 'not_recorded' ? 'unrecorded' : 'failed',
-    calls: 1,
     duration_ms: timed.length ? timed.reduce((n, a) => n + (a.duration_ms ?? 0), 0) : undefined,
-    tokens: { input: c.input_tokens, output: c.output_tokens },
+    tokens: c.usage_reported === false ? null : { input: c.input_tokens, output: c.output_tokens },
+    cost_usd: c.cost_usd,
     retries: Math.max(0, c.attempts.length - 1),
     attempts: c.attempts,
     error: c.outcome === 'stopped' ? `stopped before an answer${c.error ? ` · ${c.error}` : ''}` : c.error ?? undefined,
@@ -348,11 +351,8 @@ function CallsList({ pick, failedOnly, onFailedOnly, onClose, calls, phase, erro
             <li key={c.key} className={c.run_id || c.finding_id ? 'clamp' : undefined}>
               <span className="font-mono text-[12px] text-tx-2 whitespace-nowrap">{utcDayClock(c.at)}</span>
               <span className="min-w-0 flex flex-col gap-0.5">
-                <span className="text-[12px] text-tx-2 break-words">
-                  {callerLabel(c.caller)} · <span className="font-mono">{c.model}</span>
-                  {c.served && !c.finding_id && <> · <span className="font-mono">{c.served}</span></>}
-                </span>
-                <ModelLine model={modelStatus(c)} />
+                <ModelLine model={modelRow(c)} />
+                {c.served && !c.finding_id && <span className="text-[11px] text-tx-2 font-mono break-words">for {c.served}</span>}
               </span>
               <span className="text-[12px] whitespace-nowrap text-right"><CallCost c={c} /></span>
               <span className="text-[12px] whitespace-nowrap text-right"><CallLink c={c} /></span>
