@@ -866,7 +866,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'text',
         required: false,
         placeholder: 'us-east-1, eu-west-1',
-        helpText: 'Comma-separated region codes whose result rows Vigil receives. Empty means none. This controls what Vigil receives: a region not listed still runs each query and answers with its query id, row count and bytes scanned, and no rows.',
+        helpText: 'Comma-separated region codes whose result rows Vigil receives. Empty means none. This controls what Vigil receives: a region not listed still runs each query, and answers with its query id only: no rows, row count, outcome or failure reason.',
       },
     ],
     docs_url: 'https://docs.aws.amazon.com/security-lake/latest/userguide/subscriber-query-access.html',
