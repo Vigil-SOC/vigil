@@ -573,6 +573,12 @@ def _integration_names() -> frozenset[str]:
     )
 
 
+# Since the move to owner-only files, a database password left in .env counts too.
+DB_PASSWORD_NAMES = frozenset(
+    ("POSTGRES_PASSWORD", "POSTGRES_APP_PASSWORD", "POSTGRES_AGENT_PASSWORD")
+)
+
+
 def _env_file(item: dict, field: str) -> dict:
     name = item.get("file")
     if name not in _ENV_FILES:
@@ -583,8 +589,9 @@ def _env_file(item: dict, field: str) -> dict:
         _text(n, _ENV_NAME, "env_credentials.names")
         for n in _items(item.get("names"), "env_credentials.names")
     ]
-    # Only integration credentials: the infrastructure keys Compose needs stay.
-    wanted = _integration_names()
+    # Integration credentials and database passwords; Redis, Bifrost and the
+    # other keys Compose needs stay.
+    wanted = _integration_names() | DB_PASSWORD_NAMES
     return {"file": name, "names": sorted({n for n in names if n in wanted})}
 
 

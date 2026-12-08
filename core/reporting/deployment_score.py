@@ -15,7 +15,7 @@ from __future__ import annotations
 import ipaddress
 from typing import Any, Optional
 
-from core.reporting.deployment_survey import repository
+from core.reporting.deployment_survey import DB_PASSWORD_NAMES, repository
 
 PASS = "pass"
 FAIL = "fail"
@@ -1170,29 +1170,62 @@ def _secret_files(survey: dict) -> dict[str, Any]:
     )
 
 
+def _db_env_fix(file: str, names: list[str], mode: str) -> str:
+    # Never the encrypted store: it outranks POSTGRES_PASSWORD_FILE, so the value would hide the file.
+    s = "" if len(names) == 1 else "s"
+    files = f"owner-only file{s} {_names([n.lower() for n in names])} in the State Directory"
+    if file == "state/.env":
+        return (
+            f"Delete {_names(names)} from the State Directory's .env: the move to the "
+            f"{files} never reads that .env, and the State Directory file{s} come"
+            f"{'' if s else 's'} first, so the line{s} {'are' if s else 'is'} never used."
+        )
+    return (
+        f"For {_names(names)}, run `./start.sh`"
+        + (
+            " (on Compose without start.sh, `./start.sh secrets` and then recreate the services)"
+            if mode == "compose"
+            else ""
+        )
+        + f": it writes the value to the {files} and deletes the line from the checkout's "
+        ".env. If a line stays (a read-only .env, one a deploy tool rewrites, a key set "
+        "twice, a value using an expansion), delete it by hand or stop whatever writes it: "
+        "the file already holds the value."
+    )
+
+
 def _env_fix(file: str, names: list[str], mode: str) -> str:
+    db = [n for n in names if n in DB_PASSWORD_NAMES]
+    names = [n for n in names if n not in DB_PASSWORD_NAMES]
+    fixes = [_db_env_fix(file, db, mode)] if db else []
+    if not names:
+        return " ".join(fixes)
     if file == "state/.env":
         keys = ", ".join(f'"{n}"' for n in names)
-        return (
-            "Move them into the encrypted store: as someone with platform.write, "
+        fixes.insert(
+            0,
+            f"Move {_names(names)} into the encrypted store: as someone with platform.write, "
             f'`POST /api/config/secrets/migrate-to-encrypted` with `{{"keys": [{keys}]}}`.'
             + (
                 " (scripts/migrate_dotenv_secrets.py run on the host does not reach the "
                 "vigil_home volume.)"
                 if mode == "compose"
                 else ""
-            )
+            ),
         )
-    return (
-        f"Enter {_names(names)} in the console (Settings, the integration's form), which "
-        "keeps credentials in the encrypted store, then delete those lines from the checkout's "
-        ".env and run `./start.sh` so "
-        + (
-            "the containers drop them."
-            if mode == "compose"
-            else "Vigil's processes drop them."
+    else:
+        fixes.insert(
+            0,
+            f"Enter {_names(names)} in the console (Settings, the integration's form), which "
+            "keeps credentials in the encrypted store, then delete those lines from the checkout's "
+            ".env and run `./start.sh` so "
+            + (
+                "the containers drop them."
+                if mode == "compose"
+                else "Vigil's processes drop them."
+            ),
         )
-    )
+    return " ".join(fixes)
 
 
 def _env_credentials(survey: dict, mode: str) -> dict[str, Any]:
@@ -1208,7 +1241,7 @@ def _env_credentials(survey: dict, mode: str) -> dict[str, Any]:
         return _res(
             cid,
             FAIL,
-            "Integration credentials sit in a plain .env: "
+            "Credentials sit in a plain .env: "
             + "; ".join(f"{e['file']} holds {_names(e['names'])}" for e in held)
             + "."
             + tail,
@@ -1220,7 +1253,7 @@ def _env_credentials(survey: dict, mode: str) -> dict[str, Any]:
     return _res(
         cid,
         PASS,
-        "No integration credential is set in "
+        "No integration credential or database password is set in "
         + (" or ".join(e["file"] for e in entries) or "a .env")
         + ".",
     )

@@ -509,8 +509,10 @@ gives its mode, a `.env` the names of its keys whose value is non-empty.
   entry.
 - **`env_credentials[]`**, for `checkout/.env` and `state/.env`: the names in
   `secret-names.txt` whose value is non-empty there (the last assignment wins).
-  The upload keeps only the integration credentials (the secret fields of
-  `INTEGRATION_SECRET_FIELDS`); the infrastructure keys Compose needs are left out.
+  The upload keeps the integration credentials (the secret fields of
+  `INTEGRATION_SECRET_FIELDS`) and the database passwords (`POSTGRES_PASSWORD`,
+  `POSTGRES_APP_PASSWORD`, `POSTGRES_AGENT_PASSWORD`); the other keys Compose
+  needs (Redis, Bifrost) are left out.
 - **`host_facts`**: one object, each fact with its own `collected_utc`, or
   `{"state": "not_collected", "reason": R, "collected_utc": ...}`.
   - `disk_encryption`: `covered` is whether a `crypt` device is under the
