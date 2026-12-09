@@ -23,12 +23,14 @@ The proxy JSON is never logged or stored: only the typed fields below.
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
 import ssl
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -166,13 +168,50 @@ class Containers:
     covers: tuple[str, ...] = ("containers", "version")
     uses_vigil_api: bool = False
     transport: httpx.AsyncBaseTransport | None = field(default=None, repr=False)
+    state_path: Path | None = field(default=None, repr=False)
     # Last tag every closed-list container shared. A mixed set must not repeat it.
     _uniform: str | None = field(default=None, repr=False)
     # Container id -> (last restart_count, reset generation) so a RestartCount reset
-    # on the same container id starts a new counter epoch.
+    # on the same container id starts a new counter epoch, persisted across restarts.
     _restart_epochs: dict[str, tuple[int, int]] = field(
         default_factory=dict, repr=False
     )
+
+    def __post_init__(self) -> None:
+        if self.state_path is None:
+            return
+        try:
+            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(raw, dict):
+            return
+        for cid, entry in raw.items():
+            if (
+                isinstance(cid, str)
+                and isinstance(entry, list)
+                and len(entry) == 2
+                and type(entry[0]) is int
+                and type(entry[1]) is int
+                and entry[0] >= 0
+                and entry[1] >= 0
+            ):
+                self._restart_epochs[cid] = (entry[0], entry[1])
+
+    def _save_epochs(self) -> None:
+        if self.state_path is None:
+            return
+        payload = json.dumps(
+            {cid: [cnt, gen] for cid, (cnt, gen) in self._restart_epochs.items()},
+            sort_keys=True,
+        )
+        tmp = self.state_path.with_suffix(".tmp")
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, self.state_path)
+        except OSError:
+            pass
 
     async def collect(self, ctx: SensorContext) -> Sequence[Reading]:
         limit = httpx.Timeout(self.timeout_s * 0.8)
@@ -200,8 +239,12 @@ class Containers:
                 tags.append(tag)
                 failed = failed or inspect_failed
             seen_ids = {cid for row in rows if isinstance((cid := row.get("Id")), str)}
+            pruned = False
             for stale in [cid for cid in self._restart_epochs if cid not in seen_ids]:
                 del self._restart_epochs[stale]
+                pruned = True
+            if pruned:
+                self._save_epochs()
             # A partial inspect must not publish a tag from the containers that
             # answered: that would look like a version change.
             if rows and not failed:
@@ -286,17 +329,24 @@ class Containers:
 
     def _epoch(self, cid: str, count: int | None) -> str:
         prev = self._restart_epochs.get(cid)
+        changed = False
         if count is None:
             gen = prev[1] if prev is not None else 0
         elif prev is None:
             gen = 0
             self._restart_epochs[cid] = (count, gen)
+            changed = True
         elif count < prev[0]:
             gen = prev[1] + 1
             self._restart_epochs[cid] = (count, gen)
+            changed = True
         else:
             gen = prev[1]
-            self._restart_epochs[cid] = (count, gen)
+            if count != prev[0]:
+                self._restart_epochs[cid] = (count, gen)
+                changed = True
+        if changed:
+            self._save_epochs()
         return f"container:{cid[:12]}" if gen == 0 else f"container:{cid[:12]}:{gen}"
 
     def _version(self, tags: list[str | None]) -> Reading:
@@ -368,5 +418,9 @@ def _image_tag(body: dict[str, Any]) -> str | None:
     return _tag(config.get("Image"))
 
 
-def docker_containers(host: str = "medic-dockerproxy", port: int = 8472) -> Containers:
-    return Containers(host, port)
+def docker_containers(
+    host: str = "medic-dockerproxy",
+    port: int = 8472,
+    state_path: Path | None = None,
+) -> Containers:
+    return Containers(host, port, state_path=state_path)
