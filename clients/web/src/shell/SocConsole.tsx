@@ -205,17 +205,23 @@ function SocConsoleInner() {
     () => (canTourHome ? ['nav', 'attention', 'ask'] : ['nav', 'ask']),
     [canTourHome],
   )
-  // Seen on this account (any browser) or in this browser: logout clears the
-  // browser's storage, so the account's flag is what keeps it from coming back.
-  const [tourOn, setTourOn] = useState(() => !readConsoleTourSeen() && user?.console_tour_seen !== true)
-  // A browser that saw it before the account kept the flag carries it up once.
-  const tourSeenHere = useRef(readConsoleTourSeen())
-  useEffect(() => {
-    if (!user || user.console_tour_seen !== false || !tourSeenHere.current) return
-    tourSeenHere.current = false
-    void authApi.markConsoleTourSeen().catch(() => {})
-  }, [user])
+  // Seen on this account (any browser) or in this browser for this account:
+  // logout or session revocation clears site storage, so the account flag is
+  // what keeps the tour from replaying on the next sign-in.
+  const accountTourSeen = user?.console_tour_seen === true
+  const [tourOn, setTourOn] = useState(
+    () => !accountTourSeen && !readConsoleTourSeen(userId),
+  )
   const [tourIndex, setTourIndex] = useState(0)
+  // Reset the tour when the displayed account changes in-place so account A's
+  // open tour cannot linger over account B.
+  const prevUserId = useRef(userId)
+  useEffect(() => {
+    if (prevUserId.current === userId) return
+    prevUserId.current = userId
+    setTourOn(!accountTourSeen && !readConsoleTourSeen(userId))
+    setTourIndex(0)
+  }, [userId, accountTourSeen])
   const [demoOn, setDemoOn] = useState(false)
   // the stored choice yields to a narrow window and to the open dock, without being rewritten
   const vertical = navPrefs.layout === 'vertical' && viewportWidth > NAV_TOP_MAX && !wallMode
@@ -298,11 +304,12 @@ function SocConsoleInner() {
   }, [closeChat])
 
   const dismissTour = useCallback(() => {
-    markConsoleTourSeen()
+    markConsoleTourSeen(userId)
     setTourOn(false)
-    // best effort: this browser's flag already holds it if the account write fails
-    void authApi.markConsoleTourSeen().catch(() => {})
-  }, [])
+    // Send the tour owner's user id so a stale tab cannot record a dismissal
+    // against another account signed in on a second tab.
+    void authApi.markConsoleTourSeen(userId).catch(() => {})
+  }, [userId])
 
   useEffect(() => {
     if (!tourOn) return

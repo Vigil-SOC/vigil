@@ -3184,7 +3184,8 @@ export const authApi = {
   changePassword: (body: Schema<'ChangePasswordRequest'>) =>
     api.post<{ message: string }>('/auth/change-password', body),
   /** Records on the account that its person has seen the console tour, so a sign-in elsewhere skips it. */
-  markConsoleTourSeen: () => api.post<void>('/auth/me/console-tour-seen'),
+  markConsoleTourSeen: (userId?: string) =>
+    api.post<void>('/auth/me/console-tour-seen', userId ? { user_id: userId } : undefined),
 }
 
 // Confirm it's you: opens the window the privileged changes read.

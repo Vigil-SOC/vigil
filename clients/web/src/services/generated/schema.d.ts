@@ -1374,7 +1374,8 @@ export interface paths {
          * @description Record that this account has been shown the console tour.
          *
          *     ``console_tour_seen`` on ``GET /me`` (and the sign-in payload) reads it
-         *     back. Calling it again changes nothing.
+         *     back. Calling it again changes nothing. When ``user_id`` is supplied, the
+         *     write is refused if the signed-in session now belongs to another account.
          */
         post: operations["post_api_auth_me_console-tour-seen"];
         delete?: never;
@@ -14860,6 +14861,11 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /** ConsoleTourSeenRequest */
+        ConsoleTourSeenRequest: {
+            /** User Id */
+            user_id?: string | null;
+        };
         /**
          * ContentBlock
          * @description Content block for message (text or image).
@@ -24704,7 +24710,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ConsoleTourSeenRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             204: {

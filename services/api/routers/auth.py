@@ -2710,16 +2710,31 @@ def get_current_user_info(
     }
 
 
+class ConsoleTourSeenRequest(BaseModel):
+    user_id: Optional[str] = None
+
+
 @router.post("/me/console-tour-seen", status_code=status.HTTP_204_NO_CONTENT)
 def mark_console_tour_seen(
     current_user: Annotated[User, Depends(get_current_active_user)],
     session: UnitOfWorkSession,
+    body: Optional[ConsoleTourSeenRequest] = None,
 ) -> Response:
     """Record that this account has been shown the console tour.
 
     ``console_tour_seen`` on ``GET /me`` (and the sign-in payload) reads it
-    back. Calling it again changes nothing.
+    back. Calling it again changes nothing. When ``user_id`` is supplied, the
+    write is refused if the signed-in session now belongs to another account.
     """
+    if (
+        body is not None
+        and body.user_id is not None
+        and body.user_id != current_user.user_id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Signed-in account changed",
+        )
     mark_console_tour_seen_for(session, current_user.user_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
