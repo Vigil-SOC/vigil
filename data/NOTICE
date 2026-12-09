@@ -69,3 +69,30 @@ Reduction
   knownRansomwareCampaignUse. CISA's prose (names, descriptions, required
   actions, notes) is not copied. .github/workflows/kev-refresh.yml opens a PR
   when CISA's dateReleased moves.
+
+
+data/kev_ctid.json — CTID's KEV-to-ATT&CK mapping
+=================================================
+
+Source
+  Center for Threat-Informed Defense (CTID), Mappings Explorer:
+  https://github.com/center-for-threat-informed-defense/mappings-explorer
+  mappings/kev/attack-16.1/kev-07.28.2025/enterprise/
+  kev-07.28.2025_attack-16.1-enterprise.json
+
+Licence
+  Apache License, Version 2.0:
+  https://www.apache.org/licenses/LICENSE-2.0
+  Copyright (c) MITRE Engenuity, Center for Threat-Informed Defense. The mapping
+  is reduced, not otherwise changed; CTID's descriptions, comments and references
+  are not copied.
+
+Reduction
+  scripts/kev_ctid_refresh.py keeps, per CVE, the technique ids of its
+  exploitation_technique rows and of its primary_impact and secondary_impact rows
+  (as "other"), with the file's ATT&CK version (16.1), its release date
+  (2025-07-28) and its last update (2025-08-28). The mapping covers the catalog as
+  of that release: later KEV entries are unmapped.
+
+ATT&CK(R) is a registered trademark of The MITRE Corporation; see
+core/threat_intel/ATTACK_NOTICE.md.

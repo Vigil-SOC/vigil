@@ -928,6 +928,22 @@ def siem_checks_by_technique() -> Dict[str, Dict[str, Any]]:
     return out
 
 
+def siem_rules_by_technique() -> Dict[str, Set[int]]:
+    """Each technique an active SIEM rule declares (``_counted``) and the ids of those
+    rules: the rules ``blind_spots`` is read against to tell a blind-spot technique."""
+    technique = func.unnest(DetectionRule.techniques).table_valued("t").alias("t")
+    with get_db_manager().session_scope() as session:
+        rows = session.execute(
+            select(technique.c.t, func.array_agg(DetectionRule.id))
+            .select_from(DetectionRule)
+            .join(DetectionRuleVersion, _latest_join())
+            .join(technique, technique.c.t.isnot(None))
+            .where(_counted(session))
+            .group_by(technique.c.t)
+        ).all()
+    return {t: set(ids) for t, ids in rows}
+
+
 def blind_spots() -> List[Dict[str, Any]]:
     """Each data source an active SIEM rule fails Sees on, and the rules it starves."""
     with get_db_manager().session_scope() as session:

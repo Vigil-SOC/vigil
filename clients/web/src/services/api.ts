@@ -1888,7 +1888,7 @@ export interface ImportCheck {
 
 /** The gap a gaps-run proposal answers, as the run recorded it. */
 export interface ProposalGap {
-  kind: 'missed' | 'paper' | 'intel' | 'blind'
+  kind: 'missed' | 'paper' | 'intel' | 'kev' | 'blind'
   technique: string
   count: number
   confirmed: number
@@ -1898,6 +1898,9 @@ export interface ProposalGap {
   alerts: string[]
   /** The intrusion sets and reports that name an intel gap's technique. */
   sources: string[]
+  /** A KEV gap: its CVE, and whether the technique is that CVE's exploitation technique. */
+  cve?: string
+  exploitation?: boolean
   /** How many of its Cases this reader can't read. */
   runs_withheld?: number
   /** Its alerts are hidden: the reader can't read findings. */
