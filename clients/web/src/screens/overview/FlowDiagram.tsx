@@ -179,10 +179,13 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
   // labels follow the range the payload counted; links carry the one selected
   const all = data.range === 'all'
   const when = rangeWhen(data.range)
-  // Cases always gets alerts_from, Last 24h included: without it Cases means any day. Triage keeps withRange.
-  const linkTo = (href: string) => (href.startsWith('/cases') ? `${href}&alerts_from=${range}` : withRange(href, range))
+  // Cases always gets the range, Last 24h included: without it Cases means any day. Triage keeps withRange.
+  // alerts_or_new_from keeps the cases holding alerts from the range and the cases opened in it with none.
+  const linkTo = (href: string) => (href.startsWith('/cases') ? `${href}&alerts_or_new_from=${range}` : withRange(href, range))
   const linkTitle = (href: string, text: string) =>
-    href.startsWith('/cases') ? `${text}, holding alerts from ${all ? 'any day' : data.range === 'today' ? 'today (UTC)' : 'the last 24 hours'}.` : `${text}.`
+    href.startsWith('/cases')
+      ? `${text}, holding alerts from ${all ? 'any day' : data.range === 'today' ? 'today (UTC)' : 'the last 24 hours'} or opened then with none.`
+      : `${text}.`
 
   const sources = ((): SrcNode[] => {
     const sorted = [...data.arrivals].sort((a, b) => b.count - a.count || a.data_source.localeCompare(b.data_source))
@@ -379,6 +382,19 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
               <span>alerts in</span>
             </div>
           )}
+          {!empty && data.case_arrivals.count > 0 && (
+            <div className="ov-cases-in" style={{ left: cx - 100 * s - 170, top: cy - 96 * s + 64 }}>
+              <b>
+                {fmt(data.case_arrivals.count)} case{data.case_arrivals.count === 1 ? '' : 's'}, no alerts
+                <InfoTip label={data.case_arrivals.info} text={data.case_arrivals.info} />
+              </b>
+              {data.case_arrivals.origins.map((o) => (
+                <span key={o.origin}>
+                  {fmt(o.count)} · {o.label}
+                </span>
+              ))}
+            </div>
+          )}
           <div className="ov-engine-label" style={{ left: cx - 92 * s, top: cy + 96 * s, width: 184 * s }}>
             <b>Vigil engine</b>
             {empty && <span>Waiting for data</span>}
@@ -450,7 +466,7 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
                   </div>
                 ))
             : bands.map((b) => {
-                const link = b.o.count > 0 ? OUTCOME_LINK[b.o.state] : undefined
+                const link = b.o.count > 0 || (b.o.case_count ?? 0) > 0 ? OUTCOME_LINK[b.o.state] : undefined
                 const rated = b.o.state === 'resolved_auto'
                 const close = rated && fleetClose !== undefined ? falseCloseText(fleetClose) : null
                 const sub =
@@ -480,7 +496,7 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
                     onBlur={leave}
                   >
                     {link ? (
-                      <Link to={linkTo(link[0])} className="ov-out-l" title={`${b.o.label}: ${alerts(b.o.count)} ${when}. ${linkTitle(link[0], link[1])}`}>
+                      <Link to={linkTo(link[0])} className="ov-out-l" title={`${b.o.label}: ${alerts(b.o.count)} ${when}${b.o.case_count !== null ? `, ${cases(b.o.case_count)}` : ''}. ${linkTitle(link[0], link[1])}`}>
                         {head}
                       </Link>
                     ) : (

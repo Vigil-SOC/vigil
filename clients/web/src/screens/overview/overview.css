@@ -254,6 +254,25 @@
   color: var(--tx2);
 }
 
+.ov-cases-in {
+  position: absolute;
+  width: 170px;
+  text-align: right;
+}
+
+.ov-cases-in b {
+  display: block;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--tx1);
+}
+
+.ov-cases-in span {
+  display: block;
+  font-size: 11px;
+  color: var(--tx2);
+}
+
 .ov-engine-label {
   position: absolute;
   width: 184px;

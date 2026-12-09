@@ -371,6 +371,8 @@ export const casesApi = {
     working?: boolean
     closed_by?: 'agent' | 'person' | 'draw'
     alerts_from?: CountRange
+    /** alerts_from's cases, plus those opened in the span that hold no alert */
+    alerts_or_new_from?: CountRange
     kind?: string
     /** Owning-team ids. Repeated as `team=`. Omitted returns every readable case. */
     team?: string[]
@@ -2904,11 +2906,18 @@ interface OverviewArrival {
   source_text: string
 }
 
+/** Cases opened in the range that hold no alerts, by what started them. */
+export interface OverviewCaseArrivals {
+  count: number
+  origins: { origin: string; label: string; count: number }[]
+  info: string
+}
+
 export interface OverviewOutcome {
   state: string
   label: string
   count: number | null
-  // cases the alerts of a case node are in; null for the other nodes
+  // cases the alerts of a case node are in, plus cases with no alerts in its state; null for the other nodes
   case_count: number | null
   // how many of Not picked up ran out of time in the queue; null when none or another node
   expired_count: number | null
@@ -2953,6 +2962,7 @@ export interface OverviewPayload {
   window_end?: string
   empty: boolean
   arrivals: OverviewArrival[]
+  case_arrivals: OverviewCaseArrivals
   outcomes: OverviewOutcome[]
   running_source: string
   step_source: string
