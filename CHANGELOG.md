@@ -2,6 +2,8 @@
 
 ## Upgrade notes (unreleased)
 
+* **kev:** new setting "KEV hunts per day" (`GET`/`PUT /api/kev-hunts/per-day`, `platform.write`; any whole number from 0 up, default 0 = off; #6001). Above 0, the daemon offers the KEV hosts ranked in the Day 1 Report to the orchestrator's intake: one low-priority scheduled row per CVE, up to 12 hosts, at most one queued at a time and no more launched in a day than the setting, under the existing shared scheduled slot. Each pass that offers nothing records the block that stopped it in `system_config` key `kev.hunts.pass`. No migration. Nothing to do on Compose, Helm or desktop.
+
 * **autonomy:** a run no person started that calls a gated outside tool directly (a custom agent or compose phase granted it) now meets four-eyes, its workflow's priority cap and its step bar, as a proposal of the same act does; it was held only to the act flags. The call is refused with the reason, and under a bar a run with no stored score holds as unknown. A proposal the ceiling released is not gated again when it is carried out. The hourly release cap still counts released proposals only. No migration. Nothing to do on Compose, Helm or desktop.
 
 * **backup:** a restore refuses a snapshot whose manifest names a path that leaves the staging directory, by `..` or a symlink, instead of moving files from outside it into Vigil's state locations. No migration. Nothing to do on Compose, Helm or desktop.
