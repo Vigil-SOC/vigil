@@ -7,20 +7,23 @@ Handles database connections, session management, and connection pooling.
 import asyncio
 import json
 import logging
+import math
 import os
 import threading
 import time
 import weakref
+from concurrent.futures import Future
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import astuple, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Generator, Optional
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Connection, Engine, make_url
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import ORMExecuteState, Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
 if TYPE_CHECKING:
@@ -74,6 +77,28 @@ from core.upgrade.command import LEGACY_AUDIT_TABLES, script_directory
 from core.version import __version__
 
 logger = logging.getLogger(__name__)
+
+_statement_deadline: ContextVar[Optional[float]] = ContextVar(
+    "statement_timeout_deadline", default=None
+)
+pending_statement: ContextVar[Optional[Future[None]]] = ContextVar(
+    "pending_bounded_statement", default=None
+)
+
+
+@contextmanager
+def statement_timeout_deadline(
+    deadline: Optional[float],
+) -> Generator[None, None, None]:
+    """Bound this worker's PostgreSQL reads to an absolute monotonic deadline."""
+    token = _statement_deadline.set(deadline)
+    try:
+        yield
+    finally:
+        end = _statement_deadline.get()
+        _statement_deadline.reset(token)
+        if end is not None and time.monotonic() >= end:
+            raise TimeoutError("database read timed out")
 
 
 # Secrets-store keys for the platform DB proxy. Read at boot before
@@ -891,7 +916,42 @@ class DatabaseManager:
         if self._session_factory is None:
             raise RuntimeError("Database not initialized. Call initialize() first.")
 
-        return self._session_factory()
+        session = self._session_factory()
+        if (
+            _statement_deadline.get() is not None
+            and session.get_bind().dialect.name == "postgresql"
+        ):
+            event.listen(session, "do_orm_execute", self._bounded_read, retval=True)
+        return session
+
+    def _bounded_read(self, state: ORMExecuteState):
+        """Recompute after pool checkout for each statement, even in one transaction."""
+        deadline = _statement_deadline.get()
+        if deadline is None:
+            return state.invoke_statement()
+        connection = state.session.connection()
+        finished: Future[None] = Future()
+        token = pending_statement.set(finished)
+        try:
+            remaining_ms = math.ceil((deadline - time.monotonic()) * 1000)
+            if remaining_ms <= 0:
+                raise TimeoutError("database read timed out")
+            if self.config.statement_timeout_ms > 0:
+                remaining_ms = min(remaining_ms, self.config.statement_timeout_ms)
+            connection.execute(
+                text("SELECT set_config('statement_timeout', :ms, true)"),
+                {"ms": str(min(remaining_ms, 2**31 - 1))},
+            )
+            return state.invoke_statement()
+        except OperationalError as exc:
+            if getattr(exc.orig, "pgcode", None) == "57014":
+                # Some read services catch database errors and return an empty page.
+                # End the worker's budget so that fallback still reports a timeout.
+                _statement_deadline.set(time.monotonic())
+            raise
+        finally:
+            finished.set_result(None)
+            pending_statement.reset(token)
 
     @contextmanager
     def session_scope(self) -> Generator[Session, None, None]:

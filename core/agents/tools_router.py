@@ -7,6 +7,7 @@ import asyncio
 import difflib
 import json
 import logging
+import time
 from contextlib import nullcontext
 from typing import Any, ContextManager, Dict, List, Optional, Tuple
 
@@ -551,7 +552,7 @@ def _outcome(claims: Claims, tool: str, args: Dict[str, Any], outcome: str) -> N
 # Answers (result, handled, source, definition hash); the hash only for a call an
 # MCP server served, taken for the tool that ran, so the inner one of an integration call.
 async def _run(
-    body: InvokeRequest, registry: MCPRegistry
+    body: InvokeRequest, registry: MCPRegistry, read_deadline: float
 ) -> Tuple[Any, bool, str, Optional[str], Dict[str, Any]]:
     seconds = body.bounds.timeout_ms / 1000
     tool, raw = body.tool, body.args
@@ -623,7 +624,8 @@ async def _run(
     outcome = "failed"
     try:
         result, handled = await asyncio.wait_for(
-            execute_backend_tool(tool, args, registry=registry), timeout=seconds
+            execute_backend_tool(tool, args, registry=registry, deadline=read_deadline),
+            timeout=seconds,
         )
         if handled:
             outcome = "failed" if _errored(result) is not None else "done"
@@ -741,6 +743,7 @@ async def invoke(
     registry: MCPRegistry = Depends(provide_mcp_registry),
 ) -> Dict[str, Any]:
     what = "tool invocation"
+    read_deadline = time.monotonic() + body.bounds.timeout_ms / 1000
     # Settled after the run check, so a run-principal refusal keeps its latch
     # instead of being reset by the bearer succeeding on every call.
     authorise(authorization, what, note_ok=False)
@@ -782,7 +785,9 @@ async def invoke(
     try:
         # The tool runs in this context (or a copy of it), so it sees the binding.
         with bound_claims(claims), bound:
-            result, handled, source, definition, dropped = await _run(body, registry)
+            result, handled, source, definition, dropped = await _run(
+                body, registry, read_deadline
+            )
     except Denied as exc:
         # A denial parks the run; a try has nobody to wait on, so it is refused.
         return _failure("refused" if claims.trial else "denied", detail=str(exc))
