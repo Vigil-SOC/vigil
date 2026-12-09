@@ -551,6 +551,15 @@ class _OTELJsonFormatter(logging.Formatter):
         return json.dumps(entry, default=str)
 
 
+def _access_path_only(record: logging.LogRecord) -> bool:
+    # Uvicorn's HTTP protocols pass (client, method, request target, version, status).
+    # Filter at the logger so every handler receives the scrubbed arguments.
+    args = record.args
+    if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+        record.args = (*args[:2], args[2].partition("?")[0], *args[3:])
+    return "?" not in record.getMessage()
+
+
 def configure_logging(level: str | int = "INFO") -> None:
     """
     Install the process's root logging: stdout plus ``vigil.log`` in the State
@@ -566,6 +575,7 @@ def configure_logging(level: str | int = "INFO") -> None:
         else _OTELJsonFormatter()
     )
 
+    logging.getLogger("uvicorn.access").addFilter(_access_path_only)
     root = logging.getLogger()
     for handler in root.handlers[:]:
         root.removeHandler(handler)

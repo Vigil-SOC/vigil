@@ -108,8 +108,15 @@ x-backend-build: &backend-build
   args:
     PYTHON_VERSION: ${PYTHON_VERSION:-3.12}
 
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "${VIGIL_LOG_MAX_SIZE:-50m}"
+    max-file: "${VIGIL_LOG_MAX_FILE:-5}"
+
 services:
   postgres:
+    logging: *logging
     # Stock Postgres, matching the desktop stack. The schema only
     # needs uuid-ossp and pg_trgm; the pgvector store was LogLM's and is gone.
     # The upgrade one-shot creates the extensions, the role and the tables.
@@ -191,6 +198,7 @@ services:
 
   # Redis - Job queue backend for ARQ (LLM request queuing + session store)
   redis:
+    logging: *logging
     image: ${VIGIL_REDIS_IMAGE:-redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe}
     container_name: deeptempo-redis
     ports:
@@ -231,6 +239,7 @@ services:
 
   # SOC Backend API
   backend:
+    logging: *logging
     # Built by backup-pre-upgrade (see x-backend-build). Never pulled: there is
     # no such image on a registry, and the pull's error would be noise.
     image: ${VIGIL_BACKEND_IMAGE:-vigil-backend:local}
@@ -245,6 +254,11 @@ services:
       # A Compose secret, not an environment value: nothing in this container's
       # environment holds the password. The file is built from POSTGRES_APP_PASSWORD.
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_app_password
+      DB_STATEMENT_TIMEOUT_MS: "${DB_STATEMENT_TIMEOUT_MS:-0}"
+      DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: "${DB_IDLE_IN_TRANSACTION_TIMEOUT_MS:-300000}"
+      VIGIL_TRUSTED_PROXIES: ${VIGIL_TRUSTED_PROXIES:-}
+      VIGIL_CORS_ORIGINS: ${VIGIL_CORS_ORIGINS:-}
+      VIGIL_FRONTEND_URL: ${VIGIL_FRONTEND_URL:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       # Pushed to Bifrost at startup (core/llm/bifrost/admin.py sync_env_provider_keys).
@@ -402,6 +416,7 @@ services:
   # command with a one-shot create, and overrides the state/workdir/repo
   # mounts for the host.
   backup: &backup
+    logging: *logging
     # Built by backup-pre-upgrade (see x-backend-build). Never pulled: there is
     # no such image on a registry, and the pull's error would be noise.
     image: ${VIGIL_BACKEND_IMAGE:-vigil-backend:local}
@@ -503,6 +518,7 @@ services:
 
   # SOC Daemon - Autonomous monitoring and response
   soc-daemon:
+    logging: *logging
     profiles: [daemon]
     image: ${VIGIL_DAEMON_IMAGE:-vigil-daemon:local}
     build:
@@ -521,6 +537,8 @@ services:
       # A Compose secret, not an environment value: nothing in this container's
       # environment holds the password. The file is built from POSTGRES_APP_PASSWORD.
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_app_password
+      DB_STATEMENT_TIMEOUT_MS: "${DB_STATEMENT_TIMEOUT_MS:-0}"
+      DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: "${DB_IDLE_IN_TRANSACTION_TIMEOUT_MS:-300000}"
       # On, a published database password is accepted, as in backend.
       DEV_MODE: ${DEV_MODE:-false}
       ENVIRONMENT: ${ENVIRONMENT:-development}
@@ -655,6 +673,7 @@ services:
 
   # ARQ Worker - Processes LLM requests from the queue
   llm-worker:
+    logging: *logging
     profiles: [daemon]
     # Built by backup-pre-upgrade (see x-backend-build), which it waits on.
     image: ${VIGIL_BACKEND_IMAGE:-vigil-backend:local}
@@ -680,6 +699,8 @@ services:
       - POSTGRES_DB=deeptempo_soc
       - POSTGRES_USER=vigil_app
       - POSTGRES_PASSWORD_FILE=/run/secrets/postgres_app_password
+      - DB_STATEMENT_TIMEOUT_MS=${DB_STATEMENT_TIMEOUT_MS:-0}
+      - DB_IDLE_IN_TRANSACTION_TIMEOUT_MS=${DB_IDLE_IN_TRANSACTION_TIMEOUT_MS:-300000}
       # On, a published database password is accepted, as in backend.
       - DEV_MODE=${DEV_MODE:-false}
       - ENVIRONMENT=${ENVIRONMENT:-development}
@@ -739,6 +760,7 @@ services:
   # infra/helm/vigil/templates/agent-worker-deployment.yaml for what has to
   # stop using arq:llm before that one can go away.
   agent-worker:
+    logging: *logging
     # Built by agent-shell. Never pulled, as backend.
     image: ${VIGIL_AGENT_IMAGE:-vigil-agent:local}
     pull_policy: never
@@ -776,6 +798,7 @@ services:
   # check, so what keeps this off the host is the private bridge plus the bearer
   # token, exactly as the chart relies on ClusterIP plus a NetworkPolicy.
   agent-serve:
+    logging: *logging
     # Built by agent-shell. Never pulled, as backend.
     image: ${VIGIL_AGENT_IMAGE:-vigil-agent:local}
     pull_policy: never
@@ -813,6 +836,7 @@ services:
   # backend posts one case's view and one command over a unix socket on a volume
   # only the two of them mount. No network, no credentials, read-only root.
   agent-shell:
+    logging: *logging
     # The one service that builds the agent image; agent-worker and agent-serve
     # only use it (see x-backend-build for why one builder). This one because
     # the backend depends on it, so `up backend` alone still builds it.
@@ -878,6 +902,7 @@ services:
   # and none of the agent or daemon tokens is in any Medic-side environment
   # (K1 §6 C6). Each runs as its own uid, read-only, with no capabilities.
   medic:
+    logging: *logging
     profiles: [medic]
     image: ${VIGIL_MEDIC_IMAGE:-vigil-medic:local}
     build:
@@ -944,6 +969,7 @@ services:
   # on deeptempo-network (backend -> Medic's API). Clients use the service name,
   # which resolves to the address on their own network.
   medic-gateway:
+    logging: *logging
     profiles: [medic]
     image: ${VIGIL_MEDIC_GATEWAY_IMAGE:-vigil-medic-gateway:local}
     build:
@@ -1000,6 +1026,7 @@ services:
   # socket's group: the `docker` gid on Linux, 0 on Docker Desktop
   # (enable-compose.sh prints the value for this host).
   medic-dockerproxy:
+    logging: *logging
     profiles: [medic]
     image: ${VIGIL_MEDIC_DOCKERPROXY_IMAGE:-vigil-medic-dockerproxy:local}
     build:
@@ -1069,6 +1096,7 @@ services:
   #   everything in _ALLOWED_PATHS in services/api/routers/bifrost_config.py,
   #     including models/(base|details|parameters)
   bifrost:
+    logging: *logging
     image: ${VIGIL_BIFROST_IMAGE:-maximhq/bifrost:${BIFROST_IMAGE_TAG:-v2.2.1@sha256:a8942692af7b4b89196cd8fc33653b7353488dfd58b24078fe793b8574a8084b}}
     container_name: deeptempo-bifrost
     ports:
@@ -1196,6 +1224,7 @@ services:
   # MCP_RUNNER_EGRESS_ALLOW names, and the proxy and AWS credential endpoint set
   # below. It refuses to start when it cannot apply the rules.
   mcp-runner:
+    logging: *logging
     # Built by mcp-runner-token; never pulled (see backend).
     image: ${VIGIL_MCP_RUNNER_IMAGE:-vigil-mcp-runner:local}
     pull_policy: never
@@ -1301,6 +1330,7 @@ services:
 
   # OpenTelemetry Collector — receives OTLP spans/metrics, fans out to Jaeger + Prometheus
   otel-collector:
+    logging: *logging
     image: otel/opentelemetry-collector-contrib:0.166.0
     container_name: deeptempo-otel-collector
     command: ["--config=/etc/otel/otel-collector.yaml"]
@@ -1319,6 +1349,7 @@ services:
 
   # Jaeger — distributed trace UI
   jaeger:
+    logging: *logging
     image: jaegertracing/jaeger:2.23.0  # v2: the v1 all-in-one line ended with 1.76
     container_name: deeptempo-jaeger
     ports:
@@ -1330,6 +1361,7 @@ services:
 
   # Prometheus — scrapes /metrics from daemon and backend
   prometheus:
+    logging: *logging
     image: prom/prometheus:v3.16.0
     container_name: deeptempo-prometheus
     command:
@@ -1352,6 +1384,7 @@ services:
 
   # Grafana — provisions the single Vigil SOC health dashboard
   grafana:
+    logging: *logging
     image: grafana/grafana:13.3.2
     container_name: deeptempo-grafana
     environment:
