@@ -11232,6 +11232,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/findings/export.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Findings
+         * @description Download every finding matching the filters as CSV.
+         */
+        get: operations["get_api_v1_findings_export.csv"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/findings/stats/summary": {
         parameters: {
             query?: never;
@@ -42460,6 +42480,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_v1_findings_export.csv": {
+        parameters: {
+            query?: {
+                severity?: string | null;
+                data_source?: string | null;
+                state?: ("open" | "dismissed" | "resolved") | null;
+                exclusions?: "include" | "hide" | "only";
+                /** @description Text in a searchable Findings table column. */
+                search?: string | null;
+                /** @description Inclusive finding creation time (UTC). */
+                start_date?: string | null;
+                /** @description Exclusive finding creation time (UTC). */
+                end_date?: string | null;
+                min_anomaly_score?: number | null;
+                bom?: boolean;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Four exports are already running. */
+            503: {
+                headers: {
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail?: string;
+                    };
                 };
             };
         };

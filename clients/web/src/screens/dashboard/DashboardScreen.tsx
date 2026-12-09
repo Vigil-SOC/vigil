@@ -85,6 +85,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
   const { kpis, reload: reloadKpis } = useDashboardKpis()
   const [initialPreferences] = useState(loadFindingsViewPreferences)
   const [query, setQuery] = useState('')
+  const [exporting, setExporting] = useState(false)
   const [sev, setSev] = useState(initialPreferences.severity)
   const [src, setSrc] = useState(initialPreferences.source)
   const [detailId, setDetailId] = useState<string | null>(null)
@@ -152,12 +153,20 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
 
   const sorted = useMemo(() => sortRows(filtered, allColumns, sort), [filtered, allColumns, sort])
 
-  const exportFindings = () => {
+  const exportFindings = async () => {
+    setExporting(true)
     try {
-      downloadFindingsCsv(sorted)
-      notify('ok', `Exported ${sorted.length} finding${sorted.length === 1 ? '' : 's'} as CSV.`)
+      await downloadFindingsCsv({
+        severity: sev === 'any' ? undefined : sev,
+        data_source: src === 'any' ? undefined : src,
+        exclusions: exView,
+        search: query.trim() || undefined,
+      })
+      notify('ok', 'Findings CSV downloaded.')
     } catch (error) {
       notify('err', (error as { message?: string })?.message || 'Failed to export findings.')
+    } finally {
+      setExporting(false)
     }
   }
 
@@ -251,10 +260,10 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
         <button className="btn ghost icon" title="Refresh" onClick={refresh}><Icon name="refresh" /></button>
         <button
           className="btn primary"
-          disabled={sorted.length === 0}
+          disabled={exporting}
           title="Export filtered findings as CSV"
           onClick={exportFindings}
-        ><Icon name="download" /> Export</button>
+        ><Icon name="download" /> {exporting ? 'Exporting…' : 'Export CSV'}</button>
       </div>
 
       {exView !== 'hide' && (
