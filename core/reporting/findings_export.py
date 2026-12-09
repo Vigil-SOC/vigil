@@ -10,11 +10,12 @@ from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryFile
-from threading import Event
-from typing import Literal, Optional
+from threading import Event, Lock
+from typing import Callable, Literal, Optional
 
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, func, select, text
+from sqlalchemy.exc import OperationalError
 
 from core.findings.alert_outcomes import alert_group, finding_states, unreadable_cases
 from core.findings.demo_reads import parse_utc
@@ -27,6 +28,7 @@ from core.storage.technique_confidence import is_score, rank_by_confidence
 from core.storage.unit_of_work import unit_of_work
 
 BATCH_SIZE = 250
+EXPORT_STATEMENT_TIMEOUT_MS = 60_000
 DASH = "—"
 SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
 STATUS_RANK = {
@@ -77,6 +79,54 @@ class ExportFilters(BaseModel):
 
 class ExportCancelled(Exception):
     """The client left before generation finished."""
+
+
+class ExportCancel:
+    """Thread-safe disconnect flag that also cancels an in-flight DB query."""
+
+    def __init__(self) -> None:
+        self._event = Event()
+        self._lock = Lock()
+        self._cancel_db: Optional[Callable[[], None]] = None
+
+    def is_set(self) -> bool:
+        return self._event.is_set()
+
+    def bind_connection(self, raw_conn) -> None:
+        cancel = getattr(raw_conn, "cancel", None)
+        if cancel is None:
+            return
+        with self._lock:
+            if self._event.is_set():
+                run_now = True
+            else:
+                self._cancel_db = cancel
+                run_now = False
+        if run_now:
+            try:
+                cancel()
+            except Exception:
+                pass
+
+    def unbind_connection(self) -> None:
+        with self._lock:
+            self._cancel_db = None
+
+    def mark_cancelled(self) -> None:
+        self._event.set()
+
+    def cancel_query(self) -> None:
+        with self._lock:
+            self._event.set()
+            cancel = self._cancel_db
+        if cancel is not None:
+            try:
+                cancel()
+            except Exception:
+                pass
+
+    def set(self) -> None:
+        self.cancel_query()
 
 
 def _check_cancelled(cancel_event):
@@ -146,46 +196,86 @@ def _stored_rows(filters, cancel_event):
         ).label("entity_context"),
     ).where(*criteria)
     with unit_of_work() as session:
-        session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-        session.execute(text("SET TRANSACTION READ ONLY"))
-        needs_you = needs_you_case_ids(session=session)
-        sort_key = _sort_expression(filters.sort_by, needs_you)
-        ascending = filters.sort_order == "asc"
-        direction = sort_key.asc() if ascending else sort_key.desc()
-        id_key = Finding.finding_id.collate("C")
-        query = query.order_by(direction.nulls_last(), id_key).execution_options(
-            stream_results=True, max_row_buffer=BATCH_SIZE, yield_per=BATCH_SIZE
+        conn = session.connection(
+            execution_options={"isolation_level": "REPEATABLE READ"}
         )
-        _check_cancelled(cancel_event)
-        with closing(session.execute(query)) as result:
-            for rows in result.mappings().partitions(BATCH_SIZE):
-                _check_cancelled(cancel_event)
-                groups = {row["finding_id"]: row["alert_group"] for row in rows}
-                ids = list(groups)
-                states = finding_states(
-                    ids, session=session, needs_you_ids=needs_you, known_groups=groups
+        session.execute(text("SET TRANSACTION READ ONLY"))
+        current_ms = int(
+            session.execute(
+                text(
+                    "SELECT setting::bigint FROM pg_settings "
+                    "WHERE name = 'statement_timeout'"
                 )
-                hidden = unreadable_cases((cid for _, cid in states.values()), session)
-                predictions = {fid: {} for fid in ids}
-                for fid, technique, confidence in session.execute(
-                    select(
-                        FindingMitrePrediction.finding_id,
-                        FindingMitrePrediction.technique_id,
-                        FindingMitrePrediction.confidence,
-                    ).where(FindingMitrePrediction.finding_id.in_(ids))
-                ):
-                    predictions[fid][technique] = confidence
-                for row in rows:
-                    fid = row["finding_id"]
-                    state, cid = states[fid]
-                    yield {
-                        **row,
-                        "terminal_state": state,
-                        "case_restricted": cid in hidden,
-                        "case_id": None if cid in hidden else cid,
-                        "mitre_predictions": predictions[fid],
-                    }
-                _check_cancelled(cancel_event)
+            ).scalar_one()
+            or 0
+        )
+        effective_ms = (
+            min(EXPORT_STATEMENT_TIMEOUT_MS, current_ms)
+            if current_ms > 0
+            else EXPORT_STATEMENT_TIMEOUT_MS
+        )
+        session.execute(
+            text("SELECT set_config('statement_timeout', :ms, true)"),
+            {"ms": str(effective_ms)},
+        )
+        raw_conn = getattr(conn.connection, "driver_connection", None) or getattr(
+            conn.connection, "dbapi_connection", None
+        )
+        if hasattr(cancel_event, "bind_connection"):
+            cancel_event.bind_connection(raw_conn)
+        try:
+            needs_you = needs_you_case_ids(session=session)
+            sort_key = _sort_expression(filters.sort_by, needs_you)
+            ascending = filters.sort_order == "asc"
+            direction = sort_key.asc() if ascending else sort_key.desc()
+            id_key = Finding.finding_id.collate("C")
+            query = query.order_by(direction.nulls_last(), id_key).execution_options(
+                stream_results=True, max_row_buffer=BATCH_SIZE, yield_per=BATCH_SIZE
+            )
+            _check_cancelled(cancel_event)
+            with closing(session.execute(query)) as result:
+                for rows in result.mappings().partitions(BATCH_SIZE):
+                    _check_cancelled(cancel_event)
+                    groups = {row["finding_id"]: row["alert_group"] for row in rows}
+                    ids = list(groups)
+                    states = finding_states(
+                        ids,
+                        session=session,
+                        needs_you_ids=needs_you,
+                        known_groups=groups,
+                    )
+                    hidden = unreadable_cases(
+                        (cid for _, cid in states.values()), session
+                    )
+                    predictions = {fid: {} for fid in ids}
+                    for fid, technique, confidence in session.execute(
+                        select(
+                            FindingMitrePrediction.finding_id,
+                            FindingMitrePrediction.technique_id,
+                            FindingMitrePrediction.confidence,
+                        )
+                        .where(FindingMitrePrediction.finding_id.in_(ids))
+                        .order_by(FindingMitrePrediction.technique_id.asc())
+                    ):
+                        predictions[fid][technique] = confidence
+                    for row in rows:
+                        fid = row["finding_id"]
+                        state, cid = states[fid]
+                        yield {
+                            **row,
+                            "terminal_state": state,
+                            "case_restricted": cid in hidden,
+                            "case_id": None if cid in hidden else cid,
+                            "mitre_predictions": predictions[fid],
+                        }
+                    _check_cancelled(cancel_event)
+        except OperationalError as exc:
+            if getattr(exc.orig, "pgcode", None) == "57014" and cancel_event.is_set():
+                raise ExportCancelled from exc
+            raise
+        finally:
+            if hasattr(cancel_event, "unbind_connection"):
+                cancel_event.unbind_connection()
 
 
 def _demo_rows(filters, cancel_event):
@@ -354,7 +444,8 @@ def _csv_row(row, needle):
     host = _first_entity(context, "hostnames")
     user = _first_entity(context, "usernames")
     predictions = row.get("mitre_predictions") or {}
-    ranked = rank_by_confidence(predictions, predictions.get)
+    ordered_keys = sorted(predictions, key=lambda key: key.encode("utf-16-be"))
+    ranked = rank_by_confidence(ordered_keys, predictions.get)
     tech = ranked[0] if ranked else DASH
     source = row.get("data_source") or DASH
     if needle and not any(
@@ -404,7 +495,7 @@ def _csv_row(row, needle):
 
 
 def write_findings_csv(
-    output, filters: ExportFilters, demo: bool, cancel_event: Event
+    output, filters: ExportFilters, demo: bool, cancel_event: ExportCancel
 ) -> int:
     """Spool matching rows once to discover the sorted union of entity columns."""
     _check_cancelled(cancel_event)

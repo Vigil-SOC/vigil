@@ -3,7 +3,7 @@
 import logging
 from functools import partial
 from tempfile import TemporaryFile
-from threading import BoundedSemaphore, Event
+from threading import BoundedSemaphore
 
 import anyio
 from fastapi import APIRouter, Body, HTTPException
@@ -15,6 +15,7 @@ from core.auth.permissions import permission_gate
 from core.config import is_demo_mode
 from core.findings.demo_reads import parse_utc
 from core.reporting.findings_export import (
+    ExportCancel,
     ExportCancelled,
     ExportFilters,
     write_findings_csv,
@@ -38,7 +39,7 @@ _ERROR_CONTENT = {
 
 async def _generate_until_disconnect(output, filters, demo, receive):
     """Join the worker before closing its file or returning its export slot."""
-    cancel_event = Event()
+    cancel_event = ExportCancel()
     count = None
     async with anyio.create_task_group() as tasks:
 
@@ -59,7 +60,9 @@ async def _generate_until_disconnect(output, filters, demo, receive):
                 if (await receive())["type"] == "http.disconnect":
                     return None
         finally:
-            cancel_event.set()
+            cancel_event.mark_cancelled()
+            with anyio.CancelScope(shield=True):
+                await run_in_threadpool(cancel_event.cancel_query)
     return count
 
 

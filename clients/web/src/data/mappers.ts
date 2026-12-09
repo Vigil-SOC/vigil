@@ -243,11 +243,16 @@ function scoredConf(v: unknown): number | null {
 
 /** mitre_predictions (keyed by *technique* id, e.g. "T1567.002") in display
  *  order: scored highest first (0 is a score), then unknowns. Ties and unknowns
- *  keep their source order; an unknown is never ranked against a score. */
+ *  break deterministically by technique id; an unknown is never ranked against
+ *  a score. */
 export function rankTechniques(preds?: Record<string, unknown> | null): [string, number | null][] {
   const entries = Object.entries(preds || {}).map(([k, v]): [string, number | null] => [k, scoredConf(v)])
-  const scored = entries.filter((e): e is [string, number] => e[1] !== null).sort((a, b) => b[1] - a[1])
-  return [...scored, ...entries.filter((e) => e[1] === null)]
+  const byKey = (a: [string, number | null], b: [string, number | null]) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)
+  const scored = entries
+    .filter((e): e is [string, number] => e[1] !== null)
+    .sort((a, b) => b[1] - a[1] || byKey(a, b))
+  const unknown = entries.filter((e) => e[1] === null).sort(byKey)
+  return [...scored, ...unknown]
 }
 
 function topTechnique(preds?: Record<string, unknown> | null): { tech: string; conf: number | null } {
