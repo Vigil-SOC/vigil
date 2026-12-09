@@ -10,11 +10,20 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from typing import Optional
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 
+from core.memory.source_tier import NOT_EVIDENCE_SOURCES
 from core.storage.connection import get_db_manager
 from core.storage.models import FederationSource, Finding
 from core.time import utcnow
+
+
+def is_evidence_finding():
+    """SQL predicate keeping self-observing sources (such as ``probe``) out of queues."""
+    return or_(
+        Finding.data_source.is_(None),
+        ~Finding.data_source.in_(NOT_EVIDENCE_SOURCES),
+    )
 
 
 def utc_day_bounds(day: Optional[date] = None) -> tuple[datetime, datetime]:
@@ -60,7 +69,9 @@ def arrivals_today_by_source(window: Window) -> list[dict]:
     """
     db = get_db_manager()
     with db.session_scope() as session:
-        query = session.query(Finding.data_source, func.count(Finding.finding_id))
+        query = session.query(
+            Finding.data_source, func.count(Finding.finding_id)
+        ).filter(is_evidence_finding())
         if window is not None:
             start, end = window
             query = query.filter(Finding.created_at >= start, Finding.created_at < end)
@@ -68,7 +79,10 @@ def arrivals_today_by_source(window: Window) -> list[dict]:
         enabled = {
             row[0]
             for row in session.query(FederationSource.source_id)
-            .filter(FederationSource.enabled.is_(True))
+            .filter(
+                FederationSource.enabled.is_(True),
+                ~FederationSource.source_id.in_(NOT_EVIDENCE_SOURCES),
+            )
             .all()
         }
     counts = {source: int(count) for source, count in grouped}

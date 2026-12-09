@@ -20,6 +20,7 @@ from core.findings.source_evidence import (
     stored_rule_guide,
 )
 from core.findings.source_link import resolve_source_link
+from core.memory.source_tier import NOT_EVIDENCE_SOURCES
 from core.platform.demo_data_service import DemoDataService
 
 _EPOCH = datetime(1970, 1, 1)
@@ -181,10 +182,15 @@ def overview_parts(
 
     Agents and outcome nodes stay with Overview.
     """
+    evidence_findings = [
+        finding
+        for finding in findings
+        if finding.get("data_source") not in NOT_EVIDENCE_SOURCES
+    ]
     linked = best_case_by_finding(cases)
     arrivals: dict[str, int] = {}
     states = []
-    for finding in findings:
+    for finding in evidence_findings:
         when = _when(finding)
         if not in_window(when, window):
             continue
@@ -205,7 +211,7 @@ def overview_parts(
         )
     configs: dict = {}
     ranked = sorted(
-        (finding for finding in findings if not _noise(finding)),
+        (finding for finding in evidence_findings if not _noise(finding)),
         key=lambda finding: (
             _when(finding) is not None,
             _ord(_when(finding)),
@@ -218,7 +224,7 @@ def overview_parts(
         for finding in ranked[:feed_limit]
     ]
     return {
-        "empty": not findings,
+        "empty": not evidence_findings,
         "arrivals": [
             {"data_source": name, "count": arrivals[name]} for name in sorted(arrivals)
         ],
