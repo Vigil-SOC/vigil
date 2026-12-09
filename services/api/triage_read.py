@@ -43,7 +43,6 @@ from core.findings.arrival_counts import (
 )
 from core.findings.source_evidence import project_finding_source_evidence_for_list
 from core.findings.source_link import resolve_source_link
-from core.ingestion.loglm import ModelVerdict, binary_verdict
 from core.storage.connection import get_db_manager
 from core.storage.models import (
     Case,
@@ -778,20 +777,6 @@ def _triage(finding: Optional[dict]) -> dict:
 _TI_OUTCOMES = ("hit", "no_hit", "nothing_to_check", "could_not_check")
 
 
-def _model_verdict(finding: Optional[dict]) -> ModelVerdict | None:
-    if not finding:
-        return None
-    context = finding.get("entity_context")
-    if (
-        not isinstance(context, dict)
-        or context.get("incident_multiclass")
-        or context.get("detector") != "loglm"
-        or context.get("detector_binary") is not True
-    ):
-        return None
-    return binary_verdict(context.get("incident_pred"), context.get("confidence_score"))
-
-
 def _threat_intel_check(finding: Optional[dict]) -> Optional[dict]:
     """The daemon's threat-intel outcome as stored; None when none was recorded."""
     enrichment = ((finding or {}).get("ai_enrichment") or {}).get("enrichment")
@@ -864,7 +849,6 @@ def _present(
         "title": finding.get("title") if finding else None,
         "description": finding.get("description") if finding else None,
         "triage": _triage(finding) if kind == "detection" else None,
-        "model_verdict": _model_verdict(finding) if kind == "detection" else None,
         "threat_intel_check": (
             _threat_intel_check(finding) if kind == "detection" else None
         ),

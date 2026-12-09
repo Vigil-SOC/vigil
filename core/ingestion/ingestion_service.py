@@ -30,11 +30,6 @@ from core.findings.source_evidence import (
     loglm_row_evidence,
     normalize_finding_source_evidence,
 )
-from core.ingestion.loglm import (
-    binary_verdict,
-    has_other_incident_classes,
-    is_unknown_prediction,
-)
 from core.ingestion.triage_signal import MAX_IDS
 from core.storage.score import optional_float as _optional_float
 from core.storage.unit_of_work import unit_of_work
@@ -1151,9 +1146,6 @@ class IngestionService:
             )
             if data_source is None:
                 data_source = "loglm" if schema_kind == "loglm" else "flow"
-            multiclass = schema_kind == "loglm" and has_other_incident_classes(
-                parquet_file
-            )
 
             batch_size = 1000
             for batch in parquet_file.iter_batches(batch_size=batch_size):
@@ -1169,9 +1161,7 @@ class IngestionService:
                         }
                         if schema_kind == "loglm":
                             finding_batch.append(
-                                self._parquet_row_to_finding(
-                                    row, data_source, multiclass=multiclass
-                                )
+                                self._parquet_row_to_finding(row, data_source)
                             )
                         else:
                             finding_batch.append(
@@ -1191,11 +1181,7 @@ class IngestionService:
         return self.stats
 
     def _parquet_row_to_finding(
-        self,
-        row: Dict[str, Any],
-        data_source: str = "flow",
-        *,
-        multiclass: bool = False,
+        self, row: Dict[str, Any], data_source: str = "flow"
     ) -> Dict[str, Any]:
         """
         Transform a row from a DeepTempo LogLM parquet file into a finding dict.
@@ -1242,26 +1228,7 @@ class IngestionService:
             else:
                 mitre_predictions[f"mitre_class_{int(mitre_pred)}"] = None
 
-        raw_confidence = row.get("confidence_score")
-        confidence = _optional_float(raw_confidence)
-        prediction = row.get("incident_pred")
-        logits = row.get("incident_logits")
-        class_count = len(logits) if isinstance(logits, (list, tuple)) else None
-        if class_count == 2:
-            multiclass = False
-        elif class_count is not None:
-            multiclass = True
-        verdict = None if multiclass else binary_verdict(prediction, raw_confidence)
-        anomaly_score = confidence
-        if verdict:
-            anomaly_score = verdict["confidence"]
-            if anomaly_score is not None and verdict["label"] == "Benign":
-                anomaly_score = 1.0 - anomaly_score
-        elif not multiclass and (
-            class_count == 2
-            or ("incident_pred" in row and is_unknown_prediction(prediction))
-        ):
-            anomaly_score = None
+        anomaly_score = _optional_float(row.get("confidence_score"))
 
         # Build entity_context with all available metadata
         entity_context = {
@@ -1269,10 +1236,8 @@ class IngestionService:
             "dst_ip": row.get("engaged_ip"),
             "sequence_id": sequence_id,
         }
-        if confidence is not None and not (
-            verdict and isinstance(raw_confidence, bool)
-        ):
-            entity_context["confidence_score"] = confidence
+        if anomaly_score is not None:
+            entity_context["confidence_score"] = anomaly_score
 
         if row.get("event_start_time") is not None:
             entity_context["event_start_time"] = int(row["event_start_time"])
@@ -1280,19 +1245,8 @@ class IngestionService:
             entity_context["event_end_time"] = int(row["event_end_time"])
         if row.get("row_count") is not None:
             entity_context["row_count"] = int(row["row_count"])
-        if verdict:
-            entity_context["detector"] = "loglm"
-            entity_context["detector_binary"] = True
-            entity_context["incident_pred"] = int(verdict["label"] == "Anomalous")
-        elif prediction is not None and not isinstance(prediction, bool):
-            # Keep other classifiers' finite class indices without coercing them to binary.
-            number = _optional_float(prediction)
-            if number is not None and number.is_integer():
-                entity_context["incident_pred"] = int(number)
-            elif isinstance(prediction, str):
-                entity_context["incident_pred"] = prediction
-        if multiclass:
-            entity_context["incident_multiclass"] = True
+        if row.get("incident_pred") is not None:
+            entity_context["incident_pred"] = int(row["incident_pred"])
 
         source_evidence, netflow_digest = loglm_row_evidence(row)
         if source_evidence is not None:
