@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { casesApi, findingsApi, type ExclusionView } from '../../services/api'
-import { pollWhileVisible } from '../../utils/pollWhileVisible'
+import { pollWhileVisible } from '../../shared/pollWhileVisible'
 import { mapApiFinding, type ApiFinding } from '../../data/mappers'
 import type { Finding } from '../../data/data'
 import type { Phase } from '../cases/useCases'

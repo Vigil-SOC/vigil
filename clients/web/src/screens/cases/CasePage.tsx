@@ -90,7 +90,7 @@ import {
 import './cases.css'
 import { CLOSURE_CATEGORIES, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
 import { caseLabel } from '../../shared/caseLabel'
-import { pollWhileVisible } from '../../utils/pollWhileVisible'
+import { pollWhileVisible } from '../../shared/pollWhileVisible'
 
 const TABS = ['Summary', 'Explanations', 'Evidence', 'Checked', 'Memory and blind spots', 'Record'] as const
 type Tab = (typeof TABS)[number]

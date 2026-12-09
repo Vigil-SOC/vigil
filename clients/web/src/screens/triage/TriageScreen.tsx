@@ -22,7 +22,7 @@ import { ModelLine, modelRow } from '../workflows/runSteps'
 import type { RecordedCall } from '../workflows/runRead'
 import { errorText } from '../../shared/errorText'
 import { rangeWhen, useCountRange } from '../../shared/countRange'
-import { pollWhileVisible } from '../../utils/pollWhileVisible'
+import { pollWhileVisible } from '../../shared/pollWhileVisible'
 
 const POLL_MS = 10_000
 const ROW_CAP = 200 // the server stops at this many rows
