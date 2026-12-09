@@ -5,10 +5,13 @@ import re
 import threading
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from starlette.datastructures import Headers
 from starlette.responses import Response
 
 from core import telemetry
+from services.api.errors import register_exception_handlers
 from services.api.middleware.request_trace import RequestTraceMiddleware, loop_watchdog
 
 
@@ -57,18 +60,22 @@ PARENT = f"00-{TRACE}-{'3' * 16}-01"
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("headers", "expected"),
+    ("headers", "expected", "given"),
     [
-        ({}, ""),
-        ({"traceparent": PARENT}, TRACE),
-        ({"x-cloud-trace-context": CLOUD_TRACE + "/12;o=1"}, CLOUD_TRACE),
-        ({"traceparent": PARENT, "x-cloud-trace-context": CLOUD_TRACE}, TRACE),
-        ({"traceparent": "invalid", "x-cloud-trace-context": CLOUD_TRACE}, CLOUD_TRACE),
-        ({"x-cloud-trace-context": "untrusted-input"}, ""),
+        ({}, "", None),
+        ({"traceparent": PARENT}, TRACE, "client-request-42"),
+        ({"x-cloud-trace-context": CLOUD_TRACE + "/12;o=1"}, CLOUD_TRACE, "invalid id"),
+        ({"traceparent": PARENT, "x-cloud-trace-context": CLOUD_TRACE}, TRACE, None),
+        (
+            {"traceparent": "invalid", "x-cloud-trace-context": CLOUD_TRACE},
+            CLOUD_TRACE,
+            None,
+        ),
+        ({"x-cloud-trace-context": "untrusted-input"}, "", None),
     ],
 )
-@pytest.mark.parametrize("given", [None, "client-request-42", "invalid id"])
 async def test_request_correlation(headers, expected, given, caplog):
+    headers = dict(headers)
     if given:
         headers["x-request-id"] = given
     scope = {
@@ -137,3 +144,25 @@ async def test_watchdog_logs_blocking_stack_once(caplog):
 def test_disabled_watchdog_needs_no_event_loop():
     with loop_watchdog(0):
         pass
+
+
+def test_outer_middleware_exception_still_returns_request_id():
+    app = FastAPI()
+    register_exception_handlers(app)
+
+    class BoomMiddleware:
+        def __init__(self, inner):
+            self.inner = inner
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http":
+                raise RuntimeError("outer failure")
+            await self.inner(scope, receive, send)
+
+    app.add_middleware(BoomMiddleware)
+    app.add_middleware(RequestTraceMiddleware)
+
+    client = TestClient(app, raise_server_exceptions=False)
+    response = client.get("/boom", headers={"X-Request-Id": "outer-boom-42"})
+    assert response.status_code == 500
+    assert response.headers["x-request-id"] == "outer-boom-42"

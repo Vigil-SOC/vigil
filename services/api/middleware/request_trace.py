@@ -50,6 +50,7 @@ class RequestTraceMiddleware:
         request_id = (
             supplied if _REQUEST_ID.fullmatch(supplied) else secrets.token_hex(16)
         )
+        scope.setdefault("state", {})["request_id"] = request_id
         token = request_ids.set((request_id, _trace_id(headers)))
         method, path = scope["method"], quote(scope["path"], safe="/")
         start = time.monotonic()

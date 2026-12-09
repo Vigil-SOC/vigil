@@ -7,7 +7,9 @@ import pyarrow.parquet as pq
 from core.ingestion.ingestion_service import IngestionService
 
 
-def test_parquet_logs_schema_without_row_values_or_metadata(tmp_path, caplog, monkeypatch):
+def test_parquet_logs_schema_without_row_values_or_metadata(
+    tmp_path, caplog, monkeypatch
+):
     sentinel = "private-row-value.example.com"
     table = pa.table({"hostname": [sentinel]}).replace_schema_metadata(
         {"description": sentinel}

@@ -30,7 +30,11 @@ from core.findings.source_evidence import (
     loglm_row_evidence,
     normalize_finding_source_evidence,
 )
-from core.ingestion.loglm import binary_verdict, has_other_incident_classes
+from core.ingestion.loglm import (
+    binary_verdict,
+    has_other_incident_classes,
+    is_unknown_prediction,
+)
 from core.ingestion.triage_signal import MAX_IDS
 from core.storage.score import optional_float as _optional_float
 from core.storage.unit_of_work import unit_of_work
@@ -1174,7 +1178,9 @@ class IngestionService:
                                 self._generic_row_to_finding(row, data_source)
                             )
                     except Exception as e:
-                        logger.error("Error processing parquet row (%s)", type(e).__name__)
+                        logger.error(
+                            "Error processing parquet row (%s)", type(e).__name__
+                        )
                         self.stats["findings_errors"] += 1
                 self._ingest_finding_batch(finding_batch)
 
@@ -1241,7 +1247,10 @@ class IngestionService:
         prediction = row.get("incident_pred")
         logits = row.get("incident_logits")
         class_count = len(logits) if isinstance(logits, (list, tuple)) else None
-        multiclass = multiclass or class_count not in (None, 2)
+        if class_count == 2:
+            multiclass = False
+        elif class_count is not None:
+            multiclass = True
         verdict = None if multiclass else binary_verdict(prediction, raw_confidence)
         anomaly_score = confidence
         if verdict:
@@ -1250,9 +1259,7 @@ class IngestionService:
                 anomaly_score = 1.0 - anomaly_score
         elif not multiclass and (
             class_count == 2
-            or ("incident_pred" in row and prediction is None)
-            or (isinstance(prediction, str) and not prediction.strip())
-            or (isinstance(prediction, float) and not math.isfinite(prediction))
+            or ("incident_pred" in row and is_unknown_prediction(prediction))
         ):
             anomaly_score = None
 
@@ -1262,7 +1269,9 @@ class IngestionService:
             "dst_ip": row.get("engaged_ip"),
             "sequence_id": sequence_id,
         }
-        if confidence is not None and not (verdict and isinstance(raw_confidence, bool)):
+        if confidence is not None and not (
+            verdict and isinstance(raw_confidence, bool)
+        ):
             entity_context["confidence_score"] = confidence
 
         if row.get("event_start_time") is not None:
@@ -1273,6 +1282,7 @@ class IngestionService:
             entity_context["row_count"] = int(row["row_count"])
         if verdict:
             entity_context["detector"] = "loglm"
+            entity_context["detector_binary"] = True
             entity_context["incident_pred"] = int(verdict["label"] == "Anomalous")
         elif prediction is not None and not isinstance(prediction, bool):
             # Keep other classifiers' finite class indices without coercing them to binary.

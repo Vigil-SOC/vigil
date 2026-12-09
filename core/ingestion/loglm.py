@@ -11,6 +11,19 @@ class ModelVerdict(TypedDict):
     confidence: float | None
 
 
+_UNKNOWN_PREDICTIONS = frozenset({"", "unknown", "none", "null", "n/a", "na"})
+
+
+def is_unknown_prediction(prediction: object) -> bool:
+    if prediction is None:
+        return True
+    if isinstance(prediction, str):
+        return prediction.strip().lower() in _UNKNOWN_PREDICTIONS
+    if isinstance(prediction, float):
+        return not math.isfinite(prediction)
+    return False
+
+
 def has_other_incident_classes(parquet_file) -> bool:
     """Class 0 in a multiclass file is not necessarily benign.
 
@@ -33,11 +46,7 @@ def has_other_incident_classes(parquet_file) -> bool:
         return False
     for batch in parquet_file.iter_batches(columns=["incident_pred"]):
         for prediction in batch.column(0).unique().to_pylist():
-            if prediction is None or (
-                isinstance(prediction, str) and not prediction.strip()
-            ):
-                continue
-            if isinstance(prediction, float) and not math.isfinite(prediction):
+            if is_unknown_prediction(prediction):
                 continue
             if binary_verdict(prediction, None) is None:
                 return True

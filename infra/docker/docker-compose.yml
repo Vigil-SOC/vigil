@@ -1300,7 +1300,6 @@ services:
 
   # PgAdmin for database management (optional, can be commented out in production)
   pgadmin:
-    logging: *logging
     image: dpage/pgadmin4:9.19.0
     container_name: deeptempo-pgadmin
     environment:
@@ -1426,7 +1425,6 @@ services:
 
   # Splunk Enterprise for SIEM testing
   splunk:
-    logging: *logging
     image: splunk/splunk:10.6.2
     platform: linux/amd64
     container_name: deeptempo-splunk
@@ -1466,7 +1464,6 @@ services:
   # minute, so the image runs unmodified. Set WAZUH_SANDBOX_URL to
   # https://wazuh-sandbox:55000 for the backend and daemon to use it.
   wazuh-sandbox:
-    logging: *logging
     image: wazuh/wazuh-manager:${WAZUH_SANDBOX_TAG:-4.9.2}
     container_name: deeptempo-wazuh-sandbox
     hostname: wazuh-sandbox
@@ -1527,7 +1524,6 @@ services:
   #     --bootstrap-server kafka:29092 --command-config /tmp/admin.properties \
   #     --create --topic <name>
   kafka:
-    logging: *logging
     image: apache/kafka:4.4.0
     container_name: deeptempo-kafka
     hostname: kafka
@@ -1583,7 +1579,6 @@ services:
   # › Elastic Security with http://elasticsearch:9200. Elasticsearch stores the
   # password on first start; later changes need elasticsearch-reset-password.
   elasticsearch:
-    logging: *logging
     image: docker.elastic.co/elasticsearch/elasticsearch:9.5.7
     container_name: deeptempo-elasticsearch
     hostname: elasticsearch
@@ -1635,7 +1630,6 @@ services:
       - elastic
 
   kibana:
-    logging: *logging
     image: docker.elastic.co/kibana/kibana:9.5.7
     container_name: deeptempo-kibana
     hostname: kibana
@@ -1661,7 +1655,6 @@ services:
   # (Administration → Auth Keys), put it in .env as MISP_API_KEY, then enable
   # the `misp` MCP server. First boot takes several minutes to initialise.
   misp-db:
-    logging: *logging
     image: mariadb:11.4.14
     container_name: deeptempo-misp-db
     environment:
@@ -1679,7 +1672,6 @@ services:
       - misp
 
   misp-redis:
-    logging: *logging
     image: valkey/valkey:7.2.16
     container_name: deeptempo-misp-redis
     # misp-core defaults to redis password "redispassword" (incl. the PHP
@@ -1692,7 +1684,6 @@ services:
       - misp
 
   misp-modules:
-    logging: *logging
     image: ghcr.io/misp/misp-docker/misp-modules:v3.1.6
     container_name: deeptempo-misp-modules
     environment:
@@ -1706,7 +1697,6 @@ services:
       - misp
 
   misp-core:
-    logging: *logging
     image: ghcr.io/misp/misp-docker/misp-core:v2.5.53
     container_name: deeptempo-misp-core
     environment:
@@ -1756,7 +1746,6 @@ services:
       - misp
 
   misp-nginx:
-    logging: *logging
     image: ghcr.io/misp/misp-docker/misp-nginx:v2.5.53
     container_name: deeptempo-misp-nginx
     user: nginx

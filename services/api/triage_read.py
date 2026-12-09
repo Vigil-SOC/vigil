@@ -33,7 +33,6 @@ from core.agents.projections import run_id_for
 from core.auth.permissions import case_read_clause
 from core.daemon_config import OrchestratorConfig
 from core.federation.lag import source_collection_lag
-from core.ingestion.loglm import ModelVerdict, binary_verdict
 from core.findings.alert_outcomes import _cases_for, alert_group
 from core.findings.arrival_counts import (
     Window,
@@ -44,6 +43,7 @@ from core.findings.arrival_counts import (
 )
 from core.findings.source_evidence import project_finding_source_evidence_for_list
 from core.findings.source_link import resolve_source_link
+from core.ingestion.loglm import ModelVerdict, binary_verdict
 from core.storage.connection import get_db_manager
 from core.storage.models import (
     Case,
@@ -782,10 +782,12 @@ def _model_verdict(finding: Optional[dict]) -> ModelVerdict | None:
     if not finding:
         return None
     context = finding.get("entity_context")
-    if not isinstance(context, dict) or context.get("incident_multiclass"):
-        return None
-    # Older imports have only the source name; newer imports can use a custom name.
-    if context.get("detector", finding.get("data_source")) != "loglm":
+    if (
+        not isinstance(context, dict)
+        or context.get("incident_multiclass")
+        or context.get("detector") != "loglm"
+        or context.get("detector_binary") is not True
+    ):
         return None
     return binary_verdict(context.get("incident_pred"), context.get("confidence_score"))
 

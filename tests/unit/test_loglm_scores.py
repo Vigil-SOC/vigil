@@ -8,10 +8,10 @@ import pytest
 from core.daemon_config import OrchestratorConfig
 from core.ingestion.ingestion_service import IngestionService
 from services.api.triage_read import (
-    _model_verdict,
-    _present,
-    _no_intake_row,
     NOISE_STATE,
+    _model_verdict,
+    _no_intake_row,
+    _present,
 )
 
 
@@ -47,12 +47,39 @@ def test_unusable_probability_has_no_score(confidence):
     assert _model_verdict(finding) == {"label": "Benign", "confidence": None}
 
 
-@pytest.mark.parametrize("prediction", [None, ""])
+@pytest.mark.parametrize("prediction", [None, "", "unknown"])
 def test_missing_prediction_is_unknown(prediction):
     finding = convert({"incident_pred": prediction, "confidence_score": 0.99})
     assert finding["anomaly_score"] is None
     assert finding["entity_context"]["confidence_score"] == 0.99
     assert _model_verdict(finding) is None
+
+
+def test_unknown_prediction_in_binary_file_keeps_other_rows_binary(
+    tmp_path, monkeypatch
+):
+    table = pa.table(
+        {
+            "sequence_id": ["s1", "s2", "s3"],
+            "incident_pred": ["benign", "unknown", "anomalous"],
+            "incident_logits": [[2.0, -2.0], [0.0, 0.0], [-2.0, 2.0]],
+            "confidence_score": [0.99, 0.5, 0.95],
+        }
+    )
+    path = tmp_path / "binary_with_unknown.parquet"
+    pq.write_table(table, path)
+    monkeypatch.setattr("core.storage.connection.get_db_manager", Mock())
+    service = IngestionService()
+    imported = []
+    monkeypatch.setattr(service, "_ingest_finding_batch", imported.extend)
+    service.ingest_parquet_file(path)
+    assert len(imported) == 3
+    assert imported[0]["anomaly_score"] == pytest.approx(0.01)
+    assert _model_verdict(imported[0]) == {"label": "Benign", "confidence": 0.99}
+    assert imported[1]["anomaly_score"] is None
+    assert _model_verdict(imported[1]) is None
+    assert imported[2]["anomaly_score"] == pytest.approx(0.95)
+    assert _model_verdict(imported[2]) == {"label": "Anomalous", "confidence": 0.95}
 
 
 @pytest.mark.parametrize("prediction", [float("nan"), float("inf")])
@@ -118,11 +145,16 @@ def test_generic_row_keeps_its_own_score():
     )
 
 
-def test_triage_keeps_dismissal_and_legacy_model_verdict_separate():
+def test_triage_keeps_dismissal_and_binary_model_verdict_separate():
     finding = {
         "finding_id": "synthetic",
         "data_source": "loglm",
-        "entity_context": {"incident_pred": 1, "confidence_score": 0.9},
+        "entity_context": {
+            "detector": "loglm",
+            "detector_binary": True,
+            "incident_pred": 1,
+            "confidence_score": 0.9,
+        },
     }
     row = _no_intake_row(finding, NOISE_STATE, None)
     presented = _present(
@@ -131,3 +163,12 @@ def test_triage_keeps_dismissal_and_legacy_model_verdict_separate():
     assert presented["dismissed"] is True
     assert presented["triage"] == {"state": "none"}
     assert presented["model_verdict"] == {"label": "Anomalous", "confidence": 0.9}
+
+
+def test_legacy_loglm_without_binary_marker_has_no_model_verdict():
+    legacy = {
+        "finding_id": "legacy",
+        "data_source": "loglm",
+        "entity_context": {"incident_pred": 0, "confidence_score": 0.99},
+    }
+    assert _model_verdict(legacy) is None
