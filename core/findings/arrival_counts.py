@@ -18,12 +18,28 @@ from core.storage.models import FederationSource, Finding
 from core.time import utcnow
 
 
+def is_not_evidence_source(name: object) -> bool:
+    """True when ``name`` matches a self-observing source after trim + lowercase."""
+    return isinstance(name, str) and name.strip().lower() in NOT_EVIDENCE_SOURCES
+
+
+def is_evidence_source_column(column):
+    """SQL predicate matching rows whose source column is not a non-evidence name."""
+    # SQL-standard 1-arg TRIM + LOWER works across PostgreSQL and SQLite; strip
+    # ASCII whitespace characters via nested replace/trim only if needed.
+    normalized = func.lower(
+        func.trim(
+            func.replace(
+                func.replace(func.replace(column, "\t", " "), "\n", " "), "\r", " "
+            )
+        )
+    )
+    return or_(column.is_(None), ~normalized.in_(NOT_EVIDENCE_SOURCES))
+
+
 def is_evidence_finding():
     """SQL predicate keeping self-observing sources (such as ``probe``) out of queues."""
-    return or_(
-        Finding.data_source.is_(None),
-        ~Finding.data_source.in_(NOT_EVIDENCE_SOURCES),
-    )
+    return is_evidence_source_column(Finding.data_source)
 
 
 def utc_day_bounds(day: Optional[date] = None) -> tuple[datetime, datetime]:
@@ -81,7 +97,7 @@ def arrivals_today_by_source(window: Window) -> list[dict]:
             for row in session.query(FederationSource.source_id)
             .filter(
                 FederationSource.enabled.is_(True),
-                ~FederationSource.source_id.in_(NOT_EVIDENCE_SOURCES),
+                is_evidence_source_column(FederationSource.source_id),
             )
             .all()
         }

@@ -14,13 +14,12 @@ from typing import Optional
 from core.cases.assignee import owner_states
 from core.cases.combined_state import QueueItem
 from core.cases.linked_entities import finding_entities
-from core.findings.arrival_counts import range_window
+from core.findings.arrival_counts import is_not_evidence_source, range_window
 from core.findings.source_evidence import (
     project_finding_source_evidence_for_list,
     stored_rule_guide,
 )
 from core.findings.source_link import resolve_source_link
-from core.memory.source_tier import NOT_EVIDENCE_SOURCES
 from core.platform.demo_data_service import DemoDataService
 
 _EPOCH = datetime(1970, 1, 1)
@@ -185,7 +184,7 @@ def overview_parts(
     evidence_findings = [
         finding
         for finding in findings
-        if finding.get("data_source") not in NOT_EVIDENCE_SOURCES
+        if not is_not_evidence_source(finding.get("data_source"))
     ]
     linked = best_case_by_finding(cases)
     arrivals: dict[str, int] = {}
