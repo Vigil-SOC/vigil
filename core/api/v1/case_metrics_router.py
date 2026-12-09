@@ -15,15 +15,16 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
-from sqlalchemy import Float, and_
+from sqlalchemy import and_
 from sqlalchemy import case as sql_case
-from sqlalchemy import cast, func, literal_column, select, true
+from sqlalchemy import func, true
 from sqlalchemy.sql.elements import ColumnElement
 
 from core.auth.permissions import case_read_clause, permission_gate
 from core.cases.case_sla_service import CaseSLAService
 from core.cases.case_status import CLOSED
 from core.cases.close_time import closed_at as _closed_at
+from core.cases.close_time import first_activity_at, seconds_since_created
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.storage.case_repository import CaseRepository
 from core.storage.models import Case, CaseClosureInfo
@@ -48,39 +49,8 @@ _BETA = {"openapi_extra": {"x-vigil-beta": True}}
 # every case path writes, not read from ``case_metrics``: nothing populates that
 # table in normal operation (#1435), so reading it reported 0 for every
 # deployment.
-
-# A first-activity timestamp is only cast when it looks like an ISO-8601 date
-# and time and Postgres accepts it as a ``timestamp`` (``pg_input_is_valid``,
-# PG16+, which every shipped Postgres is), so one malformed entry -- "Feb 30",
-# trailing junk -- cannot fail the whole aggregate. Writers store naive UTC,
-# some with a trailing "Z"; a cast to ``timestamp`` ignores the zone suffix,
-# which is what lines them up with the naive ``created_at``.
-_ISO_DATETIME = (
-    r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])[T ]([01]\d|2[0-3]):[0-5]\d"
-)
-
-
-def _first_activity_at() -> ColumnElement:
-    """The earliest timestamp in ``cases.activities``, or NULL if none."""
-    activities = sql_case(
-        (func.jsonb_typeof(Case.activities) == "array", Case.activities),
-        else_=literal_column("'[]'::jsonb"),
-    )
-    entry = func.jsonb_array_elements(activities).table_valued("value")
-    stamp = entry.c.value.op("->>")("timestamp")
-    return (
-        select(func.min(cast(stamp, Case.created_at.type)))
-        .select_from(entry)
-        .where(
-            stamp.op("~")(_ISO_DATETIME),
-            func.pg_input_is_valid(stamp, "timestamp"),
-        )
-        .scalar_subquery()
-    )
-
-
-def _seconds_since_created(moment: ColumnElement) -> ColumnElement:
-    return cast(func.extract("epoch", moment - Case.created_at), Float)
+# The first-activity and elapsed-time formulas live in core.cases.close_time,
+# which the case-metrics export reads too.
 
 
 def _created_window(
@@ -195,8 +165,8 @@ def get_mttr(
     Returns:
         MTTR metrics by priority and trend data
     """
-    resolve = _seconds_since_created(_closed_at())
-    respond = _seconds_since_created(_first_activity_at())
+    resolve = seconds_since_created(_closed_at())
+    respond = seconds_since_created(first_activity_at())
     day = func.to_char(Case.created_at, "YYYY-MM-DD")
 
     filters = _created_window(start_date, end_date)
@@ -341,7 +311,7 @@ def get_mttd(
     Returns:
         MTTD metrics by priority
     """
-    respond = _seconds_since_created(_first_activity_at())
+    respond = seconds_since_created(first_activity_at())
 
     filters = _created_window(start_date, end_date)
     if priority:
@@ -477,7 +447,7 @@ def get_all_analyst_performance(
     """
     analyst = func.coalesce(func.nullif(Case.assignee, ""), "unassigned")
     is_closed = Case.status == CLOSED
-    resolve = sql_case((is_closed, _seconds_since_created(_closed_at())))
+    resolve = sql_case((is_closed, seconds_since_created(_closed_at())))
 
     rows = (
         session.query(

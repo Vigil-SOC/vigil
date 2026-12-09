@@ -705,6 +705,16 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     # The trail itself (core/audit/)
     trail.ACTION_CHECKPOINT: _checkpoint,
     trail.ACTION_EXPORT: "Exported the trail",
+    # Dataset exports and copied previews (core/reporting/exports.py)
+    "data.export": lambda p: (
+        ("Copied" if p.get("kind") == "preview" else "Exported")
+        + f" {p.get('rows', 0)} {_word(p.get('object') or 'record')} rows"
+        + (
+            f" ({_word(p['outcome'])})"
+            if p.get("outcome") not in (None, "done")
+            else ""
+        )
+    ),
     trail.ACTION_RESTORE: "Restored from a backup",
     trail.ACTION_RETENTION: lambda p: (
         f"Set retention to {p['days']} days"
