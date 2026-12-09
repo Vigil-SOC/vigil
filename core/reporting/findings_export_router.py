@@ -59,6 +59,7 @@ async def _generate_until_disconnect(output, filters, demo, receive):
         try:
             while True:
                 if (await receive())["type"] == "http.disconnect":
+                    tasks.cancel_scope.cancel()
                     return None
         finally:
             cancel_event.mark_cancelled()
