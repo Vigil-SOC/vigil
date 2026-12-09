@@ -10,55 +10,26 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from typing import Optional
 
-from sqlalchemy import String, func, literal, or_
-from sqlalchemy.ext.compiler import compiles
-from sqlalchemy.sql.functions import FunctionElement
+from sqlalchemy import func, or_
 
 from core.memory.source_tier import NOT_EVIDENCE_SOURCES
 from core.storage.connection import get_db_manager
 from core.storage.models import FederationSource, Finding
 from core.time import utcnow
 
-# Exact set of characters Python's ``str.strip()`` removes, so live SQL and
-# Python/demo checks agree on every Unicode whitespace character (including
-# form feed, vertical tab, and non-breaking space).
-_PYTHON_WHITESPACE = "".join(
-    chr(code) for code in range(0x110000) if chr(code).isspace()
-)
-
-
-class _TrimPythonWhitespace(FunctionElement):
-    type = String()
-    inherit_cache = True
-
-
-@compiles(_TrimPythonWhitespace, "postgresql")
-def _compile_trim_pg(element, compiler, **kw):
-    col = compiler.process(list(element.clauses)[0], **kw)
-    chars = compiler.process(literal(_PYTHON_WHITESPACE), **kw)
-    return f"btrim({col}, {chars})"
-
-
-@compiles(_TrimPythonWhitespace)
-def _compile_trim_default(element, compiler, **kw):
-    col = compiler.process(list(element.clauses)[0], **kw)
-    chars = compiler.process(literal(_PYTHON_WHITESPACE), **kw)
-    return f"trim({col}, {chars})"
-
 
 def is_not_evidence_source(name: object) -> bool:
-    """True when ``name`` matches a self-observing source after trim + lowercase."""
-    return isinstance(name, str) and name.strip().lower() in NOT_EVIDENCE_SOURCES
+    """True for a source that observes Vigil itself, such as the daemon's ``probe``."""
+    return isinstance(name, str) and name in NOT_EVIDENCE_SOURCES
 
 
 def is_evidence_source_column(column):
-    """SQL predicate matching rows whose source column is not a non-evidence name."""
-    normalized = func.lower(_TrimPythonWhitespace(column))
-    return or_(column.is_(None), ~normalized.in_(NOT_EVIDENCE_SOURCES))
+    """SQL: the row's source is not one that observes Vigil itself (NULL counts)."""
+    return or_(column.is_(None), column.notin_(NOT_EVIDENCE_SOURCES))
 
 
 def is_evidence_finding():
-    """SQL predicate keeping self-observing sources (such as ``probe``) out of queues."""
+    """SQL: keep self-observing findings (the daemon's ``probe``) out of counts and queues."""
     return is_evidence_source_column(Finding.data_source)
 
 
