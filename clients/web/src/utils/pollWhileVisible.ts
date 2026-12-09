@@ -1,17 +1,39 @@
 /**
  * Runs `tick` every `ms` while the tab is visible, and once when it becomes
- * visible again. A hidden tab makes no requests. Returns the cleanup.
+ * visible again. A hidden tab clears its timer and makes no requests; returning
+ * to visibility refreshes once and starts a fresh `ms` interval. Returns cleanup.
  */
 export function pollWhileVisible(tick: () => void, ms: number): () => void {
-  const id = setInterval(() => {
-    if (!document.hidden) tick()
-  }, ms)
-  const onVisible = () => {
-    if (!document.hidden) tick()
+  let id: ReturnType<typeof setInterval> | null = null
+
+  const stopTimer = () => {
+    if (id !== null) {
+      clearInterval(id)
+      id = null
+    }
   }
-  document.addEventListener('visibilitychange', onVisible)
+
+  const startTimer = () => {
+    stopTimer()
+    id = setInterval(tick, ms)
+  }
+
+  if (!document.hidden) {
+    startTimer()
+  }
+
+  const onVisibilityChange = () => {
+    if (document.hidden) {
+      stopTimer()
+    } else {
+      tick()
+      startTimer()
+    }
+  }
+
+  document.addEventListener('visibilitychange', onVisibilityChange)
   return () => {
-    clearInterval(id)
-    document.removeEventListener('visibilitychange', onVisible)
+    stopTimer()
+    document.removeEventListener('visibilitychange', onVisibilityChange)
   }
 }
