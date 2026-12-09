@@ -11,14 +11,15 @@ This module exposes analytics data including:
 import asyncio
 import logging
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 
 from core.auth.permissions import permission_gate
 from core.reporting.ai_insights_service import AIInsightsService
 from core.reporting.analytics_service import (
+    analytics_window,
     calculate_metrics,
     collect_insights_inputs,
     get_affected_entities,
@@ -30,9 +31,10 @@ from core.reporting.analytics_service import (
     get_severity_distribution,
     get_time_series_data,
     get_top_alert_sources,
+    time_series_key,
 )
+from core.reporting.score_analytics import score_analytics
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
-from core.threat_intel.mitre_lookup import get_time_range
 
 logger = logging.getLogger(__name__)
 
@@ -47,9 +49,25 @@ ROUTER_META = RouterMeta(
 ai_insights_service = AIInsightsService()
 
 
+_RANGE = "^(24h|7d|30d|90d|all)$"
+_FROM = Query(None, alias="from", description="ISO start; overrides the range.")
+_TO = Query(None, alias="to", description="ISO end; overrides the range.")
+
+
+def _window(
+    time_range: str, start: Optional[datetime], end: Optional[datetime]
+) -> Tuple[datetime, datetime, str]:
+    start_time, end_time, unit = analytics_window(time_range, start, end)
+    if end_time <= start_time:
+        raise HTTPException(status_code=422, detail="'from' must be before 'to'.")
+    return start_time, end_time, unit
+
+
 @router.get("/analytics/agreement")
 def get_analytics_agreement(
-    time_range: str = Query("7d", pattern="^(24h|7d|30d|all)$"),
+    time_range: str = Query("7d", pattern=_RANGE),
+    start: Optional[datetime] = _FROM,
+    end: Optional[datetime] = _TO,
     *,
     db: UnitOfWorkSession,
 ) -> Dict[str, Any]:
@@ -58,13 +76,15 @@ def get_analytics_agreement(
     For the screens that read only this block, so they do not pay for the
     findings aggregations.
     """
-    start_time, end_time = get_time_range(time_range)
+    start_time, end_time, _ = _window(time_range, start, end)
     return get_agent_agreement(db, start_time, end_time)
 
 
 @router.get("/analytics")
 def get_analytics(
-    time_range: str = Query("7d", pattern="^(24h|7d|30d|all)$"),
+    time_range: str = Query("7d", pattern=_RANGE),
+    start: Optional[datetime] = _FROM,
+    end: Optional[datetime] = _TO,
     *,
     db: UnitOfWorkSession,
 ) -> Dict[str, Any]:
@@ -72,13 +92,15 @@ def get_analytics(
     Get comprehensive analytics data for the specified time range.
 
     Args:
-        time_range: Time range for analytics ('24h', '7d', '30d')
+        time_range: Time range for analytics ('24h', '7d', '30d', '90d', 'all')
+        start, end: ``from``/``to`` ISO timestamps; either overrides the range
         db: Database session
 
     Returns:
         Dictionary containing metrics, time series data, distributions, and AI insights
     """
-    start_time, end_time = get_time_range(time_range)
+    start_time, end_time, unit = _window(time_range, start, end)
+    custom = start is not None or end is not None
 
     # Get previous period for comparison
     period_duration = end_time - start_time
@@ -88,7 +110,9 @@ def get_analytics(
     metrics = calculate_metrics(db, start_time, end_time, prev_start, start_time)
 
     # Get time series data
-    time_series = get_time_series_data(db, start_time, end_time, time_range)
+    time_series = get_time_series_data(
+        db, start_time, end_time, time_series_key(time_range, unit, custom)
+    )
 
     # Get severity distribution
     severity_dist = get_severity_distribution(db, start_time, end_time)
@@ -112,6 +136,9 @@ def get_analytics(
     # served from an in-memory cache via GET /analytics/insights so this
     # endpoint returns fast and never blocks on the Claude API.
     return {
+        "range": time_range,
+        "window_start": start_time.isoformat() + "Z",
+        "window_end": end_time.isoformat() + "Z",
         "metrics": metrics,
         "timeSeriesData": time_series,
         "severityDistribution": severity_dist,
@@ -121,6 +148,34 @@ def get_analytics(
         "mitreTechniques": mitre_techniques,
         "agent_agreement": agent_agreement,
     }
+
+
+@router.get("/analytics/scores", dependencies=[permission_gate("findings.read")])
+def get_score_analytics(
+    time_range: str = Query("7d", alias="range", pattern=_RANGE),
+    data_source: Optional[str] = Query(None, max_length=50),
+    start: Optional[datetime] = _FROM,
+    end: Optional[datetime] = _TO,
+    *,
+    db: UnitOfWorkSession,
+) -> Dict[str, Any]:
+    """Anomaly scores of findings created in the window, from any scoring source.
+
+    A 20-bin histogram, median and p99 per hour (windows up to two days) or
+    day, the count and share of scored findings at or above each threshold
+    0.05 … 0.95, and per source how many findings carry a score. Reads
+    ``findings.read`` on top of the router's ``platform.read``: the figures
+    describe findings.
+    """
+    start_time, end_time, unit = _window(time_range, start, end)
+    return score_analytics(
+        db,
+        time_range=time_range,
+        start=start_time,
+        end=end_time,
+        unit=unit,
+        data_source=data_source or None,
+    )
 
 
 # Time ranges whose insights inputs are being collected right now.

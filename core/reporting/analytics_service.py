@@ -690,6 +690,31 @@ def _spend_window(
     return start, end, unit
 
 
+def analytics_window(
+    time_range: str, start: Optional[datetime] = None, end: Optional[datetime] = None
+) -> Tuple[datetime, datetime, str]:
+    """A range key, or ``start``/``end`` overriding it: naive UTC and the trend unit.
+
+    Given only ``end``, the window is the range's length before it; given only
+    ``start``, it runs to now.
+    """
+    lo, hi = get_time_range(time_range)
+    if start is None and end is None:
+        start, end = lo, hi
+    else:
+        end = _naive_utc(end) if end is not None else hi
+        start = _naive_utc(start) if start is not None else end - (hi - lo)
+    unit = "hour" if end - start <= timedelta(hours=48) else "day"
+    return start, end, unit
+
+
+def time_series_key(time_range: str, unit: str, custom: bool) -> str:
+    """The ``get_time_series_data`` range key: a custom window buckets like its unit."""
+    if not custom:
+        return time_range
+    return "24h" if unit == "hour" else "30d"
+
+
 def _naive_utc(at: datetime) -> datetime:
     return at.astimezone(timezone.utc).replace(tzinfo=None) if at.tzinfo else at
 

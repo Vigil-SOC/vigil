@@ -44,6 +44,8 @@ def get_time_range(time_range: str) -> tuple[datetime, datetime]:
         start_time = end_time - timedelta(days=7)
     elif time_range == "30d":
         start_time = end_time - timedelta(days=30)
+    elif time_range == "90d":
+        start_time = end_time - timedelta(days=90)
     elif time_range == "all":
         start_time = datetime(2000, 1, 1)
     else:
