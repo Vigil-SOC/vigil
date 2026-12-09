@@ -20,6 +20,7 @@ import { parseSourceEvidence } from '../../data/sourceEvidence'
 import { SourceEvidenceSection } from './SourceEvidenceSection'
 import { RuleGuide } from '../../shared/RuleGuide'
 import { ruleGuideOf } from '../../shared/ruleGuideOf'
+import { useSourceProfile } from '../../contexts/SourceProfileProvider'
 
 /** core.detections.inventory.catalog.rule_for_finding */
 interface DetectionRuleRef {
@@ -66,6 +67,7 @@ export default function FindingPopup({
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
   const [loadAttempt, setLoadAttempt] = useState(0)
+  const { capabilities } = useSourceProfile()
 
   const [acting, setActing] = useState(false)
   const [cause, setCause] = useState('')
@@ -181,13 +183,23 @@ export default function FindingPopup({
   const ips = findingIps(ec)
   const ipRoles = ipRoleLabels(ec)
   const excludedSet = new Set((raw?.excluded_ips ?? []).map((ip) => ip.toLowerCase()))
+  // a row nothing on this install fills is left out; one this finding fills always shows
+  const showHost = !!f && (f.host !== '—' || capabilities.host_entities)
+  const showUser = !!f && (f.user !== '—' || capabilities.user_entities)
 
+  // the source's title leads when it gave one; the id moves to its own row, with its copy button
   const title =
     phase === 'ready' && f ? (
       <span className="fp-title">
         <span className={`sev ${f.sev.toLowerCase()}`}><span className="dot" />{f.sev}</span>
-        <span className="mono fp-id">{id}</span>
-        {id && <CopyButton text={id} label="finding id" />}
+        {f.title ? (
+          <span className="fp-name" title={f.title}>{f.title}</span>
+        ) : (
+          <>
+            <span className="mono fp-id">{id}</span>
+            {id && <CopyButton text={id} label="finding id" />}
+          </>
+        )}
       </span>
     ) : (
       id || 'Finding'
@@ -213,11 +225,14 @@ export default function FindingPopup({
         <>
           <div className="kv-grid fp-grid">
             <span className="k">Source</span><span className="v"><SourceChip source={f.src} /></span>
+            {f.title && id && (
+              <><span className="k">Finding ID</span><span className="v mono fp-id-row">{id}<CopyButton text={id} label="finding id" /></span></>
+            )}
             {raw.detection_rule && (
               <><span className="k">Rule</span><span className="v"><RuleLine rule={raw.detection_rule} /></span></>
             )}
-            <span className="k">Host</span><span className="v mono">{f.host}</span>
-            <span className="k">User</span><span className="v mono">{f.user}</span>
+            {showHost && <><span className="k">Host</span><span className="v mono">{f.host}</span></>}
+            {showUser && <><span className="k">User</span><span className="v mono">{f.user}</span></>}
             <span className="k">Time</span><span className="v">{f.time}</span>
             {typeof f.score === 'number' && (
               <><span className="k">Score</span><span className="v mono">{formatFindingScore(f.score)}</span></>

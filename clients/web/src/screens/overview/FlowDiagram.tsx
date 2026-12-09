@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link } from 'react-router-dom'
 import { Icon, type IconName } from '../../shared/icons'
 import { InfoTip } from '../../shared/InfoTip'
@@ -11,6 +11,9 @@ import { rangeWhen, withRange } from '../../shared/countRange'
 import { analyticsApi, type AgreementTally, type CountRange, type OverviewOutcome, type OverviewPayload } from '../../services/api'
 import './overview.css'
 import { layoutOutcomes } from './outcomeLayout'
+import { connectSlots } from './connectSlots'
+import { getAllIntegrations } from '../../config/integrations'
+import { useExtensions } from '../../extensions/ExtensionProvider'
 
 const CONNECT_DATA = '/settings?section=data'
 const EMPTY_TEXT =
@@ -56,12 +59,6 @@ const OUTCOME_LINK: Record<string, [string, string]> = {
   scoring: ['/triage?state=queued&kind=detection', 'Opens the Triage queue at alerts waiting for triage'],
   waiting: ['/triage?state=not_picked_up', 'Opens the Triage queue at alerts no one picked up'],
 }
-const SLOTS: { label: string; sub: string; icon: IconName }[] = [
-  { label: 'Connect a SIEM', sub: 'Splunk, Sentinel or Elastic', icon: 'search' },
-  { label: 'Connect an EDR', sub: 'CrowdStrike or Defender', icon: 'shield' },
-  { label: 'Connect identity', sub: 'Okta or Entra ID', icon: 'user' },
-  { label: 'Connect the LogLM pipeline', sub: 'Scores your network flows', icon: 'bolt' },
-]
 
 type Hover = { kind: 'src' | 'out'; key: string } | null
 interface SrcNode { key: string; label: string; icon: IconName; logo?: string; count: number; href: string | null }
@@ -165,6 +162,9 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
     return () => { live = false }
   }, [])
   const empty = data.empty
+  // the connect slots come from the catalog's kinds of alert source, less the kinds already enabled
+  const { enabledIntegrations } = useExtensions()
+  const SLOTS = useMemo(() => connectSlots(getAllIntegrations(), enabledIntegrations), [enabledIntegrations])
   // The diagram fills the height Overview leaves it, never below the floor; the engine scales with it.
   // 490 leaves the taller automatic-resolution row its slot when the canvas is at its shortest.
   // The engine still treats 400 as scale 1, as it did before that row grew.
@@ -387,7 +387,7 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
           {empty
             ? SLOTS.map((s, i) => (
                 <Link
-                  key={s.label}
+                  key={s.key}
                   to={CONNECT_DATA}
                   className="ov-slot"
                   style={{ left: 0, top: rowY(i, SLOTS.length, H, 30, cy) - 22, width: SLOT_W }}

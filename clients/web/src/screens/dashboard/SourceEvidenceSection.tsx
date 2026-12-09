@@ -1,5 +1,6 @@
 import { SOURCE_TELEMETRY_LABELS, type SourceEvidence } from '../../data/sourceEvidence'
 import type { ReactNode } from 'react'
+import { format } from 'date-fns'
 
 const EMPTY = '—'
 
@@ -27,25 +28,87 @@ function TableRegion({ label, children }: { label: string; children: ReactNode }
   )
 }
 
+// TCP flag bits, in the order an analyst reads a handshake
+const TCP_FLAGS: [number, string][] = [[2, 'SYN'], [16, 'ACK'], [8, 'PSH'], [1, 'FIN'], [4, 'RST'], [32, 'URG'], [64, 'ECE'], [128, 'CWR']]
+const IP_PROTOCOLS: Record<number, string> = { 1: 'ICMP', 6: 'TCP', 17: 'UDP', 47: 'GRE', 50: 'ESP', 58: 'ICMPv6', 132: 'SCTP' }
+
+const asNumber = (value: unknown): number | null => {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) return Number(value)
+  return null
+}
+
+/** A flags byte as names ("SYN ACK"); a value already in letters is shown as given. */
+function tcpFlagsText(value: unknown): string {
+  const bits = asNumber(value)
+  if (bits === null) return displayValue(value)
+  if (bits === 0) return EMPTY
+  const names = TCP_FLAGS.filter(([bit]) => bits & bit).map(([, name]) => name)
+  return names.length ? names.join(' ') : String(bits)
+}
+
+function protocolText(value: unknown): string {
+  const number = asNumber(value)
+  return number !== null && IP_PROTOCOLS[number] ? IP_PROTOCOLS[number] : displayValue(value)
+}
+
+function count(value: unknown): string {
+  const number = asNumber(value)
+  return number === null ? displayValue(value) : number.toLocaleString()
+}
+
+function durationText(value: unknown): string {
+  const ms = asNumber(value)
+  if (ms === null) return displayValue(value)
+  return ms >= 1000 ? `${(ms / 1000).toLocaleString(undefined, { maximumFractionDigits: 2 })} s` : `${ms.toLocaleString()} ms`
+}
+
+/** The record's time in the viewer's zone, like every other time in the console; the stored value on hover. */
+function recordTime(value: unknown): string {
+  const at = typeof value === 'string' || typeof value === 'number' ? new Date(value) : null
+  return at && !Number.isNaN(at.getTime()) ? format(at, 'MMM d, HH:mm:ss') : displayValue(value)
+}
+
+const filled = (value: unknown) => value !== undefined && value !== null && value !== ''
+
+function anyRecordHas(evidence: SourceEvidence, ...keys: string[]): boolean {
+  return evidence.records.some((record) => keys.some((key) => filled(record[key])))
+}
+
 function NetFlowTable({ evidence }: { evidence: SourceEvidence }) {
+  // A column no record fills is left out: one-way exports carry no reply
+  // counters, and many carry no flags or duration.
+  const time = anyRecordHas(evidence, 'timestamp')
+  const protocol = anyRecordHas(evidence, 'protocol')
+  const flags = anyRecordHas(evidence, 'tcp_flags')
+  const bothWays = anyRecordHas(evidence, 'backward_packets', 'backward_bytes')
+  const packets = anyRecordHas(evidence, 'forward_packets', 'backward_packets')
+  const bytes = anyRecordHas(evidence, 'forward_bytes', 'backward_bytes')
+  const duration = anyRecordHas(evidence, 'duration_ms')
+  const pair = (forward: unknown, backward: unknown) => (bothWays ? `${count(forward)} / ${count(backward)}` : count(forward))
   return (
     <TableRegion label="NetFlow source evidence table">
-      <table className="source-evidence-table">
+      <table className="source-evidence-table fit">
         <caption className="sr-only">NetFlow records attached to this finding</caption>
         <thead><tr>
-          <th scope="col">Time</th><th scope="col">Source</th><th scope="col">Destination</th>
-          <th scope="col">Protocol</th><th scope="col">Packets F/B</th>
-          <th scope="col">Bytes F/B</th><th scope="col">Duration</th>
+          {time && <th scope="col">Time</th>}
+          <th scope="col">Source</th><th scope="col">Destination</th>
+          {protocol && <th scope="col">Protocol</th>}
+          {flags && <th scope="col">TCP flags</th>}
+          {packets && <th scope="col" className="num">{bothWays ? 'Packets out / back' : 'Packets'}</th>}
+          {bytes && <th scope="col" className="num">{bothWays ? 'Bytes out / back' : 'Bytes'}</th>}
+          {duration && <th scope="col" className="num">Duration</th>}
         </tr></thead>
         <tbody>{evidence.records.map((record, index) => (
           <tr key={`${displayValue(record.timestamp)}-${index}`}>
-            <td className="mono">{displayValue(record.timestamp)}</td>
+            {time && <td className="mono" title={displayValue(record.timestamp)}>{recordTime(record.timestamp)}</td>}
             <td className="mono">{endpoint(record.source_ip, record.source_port)}</td>
             <td className="mono">{endpoint(record.destination_ip, record.destination_port)}</td>
-            <td className="mono">{displayValue(record.protocol)}</td>
-            <td className="mono">{displayValue(record.forward_packets)} / {displayValue(record.backward_packets)}</td>
-            <td className="mono">{displayValue(record.forward_bytes)} / {displayValue(record.backward_bytes)}</td>
-            <td className="mono">{record.duration_ms === undefined ? EMPTY : `${displayValue(record.duration_ms)} ms`}</td>
+            {protocol && <td className="mono" title={displayValue(record.protocol)}>{protocolText(record.protocol)}</td>}
+            {flags && <td className="mono" title={displayValue(record.tcp_flags)}>{tcpFlagsText(record.tcp_flags)}</td>}
+            {packets && <td className="mono num">{pair(record.forward_packets, record.backward_packets)}</td>}
+            {bytes && <td className="mono num">{pair(record.forward_bytes, record.backward_bytes)}</td>}
+            {duration && <td className="mono num">{durationText(record.duration_ms)}</td>}
           </tr>
         ))}</tbody>
       </table>

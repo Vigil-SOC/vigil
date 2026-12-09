@@ -17,6 +17,10 @@ import { SEV_COLOR, TL_MONTHS, type TimelineEvent } from './attackData'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { useToast } from '../../shell/toast'
 import { downloadFindingsCsv } from './findingsExport'
+import { exportsApi } from '../../services/api'
+import { useSourceProfile } from '../../contexts/SourceProfileProvider'
+import { findingColumnPlan, findingsSearchPlaceholder } from '../../data/sourceCapabilities'
+import { downloadUrl } from '../../utils/downloadUrl'
 import {
   isFindingsSeverityFilter,
   loadFindingsViewPreferences,
@@ -60,7 +64,9 @@ const NDASH = '—'
 
 function findingPrompt(f: Finding): string {
   const parts = [`${f.sev} severity`, `MITRE ${f.tech}${f.tactic !== NDASH ? ` (${f.tactic})` : ''}`, `source ${f.src}`]
+  if (f.title) parts.unshift(`titled "${f.title}"`)
   if (f.host !== NDASH) parts.push(`host ${f.host}`)
+  if (f.ip !== NDASH) parts.push(`addresses ${f.ip}`)
   if (f.user !== NDASH) parts.push(`user ${f.user}`)
   parts.push(`anomaly score ${formatFindingScore(f.score)}`)
   return `Investigate finding ${f.id} — ${parts.join(', ')}. What happened and what should I do next?`
@@ -76,13 +82,27 @@ function isExclusionView(value: string): value is ExclusionView {
   return EXCLUSION_VIEWS.some((v) => v.value === value)
 }
 
+// A floor the analyst picks; off by default, so nothing is hidden until asked.
+// Findings no source scored are always kept (include_unscored), whatever the floor.
+const SCORE_FLOORS: { value: string; label: string }[] = [
+  { value: 'off', label: 'Off' },
+  { value: '0.25', label: 'Below 0.25' },
+  { value: '0.5', label: 'Below 0.50' },
+  { value: '0.75', label: 'Below 0.75' },
+  { value: '0.9', label: 'Below 0.90' },
+]
+
 function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openChat' | 'goSettings'>) {
   const { notify } = useToast()
   // analyst-excluded IPs stay out of the queue unless asked for
   const [exView, setExView] = useState<ExclusionView>('hide')
   const [exclusionsKey, setExclusionsKey] = useState(0)
-  const { rows, phase, error, reload } = useFindings(exView)
-  const { kpis, reload: reloadKpis } = useDashboardKpis()
+  const { capabilities } = useSourceProfile()
+  // only offered when some source scores its findings
+  const [floorChoice, setMinScore] = useState<number | null>(null)
+  const minScore = capabilities.anomaly_scores ? floorChoice : null
+  const { rows, phase, error, reload } = useFindings(exView, minScore)
+  const { kpis, reload: reloadKpis } = useDashboardKpis(minScore)
   const [initialPreferences] = useState(loadFindingsViewPreferences)
   const [query, setQuery] = useState('')
   const [sev, setSev] = useState(initialPreferences.severity)
@@ -96,16 +116,19 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
     initialPreferences.hiddenColumns ? new Set(initialPreferences.hiddenColumns) : null,
   )
 
-  // derived from whatever entity keys the rows carry, so a new source needs no
-  // code change here
+  // Host, User and IP follow what the sources send (a column nothing fills is
+  // left out); the extra columns come from whatever entity keys the rows carry,
+  // so a new source needs no code change here.
+  const plan = useMemo(() => findingColumnPlan(capabilities, rows, NDASH), [capabilities, rows])
   const allColumns = useMemo(() => {
     const base = baseFindingColumns(
       (f) => setDetailId(f.id),
       (f) => openChat(findingPrompt(f)),
+      plan,
     )
     const extra = extraFindingColumns(rows)
     return [...base.slice(0, -1), ...extra, base[base.length - 1]]
-  }, [rows, openChat])
+  }, [rows, openChat, plan])
 
   const defaultHidden = useMemo(
     () => new Set(allColumns.filter((c) => c.visible === false).map((c) => c.key)),
@@ -152,17 +175,34 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
 
   const sorted = useMemo(() => sortRows(filtered, allColumns, sort), [filtered, allColumns, sort])
 
+  // The server streams every finding matching the severity, source and score
+  // filters, with no row cap. The browser builds the file only when the server
+  // can't serve the view: offline, or with a search it doesn't apply.
   const exportFindings = () => {
-    try {
-      downloadFindingsCsv(sorted)
-      notify('ok', `Exported ${sorted.length} finding${sorted.length === 1 ? '' : 's'} as CSV.`)
-    } catch (error) {
-      notify('err', (error as { message?: string })?.message || 'Failed to export findings.')
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false
+    if (offline || query.trim()) {
+      try {
+        downloadFindingsCsv(sorted)
+        notify('ok', `Exported the ${sorted.length} loaded finding${sorted.length === 1 ? '' : 's'} ${offline ? 'shown (offline)' : 'matching the search'} as CSV.`)
+      } catch (error) {
+        notify('err', (error as { message?: string })?.message || 'Failed to export findings.')
+      }
+      return
     }
+    downloadUrl(
+      exportsApi.buildExportCsvUrl('findings', {
+        severity: sev !== 'any' ? sev : undefined,
+        data_source: src !== 'any' ? src : undefined,
+        min_anomaly_score: minScore,
+        include_unscored: true,
+      }),
+      `vigil-findings-${new Date().toISOString().slice(0, 10)}.csv`,
+    )
+    notify('ok', 'Downloading every matching finding as CSV. Large exports keep streaming in the background.')
   }
 
   // re-sorting keeps the same rows, so it doesn't reset the page
-  useEffect(() => { setPage(1) }, [query, sev, src, pageSize, exView])
+  useEffect(() => { setPage(1) }, [query, sev, src, pageSize, exView, minScore])
 
   const pageCount = Math.max(1, Math.ceil(sorted.length / pageSize))
   const safePage = Math.min(page, pageCount)
@@ -207,11 +247,11 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
       <div className="flex items-center gap-3 flex-wrap px-[22px] py-[13px] border-b border-line">
         <div className="search" style={{ maxWidth: 300 }}>
           <span><Icon name="search" /></span>
-          <input aria-label="Search findings" placeholder="Search findings, hosts, techniques…" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input aria-label="Search findings" placeholder={findingsSearchPlaceholder(plan)} value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
         <FilterButton
-          activeCount={(sev !== 'any' ? 1 : 0) + (src !== 'any' ? 1 : 0) + (exView !== 'hide' ? 1 : 0)}
-          onClearAll={() => { setSev('any'); setSrc('any'); setExView('hide'); setHiddenCols(null) }}
+          activeCount={(sev !== 'any' ? 1 : 0) + (src !== 'any' ? 1 : 0) + (exView !== 'hide' ? 1 : 0) + (minScore !== null ? 1 : 0)}
+          onClearAll={() => { setSev('any'); setSrc('any'); setExView('hide'); setMinScore(null); setHiddenCols(null) }}
         >
           <FilterGroup
             label="Severity"
@@ -228,6 +268,14 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
             ]}
           />
           <FilterGroup label="Source" value={src} onSelect={setSrc} options={srcOptions} />
+          {capabilities.anomaly_scores && (
+            <FilterGroup
+              label="Hide low scores"
+              value={minScore === null ? 'off' : String(minScore)}
+              onSelect={(value) => setMinScore(value === 'off' ? null : Number(value))}
+              options={SCORE_FLOORS}
+            />
+          )}
           <FilterGroup
             label="Excluded IPs"
             value={exView}
@@ -252,11 +300,20 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
         <button
           className="btn primary"
           disabled={sorted.length === 0}
-          title="Export filtered findings as CSV"
+          title={query.trim()
+            ? 'Export the loaded findings matching the search as CSV'
+            : 'Download every finding matching the severity, source and score filters as CSV (no row limit)'}
           onClick={exportFindings}
         ><Icon name="download" /> Export</button>
       </div>
 
+      {minScore !== null && (
+        <div className="exclusions-banner" role="status">
+          <Icon name="filter" size={14} />
+          {`Hiding scored findings below ${minScore.toFixed(2)}. Findings no source scored stay in the list.`}
+          <button className="btn ghost" onClick={() => setMinScore(null)}>Show all</button>
+        </div>
+      )}
       {exView !== 'hide' && (
         <div className="exclusions-banner" role="status">
           <Icon name="eye" size={14} />

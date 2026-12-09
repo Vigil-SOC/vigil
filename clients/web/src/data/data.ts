@@ -47,6 +47,8 @@ export const NAV: [IconName, string, ConsoleScreenKey, NavGate?][] = [
 
 export interface Finding {
   id: string
+  /** the source's own name for the finding, when it gave one */
+  title?: string
   sev: 'Critical' | 'High' | 'Medium' | 'Low' | 'Unrated'
   tech: string
   /** top technique confidence, 0–100; null when no source or model gave one */
@@ -55,6 +57,8 @@ export interface Finding {
   src: string
   host: string
   user: string
+  /** the finding's addresses, source then destination ("a → b"); the dash when it names none */
+  ip: string
   time: string
   /** `time` above is display-only and not safely comparable */
   ts?: number

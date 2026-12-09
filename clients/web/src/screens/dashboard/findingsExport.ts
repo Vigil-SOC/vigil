@@ -56,6 +56,11 @@ export function buildFindingsCsv(findings: Finding[]): string {
   return `${rows.map((row) => row.map(csvCell).join(',')).join('\n')}\n`
 }
 
+/**
+ * The rows on screen as a CSV built in the browser. Only for when the server's
+ * streaming export can't serve the view: offline, or a search the server
+ * doesn't apply. It holds at most the rows the page loaded.
+ */
 export function downloadFindingsCsv(findings: Finding[], now = new Date()): void {
   const csv = buildFindingsCsv(findings)
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })

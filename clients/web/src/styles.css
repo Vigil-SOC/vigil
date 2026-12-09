@@ -6463,6 +6463,50 @@
       min-width: 0;
    }
 
+   .fp-title .fp-name {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--tx);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+   }
+
+   .fp-id-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      overflow-wrap: anywhere;
+   }
+
+   .tbl .finding-name {
+      display: inline-flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+      max-width: 36ch;
+      vertical-align: middle;
+   }
+
+   .tbl .finding-title {
+      font-family: var(--font);
+      font-size: 13px;
+      color: var(--tx);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+   }
+
+   .tbl .finding-id {
+      font-size: 11px;
+      color: var(--tx-3);
+   }
+
+   .tbl .ip-cell {
+      white-space: nowrap;
+   }
+
    .fp-title .fp-id {
       font-size: 13px;
       color: var(--tx-2);
@@ -6801,8 +6845,26 @@
    }
 
    .source-evidence-table-scroll {
-      overflow-x: auto;
+      overflow: auto;
+      max-height: 380px;
       border-top: 1px solid var(--line);
+   }
+
+   /* a table that sizes to the columns it kept, so a trimmed one needs no sideways scroll */
+   .source-evidence-table.fit {
+      min-width: 0;
+   }
+
+   .source-evidence-table .num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+   }
+
+   .source-evidence-table thead th {
+      position: sticky;
+      top: 0;
+      background: var(--panel);
+      z-index: 1;
    }
 
    .source-evidence-table-scroll:focus-visible {

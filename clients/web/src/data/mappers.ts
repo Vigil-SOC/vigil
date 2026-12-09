@@ -263,11 +263,24 @@ function extraEntities(ec: ApiFinding['entity_context']): Record<string, string>
   return Object.keys(out).length ? out : undefined
 }
 
+const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
+
+/** The finding's addresses as "source → destination", or the one it names; the dash when none. */
+export function findingIpLabel(ec: ApiFinding['entity_context']): string {
+  if (!ec) return DASH
+  const first = (value: unknown) => (Array.isArray(value) ? text(value.find((v) => text(v))) : text(value))
+  const src = first(ec.src_ip) || first(ec.source_ip)
+  const dst = first(ec.dst_ip) || first(ec.destination_ip) || first(ec.dest_ips)
+  if (src && dst) return `${src} → ${dst}`
+  return src || dst || first(ec.ip_addresses) || DASH
+}
+
 export function mapApiFinding(f: ApiFinding): Finding {
   const { tech, conf } = topTechnique(f.mitre_predictions)
   const ec = f.entity_context
   return {
     id: f.finding_id,
+    title: text(f.title) || undefined,
     sev: findingSev(f.severity),
     tech,
     conf,
@@ -275,6 +288,7 @@ export function mapApiFinding(f: ApiFinding): Finding {
     src: f.data_source || DASH,
     host: ec?.hostnames?.[0] || DASH,
     user: ec?.usernames?.[0] || DASH,
+    ip: findingIpLabel(ec),
     time: f.timestamp ? fmt(f.timestamp, 'MMM d, HH:mm') : MISSING_FINDING_TIME,
     ts: epochMs(f.timestamp ?? undefined),
     score: typeof f.anomaly_score === 'number' ? f.anomaly_score : null,

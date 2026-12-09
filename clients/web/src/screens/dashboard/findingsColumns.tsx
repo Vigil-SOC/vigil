@@ -4,6 +4,7 @@ import SourceChip from '../../shared/SourceChip'
 import type { ColumnDef } from '../../shared/DataTable'
 import { NO_CONFIDENCE, type Finding } from '../../data/data'
 import { STATE_RANK, stateWord, type TerminalState } from '../../shared/findingState'
+import type { FindingColumnPlan } from '../../data/sourceCapabilities'
 
 const NDASH = '—'
 
@@ -25,22 +26,56 @@ function labelFor(key: string): string {
   return key.replace(/[._-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
 }
 
+/** The entity columns before the install's profile is known: what the table always had. */
+const DEFAULT_PLAN: FindingColumnPlan = { host: true, user: true, ip: false, ipVisible: false }
+
+/** Entity columns follow `plan` (data/sourceCapabilities): a column no source fills is left out. */
 export function baseFindingColumns(
   onView: (f: Finding) => void,
   onInvestigate: (f: Finding) => void,
+  plan: FindingColumnPlan = DEFAULT_PLAN,
 ): ColumnDef<Finding>[] {
+  const entityColumns: ColumnDef<Finding>[] = []
+  if (plan.host) {
+    entityColumns.push({
+      key: 'host', label: 'Host',
+      render: (f) => <span className="mono">{f.host}</span>,
+      searchVal: (f) => f.host,
+    })
+  }
+  if (plan.ip) {
+    entityColumns.push({
+      key: 'ip', label: 'IP',
+      visible: plan.ipVisible,
+      render: (f) => <span className="mono ip-cell">{f.ip}</span>,
+      searchVal: (f) => f.ip,
+    })
+  }
+  if (plan.user) {
+    entityColumns.push({
+      key: 'user', label: 'User',
+      render: (f) => <span className="mono muted">{f.user}</span>,
+      searchVal: (f) => f.user,
+    })
+  }
   return [
     {
-      key: 'id', label: 'Finding ID',
+      // the source's title leads when it gave one; the id stays under it, and both are searched
+      key: 'id', label: 'Finding',
       render: (f) => (
         <span className="id-cell">
-          {f.id}
+          {f.title ? (
+            <span className="finding-name">
+              <span className="finding-title" title={f.title}>{f.title}</span>
+              <span className="finding-id">{f.id}</span>
+            </span>
+          ) : f.id}
           {!!f.excludedIps?.length && (
             <span className="tag excluded-tag" title={`Names excluded IP ${f.excludedIps.join(', ')}`}>excluded</span>
           )}
         </span>
       ),
-      searchVal: (f) => f.id,
+      searchVal: (f) => (f.title ? `${f.title} ${f.id}` : f.id),
     },
     {
       key: 'sev', label: 'Severity',
@@ -58,16 +93,7 @@ export function baseFindingColumns(
       render: (f) => <SourceChip source={f.src} />,
       searchVal: (f) => f.src,
     },
-    {
-      key: 'host', label: 'Host',
-      render: (f) => <span className="mono">{f.host}</span>,
-      searchVal: (f) => f.host,
-    },
-    {
-      key: 'user', label: 'User',
-      render: (f) => <span className="mono muted">{f.user}</span>,
-      searchVal: (f) => f.user,
-    },
+    ...entityColumns,
     {
       key: 'time', label: 'Time',
       render: (f) => <span className="muted">{f.time}</span>,
