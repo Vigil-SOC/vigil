@@ -3,8 +3,9 @@
 Read-only. Discovery reads the Glue catalogue shared to the query access and
 never calls a ``securitylake:*`` API. A query runs in one region's Athena with
 the operator's workgroup. Whether its rows come back is decided in one place,
-``answer``: a region not in ``allowed_regions`` answers a pointer (row count,
-bytes scanned) and ``GetQueryResults`` is never called for it.
+``answer``: a region not in ``allowed_regions`` answers a pointer (query id,
+region, range, source names) and nothing of the query is read for it: not its
+state, its counts or its results.
 
 No error text here may contain "timeout" or "timed out": ``mcp_tools._failure_kind``
 reads that wording as a ``timeout`` and drops the region and query id with it.

@@ -17,7 +17,7 @@ import asyncio
 import json
 import logging
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import mcp.server.stdio
 import mcp.types as types
@@ -76,37 +76,129 @@ def _start_discovery() -> asyncio.Task:
     return _discovery
 
 
-def _describe(found: lake.Discovery, allowed: Tuple[str, ...]) -> str:
-    lines = [
-        "Run one read-only Athena SQL query over Amazon Security Lake (OCSF), in one "
-        "AWS region per call; cover several regions with one call each. Use a source's "
-        "short name as a table (e.g. SELECT ... FROM cloud_trail_mgmt): the server "
-        "limits it to [start, end) on its date partition and event time. Do not name "
-        "Security Lake databases or tables directly. Only a single SELECT or WITH "
-        "statement runs. Select cloud.region and cloud.account.uid to keep each row's "
-        "provenance. Every answer reports region, query_id and the range; an allowed "
-        "region adds bytes_scanned and row_count, with rows under ocsf_events. A "
-        "region not allowed to return rows answers with the query id only: no rows, "
-        "count, outcome or failure reason. A query still running when the call ends "
-        "keeps running: collect it with the same region and its query_id (only "
-        "queries this server started can be collected).",
+# The FROM example, and the one source AWS's CloudTrail examples describe.
+_EXAMPLE_SOURCE = "cloud_trail_mgmt"
+
+
+def _has(source: lake.Source, column: str) -> bool:
+    return column in source.columns or column in source.partitions
+
+
+def _allowed_sources(
+    found: lake.Discovery, allowed: Tuple[str, ...]
+) -> List[lake.Source]:
+    return [
+        source
+        for region in found.named(lake.READABLE)
+        if region in allowed
+        for source in found.regions[region].sources.values()
     ]
+
+
+def _guidance(found: lake.Discovery, allowed: Tuple[str, ...]) -> str:
+    """The query rules. A column's name decides only whether an example is shown:
+    the example's own wording says what it assumes about the column's type."""
+    sources = _allowed_sources(found, allowed)
+    names = sorted({source.name for source in sources})
+    example = _EXAMPLE_SOURCE if _EXAMPLE_SOURCE in names or not names else names[0]
+    # Quoted as the server binds it: a source can be named with a reserved word.
+    quoted = lake._ident(example)  # noqa: SLF001 - the one identifier formatter
+
+    opening = (
+        "Run one read-only Athena (Trino) SELECT or WITH statement over Amazon "
+        "Security Lake (OCSF), in one AWS region per call. Use a source's short "
+        f"name as the table (e.g. SELECT ... FROM {quoted}); do not name Security "
+        "Lake databases or tables."
+    )
+    region = (
+        "Region: the region argument chooses the lake to query. It is not a filter "
+        "on events. Start with a region listed below. A lake can hold other "
+        "regions' events, so do not narrow a search for a global service such as "
+        "IAM by event region."
+    )
+
+    filters = (
+        "2. Filters: compare scalar fields, never a whole struct. Name a field by "
+        "its dot path"
+    )
+    if any(s.name == _EXAMPLE_SOURCE and _has(s, "api") for s in sources):
+        filters += (
+            "; for CloudTrail management events AWS's examples use api.operation "
+            "(api.operation = 'AttachRolePolicy')"
+        )
+    filters += ". LIKE takes strings; = and IN need compatible types."
+    literals = (
+        "3. Other time comparisons: use a literal of the column's type, not a bare "
+        "string."
+    )
+    if any(_has(s, "time_dt") for s in sources):
+        literals += (
+            " If your source exposes time_dt as a timestamp: time_dt >= TIMESTAMP "
+            "'2026-11-01 00:00:00'."
+        )
+    rules = "\n".join(
+        [
+            "SQL rules:",
+            "1. Time window: pass it in start and end, and leave it out of the SQL. "
+            "The server limits every source to [start, end) by event time.",
+            filters,
+            literals,
+        ]
+    )
+
+    answers = (
+        "Answers: a region that returns rows puts them under ocsf_events. A "
+        "pointer-only region still runs the query and returns its query id, range "
+        "and source names: no rows, counts or outcome. A query still running when "
+        "the call ends keeps running; collect it with the same region and its "
+        "query_id."
+    )
+    return "\n\n".join([opening, region, rules, answers])
+
+
+def _region_line(
+    region: str, sources: Dict[str, lake.Source], returns_rows: bool
+) -> str:
+    listed = ", ".join(f"{s.name} (OCSF {s.ocsf_version})" for s in sources.values())
+    if not returns_rows:
+        return f"{region} [pointer only, no rows]: {listed}."
+    line = f"{region} [returns rows]: {listed}."
+    # Reported as discovered. What the columns mean is in docs/security-lake-aws.md.
+    both = [
+        s.name for s in sources.values() if _has(s, "accountid") and _has(s, "region")
+    ]
+    if both and len(both) == len(sources):
+        line += " Every source here has accountid and region columns."
+    elif both:
+        line += f" accountid and region are columns of: {', '.join(both)}."
+    return line
+
+
+def _describe(found: lake.Discovery, allowed: Tuple[str, ...]) -> str:
+    lines: List[str] = []
     if found.error:
         lines.append(f"Discovery could not read AWS at start ({found.error}).")
     for region in found.named(lake.READABLE):
-        sources = found.regions[region].sources
-        mode = "returns rows" if region in allowed else "pointer only, no rows"
-        listed = ", ".join(
-            f"{s.name} (OCSF {s.ocsf_version})" for s in sources.values()
+        lines.append(
+            _region_line(region, found.regions[region].sources, region in allowed)
         )
-        lines.append(f"{region} [{mode}]: {listed}.")
     if refused := found.named(lake.REFUSED):
         lines.append(
             f"Refused by Glue or Lake Formation (a visibility gap): {', '.join(refused)}."
         )
     if unreachable := found.named(lake.UNREACHABLE):
         lines.append(f"Did not answer discovery: {', '.join(unreachable)}.")
-    return "\n".join(lines)
+    guidance = _guidance(found, allowed)
+    return f"{guidance}\n\n" + "\n".join(lines) if lines else guidance
+
+
+def _no_lake(region: str, found: lake.Discovery) -> str:
+    readable = ", ".join(found.named(lake.READABLE)) or "none"
+    return (
+        f"No Security Lake source is readable in {region}. Readable regions: "
+        f"{readable}. The region argument chooses a lake; an event's own region is "
+        "in the region column."
+    )
 
 
 async def handle_list_tools():
@@ -124,19 +216,19 @@ async def handle_list_tools():
                 "properties": {
                     "region": {
                         "type": "string",
-                        "description": "The one AWS region to query, e.g. us-east-1",
+                        "description": "The AWS region whose lake is queried: start with one listed in the description. Not a filter on events",
                     },
                     "sql": {
                         "type": "string",
-                        "description": "Athena (Trino) SQL naming sources by short name",
+                        "description": "Athena (Trino) SQL naming sources by short name. Leave the time window to start and end",
                     },
                     "start": {
                         "type": "string",
-                        "description": "Range start, ISO 8601 (inclusive)",
+                        "description": "Range start, ISO 8601 (inclusive). Required with sql",
                     },
                     "end": {
                         "type": "string",
-                        "description": "Range end, ISO 8601 (exclusive)",
+                        "description": "Range end, ISO 8601 (exclusive). Required with sql",
                     },
                     "max_results": {
                         "type": "integer",
@@ -212,7 +304,7 @@ async def _query(args: Dict[str, Any]) -> Dict[str, Any]:
     if state.state == lake.UNREACHABLE:
         raise lake.LakeError(f"Region {region} did not answer ({state.detail}).")
     if state.state == lake.ABSENT:
-        raise lake.LakeError(f"No Security Lake source is readable in {region}.")
+        raise lake.LakeError(_no_lake(region, found))
     return await asyncio.to_thread(
         lake.run_query, session, ctx, sql, state.sources, started
     )
