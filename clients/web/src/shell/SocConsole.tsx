@@ -11,6 +11,7 @@ import { InfoTip } from '../shared/InfoTip'
 import { anyActs } from '../shared/autonomy'
 import { PageHead } from '../shared/PageHead'
 import { OverlayHost } from '../shared/ui'
+import { pollWhileVisible } from '../shared/pollWhileVisible'
 import type { ConsoleScreenKey } from '../data/data'
 import { ExtensionProvider, useExtensions } from '../extensions/ExtensionProvider'
 import ExtensionHost from '../extensions/ExtensionHost'
@@ -329,16 +330,11 @@ function SocConsoleInner() {
           /* keep the previous count */
         })
     }
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') pollNeedsYou()
-    }
     pollNeedsYou()
-    const id = setInterval(pollNeedsYou, 20_000)
-    document.addEventListener('visibilitychange', onVisibility)
+    const stop = pollWhileVisible(pollNeedsYou, 20_000)
     return () => {
       live = false
-      clearInterval(id)
-      document.removeEventListener('visibilitychange', onVisibility)
+      stop()
     }
   }, [])
 
@@ -447,23 +443,14 @@ function SocConsoleInner() {
         }
       })
     }
-    const onTick = () => {
-      if (document.visibilityState === 'hidden') return
-      pollStatus()
-    }
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') pollStatus()
-    }
     pollStatus()
-    const id = setInterval(onTick, 30_000)
+    const stop = pollWhileVisible(pollStatus, 30_000)
     // a key write should clear "No routable provider." without waiting out the interval
     window.addEventListener(ROUTABILITY_CHANGED, pollStatus)
-    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       live = false
-      clearInterval(id)
+      stop()
       window.removeEventListener(ROUTABILITY_CHANGED, pollStatus)
-      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [])
 
