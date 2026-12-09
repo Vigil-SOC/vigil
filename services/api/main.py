@@ -70,11 +70,6 @@ from services.api.middleware.csrf import (
     refuse_unsafe_csrf_in_production,
 )
 from services.api.middleware.rate_limit import limiter
-from services.api.middleware.request_trace import (
-    REQUEST_ID_HEADER,
-    RequestTraceMiddleware,
-    loop_watchdog,
-)
 from services.api.middleware.security_headers import (
     DEFAULT_CSP,
     SecurityHeadersMiddleware,
@@ -161,8 +156,7 @@ async def lifespan(app: FastAPI):
 
     async with vigil_mcp.session_manager.run():
         try:
-            with loop_watchdog(get_settings().vigil_loop_stall_seconds):
-                yield
+            yield
         finally:
             await _shutdown(app)
 
@@ -251,11 +245,8 @@ app.add_middleware(
         "X-Vigil-User-Action",
         "X-MFA-Required",
         "X-Requested-With",
-        REQUEST_ID_HEADER,
-        "traceparent",
-        "X-Cloud-Trace-Context",
     ],
-    expose_headers=["X-MFA-Required", "X-Sign-In-End-Reason", REQUEST_ID_HEADER],
+    expose_headers=["X-MFA-Required", "X-Sign-In-End-Reason"],
 )
 
 # CSRF middleware. On and enforcing by default (VIGIL_CSRF_REPORT_ONLY=true
@@ -293,7 +284,8 @@ from services.api.middleware.scim_auth import ScimAuthNoteMiddleware  # noqa: E4
 
 app.add_middleware(ScimAuthNoteMiddleware)
 
-# Security headers added AFTER CORS so HSTS/CSP/X-Frame-Options apply to preflight
+# Security headers added AFTER CORS so it is the outermost middleware on the
+# response path. That way HSTS/CSP/X-Frame-Options apply to CORS preflight
 # responses too (CORSMiddleware short-circuits OPTIONS without calling inner
 # middleware, so anything added before CORS would be skipped on preflight).
 app.add_middleware(SecurityHeadersMiddleware)
@@ -1189,9 +1181,6 @@ from services.api.mcp_surface import McpSurfaceGate, serve_at  # noqa: E402
 
 _mcp_gate = McpSurfaceGate()
 serve_at(app, _mcp_gate)
-
-# Register after the mount's middleware so every HTTP response can carry its id.
-app.add_middleware(RequestTraceMiddleware)
 
 
 frontend_build_dir = _repo_root / "clients" / "web" / "build"

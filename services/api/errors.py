@@ -25,9 +25,8 @@ from core.auth.auth_service import AccountLockedError
 from core.exceptions import SOCError
 from core.llm.cost.budget import BudgetExceeded
 from core.platform.email_service import mail_is_configured
-from core.telemetry import current_trace_ids, request_ids
+from core.telemetry import current_trace_ids
 from core.time import utcnow
-from services.api.middleware.request_trace import REQUEST_ID_HEADER
 
 logger = logging.getLogger(__name__)
 
@@ -146,9 +145,7 @@ async def unhandled_error_handler(request: Request, exc: Exception) -> JSONRespo
     body = {"detail": "Internal server error", "code": "INTERNAL_ERROR"}
     if trace_id:
         body["trace_id"] = trace_id
-    request_id = getattr(request.state, "request_id", None) or request_ids.get()[0]
-    headers = {REQUEST_ID_HEADER: request_id} if request_id else None
-    return JSONResponse(status_code=500, content=body, headers=headers)
+    return JSONResponse(status_code=500, content=body)
 
 
 class CatchUnhandledMiddleware:

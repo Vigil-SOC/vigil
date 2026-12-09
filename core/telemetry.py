@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import logging
-from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -488,11 +487,8 @@ shutdown_telemetry = shutdown
 # ---------------------------------------------------------------------------
 
 
-request_ids: ContextVar[tuple[str, str]] = ContextVar("request_ids", default=("", ""))
-
-
 def current_trace_ids() -> tuple[str, str]:
-    """Prefer the active span; keep the incoming HTTP trace id without a span."""
+    """Hex (trace_id, span_id) of the active OTEL span, or empty strings."""
     try:
         from opentelemetry import trace
 
@@ -501,7 +497,7 @@ def current_trace_ids() -> tuple[str, str]:
             return format(ctx.trace_id, "032x"), format(ctx.span_id, "016x")
     except Exception:
         pass
-    return request_ids.get()[1], ""
+    return "", ""
 
 
 TEXT_LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
@@ -547,12 +543,6 @@ class _OTELJsonFormatter(logging.Formatter):
             if exc_cls is not None:
                 entry["exc_type"] = f"{exc_cls.__module__}.{exc_cls.__qualname__}"
             entry["exception"] = self.formatException(record.exc_info)
-
-        request_id, incoming_trace_id = request_ids.get()
-        if request_id:
-            entry["request_id"] = request_id
-        if incoming_trace_id:
-            entry["vigil.incoming_trace_id"] = incoming_trace_id
 
         for key, val in record.__dict__.items():
             if key.startswith("vigil."):

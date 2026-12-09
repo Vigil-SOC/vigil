@@ -259,7 +259,6 @@ services:
       VIGIL_TRUSTED_PROXIES: ${VIGIL_TRUSTED_PROXIES:-}
       VIGIL_CORS_ORIGINS: ${VIGIL_CORS_ORIGINS:-}
       VIGIL_FRONTEND_URL: ${VIGIL_FRONTEND_URL:-}
-      VIGIL_LOOP_STALL_SECONDS: "${VIGIL_LOOP_STALL_SECONDS:-0}"
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       # Pushed to Bifrost at startup (core/llm/bifrost/admin.py sync_env_provider_keys).
