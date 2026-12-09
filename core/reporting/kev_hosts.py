@@ -40,7 +40,7 @@ from core.integrations.crowdstrike import vulnerabilities as crowdstrike_vulns
 from core.integrations.kev_rows import DETECTED, NotRead, fold
 from core.integrations.microsoft_defender import vulnerabilities as defender_vulns
 from core.integrations.wazuh import vulnerabilities as wazuh_vulns
-from core.reporting.analytics_service import _NOT_PROBE, rank_entities
+from core.reporting.analytics_service import _EVIDENCE_ONLY, rank_entities
 from core.reporting.checks import KEV
 from core.reporting.enablement import disabled_module_ids
 from core.storage.connection import get_db_manager
@@ -647,7 +647,7 @@ def _findings(session: Session, hosts: dict[str, str]) -> dict[str, dict]:
         .join(field, true())
         .filter(
             Finding.created_at >= func.now() - timedelta(days=FINDINGS_DAYS),
-            _NOT_PROBE,
+            _EVIDENCE_ONLY,
             or_(name.in_(names), func.split_part(name, ".", 1).in_(names)),
         )
         .group_by(Finding.severity, name)

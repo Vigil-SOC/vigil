@@ -323,6 +323,64 @@ export function GroupedBars({
   )
 }
 
+/** A grid of counts, one cell per row × column, shaded by its share of the busiest
+ *  cell. Square-root scaled, so a quiet cell still shows beside a burst. */
+export function Heatmap({
+  rows,
+  cols,
+  values,
+  label,
+  cellTitle,
+  colEvery = 3,
+  color = 'var(--accent)',
+}: {
+  rows: string[]
+  cols: string[]
+  /** values[row][col] */
+  values: number[][]
+  /** what the whole grid shows, for screen readers */
+  label: string
+  cellTitle: (row: number, col: number, v: number) => string
+  /** label every nth column, so the axis stays readable */
+  colEvery?: number
+  color?: string
+}) {
+  const max = Math.max(1, ...values.flat())
+  const shade = (v: number) =>
+    v > 0 ? `color-mix(in srgb, ${color} ${Math.round(18 + 82 * Math.sqrt(v / max))}%, var(--bg-3))` : 'var(--bg-2)'
+  const grid = { display: 'grid', gridTemplateColumns: `34px repeat(${cols.length}, minmax(0, 1fr))`, gap: 3 } as const
+  const axis = { fontSize: 11, color: 'var(--tx-faint)', fontFamily: 'var(--mono)' } as const
+  return (
+    <div role="img" aria-label={label}>
+      <div style={grid}>
+        {values.map((row, r) => [
+          <span key={`r${r}`} style={{ ...axis, alignSelf: 'center' }}>{rows[r]}</span>,
+          ...row.map((v, c) => (
+            <span
+              key={`${r}:${c}`}
+              title={cellTitle(r, c, v)}
+              style={{ height: 22, borderRadius: 3, background: shade(v) }}
+            />
+          )),
+        ])}
+        <span />
+        {cols.map((c, i) => (
+          <span key={`c${i}`} style={{ ...axis, textAlign: 'center', paddingTop: 4 }}>
+            {i % colEvery === 0 ? c : ''}
+          </span>
+        ))}
+      </div>
+      <div style={{ ...axis, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginTop: 10 }}>
+        <span>0</span>
+        {[0, 0.25, 0.5, 0.75, 1].map((f) => (
+          <span key={f} style={{ width: 14, height: 10, borderRadius: 2, background: f ? shade(f * max) : 'var(--bg-2)' }} />
+        ))}
+        <span>{max.toLocaleString()}</span>
+      </div>
+    </div>
+  )
+}
+
 export interface HbarItem {
   label: string
   val: number | string

@@ -1,0 +1,35 @@
+import { useCallback, useEffect, useState } from 'react'
+import { analyticsApi, type AnalyticsPayload, type AnalyticsRange } from '../../services/api'
+import { errorText } from '../../shared/errorText'
+import type { Phase } from '../cases/useCases'
+
+/** GET /analytics for the range; a newer range cancels the read before it.
+ *  The last payload stays while the next loads, so the page doesn't blank. */
+export function useAnalytics(range: AnalyticsRange) {
+  const [data, setData] = useState<AnalyticsPayload | null>(null)
+  const [phase, setPhase] = useState<Phase>('loading')
+  const [error, setError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
+  const reload = useCallback(() => setReloadKey((k) => k + 1), [])
+
+  useEffect(() => {
+    const ctrl = new AbortController()
+    setPhase('loading')
+    setError(null)
+    analyticsApi
+      .getAnalytics(range, ctrl.signal)
+      .then((res) => {
+        if (ctrl.signal.aborted) return
+        setData(res.data)
+        setPhase('ready')
+      })
+      .catch((e) => {
+        if (ctrl.signal.aborted) return
+        setError(errorText(e, 'The findings metrics did not load.'))
+        setPhase('error')
+      })
+    return () => ctrl.abort()
+  }, [range, reloadKey])
+
+  return { data, phase, error, reload }
+}

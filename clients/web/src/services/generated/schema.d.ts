@@ -482,7 +482,7 @@ export interface paths {
          * @description Get comprehensive analytics data for the specified time range.
          *
          *     Args:
-         *         time_range: Time range for analytics ('24h', '7d', '30d')
+         *         time_range: Time range for analytics ('24h', '7d', '30d', 'all')
          *         db: Database session
          *
          *     Returns:

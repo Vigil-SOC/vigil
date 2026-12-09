@@ -19,7 +19,9 @@ from core.auth.permissions import CaseReader, case_read_clause
 from core.cases.closure import closed_by_person, closure_says_real
 from core.config import get_settings
 from core.llm.providers.registry import get_registry, infer_provider_type
+from core.memory.source_tier import NOT_EVIDENCE_SOURCES
 from core.storage.call_bodies import BODY_RETENTION_DAYS
+from core.storage.ip_address import FINDING_IP_KEYS
 from core.storage.models import (
     Case,
     CaseClosureInfo,
@@ -31,27 +33,27 @@ from core.threat_intel.mitre_lookup import get_time_range, resolve_technique
 
 logger = logging.getLogger(__name__)
 
-# Known-answer probes (#923) are the daemon testing itself, not activity in the
-# estate: out of the headline totals, the trend buckets and the severity,
-# entity and heatmap breakdowns, so those add up to the total. Left in the
-# per-source breakdown, so they stay visible there as what they are.
-_NOT_PROBE = Finding.data_source != "probe"
+# Known-answer probes (#923) and the other sources that observe Vigil itself,
+# not the estate: out of the headline totals, the trend buckets and the
+# severity, source, entity, heatmap and technique breakdowns, so those add up
+# to the total.
+_EVIDENCE_ONLY = Finding.data_source.notin_(sorted(NOT_EVIDENCE_SOURCES))
 
-_ENTITY_KEYS = (
-    "hostname",
-    "host",
-    "device",
-    "src_ip",
-    "dst_ip",
-    "dest_ip",
-    "ip_address",
-    "src_host",
-    "dst_host",
-    "username",
-    "user",
-    "user_id",
-    "account",
-)
+# Each kind of entity, by every entity_context key the ingest paths spell it
+# with, scalar or list. The address keys are the ones findings.ip_addresses
+# reads.
+_ENTITY_TYPES = {
+    **dict.fromkeys(
+        ("hostnames", "hostname", "host", "src_host", "dst_host", "device"), "host"
+    ),
+    **dict.fromkeys(FINDING_IP_KEYS, "ip"),
+    **dict.fromkeys(
+        ("usernames", "users", "username", "user", "user_id", "account"), "user"
+    ),
+}
+
+# Every character Python's str.strip() removes, for the same trim in SQL.
+_WHITESPACE = "".join(c for c in map(chr, range(0x110000)) if c.isspace())
 
 
 def collect_insights_inputs(
@@ -89,7 +91,7 @@ def calculate_metrics(
     # Current period metrics
     total_findings = (
         db.query(func.count(Finding.finding_id))
-        .filter(Finding.created_at.between(start_time, end_time), _NOT_PROBE)
+        .filter(Finding.created_at.between(start_time, end_time), _EVIDENCE_ONLY)
         .scalar()
         or 0
     )
@@ -153,7 +155,7 @@ def calculate_metrics(
     # Previous period metrics for comparison
     prev_total_findings = (
         db.query(func.count(Finding.finding_id))
-        .filter(Finding.created_at.between(prev_start, prev_end), _NOT_PROBE)
+        .filter(Finding.created_at.between(prev_start, prev_end), _EVIDENCE_ONLY)
         .scalar()
         or 0
     )
@@ -295,7 +297,9 @@ def get_time_series_data(
 
         findings_count = (
             db.query(func.count(Finding.finding_id))
-            .filter(Finding.created_at.between(current_time, bucket_end), _NOT_PROBE)
+            .filter(
+                Finding.created_at.between(current_time, bucket_end), _EVIDENCE_ONLY
+            )
             .scalar()
             or 0
         )
@@ -314,7 +318,7 @@ def get_time_series_data(
                 and_(
                     Finding.created_at.between(current_time, bucket_end),
                     Finding.severity.in_(["high", "critical"]),
-                    _NOT_PROBE,
+                    _EVIDENCE_ONLY,
                 )
             )
             .scalar()
@@ -350,7 +354,7 @@ def get_severity_distribution(
 
     severity_counts = (
         db.query(Finding.severity, func.count(Finding.finding_id).label("count"))
-        .filter(Finding.created_at.between(start_time, end_time), _NOT_PROBE)
+        .filter(Finding.created_at.between(start_time, end_time), _EVIDENCE_ONLY)
         .group_by(Finding.severity)
         .all()
     )
@@ -372,9 +376,9 @@ def get_top_alert_sources(
 
     top_sources = (
         db.query(Finding.data_source, func.count(Finding.finding_id).label("count"))
-        .filter(Finding.created_at.between(start_time, end_time))
+        .filter(Finding.created_at.between(start_time, end_time), _EVIDENCE_ONLY)
         .group_by(Finding.data_source)
-        .order_by(func.count(Finding.finding_id).desc())
+        .order_by(func.count(Finding.finding_id).desc(), Finding.data_source)
         .limit(limit)
         .all()
     )
@@ -384,14 +388,28 @@ def get_top_alert_sources(
     ]
 
 
+def count_distinct_sources(
+    db: Session, start_time: datetime, end_time: datetime
+) -> int:
+    """How many sources sent findings in the window, uncapped by the top list."""
+    return (
+        db.query(func.count(func.distinct(Finding.data_source)))
+        .filter(Finding.created_at.between(start_time, end_time), _EVIDENCE_ONLY)
+        .scalar()
+        or 0
+    )
+
+
 def get_affected_entities(
     db: Session, start_time: datetime, end_time: datetime, limit: int = 15
 ) -> List[Dict[str, Any]]:
-    """Get top affected entities/devices from findings."""
+    """The riskiest hosts, IP addresses and users the findings name: up to
+    ``limit`` of each, each with its ``type``."""
 
     # Only counted entity fields leave the database. Loading whole findings here
     # moved every row's stored evidence to the API for each read: 9 s on 34,000
-    # findings. Grouping by the stored value keeps the text rules in Python.
+    # findings. A list value (``hostnames``) counts each entry, and a finding
+    # naming one entity under two keys (``hostname``, ``hostnames``) counts once.
     context = sql_case(
         (func.jsonb_typeof(Finding.entity_context) == "object", Finding.entity_context),
         else_=literal_column("'{}'::jsonb"),
@@ -401,19 +419,46 @@ def get_affected_entities(
         .table_valued(column("key", Text), column("value", JSONB))
         .lateral()
     )
+    items = sql_case(
+        (func.jsonb_typeof(field.c.value) == "array", field.c.value),
+        else_=func.jsonb_build_array(field.c.value),
+    )
+    item = (
+        func.jsonb_array_elements_text(items)
+        .table_valued(column("value", Text))
+        .lateral()
+    )
+    kind = sql_case(
+        *((field.c.key == key, literal(type_)) for key, type_ in _ENTITY_TYPES.items())
+    )
+    entity = func.nullif(func.btrim(item.c.value, _WHITESPACE), "")
     rows = (
-        db.query(Finding.severity, field.c.value, func.count())
+        db.query(
+            Finding.severity,
+            kind,
+            entity,
+            func.count(func.distinct(Finding.finding_id)),
+        )
         .select_from(Finding)
         .join(field, true())
+        .join(item, true())
         .filter(
             Finding.created_at.between(start_time, end_time),
-            _NOT_PROBE,
-            field.c.key.in_(_ENTITY_KEYS),
+            _EVIDENCE_ONLY,
+            field.c.key.in_(sorted(_ENTITY_TYPES)),
+            entity.isnot(None),
         )
-        .group_by(Finding.severity, field.c.value)
+        .group_by(Finding.severity, kind, entity)
         .all()
     )
-    return rank_entities(rows, limit)
+    by_type: Dict[str, List[Tuple[Optional[str], Any, int]]] = {}
+    for severity, type_, value, findings in rows:
+        by_type.setdefault(type_, []).append((severity, value, findings))
+    return [
+        {**ranked, "type": type_}
+        for type_, typed in sorted(by_type.items())
+        for ranked in rank_entities(typed, limit)
+    ]
 
 
 def rank_entities(
@@ -477,7 +522,7 @@ def get_attack_time_heatmap(
         .filter(
             Finding.created_at.between(start_time, end_time),
             Finding.timestamp.isnot(None),
-            _NOT_PROBE,
+            _EVIDENCE_ONLY,
         )
         .group_by(day_col, hour_col)
         .all()
@@ -541,9 +586,12 @@ def get_mitre_technique_distribution(
             func.count(FindingMitrePrediction.finding_id),
         )
         .join(Finding, Finding.finding_id == FindingMitrePrediction.finding_id)
-        .filter(Finding.created_at.between(start_time, end_time))
+        .filter(Finding.created_at.between(start_time, end_time), _EVIDENCE_ONLY)
         .group_by(FindingMitrePrediction.technique_id)
-        .order_by(func.count(FindingMitrePrediction.finding_id).desc())
+        .order_by(
+            func.count(FindingMitrePrediction.finding_id).desc(),
+            FindingMitrePrediction.technique_id,
+        )
         .limit(limit)
         .all()
     )

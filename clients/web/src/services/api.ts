@@ -1293,7 +1293,49 @@ export interface AgentAgreement {
   step_scores: Record<string, Record<string, StepScoreTally>>
 }
 
+export type AnalyticsRange = '24h' | '7d' | '30d' | 'all'
+
+/** GET /analytics, typed here because the route returns an untyped dict. Probes
+ *  and other sources that observe Vigil itself are left out of every block. */
+export interface AnalyticsPayload {
+  metrics: {
+    totalFindings: number
+    totalCases: number
+    avgResponseTime: number
+    falsePositiveRate: number
+    /** percent against the window before */
+    findingsChange: number
+    casesChange: number
+    responseTimeChange: number
+    falsePositiveChange: number
+    restrictedNotCounted: number
+  }
+  /** `alerts` counts the high and critical findings in the bucket */
+  timeSeriesData: { timestamp: string; findings: number; cases: number; alerts: number }[]
+  severityDistribution: { name: string; value: number; color: string }[]
+  /** the ten busiest sources */
+  topSources: { name: string; count: number }[]
+  /** every source that sent findings in the window, uncapped */
+  distinctSources: number
+  /** up to 15 of each type, riskiest first; `count` is findings naming it */
+  affectedEntities: {
+    entity: string
+    type: 'host' | 'ip' | 'user'
+    count: number
+    critical: number
+    high: number
+    medium: number
+    low: number
+    riskScore: number
+  }[]
+  /** 7 × 24 cells; dayNum 0 is Monday, hours UTC */
+  attackHeatmap: { day: string; dayNum: number; hour: number; count: number; critical: number; high: number }[]
+  mitreTechniques: { techniqueId: string; techniqueName: string; tactic: string; count: number }[]
+}
+
 export const analyticsApi = {
+  getAnalytics: (timeRange: AnalyticsRange, signal?: AbortSignal) =>
+    api.get<AnalyticsPayload>('/analytics', { params: { time_range: timeRange }, signal }),
   /** GET /analytics/agreement; the route returns an untyped dict, so the block is typed here. */
   getAgreement: (timeRange: '24h' | '7d' | '30d' | 'all' = '30d') =>
     api

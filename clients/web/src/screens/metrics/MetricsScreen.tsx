@@ -1,8 +1,15 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { useAuth } from '../../contexts/AuthContext'
 import { Icon } from '../../shared/icons'
 import { EmptyState } from '../../shared/ui'
+import { TabStrip } from '../../shared/TabStrip'
 import { Pie, GroupedBars, Trend } from '../../shared/charts'
+import FindingsMetricsPanel from './FindingsMetricsPanel'
+import { Kpi } from './metricsKit'
 import { useCaseMetrics, type CaseMetricsData } from './useCaseMetrics'
+
+type MetricsTab = 'cases' | 'findings'
 
 const RANGES: [string, number][] = [
   ['7d', 7],
@@ -39,7 +46,46 @@ function successRate(resolved: number, assigned: number): number {
   return Math.round((resolved / assigned) * 100)
 }
 
+/** Metrics: Cases, and Findings (`?tab=findings`) for those who may read
+ *  GET /analytics (platform.read). A link to a tab this person can't open
+ *  lands on Cases and loses the param. */
 export default function MetricsScreen() {
+  const { hasPermission } = useAuth()
+  const [params, setParams] = useSearchParams()
+  const tabs: { id: MetricsTab; label: string }[] = [{ id: 'cases', label: 'Cases' }]
+  if (hasPermission('platform.read')) tabs.push({ id: 'findings', label: 'Findings' })
+
+  const asked = params.get('tab')
+  const active: MetricsTab = tabs.some((t) => t.id === asked) ? (asked as MetricsTab) : 'cases'
+
+  useEffect(() => {
+    if (asked !== null && asked !== active) {
+      const next = new URLSearchParams(params)
+      next.delete('tab')
+      setParams(next, { replace: true })
+    }
+  }, [asked, active, params, setParams])
+
+  const choose = (id: MetricsTab) => {
+    const next = new URLSearchParams(params)
+    if (id === 'cases') next.delete('tab')
+    else next.set('tab', id)
+    setParams(next, { replace: true })
+  }
+
+  return (
+    <>
+      {tabs.length > 1 && (
+        <div className="px-[22px] border-b border-line">
+          <TabStrip tabs={tabs} active={active} onChange={choose} label="Metrics" />
+        </div>
+      )}
+      {active === 'findings' ? <FindingsMetricsPanel /> : <CaseMetricsPanel />}
+    </>
+  )
+}
+
+function CaseMetricsPanel() {
   const [days, setDays] = useState(30)
   const { data, phase, error, reload } = useCaseMetrics(days)
 
@@ -221,15 +267,5 @@ function MetricsBody({ data }: { data: CaseMetricsData }) {
         </div>
       </div>
     </>
-  )
-}
-
-function Kpi({ label, note, children }: { label: string; note: string; children: React.ReactNode }) {
-  return (
-    <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0">
-      <span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">{label}</span>
-      <div className="flex items-baseline gap-2.5">{children}</div>
-      <span className="text-xs text-tx-faint [overflow-wrap:anywhere]">{note}</span>
-    </div>
   )
 }
