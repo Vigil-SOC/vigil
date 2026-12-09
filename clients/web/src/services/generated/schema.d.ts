@@ -42916,6 +42916,8 @@ export interface operations {
                 rows?: number;
                 /** @description Rows to skip, for paging. */
                 start?: number;
+                /** @description Repeated column names from page 1 to keep fixed across pages. */
+                column?: string[] | null;
                 data_source?: string | null;
                 severity?: string | null;
                 /** @description open (not dismissed, in no closed case), dismissed, or resolved (in a closed case). Absent is all. */
