@@ -213,15 +213,14 @@ function SocConsoleInner() {
     () => !accountTourSeen && !readConsoleTourSeen(userId),
   )
   const [tourIndex, setTourIndex] = useState(0)
-  // Reset the tour when the displayed account changes in-place so account A's
-  // open tour cannot linger over account B.
-  const prevUserId = useRef(userId)
-  useEffect(() => {
-    if (prevUserId.current === userId) return
-    prevUserId.current = userId
+  // Reset the tour during render when the displayed account changes in-place so
+  // account A's open tour and navigation effect cannot run against account B.
+  const [tourUserId, setTourUserId] = useState(userId)
+  if (tourUserId !== userId) {
+    setTourUserId(userId)
     setTourOn(!accountTourSeen && !readConsoleTourSeen(userId))
     setTourIndex(0)
-  }, [userId, accountTourSeen])
+  }
   const [demoOn, setDemoOn] = useState(false)
   // the stored choice yields to a narrow window and to the open dock, without being rewritten
   const vertical = navPrefs.layout === 'vertical' && viewportWidth > NAV_TOP_MAX && !wallMode
