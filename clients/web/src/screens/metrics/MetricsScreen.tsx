@@ -47,13 +47,13 @@ function successRate(resolved: number, assigned: number): number {
 }
 
 /** Metrics: Cases, and Findings (`?tab=findings`) for those who may read
- *  GET /analytics (platform.read). A link to a tab this person can't open
- *  lands on Cases and loses the param. */
+ *  findings (GET /analytics takes findings.read). A link to a tab this person
+ *  can't open lands on Cases and loses the param. */
 export default function MetricsScreen() {
   const { hasPermission } = useAuth()
   const [params, setParams] = useSearchParams()
   const tabs: { id: MetricsTab; label: string }[] = [{ id: 'cases', label: 'Cases' }]
-  if (hasPermission('platform.read')) tabs.push({ id: 'findings', label: 'Findings' })
+  if (hasPermission('findings.read')) tabs.push({ id: 'findings', label: 'Findings' })
 
   const asked = params.get('tab')
   const active: MetricsTab = tabs.some((t) => t.id === asked) ? (asked as MetricsTab) : 'cases'

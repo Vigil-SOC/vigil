@@ -1295,23 +1295,26 @@ export interface AgentAgreement {
 
 export type AnalyticsRange = '24h' | '7d' | '30d' | 'all'
 
-/** GET /analytics, typed here because the route returns an untyped dict. Probes
- *  and other sources that observe Vigil itself are left out of every block. */
+/** GET /analytics (findings.read), typed here because the route returns an
+ *  untyped dict. Probes and other sources that observe Vigil itself are left
+ *  out of every block; sources and severities are case and space folded.
+ *  Without cases.read every case aggregate is null and `missing` names it. */
 export interface AnalyticsPayload {
   metrics: {
     totalFindings: number
-    totalCases: number
-    avgResponseTime: number
-    falsePositiveRate: number
     /** percent against the window before */
     findingsChange: number
-    casesChange: number
-    responseTimeChange: number
-    falsePositiveChange: number
-    restrictedNotCounted: number
+    totalCases: number | null
+    avgResponseTime: number | null
+    falsePositiveRate: number | null
+    casesChange: number | null
+    responseTimeChange: number | null
+    falsePositiveChange: number | null
+    restrictedNotCounted: number | null
   }
-  /** `alerts` counts the high and critical findings in the bucket */
-  timeSeriesData: { timestamp: string; findings: number; cases: number; alerts: number }[]
+  /** naive UTC; a bucket runs from `timestamp` to `end` (the next one's start).
+   *  `alerts` counts the high and critical findings in the bucket */
+  timeSeriesData: { timestamp: string; end: string; findings: number; cases: number | null; alerts: number }[]
   severityDistribution: { name: string; value: number; color: string }[]
   /** the ten busiest sources */
   topSources: { name: string; count: number }[]
@@ -1331,6 +1334,8 @@ export interface AnalyticsPayload {
   /** 7 × 24 cells; dayNum 0 is Monday, hours UTC */
   attackHeatmap: { day: string; dayNum: number; hour: number; count: number; critical: number; high: number }[]
   mitreTechniques: { techniqueId: string; techniqueName: string; tactic: string; count: number }[]
+  /** the permissions whose blocks were left out (null) */
+  missing?: string[]
 }
 
 export const analyticsApi = {

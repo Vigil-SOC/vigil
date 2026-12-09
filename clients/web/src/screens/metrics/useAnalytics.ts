@@ -4,9 +4,10 @@ import { errorText } from '../../shared/errorText'
 import type { Phase } from '../cases/useCases'
 
 /** GET /analytics for the range; a newer range cancels the read before it.
- *  The last payload stays while the next loads, so the page doesn't blank. */
+ *  A payload is kept with the range that produced it: a refresh of the same
+ *  range keeps it on screen while it loads, another range shows none until its own. */
 export function useAnalytics(range: AnalyticsRange) {
-  const [data, setData] = useState<AnalyticsPayload | null>(null)
+  const [loaded, setLoaded] = useState<{ range: AnalyticsRange; data: AnalyticsPayload } | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
@@ -20,7 +21,7 @@ export function useAnalytics(range: AnalyticsRange) {
       .getAnalytics(range, ctrl.signal)
       .then((res) => {
         if (ctrl.signal.aborted) return
-        setData(res.data)
+        setLoaded({ range, data: res.data })
         setPhase('ready')
       })
       .catch((e) => {
@@ -31,5 +32,5 @@ export function useAnalytics(range: AnalyticsRange) {
     return () => ctrl.abort()
   }, [range, reloadKey])
 
-  return { data, phase, error, reload }
+  return { data: loaded?.range === range ? loaded.data : null, phase, error, reload }
 }

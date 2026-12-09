@@ -479,14 +479,13 @@ export interface paths {
         };
         /**
          * Get Analytics
-         * @description Get comprehensive analytics data for the specified time range.
+         * @description Findings analytics for the time range: totals, trend, severity, sources,
+         *     entities, the day-and-hour heatmap and techniques.
          *
-         *     Args:
-         *         time_range: Time range for analytics ('24h', '7d', '30d', 'all')
-         *         db: Database session
-         *
-         *     Returns:
-         *         Dictionary containing metrics, time series data, distributions, and AI insights
+         *     The case aggregates (``metrics.totalCases`` and the other case metrics,
+         *     each bucket's ``cases``, ``agent_agreement``) need cases.read as well;
+         *     without it each is null and ``missing`` names the permission. In demo mode
+         *     the payload is worked out from the demo rows, with no database open.
          */
         get: operations["get_api_analytics"];
         put?: never;

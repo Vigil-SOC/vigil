@@ -30,8 +30,9 @@ interface DonutSeg {
 export function Pie({ segs, size = 200 }: { segs: DonutSeg[]; size?: number }) {
   const r = size / 2
   const visible = segs.filter((s) => s.v > 0.0001)
-  // preflight is off, so pin size/display to keep the pie a fixed circle
-  const svgStyle = { display: 'block', width: size, height: size, flex: '0 0 auto' as const }
+  // preflight is off, so pin size/display to keep the pie a circle; it shrinks
+  // with a card narrower than `size`, never past its edge
+  const svgStyle = { display: 'block', width: size, maxWidth: '100%', height: 'auto', aspectRatio: '1', flex: '0 0 auto' as const }
   // a single full slice can't be an arc path (start === end)
   if (visible.length === 1) {
     return (
@@ -84,7 +85,15 @@ export function Trend({
   const uid = `trend${useId().replace(/[^a-zA-Z0-9]/g, '')}` // a CSS-safe id: url(#…) has no escaping
   const svgRef = useRef<SVGSVGElement>(null)
   const [hover, setHover] = useState<number | null>(null)
+  // new data drops the hover: its index would name another bucket, or none
+  const dataKey = `${seriesA.join()}|${seriesB.join()}|${(pointLabels ?? labels).join('|')}`
+  const [hoverKey, setHoverKey] = useState(dataKey)
+  if (hoverKey !== dataKey) {
+    setHoverKey(dataKey)
+    setHover(null)
+  }
   const n = seriesA.length
+  const at = hover != null && hover < n ? hover : null
   const padB = 26
   const padL = fmt ? 48 : 34 // gutter so the y-axis labels sit beside, not under, the area
   const padR = 26 // room for half the last x label
@@ -165,9 +174,12 @@ export function Trend({
     )
   }
 
-  // ~7 labels, so the axis stays readable at any bucket count
+  // ~7 labels, so the axis stays readable at any bucket count; on a narrow chart a
+  // label that would run into the one before it is skipped
+  let lastX = -Infinity
   const xlab = labels.map((l, i) => {
-    if (!l) return null
+    if (!l || X(i) - lastX < l.length * 7 + 10) return null
+    lastX = X(i)
     return (
       <text key={`x${i}`} x={X(i)} y={h - 7} textAnchor="middle" fontSize={12} fill="var(--tx-faint)">{l}</text>
     )
@@ -179,13 +191,15 @@ export function Trend({
     if (!rect || rect.width === 0 || n === 0) return
     const svgX = ((e.clientX - rect.left) / rect.width) * w
     const dataFrac = (svgX - padL) / plotW
+    if (!Number.isFinite(dataFrac)) return
     setHover(Math.max(0, Math.min(n - 1, Math.round(dataFrac * (n - 1)))))
   }
 
   const tipLabels = pointLabels ?? labels
-  const hx = hover != null ? X(hover) : 0
+  const hx = at != null ? X(at) : 0
+  const atB = hasB && at != null && at < seriesB.length
   // so the tooltip never runs off the edges
-  const frac = hover != null ? hx / w : 0.5
+  const frac = at != null ? hx / w : 0.5
   const tipShift = frac > 0.7 ? '-100%' : frac < 0.3 ? '0%' : '-50%'
 
   return (
@@ -216,22 +230,22 @@ export function Trend({
         {hasB && <path d={bLine} fill="none" stroke={colors[1]} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" opacity={0.85} />}
         <path d={aLine} fill="none" stroke={colors[0]} strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" />
         {xlab}
-        {hover != null && (
+        {at != null && (
           <g pointerEvents="none">
             <line x1={hx} y1={top} x2={hx} y2={base} stroke="var(--tx-faint)" strokeWidth={1} strokeDasharray="3 3" />
-            {hasB && <circle cx={hx} cy={Y(seriesB[hover])} r={3.2} fill="var(--panel)" stroke={colors[1]} strokeWidth={2} />}
-            <circle cx={hx} cy={Y(seriesA[hover])} r={3.2} fill="var(--panel)" stroke={colors[0]} strokeWidth={2} />
+            {atB && <circle cx={hx} cy={Y(seriesB[at])} r={3.2} fill="var(--panel)" stroke={colors[1]} strokeWidth={2} />}
+            <circle cx={hx} cy={Y(seriesA[at])} r={3.2} fill="var(--panel)" stroke={colors[0]} strokeWidth={2} />
           </g>
         )}
       </svg>}
-      {hover != null && w > 0 && (
+      {at != null && w > 0 && (
         <div
           className="trend-tip"
           style={{ left: `${(frac * 100).toFixed(2)}%`, transform: `translateX(${tipShift})` }}
         >
-          {tipLabels[hover] && <div className="tt-h">{tipLabels[hover]}</div>}
-          <div className="tt-row"><span className="tt-dot" style={{ background: colors[0] }} />{names[0]}<b>{show(seriesA[hover])}</b></div>
-          {hasB && <div className="tt-row"><span className="tt-dot" style={{ background: colors[1] }} />{names[1]}<b>{show(seriesB[hover])}</b></div>}
+          {tipLabels[at] && <div className="tt-h">{tipLabels[at]}</div>}
+          <div className="tt-row"><span className="tt-dot" style={{ background: colors[0] }} />{names[0]}<b>{show(seriesA[at])}</b></div>
+          {atB && <div className="tt-row"><span className="tt-dot" style={{ background: colors[1] }} />{names[1]}<b>{show(seriesB[at])}</b></div>}
         </div>
       )}
     </div>
@@ -323,8 +337,18 @@ export function GroupedBars({
   )
 }
 
+const HEAT_KEYS: Record<string, [number, number]> = {
+  ArrowUp: [-1, 0],
+  ArrowDown: [1, 0],
+  ArrowLeft: [0, -1],
+  ArrowRight: [0, 1],
+}
+
 /** A grid of counts, one cell per row × column, shaded by its share of the busiest
- *  cell. Square-root scaled, so a quiet cell still shows beside a burst. */
+ *  cell. Square-root scaled, so a quiet cell still shows beside a burst.
+ *  An ARIA grid: Tab enters at one cell, the arrow keys (and Home, End) move, and
+ *  each cell names its row, column and count; the line under the grid reads out
+ *  the cell in focus or under the pointer. */
 export function Heatmap({
   rows,
   cols,
@@ -345,37 +369,83 @@ export function Heatmap({
   colEvery?: number
   color?: string
 }) {
+  const gridRef = useRef<HTMLDivElement>(null)
+  const [focus, setFocus] = useState<[number, number]>([0, 0])
+  const [shown, setShown] = useState<[number, number] | null>(null)
+  const fr = Math.max(0, Math.min(focus[0], rows.length - 1))
+  const fc = Math.max(0, Math.min(focus[1], cols.length - 1))
   const max = Math.max(1, ...values.flat())
   const shade = (v: number) =>
     v > 0 ? `color-mix(in srgb, ${color} ${Math.round(18 + 82 * Math.sqrt(v / max))}%, var(--bg-3))` : 'var(--bg-2)'
   const grid = { display: 'grid', gridTemplateColumns: `34px repeat(${cols.length}, minmax(0, 1fr))`, gap: 3 } as const
   const axis = { fontSize: 11, color: 'var(--tx-faint)', fontFamily: 'var(--mono)' } as const
+  const valueAt = (r: number, c: number) => values[r]?.[c] ?? 0
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const step = HEAT_KEYS[e.key]
+    const next: [number, number] | null = step
+      ? [fr + step[0], fc + step[1]]
+      : e.key === 'Home' ? [fr, 0] : e.key === 'End' ? [fr, cols.length - 1] : null
+    if (!next) return
+    e.preventDefault()
+    const r = Math.max(0, Math.min(next[0], rows.length - 1))
+    const c = Math.max(0, Math.min(next[1], cols.length - 1))
+    gridRef.current?.querySelector<HTMLElement>(`[data-cell="${r}:${c}"]`)?.focus()
+  }
+
   return (
-    <div role="img" aria-label={label}>
-      <div style={grid}>
-        {values.map((row, r) => [
-          <span key={`r${r}`} style={{ ...axis, alignSelf: 'center' }}>{rows[r]}</span>,
-          ...row.map((v, c) => (
-            <span
-              key={`${r}:${c}`}
-              title={cellTitle(r, c, v)}
-              style={{ height: 22, borderRadius: 3, background: shade(v) }}
-            />
-          )),
-        ])}
-        <span />
-        {cols.map((c, i) => (
-          <span key={`c${i}`} style={{ ...axis, textAlign: 'center', paddingTop: 4 }}>
-            {i % colEvery === 0 ? c : ''}
-          </span>
+    <div>
+      <div
+        ref={gridRef}
+        role="grid"
+        aria-label={label}
+        onKeyDown={onKeyDown}
+        onMouseLeave={() => setShown(null)}
+        style={{ display: 'flex', flexDirection: 'column', gap: 3 }}
+      >
+        {values.map((row, r) => (
+          <div role="row" key={r} style={grid}>
+            <span role="rowheader" style={{ ...axis, alignSelf: 'center' }}>{rows[r]}</span>
+            {row.map((v, c) => (
+              <span
+                key={c}
+                role="gridcell"
+                className="heat-cell"
+                data-cell={`${r}:${c}`}
+                tabIndex={r === fr && c === fc ? 0 : -1}
+                aria-label={cellTitle(r, c, v)}
+                title={cellTitle(r, c, v)}
+                onFocus={() => {
+                  setFocus([r, c])
+                  setShown([r, c])
+                }}
+                onBlur={() => setShown(null)}
+                onMouseEnter={() => setShown([r, c])}
+                style={{ height: 22, borderRadius: 3, background: shade(v) }}
+              />
+            ))}
+          </div>
         ))}
+        <div aria-hidden="true" style={grid}>
+          <span />
+          {cols.map((c, i) => (
+            <span key={`c${i}`} style={{ ...axis, textAlign: 'center', paddingTop: 4 }}>
+              {i % colEvery === 0 ? c : ''}
+            </span>
+          ))}
+        </div>
       </div>
-      <div style={{ ...axis, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginTop: 10 }}>
-        <span>0</span>
-        {[0, 0.25, 0.5, 0.75, 1].map((f) => (
-          <span key={f} style={{ width: 14, height: 10, borderRadius: 2, background: f ? shade(f * max) : 'var(--bg-2)' }} />
-        ))}
-        <span>{max.toLocaleString()}</span>
+      <div style={{ ...axis, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px 12px', marginTop: 10 }}>
+        <span aria-hidden="true" style={{ flex: '1 1 160px', minWidth: 0, color: 'var(--tx-2)' }}>
+          {shown ? cellTitle(shown[0], shown[1], valueAt(shown[0], shown[1])) : ''}
+        </span>
+        <span aria-hidden="true" style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: 'auto' }}>
+          <span>0</span>
+          {[0, 0.25, 0.5, 0.75, 1].map((f) => (
+            <span key={f} style={{ width: 14, height: 10, borderRadius: 2, background: f ? shade(f * max) : 'var(--bg-2)' }} />
+          ))}
+          <span>{max.toLocaleString()}</span>
+        </span>
       </div>
     </div>
   )

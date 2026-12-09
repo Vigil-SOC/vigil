@@ -13,10 +13,16 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 
-from core.auth.permissions import permission_gate
+from core.auth.permissions import (
+    missing_permission,
+    permission_gate,
+    require_permission,
+)
+from core.config import is_demo_mode
+from core.findings.demo_reads import load_demo
 from core.reporting.ai_insights_service import AIInsightsService
 from core.reporting.analytics_service import (
     calculate_metrics,
@@ -32,13 +38,18 @@ from core.reporting.analytics_service import (
     get_time_series_data,
     get_top_alert_sources,
 )
-from core.routing import Auth, RouterMeta, UnitOfWorkSession
+from core.reporting.demo_analytics import demo_analytics
+from core.routing import Auth, OptionalUnitOfWorkSession, RouterMeta, UnitOfWorkSession
+from core.storage.models import User
 from core.threat_intel.mitre_lookup import get_time_range
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-router.dependencies.append(permission_gate("platform.read"))
+# Gated route by route: GET /analytics reads findings (findings.read), and its
+# case aggregates only for a caller who may read cases; the rest are
+# platform.read.
+PLATFORM_READ = [permission_gate("platform.read")]
 
 ROUTER_META = RouterMeta(
     prefix="/api",
@@ -48,7 +59,7 @@ ROUTER_META = RouterMeta(
 ai_insights_service = AIInsightsService()
 
 
-@router.get("/analytics/agreement")
+@router.get("/analytics/agreement", dependencies=PLATFORM_READ)
 def get_analytics_agreement(
     time_range: str = Query("7d", pattern="^(24h|7d|30d|all)$"),
     *,
@@ -67,62 +78,53 @@ def get_analytics_agreement(
 def get_analytics(
     time_range: str = Query("7d", pattern="^(24h|7d|30d|all)$"),
     *,
-    db: UnitOfWorkSession,
+    db: OptionalUnitOfWorkSession,
+    user: User = Depends(require_permission("findings.read")),
 ) -> Dict[str, Any]:
-    """
-    Get comprehensive analytics data for the specified time range.
+    """Findings analytics for the time range: totals, trend, severity, sources,
+    entities, the day-and-hour heatmap and techniques.
 
-    Args:
-        time_range: Time range for analytics ('24h', '7d', '30d', 'all')
-        db: Database session
-
-    Returns:
-        Dictionary containing metrics, time series data, distributions, and AI insights
+    The case aggregates (``metrics.totalCases`` and the other case metrics,
+    each bucket's ``cases``, ``agent_agreement``) need cases.read as well;
+    without it each is null and ``missing`` names the permission. In demo mode
+    the payload is worked out from the demo rows, with no database open.
     """
+    cases_read = missing_permission(user.user_id, "cases.read", db) is None
+    if is_demo_mode():
+        findings, cases = load_demo()
+        payload = demo_analytics(findings, cases, time_range, cases_read=cases_read)
+    elif db is None:
+        raise HTTPException(status_code=503, detail="The database is not open")
+    else:
+        payload = _analytics(db, time_range, cases_read)
+    if not cases_read:
+        payload["missing"] = ["cases.read"]
+    return payload
+
+
+def _analytics(db, time_range: str, cases_read: bool) -> Dict[str, Any]:
     start_time, end_time = get_time_range(time_range)
-
-    # Get previous period for comparison
-    period_duration = end_time - start_time
-    prev_start = start_time - period_duration
-
-    # Calculate key metrics
-    metrics = calculate_metrics(db, start_time, end_time, prev_start, start_time)
-
-    # Get time series data
-    time_series = get_time_series_data(db, start_time, end_time, time_range)
-
-    # Get severity distribution
-    severity_dist = get_severity_distribution(db, start_time, end_time)
-
-    # Get top sources, and how many sent findings at all
-    top_sources = get_top_alert_sources(db, start_time, end_time)
-    distinct_sources = count_distinct_sources(db, start_time, end_time)
-
-    # Get affected entities/devices
-    affected_entities = get_affected_entities(db, start_time, end_time)
-
-    # Get attack time heatmap
-    attack_heatmap = get_attack_time_heatmap(db, start_time, end_time)
-
-    # Get MITRE technique distribution
-    mitre_techniques = get_mitre_technique_distribution(db, start_time, end_time)
-
-    # The investigation's verdict against the closure, for closures in the window
-    agent_agreement = get_agent_agreement(db, start_time, end_time)
-
+    prev_start = start_time - (end_time - start_time)
     # NOTE: AI insights are intentionally NOT generated here — they are
     # served from an in-memory cache via GET /analytics/insights so this
     # endpoint returns fast and never blocks on the Claude API.
     return {
-        "metrics": metrics,
-        "timeSeriesData": time_series,
-        "severityDistribution": severity_dist,
-        "topSources": top_sources,
-        "distinctSources": distinct_sources,
-        "affectedEntities": affected_entities,
-        "attackHeatmap": attack_heatmap,
-        "mitreTechniques": mitre_techniques,
-        "agent_agreement": agent_agreement,
+        "metrics": calculate_metrics(
+            db, start_time, end_time, prev_start, start_time, cases=cases_read
+        ),
+        "timeSeriesData": get_time_series_data(
+            db, start_time, end_time, time_range, cases=cases_read
+        ),
+        "severityDistribution": get_severity_distribution(db, start_time, end_time),
+        "topSources": get_top_alert_sources(db, start_time, end_time),
+        "distinctSources": count_distinct_sources(db, start_time, end_time),
+        "affectedEntities": get_affected_entities(db, start_time, end_time),
+        "attackHeatmap": get_attack_time_heatmap(db, start_time, end_time),
+        "mitreTechniques": get_mitre_technique_distribution(db, start_time, end_time),
+        # The investigation's verdict against the closure, for closures in the window
+        "agent_agreement": (
+            get_agent_agreement(db, start_time, end_time) if cases_read else None
+        ),
     }
 
 
@@ -130,7 +132,7 @@ def get_analytics(
 _COLLECTING: set[str] = set()
 
 
-@router.get("/analytics/insights")
+@router.get("/analytics/insights", dependencies=PLATFORM_READ)
 async def get_analytics_insights(
     time_range: str = Query("7d", pattern="^(24h|7d|30d|all)$"),
     *,
@@ -180,7 +182,7 @@ async def get_analytics_insights(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/analytics/cost")
+@router.get("/analytics/cost", dependencies=PLATFORM_READ)
 def get_cost_analytics(
     time_range: str = Query("7d", pattern="^(24h|7d|30d|all)$"),
     start: Optional[datetime] = Query(None),
@@ -197,7 +199,7 @@ def get_cost_analytics(
     return get_cost_breakdown(db, time_range, start, end)
 
 
-@router.get("/analytics/cost/calls")
+@router.get("/analytics/cost/calls", dependencies=PLATFORM_READ)
 def get_cost_calls_list(
     time_range: str = Query("7d", pattern="^(24h|7d|30d|all)$"),
     start: Optional[datetime] = Query(None),

@@ -46,17 +46,25 @@ const plural = (n: number, one: string, many = `${one}s`) => `${count(n)} ${n ==
 const utc = (stamp: string) => new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(stamp) ? stamp : `${stamp}Z`)
 const DAY_FMT = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' })
 const MONTH_FMT = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', year: 'numeric' })
+const DAY_MS = 86_400_000
+const hhmm = (t: Date) => t.toISOString().slice(11, 16)
+const ymd = (t: Date) => t.toISOString().slice(0, 10)
 
-/** Axis labels (about seven) and full tooltip labels for the trend buckets. */
-function bucketLabels(stamps: string[]): { axis: string[]; full: string[] } {
-  const DAY_MS = 86_400_000
-  const times = stamps.map(utc)
-  const bucket = times.length > 1 ? times[1].getTime() - times[0].getTime() : 0
+/** A bucket's exact UTC span: `Dec 9, 08:47–09:47 UTC`, across midnight
+ *  `Dec 8 23:47 – Dec 9 05:47 UTC`, and by date from two days up. */
+function bucketSpan(start: Date, end: Date): string {
+  if (end.getTime() - start.getTime() >= 2 * DAY_MS) return `${ymd(start)} to ${ymd(end)} UTC`
+  if (ymd(start) === ymd(end)) return `${DAY_FMT.format(start)}, ${hhmm(start)}–${hhmm(end)} UTC`
+  return `${DAY_FMT.format(start)} ${hhmm(start)} – ${DAY_FMT.format(end)} ${hhmm(end)} UTC`
+}
+
+/** Axis labels (about seven) and each bucket's span for its tooltip. */
+function bucketLabels(points: { timestamp: string; end: string }[]): { axis: string[]; full: string[] } {
+  const times = points.map((p) => utc(p.timestamp))
   const window = times.length > 1 ? times[times.length - 1].getTime() - times[0].getTime() : 0
-  const hour = (t: Date) => `${t.toISOString().slice(11, 13)}:00`
-  // the axis names what changes across the window: hours in a day, days in a month, months beyond
-  const axis = (t: Date) => (window <= 2 * DAY_MS ? hour(t) : window > 120 * DAY_MS ? MONTH_FMT.format(t) : DAY_FMT.format(t))
-  const full = times.map((t) => (bucket < DAY_MS ? `${DAY_FMT.format(t)} ${hour(t)} UTC` : axis(t)))
+  // the axis names what changes across the window: times in a day, days in a month, months beyond
+  const axis = (t: Date) => (window <= 2 * DAY_MS ? hhmm(t) : window > 120 * DAY_MS ? MONTH_FMT.format(t) : DAY_FMT.format(t))
+  const full = points.map((p, i) => bucketSpan(times[i], utc(p.end)))
   const step = Math.max(1, Math.ceil(times.length / 7))
   return { axis: times.map((t, i) => (i % step === 0 ? axis(t) : '')), full }
 }
@@ -110,10 +118,10 @@ function FindingsBody({ data, range }: { data: AnalyticsPayload; range: Analytic
   const series = useMemo(() => {
     const all = data.timeSeriesData
     if (range !== 'all') return all
-    const first = all.findIndex((p) => p.findings > 0 || p.cases > 0)
+    const first = all.findIndex((p) => p.findings > 0 || (p.cases ?? 0) > 0)
     return first <= 0 ? all : all.slice(Math.min(first - 1, all.length - 2))
   }, [data.timeSeriesData, range])
-  const labels = bucketLabels(series.map((p) => p.timestamp))
+  const labels = bucketLabels(series)
 
   const severity = [...data.severityDistribution].sort((a, b) => severityRank(a.name) - severityRank(b.name))
   const severityTotal = severity.reduce((sum, s) => sum + s.value, 0)
@@ -175,7 +183,7 @@ function FindingsBody({ data, range }: { data: AnalyticsPayload; range: Analytic
 
   return (
     <>
-      <div className="grid grid-cols-4 border-b border-line">
+      <div className={`fm-kpis grid border-b border-line ${metrics.totalCases == null ? 'grid-cols-3' : 'grid-cols-4'}`}>
         <Kpi label="Findings" note={changeNote(metrics.findingsChange, range) ?? 'created in the window'}>
           <span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{count(total)}</span>
         </Kpi>
@@ -191,16 +199,18 @@ function FindingsBody({ data, range }: { data: AnalyticsPayload; range: Analytic
             <span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{count(distinct)}</span>
           </Kpi>
         )}
-        <Kpi
-          label="Cases opened"
-          note={changeNote(metrics.casesChange, range) ?? (metrics.restrictedNotCounted ? `${count(metrics.restrictedNotCounted)} restricted not counted` : 'created in the window')}
-        >
-          <span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{count(metrics.totalCases)}</span>
-        </Kpi>
+        {metrics.totalCases != null && (
+          <Kpi
+            label="Cases opened"
+            note={changeNote(metrics.casesChange ?? 0, range) ?? (metrics.restrictedNotCounted ? `${count(metrics.restrictedNotCounted)} restricted not counted` : 'created in the window')}
+          >
+            <span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{count(metrics.totalCases)}</span>
+          </Kpi>
+        )}
       </div>
 
       <div className="px-[22px] pt-5 pb-3">
-        <div className="grid gap-3 grid-cols-[1.6fr_1fr]">
+        <div className="fm-stack grid gap-3 grid-cols-[1.6fr_1fr]">
           <ChartCard
             title="Findings over time"
             aside={
@@ -263,7 +273,7 @@ function FindingsBody({ data, range }: { data: AnalyticsPayload; range: Analytic
         {single ? (
           mitreCard
         ) : (
-          <div className="grid gap-3 grid-cols-2">
+          <div className="fm-stack grid gap-3 grid-cols-2">
             <ChartCard
               title="Top sources"
               aside={distinct > sources.length ? <span className="text-xs text-tx-3">{sources.length} of {count(distinct)}</span> : undefined}
@@ -283,7 +293,7 @@ function FindingsBody({ data, range }: { data: AnalyticsPayload; range: Analytic
 
       <div className="px-[22px] pb-6">
         {entityGroups.length ? (
-          <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(${entityGroups.length}, minmax(0, 1fr))` }}>
+          <div className="fm-stack grid gap-3" style={{ gridTemplateColumns: `repeat(${entityGroups.length}, minmax(0, 1fr))` }}>
             {entityGroups.map((g) => (
               <ChartCard key={g.type} title={g.title} aside={<span className="text-xs text-tx-3">by severity-weighted risk</span>}>
                 <Hbars
