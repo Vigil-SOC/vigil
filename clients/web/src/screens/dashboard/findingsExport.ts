@@ -15,13 +15,15 @@ export interface FindingsExportQuery {
   signal?: AbortSignal
 }
 
-/** Pages through GET /api/v1/findings so CSV export is not capped at the 1,000
- *  rows held by the table hook. Deduplicates by finding id in case new rows
- *  arrive between pages. */
-export async function fetchAllFindingsForExport(query: FindingsExportQuery): Promise<Finding[]> {
+class ExportDriftError extends Error {}
+
+async function fetchPagesOnce(query: FindingsExportQuery): Promise<Finding[]> {
   const seen = new Set<string>()
   const collected: Finding[] = []
   let offset = 0
+  let expectedTotal: number | null = null
+  let rawCount = 0
+  const severityFilter = query.severity?.toLowerCase()
 
   while (true) {
     if (query.signal?.aborted) {
@@ -32,7 +34,8 @@ export async function fetchAllFindingsForExport(query: FindingsExportQuery): Pro
         limit: EXPORT_PAGE_SIZE,
         offset,
         exclusions: query.exclusions,
-        ...(query.severity ? { severity: query.severity } : {}),
+        // Severity is filtered case-insensitively after mapping because the
+        // list endpoint compares stored severity values case-sensitively.
         ...(query.dataSource ? { data_source: query.dataSource } : {}),
         ...(query.search ? { search: query.search } : {}),
         ...(query.sortBy ? { sort_by: query.sortBy } : {}),
@@ -40,19 +43,53 @@ export async function fetchAllFindingsForExport(query: FindingsExportQuery): Pro
       },
       query.signal,
     )
+    const total = typeof res.data?.total === 'number' ? res.data.total : null
+    if (expectedTotal === null) {
+      expectedTotal = total
+    } else if (total !== null && total !== expectedTotal) {
+      throw new ExportDriftError('Findings changed during export. Try again.')
+    }
     const batch = (res.data?.findings || []) as ApiFinding[]
+    const hasMore = Boolean(res.data?.has_more)
+    if (hasMore && batch.length < EXPORT_PAGE_SIZE) {
+      throw new ExportDriftError('Findings changed during export. Try again.')
+    }
     for (const raw of batch) {
       const id = raw.finding_id
-      if (id && seen.has(id)) continue
+      if (id && seen.has(id)) {
+        throw new ExportDriftError('Findings changed during export. Try again.')
+      }
       if (id) seen.add(id)
-      collected.push(mapApiFinding(raw))
+      const mapped = mapApiFinding(raw)
+      if (!severityFilter || mapped.sev.toLowerCase() === severityFilter) {
+        collected.push(mapped)
+      }
     }
-    const hasMore = Boolean(res.data?.has_more)
-    if (!hasMore || batch.length === 0) break
+    rawCount += batch.length
+    if (!hasMore || batch.length === 0) {
+      if (expectedTotal !== null && rawCount !== expectedTotal) {
+        throw new ExportDriftError('Findings changed during export. Try again.')
+      }
+      break
+    }
     offset += batch.length
   }
 
   return collected
+}
+
+/** Pages through GET /api/v1/findings so CSV export is not capped at the 1,000
+ *  rows held by the table hook. Retries once from offset 0 if rows shift while
+ *  paging, then fails rather than silently skipping rows. */
+export async function fetchAllFindingsForExport(query: FindingsExportQuery): Promise<Finding[]> {
+  try {
+    return await fetchPagesOnce(query)
+  } catch (error) {
+    if (error instanceof ExportDriftError && !query.signal?.aborted) {
+      return await fetchPagesOnce(query)
+    }
+    throw error
+  }
 }
 
 const FIXED_HEADERS = [

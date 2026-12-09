@@ -12,7 +12,7 @@ import { DataTable, useTableSort, searchRows, sortRows, ColumnPicker } from '../
 import { baseFindingColumns, extraFindingColumns } from './findingsColumns'
 import FindingPopup from './FindingPopup'
 import ExclusionsSection from './ExclusionsSection'
-import type { ExclusionView } from '../../services/api'
+import { consoleApi, type ExclusionView } from '../../services/api'
 import AttackTechniqueFindings from './AttackTechniqueFindings'
 import { SEV_COLOR, TL_MONTHS, type TimelineEvent } from './attackData'
 import type { ConsoleScreenProps } from '../../shared/types'
@@ -156,6 +156,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
   const [exporting, setExporting] = useState(false)
   const exportControllerRef = useRef<AbortController | null>(null)
   useEffect(() => () => { exportControllerRef.current?.abort() }, [])
+  const statusSortFallback = sort?.key === 'status'
 
   const exportFindings = async () => {
     if (exporting) return
@@ -163,22 +164,31 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
     exportControllerRef.current = controller
     setExporting(true)
     try {
-      const exported = await fetchAllFindingsForExport({
-        severity: sev !== 'any' ? sev : undefined,
-        dataSource: src !== 'any' ? src : undefined,
-        search: query.trim() || undefined,
-        exclusions: exView,
-        sortBy: sort?.key === 'sev' ? 'severity' : 'timestamp',
-        sortOrder: sort?.dir ?? 'desc',
-        signal: controller.signal,
-      })
+      const health = await consoleApi.getHealth(controller.signal).catch(() => null)
+      if (controller.signal.aborted) return
+      const demoMode = Boolean(health?.data?.storage?.demo_mode)
+      const exported = demoMode
+        ? sorted
+        : await fetchAllFindingsForExport({
+            severity: sev !== 'any' ? sev : undefined,
+            dataSource: src !== 'any' ? src : undefined,
+            search: query.trim() || undefined,
+            exclusions: exView,
+            sortBy: sort?.key === 'sev' ? 'severity' : 'timestamp',
+            sortOrder: sort?.dir ?? 'desc',
+            signal: controller.signal,
+          })
       if (controller.signal.aborted) return
       if (exported.length === 0) {
         notify('info', 'No matching findings to export.')
         return
       }
       downloadFindingsCsv(exported)
-      notify('ok', `Exported ${exported.length} finding${exported.length === 1 ? '' : 's'} as CSV.`)
+      const orderNote = !demoMode && statusSortFallback ? ' (ordered by time)' : ''
+      notify(
+        'ok',
+        `Exported ${exported.length} finding${exported.length === 1 ? '' : 's'} as CSV${orderNote}.`,
+      )
     } catch (error) {
       if (
         controller.signal.aborted
@@ -288,9 +298,13 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
           className="btn primary"
           disabled={
             exporting
-            || (sorted.length === 0 && !(rows.length >= 1000 && (query.trim() || sev !== 'any' || src !== 'any')))
+            || (sorted.length === 0 && !query.trim() && !(rows.length >= 1000 && (sev !== 'any' || src !== 'any')))
           }
-          title="Export filtered findings as CSV"
+          title={
+            statusSortFallback
+              ? 'Export filtered findings as CSV (ordered by time)'
+              : 'Export filtered findings as CSV'
+          }
           onClick={() => void exportFindings()}
         ><Icon name="download" /> {exporting ? 'Exporting…' : 'Export'}</button>
       </div>

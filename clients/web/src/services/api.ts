@@ -804,7 +804,7 @@ export interface AgentSummary {
 
 /** Reads the shell folds itself. Health is public; processes and the provider map need a sign-in. */
 export const consoleApi = {
-  getHealth: () => api.get('/health'),
+  getHealth: (signal?: AbortSignal) => api.get('/health', { signal }),
   getProcesses: () => api.get<Schema<'ProcessStates'>>('/processes'),
   getRoutability: () => api.get<Schema<'LlmPathHealth'>>('/llm/health'),
 }
