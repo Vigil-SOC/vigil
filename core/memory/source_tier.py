@@ -74,10 +74,6 @@ _NOT_EVIDENCE: Set[str] = {
     "dispatcher",
     "probe",
 }
-# The same names, public, for the reads that leave them out of what the estate
-# sent (the findings analytics).
-NOT_EVIDENCE_SOURCES = frozenset(_NOT_EVIDENCE)
-
 NOT_EVIDENCE_SOURCES: frozenset[str] = frozenset(_NOT_EVIDENCE)
 
 # The nine values present in `findings.data_source`, enumerated against live

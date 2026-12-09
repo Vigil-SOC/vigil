@@ -13,9 +13,7 @@ from sqlalchemy import Text, and_
 from sqlalchemy import case as sql_case
 from sqlalchemy import column, func, literal, literal_column, select, text, true
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
-from sqlalchemy.sql.functions import FunctionElement
 
 from core.auth.permissions import CaseReader, case_read_clause
 from core.cases.closure import closed_by_person, closure_says_real
@@ -35,33 +33,20 @@ from core.threat_intel.mitre_lookup import get_time_range, resolve_technique
 
 logger = logging.getLogger(__name__)
 
-# Every character Python's str.isspace() matches, so a trim in SQL removes what
-# str.strip() does (a tab, a no-break space), not only the ASCII space.
-_PYTHON_WHITESPACE = "".join(c for c in map(chr, range(0x110000)) if c.isspace())
+# Every character Python's str.isspace() matches (all below U+3001), so btrim
+# in SQL removes what str.strip() does (a tab, a no-break space), not only the
+# ASCII space.
+_PYTHON_WHITESPACE = "".join(c for c in map(chr, range(0x3001)) if c.isspace())
 
 
-class _strip(FunctionElement):
-    """``str.strip()`` in SQL: ``btrim(value, chars)`` on PostgreSQL,
-    ``trim(value, chars)`` elsewhere (SQLite)."""
-
-    type = Text()
-    name = "strip"
-    inherit_cache = True
-
-
-@compiles(_strip)
-def _strip_trim(element, compiler, **kw):
-    return f"trim({compiler.process(element.clauses, **kw)})"
-
-
-@compiles(_strip, "postgresql")
-def _strip_btrim(element, compiler, **kw):
-    return f"btrim({compiler.process(element.clauses, **kw)})"
+def _strip(value):
+    """``value.strip()`` in SQL."""
+    return func.btrim(value, _PYTHON_WHITESPACE)
 
 
 def _folded(value):
     """``value.strip().lower()`` in SQL."""
-    return func.lower(_strip(value, _PYTHON_WHITESPACE))
+    return func.lower(_strip(value))
 
 
 # Sources and severities as the ingest paths spell them can differ in case and
@@ -384,7 +369,7 @@ def get_affected_entities(
     kind = sql_case(
         *((field.c.key == key, literal(type_)) for key, type_ in ENTITY_TYPES.items())
     )
-    entity = func.nullif(_strip(item.c.value, _PYTHON_WHITESPACE), "")
+    entity = func.nullif(_strip(item.c.value), "")
     rows = (
         db.query(
             _SEVERITY,

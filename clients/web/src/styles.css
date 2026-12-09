@@ -1268,12 +1268,19 @@
    .hbar .hb-top {
       display: flex;
       justify-content: space-between;
+      gap: 10px;
       font-size: 12.5px;
       margin-bottom: 6px;
       color: var(--tx-2);
    }
 
+   .hbar .hb-top>span:first-child {
+      min-width: 0;
+      overflow-wrap: anywhere;
+   }
+
    .hbar .hb-top .v {
+      text-align: right;
       font-family: var(--mono);
       color: var(--tx);
    }
