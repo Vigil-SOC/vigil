@@ -552,9 +552,13 @@ def _outcome(claims: Claims, tool: str, args: Dict[str, Any], outcome: str) -> N
 # Answers (result, handled, source, definition hash); the hash only for a call an
 # MCP server served, taken for the tool that ran, so the inner one of an integration call.
 async def _run(
-    body: InvokeRequest, registry: MCPRegistry, read_deadline: float
+    body: InvokeRequest,
+    registry: MCPRegistry,
+    read_deadline: Optional[float] = None,
 ) -> Tuple[Any, bool, str, Optional[str], Dict[str, Any]]:
     seconds = body.bounds.timeout_ms / 1000
+    if read_deadline is None:
+        read_deadline = time.monotonic() + seconds
     tool, raw = body.tool, body.args
     if tool == CALL_INTEGRATION_TOOL:
         tool, raw = resolve_integration_call(registry, raw)
