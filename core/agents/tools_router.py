@@ -552,13 +552,9 @@ def _outcome(claims: Claims, tool: str, args: Dict[str, Any], outcome: str) -> N
 # Answers (result, handled, source, definition hash); the hash only for a call an
 # MCP server served, taken for the tool that ran, so the inner one of an integration call.
 async def _run(
-    body: InvokeRequest,
-    registry: MCPRegistry,
-    read_deadline: Optional[float] = None,
+    body: InvokeRequest, registry: MCPRegistry
 ) -> Tuple[Any, bool, str, Optional[str], Dict[str, Any]]:
     seconds = body.bounds.timeout_ms / 1000
-    if read_deadline is None:
-        read_deadline = time.monotonic() + seconds
     tool, raw = body.tool, body.args
     if tool == CALL_INTEGRATION_TOOL:
         tool, raw = resolve_integration_call(registry, raw)
@@ -627,8 +623,11 @@ async def _run(
         _intent(record, tool, raw)
     outcome = "failed"
     try:
+        # Taken with the wait below, so PostgreSQL stops a read no earlier than
+        # the caller has its timeout answer.
+        deadline = time.monotonic() + seconds
         result, handled = await asyncio.wait_for(
-            execute_backend_tool(tool, args, registry=registry, deadline=read_deadline),
+            execute_backend_tool(tool, args, registry=registry, deadline=deadline),
             timeout=seconds,
         )
         if handled:
@@ -747,7 +746,6 @@ async def invoke(
     registry: MCPRegistry = Depends(provide_mcp_registry),
 ) -> Dict[str, Any]:
     what = "tool invocation"
-    read_deadline = time.monotonic() + body.bounds.timeout_ms / 1000
     # Settled after the run check, so a run-principal refusal keeps its latch
     # instead of being reset by the bearer succeeding on every call.
     authorise(authorization, what, note_ok=False)
@@ -789,9 +787,7 @@ async def invoke(
     try:
         # The tool runs in this context (or a copy of it), so it sees the binding.
         with bound_claims(claims), bound:
-            result, handled, source, definition, dropped = await _run(
-                body, registry, read_deadline
-            )
+            result, handled, source, definition, dropped = await _run(body, registry)
     except Denied as exc:
         # A denial parks the run; a try has nobody to wait on, so it is refused.
         return _failure("refused" if claims.trial else "denied", detail=str(exc))

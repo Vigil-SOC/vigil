@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import functools
 import inspect
 import json
 import logging
@@ -56,7 +57,7 @@ from core.llm.tool_schemas import FIND_INTEGRATION_TOOLS, INTEGRATION_TOOLS
 from core.memory.recall_contract import RECALL_TOOL
 from core.skills.skill_hold import agent_skills
 from core.skills.skill_library import READ_SKILL_TOOL, read_skill
-from core.storage.connection import pending_statement, statement_timeout_deadline
+from core.storage.connection import statement_timeout_deadline
 from core.storage.models import Finding
 from core.teams import default_team
 from core.workflows.workflow_run_service import run_unreadable
@@ -1611,21 +1612,12 @@ _READ_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tool-read")
 async def _run_read(
     fn: Callable[..., Any], args: Args, deadline: Optional[float]
 ) -> Any:
-    def read():
+    def read() -> Any:
         with statement_timeout_deadline(deadline):
             return fn(**args)
 
-    context = contextvars.copy_context()
-    try:
-        return await asyncio.get_running_loop().run_in_executor(
-            _READ_POOL, context.run, read
-        )
-    except asyncio.CancelledError:
-        # PostgreSQL starts its timer on receipt. Allow an in-flight statement
-        # to acknowledge cancellation, without waiting indefinitely on the network.
-        if finished := context.get(pending_statement):
-            await asyncio.wait([asyncio.wrap_future(finished)], timeout=0.05)
-        raise
+    call = functools.partial(contextvars.copy_context().run, read)
+    return await asyncio.get_running_loop().run_in_executor(_READ_POOL, call)
 
 
 # Returns (result, handled). handled is False only when the name is no backend
