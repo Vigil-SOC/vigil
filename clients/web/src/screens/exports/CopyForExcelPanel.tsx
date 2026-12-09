@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { exportsApi, type ExportFilters, type ExportPreview } from '../../services/api'
 import { Icon } from '../../shared/icons'
 import { ManualCopy } from '../../shared/ManualCopy'
@@ -34,8 +34,19 @@ export default function CopyForExcelPanel({
   const [error, setError] = useState<string | null>(null)
   const [status, setStatus] = useState<CopyStatus>({ kind: 'idle' })
 
+  // the page in flight; a newer load or a change of query cancels it, so a late
+  // answer never lands on another selection
+  const inFlight = useRef<AbortController | null>(null)
+  const cancel = () => {
+    inFlight.current?.abort()
+    inFlight.current = null
+  }
+  useEffect(() => cancel, [])
+
   // new filters or a new page size start again at the first rows
   useEffect(() => {
+    cancel()
+    setLoading(false)
     setPage(null)
     setError(null)
     setStatus({ kind: 'idle' })
@@ -43,14 +54,25 @@ export default function CopyForExcelPanel({
 
   const load = (start: number) => {
     if (blocked) return
+    cancel()
+    const controller = new AbortController()
+    inFlight.current = controller
     setLoading(true)
     setError(null)
     setStatus({ kind: 'idle' })
     exportsApi
-      .getExportPreview(dataset.id, filters, { rows: size, start })
-      .then((res) => setPage(res.data))
-      .catch((e) => setError(errorText(e, 'The rows did not load.')))
-      .finally(() => setLoading(false))
+      .getExportPreview(dataset.id, filters, { rows: size, start }, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setPage(res.data)
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(errorText(e, 'The rows did not load.'))
+      })
+      .finally(() => {
+        if (inFlight.current !== controller) return
+        inFlight.current = null
+        setLoading(false)
+      })
   }
 
   const first = page ? page.start + 1 : 0

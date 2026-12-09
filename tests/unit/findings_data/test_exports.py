@@ -157,6 +157,7 @@ def test_finding_filters_audit_fields():
         "min_anomaly_score": 0.5,
         "include_unscored": True,
         "start": "2026-01-01T00:00:00Z",
+        "exclusions": "include",
     }
 
 
@@ -202,6 +203,64 @@ def test_evidence_columns_come_from_the_records():
         "a.example.com",
         None,
     ]
+
+
+def _envelope(kind, records):
+    return {
+        "version": 1,
+        "telemetry_kind": kind,
+        "status": "available",
+        "provenance": "embedded",
+        "records": records,
+    }
+
+
+def test_every_evidence_preview_page_has_the_whole_exports_columns(monkeypatch):
+    # flows first, then DNS: page two's records have other fields than page one's
+    stored = [
+        ("f1", _envelope("netflow", [{"src_ip": "192.0.2.10", "bytes": 1200}])),
+        ("f2", _envelope("netflow", [{"src_ip": "192.0.2.11", "bytes": 64}])),
+        ("f3", _envelope("dns", [{"query": "a.example.com", "rcode": "NXDOMAIN"}])),
+    ]
+    findings = [
+        {
+            "finding_id": fid,
+            "data_source": "scorer_x",
+            "created_at": NOW,
+            "evidence": evidence,
+        }
+        for fid, evidence in stored
+    ]
+
+    def fetch(filters):
+        def page(after, limit, offset):
+            return findings[offset : offset + limit] if after is None else []
+
+        return page
+
+    monkeypatch.setattr(ex, "fetch_evidence", fetch)
+    whole = ex.evidence_table(ex.FindingFilters()).columns
+    pages = [
+        ex.preview(
+            "evidence", ex.evidence_preview_table(ex.FindingFilters(), s, 2), s, 2
+        )
+        for s in (0, 2)
+    ]
+    assert [p["columns"] for p in pages] == [whole, whole]
+    assert whole[6:] == ["src_ip", "bytes", "query", "rcode"]
+    assert [p["returned"] for p in pages] == [2, 1]
+    assert pages[0]["has_more"] is True and pages[1]["has_more"] is False
+    # the DNS row on page two lines up under the same columns as page one
+    query = whole.index("query")
+    assert pages[1]["rows"][0][query] == "a.example.com"
+    assert pages[0]["rows"][0][query] == ""
+
+
+def test_excluded_ip_view_is_the_findings_lists():
+    assert "ip_exclusions" not in _sql(ex.FindingFilters().criteria())
+    assert "ip_exclusions" in _sql(ex.FindingFilters(exclusions="hide").criteria())
+    assert "ip_exclusions" in _sql(ex.FindingFilters(exclusions="only").criteria())
+    assert ex.FindingFilters(exclusions="hide").audit()["exclusions"] == "hide"
 
 
 def test_evidence_records_skip_invalid_and_keep_raw_text():
@@ -306,6 +365,25 @@ def test_preview_pages_and_audits_only_copies(client):
     assert copied["returned"] == 2500 and copied["has_more"] is False
     assert client.audits[-1]["kind"] == "preview"
     assert client.get("/api/v1/exports/findings/preview?rows=10001").status_code == 422
+
+
+def test_the_excluded_ip_view_reaches_the_export_and_its_preview(client, monkeypatch):
+    seen = []
+
+    def table(filters, offset=0):
+        seen.append(filters.exclusions)
+        return ex.Table(["finding_id"], iter([]))
+
+    monkeypatch.setattr(client.module, "findings_table", table)
+    assert client.get("/api/v1/exports/findings.csv?exclusions=hide").status_code == 200
+    assert client.audits[-1]["filters"]["exclusions"] == "hide"
+    assert (
+        client.get("/api/v1/exports/findings/preview?exclusions=only").status_code
+        == 200
+    )
+    assert client.get("/api/v1/exports/findings.csv").status_code == 200
+    assert seen == ["hide", "only", "include"]
+    assert client.get("/api/v1/exports/findings.csv?exclusions=all").status_code == 422
 
 
 def test_bad_windows_are_refused(client):
@@ -415,6 +493,38 @@ def test_sql_evidence_and_preview(pg):
         "evidence", ex.evidence_preview_table(ex.FindingFilters(), 3, 4), 3, 4
     )
     assert page["returned"] == 4 and page["has_more"] is True
+
+
+@needs_pg
+def test_sql_exports_apply_the_excluded_ip_view(pg):
+    from core.storage.models import IpExclusion
+
+    insert_findings(
+        pg,
+        [
+            finding("near", "siem_a", context={"src_ip": "192.0.2.10"}),
+            finding("far", "siem_a", context={"src_ip": "203.0.113.9"}),
+            finding("none", "siem_a"),
+        ],
+    )
+    with pg() as session:
+        session.add(
+            IpExclusion(
+                exclusion_id="ex-1",
+                ip="203.0.113.9",
+                reason="scanner",
+                created_by="principal-test",
+            )
+        )
+        session.commit()
+
+    def ids(view):
+        rows = ex.findings_table(ex.FindingFilters(exclusions=view)).rows
+        return sorted(row[0] for row in rows)
+
+    assert ids("include") == ["far", "near", "none"]
+    assert ids("hide") == ["near", "none"]
+    assert ids("only") == ["far"]
 
 
 @needs_pg

@@ -42,11 +42,11 @@ const DATASETS: DatasetInfo[] = [
 
 export function availableDatasets(
   hasPermission: (permission: string) => boolean,
-  caps: Pick<SourceCapabilities, 'flow_evidence'>,
+  caps: Pick<SourceCapabilities, 'source_evidence'>,
 ): DatasetInfo[] {
   return DATASETS.filter((dataset) => {
     if (dataset.id === 'cases' || dataset.id === 'case-metrics') return hasPermission('cases.read')
-    if (dataset.id === 'evidence') return caps.flow_evidence
+    if (dataset.id === 'evidence') return caps.source_evidence
     return true
   })
 }

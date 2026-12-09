@@ -65,6 +65,8 @@ _CSV_RESPONSE = {
 BUSY_DETAIL = "Too many exports are running. Try again in a few seconds."
 
 FindingState = Literal["open", "dismissed", "resolved"]
+# core.storage.ip_exclusion_repository.EXCLUSION_VIEWS
+ExclusionView = Literal["include", "hide", "only"]
 
 
 def _window(start: Optional[datetime], end: Optional[datetime]) -> None:
@@ -89,6 +91,11 @@ def finding_filters(
     end: Optional[datetime] = Query(
         None, alias="to", description="Findings created before this."
     ),
+    exclusions: ExclusionView = Query(
+        "include",
+        description="Findings naming an analyst-excluded IP: include them "
+        "(default), hide them, or export only them, as the findings list does.",
+    ),
 ) -> FindingFilters:
     _window(start, end)
     return FindingFilters(
@@ -100,6 +107,7 @@ def finding_filters(
         include_unscored=include_unscored,
         start=start,
         end=end,
+        exclusions=exclusions,
     )
 
 

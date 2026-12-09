@@ -49,20 +49,15 @@ function newRequestId(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-/** The id the server answered with, else the one this request sent. */
+/** The id the server answered with: only an id the server returned is one its logs know. */
 export function requestIdOf(error: unknown): string | null {
-  const e = error as {
-    response?: { headers?: Record<string, unknown> }
-    config?: { headers?: Record<string, unknown> }
-  }
+  const e = error as { response?: { headers?: Record<string, unknown> } }
   const answered = e?.response?.headers?.[REQUEST_ID_HEADER.toLowerCase()]
-  if (typeof answered === 'string' && answered) return answered
-  const sent = e?.config?.headers?.[REQUEST_ID_HEADER]
-  return typeof sent === 'string' && sent ? sent : null
+  return typeof answered === 'string' && answered ? answered : null
 }
 
-// A timeout, a network failure or a 5xx is the kind of error someone reports, so
-// its message and detail carry the start of the request id. A 4xx is the
+// A 5xx is the kind of error someone reports, so when the server answered with
+// a request id its message and detail carry the start of it. A 4xx is the
 // person's to fix and reads as the server wrote it.
 function withReference<T>(error: T): T {
   const e = error as {
@@ -1378,9 +1373,14 @@ export interface AnalyticsPayload {
   }
   timeSeriesData: { timestamp: string; findings: number; cases: number; alerts: number }[]
   severityDistribution: { name: string; value: number; color?: string }[]
+  /** the ten busiest sources; sources that observe Vigil itself are left out */
   topSources: { name: string; count: number }[]
+  /** every source that sent findings in the window, uncapped, over the findings the total counts */
+  distinct_sources: number
+  /** up to 15 of each type, riskiest first */
   affectedEntities: {
     entity: string
+    type: 'host' | 'ip' | 'user'
     count: number
     critical: number
     high: number
@@ -1449,7 +1449,7 @@ export interface SourceCapabilities {
   user_entities: boolean
   ip_entities: boolean
   mitre_techniques: boolean
-  flow_evidence: boolean
+  source_evidence: boolean
   rule_detections: boolean
 }
 

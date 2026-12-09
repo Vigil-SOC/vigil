@@ -48,7 +48,7 @@ class SourceProfileCapabilities(BaseModel):
     user_entities: bool = False
     ip_entities: bool = False
     mitre_techniques: bool = False
-    flow_evidence: bool = False
+    source_evidence: bool = False
     rule_detections: bool = False
 
 

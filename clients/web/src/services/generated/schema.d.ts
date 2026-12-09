@@ -21027,11 +21027,6 @@ export interface components {
              */
             anomaly_scores: boolean;
             /**
-             * Flow Evidence
-             * @default false
-             */
-            flow_evidence: boolean;
-            /**
              * Host Entities
              * @default false
              */
@@ -21051,6 +21046,11 @@ export interface components {
              * @default false
              */
             rule_detections: boolean;
+            /**
+             * Source Evidence
+             * @default false
+             */
+            source_evidence: boolean;
             /**
              * User Entities
              * @default false
@@ -42879,6 +42879,8 @@ export interface operations {
                 from?: string | null;
                 /** @description Findings created before this. */
                 to?: string | null;
+                /** @description Findings naming an analyst-excluded IP: include them (default), hide them, or export only them, as the findings list does. */
+                exclusions?: "include" | "hide" | "only";
             };
             header?: {
                 authorization?: string | null;
@@ -42926,6 +42928,8 @@ export interface operations {
                 from?: string | null;
                 /** @description Findings created before this. */
                 to?: string | null;
+                /** @description Findings naming an analyst-excluded IP: include them (default), hide them, or export only them, as the findings list does. */
+                exclusions?: "include" | "hide" | "only";
             };
             header?: {
                 authorization?: string | null;
@@ -42972,6 +42976,8 @@ export interface operations {
                 from?: string | null;
                 /** @description Findings created before this. */
                 to?: string | null;
+                /** @description Findings naming an analyst-excluded IP: include them (default), hide them, or export only them, as the findings list does. */
+                exclusions?: "include" | "hide" | "only";
             };
             header?: {
                 authorization?: string | null;
@@ -43019,6 +43025,8 @@ export interface operations {
                 from?: string | null;
                 /** @description Findings created before this. */
                 to?: string | null;
+                /** @description Findings naming an analyst-excluded IP: include them (default), hide them, or export only them, as the findings list does. */
+                exclusions?: "include" | "hide" | "only";
             };
             header?: {
                 authorization?: string | null;

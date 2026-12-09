@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import csv
 import io
+import itertools
 import json
 import logging
 import math
@@ -38,6 +39,7 @@ from core.cases.case_status import CLOSED
 from core.cases.close_time import closed_at, first_activity_at, seconds_since_created
 from core.findings.source_evidence import normalize_source_evidence
 from core.storage.connection import get_db_manager
+from core.storage.ip_exclusion_repository import exclusion_view_filter
 from core.storage.models import (
     Case,
     CaseClosureInfo,
@@ -153,9 +155,15 @@ class FindingFilters:
     include_unscored: bool = True
     start: Optional[datetime] = None
     end: Optional[datetime] = None
+    # findings naming an analyst-excluded IP: include, hide or only, as the
+    # findings list reads them (core.findings.exclusions)
+    exclusions: str = "include"
 
     def criteria(self) -> list:
         criteria = []
+        excluded = exclusion_view_filter(self.exclusions)
+        if excluded is not None:
+            criteria.append(excluded)
         if self.data_source:
             criteria.append(Finding.data_source == self.data_source)
         if self.severity:
@@ -576,17 +584,11 @@ def evidence_table(filters: FindingFilters) -> Table:
 
 def evidence_preview_table(filters: FindingFilters, start: int, rows: int) -> Table:
     """The records ``start`` … ``start + rows`` (one more, for ``has_more``),
-    with the columns those records have."""
-    items = _evidence_items(fetch_evidence(filters))
-    window = []
-    for index, item in enumerate(items):
-        if index < start:
-            continue
-        window.append(item)
-        if len(window) > rows:
-            break
-    columns = evidence_columns(iter(window))
-    return Table(columns, iter([evidence_row(item, columns) for item in window]))
+    under the whole export's columns: every page has the same columns in the
+    same order, so pages pasted one under another line up whatever kinds of
+    evidence each page holds."""
+    table = evidence_table(filters)
+    return Table(table.columns, itertools.islice(table.rows, start, start + rows + 1))
 
 
 # --- Writing -----------------------------------------------------------------

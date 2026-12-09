@@ -10,7 +10,7 @@ import type { SourceCapabilities, SourceProfileSource } from '../services/api'
 /**
  * Used while the profile loads or when it can't be read: the layout the
  * console had before it knew, so a failed read never takes anything away.
- * Nothing that only makes sense with proof (scores, flow evidence) is assumed.
+ * Nothing that only makes sense with proof (scores, source evidence) is assumed.
  */
 export const FALLBACK_CAPABILITIES: SourceCapabilities = {
   anomaly_scores: false,
@@ -18,7 +18,7 @@ export const FALLBACK_CAPABILITIES: SourceCapabilities = {
   user_entities: true,
   ip_entities: false,
   mitre_techniques: true,
-  flow_evidence: false,
+  source_evidence: false,
   rule_detections: true,
 }
 

@@ -4,7 +4,9 @@ The console decides which columns, charts and filters to show from this
 profile instead of from product names: an install with only a scoring model,
 one with only SIEM and EDR alerts, and one with both each get the screens
 their data can fill. Nothing here names a product. A capability is true when
-some finding in the window carries that kind of data.
+some finding in the window carries that kind of data, except ``anomaly_scores``,
+which is true when any finding ever carried a score: score history stays
+reachable after a quiet month, and its screens show the window's emptiness.
 
 Sources that observe Vigil itself (``probe`` and the other
 ``NOT_EVIDENCE_SOURCES``) are left out of every count.
@@ -20,7 +22,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from core.findings.arrival_counts import is_evidence_source
 from core.findings.demo_reads import parse_utc
-from core.findings.source_evidence import telemetry_kind_spellings
+from core.findings.source_evidence import normalize_source_evidence
 from core.memory.source_tier import NOT_EVIDENCE_SOURCES
 from core.storage.connection import get_db_manager
 from core.storage.models import FederationSource, Finding, FindingMitrePrediction
@@ -41,7 +43,7 @@ CAPABILITIES = (
     "user_entities",
     "ip_entities",
     "mitre_techniques",
-    "flow_evidence",
+    "source_evidence",
     "rule_detections",
 )
 
@@ -64,6 +66,7 @@ NON_SOURCE_CATEGORIES = frozenset(
         "Incident Management",
         "Forensics & Analysis",
         "Asset & CMDB",
+        "Observability",
     }
 )
 
@@ -91,8 +94,9 @@ def _iso(value: Optional[datetime]) -> Optional[str]:
     return value.isoformat() + "Z"
 
 
-def _present(key: str):
-    """The finding's ``entity_context`` has ``key`` with a non-empty value."""
+def _present(key):
+    """The finding's ``entity_context`` has ``key`` (a key, or a path tuple) with
+    a non-empty value."""
     return Finding.entity_context[key].notin_(
         [cast(literal(empty), JSONB) for empty in _EMPTY_JSON]
     )
@@ -102,10 +106,17 @@ def _any_present(keys: Iterable[str]):
     return or_(*(_present(key) for key in keys))
 
 
-def _capability_columns():
-    kind = func.lower(
-        Finding.entity_context[("source_evidence", "telemetry_kind")].astext
+def _exportable_evidence():
+    """Stored source evidence with records or raw text to export, which
+    ``normalize_source_evidence`` reads as available."""
+    status = Finding.entity_context[("source_evidence", "status")].astext
+    return and_(
+        func.trim(status) == "available",
+        _any_present([("source_evidence", "records"), ("source_evidence", "raw_text")]),
     )
+
+
+def _capability_columns():
     has_mitre = exists().where(FindingMitrePrediction.finding_id == Finding.finding_id)
     return (
         func.count().filter(Finding.anomaly_score.isnot(None)).label("scored"),
@@ -120,9 +131,7 @@ def _capability_columns():
         )
         .label("ip_entities"),
         func.count().filter(has_mitre).label("mitre_techniques"),
-        func.count()
-        .filter(kind.in_(sorted(telemetry_kind_spellings("netflow"))))
-        .label("flow_evidence"),
+        func.count().filter(_exportable_evidence()).label("source_evidence"),
         func.count().filter(_any_present(RULE_KEYS)).label("rule_detections"),
     )
 
@@ -163,7 +172,6 @@ def rows_from_findings(
     bounds: Optional[tuple[datetime, datetime]] = None,
 ) -> list[dict]:
     """``source_rows`` over finding dicts already read (demo mode), by the same rules."""
-    spellings = telemetry_kind_spellings("netflow")
     rows: dict[str, dict] = {}
     for finding in findings:
         name = finding.get("data_source")
@@ -178,7 +186,6 @@ def rows_from_findings(
         evidence = (
             context.get("source_evidence") if isinstance(context, Mapping) else None
         )
-        kind = evidence.get("telemetry_kind") if isinstance(evidence, Mapping) else None
         row = rows.setdefault(
             name,
             {"data_source": name, "findings": 0, "last_seen": None, "scored": 0}
@@ -198,7 +205,8 @@ def rows_from_findings(
             "mitre_techniques": bool(
                 finding.get("mitre_predictions") or finding.get("predicted_techniques")
             ),
-            "flow_evidence": isinstance(kind, str) and kind.lower() in spellings,
+            "source_evidence": evidence is not None
+            and normalize_source_evidence(evidence)["status"] == "available",
             "rule_detections": _context_has(context, RULE_KEYS),
         }
         for key, on in flags.items():
@@ -212,6 +220,21 @@ def any_evidence_finding() -> bool:
         return (
             session.query(Finding.finding_id)
             .filter(Finding.data_source.notin_(sorted(NOT_EVIDENCE_SOURCES)))
+            .limit(1)
+            .first()
+            is not None
+        )
+
+
+def any_scored_finding() -> bool:
+    """Whether any finding from an evidence source carries a score, ever."""
+    with get_db_manager().session_scope() as session:
+        return (
+            session.query(Finding.finding_id)
+            .filter(
+                Finding.data_source.notin_(sorted(NOT_EVIDENCE_SOURCES)),
+                Finding.anomaly_score.isnot(None),
+            )
             .limit(1)
             .first()
             is not None
@@ -260,8 +283,10 @@ def build_profile(
     enabled: Iterable[str],
     any_finding: bool,
     bounds: Optional[tuple[datetime, datetime]] = None,
+    scored_ever: bool = False,
 ) -> dict:
-    """The response from per-source rows; pure, so every install shape is testable."""
+    """The response from per-source rows; pure, so every install shape is testable.
+    ``scored_ever``: an evidence finding carries a score, in the window or not."""
     enabled = {name for name in enabled if is_evidence_source(name)}
     by_name = {
         row["data_source"]: row
@@ -269,6 +294,7 @@ def build_profile(
         if row.get("data_source") and is_evidence_source(row["data_source"])
     }
     capabilities = {name: False for name in CAPABILITIES}
+    capabilities["anomaly_scores"] = scored_ever
     sources = []
     for name in sorted(set(by_name) | enabled):
         row = by_name.get(name) or {}
@@ -311,8 +337,10 @@ def source_profile(
         findings, _ = load_demo()
         rows = rows_from_findings(findings, bounds)
         everything = rows_from_findings(findings)
-        return build_profile(window, rows, set(), bool(everything), bounds)
+        scored_ever = any(row["scored"] for row in everything)
+        return build_profile(window, rows, set(), bool(everything), bounds, scored_ever)
     rows = source_rows(bounds)
     enabled = enabled_sources()
     any_finding = bool(rows) or bool(enabled) or any_evidence_finding()
-    return build_profile(window, rows, enabled, any_finding, bounds)
+    scored_ever = any(row.get("scored") for row in rows) or any_scored_finding()
+    return build_profile(window, rows, enabled, any_finding, bounds, scored_ever)

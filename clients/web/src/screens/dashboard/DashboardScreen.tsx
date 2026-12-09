@@ -175,8 +175,8 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
 
   const sorted = useMemo(() => sortRows(filtered, allColumns, sort), [filtered, allColumns, sort])
 
-  // The server streams every finding matching the severity, source and score
-  // filters, with no row cap. The browser builds the file only when the server
+  // The server streams every finding matching the severity, source, score and
+  // excluded-IP filters, with no row cap. The browser builds the file only when the server
   // can't serve the view: offline, or with a search it doesn't apply.
   const exportFindings = () => {
     const offline = typeof navigator !== 'undefined' && navigator.onLine === false
@@ -195,6 +195,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
         data_source: src !== 'any' ? src : undefined,
         min_anomaly_score: minScore,
         include_unscored: true,
+        exclusions: exView,
       }),
       `vigil-findings-${new Date().toISOString().slice(0, 10)}.csv`,
     )

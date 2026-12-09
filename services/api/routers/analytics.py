@@ -22,6 +22,7 @@ from core.reporting.analytics_service import (
     analytics_window,
     calculate_metrics,
     collect_insights_inputs,
+    count_distinct_sources,
     get_affected_entities,
     get_agent_agreement,
     get_attack_time_heatmap,
@@ -117,8 +118,9 @@ def get_analytics(
     # Get severity distribution
     severity_dist = get_severity_distribution(db, start_time, end_time)
 
-    # Get top sources
+    # Get top sources, and how many sent findings at all
     top_sources = get_top_alert_sources(db, start_time, end_time)
+    distinct_sources = count_distinct_sources(db, start_time, end_time)
 
     # Get affected entities/devices
     affected_entities = get_affected_entities(db, start_time, end_time)
@@ -143,6 +145,7 @@ def get_analytics(
         "timeSeriesData": time_series,
         "severityDistribution": severity_dist,
         "topSources": top_sources,
+        "distinct_sources": distinct_sources,
         "affectedEntities": affected_entities,
         "attackHeatmap": attack_heatmap,
         "mitreTechniques": mitre_techniques,

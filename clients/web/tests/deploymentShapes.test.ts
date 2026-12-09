@@ -35,7 +35,7 @@ const LOGLM_ONLY: Shape = {
     user_entities: false,
     ip_entities: true,
     mitre_techniques: false,
-    flow_evidence: true,
+    source_evidence: true,
     rule_detections: false,
   },
   sources: [source('loglm', 1200, 1)],
@@ -49,7 +49,7 @@ const SIEM_EDR: Shape = {
     user_entities: true,
     ip_entities: false,
     mitre_techniques: true,
-    flow_evidence: false,
+    source_evidence: false,
     rule_detections: true,
   },
   sources: [source('siem_a', 300, 0), source('edr_b', 120, 0)],
@@ -63,7 +63,7 @@ const ALL_THREE: Shape = {
     user_entities: true,
     ip_entities: true,
     mitre_techniques: true,
-    flow_evidence: true,
+    source_evidence: true,
     rule_detections: true,
   },
   sources: [source('siem_a', 300, 0), source('loglm', 1200, 1), source('edr_b', 120, 0)],
@@ -121,9 +121,12 @@ describe('Metrics tabs', () => {
 })
 
 describe('Exports datasets', () => {
-  test('evidence records only where flow evidence exists', () => {
+  test('evidence records only where some source evidence exists, of any kind', () => {
     assert.deepEqual(availableDatasets(everyPermission, LOGLM_ONLY.caps).map((d) => d.id), ['findings', 'cases', 'case-metrics', 'evidence'])
     assert.deepEqual(availableDatasets(everyPermission, SIEM_EDR.caps).map((d) => d.id), ['findings', 'cases', 'case-metrics'])
+    // a SIEM attaching DNS, HTTP or log records, with no flows anywhere
+    const siemWithLogs = { ...SIEM_EDR.caps, source_evidence: true }
+    assert.deepEqual(availableDatasets(everyPermission, siemWithLogs).map((d) => d.id), ['findings', 'cases', 'case-metrics', 'evidence'])
   })
 
   test('cases and case metrics need cases.read', () => {
@@ -140,6 +143,19 @@ describe('Exports datasets', () => {
       include_unscored: 'false',
     })
     assert.deepEqual(exportParams('findings', { data_source: 'siem_a' }), { data_source: 'siem_a' })
+  })
+
+  test('unchecking unscored findings asks for scored ones only, with no bound', () => {
+    assert.deepEqual(exportParams('findings', { include_unscored: false }), { include_unscored: 'false' })
+    assert.deepEqual(exportParams('findings', { include_unscored: true }), {})
+    assert.deepEqual(exportParams('evidence', { min_anomaly_score: null, include_unscored: false }), { include_unscored: 'false' })
+  })
+
+  test('the excluded-IP view goes with the findings, and include is the default', () => {
+    assert.deepEqual(exportParams('findings', { exclusions: 'hide' }), { exclusions: 'hide' })
+    assert.deepEqual(exportParams('findings', { exclusions: 'only' }), { exclusions: 'only' })
+    assert.deepEqual(exportParams('findings', { exclusions: 'include' }), {})
+    assert.deepEqual(exportParams('cases', { exclusions: 'hide' }), {})
   })
 
   test('case datasets drop the finding filters', () => {

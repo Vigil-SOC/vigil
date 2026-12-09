@@ -55,6 +55,7 @@ _TABLES = (
     "cases",
     "teams",
     "findings",
+    "ip_exclusions",
     "federation_sources",
     "user_preferences",
 )

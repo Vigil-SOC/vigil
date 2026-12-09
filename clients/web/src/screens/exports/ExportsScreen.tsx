@@ -76,7 +76,8 @@ function toFilters(dataset: DatasetInfo, form: FilterForm, scored: boolean): { f
       status: form.findingState,
       min_anomaly_score: min.value,
       max_anomaly_score: max.value,
-      include_unscored: form.includeUnscored,
+      // the checkbox shows only where a source scores; hidden, it keeps every finding
+      include_unscored: scored ? form.includeUnscored : true,
       from,
       to,
     },

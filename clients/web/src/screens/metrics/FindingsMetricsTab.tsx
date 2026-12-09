@@ -24,18 +24,20 @@ const severityRank = (name: string) => {
 }
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const HOURS = Array.from({ length: 24 }, (_, h) => String(h).padStart(2, '0'))
-const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/
-const looksLikeIp = (value: string) => IPV4.test(value) || (value.includes(':') && /^[0-9a-f:]+$/i.test(value))
+type EntityType = AnalyticsPayload['affectedEntities'][number]['type']
+const ENTITY_VIEWS: Record<EntityType, { title: string; noun: string }> = {
+  host: { title: 'Top hosts', noun: 'Host' },
+  ip: { title: 'Top IP addresses', noun: 'IP address' },
+  user: { title: 'Top users', noun: 'User' },
+}
 
-/** Which entities the top-entities card lists, by what the sources send. */
-function entityView(caps: SourceCapabilities): { title: string; keep: (entity: string) => boolean; noun: string } {
-  if (caps.ip_entities && !caps.host_entities && !caps.user_entities) {
-    return { title: 'Top IP addresses', keep: looksLikeIp, noun: 'IP address' }
-  }
-  if (caps.host_entities && !caps.ip_entities) {
-    return { title: 'Top hosts', keep: (entity) => !looksLikeIp(entity), noun: 'Host' }
-  }
-  return { title: 'Top entities', keep: () => true, noun: 'Entity' }
+/** Which entities the top-entities card lists: one type when the sources send only that one, else every type. */
+function entityView(caps: SourceCapabilities): { title: string; noun: string; type: EntityType | null } {
+  const sent = ([['host', caps.host_entities], ['ip', caps.ip_entities], ['user', caps.user_entities]] as const)
+    .filter(([, on]) => on)
+    .map(([type]) => type)
+  if (sent.length === 1) return { ...ENTITY_VIEWS[sent[0]], type: sent[0] }
+  return { title: 'Top entities', noun: 'Entity', type: null }
 }
 
 /** Metrics › Findings: GET /analytics for the chosen window. */
@@ -91,7 +93,7 @@ function FindingsBody({ data, caps, stale }: { data: AnalyticsPayload; caps: Sou
   const mitreMax = Math.max(1, ...mitre.map((t) => t.count))
 
   const view = entityView(caps)
-  const entities = data.affectedEntities.filter((e) => view.keep(e.entity))
+  const entities = view.type ? data.affectedEntities.filter((e) => e.type === view.type) : data.affectedEntities
   const entityMax = Math.max(1, ...entities.map((e) => e.riskScore))
 
   const findingsChange = changeNote(data.metrics.findingsChange)
@@ -102,7 +104,7 @@ function FindingsBody({ data, caps, stale }: { data: AnalyticsPayload; caps: Sou
       <KpiRow>
         <Kpi label="Findings" note={findingsChange ?? 'created in the window'}>{count(data.metrics.totalFindings)}</Kpi>
         <Kpi label="High & critical" note={`${pct(data.metrics.totalFindings ? alerts / data.metrics.totalFindings : null)} of findings`} tone="var(--high)">{count(alerts)}</Kpi>
-        <Kpi label="Sources" note={sources.length === 1 ? 'one source sent findings' : 'sent findings in the window'}>{count(sources.length)}</Kpi>
+        <Kpi label="Sources" note={data.distinct_sources === 1 ? 'one source sent findings' : 'sent findings in the window'}>{count(data.distinct_sources)}</Kpi>
         <Kpi label="Cases opened" note={casesChange ?? (data.metrics.restrictedNotCounted ? `${count(data.metrics.restrictedNotCounted)} restricted not counted` : 'created in the window')}>{count(data.metrics.totalCases)}</Kpi>
       </KpiRow>
 
@@ -204,14 +206,14 @@ function FindingsBody({ data, caps, stale }: { data: AnalyticsPayload; caps: Sou
           title={view.title}
           hint="by severity-weighted risk"
           numbers={{
-            columns: [view.noun.toLowerCase().replace(/ /g, '_'), 'findings', 'critical', 'high', 'medium', 'low', 'risk_score'],
-            rows: entities.map((e) => [e.entity, e.count, e.critical, e.high, e.medium, e.low, e.riskScore]),
+            columns: [view.noun.toLowerCase().replace(/ /g, '_'), 'type', 'findings', 'critical', 'high', 'medium', 'low', 'risk_score'],
+            rows: entities.map((e) => [e.entity, e.type, e.count, e.critical, e.high, e.medium, e.low, e.riskScore]),
           }}
         >
           {entities.length ? (
             <Hbars
               items={entities.slice(0, 10).map((e) => ({
-                label: e.entity,
+                label: view.type ? e.entity : `${e.entity} · ${ENTITY_VIEWS[e.type].noun.toLowerCase()}`,
                 val: `${count(e.count)} · risk ${count(e.riskScore)}`,
                 pct: (e.riskScore / entityMax) * 100,
                 cls: e.critical ? 'c-crit' : e.high ? 'c-high' : '',

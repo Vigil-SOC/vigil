@@ -21,8 +21,10 @@ export interface ExportFilters {
   priority?: string
   min_anomaly_score?: number | null
   max_anomaly_score?: number | null
-  /** keep findings no source scored when a score bound is set; the server's default is true */
+  /** keep findings no source scored; false asks for scored findings only. The server's default is true */
   include_unscored?: boolean
+  /** findings naming an analyst-excluded IP: include (the server's default), hide, or only them */
+  exclusions?: 'include' | 'hide' | 'only'
   /** ISO times; `to` is exclusive */
   from?: string
   to?: string
@@ -41,8 +43,11 @@ export function exportParams(dataset: ExportDataset, filters: ExportFilters): Re
     const bounded = isNumber(filters.min_anomaly_score) || isNumber(filters.max_anomaly_score)
     if (isNumber(filters.min_anomaly_score)) params.min_anomaly_score = String(filters.min_anomaly_score)
     if (isNumber(filters.max_anomaly_score)) params.max_anomaly_score = String(filters.max_anomaly_score)
-    // only a score bound reads it; say it outright so the file matches what the screen said
-    if (bounded) params.include_unscored = filters.include_unscored === false ? 'false' : 'true'
+    // false asks for scored findings only, with or without a bound; with a bound
+    // say true outright too, so the file matches what the screen said
+    if (filters.include_unscored === false) params.include_unscored = 'false'
+    else if (bounded) params.include_unscored = 'true'
+    if (filters.exclusions && filters.exclusions !== 'include') params.exclusions = filters.exclusions
   } else {
     if (isSet(filters.status)) params.status = filters.status
     if (isSet(filters.priority)) params.priority = filters.priority

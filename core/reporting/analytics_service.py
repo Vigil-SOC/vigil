@@ -18,7 +18,9 @@ from sqlalchemy.orm import Session
 from core.auth.permissions import CaseReader, case_read_clause
 from core.cases.closure import closed_by_person, closure_says_real
 from core.config import get_settings
+from core.findings.source_profile import HOST_KEYS, IP_KEYS, USER_KEYS
 from core.llm.providers.registry import get_registry, infer_provider_type
+from core.memory.source_tier import NOT_EVIDENCE_SOURCES
 from core.storage.call_bodies import BODY_RETENTION_DAYS
 from core.storage.models import (
     Case,
@@ -31,27 +33,19 @@ from core.threat_intel.mitre_lookup import get_time_range, resolve_technique
 
 logger = logging.getLogger(__name__)
 
-# Known-answer probes (#923) are the daemon testing itself, not activity in the
-# estate: out of the headline totals, the trend buckets and the severity,
-# entity and heatmap breakdowns, so those add up to the total. Left in the
-# per-source breakdown, so they stay visible there as what they are.
-_NOT_PROBE = Finding.data_source != "probe"
+# Known-answer probes (#923) and the other sources that observe Vigil itself
+# are not activity in the estate: out of the headline totals, the trend
+# buckets and the severity, source, entity and heatmap breakdowns, so those add
+# up to the total.
+_NOT_PROBE = Finding.data_source.notin_(sorted(NOT_EVIDENCE_SOURCES))
 
-_ENTITY_KEYS = (
-    "hostname",
-    "host",
-    "device",
-    "src_ip",
-    "dst_ip",
-    "dest_ip",
-    "ip_address",
-    "src_host",
-    "dst_host",
-    "username",
-    "user",
-    "user_id",
-    "account",
-)
+# Each kind of entity, by every entity_context key the ingest paths spell it
+# with, scalar or list: the source profile reads the same keys.
+_ENTITY_TYPES = {
+    **{key: "host" for key in HOST_KEYS},
+    **{key: "ip" for key in IP_KEYS},
+    **{key: "user" for key in USER_KEYS},
+}
 
 
 def collect_insights_inputs(
@@ -372,9 +366,9 @@ def get_top_alert_sources(
 
     top_sources = (
         db.query(Finding.data_source, func.count(Finding.finding_id).label("count"))
-        .filter(Finding.created_at.between(start_time, end_time))
+        .filter(Finding.created_at.between(start_time, end_time), _NOT_PROBE)
         .group_by(Finding.data_source)
-        .order_by(func.count(Finding.finding_id).desc())
+        .order_by(func.count(Finding.finding_id).desc(), Finding.data_source)
         .limit(limit)
         .all()
     )
@@ -384,14 +378,29 @@ def get_top_alert_sources(
     ]
 
 
+def count_distinct_sources(
+    db: Session, start_time: datetime, end_time: datetime
+) -> int:
+    """Sources that sent findings in the window, uncapped, over the findings the
+    total counts."""
+    return (
+        db.query(func.count(func.distinct(Finding.data_source)))
+        .filter(Finding.created_at.between(start_time, end_time), _NOT_PROBE)
+        .scalar()
+        or 0
+    )
+
+
 def get_affected_entities(
     db: Session, start_time: datetime, end_time: datetime, limit: int = 15
 ) -> List[Dict[str, Any]]:
-    """Get top affected entities/devices from findings."""
+    """The riskiest hosts, IP addresses and users the findings name: up to
+    ``limit`` of each type, each with its ``type``."""
 
     # Only counted entity fields leave the database. Loading whole findings here
     # moved every row's stored evidence to the API for each read: 9 s on 34,000
-    # findings. Grouping by the stored value keeps the text rules in Python.
+    # findings. A list value (``hostnames``) counts each of its entries, and a
+    # finding naming one entity under two keys counts once.
     context = sql_case(
         (func.jsonb_typeof(Finding.entity_context) == "object", Finding.entity_context),
         else_=literal_column("'{}'::jsonb"),
@@ -401,35 +410,55 @@ def get_affected_entities(
         .table_valued(column("key", Text), column("value", JSONB))
         .lateral()
     )
+    items = sql_case(
+        (func.jsonb_typeof(field.c.value) == "array", field.c.value),
+        else_=func.jsonb_build_array(field.c.value),
+    )
+    item = (
+        func.jsonb_array_elements_text(items)
+        .table_valued(column("value", Text))
+        .lateral()
+    )
+    kind = sql_case(
+        *((field.c.key == key, literal(type_)) for key, type_ in _ENTITY_TYPES.items())
+    )
     rows = (
-        db.query(Finding.severity, field.c.value, func.count())
+        db.query(
+            Finding.severity,
+            kind,
+            item.c.value,
+            func.count(func.distinct(Finding.finding_id)),
+        )
         .select_from(Finding)
         .join(field, true())
+        .join(item, true())
         .filter(
             Finding.created_at.between(start_time, end_time),
             _NOT_PROBE,
-            field.c.key.in_(_ENTITY_KEYS),
+            field.c.key.in_(sorted(_ENTITY_TYPES)),
         )
-        .group_by(Finding.severity, field.c.value)
+        .group_by(Finding.severity, kind, item.c.value)
         .all()
     )
     return rank_entities(rows, limit)
 
 
 def rank_entities(
-    rows: Iterable[Tuple[Optional[str], Any, int]], limit: int
+    rows: Iterable[Tuple[Optional[str], str, Any, int]], limit: int
 ) -> List[Dict[str, Any]]:
-    """The riskiest entities from (finding severity, entity value, sightings) rows."""
-    severities: Dict[str, Dict[str, int]] = {}
-    counts: Dict[str, int] = {}
-    for severity, value, sightings in rows:
-        if not value or value == "null":
+    """The riskiest entities of each type from (finding severity, entity type,
+    entity value, findings) rows: up to ``limit`` per type, riskiest first."""
+    severities: Dict[Tuple[str, str], Dict[str, int]] = {}
+    counts: Dict[Tuple[str, str], int] = {}
+    for severity, type_, value, sightings in rows:
+        entity = str(value).strip() if value is not None else ""
+        if not entity or entity == "null":
             continue
-        entity = str(value)
+        key = (type_, entity)
         by_severity = severities.setdefault(
-            entity, {"critical": 0, "high": 0, "medium": 0, "low": 0}
+            key, {"critical": 0, "high": 0, "medium": 0, "low": 0}
         )
-        counts[entity] = counts.get(entity, 0) + sightings
+        counts[key] = counts.get(key, 0) + sightings
         severity = severity or "low"
         if severity in by_severity:
             by_severity[severity] += sightings
@@ -437,7 +466,8 @@ def rank_entities(
     entities = [
         {
             "entity": entity,
-            "count": counts[entity],
+            "type": type_,
+            "count": counts[(type_, entity)],
             **by_severity,
             "riskScore": (
                 by_severity["critical"] * 10
@@ -446,10 +476,16 @@ def rank_entities(
                 + by_severity["low"]
             ),
         }
-        for entity, by_severity in severities.items()
+        for (type_, entity), by_severity in severities.items()
     ]
-    entities.sort(key=lambda e: (-e["riskScore"], e["entity"]))
-    return entities[:limit]
+    entities.sort(key=lambda e: (-e["riskScore"], e["entity"], e["type"]))
+    taken: Dict[str, int] = {}
+    ranked = []
+    for entity in entities:
+        if taken.get(entity["type"], 0) < limit:
+            taken[entity["type"]] = taken.get(entity["type"], 0) + 1
+            ranked.append(entity)
+    return ranked
 
 
 def get_attack_time_heatmap(

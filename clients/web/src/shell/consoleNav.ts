@@ -2,7 +2,6 @@ import { useMemo } from 'react'
 import { useAuth } from '../contexts/AuthContext'
 import { NAV, TITLES, type ConsoleScreenKey, type NavGate } from '../data/data'
 import { useExtensions } from '../extensions/ExtensionProvider'
-import { useSourceProfile } from '../contexts/SourceProfileProvider'
 import type { IconName } from '../shared/icons'
 import { HOME_PERM } from './landing'
 
@@ -24,12 +23,10 @@ export type NavItem = [IconName, string, string, NavGate?]
 
 /** Every screen with its title and permission, extension mounts included, and
  *  the nav items this operator may open. The bar and Settings › System › Appearance
- *  both read this, so neither filters on its own. Must sit under ExtensionProvider
- *  and SourceProfileProvider. */
+ *  both read this, so neither filters on its own. Must sit under ExtensionProvider. */
 export function useConsoleNav() {
   const { hasPermission } = useAuth()
   const { mountPoints, enabledIntegrations } = useExtensions()
-  const { capabilities } = useSourceProfile()
 
   // built-ins win, so an extension can't shadow a core screen
   const { navItems, titles, screenPerms } = useMemo(() => {
@@ -57,8 +54,7 @@ export function useConsoleNav() {
   const visibleNav = navItems.filter(([, , key, gate]) => {
     const perm = screenPerms[key]
     if (perm && !hasPermission(perm)) return false
-    if (gate?.integration && !enabledIntegrations.includes(gate.integration)) return false
-    return !gate?.capability || capabilities[gate.capability]
+    return !gate?.integration || enabledIntegrations.includes(gate.integration)
   })
   return { navItems, titles, screenPerms, visibleNav }
 }

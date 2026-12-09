@@ -11,8 +11,9 @@ import { isMetricsTab, metricsTabs, type MetricsTab } from './metricsTabs'
 
 /**
  * Metrics, one tab per subject (`?tab=cases|findings|scoring`). Findings needs
- * the analytics read (platform.read); Scoring shows only when some connected
- * source scores its findings, so an install without one never sees it.
+ * the analytics read (platform.read); Scoring shows only when some source has
+ * ever scored a finding, so an install without one never sees it, and a quiet
+ * month keeps the tab with an empty window instead of hiding the history.
  */
 export default function MetricsScreen() {
   const { hasPermission } = useAuth()
