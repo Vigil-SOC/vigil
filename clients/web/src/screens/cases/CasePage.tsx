@@ -90,6 +90,7 @@ import {
 import './cases.css'
 import { CLOSURE_CATEGORIES, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
 import { caseLabel } from '../../shared/caseLabel'
+import { pollWhileVisible } from '../../utils/pollWhileVisible'
 
 const TABS = ['Summary', 'Explanations', 'Evidence', 'Checked', 'Memory and blind spots', 'Record'] as const
 type Tab = (typeof TABS)[number]
@@ -1306,10 +1307,7 @@ export function CasePage({
 
   useEffect(() => {
     void loadNeeds()
-    const timer = window.setInterval(() => {
-      void loadNeeds()
-    }, NEEDS_POLL_MS)
-    return () => window.clearInterval(timer)
+    return pollWhileVisible(() => void loadNeeds(), NEEDS_POLL_MS)
   }, [loadNeeds])
 
   useEffect(() => {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { casesApi, findingsApi, type ExclusionView } from '../../services/api'
+import { pollWhileVisible } from '../../utils/pollWhileVisible'
 import { mapApiFinding, type ApiFinding } from '../../data/mappers'
 import type { Finding } from '../../data/data'
 import type { Phase } from '../cases/useCases'
@@ -41,10 +42,10 @@ export function useFindings(exclusions: ExclusionView = 'hide') {
     }
 
     fetchFindings(false)
-    const id = setInterval(() => fetchFindings(true), 10_000)
+    const stop = pollWhileVisible(() => fetchFindings(true), 10_000)
     return () => {
       cancelled = true
-      clearInterval(id)
+      stop()
     }
   }, [reloadKey, exclusions])
 
@@ -103,10 +104,10 @@ export function useDashboardKpis() {
     }
 
     fetchKpis(false)
-    const id = setInterval(() => fetchKpis(true), 10_000)
+    const stop = pollWhileVisible(() => fetchKpis(true), 10_000)
     return () => {
       cancelled = true
-      clearInterval(id)
+      stop()
     }
   }, [reloadKey])
 
