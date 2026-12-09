@@ -145,7 +145,16 @@ CURRENT_STAGE = (
     )
     .subquery("current_stage")
 )
-LINKED = DetectionRule.link_kind.in_(("same_id", "known_name", "agent"))
+LINKED_KINDS = ("same_id", "known_name", "agent")
+LINKED = DetectionRule.link_kind.in_(LINKED_KINDS)
+# What search matches a query against: language, path and the parsed content.
+HAYSTACK = (
+    DetectionRule.language
+    + " "
+    + func.coalesce(DetectionRule.path, "")
+    + " "
+    + cast(DetectionRuleVersion.content, Text)
+)
 NOT_DEPLOYED = "not deployed"
 SEES_TOOLS = ("elastic", "wazuh", "splunk")
 QUIET_TOOLS = ("elastic", "wazuh", "splunk")
@@ -843,12 +852,56 @@ def _repo_deployed(session: Any, declares: Any) -> Dict[str, Dict[str, int]]:
     return out
 
 
+def live_overlay_ids(session: Any) -> Set[int]:
+    """Overlay copies that count as SIEM coverage: active, in the live stage,
+    credited and passing Runs and Sees, and not handed off to a linked SIEM copy
+    (which counts instead). A shadow or off copy, and a Wazuh one (it has no
+    stage row), does not count."""
+    from core.detections.inventory.rollout import handed_off
+
+    ids = set(
+        session.scalars(
+            select(DetectionRule.id)
+            .join(DetectionRuleVersion, _latest_join())
+            .join(CURRENT_STAGE, CURRENT_STAGE.c.rule_id == DetectionRule.id)
+            .where(
+                ACTIVE,
+                DetectionRule.source == OVERLAY_SOURCE,
+                CURRENT_STAGE.c.stage == "live",
+                CREDITED,
+                RUNS == "pass",
+                SEES == "pass",
+            )
+        )
+    )
+    return ids - handed_off(list(ids))
+
+
+def _counted(session: Any) -> Any:
+    """The one clause for an active rule that counts as SIEM coverage: a credited
+    SIEM copy, or a live overlay copy (``live_overlay_ids``). A repo rule of a
+    configured repo, and a provider inventory's rule, never do."""
+    return and_(
+        ACTIVE,
+        CREDITED,
+        or_(
+            and_(
+                ~DetectionRule.source.startswith(REPO_PREFIX),
+                DetectionRule.source.not_in(PROVIDER_SOURCES),
+            ),
+            DetectionRule.id.in_(live_overlay_ids(session)),
+        ),
+    )
+
+
 def siem_checks_by_technique() -> Dict[str, Dict[str, Any]]:
     """Each technique an active SIEM rule declares: its rules' Runs and Sees results
     counted, how many rules, how many fail either, and how many are proven: pass
     Runs and Sees on the same rule.
 
-    A rule with no result yet counts as 'unchecked'.
+    A rule counts if it is a SIEM copy or a live overlay copy (``_counted``); a
+    rule from a configured repo does not. A rule with no result yet counts as
+    'unchecked'.
     """
     technique = func.unnest(DetectionRule.techniques).table_valued("t").alias("t")
     with get_db_manager().session_scope() as session:
@@ -857,11 +910,7 @@ def siem_checks_by_technique() -> Dict[str, Dict[str, Any]]:
             .select_from(DetectionRule)
             .join(DetectionRuleVersion, _latest_join())
             .join(technique, technique.c.t.isnot(None))
-            .where(
-                ACTIVE,
-                ~DetectionRule.source.startswith(REPO_PREFIX),
-                DetectionRule.source.not_in(PROVIDER_SOURCES),
-            )
+            .where(_counted(session))
             .group_by(technique.c.t, RUNS, SEES)
         ).all()
     out: Dict[str, Dict[str, Any]] = {}
@@ -2072,17 +2121,10 @@ def search(
     flagged and whether it is held; a single hit carries its recent check changes.
     """
     escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    haystack = (
-        DetectionRule.language
-        + " "
-        + func.coalesce(DetectionRule.path, "")
-        + " "
-        + cast(DetectionRuleVersion.content, Text)
-    )
     statement = (
         select(DetectionRule, DetectionRuleVersion.content, DetectionRuleVersion.checks)
         .join(DetectionRuleVersion, _latest_join())
-        .where(LISTED, haystack.ilike(f"%{escaped}%", escape="\\"))
+        .where(LISTED, HAYSTACK.ilike(f"%{escaped}%", escape="\\"))
         .order_by(DetectionRule.id)
         .limit(limit)
     )
@@ -2149,6 +2191,108 @@ def search(
     if len(hits) == 1:
         hits[0]["recent_changes"] = recent_changes(hits[0]["rule_id"])
     return hits
+
+
+CVE_ID = re.compile(r"cve[-.](\d{4})[-.](\d{4,})", re.IGNORECASE)
+
+
+def _cves(*values: Any) -> Set[str]:
+    """The CVE ids in these strings, one form: CVE-2021-44228, cve-2021-44228
+    and Sigma's cve.2021-44228 alike."""
+    return {
+        f"CVE-{year}-{number}"
+        for value in values
+        if isinstance(value, str)
+        for year, number in CVE_ID.findall(value)
+    }
+
+
+def _declared_cves(name: str, content: Any) -> Set[str]:
+    """The CVE ids a rule names: its name or title, its ``tags`` (a list; ESCU's
+    dict has a ``cve`` list; Elastic's are under ``rule.tags`` in the TOML), a
+    ``cve`` list, or a Splunk search's annotations. A mention in a comment,
+    description or query is not one."""
+    from core.detections.inventory.rollout import _toml_rule
+    from core.detections.inventory.splunk import _annotations
+
+    if not isinstance(content, dict):
+        return _cves(name)
+    rule = content.get("rule")
+    docs = [content, rule if isinstance(rule, dict) else {}, _toml_rule(content)]
+    values: List[Any] = [name, *_annotations(content).get("cve", [])]
+    for doc in docs:
+        tags = doc.get("tags")
+        tags = tags.get("cve") if isinstance(tags, dict) else tags
+        cve = doc.get("cve")
+        for value in (tags, cve):
+            values += value if isinstance(value, list) else [value]
+        values += [doc.get("name"), doc.get("title")]
+    return _cves(*values)
+
+
+def cve_covered(cve: str) -> bool:
+    """Whether an active rule that passes Runs and Sees, and counts as coverage
+    (``_counted``), names this CVE (``_declared_cves``). A CVE named on a linked
+    rule counts for the passing copy: a SIEM copy by its origin_rule_id, a live
+    overlay copy by the repo rule carrying its key, and the other way round."""
+    wanted = _cves(cve)
+    if len(wanted) != 1:
+        return False
+    (wanted_id,) = wanted
+    needle = wanted_id[4:].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    with get_db_manager().session_scope() as session:
+        # The haystack match only narrows to candidates; the parse decides.
+        rows = session.execute(
+            select(
+                DetectionRule.id,
+                DetectionRule.name,
+                DetectionRule.source,
+                DetectionRule.language,
+                DetectionRule.native_key,
+                DetectionRule.origin_rule_id,
+                DetectionRule.link_kind,
+                DetectionRuleVersion.content,
+            )
+            .join(DetectionRuleVersion, _latest_join())
+            .where(ACTIVE, HAYSTACK.ilike(f"%{needle}%", escape="\\"))
+        ).all()
+        named = [r for r in rows if wanted_id in _declared_cves(r.name, r.content)]
+        if not named:
+            return False
+        ids = {r.id for r in named}
+        origins = {r.origin_rule_id for r in named if r.link_kind in LINKED_KINDS}
+        repo = [r for r in named if r.source.startswith(REPO_PREFIX)]
+        keys = {(r.language, r.native_key) for r in repo}
+        splunk_names = {r.name for r in repo if r.language == "splunk"}
+        return (
+            session.scalar(
+                select(DetectionRule.id)
+                .join(DetectionRuleVersion, _latest_join())
+                .where(
+                    _counted(session),
+                    RUNS == "pass",
+                    SEES == "pass",
+                    or_(
+                        DetectionRule.id.in_(ids | origins - {None}),
+                        and_(DetectionRule.origin_rule_id.in_(ids), LINKED),
+                        and_(
+                            DetectionRule.source == OVERLAY_SOURCE,
+                            or_(
+                                tuple_(
+                                    DetectionRule.language, DetectionRule.native_key
+                                ).in_(keys),
+                                and_(
+                                    DetectionRule.language == "splunk",
+                                    DetectionRule.name.in_(splunk_names),
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+                .limit(1)
+            )
+            is not None
+        )
 
 
 def _stage_rows(session: Any, rule_ids: List[int]) -> Dict[int, List[Dict]]:

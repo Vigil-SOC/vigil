@@ -4,7 +4,9 @@ One row per technique an active rule declares or a stored alert shows, in
 ATT&CK tactic columns, with its state:
 
 - ``proven``: an active SIEM copy of a rule declaring it passes both Runs and
-  Sees, as ``catalog.siem_checks_by_technique`` counts ``proven`` (#3910);
+  Sees, as ``catalog.siem_checks_by_technique`` counts ``proven`` (#3910); a live
+  overlay copy passing both counts too, under its language's SIEM
+  (``catalog.live_overlay_ids``), one handed off to a linked SIEM copy not;
 - ``unproven``: an active rule declares it, but no SIEM copy of one is proven;
 - ``no_rule``: no active rule that counts declares it: only a disabled, held
   or lint-failing rule does, or only alerts show it.
@@ -155,7 +157,8 @@ def _tactic_of(
 
 
 def _siem_of(source: str) -> Optional[str]:
-    """The SIEM a copy runs in; None for a repo or overlay rule."""
+    """The SIEM a copy runs in; None for a repo or overlay rule (a live overlay
+    copy is its language's: see ``coverage``)."""
     return None if source.startswith(catalog.REPO_PREFIX) else source
 
 
@@ -185,6 +188,7 @@ def coverage() -> Dict[str, Any]:
         copies = _copies(session)
         seen = _seen(session)
         rule_of = catalog._rule_of_copy(session)
+        live = catalog.live_overlay_ids(session)
     rules: Dict[str, Set[Any]] = {}
     disabled: Dict[str, Set[Any]] = {}
     held: Dict[str, Set[Any]] = {}
@@ -200,6 +204,8 @@ def coverage() -> Dict[str, Any]:
     for copy in copies:
         rule = rule_of.get(copy.id, (copy.id,))
         siem = _siem_of(copy.source)
+        if copy.id in live:  # a live overlay copy runs in its language's SIEM
+            siem = copy.language if copy.language in SIEMS else None
         for technique in copy.techniques or []:
             if copy.tactics and len(copy.tactics) == 1:
                 declared.setdefault(technique, copy.tactics[0])
