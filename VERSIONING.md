@@ -21,8 +21,7 @@ releases and how that changes. How `VERSION` itself is bumped is on the
 - **The frozen tools on the `vigil` MCP server** at `/mcp`. The name and input
   schema of every tool in `FROZEN_TOOLS` (`tools/mcp/vigil.py`), as held by
   [`tools/mcp/frozen_tools.snapshot.json`](tools/mcp/frozen_tools.snapshot.json).
-  Tools the server serves outside that set carry the `0.x` terms: they may
-  change in any minor.
+  Tools the server serves outside that set may change in any minor.
 
 ## What is not frozen
 
