@@ -13,6 +13,7 @@ import { useSourceBadge } from '../../shared/useSourceBadge'
 import { SEND_TO_TRIAGE_FAILED, sendFindingToTriage } from '../../shared/sendToTriage'
 import { CauseSelect } from '../../shared/falsePositiveCause'
 import { EmptyState, Popup } from '../../shared/ui'
+import { pollWhileVisible } from '../../shared/pollWhileVisible'
 import { rangeWhen, useCountRange, withRange } from '../../shared/countRange'
 import { stateWord } from '../../shared/findingState'
 import type { ConsoleScreenProps } from '../../shared/types'
@@ -170,8 +171,7 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
       return
     }
     load()
-    const id = setInterval(load, POLL_MS)
-    return () => clearInterval(id)
+    return pollWhileVisible(load, POLL_MS)
   }, [load, paused, range])
 
   // The rail scrolls on its own, so the screen takes the full-height view.

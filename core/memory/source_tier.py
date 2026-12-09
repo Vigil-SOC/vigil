@@ -75,6 +75,8 @@ _NOT_EVIDENCE: Set[str] = {
     "probe",
 }
 
+NOT_EVIDENCE_SOURCES: frozenset[str] = frozenset(_NOT_EVIDENCE)
+
 # The nine values present in `findings.data_source`, enumerated against live
 # data on 2026-08-28: `loglm` carries 98% of rows and the rest are the ingest
 # and demo pipeline labels behind it. All nine observe our own estate.

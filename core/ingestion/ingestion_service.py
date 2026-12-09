@@ -15,6 +15,7 @@ import itertools
 import json
 import logging
 import math
+import numbers
 import re
 from datetime import datetime, timezone
 from io import StringIO
@@ -133,6 +134,39 @@ def _first_present(row: Dict[str, Any], aliases: tuple) -> Any:
         if row.get(alias) is not None:
             return row[alias]
     return None
+
+
+def _is_exact_zero_pred(value: Any) -> bool:
+    """True only for an unambiguous class-0 prediction (not bool or fractional)."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, numbers.Real):
+        return math.isfinite(float(value)) and float(value) == 0.0
+    if isinstance(value, str):
+        return value.strip() == "0"
+    return False
+
+
+def _is_binary_numeric_logits(value: Any) -> bool:
+    """True when ``value`` holds exactly two finite numeric scalar logits."""
+    if (
+        value is None
+        or isinstance(value, (str, bytes, bytearray, dict))
+        or not hasattr(value, "__len__")
+    ):
+        return False
+    try:
+        if len(value) != 2:
+            return False
+        items = list(value)
+    except TypeError:
+        return False
+    return len(items) == 2 and all(
+        not isinstance(item, bool)
+        and isinstance(item, numbers.Real)
+        and math.isfinite(float(item))
+        for item in items
+    )
 
 
 def _blank(value: Any) -> bool:
@@ -1228,7 +1262,20 @@ class IngestionService:
             else:
                 mitre_predictions[f"mitre_class_{int(mitre_pred)}"] = None
 
-        anomaly_score = _optional_float(row.get("confidence_score"))
+        confidence = _optional_float(row.get("confidence_score"))
+        # In LogLM's binary incident export, incident_logits has 2 classes
+        # [benign, anomalous] and confidence_score is the predicted class
+        # probability, so a confident benign row (incident_pred == 0) has
+        # anomaly probability 1 - confidence_score.
+        if (
+            confidence is not None
+            and 0.0 <= confidence <= 1.0
+            and _is_exact_zero_pred(row.get("incident_pred"))
+            and _is_binary_numeric_logits(row.get("incident_logits"))
+        ):
+            anomaly_score = 1.0 - confidence
+        else:
+            anomaly_score = confidence
 
         # Build entity_context with all available metadata
         entity_context = {
@@ -1236,8 +1283,8 @@ class IngestionService:
             "dst_ip": row.get("engaged_ip"),
             "sequence_id": sequence_id,
         }
-        if anomaly_score is not None:
-            entity_context["confidence_score"] = anomaly_score
+        if confidence is not None:
+            entity_context["confidence_score"] = confidence
 
         if row.get("event_start_time") is not None:
             entity_context["event_start_time"] = int(row["event_start_time"])
