@@ -1135,17 +1135,18 @@ class IngestionService:
 
             parquet_file = pq.ParquetFile(file_path)
             col_names = set(parquet_file.schema_arrow.names)
-            schema_str = str(parquet_file.schema_arrow)
-            logger.info(f"Parquet schema: {schema_str}")
-            logger.info(f"Parquet columns: {sorted(col_names)}")
             self.stats["findings_total"] = parquet_file.metadata.num_rows
 
             schema_kind = self._detect_parquet_schema(col_names)
-            logger.info(f"Detected parquet schema: {schema_kind}")
+            logger.info(
+                "Parquet schema=%s rows=%d columns=%s",
+                schema_kind,
+                parquet_file.metadata.num_rows,
+                {field.name: str(field.type) for field in parquet_file.schema_arrow},
+            )
             if data_source is None:
                 data_source = "loglm" if schema_kind == "loglm" else "flow"
 
-            sampled_first_row = False
             batch_size = 1000
             for batch in parquet_file.iter_batches(batch_size=batch_size):
                 batch_dict = batch.to_pydict()
@@ -1158,14 +1159,6 @@ class IngestionService:
                             for col in col_names
                             if col in batch_dict
                         }
-                        if not sampled_first_row:
-                            sample = {
-                                k: (type(v).__name__, v)
-                                for k, v in row.items()
-                                if k != "embedding"
-                            }
-                            logger.info(f"Parquet sample row (types+values): {sample}")
-                            sampled_first_row = True
                         if schema_kind == "loglm":
                             finding_batch.append(
                                 self._parquet_row_to_finding(row, data_source)
@@ -1175,7 +1168,7 @@ class IngestionService:
                                 self._generic_row_to_finding(row, data_source)
                             )
                     except Exception as e:
-                        logger.error(f"Error processing parquet row: {e}")
+                        logger.error("Error processing parquet row (%s)", type(e).__name__)
                         self.stats["findings_errors"] += 1
                 self._ingest_finding_batch(finding_batch)
 
