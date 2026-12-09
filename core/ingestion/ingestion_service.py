@@ -1228,7 +1228,33 @@ class IngestionService:
             else:
                 mitre_predictions[f"mitre_class_{int(mitre_pred)}"] = None
 
-        anomaly_score = _optional_float(row.get("confidence_score"))
+        confidence = _optional_float(row.get("confidence_score"))
+        raw_pred = row.get("incident_pred")
+        incident_pred = (
+            int(raw_pred)
+            if raw_pred is not None and not isinstance(raw_pred, bool)
+            else None
+        )
+        incident_logits = row.get("incident_logits")
+        is_binary_logits = (
+            incident_logits is not None
+            and not isinstance(incident_logits, (str, bytes, bytearray, dict))
+            and hasattr(incident_logits, "__len__")
+            and len(incident_logits) == 2
+        )
+        # In LogLM's binary incident export, incident_logits has 2 classes
+        # [benign, anomalous] and confidence_score is the predicted class
+        # probability, so a confident benign row (incident_pred == 0) has
+        # anomaly probability 1 - confidence_score.
+        if (
+            confidence is not None
+            and incident_pred == 0
+            and is_binary_logits
+            and 0.0 <= confidence <= 1.0
+        ):
+            anomaly_score = 1.0 - confidence
+        else:
+            anomaly_score = confidence
 
         # Build entity_context with all available metadata
         entity_context = {
@@ -1236,8 +1262,8 @@ class IngestionService:
             "dst_ip": row.get("engaged_ip"),
             "sequence_id": sequence_id,
         }
-        if anomaly_score is not None:
-            entity_context["confidence_score"] = anomaly_score
+        if confidence is not None:
+            entity_context["confidence_score"] = confidence
 
         if row.get("event_start_time") is not None:
             entity_context["event_start_time"] = int(row["event_start_time"])
@@ -1245,8 +1271,8 @@ class IngestionService:
             entity_context["event_end_time"] = int(row["event_end_time"])
         if row.get("row_count") is not None:
             entity_context["row_count"] = int(row["row_count"])
-        if row.get("incident_pred") is not None:
-            entity_context["incident_pred"] = int(row["incident_pred"])
+        if incident_pred is not None:
+            entity_context["incident_pred"] = incident_pred
 
         source_evidence, netflow_digest = loglm_row_evidence(row)
         if source_evidence is not None:
