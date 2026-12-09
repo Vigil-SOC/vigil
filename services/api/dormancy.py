@@ -57,7 +57,9 @@ def sweep() -> None:
     with unit_of_work() as session:
         last = dormancy.activity(session)
         # Active people only: a service account or a break-glass account is never
-        # deactivated for idleness.
+        # deactivated for idleness. The Day 1 Report states these exclusions, the
+        # last-manager hold and the restore grace as the gap on the DoD IT dormancy
+        # value (V-222411, core/reporting/checks.py): keep the two in step.
         people = (
             session.query(User.user_id)
             .join(Principal, Principal.principal_id == User.principal_id)

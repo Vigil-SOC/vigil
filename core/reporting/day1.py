@@ -1830,6 +1830,13 @@ _HOSTNAME = (
     "or in the Helm chart's config, then restart the API."
 )
 _KEY_HOLDER = "A person who holds a key has to raise this."
+_KEY_DEFAULT = (
+    "Vigil ships requiring a security key of nobody because a higher level does "
+    "nothing until the console has a hostname served over HTTPS (until then "
+    "covered people sign in with the authenticator app), and once keys are "
+    "available every covered person without a key is held at setup until they "
+    "enrol one."
+)
 
 _SESSION_IDS = (
     "settings.idle",
@@ -2098,7 +2105,14 @@ def _judge_session(
             extras=extras,
         )
         if keys and check["outcome"] == FAIL:
-            check["evidence"]["prerequisites"] = _key_prerequisites()
+            lines = _key_prerequisites()
+            # Why Vigil's own default is lower; on the everyone check only.
+            if (
+                check_id == "settings.phishing_resistant_everyone"
+                and actual == "nobody"
+            ):
+                lines.insert(0, _KEY_DEFAULT)
+            check["evidence"]["prerequisites"] = lines
         checks.append(check)
     return checks
 
