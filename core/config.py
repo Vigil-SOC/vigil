@@ -320,6 +320,7 @@ class Settings(BaseSettings):
     sentry_dsn: str = ""
     # Process log output: "json" (one object per line) or plain "text".
     vigil_log_format: Literal["json", "text"] = "json"
+    vigil_loop_stall_seconds: float = 0.0
     # Empty exports nothing; setting it turns on traces and OTLP metric export.
     otel_exporter_otlp_endpoint: str = ""
 

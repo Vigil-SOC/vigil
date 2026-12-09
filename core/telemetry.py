@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -487,8 +488,11 @@ shutdown_telemetry = shutdown
 # ---------------------------------------------------------------------------
 
 
+request_ids: ContextVar[tuple[str, str]] = ContextVar("request_ids", default=("", ""))
+
+
 def current_trace_ids() -> tuple[str, str]:
-    """Hex (trace_id, span_id) of the active OTEL span, or empty strings."""
+    """Prefer the active span; keep the incoming HTTP trace id without a span."""
     try:
         from opentelemetry import trace
 
@@ -497,7 +501,7 @@ def current_trace_ids() -> tuple[str, str]:
             return format(ctx.trace_id, "032x"), format(ctx.span_id, "016x")
     except Exception:
         pass
-    return "", ""
+    return request_ids.get()[1], ""
 
 
 TEXT_LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
@@ -544,11 +548,26 @@ class _OTELJsonFormatter(logging.Formatter):
                 entry["exc_type"] = f"{exc_cls.__module__}.{exc_cls.__qualname__}"
             entry["exception"] = self.formatException(record.exc_info)
 
+        request_id, incoming_trace_id = request_ids.get()
+        if request_id:
+            entry["request_id"] = request_id
+        if incoming_trace_id:
+            entry["vigil.incoming_trace_id"] = incoming_trace_id
+
         for key, val in record.__dict__.items():
             if key.startswith("vigil."):
                 entry[key] = val
 
         return json.dumps(entry, default=str)
+
+
+def _access_path_only(record: logging.LogRecord) -> bool:
+    # Uvicorn's HTTP protocols pass (client, method, request target, version, status).
+    # Filter at the logger so every handler receives the scrubbed arguments.
+    args = record.args
+    if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+        record.args = (*args[:2], args[2].partition("?")[0], *args[3:])
+    return "?" not in record.getMessage()
 
 
 def configure_logging(level: str | int = "INFO") -> None:
@@ -566,6 +585,7 @@ def configure_logging(level: str | int = "INFO") -> None:
         else _OTELJsonFormatter()
     )
 
+    logging.getLogger("uvicorn.access").addFilter(_access_path_only)
     root = logging.getLogger()
     for handler in root.handlers[:]:
         root.removeHandler(handler)
