@@ -11,6 +11,7 @@ import { HOME_PERM } from './landing'
 export const SCREEN_PERMS: Partial<Record<ConsoleScreenKey, string>> = {
   cases: 'cases.read',
   detections: 'detections.read',
+  exports: 'findings.read',
   home: HOME_PERM,
   medic: 'medic.read',
   report: 'platform.read',

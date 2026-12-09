@@ -1,0 +1,145 @@
+/* Metrics › Findings and Scoring, and the chart pieces they share. Tokens only. */
+
+.metrics-tabs {
+  padding: 0 22px;
+}
+
+.metrics-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 13px 22px;
+  border-bottom: 1px solid var(--line);
+}
+
+.metrics-bar-cap {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--tx-3);
+}
+
+.metrics-bar-err {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.metrics-days,
+.metrics-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.metrics-days label,
+.metrics-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--tx-3);
+}
+
+.metrics-days .field-input {
+  width: 9.6rem;
+  padding: 5px 8px;
+}
+
+.metrics-days.set .field-input {
+  border-color: var(--accent-line);
+}
+
+.metrics-source .field-input {
+  width: auto;
+  min-width: 11rem;
+  padding: 5px 8px;
+}
+
+.metrics-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 20px 22px 24px;
+  align-items: start;
+}
+
+.metrics-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.metrics-card.wide {
+  grid-column: 1 / -1;
+}
+
+.metrics-card .card-h .hint {
+  white-space: nowrap;
+}
+
+.metrics-stale {
+  opacity: 0.6;
+  transition: opacity 0.15s;
+}
+
+.metrics-single-source {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 18px 0;
+  font-size: 13.5px;
+  color: var(--tx-2);
+}
+
+.metrics-single-source b {
+  font-family: var(--mono);
+  color: var(--tx);
+}
+
+.metrics-foot {
+  margin: 12px 0 0;
+  font-size: 11.5px;
+  color: var(--tx-faint);
+}
+
+@media (max-width: 1100px) {
+  .metrics-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 760px) {
+  .metrics-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .metrics-kpis > div:nth-child(2) {
+    border-right: 0;
+  }
+
+  .metrics-kpis > div:nth-child(-n + 2) {
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .metrics-grid {
+    padding: 16px 12px 20px;
+  }
+
+  .metrics-bar {
+    padding: 12px 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .metrics-stale {
+    transition: none;
+  }
+}

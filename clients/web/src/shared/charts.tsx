@@ -1,4 +1,8 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { copyText, formatTsvForExcel } from '../utils/copyText'
+import { ManualCopy } from './ManualCopy'
+import { Icon } from './icons'
+import './kit.css'
 
 // Measured wrapper width, so a chart draws in CSS pixels (1 SVG unit = 1px)
 // and its text and strokes stay the page's size at any width. 0 until known.
@@ -348,3 +352,232 @@ export function Hbars({ items }: { items: HbarItem[] }) {
   )
 }
 
+
+export interface HistogramBin {
+  /** the bin's range as read ("0.45–0.50") */
+  label: string
+  count: number
+}
+
+/**
+ * Vertical bars, one per bin, on a shared count axis. `axisLabels` names the
+ * edges under the bars (one more than the bins); every `axisEvery`-th is drawn.
+ */
+export function Histogram({
+  bins,
+  axisLabels,
+  axisEvery = 4,
+  h = 220,
+  color = 'var(--accent)',
+  label,
+  highlightFrom,
+}: {
+  bins: HistogramBin[]
+  axisLabels: string[]
+  axisEvery?: number
+  h?: number
+  color?: string
+  /** what the chart shows, for screen readers; the Numbers table holds the values */
+  label: string
+  /** bins at or after this index are drawn in the alert colour */
+  highlightFrom?: number
+}) {
+  const [wrapRef, w] = useWidth()
+  const [hover, setHover] = useState<number | null>(null)
+  const padB = 26
+  const padL = 44
+  const padR = 12
+  const top = 12
+  const plotH = h - padB - top
+  const plotW = Math.max(0, w - padL - padR)
+  const n = Math.max(bins.length, 1)
+  const slot = plotW / n
+  const gap = Math.min(4, slot * 0.18)
+  const max = niceCeil(Math.max(1, ...bins.map((b) => b.count)))
+  const Y = (v: number) => top + plotH - (v / max) * plotH
+
+  const grid = []
+  for (let i = 0; i <= 4; i++) {
+    const gy = top + (plotH / 4) * i
+    const val = max - (max / 4) * i
+    grid.push(
+      <g key={`g${i}`}>
+        <line x1={padL} y1={gy} x2={w - padR} y2={gy} stroke="var(--line-soft)" strokeWidth={1} strokeDasharray={i === 4 ? undefined : '2 5'} />
+        <text x={padL - 8} y={gy + 4} textAnchor="end" fontSize={11} fill="var(--tx-faint)" fontFamily="var(--mono)">{compactCount(val)}</text>
+      </g>,
+    )
+  }
+  const tip = hover != null ? bins[hover] : null
+  const frac = hover != null && w > 0 ? (padL + slot * (hover + 0.5)) / w : 0.5
+  return (
+    <div ref={wrapRef} className="trend-wrap chart-wrap" style={{ position: 'relative', height: h }} role="img" aria-label={label}>
+      {w > 0 && (
+        <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} style={SVG_STYLE} onPointerLeave={() => setHover(null)} aria-hidden="true">
+          {grid}
+          {bins.map((b, i) => {
+            const x = padL + slot * i + gap / 2
+            const y = Y(b.count)
+            const hot = highlightFrom !== undefined && i >= highlightFrom
+            return (
+              <g key={i} onPointerEnter={() => setHover(i)}>
+                {/* the whole column takes the pointer, so a zero bin still answers */}
+                <rect x={padL + slot * i} y={top} width={slot} height={plotH} fill="transparent" />
+                <rect
+                  x={x}
+                  y={y}
+                  width={Math.max(slot - gap, 1)}
+                  height={Math.max(top + plotH - y, b.count > 0 ? 1.5 : 0)}
+                  rx={2}
+                  style={{ fill: hot ? 'var(--high)' : color }}
+                  opacity={hover === null || hover === i ? 0.9 : 0.45}
+                />
+              </g>
+            )
+          })}
+          {axisLabels.map((text, i) =>
+            i % axisEvery === 0 || i === axisLabels.length - 1 ? (
+              <text key={`x${i}`} x={padL + slot * i} y={h - 7} textAnchor="middle" fontSize={11} fill="var(--tx-faint)" fontFamily="var(--mono)">{text}</text>
+            ) : null,
+          )}
+        </svg>
+      )}
+      {tip && (
+        <div className="trend-tip" style={{ left: `${(frac * 100).toFixed(2)}%`, transform: `translateX(${frac > 0.7 ? '-100%' : frac < 0.3 ? '0%' : '-50%'})` }}>
+          <div className="tt-h">{tip.label}</div>
+          <div className="tt-row"><span className="tt-dot" style={{ background: color }} />Findings<b>{tip.count.toLocaleString()}</b></div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function compactCount(v: number): string {
+  if (v >= 1_000_000) return `${+(v / 1_000_000).toFixed(1)}M`
+  if (v >= 10_000) return `${Math.round(v / 1000)}k`
+  if (v >= 1000) return `${+(v / 1000).toFixed(1)}k`
+  return String(+v.toFixed(2))
+}
+
+/**
+ * A grid of cells shaded by value: rows × columns (weekday × hour). Shades
+ * the accent by share of the busiest cell; an empty cell keeps the track
+ * colour, so zero and few never look alike.
+ */
+export function Heatmap({
+  rowLabels,
+  colLabels,
+  values,
+  label,
+  colEvery = 3,
+  cellTitle,
+}: {
+  rowLabels: string[]
+  colLabels: string[]
+  /** values[row][col] */
+  values: number[][]
+  label: string
+  colEvery?: number
+  cellTitle?: (row: number, col: number, value: number) => string
+}) {
+  const max = Math.max(0, ...values.flat())
+  return (
+    <div className="heatmap" role="img" aria-label={label}>
+      <div className="heatmap-grid" style={{ gridTemplateColumns: `auto repeat(${colLabels.length}, minmax(0, 1fr))` }} aria-hidden="true">
+        {rowLabels.map((rowLabel, r) => (
+          <div className="heatmap-row" key={rowLabel} style={{ display: 'contents' }}>
+            <span className="heatmap-rl">{rowLabel}</span>
+            {colLabels.map((colLabel, c) => {
+              const v = values[r]?.[c] ?? 0
+              const share = max > 0 ? v / max : 0
+              return (
+                <span
+                  key={colLabel}
+                  className={`heatmap-cell${v > 0 ? ' on' : ''}`}
+                  style={v > 0 ? { opacity: 0.18 + 0.82 * share } : undefined}
+                  title={cellTitle ? cellTitle(r, c, v) : `${rowLabel} ${colLabel}: ${v.toLocaleString()}`}
+                />
+              )
+            })}
+          </div>
+        ))}
+        <span />
+        {colLabels.map((colLabel, c) => (
+          <span key={`c${colLabel}`} className="heatmap-cl">{c % colEvery === 0 ? colLabel : ''}</span>
+        ))}
+      </div>
+      <div className="heatmap-key" aria-hidden="true">
+        <span>Fewer</span>
+        {[0.18, 0.38, 0.59, 0.79, 1].map((o) => <span key={o} className="heatmap-cell on" style={{ opacity: o }} />)}
+        <span>More</span>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * The numbers behind a chart: a disclosure with the table, and a Copy for Excel
+ * button that puts the same rows on the clipboard as tab-separated text.
+ */
+export function ChartNumbersDisclosure({
+  title,
+  columns,
+  rows,
+  summary = 'Numbers',
+}: {
+  /** names what the numbers are, for the table caption and the copy box */
+  title: string
+  columns: string[]
+  rows: (string | number | null)[][]
+  summary?: ReactNode
+}) {
+  const [status, setStatus] = useState<'idle' | 'copied' | 'manual'>('idle')
+  const tsv = () => formatTsvForExcel(columns, rows)
+  const copy = () => {
+    void copyText(tsv()).then((result) => setStatus(result))
+  }
+  useLayoutEffect(() => {
+    if (status !== 'copied') return
+    const timer = setTimeout(() => setStatus('idle'), 2000)
+    return () => clearTimeout(timer)
+  }, [status])
+  return (
+    <details className="chart-numbers">
+      <summary>
+        <Icon name="chevR" size={12} />
+        <span>{summary}</span>
+        <span className="chart-numbers-count">{rows.length.toLocaleString()} row{rows.length === 1 ? '' : 's'}</span>
+      </summary>
+      <div className="chart-numbers-body">
+        <div className="chart-numbers-actions">
+          <button type="button" className="btn ghost" onClick={copy} disabled={rows.length === 0}>
+            <Icon name={status === 'copied' ? 'check' : 'copy'} size={13} />
+            {status === 'copied' ? 'Copied' : 'Copy for Excel'}
+          </button>
+          <span className="chart-numbers-note" role="status">
+            {status === 'copied' ? `Copied ${rows.length.toLocaleString()} rows with the column names. Paste into Excel.` : 'Tab separated, so each value lands in its own cell.'}
+          </span>
+        </div>
+        {status === 'manual' && <ManualCopy text={tsv()} label={title} onClose={() => setStatus('idle')} />}
+        <div className="chart-numbers-table" tabIndex={0} role="region" aria-label={`${title}: numbers`}>
+          <table className="tbl compact">
+            <caption className="sr-only">{title}</caption>
+            <thead>
+              <tr>{columns.map((column) => <th key={column} scope="col">{column}</th>)}</tr>
+            </thead>
+            <tbody>
+              {rows.map((row, r) => (
+                <tr key={r}>
+                  {row.map((cell, c) => (
+                    <td key={c} className={typeof cell === 'number' ? 'num' : undefined}>
+                      {cell === null || cell === '' ? '—' : typeof cell === 'number' ? cell.toLocaleString(undefined, { maximumFractionDigits: 6 }) : cell}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </details>
+  )
+}

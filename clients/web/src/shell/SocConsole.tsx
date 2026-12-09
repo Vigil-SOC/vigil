@@ -40,6 +40,7 @@ import DashboardScreen from '../screens/dashboard/DashboardScreen'
 import DetectionsScreen from '../screens/detections/DetectionsScreen'
 import CasesScreen from '../screens/cases/CasesScreen'
 import MetricsScreen from '../screens/metrics/MetricsScreen'
+import ExportsScreen from '../screens/exports/ExportsScreen'
 import WorkflowsScreen from '../screens/workflows/WorkflowsScreen'
 import MedicScreen from '../screens/medic/MedicScreen'
 import SupervisoryScreen from '../screens/supervisory/SupervisoryScreen'
@@ -83,6 +84,7 @@ const SCREENS: Record<ConsoleScreenKey, (props: ConsoleScreenProps) => JSX.Eleme
   home: HomeScreen,
   cases: CasesScreen,
   metrics: MetricsScreen,
+  exports: ExportsScreen,
   workflows: WorkflowsScreen,
   health: HealthScreen,
   medic: MedicScreen,

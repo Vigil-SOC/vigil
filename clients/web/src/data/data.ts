@@ -10,6 +10,7 @@ export type ConsoleScreenKey =
   | 'home'
   | 'cases'
   | 'metrics'
+  | 'exports'
   | 'workflows'
   | 'health'
   | 'medic'
@@ -34,7 +35,8 @@ export const NAV: [IconName, string, ConsoleScreenKey, NavGate?][] = [
   ['target', 'Detections', 'detections'],
   ['grid', 'Findings', 'dashboard'],
   ['folder', 'Cases', 'cases'],
-  ['bars', 'Case Metrics', 'metrics'],
+  ['bars', 'Metrics', 'metrics'],
+  ['download', 'Exports', 'exports'],
   ['flow', 'Agents & workflows', 'workflows'],
   ['eye', 'Medic', 'medic'],
   ['sliders', 'Proposed calibrations', 'supervisory'],
@@ -145,7 +147,8 @@ export const TITLES: Record<ConsoleScreenKey, [string, string]> = {
   detections: ['Detection engineering', 'The inventory and what is broken in it'],
   home: ['Home', 'What needs a person'],
   cases: ['Cases', 'Manage investigation cases'],
-  metrics: ['Case Metrics', 'Real-time SOC performance analytics'],
+  metrics: ['Metrics', 'Cases, findings and scores over time, with the numbers behind every chart'],
+  exports: ['Exports', 'Findings, cases and evidence as CSV files, or copied into a spreadsheet'],
   workflows: ['Agents & workflows', 'How Vigil works a case. Workflows are the plays, agents do the work, skills are what agents know how to do, and tool permissions decide what they may change on their own.'],
   health: ['Health', 'Operational health — approvals waiting, recent workflow runs, probe scores'],
   medic: ['Medic', 'What Medic watches in this install, and the incidents it records'],
