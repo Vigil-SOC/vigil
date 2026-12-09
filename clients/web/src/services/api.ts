@@ -7,6 +7,7 @@ import type { operations } from './generated/schema'
 import { USER_ACTION_HEADER, justActed } from './userAction'
 import { endReasonOf, isMfaSetupRequired, reportMfaSetupRequired, reportSignInEnded } from './signInEnd'
 import { askStepUp, stepUpDetailOf } from './stepUp'
+import { exportCsvPath, exportParams, type ExportDataset, type ExportFilters } from './exportQuery'
 
 // Auth is cookie-based; withCredentials sends the HttpOnly cookies on every
 // request, including through the Vite dev proxy.
@@ -39,6 +40,47 @@ function readCookie(name: string): string | null {
 
 const MUTATING_METHODS = new Set(['post', 'put', 'patch', 'delete'])
 
+export const REQUEST_ID_HEADER = 'X-Request-Id'
+
+/** 32 hex characters, sent on every request so a reported error can be found in the logs. */
+function newRequestId(): string {
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/** The id the server answered with, else the one this request sent. */
+export function requestIdOf(error: unknown): string | null {
+  const e = error as {
+    response?: { headers?: Record<string, unknown> }
+    config?: { headers?: Record<string, unknown> }
+  }
+  const answered = e?.response?.headers?.[REQUEST_ID_HEADER.toLowerCase()]
+  if (typeof answered === 'string' && answered) return answered
+  const sent = e?.config?.headers?.[REQUEST_ID_HEADER]
+  return typeof sent === 'string' && sent ? sent : null
+}
+
+// A timeout, a network failure or a 5xx is the kind of error someone reports, so
+// its message and detail carry the start of the request id. A 4xx is the
+// person's to fix and reads as the server wrote it.
+function withReference<T>(error: T): T {
+  const e = error as {
+    message?: unknown
+    response?: { status?: number; data?: { detail?: unknown } }
+  }
+  const id = requestIdOf(error)
+  const status = e?.response?.status
+  if (!id || axios.isCancel(error) || (status !== undefined && status < 500)) return error
+  const reference = `(Reference: ${id.slice(0, 8)})`
+  if (typeof e.message === 'string' && !e.message.includes('Reference: ')) e.message = `${e.message} ${reference}`
+  const data = e.response?.data
+  if (data && typeof data.detail === 'string' && !data.detail.includes('Reference: ')) {
+    data.detail = `${data.detail} ${reference}`
+  }
+  return error
+}
+
 // Double-submit cookie: a cross-site attacker can't read the cookie, so it
 // can't forge a matching header.
 api.interceptors.request.use(
@@ -50,6 +92,7 @@ api.interceptors.request.use(
       }
     }
     if (justActed()) config.headers[USER_ACTION_HEADER] = '1'
+    config.headers[REQUEST_ID_HEADER] = newRequestId()
     return config
   },
   (error) => Promise.reject(error)
@@ -81,7 +124,7 @@ api.interceptors.response.use(
       originalRequest?.url?.startsWith('/auth/refresh')
 
     if (isAuthEndpoint) {
-      return Promise.reject(error)
+      return Promise.reject(withReference(error))
     }
 
     if (isMfaSetupRequired(error)) reportMfaSetupRequired()
@@ -114,7 +157,7 @@ api.interceptors.response.use(
       }
     }
 
-    return Promise.reject(error)
+    return Promise.reject(withReference(error))
   }
 )
 
@@ -128,6 +171,7 @@ export async function streamFetch(path: string, init: RequestInit = {}): Promise
     const csrf = readCookie('csrf_token')
     if (csrf) headers.set('X-CSRF-Token', csrf)
     if (justActed()) headers.set(USER_ACTION_HEADER, '1')
+    headers.set(REQUEST_ID_HEADER, newRequestId())
     return { ...init, headers, credentials: 'include' }
   }
   let res = await fetch(url, build())
@@ -193,12 +237,27 @@ export const approvalsApi = {
 /** how a findings read treats findings naming an analyst-excluded IP */
 export type ExclusionView = 'include' | 'hide' | 'only'
 
+/**
+ * A score floor for findings reads. `include_unscored` keeps findings no source
+ * scored (a SIEM or EDR alert), so a floor only ever hides scored findings.
+ */
+export interface ScoreFloor {
+  min_anomaly_score?: number
+  include_unscored?: boolean
+}
+
+/** The floor as query params: nothing when there is none, else the floor that keeps unscored findings. */
+export function scoreFloorParams(min?: number | null): ScoreFloor {
+  return typeof min === 'number' && Number.isFinite(min) ? { min_anomaly_score: min, include_unscored: true } : {}
+}
+
 export const findingsApi = {
   getAll: (params?: {
     severity?: string
     data_source?: string
     cluster_id?: number
     min_anomaly_score?: number
+    include_unscored?: boolean
     search?: string
     limit?: number
     exclusions?: ExclusionView
@@ -208,7 +267,7 @@ export const findingsApi = {
   
   getById: (id: string, signal?: AbortSignal) => api.get(`/findings/${id}`, { signal }),
   
-  getSummary: (params?: { exclusions?: ExclusionView }) =>
+  getSummary: (params?: { exclusions?: ExclusionView } & ScoreFloor) =>
     api.get('/findings/stats/summary', { params }),
   
   deleteAll: () => api.delete('/findings/all'),
@@ -1293,7 +1352,83 @@ export interface AgentAgreement {
   step_scores: Record<string, Record<string, StepScoreTally>>
 }
 
+export type AnalyticsRange = '24h' | '7d' | '30d' | '90d' | 'all'
+
+/** A range key, or a custom window: `from`/`to` (ISO) override the range. */
+export interface AnalyticsWindow {
+  range: AnalyticsRange
+  from?: string
+  to?: string
+}
+
+/** GET /analytics (core/reporting/analytics_service.py). Untyped on the server, typed here. */
+export interface AnalyticsPayload {
+  range: string
+  window_start: string
+  window_end: string
+  metrics: {
+    totalFindings: number
+    totalCases: number
+    avgResponseTime: number
+    falsePositiveRate: number
+    /** percent against the window before; 0 when that window had none */
+    findingsChange: number
+    casesChange: number
+    restrictedNotCounted?: number
+  }
+  timeSeriesData: { timestamp: string; findings: number; cases: number; alerts: number }[]
+  severityDistribution: { name: string; value: number; color?: string }[]
+  topSources: { name: string; count: number }[]
+  affectedEntities: {
+    entity: string
+    count: number
+    critical: number
+    high: number
+    medium: number
+    low: number
+    riskScore: number
+  }[]
+  /** 7 × 24 cells, Monday 0 … Sunday 6, hours in UTC */
+  attackHeatmap: { day: string; dayNum: number; hour: number; count: number; critical: number; high: number }[]
+  mitreTechniques: { techniqueId: string; techniqueName: string; tactic: string; count: number }[]
+}
+
+/** GET /analytics/scores (core/reporting/score_analytics.py). */
+export interface ScoreAnalytics {
+  range: string
+  window_start: string | null
+  window_end: string | null
+  data_source: string | null
+  total: number
+  scored: number
+  unscored: number
+  thresholds: number[]
+  histogram: { bin: number; lower: number; upper: number; count: number }[]
+  drift: { unit: string; points: { bucket: string | null; count: number; median: number | null; p99: number | null }[] }
+  alert_budget: { threshold: number; count: number; share: number | null }[]
+  sources: { data_source: string; total: number; scored: number; unscored: number; scored_share: number | null }[]
+}
+
+const windowParams = (window: AnalyticsWindow) => ({
+  ...(window.from ? { from: window.from } : {}),
+  ...(window.to ? { to: window.to } : {}),
+})
+
 export const analyticsApi = {
+  /** GET /analytics: findings volume, severity, sources, entities, weekday × hour and ATT&CK for a window. */
+  getAnalytics: (window: AnalyticsWindow, signal?: AbortSignal) =>
+    api.get<AnalyticsPayload>('/analytics', {
+      params: { time_range: window.range, ...windowParams(window) },
+      signal,
+    }),
+
+  /** GET /analytics/scores: anomaly-score distribution, drift and alert budget, any scoring source. */
+  getScoreAnalytics: (window: AnalyticsWindow, dataSource?: string | null, signal?: AbortSignal) =>
+    api.get<ScoreAnalytics>('/analytics/scores', {
+      params: { range: window.range, ...windowParams(window), ...(dataSource ? { data_source: dataSource } : {}) },
+      signal,
+    }),
+
   /** GET /analytics/agreement; the route returns an untyped dict, so the block is typed here. */
   getAgreement: (timeRange: '24h' | '7d' | '30d' | 'all' = '30d') =>
     api
@@ -1303,6 +1438,75 @@ export const analyticsApi = {
         by_workflow: res.data.by_workflow ?? [],
         step_scores: res.data.step_scores ?? {},
       })),
+}
+
+export type SourceProfileWindow = '24h' | '7d' | '30d' | '90d' | 'all'
+
+/** What the data the connected sources send can fill, by data presence over a window. */
+export interface SourceCapabilities {
+  anomaly_scores: boolean
+  host_entities: boolean
+  user_entities: boolean
+  ip_entities: boolean
+  mitre_techniques: boolean
+  flow_evidence: boolean
+  rule_detections: boolean
+}
+
+export interface SourceProfileSource {
+  data_source: string
+  findings: number
+  last_seen: string | null
+  /** share of its findings in the window with an anomaly score; null at zero findings */
+  scored_share: number | null
+  enabled: boolean
+}
+
+/** GET /v1/source-profile (core/findings/source_profile.py) */
+export interface SourceProfile {
+  window: SourceProfileWindow
+  window_start: string | null
+  window_end: string | null
+  sources: SourceProfileSource[]
+  capabilities: SourceCapabilities
+  has_any_source: boolean
+}
+
+export const sourceProfileApi = {
+  getSourceProfile: (window: SourceProfileWindow = '30d', signal?: AbortSignal) =>
+    api.get<SourceProfile>('/v1/source-profile', { params: { window }, signal }),
+}
+
+export type { ExportDataset, ExportFilters } from './exportQuery'
+
+/** GET /v1/exports/{dataset}/preview: a page of rows as cell text, full precision, no formula defusing. */
+export interface ExportPreview {
+  dataset: string
+  columns: string[]
+  rows: string[][]
+  start: number
+  returned: number
+  has_more: boolean
+}
+
+export const exportsApi = {
+  /** `rows` up to 10,000 from row `start`; a page over 50 rows is recorded as an export. */
+  getExportPreview: (
+    dataset: ExportDataset,
+    filters: ExportFilters,
+    page: { rows?: number; start?: number } = {},
+    signal?: AbortSignal,
+  ) =>
+    api.get<ExportPreview>(`/v1/exports/${dataset}/preview`, {
+      params: { ...exportParams(dataset, filters), rows: page.rows ?? 50, start: page.start ?? 0 },
+      signal,
+      // a 10,000-row page of a busy install can take longer than a screen read
+      timeout: 120_000,
+    }),
+
+  /** The streaming CSV's URL, for a plain link: the browser downloads it with no row cap. */
+  buildExportCsvUrl: (dataset: ExportDataset, filters: ExportFilters, options: { bom?: boolean } = {}) =>
+    `${basePath}/api${exportCsvPath(dataset, filters, options)}`,
 }
 
 export const storageApi = {
@@ -1338,7 +1542,7 @@ export const timelineApi = {
     severity?: string
     data_source?: string
     limit?: number
-  }) => api.get('/timeline/range', { params }),
+  } & ScoreFloor) => api.get('/timeline/range', { params }),
   
 }
 
@@ -2967,8 +3171,8 @@ export interface OverviewPayload {
 }
 
 export const overviewApi = {
-  get: (range: CountRange = '24h') =>
-    api.get<OverviewPayload>('/overview', { params: { range } }),
+  get: (range: CountRange = '24h', floor: ScoreFloor = {}) =>
+    api.get<OverviewPayload>('/overview', { params: { range, ...floor } }),
   alert: (findingId: string) =>
     api.get<OverviewFeedItem>(`/overview/alerts/${encodeURIComponent(findingId)}`),
 }
@@ -3105,7 +3309,7 @@ export interface TriagePayload {
   breakdown_info: { trust: string; weight: string; score: string; reason: string }
 }
 
-export interface TriageQuery {
+export interface TriageQuery extends ScoreFloor {
   kind?: string
   source?: string
   state?: string
@@ -3183,6 +3387,8 @@ export const authApi = {
    *  caller is signed out once this resolves. */
   changePassword: (body: Schema<'ChangePasswordRequest'>) =>
     api.post<{ message: string }>('/auth/change-password', body),
+  /** Records on the account that its person has seen the console tour, so a sign-in elsewhere skips it. */
+  markConsoleTourSeen: () => api.post<void>('/auth/me/console-tour-seen'),
 }
 
 // Confirm it's you: opens the window the privileged changes read.

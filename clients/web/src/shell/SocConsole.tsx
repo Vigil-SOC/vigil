@@ -5,7 +5,7 @@ import '../../../../docs/design/console/tokens/tokens.css'
 import '../styles.css'
 import './shell.css'
 import { useAuth } from '../contexts/AuthContext'
-import { approvalsApi, autonomyApi, casesApi, configApi, consoleApi, integrationHealthApi, mcpApi } from '../services/api'
+import { approvalsApi, authApi, autonomyApi, casesApi, configApi, consoleApi, integrationHealthApi, mcpApi } from '../services/api'
 import { Icon } from '../shared/icons'
 import { InfoTip } from '../shared/InfoTip'
 import { anyActs } from '../shared/autonomy'
@@ -13,6 +13,7 @@ import { PageHead } from '../shared/PageHead'
 import { OverlayHost } from '../shared/ui'
 import type { ConsoleScreenKey } from '../data/data'
 import { ExtensionProvider, useExtensions } from '../extensions/ExtensionProvider'
+import { SourceProfileProvider } from '../contexts/SourceProfileProvider'
 import ExtensionHost from '../extensions/ExtensionHost'
 import { useColorScheme } from '../contexts/ColorSchemeContext'
 import CaseDrawer from './CaseDrawer'
@@ -106,7 +107,9 @@ const setupTip = (left: number) =>
 export default function SocConsole() {
   return (
     <ExtensionProvider>
-      <SocConsoleInner />
+      <SourceProfileProvider>
+        <SocConsoleInner />
+      </SourceProfileProvider>
     </ExtensionProvider>
   )
 }
@@ -205,7 +208,16 @@ function SocConsoleInner() {
     () => (canTourHome ? ['nav', 'attention', 'ask'] : ['nav', 'ask']),
     [canTourHome],
   )
-  const [tourOn, setTourOn] = useState(() => !readConsoleTourSeen())
+  // Seen on this account (any browser) or in this browser: logout clears the
+  // browser's storage, so the account's flag is what keeps it from coming back.
+  const [tourOn, setTourOn] = useState(() => !readConsoleTourSeen() && user?.console_tour_seen !== true)
+  // A browser that saw it before the account kept the flag carries it up once.
+  const tourSeenHere = useRef(readConsoleTourSeen())
+  useEffect(() => {
+    if (!user || user.console_tour_seen !== false || !tourSeenHere.current) return
+    tourSeenHere.current = false
+    void authApi.markConsoleTourSeen().catch(() => {})
+  }, [user])
   const [tourIndex, setTourIndex] = useState(0)
   const [demoOn, setDemoOn] = useState(false)
   // the stored choice yields to a narrow window and to the open dock, without being rewritten
@@ -291,6 +303,8 @@ function SocConsoleInner() {
   const dismissTour = useCallback(() => {
     markConsoleTourSeen()
     setTourOn(false)
+    // best effort: this browser's flag already holds it if the account write fails
+    void authApi.markConsoleTourSeen().catch(() => {})
   }, [])
 
   useEffect(() => {

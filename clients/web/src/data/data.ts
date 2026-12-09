@@ -1,5 +1,6 @@
 import type { TerminalState } from '../shared/findingState'
 import type { IconName } from '../shared/icons'
+import type { SourceCapabilities } from '../services/api'
 
 export type ConsoleScreenKey =
   | 'overview'
@@ -21,6 +22,8 @@ export type ConsoleScreenKey =
 export interface NavGate {
   /** an integration id, matched against the enabled-integrations list */
   integration?: string
+  /** a source-profile capability: the item shows only when the connected sources' data has it */
+  capability?: keyof SourceCapabilities
 }
 
 /** Nothing is gated today. */

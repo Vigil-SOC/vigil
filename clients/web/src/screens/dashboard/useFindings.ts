@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
-import { casesApi, findingsApi, type ExclusionView } from '../../services/api'
+import { casesApi, findingsApi, scoreFloorParams, type ExclusionView } from '../../services/api'
+import { pollWhileVisible } from '../../utils/pollWhileVisible'
 import { mapApiFinding, type ApiFinding } from '../../data/mappers'
 import type { Finding } from '../../data/data'
 import type { Phase } from '../cases/useCases'
 
 export type { Phase } from '../cases/useCases'
 
-/** polls in the background, so new findings appear live. Findings naming an
- *  analyst-excluded IP are hidden unless the view asks for them. */
-export function useFindings(exclusions: ExclusionView = 'hide') {
+/** polls in the background while the tab is visible, so new findings appear live.
+ *  Findings naming an analyst-excluded IP are hidden unless the view asks for them.
+ *  `minScore` hides scored findings below it; findings no source scored stay. */
+export function useFindings(exclusions: ExclusionView = 'hide', minScore: number | null = null) {
   const [rows, setRows] = useState<Finding[]>([])
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
@@ -25,7 +27,7 @@ export function useFindings(exclusions: ExclusionView = 'hide') {
         setError(null)
       }
       findingsApi
-        .getAll({ limit: 1000, exclusions })
+        .getAll({ limit: 1000, exclusions, ...scoreFloorParams(minScore) })
         .then((res) => {
           if (cancelled) return
           const list = (res.data?.findings || []) as ApiFinding[]
@@ -41,12 +43,12 @@ export function useFindings(exclusions: ExclusionView = 'hide') {
     }
 
     fetchFindings(false)
-    const id = setInterval(() => fetchFindings(true), 10_000)
+    const stop = pollWhileVisible(() => fetchFindings(true), 10_000)
     return () => {
       cancelled = true
-      clearInterval(id)
+      stop()
     }
-  }, [reloadKey, exclusions])
+  }, [reloadKey, exclusions, minScore])
 
   return { rows, phase, error, reload }
 }
@@ -67,8 +69,9 @@ interface FindingsSummary {
   by_severity?: Record<string, number>
 }
 
-/** the summary endpoints, so these are true totals and not the capped list */
-export function useDashboardKpis() {
+/** the summary endpoints, so these are true totals and not the capped list.
+ *  `minScore` counts as the list does: scored findings below it are left out. */
+export function useDashboardKpis(minScore: number | null = null) {
   const [kpis, setKpis] = useState<DashKpis | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')
   const [reloadKey, setReloadKey] = useState(0)
@@ -80,7 +83,7 @@ export function useDashboardKpis() {
     const fetchKpis = (silent: boolean) => {
       if (!silent) setPhase('loading')
       // excluded findings are not counted: the KPIs describe the queue
-      Promise.all([findingsApi.getSummary({ exclusions: 'hide' }), casesApi.getSummary()])
+      Promise.all([findingsApi.getSummary({ exclusions: 'hide', ...scoreFloorParams(minScore) }), casesApi.getSummary()])
         .then(([fRes, cRes]) => {
           if (cancelled) return
           const f = (fRes.data || {}) as FindingsSummary
@@ -103,12 +106,12 @@ export function useDashboardKpis() {
     }
 
     fetchKpis(false)
-    const id = setInterval(() => fetchKpis(true), 10_000)
+    const stop = pollWhileVisible(() => fetchKpis(true), 10_000)
     return () => {
       cancelled = true
-      clearInterval(id)
+      stop()
     }
-  }, [reloadKey])
+  }, [reloadKey, minScore])
 
   return { kpis, phase, reload }
 }

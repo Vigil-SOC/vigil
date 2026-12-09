@@ -6,6 +6,7 @@ import AgentCards from './AgentCards'
 import AlertRail, { SevMark } from './AlertRail'
 import { clock } from './clock'
 import FlowDiagram from './FlowDiagram'
+import { pollWhileVisible } from '../../utils/pollWhileVisible'
 import { IntakeBanners } from '../../shared/AutoOpsOffBanner'
 import { useAutoOpsOff } from '../../shared/useAutoOpsOff'
 import { LevelBadge } from '../../shared/LevelBadge'
@@ -170,8 +171,7 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
       return
     }
     load()
-    const id = setInterval(load, POLL_MS)
-    return () => clearInterval(id)
+    return pollWhileVisible(load, POLL_MS)
   }, [load, paused, range])
 
   // The rail scrolls on its own, so the screen takes the full-height view.
