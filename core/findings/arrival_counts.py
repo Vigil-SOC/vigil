@@ -10,12 +10,40 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from typing import Optional
 
-from sqlalchemy import func, or_
+from sqlalchemy import String, func, literal, or_
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.functions import FunctionElement
 
 from core.memory.source_tier import NOT_EVIDENCE_SOURCES
 from core.storage.connection import get_db_manager
 from core.storage.models import FederationSource, Finding
 from core.time import utcnow
+
+# Exact set of characters Python's ``str.strip()`` removes, so live SQL and
+# Python/demo checks agree on every Unicode whitespace character (including
+# form feed, vertical tab, and non-breaking space).
+_PYTHON_WHITESPACE = "".join(
+    chr(code) for code in range(0x110000) if chr(code).isspace()
+)
+
+
+class _TrimPythonWhitespace(FunctionElement):
+    type = String()
+    inherit_cache = True
+
+
+@compiles(_TrimPythonWhitespace, "postgresql")
+def _compile_trim_pg(element, compiler, **kw):
+    col = compiler.process(list(element.clauses)[0], **kw)
+    chars = compiler.process(literal(_PYTHON_WHITESPACE), **kw)
+    return f"btrim({col}, {chars})"
+
+
+@compiles(_TrimPythonWhitespace)
+def _compile_trim_default(element, compiler, **kw):
+    col = compiler.process(list(element.clauses)[0], **kw)
+    chars = compiler.process(literal(_PYTHON_WHITESPACE), **kw)
+    return f"trim({col}, {chars})"
 
 
 def is_not_evidence_source(name: object) -> bool:
@@ -25,15 +53,7 @@ def is_not_evidence_source(name: object) -> bool:
 
 def is_evidence_source_column(column):
     """SQL predicate matching rows whose source column is not a non-evidence name."""
-    # SQL-standard 1-arg TRIM + LOWER works across PostgreSQL and SQLite; strip
-    # ASCII whitespace characters via nested replace/trim only if needed.
-    normalized = func.lower(
-        func.trim(
-            func.replace(
-                func.replace(func.replace(column, "\t", " "), "\n", " "), "\r", " "
-            )
-        )
-    )
+    normalized = func.lower(_TrimPythonWhitespace(column))
     return or_(column.is_(None), ~normalized.in_(NOT_EVIDENCE_SOURCES))
 
 
