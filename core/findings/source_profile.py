@@ -50,7 +50,7 @@ CAPABILITIES = (
 # entity_context keys that name each kind of entity. Ingest paths differ in
 # spelling, so each capability reads every spelling the readers already accept.
 HOST_KEYS = ("hostnames", "hostname", "host", "src_host", "dst_host", "device")
-USER_KEYS = ("usernames", "username", "user", "user_id", "account")
+USER_KEYS = ("usernames", "users", "username", "user", "user_id", "account")
 IP_KEYS = ("src_ip", "dst_ip", "dest_ip", "ip_address", "src_ips", "dst_ips")
 # A finding a detection rule raised names it (core.detections.inventory.catalog).
 RULE_KEYS = ("detection_rule", "rule_id", "rule_name", "rule", "search_name")
@@ -241,6 +241,21 @@ def any_scored_finding() -> bool:
         )
 
 
+def any_source_evidence() -> bool:
+    """Whether any finding from an evidence source has exportable evidence, ever."""
+    with get_db_manager().session_scope() as session:
+        return (
+            session.query(Finding.finding_id)
+            .filter(
+                Finding.data_source.notin_(sorted(NOT_EVIDENCE_SOURCES)),
+                _exportable_evidence(),
+            )
+            .limit(1)
+            .first()
+            is not None
+        )
+
+
 def _sends_findings(integration_id: str) -> bool:
     from core.integrations._base.descriptor import get_descriptor
 
@@ -284,9 +299,10 @@ def build_profile(
     any_finding: bool,
     bounds: Optional[tuple[datetime, datetime]] = None,
     scored_ever: bool = False,
+    evidence_ever: bool = False,
 ) -> dict:
     """The response from per-source rows; pure, so every install shape is testable.
-    ``scored_ever``: an evidence finding carries a score, in the window or not."""
+    ``scored_ever`` and ``evidence_ever`` cover history outside the window."""
     enabled = {name for name in enabled if is_evidence_source(name)}
     by_name = {
         row["data_source"]: row
@@ -295,6 +311,7 @@ def build_profile(
     }
     capabilities = {name: False for name in CAPABILITIES}
     capabilities["anomaly_scores"] = scored_ever
+    capabilities["source_evidence"] = evidence_ever
     sources = []
     for name in sorted(set(by_name) | enabled):
         row = by_name.get(name) or {}
@@ -338,9 +355,17 @@ def source_profile(
         rows = rows_from_findings(findings, bounds)
         everything = rows_from_findings(findings)
         scored_ever = any(row["scored"] for row in everything)
-        return build_profile(window, rows, set(), bool(everything), bounds, scored_ever)
+        evidence_ever = any(row["source_evidence"] for row in everything)
+        return build_profile(
+            window, rows, set(), bool(everything), bounds, scored_ever, evidence_ever
+        )
     rows = source_rows(bounds)
     enabled = enabled_sources()
     any_finding = bool(rows) or bool(enabled) or any_evidence_finding()
     scored_ever = any(row.get("scored") for row in rows) or any_scored_finding()
-    return build_profile(window, rows, enabled, any_finding, bounds, scored_ever)
+    evidence_ever = (
+        any(row.get("source_evidence") for row in rows) or any_source_evidence()
+    )
+    return build_profile(
+        window, rows, enabled, any_finding, bounds, scored_ever, evidence_ever
+    )

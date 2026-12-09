@@ -1494,11 +1494,18 @@ export const exportsApi = {
   getExportPreview: (
     dataset: ExportDataset,
     filters: ExportFilters,
-    page: { rows?: number; start?: number } = {},
+    page: { rows?: number; start?: number; columns?: string[] } = {},
     signal?: AbortSignal,
   ) =>
     api.get<ExportPreview>(`/v1/exports/${dataset}/preview`, {
-      params: { ...exportParams(dataset, filters), rows: page.rows ?? 50, start: page.start ?? 0 },
+      params: {
+        ...exportParams(dataset, filters),
+        rows: page.rows ?? 50,
+        start: page.start ?? 0,
+        ...(dataset === 'evidence' && page.columns?.length
+          ? { columns: page.columns.join(',') }
+          : {}),
+      },
       signal,
       // a 10,000-row page of a busy install can take longer than a screen read
       timeout: 120_000,

@@ -37,6 +37,9 @@ export default function CopyForExcelPanel({
   // the page in flight; a newer load or a change of query cancels it, so a late
   // answer never lands on another selection
   const inFlight = useRef<AbortController | null>(null)
+  // fixed column list from page 1 so later evidence pages stay aligned under
+  // the header already pasted into Excel
+  const sessionColumns = useRef<string[] | null>(null)
   const cancel = () => {
     inFlight.current?.abort()
     inFlight.current = null
@@ -46,6 +49,7 @@ export default function CopyForExcelPanel({
   // new filters or a new page size start again at the first rows
   useEffect(() => {
     cancel()
+    sessionColumns.current = null
     setLoading(false)
     setPage(null)
     setError(null)
@@ -55,15 +59,23 @@ export default function CopyForExcelPanel({
   const load = (start: number) => {
     if (blocked) return
     cancel()
+    if (start === 0) sessionColumns.current = null
     const controller = new AbortController()
     inFlight.current = controller
     setLoading(true)
     setError(null)
     setStatus({ kind: 'idle' })
+    const columns =
+      start > 0 && dataset.id === 'evidence' && sessionColumns.current?.length
+        ? sessionColumns.current
+        : undefined
     exportsApi
-      .getExportPreview(dataset.id, filters, { rows: size, start }, controller.signal)
+      .getExportPreview(dataset.id, filters, { rows: size, start, columns }, controller.signal)
       .then((res) => {
-        if (!controller.signal.aborted) setPage(res.data)
+        if (!controller.signal.aborted) {
+          if (start === 0) sessionColumns.current = res.data.columns
+          setPage(res.data)
+        }
       })
       .catch((e) => {
         if (!controller.signal.aborted) setError(errorText(e, 'The rows did not load.'))

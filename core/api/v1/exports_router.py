@@ -300,13 +300,18 @@ def preview_evidence(
     filters: FindingFilters = Depends(finding_filters),
     rows: int = _ROWS,
     start: int = _START,
+    columns: Optional[str] = Query(
+        None,
+        description="Comma-separated column list from page 1 to keep fixed across pages.",
+    ),
     user: User = Depends(_FINDINGS_READ),
 ):
+    fixed_columns = [c for c in columns.split(",") if c] if columns else None
     return _preview(
         "evidence",
         user,
         filters,
-        lambda: evidence_preview_table(filters, start, rows),
+        lambda: evidence_preview_table(filters, start, rows, fixed_columns),
         start,
         rows,
     )

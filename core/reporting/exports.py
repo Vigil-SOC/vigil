@@ -582,11 +582,23 @@ def evidence_table(filters: FindingFilters) -> Table:
     return Table(columns, rows)
 
 
-def evidence_preview_table(filters: FindingFilters, start: int, rows: int) -> Table:
-    """The records ``start`` … ``start + rows`` (one more, for ``has_more``),
-    under the whole export's columns: every page has the same columns in the
-    same order, so pages pasted one under another line up whatever kinds of
-    evidence each page holds."""
+def evidence_preview_table(
+    filters: FindingFilters,
+    start: int,
+    rows: int,
+    columns: Optional[List[str]] = None,
+) -> Table:
+    """The records ``start`` … ``start + rows`` (one more, for ``has_more``).
+    When ``columns`` is given (from page 1 of a Copy-for-Excel session), every
+    row is projected onto that exact fixed header so later pages stay aligned
+    even if new evidence kinds arrive between requests."""
+    if columns:
+        fixed = list(columns)
+        projected = (
+            evidence_row(item, fixed)
+            for item in _evidence_items(fetch_evidence(filters))
+        )
+        return Table(fixed, itertools.islice(projected, start, start + rows + 1))
     table = evidence_table(filters)
     return Table(table.columns, itertools.islice(table.rows, start, start + rows + 1))
 

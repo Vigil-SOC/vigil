@@ -422,11 +422,12 @@ def get_affected_entities(
     kind = sql_case(
         *((field.c.key == key, literal(type_)) for key, type_ in _ENTITY_TYPES.items())
     )
+    trimmed = func.nullif(func.btrim(item.c.value), "")
     rows = (
         db.query(
             Finding.severity,
             kind,
-            item.c.value,
+            trimmed,
             func.count(func.distinct(Finding.finding_id)),
         )
         .select_from(Finding)
@@ -436,8 +437,10 @@ def get_affected_entities(
             Finding.created_at.between(start_time, end_time),
             _NOT_PROBE,
             field.c.key.in_(sorted(_ENTITY_TYPES)),
+            trimmed.isnot(None),
+            trimmed != "null",
         )
-        .group_by(Finding.severity, kind, item.c.value)
+        .group_by(Finding.severity, kind, trimmed)
         .all()
     )
     return rank_entities(rows, limit)
