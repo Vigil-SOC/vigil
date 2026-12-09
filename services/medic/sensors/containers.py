@@ -176,6 +176,7 @@ class Containers:
     _restart_epochs: dict[str, tuple[int, int]] = field(
         default_factory=dict, repr=False
     )
+    _epochs_dirty: bool = field(default=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.state_path is None:
@@ -200,6 +201,7 @@ class Containers:
 
     def _save_epochs(self) -> None:
         if self.state_path is None:
+            self._epochs_dirty = False
             return
         payload = json.dumps(
             {cid: [cnt, gen] for cid, (cnt, gen) in self._restart_epochs.items()},
@@ -210,8 +212,9 @@ class Containers:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             tmp.write_text(payload, encoding="utf-8")
             os.replace(tmp, self.state_path)
+            self._epochs_dirty = False
         except OSError:
-            pass
+            self._epochs_dirty = True
 
     async def collect(self, ctx: SensorContext) -> Sequence[Reading]:
         limit = httpx.Timeout(self.timeout_s * 0.8)
@@ -239,11 +242,10 @@ class Containers:
                 tags.append(tag)
                 failed = failed or inspect_failed
             seen_ids = {cid for row in rows if isinstance((cid := row.get("Id")), str)}
-            pruned = False
             for stale in [cid for cid in self._restart_epochs if cid not in seen_ids]:
                 del self._restart_epochs[stale]
-                pruned = True
-            if pruned:
+                self._epochs_dirty = True
+            if self._epochs_dirty:
                 self._save_epochs()
             # A partial inspect must not publish a tag from the containers that
             # answered: that would look like a version change.
@@ -329,23 +331,22 @@ class Containers:
 
     def _epoch(self, cid: str, count: int | None) -> str:
         prev = self._restart_epochs.get(cid)
-        changed = False
         if count is None:
             gen = prev[1] if prev is not None else 0
         elif prev is None:
             gen = 0
             self._restart_epochs[cid] = (count, gen)
-            changed = True
+            self._epochs_dirty = True
         elif count < prev[0]:
             gen = prev[1] + 1
             self._restart_epochs[cid] = (count, gen)
-            changed = True
+            self._epochs_dirty = True
         else:
             gen = prev[1]
             if count != prev[0]:
                 self._restart_epochs[cid] = (count, gen)
-                changed = True
-        if changed:
+                self._epochs_dirty = True
+        if self._epochs_dirty:
             self._save_epochs()
         return f"container:{cid[:12]}" if gen == 0 else f"container:{cid[:12]}:{gen}"
 
