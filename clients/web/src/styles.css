@@ -1268,12 +1268,19 @@
    .hbar .hb-top {
       display: flex;
       justify-content: space-between;
+      gap: 10px;
       font-size: 12.5px;
       margin-bottom: 6px;
       color: var(--tx-2);
    }
 
+   .hbar .hb-top>span:first-child {
+      min-width: 0;
+      overflow-wrap: anywhere;
+   }
+
    .hbar .hb-top .v {
+      text-align: right;
       font-family: var(--mono);
       color: var(--tx);
    }
@@ -8961,4 +8968,27 @@
    display: grid;
    grid-template-columns: 1fr 1fr;
    gap: 10px;
+}
+
+/* Metrics › Findings, reflow tier (.main under 700px): the chart grids stack in one
+   column and the headline numbers take two (!important: the columns are utilities
+   or inline). Unlayered, so it wins over the layered utilities. */
+@container main (max-width: 699px) {
+   .fm-stack {
+      grid-template-columns: minmax(0, 1fr) !important;
+   }
+
+   .fm-kpis {
+      grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+   }
+}
+
+/* a heatmap cell in keyboard focus (Heatmap is an ARIA grid) */
+.heat-cell {
+   outline: none;
+}
+
+.heat-cell:focus-visible {
+   outline: 2px solid var(--tx);
+   outline-offset: 1px;
 }

@@ -19,7 +19,9 @@ from core.auth.permissions import CaseReader, case_read_clause
 from core.cases.closure import closed_by_person, closure_says_real
 from core.config import get_settings
 from core.llm.providers.registry import get_registry, infer_provider_type
+from core.memory.source_tier import NOT_EVIDENCE_SOURCES
 from core.storage.call_bodies import BODY_RETENTION_DAYS
+from core.storage.ip_address import FINDING_IP_KEYS
 from core.storage.models import (
     Case,
     CaseClosureInfo,
@@ -31,26 +33,64 @@ from core.threat_intel.mitre_lookup import get_time_range, resolve_technique
 
 logger = logging.getLogger(__name__)
 
-# Known-answer probes (#923) are the daemon testing itself, not activity in the
-# estate: out of the headline totals, the trend buckets and the severity,
-# entity and heatmap breakdowns, so those add up to the total. Left in the
-# per-source breakdown, so they stay visible there as what they are.
-_NOT_PROBE = Finding.data_source != "probe"
+# Every character Python's str.isspace() matches (all below U+3001), so btrim
+# in SQL removes what str.strip() does (a tab, a no-break space), not only the
+# ASCII space.
+_PYTHON_WHITESPACE = "".join(c for c in map(chr, range(0x3001)) if c.isspace())
 
-_ENTITY_KEYS = (
-    "hostname",
-    "host",
-    "device",
-    "src_ip",
-    "dst_ip",
-    "dest_ip",
-    "ip_address",
-    "src_host",
-    "dst_host",
-    "username",
-    "user",
-    "user_id",
-    "account",
+
+def _strip(value):
+    """``value.strip()`` in SQL."""
+    return func.btrim(value, _PYTHON_WHITESPACE)
+
+
+def _folded(value):
+    """``value.strip().lower()`` in SQL."""
+    return func.lower(_strip(value))
+
+
+# Sources and severities as the ingest paths spell them can differ in case and
+# surrounding space (" SPLUNK ", "High"); every read below folds them first, so
+# one source or severity is one row.
+_SOURCE = _folded(Finding.data_source)
+_SEVERITY = _folded(Finding.severity)
+
+# Known-answer probes (#923) and the other sources that observe Vigil itself,
+# not the estate: out of the headline totals, the trend buckets and the
+# severity, source, entity, heatmap and technique breakdowns, so those add up
+# to the total.
+_EVIDENCE_ONLY = _SOURCE.notin_(sorted(NOT_EVIDENCE_SOURCES))
+
+# Each kind of entity, by every entity_context key the ingest paths spell it
+# with, scalar or list. The address keys are the ones findings.ip_addresses
+# reads.
+ENTITY_TYPES = {
+    **dict.fromkeys(
+        ("hostnames", "hostname", "host", "src_host", "dst_host", "device"), "host"
+    ),
+    **dict.fromkeys(FINDING_IP_KEYS, "ip"),
+    **dict.fromkeys(
+        ("usernames", "users", "username", "user", "user_id", "account"), "user"
+    ),
+}
+
+SEVERITY_COLORS = {
+    "critical": "#d32f2f",
+    "high": "#f57c00",
+    "medium": "#fbc02d",
+    "low": "#388e3c",
+    "informational": "#757575",
+}
+
+# The metrics that count cases, None for a caller without cases.read.
+CASE_METRICS = (
+    "totalCases",
+    "avgResponseTime",
+    "falsePositiveRate",
+    "casesChange",
+    "responseTimeChange",
+    "falsePositiveChange",
+    "restrictedNotCounted",
 )
 
 
@@ -71,6 +111,56 @@ def collect_insights_inputs(
     return metrics, time_series
 
 
+def _percent_change(now: float, before: float) -> float:
+    return round(((now - before) / before * 100) if before > 0 else 0, 1)
+
+
+def _findings_in(db: Session, start_time: datetime, end_time: datetime) -> int:
+    return (
+        db.query(func.count(Finding.finding_id))
+        .filter(Finding.created_at.between(start_time, end_time), _EVIDENCE_ONLY)
+        .scalar()
+        or 0
+    )
+
+
+def _case_period(
+    db: Session, start_time: datetime, end_time: datetime, readable
+) -> Tuple[int, float, float]:
+    """Cases created in the window: how many, the mean minutes to first
+    analyst interaction, and the false-positive percent of those closed."""
+    in_window = (Case.created_at.between(start_time, end_time), readable)
+    total = db.query(func.count(Case.case_id)).filter(*in_window).scalar() or 0
+    # float(): SQL AVG() returns Decimal, and subtracting a float from a Decimal
+    # (the previous period has data, the current one none) raises TypeError.
+    response = float(
+        round(
+            db.query(
+                func.avg(func.extract("epoch", Case.updated_at - Case.created_at) / 60)
+            )
+            .filter(*in_window, Case.status != "new")
+            .scalar()
+            or 0,
+            1,
+        )
+    )
+    closed = (
+        db.query(func.count(Case.case_id))
+        .filter(*in_window, Case.status == "closed")
+        .scalar()
+        or 0
+    )
+    false_positives = (
+        db.query(func.count(CaseClosureInfo.case_id))
+        .join(Case, Case.case_id == CaseClosureInfo.case_id)
+        .filter(*in_window, CaseClosureInfo.closure_category == "false_positive")
+        .scalar()
+        or 0
+    )
+    rate = round((false_positives / closed * 100) if closed > 0 else 0, 1)
+    return total, response, rate
+
+
 def calculate_metrics(
     db: Session,
     start_time: datetime,
@@ -78,192 +168,38 @@ def calculate_metrics(
     prev_start: datetime,
     prev_end: datetime,
     readable=None,
+    *,
+    cases: bool = True,
 ) -> Dict[str, Any]:
     """Calculate key SOC metrics and their period-over-period changes.
 
     Cases are those ``readable`` (the caller's read rule by default) admits;
     ``restrictedNotCounted`` is how many it left out, over every case (#4356).
+    With ``cases`` False no case is read and each of ``CASE_METRICS`` is None.
     """
-    readable = case_read_clause() if readable is None else readable
-
-    # Current period metrics
-    total_findings = (
-        db.query(func.count(Finding.finding_id))
-        .filter(Finding.created_at.between(start_time, end_time), _NOT_PROBE)
-        .scalar()
-        or 0
-    )
-
-    total_cases = (
-        db.query(func.count(Case.case_id))
-        .filter(Case.created_at.between(start_time, end_time), readable)
-        .scalar()
-        or 0
-    )
-
-    # Get average response time (time from case creation to first analyst interaction)
-    avg_response_time_result = (
-        db.query(
-            func.avg(func.extract("epoch", Case.updated_at - Case.created_at) / 60)
-        )
-        .filter(
-            and_(
-                Case.created_at.between(start_time, end_time),
-                Case.status != "new",
-                readable,
-            )
-        )
-        .scalar()
-    )
-
-    avg_response_time = float(round(avg_response_time_result or 0, 1))
-
-    # Calculate false positive rate
-    total_closed = (
-        db.query(func.count(Case.case_id))
-        .filter(
-            and_(
-                Case.created_at.between(start_time, end_time),
-                Case.status == "closed",
-                readable,
-            )
-        )
-        .scalar()
-        or 0
-    )
-
-    false_positives = (
-        db.query(func.count(CaseClosureInfo.case_id))
-        .join(Case, Case.case_id == CaseClosureInfo.case_id)
-        .filter(
-            and_(
-                Case.created_at.between(start_time, end_time),
-                CaseClosureInfo.closure_category == "false_positive",
-                readable,
-            )
-        )
-        .scalar()
-        or 0
-    )
-
-    false_positive_rate = round(
-        (false_positives / total_closed * 100) if total_closed > 0 else 0, 1
-    )
-
-    # Previous period metrics for comparison
-    prev_total_findings = (
-        db.query(func.count(Finding.finding_id))
-        .filter(Finding.created_at.between(prev_start, prev_end), _NOT_PROBE)
-        .scalar()
-        or 0
-    )
-
-    prev_total_cases = (
-        db.query(func.count(Case.case_id))
-        .filter(Case.created_at.between(prev_start, prev_end), readable)
-        .scalar()
-        or 0
-    )
-
-    prev_avg_response_time_result = (
-        db.query(
-            func.avg(func.extract("epoch", Case.updated_at - Case.created_at) / 60)
-        )
-        .filter(
-            and_(
-                Case.created_at.between(prev_start, prev_end),
-                Case.status != "new",
-                readable,
-            )
-        )
-        .scalar()
-    )
-
-    # float() to match avg_response_time above — SQL AVG() returns Decimal, and
-    # subtracting a float from a Decimal (when the previous period has data but
-    # the current one doesn't) raises TypeError. This is why 7d 500s while 30d,
-    # whose previous window is usually empty, short-circuits the subtraction.
-    prev_avg_response_time = float(round(prev_avg_response_time_result or 0, 1))
-
-    prev_total_closed = (
-        db.query(func.count(Case.case_id))
-        .filter(
-            and_(
-                Case.created_at.between(prev_start, prev_end),
-                Case.status == "closed",
-                readable,
-            )
-        )
-        .scalar()
-        or 0
-    )
-
-    prev_false_positives = (
-        db.query(func.count(CaseClosureInfo.case_id))
-        .join(Case, Case.case_id == CaseClosureInfo.case_id)
-        .filter(
-            and_(
-                Case.created_at.between(prev_start, prev_end),
-                CaseClosureInfo.closure_category == "false_positive",
-                readable,
-            )
-        )
-        .scalar()
-        or 0
-    )
-
-    prev_false_positive_rate = round(
-        (
-            (prev_false_positives / prev_total_closed * 100)
-            if prev_total_closed > 0
-            else 0
-        ),
-        1,
-    )
-
-    # Calculate percentage changes
-    findings_change = round(
-        (
-            ((total_findings - prev_total_findings) / prev_total_findings * 100)
-            if prev_total_findings > 0
-            else 0
-        ),
-        1,
-    )
-
-    cases_change = round(
-        (
-            ((total_cases - prev_total_cases) / prev_total_cases * 100)
-            if prev_total_cases > 0
-            else 0
-        ),
-        1,
-    )
-
-    response_time_change = round(
-        (
-            (
-                (avg_response_time - prev_avg_response_time)
-                / prev_avg_response_time
-                * 100
-            )
-            if prev_avg_response_time > 0
-            else 0
-        ),
-        1,
-    )
-
-    false_positive_change = round(false_positive_rate - prev_false_positive_rate, 1)
-
-    return {
+    total_findings = _findings_in(db, start_time, end_time)
+    metrics: Dict[str, Any] = {
         "totalFindings": total_findings,
+        "findingsChange": _percent_change(
+            total_findings, _findings_in(db, prev_start, prev_end)
+        ),
+    }
+    if not cases:
+        return {**metrics, **dict.fromkeys(CASE_METRICS)}
+
+    readable = case_read_clause() if readable is None else readable
+    total_cases, response, fp_rate = _case_period(db, start_time, end_time, readable)
+    prev_cases, prev_response, prev_fp_rate = _case_period(
+        db, prev_start, prev_end, readable
+    )
+    return {
+        **metrics,
         "totalCases": total_cases,
-        "avgResponseTime": avg_response_time,
-        "falsePositiveRate": false_positive_rate,
-        "findingsChange": findings_change,
-        "casesChange": cases_change,
-        "responseTimeChange": response_time_change,
-        "falsePositiveChange": false_positive_change,
+        "avgResponseTime": response,
+        "falsePositiveRate": fp_rate,
+        "casesChange": _percent_change(total_cases, prev_cases),
+        "responseTimeChange": _percent_change(response, prev_response),
+        "falsePositiveChange": round(fp_rate - prev_fp_rate, 1),
         "restrictedNotCounted": db.query(func.count(Case.case_id))
         .filter(~readable)
         .scalar()
@@ -280,9 +216,12 @@ def get_time_series_data(
     end_time: datetime,
     time_range: str,
     readable=None,
+    *,
+    cases: bool = True,
 ) -> List[Dict[str, Any]]:
     """Get time series data for findings, cases (those ``readable`` admits, the
-    caller's read rule by default), and alerts."""
+    caller's read rule by default; None each with ``cases`` False), and alerts.
+    Each bucket runs from ``timestamp`` to ``end``, the next bucket's start."""
     readable = case_read_clause() if readable is None else readable
     bucket_count = _BUCKET_COUNTS.get(time_range, 30)
     window = end_time - start_time
@@ -295,16 +234,22 @@ def get_time_series_data(
 
         findings_count = (
             db.query(func.count(Finding.finding_id))
-            .filter(Finding.created_at.between(current_time, bucket_end), _NOT_PROBE)
+            .filter(
+                Finding.created_at.between(current_time, bucket_end), _EVIDENCE_ONLY
+            )
             .scalar()
             or 0
         )
 
         cases_count = (
-            db.query(func.count(Case.case_id))
-            .filter(Case.created_at.between(current_time, bucket_end), readable)
-            .scalar()
-            or 0
+            (
+                db.query(func.count(Case.case_id))
+                .filter(Case.created_at.between(current_time, bucket_end), readable)
+                .scalar()
+                or 0
+            )
+            if cases
+            else None
         )
 
         # Alerts are high/critical severity findings
@@ -313,8 +258,8 @@ def get_time_series_data(
             .filter(
                 and_(
                     Finding.created_at.between(current_time, bucket_end),
-                    Finding.severity.in_(["high", "critical"]),
-                    _NOT_PROBE,
+                    _SEVERITY.in_(["high", "critical"]),
+                    _EVIDENCE_ONLY,
                 )
             )
             .scalar()
@@ -324,6 +269,7 @@ def get_time_series_data(
         time_series.append(
             {
                 "timestamp": current_time.isoformat(),
+                "end": bucket_end.isoformat(),
                 "findings": findings_count,
                 "cases": cases_count,
                 "alerts": alerts_count,
@@ -338,43 +284,38 @@ def get_time_series_data(
 def get_severity_distribution(
     db: Session, start_time: datetime, end_time: datetime
 ) -> List[Dict[str, Any]]:
-    """Get distribution of findings by severity."""
-
-    severity_colors = {
-        "critical": "#d32f2f",
-        "high": "#f57c00",
-        "medium": "#fbc02d",
-        "low": "#388e3c",
-        "informational": "#757575",
-    }
-
-    severity_counts = (
-        db.query(Finding.severity, func.count(Finding.finding_id).label("count"))
-        .filter(Finding.created_at.between(start_time, end_time), _NOT_PROBE)
-        .group_by(Finding.severity)
+    """Get distribution of findings by severity, case and space folded."""
+    severity = func.nullif(_SEVERITY, "")
+    return severity_rows(
+        db.query(severity, func.count(Finding.finding_id))
+        .filter(Finding.created_at.between(start_time, end_time), _EVIDENCE_ONLY)
+        .group_by(severity)
         .all()
     )
 
+
+def severity_rows(counts: Iterable[Tuple[Optional[str], int]]) -> List[Dict[str, Any]]:
+    """The severity distribution from (folded severity or None, count) rows."""
     return [
         {
             "name": severity.capitalize() if severity else "Unknown",
             "value": count,
-            "color": severity_colors.get(severity, "#757575"),
+            "color": SEVERITY_COLORS.get(severity or "", "#757575"),
         }
-        for severity, count in severity_counts
+        for severity, count in counts
     ]
 
 
 def get_top_alert_sources(
     db: Session, start_time: datetime, end_time: datetime, limit: int = 10
 ) -> List[Dict[str, Any]]:
-    """Get top alert sources by finding count."""
-
+    """Get top alert sources by finding count, case and space folded."""
+    source = func.nullif(_SOURCE, "")
     top_sources = (
-        db.query(Finding.data_source, func.count(Finding.finding_id).label("count"))
-        .filter(Finding.created_at.between(start_time, end_time))
-        .group_by(Finding.data_source)
-        .order_by(func.count(Finding.finding_id).desc())
+        db.query(source, func.count(Finding.finding_id))
+        .filter(Finding.created_at.between(start_time, end_time), _EVIDENCE_ONLY)
+        .group_by(source)
+        .order_by(func.count(Finding.finding_id).desc(), source)
         .limit(limit)
         .all()
     )
@@ -384,14 +325,29 @@ def get_top_alert_sources(
     ]
 
 
+def count_distinct_sources(
+    db: Session, start_time: datetime, end_time: datetime
+) -> int:
+    """How many sources sent findings in the window, uncapped by the top list:
+    the rows of ``get_top_alert_sources`` there would be with no limit."""
+    return (
+        db.query(func.count(func.distinct(_SOURCE)))
+        .filter(Finding.created_at.between(start_time, end_time), _EVIDENCE_ONLY)
+        .scalar()
+        or 0
+    )
+
+
 def get_affected_entities(
     db: Session, start_time: datetime, end_time: datetime, limit: int = 15
 ) -> List[Dict[str, Any]]:
-    """Get top affected entities/devices from findings."""
+    """The riskiest hosts, IP addresses and users the findings name: up to
+    ``limit`` of each, each with its ``type``."""
 
     # Only counted entity fields leave the database. Loading whole findings here
     # moved every row's stored evidence to the API for each read: 9 s on 34,000
-    # findings. Grouping by the stored value keeps the text rules in Python.
+    # findings. A list value (``hostnames``) counts each entry, and a finding
+    # naming one entity under two keys (``hostname``, ``hostnames``) counts once.
     context = sql_case(
         (func.jsonb_typeof(Finding.entity_context) == "object", Finding.entity_context),
         else_=literal_column("'{}'::jsonb"),
@@ -401,25 +357,53 @@ def get_affected_entities(
         .table_valued(column("key", Text), column("value", JSONB))
         .lateral()
     )
+    items = sql_case(
+        (func.jsonb_typeof(field.c.value) == "array", field.c.value),
+        else_=func.jsonb_build_array(field.c.value),
+    )
+    item = (
+        func.jsonb_array_elements_text(items)
+        .table_valued(column("value", Text))
+        .lateral()
+    )
+    kind = sql_case(
+        *((field.c.key == key, literal(type_)) for key, type_ in ENTITY_TYPES.items())
+    )
+    entity = func.nullif(_strip(item.c.value), "")
     rows = (
-        db.query(Finding.severity, field.c.value, func.count())
+        db.query(
+            _SEVERITY,
+            kind,
+            entity,
+            func.count(func.distinct(Finding.finding_id)),
+        )
         .select_from(Finding)
         .join(field, true())
+        .join(item, true())
         .filter(
             Finding.created_at.between(start_time, end_time),
-            _NOT_PROBE,
-            field.c.key.in_(_ENTITY_KEYS),
+            _EVIDENCE_ONLY,
+            field.c.key.in_(sorted(ENTITY_TYPES)),
+            entity.isnot(None),
         )
-        .group_by(Finding.severity, field.c.value)
+        .group_by(_SEVERITY, kind, entity)
         .all()
     )
-    return rank_entities(rows, limit)
+    by_type: Dict[str, List[Tuple[Optional[str], Any, int]]] = {}
+    for severity, type_, value, findings in rows:
+        by_type.setdefault(type_, []).append((severity, value, findings))
+    return [
+        {**ranked, "type": type_}
+        for type_, typed in sorted(by_type.items())
+        for ranked in rank_entities(typed, limit)
+    ]
 
 
 def rank_entities(
     rows: Iterable[Tuple[Optional[str], Any, int]], limit: int
 ) -> List[Dict[str, Any]]:
-    """The riskiest entities from (finding severity, entity value, sightings) rows."""
+    """The riskiest entities from (finding severity, entity value, sightings) rows.
+    A severity is case and space folded here too: callers group by the stored one."""
     severities: Dict[str, Dict[str, int]] = {}
     counts: Dict[str, int] = {}
     for severity, value, sightings in rows:
@@ -430,7 +414,7 @@ def rank_entities(
             entity, {"critical": 0, "high": 0, "medium": 0, "low": 0}
         )
         counts[entity] = counts.get(entity, 0) + sightings
-        severity = severity or "low"
+        severity = (severity or "").strip().lower() or "low"
         if severity in by_severity:
             by_severity[severity] += sightings
 
@@ -471,58 +455,58 @@ def get_attack_time_heatmap(
             day_col,
             hour_col,
             func.count().label("count"),
-            func.count().filter(Finding.severity == "critical").label("critical"),
-            func.count().filter(Finding.severity == "high").label("high"),
+            func.count().filter(_SEVERITY == "critical").label("critical"),
+            func.count().filter(_SEVERITY == "high").label("high"),
         )
         .filter(
             Finding.created_at.between(start_time, end_time),
             Finding.timestamp.isnot(None),
-            _NOT_PROBE,
+            _EVIDENCE_ONLY,
         )
         .group_by(day_col, hour_col)
         .all()
     )
 
-    # Initialize heatmap grid (7 days x 24 hours)
-    heatmap = {}
-    for day in range(7):  # 0 = Monday, 6 = Sunday
+    return heatmap_cells(
+        {
+            (int(row.isodow) - 1, int(row.hour)): (row.count, row.critical, row.high)
+            for row in rows
+        }
+    )
+
+
+_DAY_NAMES = (
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+)
+
+
+def heatmap_cells(
+    counts: Dict[Tuple[int, int], Tuple[int, int, int]],
+) -> List[Dict[str, Any]]:
+    """The 7 x 24 grid from (weekday, Monday 0; hour) -> (findings, critical,
+    high); a cell not in ``counts`` is zero."""
+    cells = []
+    for day, day_name in enumerate(_DAY_NAMES):
         for hour in range(24):
-            key = f"{day}:{hour}"
-            heatmap[key] = {"count": 0, "critical": 0, "high": 0}
-
-    # Populate heatmap
-    for row in rows:
-        key = f"{int(row.isodow) - 1}:{int(row.hour)}"
-        heatmap[key] = {"count": row.count, "critical": row.critical, "high": row.high}
-
-    # Convert to list format
-    heatmap_data = []
-    day_names = [
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
-        "Sunday",
-    ]
-
-    for day in range(7):
-        for hour in range(24):
-            key = f"{day}:{hour}"
-            heatmap_data.append(
+            count, critical, high = counts.get((day, hour), (0, 0, 0))
+            cells.append(
                 {
-                    "day": day_names[day],
+                    "day": day_name,
                     "dayNum": day,
                     "hour": hour,
-                    "count": heatmap[key]["count"],
-                    "critical": heatmap[key]["critical"],
-                    "high": heatmap[key]["high"],
-                    "intensity": heatmap[key]["count"],  # For heatmap color intensity
+                    "count": count,
+                    "critical": critical,
+                    "high": high,
+                    "intensity": count,  # For heatmap color intensity
                 }
             )
-
-    return heatmap_data
+    return cells
 
 
 def get_mitre_technique_distribution(
@@ -541,13 +525,22 @@ def get_mitre_technique_distribution(
             func.count(FindingMitrePrediction.finding_id),
         )
         .join(Finding, Finding.finding_id == FindingMitrePrediction.finding_id)
-        .filter(Finding.created_at.between(start_time, end_time))
+        .filter(Finding.created_at.between(start_time, end_time), _EVIDENCE_ONLY)
         .group_by(FindingMitrePrediction.technique_id)
-        .order_by(func.count(FindingMitrePrediction.finding_id).desc())
+        .order_by(
+            func.count(FindingMitrePrediction.finding_id).desc(),
+            FindingMitrePrediction.technique_id,
+        )
         .limit(limit)
         .all()
     )
 
+    return technique_rows(rows)
+
+
+def technique_rows(rows: Iterable[Tuple[str, int]]) -> List[Dict[str, Any]]:
+    """The technique distribution from (technique id, findings) rows, busiest
+    first; an id that resolves to nothing is left out."""
     techniques_list = []
     for tech_id, count in rows:
         resolved_id, name, tactic = resolve_technique(tech_id)
