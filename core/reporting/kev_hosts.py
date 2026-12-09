@@ -29,8 +29,9 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Any, Iterator, Optional
 
-from sqlalchemy import Text, column, func, or_, text, true
+from sqlalchemy import Text
 from sqlalchemy import case as sql_case
+from sqlalchemy import column, func, or_, text, true
 from sqlalchemy.orm import Session
 
 from core import kev, site
@@ -42,8 +43,8 @@ from core.integrations.wazuh import vulnerabilities as wazuh_vulns
 from core.reporting.analytics_service import _NOT_PROBE, rank_entities
 from core.reporting.checks import KEV
 from core.reporting.enablement import disabled_module_ids
-from core.storage.models import Finding
 from core.storage.connection import get_db_manager
+from core.storage.models import Finding
 from core.storage.unit_of_work import unit_of_work
 
 logger = logging.getLogger(__name__)
