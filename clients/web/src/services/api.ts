@@ -3183,6 +3183,8 @@ export const authApi = {
    *  caller is signed out once this resolves. */
   changePassword: (body: Schema<'ChangePasswordRequest'>) =>
     api.post<{ message: string }>('/auth/change-password', body),
+  /** Records on the account that its person has seen the console tour, so a sign-in elsewhere skips it. */
+  markConsoleTourSeen: () => api.post<void>('/auth/me/console-tour-seen'),
 }
 
 // Confirm it's you: opens the window the privileged changes read.
