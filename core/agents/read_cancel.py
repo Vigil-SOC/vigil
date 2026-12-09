@@ -10,6 +10,7 @@ import selectors
 import socket
 import threading
 import time
+from collections import deque
 from concurrent.futures import Executor
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
@@ -27,7 +28,10 @@ _CONNECT_SECONDS = 3
 _REPLY_SECONDS = 5
 _RETRY_SECONDS = 0.25
 _TOTAL_SECONDS = 32
-_CANCEL_SLOTS = threading.BoundedSemaphore(4)
+_MAX_CANCEL_WORKERS = 4
+_CANCEL_LOCK = threading.Lock()
+_CANCEL_PENDING: deque[tuple[_Target, threading.Event]] = deque()
+_CANCEL_ACTIVE = 0
 
 
 class Abandoned(RuntimeError):
@@ -158,26 +162,55 @@ class _Watch:
         with self.lock:
             self.gone = True
             target = self.target
-        if target is None or not _CANCEL_SLOTS.acquire(blocking=False):
+        if target is None or self.idle.is_set():
             return
+        _enqueue_cancel(target, self.idle)
 
-        def cancel():
+
+def _drain_cancels() -> None:
+    global _CANCEL_ACTIVE
+    decremented = False
+    try:
+        while True:
+            with _CANCEL_LOCK:
+                while _CANCEL_PENDING and _CANCEL_PENDING[0][1].is_set():
+                    _CANCEL_PENDING.popleft()
+                if not _CANCEL_PENDING:
+                    _CANCEL_ACTIVE -= 1
+                    decremented = True
+                    return
+                target, idle = _CANCEL_PENDING.popleft()
             try:
-                if not self.idle.is_set():
-                    _cancel_backend(target, self.idle)
+                if not idle.is_set():
+                    _cancel_backend(target, idle)
             except (psycopg2.Error, OSError):
                 logger.warning(
                     "Could not cancel abandoned read before its statement timeout"
                 )
-            finally:
-                _CANCEL_SLOTS.release()
+    finally:
+        if not decremented:
+            with _CANCEL_LOCK:
+                _CANCEL_ACTIVE -= 1
 
+
+def _enqueue_cancel(target: _Target, idle: threading.Event) -> None:
+    global _CANCEL_ACTIVE
+    start_worker = False
+    with _CANCEL_LOCK:
+        while _CANCEL_PENDING and _CANCEL_PENDING[0][1].is_set():
+            _CANCEL_PENDING.popleft()
+        _CANCEL_PENDING.append((target, idle))
+        if _CANCEL_ACTIVE < _MAX_CANCEL_WORKERS:
+            _CANCEL_ACTIVE += 1
+            start_worker = True
+    if start_worker:
         try:
             threading.Thread(
-                target=cancel, name="agent-read-cancel", daemon=True
+                target=_drain_cancels, name="agent-read-cancel", daemon=True
             ).start()
         except RuntimeError:
-            _CANCEL_SLOTS.release()
+            with _CANCEL_LOCK:
+                _CANCEL_ACTIVE -= 1
             logger.warning("Could not start database cancellation thread")
 
 

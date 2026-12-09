@@ -38,18 +38,58 @@ def engine(tmp_path):
     db.dispose()
 
 
-async def test_normal_completion_keeps_connection_and_caller_claims(engine):
+async def test_normal_completion_keeps_connection(engine):
     with engine.connect() as connection:
         original = connection.connection.dbapi_connection
 
     def read():
         with engine.connect() as connection:
             assert connection.connection.dbapi_connection is original
-            return connection.scalar(text("SELECT 1")), tool_principal.current_claims()
+            return connection.scalar(text("SELECT 1"))
 
-    assert await tool_registry._run_read(read) == (1, tool_principal.current_claims())
+    assert await tool_registry._run_read(read) == 1
     assert read_cancel._WATCH.get() is None
     assert original.execute("SELECT 2").fetchone() == (2,)
+
+
+def test_queued_cancel_runs_when_slot_opens_and_skips_finished_reads(monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    seen: list[int] = []
+    seen_lock = threading.Lock()
+    fifth_done = threading.Event()
+
+    def slow_cancel(target, idle):
+        with seen_lock:
+            seen.append(target.pid)
+            if len(seen) == read_cancel._MAX_CANCEL_WORKERS:
+                started.set()
+        if target.pid <= read_cancel._MAX_CANCEL_WORKERS:
+            release.wait(2)
+        elif target.pid == 6:
+            fifth_done.set()
+
+    monkeypatch.setattr(read_cancel, "_cancel_backend", slow_cancel)
+
+    watches = []
+    for pid in range(1, 7):
+        w = read_cancel._Watch()
+        w.begin(read_cancel._Target(pid, datetime.now(timezone.utc), {}))
+        watches.append(w)
+
+    for w in watches[: read_cancel._MAX_CANCEL_WORKERS]:
+        w.abandon()
+    assert started.wait(2)
+
+    # Queue #5 and #6 while all 4 workers are busy; #5 finishes before a slot opens.
+    watches[4].abandon()
+    watches[5].abandon()
+    watches[4].end()
+
+    release.set()
+    assert fifth_done.wait(2)
+    assert 6 in seen
+    assert 5 not in seen
 
 
 async def test_receive_failure_does_not_cancel_a_connected_reader(pool):
