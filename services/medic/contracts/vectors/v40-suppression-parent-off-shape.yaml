@@ -1,0 +1,124 @@
+id: v40-suppression-parent-off-shape
+title: A suppression parent that doesn't run on this install shape neither suppresses nor holds its child; a parent that runs
+  but stays quiet still holds
+covers:
+- §6 routing hold
+start: '2026-10-07T10:00:00Z'
+end: +40m
+rules:
+- ref: pipeline-redis-container-down.yaml
+- ref: llm-bifrost-container-down.yaml
+- ref: llm-bifrost-container-oom-killed.yaml
+- inline:
+    apiVersion: medic.rules/v1
+    kind: Rule
+    id: pipeline.redis-pod-gone
+    title: Vector rule pipeline.redis-pod-gone
+    revision: 1
+    fault:
+      class: pipeline
+      mode: P-7
+      causes:
+      - P-7
+    lane: 3
+    signals:
+      restarts:
+        sample:
+          signal: pods
+          key: restart_count
+          labels: &id001
+            service: redis
+    when:
+      fn: increase
+      signal: restarts
+      window: 5m
+      op: '>'
+      value: 1
+    shapes:
+    - helm
+    advice:
+      summary: Test rule for an evaluation vector.
+      fix: 'No action: this rule exists only in a test vector.'
+suppression:
+- parent:
+    rule: pipeline.redis-pod-gone
+  children:
+    rule: pipeline.redis-container-down
+- parent:
+    rule: llm.bifrost-container-oom-killed
+  children:
+    rule: llm.bifrost-container-down
+sensors:
+- id: docker.containers
+  covers:
+  - containers
+  interval: 30s
+  service: backend
+  states:
+  - - +0s
+    - ok
+types:
+  containers:
+    state: enum
+    oom_killed: bool
+series:
+- signal: containers
+  key: state
+  labels: *id001
+  steps:
+  - - +0s
+    - running
+  - - +10m
+    - exited
+  - - +30m
+    - running
+- signal: containers
+  key: state
+  labels:
+    service: bifrost
+  steps:
+  - - +0s
+    - running
+  - - +10m
+    - exited
+  - - +30m
+    - running
+expect:
+- at: +12m
+  rule: pipeline.redis-container-down
+  eval: true
+  state: firing
+  incident: D
+  note: 'routes at once: no hold'
+- at: +12m
+  rule: llm.bifrost-container-down
+  eval: true
+  state: firing
+  incident: B
+  note: held 5 min
+- at: +30m
+  rule: pipeline.redis-container-down
+  eval: false
+  state: resolving
+  incident: D
+- at: +35m
+  rule: pipeline.redis-container-down
+  eval: false
+  state: inactive
+incidents:
+  D:
+    rule: pipeline.redis-container-down
+    active_since: +10m
+    opened_at: +12m
+    resolving_since: +30m
+    resolved_at: +35m
+    reason: cleared
+    routed_at: +12m
+  B:
+    rule: llm.bifrost-container-down
+    active_since: +10m
+    opened_at: +12m
+    resolving_since: +30m
+    resolved_at: +35m
+    reason: cleared
+    routed_at: +17m

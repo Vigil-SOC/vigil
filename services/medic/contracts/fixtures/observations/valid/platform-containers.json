@@ -21,7 +21,7 @@
     "version": "k2-0",
     "hits": 0
   },
-  "epoch": "container:2026-10-07T08:12:01Z",
+  "epoch": "container:3f9a1c2b7d4e",
   "values": [
     {
       "key": "state",
@@ -42,6 +42,13 @@
       "type": "counter",
       "state": "present",
       "value": 0,
+      "trust": "trusted"
+    },
+    {
+      "key": "oom_killed",
+      "type": "bool",
+      "state": "present",
+      "value": false,
       "trust": "trusted"
     },
     {

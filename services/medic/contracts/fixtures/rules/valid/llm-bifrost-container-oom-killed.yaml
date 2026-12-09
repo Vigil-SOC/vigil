@@ -1,0 +1,34 @@
+# medic-core rule (core containers). The kernel killed the bifrost container for using
+# too much memory (Docker's State.OOMKilled). Docker clears the flag when the
+# container starts again, so a reading sees it only while the container is stopped or
+# waiting out its restart delay. A fast restart can come and go between two 30 s
+# reads, and a loop of them is llm.bifrost-container-restarting. So the rule fires on
+# the first true reading (for: 0s) and keeps the incident for 30 minutes after the
+# flag clears.
+# The cause is known (memory), so lane 2. It suppresses the down and restarting rules
+# for bifrost: they are what the kill looks like.
+# L-4: the LLM gateway, the mode of llm.gateway-unreachable. That rule reads the
+# backend's log; this one reads the container.
+# Compose only.
+apiVersion: medic.rules/v1
+kind: Rule
+id: llm.bifrost-container-oom-killed
+title: The bifrost container was killed for running out of memory
+revision: 1
+fault: {class: llm, mode: L-4, causes: [L-4]}
+lane: 2
+detection: event
+shapes: [compose]
+signals:
+  oom: {sample: {signal: containers, key: oom_killed, labels: {service: bifrost}}}
+when: {fn: latest, signal: oom, op: "==", value: true}
+for: 0s
+keep_firing_for: 30m
+advice:
+  summary: The bifrost container was killed for running out of memory. Until it is back, every LLM call fails and AI triage, chat and investigations stall.
+  fix: >-
+    Check the host's free memory (free -m) and what else uses it (docker stats
+    --no-stream). Give the host more memory, or stop the optional services you do
+    not use. If the host has room and bifrost alone keeps growing, report it as a
+    Vigil defect with this incident and the bifrost log (docker compose logs
+    bifrost). Record what you did.

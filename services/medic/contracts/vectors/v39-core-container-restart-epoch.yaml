@@ -1,0 +1,92 @@
+id: v39-core-container-restart-epoch
+title: 'restart_count''s epoch is the container id: one restart of a container with history adds 1 and stays quiet, two in
+  5 min fire, a recreate adds 0'
+covers:
+- §2 increase epochs
+- §4 for
+- §4 keep_firing_for
+start: '2026-10-07T10:00:00Z'
+end: +45m
+rules:
+- ref: pipeline-redis-container-restarting.yaml
+sensors:
+- id: docker.containers
+  covers:
+  - containers
+  interval: 30s
+  service: backend
+  states:
+  - - +0s
+    - ok
+types:
+  containers:
+    restart_count: counter
+series:
+- signal: containers
+  key: restart_count
+  labels:
+    service: redis
+  steps:
+  - - +0s
+    - 8
+  - - +10m
+    - 9
+  - - +20m
+    - 10
+  - - +21m
+    - 11
+  - - +40m
+    - 0
+  epochs:
+  - - +0s
+    - container:3f9a1c2b7d4e
+  - - +40m
+    - container:8b2e6d0f1a93
+expect:
+- at: +10m
+  rule: pipeline.redis-container-restarting
+  eval: false
+  state: inactive
+  note: one restart adds 1, not 9
+- at: +15m
+  rule: pipeline.redis-container-restarting
+  eval: false
+  state: inactive
+- at: +20m
+  rule: pipeline.redis-container-restarting
+  eval: false
+  state: inactive
+  note: a second restart, 10 min later
+- at: +21m
+  rule: pipeline.redis-container-restarting
+  eval: true
+  state: pending
+  note: two restarts in 5 min
+- at: +22m
+  rule: pipeline.redis-container-restarting
+  eval: true
+  state: firing
+  incident: R
+- at: +25m
+  rule: pipeline.redis-container-restarting
+  eval: false
+  state: resolving
+  incident: R
+- at: +30m
+  rule: pipeline.redis-container-restarting
+  eval: false
+  state: inactive
+- at: +40m
+  rule: pipeline.redis-container-restarting
+  eval: false
+  state: inactive
+  note: 'recreated: a new id at 0'
+incidents:
+  R:
+    rule: pipeline.redis-container-restarting
+    active_since: +21m
+    opened_at: +22m
+    resolving_since: +25m
+    resolved_at: +30m
+    reason: cleared
+    routed_at: +22m

@@ -3,9 +3,9 @@
 # bad environment value, a missing dependency or an out-of-memory kill. The cause
 # isn't in the container's state, so lane 3.
 # RestartCount counts only Docker's own restarts (not docker restart or compose
-# up). The containers sensor gives each start its own counter epoch, so the engine
-# adds the whole count at each restart: a container with no history needs two
-# restarts to pass, one that restarted before needs only one.
+# up). The containers sensor keys the counter epoch by container id, so each
+# restart of the same container adds 1 and a recreated container starts a new
+# epoch at 0: two restarts in 5 minutes pass, one does not.
 # Compose only; Helm reads pods (pipeline.agent-pod-restarting).
 apiVersion: medic.rules/v1
 kind: Rule

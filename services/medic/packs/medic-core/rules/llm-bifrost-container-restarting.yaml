@@ -1,0 +1,32 @@
+# medic-core rule (core containers). Docker restarted the bifrost container on its own
+# more than once in 5 minutes: a crash loop. The cause isn't in the container's state,
+# so lane 3. An out-of-memory kill is llm.bifrost-container-oom-killed, which
+# suppresses this rule.
+# RestartCount counts only Docker's own restarts (not docker restart or compose up).
+# The containers sensor keys the counter epoch by container id, so each restart of
+# the same container adds 1 and a recreated container starts a new epoch at 0: two
+# restarts in 5 minutes pass, one does not.
+# L-4: the LLM gateway, the mode of llm.gateway-unreachable. That rule reads the
+# backend's log; this one reads the container.
+# Compose only; Helm reads pods (llm.bifrost-pod-restarting).
+apiVersion: medic.rules/v1
+kind: Rule
+id: llm.bifrost-container-restarting
+title: The bifrost container keeps restarting
+revision: 1
+fault: {class: llm, mode: L-4, causes: [L-4]}
+lane: 3
+detection: event
+shapes: [compose]
+signals:
+  restarts: {sample: {signal: containers, key: restart_count, labels: {service: bifrost}}}
+when: {fn: increase, signal: restarts, window: 5m, op: ">", value: 1}
+for: 1m
+keep_firing_for: 5m
+advice:
+  summary: Docker restarted the bifrost container more than once in the last 5 minutes. Each time it is down, every LLM call fails and AI triage, chat and investigations stall.
+  fix: >-
+    Read the bifrost log (docker compose logs bifrost): the last lines before each
+    restart name the error. Check disk space and memory on the host and that the
+    .env values it reads are set. Report it as a Vigil defect with this incident
+    and the log. Record what you did.

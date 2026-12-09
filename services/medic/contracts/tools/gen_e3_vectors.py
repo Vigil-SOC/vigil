@@ -1682,6 +1682,247 @@ V["v36-intel-backlog-growing"] = {
     },
 }
 
+# v37 · core containers: an out-of-memory kill that leaves redis stopped opens
+# oom-killed at once (for: 0s) and container-down 2 min later as its suppressed child.
+# Redis is started again at +30m: down resolves while its parent is still open, so it
+# closes quietly; oom-killed holds 30 min after the flag clears.
+CONTAINERS = {
+    "id": "docker.containers",
+    "covers": ["containers"],
+    "interval": "30s",
+    "service": "backend",
+    "states": [["+0s", "ok"]],
+}
+CONTAINER_TYPES = {"containers": {"state": "enum", "oom_killed": "bool"}}
+REDIS_DOWN = "pipeline.redis-container-down"
+REDIS_OOM = "pipeline.redis-container-oom-killed"
+REDIS = {"service": "redis"}
+V["v37-core-container-oom-suppresses-down"] = {
+    "title": "An out-of-memory kill that leaves redis stopped opens oom-killed at once; container-down is its suppressed child and closes quietly",
+    "covers": ["§2 latest", "§4 for 0s", "§6 suppression"],
+    "end": "+62m",
+    "rules": [
+        {"ref": "pipeline-redis-container-down.yaml"},
+        {"ref": "pipeline-redis-container-oom-killed.yaml"},
+    ],
+    "suppression": [{"parent": {"rule": REDIS_OOM}, "children": {"rule": REDIS_DOWN}}],
+    "sensors": [CONTAINERS],
+    "types": CONTAINER_TYPES,
+    "series": [
+        {
+            "signal": "containers",
+            "key": "state",
+            "labels": REDIS,
+            "steps": [["+0s", "running"], ["+10m", "exited"], ["+30m", "running"]],
+        },
+        {
+            "signal": "containers",
+            "key": "oom_killed",
+            "labels": REDIS,
+            "steps": [["+0s", False], ["+10m", True], ["+30m", False]],
+        },
+    ],
+    "expect": [
+        e("+9m45s", REDIS_OOM, False, "inactive"),
+        e("+10m", REDIS_OOM, True, "firing", "O", note="for: 0s"),
+        e("+10m", REDIS_DOWN, True, "pending"),
+        e("+12m", REDIS_DOWN, True, "firing", "D", suppressed=True),
+        e("+30m", REDIS_OOM, False, "resolving", "O"),
+        e("+30m", REDIS_DOWN, False, "resolving", "D", suppressed=True),
+        e("+35m", REDIS_DOWN, False, "inactive", note="parent still open: quiet"),
+        e("+59m45s", REDIS_OOM, False, "resolving", "O"),
+        e("+60m", REDIS_OOM, False, "inactive"),
+    ],
+    "incidents": {
+        "O": inc(REDIS_OOM, "+10m", "+10m", "+30m", "+60m", routed_at="+10m"),
+        "D": inc(
+            REDIS_DOWN,
+            "+10m",
+            "+12m",
+            "+30m",
+            "+35m",
+            reason="closed_quietly",
+            suppressed_by="O",
+            routed_at=None,
+        ),
+    },
+}
+
+# v38 · core containers: Docker clears OOMKilled when the container starts again, so a
+# fast restart shows the flag in one reading, while the state is "restarting". That one
+# reading opens oom-killed; "restarting" is not a stop, so container-down stays quiet.
+BIFROST_DOWN = "llm.bifrost-container-down"
+BIFROST_OOM = "llm.bifrost-container-oom-killed"
+GATEWAY = {"service": "bifrost"}
+V["v38-core-container-oom-one-reading"] = {
+    "title": "One reading of OOMKilled during Docker's restart delay opens bifrost oom-killed and holds it 30 min; restarting is not down",
+    "covers": ["§2 latest", "§4 for 0s", "§4 keep_firing_for"],
+    "end": "+42m",
+    "rules": [
+        {"ref": "llm-bifrost-container-down.yaml"},
+        {"ref": "llm-bifrost-container-oom-killed.yaml"},
+    ],
+    "sensors": [CONTAINERS],
+    "types": CONTAINER_TYPES,
+    "series": [
+        {
+            "signal": "containers",
+            "key": "state",
+            "labels": GATEWAY,
+            "steps": [
+                ["+0s", "running"],
+                ["+10m", "restarting"],
+                ["+10m30s", "running"],
+            ],
+        },
+        {
+            "signal": "containers",
+            "key": "oom_killed",
+            "labels": GATEWAY,
+            "steps": [["+0s", False], ["+10m", True], ["+10m30s", False]],
+        },
+    ],
+    "expect": [
+        e("+10m", BIFROST_OOM, True, "firing", "O", note="one reading is enough"),
+        e("+10m", BIFROST_DOWN, False, "inactive", note="restarting is not down"),
+        e("+10m30s", BIFROST_OOM, False, "resolving", "O"),
+        e("+40m15s", BIFROST_OOM, False, "resolving", "O"),
+        e("+40m30s", BIFROST_OOM, False, "inactive"),
+    ],
+    "incidents": {
+        "O": inc(BIFROST_OOM, "+10m", "+10m", "+10m30s", "+40m30s", routed_at="+10m")
+    },
+}
+
+# v39 · core containers: the containers sensor keys restart_count's epoch by container
+# id. A container that already restarted 8 times restarts once (8 -> 9, same id): that
+# adds 1, not 9, so restarting stays quiet. Two restarts in 5 min fire it. A recreated
+# container (new id, count 0) adds 0.
+REDIS_RESTARTING = "pipeline.redis-container-restarting"
+V["v39-core-container-restart-epoch"] = {
+    "title": "restart_count's epoch is the container id: one restart of a container with history adds 1 and stays quiet, two in 5 min fire, a recreate adds 0",
+    "covers": ["§2 increase epochs", "§4 for", "§4 keep_firing_for"],
+    "end": "+45m",
+    "rules": [{"ref": "pipeline-redis-container-restarting.yaml"}],
+    "sensors": [CONTAINERS],
+    "types": {"containers": {"restart_count": "counter"}},
+    "series": [
+        {
+            "signal": "containers",
+            "key": "restart_count",
+            "labels": REDIS,
+            "steps": [
+                ["+0s", 8],
+                ["+10m", 9],
+                ["+20m", 10],
+                ["+21m", 11],
+                ["+40m", 0],
+            ],
+            "epochs": [
+                ["+0s", "container:3f9a1c2b7d4e"],
+                ["+40m", "container:8b2e6d0f1a93"],
+            ],
+        },
+    ],
+    "expect": [
+        e(
+            "+10m",
+            REDIS_RESTARTING,
+            False,
+            "inactive",
+            note="one restart adds 1, not 9",
+        ),
+        e("+15m", REDIS_RESTARTING, False, "inactive"),
+        e(
+            "+20m",
+            REDIS_RESTARTING,
+            False,
+            "inactive",
+            note="a second restart, 10 min later",
+        ),
+        e("+21m", REDIS_RESTARTING, True, "pending", note="two restarts in 5 min"),
+        e("+22m", REDIS_RESTARTING, True, "firing", "R"),
+        e("+25m", REDIS_RESTARTING, False, "resolving", "R"),
+        e("+30m", REDIS_RESTARTING, False, "inactive"),
+        e("+40m", REDIS_RESTARTING, False, "inactive", note="recreated: a new id at 0"),
+    ],
+    "incidents": {
+        "R": inc(REDIS_RESTARTING, "+21m", "+22m", "+25m", "+30m", routed_at="+22m")
+    },
+}
+
+# v40 · §6.2: a suppression entry whose parent rule doesn't run on this install shape
+# is dropped. The Compose-only container rules are parents of Helm rules too, and a
+# parent that can never open must not hold its children 5 min. The runner is Compose,
+# so the mirror case: a Helm-only parent of redis down. Redis down routes when it
+# opens; bifrost down, whose parent (oom-killed) runs here but stays quiet, is held.
+HELM_PARENT = "pipeline.redis-pod-gone"
+V["v40-suppression-parent-off-shape"] = {
+    "title": "A suppression parent that doesn't run on this install shape neither suppresses nor holds its child; a parent that runs but stays quiet still holds",
+    "covers": ["§6 routing hold"],
+    "end": "+40m",
+    "rules": [
+        {"ref": "pipeline-redis-container-down.yaml"},
+        {"ref": "llm-bifrost-container-down.yaml"},
+        {"ref": "llm-bifrost-container-oom-killed.yaml"},
+        {
+            "inline": rule(
+                HELM_PARENT,
+                "pipeline",
+                "P-7",
+                ["P-7"],
+                {
+                    "restarts": {
+                        "sample": {
+                            "signal": "pods",
+                            "key": "restart_count",
+                            "labels": REDIS,
+                        }
+                    }
+                },
+                {
+                    "fn": "increase",
+                    "signal": "restarts",
+                    "window": "5m",
+                    "op": ">",
+                    "value": 1,
+                },
+                shapes=["helm"],
+            )
+        },
+    ],
+    "suppression": [
+        {"parent": {"rule": HELM_PARENT}, "children": {"rule": REDIS_DOWN}},
+        {"parent": {"rule": BIFROST_OOM}, "children": {"rule": BIFROST_DOWN}},
+    ],
+    "sensors": [CONTAINERS],
+    "types": CONTAINER_TYPES,
+    "series": [
+        {
+            "signal": "containers",
+            "key": "state",
+            "labels": REDIS,
+            "steps": [["+0s", "running"], ["+10m", "exited"], ["+30m", "running"]],
+        },
+        {
+            "signal": "containers",
+            "key": "state",
+            "labels": GATEWAY,
+            "steps": [["+0s", "running"], ["+10m", "exited"], ["+30m", "running"]],
+        },
+    ],
+    "expect": [
+        e("+12m", REDIS_DOWN, True, "firing", "D", note="routes at once: no hold"),
+        e("+12m", BIFROST_DOWN, True, "firing", "B", note="held 5 min"),
+        e("+30m", REDIS_DOWN, False, "resolving", "D"),
+        e("+35m", REDIS_DOWN, False, "inactive"),
+    ],
+    "incidents": {
+        "D": inc(REDIS_DOWN, "+10m", "+12m", "+30m", "+35m", routed_at="+12m"),
+        "B": inc(BIFROST_DOWN, "+10m", "+12m", "+30m", "+35m", routed_at="+17m"),
+    },
+}
+
 for vid, body in V.items():
     doc = {
         "id": vid,

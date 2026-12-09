@@ -6,18 +6,31 @@ tag, no labels, `target.service` backend) for the upgrade watch. List rows
 have no Health, so each id is inspected. A proxy failure is an error: three
 failed cycles go blind. A stopped container is a result, not an error.
 
+`oom_killed` is Docker's `State.OOMKilled`. It is true from an out-of-memory kill
+until the container starts again, so a reading sees it only while the container
+is stopped or waiting out its restart delay.
+
+The counter epoch is the container id (its first 12 characters, Docker's short
+id). `RestartCount` belongs to one container: a recreate (`docker compose up`
+after a change) starts a new id at 0, so the engine adds the new count, and an
+in-place restart keeps the id, so the engine adds only the step. Keying it by
+`StartedAt` instead would change it at every restart and add the whole count.
+`started_at` stays a value: the upgrade watch reads its change as a restart.
+
 The proxy JSON is never logged or stored: only the typed fields below.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
 import ssl
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -155,8 +168,53 @@ class Containers:
     covers: tuple[str, ...] = ("containers", "version")
     uses_vigil_api: bool = False
     transport: httpx.AsyncBaseTransport | None = field(default=None, repr=False)
+    state_path: Path | None = field(default=None, repr=False)
     # Last tag every closed-list container shared. A mixed set must not repeat it.
     _uniform: str | None = field(default=None, repr=False)
+    # Container id -> (last restart_count, reset generation) so a RestartCount reset
+    # on the same container id starts a new counter epoch, persisted across restarts.
+    _restart_epochs: dict[str, tuple[int, int]] = field(
+        default_factory=dict, repr=False
+    )
+    _epochs_dirty: bool = field(default=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.state_path is None:
+            return
+        try:
+            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(raw, dict):
+            return
+        for cid, entry in raw.items():
+            if (
+                isinstance(cid, str)
+                and isinstance(entry, list)
+                and len(entry) == 2
+                and type(entry[0]) is int
+                and type(entry[1]) is int
+                and entry[0] >= 0
+                and entry[1] >= 0
+            ):
+                self._restart_epochs[cid] = (entry[0], entry[1])
+
+    def _save_epochs(self) -> None:
+        if self.state_path is None:
+            self._epochs_dirty = False
+            return
+        payload = json.dumps(
+            {cid: [cnt, gen] for cid, (cnt, gen) in self._restart_epochs.items()},
+            sort_keys=True,
+        )
+        tmp = self.state_path.with_suffix(".tmp")
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, self.state_path)
+            self._epochs_dirty = False
+        except OSError:
+            self._epochs_dirty = True
 
     async def collect(self, ctx: SensorContext) -> Sequence[Reading]:
         limit = httpx.Timeout(self.timeout_s * 0.8)
@@ -183,6 +241,12 @@ class Containers:
                 readings.append(reading)
                 tags.append(tag)
                 failed = failed or inspect_failed
+            seen_ids = {cid for row in rows if isinstance((cid := row.get("Id")), str)}
+            for stale in [cid for cid in self._restart_epochs if cid not in seen_ids]:
+                del self._restart_epochs[stale]
+                self._epochs_dirty = True
+            if self._epochs_dirty:
+                self._save_epochs()
             # A partial inspect must not publish a tag from the containers that
             # answered: that would look like a version change.
             if rows and not failed:
@@ -223,21 +287,23 @@ class Containers:
                 True,
             )
         instance = _instance(row.get("Names"), body.get("Name")) or instance
-        return self._reading(service, instance, body, row), _image_tag(body), False
+        reading = self._reading(service, instance, cid, body, row)
+        return reading, _image_tag(body), False
 
     def _reading(
         self,
         service: str,
         instance: str | None,
+        cid: str,
         body: dict[str, Any],
         row: dict[str, Any],
     ) -> Reading:
         labels = {"service": service}
         state = body.get("State") if isinstance(body.get("State"), dict) else {}
-        status = state.get("Status") if isinstance(state, dict) else None
+        status = state.get("Status")
         if not isinstance(status, str):
             status = row.get("State")
-        health_block = state.get("Health") if isinstance(state, dict) else None
+        health_block = state.get("Health")
         if health_block is None:
             health: str | None = None
         elif isinstance(health_block, dict):
@@ -246,9 +312,9 @@ class Containers:
             health = "unknown"
         restarts = body.get("RestartCount")
         count = restarts if type(restarts) is int and restarts >= 0 else None
-        started = _timestamp(
-            state.get("StartedAt") if isinstance(state, dict) else None
-        )
+        oom = state.get("OOMKilled")
+        oom_killed = oom if isinstance(oom, bool) else None
+        started = _timestamp(state.get("StartedAt"))
         return Reading(
             "containers",
             service,
@@ -256,11 +322,33 @@ class Containers:
                 Value.enum("state", _enum(status, _STATES), labels),
                 Value.enum("health", health, labels),
                 Value.counter("restart_count", count, labels),
+                Value.flag("oom_killed", oom_killed, labels),
                 Value.timestamp("started_at", started, labels),
             ],
             instance=instance,
-            epoch=f"container:{started}" if started else "container:unknown",
+            epoch=self._epoch(cid, count),
         )
+
+    def _epoch(self, cid: str, count: int | None) -> str:
+        prev = self._restart_epochs.get(cid)
+        if count is None:
+            gen = prev[1] if prev is not None else 0
+        elif prev is None:
+            gen = 0
+            self._restart_epochs[cid] = (count, gen)
+            self._epochs_dirty = True
+        elif count < prev[0]:
+            gen = prev[1] + 1
+            self._restart_epochs[cid] = (count, gen)
+            self._epochs_dirty = True
+        else:
+            gen = prev[1]
+            if count != prev[0]:
+                self._restart_epochs[cid] = (count, gen)
+                self._epochs_dirty = True
+        if self._epochs_dirty:
+            self._save_epochs()
+        return f"container:{cid[:12]}" if gen == 0 else f"container:{cid[:12]}:{gen}"
 
     def _version(self, tags: list[str | None]) -> Reading:
         return Reading(
@@ -331,5 +419,9 @@ def _image_tag(body: dict[str, Any]) -> str | None:
     return _tag(config.get("Image"))
 
 
-def docker_containers(host: str = "medic-dockerproxy", port: int = 8472) -> Containers:
-    return Containers(host, port)
+def docker_containers(
+    host: str = "medic-dockerproxy",
+    port: int = 8472,
+    state_path: Path | None = None,
+) -> Containers:
+    return Containers(host, port, state_path=state_path)

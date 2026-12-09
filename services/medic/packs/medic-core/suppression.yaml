@@ -58,3 +58,87 @@ entries:
   - parent: {rule: pipeline.agent-serve-not-ready}
     children: {rule: pipeline.agent-reads-failing}
     why: When agent-serve reports not ready, the backend's reads of it fail too. Show the service fault, not the failed reads.
+  # --- core containers (backend, postgres, redis, bifrost) ---
+  # An out-of-memory kill names the cause; the stop or the crash loop is what it looks like.
+  - parent: {rule: pipeline.backend-container-oom-killed}
+    children: {rule: pipeline.backend-container-down}
+    why: An out-of-memory kill stops the container. Show the memory fault, not the stop.
+  - parent: {rule: pipeline.backend-container-oom-killed}
+    children: {rule: pipeline.backend-container-restarting}
+    why: Repeated out-of-memory kills read as a crash loop. Show the memory fault, not the restarts.
+  - parent: {rule: pipeline.postgres-container-oom-killed}
+    children: {rule: pipeline.postgres-container-down}
+    why: An out-of-memory kill stops the container. Show the memory fault, not the stop.
+  - parent: {rule: pipeline.postgres-container-oom-killed}
+    children: {rule: pipeline.postgres-container-restarting}
+    why: Repeated out-of-memory kills read as a crash loop. Show the memory fault, not the restarts.
+  - parent: {rule: pipeline.redis-container-oom-killed}
+    children: {rule: pipeline.redis-container-down}
+    why: An out-of-memory kill stops the container. Show the memory fault, not the stop.
+  - parent: {rule: pipeline.redis-container-oom-killed}
+    children: {rule: pipeline.redis-container-restarting}
+    why: Repeated out-of-memory kills read as a crash loop. Show the memory fault, not the restarts.
+  - parent: {rule: llm.bifrost-container-oom-killed}
+    children: {rule: llm.bifrost-container-down}
+    why: An out-of-memory kill stops the container. Show the memory fault, not the stop.
+  - parent: {rule: llm.bifrost-container-oom-killed}
+    children: {rule: llm.bifrost-container-restarting}
+    why: Repeated out-of-memory kills read as a crash loop. Show the memory fault, not the restarts.
+  # Postgres down (semantics.md §6, PK-A): the database symptoms are its children.
+  - parent: {rule: pipeline.postgres-container-down}
+    children: {rule: ingest.processor-without-database}
+    why: A daemon that starts while Postgres is stopped has no database. Show the stopped container.
+  - parent: {rule: pipeline.postgres-container-down}
+    children: {rule: ingest.processor-store-dropped}
+    why: Findings can't be stored while Postgres is stopped. Show the stopped container, not the dropped findings.
+  - parent: {rule: pipeline.postgres-container-down}
+    children: {rule: pipeline.daemon-component-hung}
+    why: With Postgres stopped nothing is processed. Show the stopped container, not a hung processor.
+  - parent: {rule: pipeline.postgres-container-down}
+    children: {rule: pipeline.daemon-component-hung-compose}
+    why: With Postgres stopped nothing is processed. Show the stopped container, not a hung processor.
+  - parent: {rule: pipeline.postgres-container-unhealthy}
+    children: {rule: ingest.processor-without-database}
+    why: A daemon that starts while Postgres fails its healthcheck has no database. Show the unhealthy container.
+  - parent: {rule: pipeline.postgres-container-unhealthy}
+    children: {rule: ingest.processor-store-dropped}
+    why: Findings can't be stored while Postgres fails its healthcheck. Show the unhealthy container, not the dropped findings.
+  - parent: {rule: pipeline.postgres-container-unhealthy}
+    children: {rule: pipeline.daemon-component-hung}
+    why: With Postgres failing its healthcheck nothing is processed. Show the unhealthy container, not a hung processor.
+  - parent: {rule: pipeline.postgres-container-unhealthy}
+    children: {rule: pipeline.daemon-component-hung-compose}
+    why: With Postgres failing its healthcheck nothing is processed. Show the unhealthy container, not a hung processor.
+  # Redis holds the LLM job queue (ARQ) and the agent run queue (BullMQ).
+  - parent: {rule: pipeline.redis-container-down}
+    children: {rule: llm.triage-queue-unavailable}
+    why: The LLM job queue lives in Redis. Show the stopped container, not the unreachable queue.
+  - parent: {rule: pipeline.redis-container-down}
+    children: {rule: pipeline.run-enqueue-failed}
+    why: Agent runs are queued in Redis. Show the stopped container, not the refused enqueue.
+  - parent: {rule: pipeline.redis-container-down}
+    children: {rule: pipeline.agent-worker-not-ready}
+    why: The agent worker reports not ready while its Redis client can't connect. Show the stopped container.
+  - parent: {rule: pipeline.redis-container-unhealthy}
+    children: {rule: llm.triage-queue-unavailable}
+    why: The LLM job queue lives in Redis. Show the unhealthy container, not the unreachable queue.
+  - parent: {rule: pipeline.redis-container-unhealthy}
+    children: {rule: pipeline.run-enqueue-failed}
+    why: Agent runs are queued in Redis. Show the unhealthy container, not the refused enqueue.
+  - parent: {rule: pipeline.redis-container-unhealthy}
+    children: {rule: pipeline.agent-worker-not-ready}
+    why: The agent worker reports not ready while its Redis client can't connect. Show the unhealthy container.
+  # Bifrost is the LLM gateway. Its rules are class llm, so {class: llm} above already
+  # suppresses triage-stalled (P-4) for them.
+  - parent: {rule: llm.bifrost-container-down}
+    children: {rule: llm.gateway-unreachable}
+    why: The backend can't reach a stopped Bifrost. Show the stopped container, not what the backend logs.
+  - parent: {rule: llm.bifrost-container-down}
+    children: {rule: llm.calls-failing}
+    why: Every LLM call fails while Bifrost is stopped. Show the stopped container, not the generic failure count.
+  - parent: {rule: llm.bifrost-container-unhealthy}
+    children: {rule: llm.gateway-unreachable}
+    why: The backend can't reach a Bifrost that fails its healthcheck. Show the unhealthy container, not what the backend logs.
+  # The backend is not a parent here. Rules that read the backend through medic-gateway
+  # evaluate unknown, not true, while it is down (errors are not absence, v09), and
+  # their sensors' blindness is watcher.sensor-blind, which can't be a child.

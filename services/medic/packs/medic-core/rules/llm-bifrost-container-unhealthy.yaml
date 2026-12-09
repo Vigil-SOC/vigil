@@ -1,0 +1,33 @@
+# medic-core rule (core containers). The bifrost container runs but its healthcheck
+# has reported unhealthy for 2 minutes. A container with no healthcheck has no health
+# value, so the rule never fires for it. Docker keeps the last health status after
+# the container stops, so the rule also needs state running: a stopped container
+# is llm.bifrost-container-down, not this rule.
+# L-4: the LLM gateway, the mode of llm.gateway-unreachable. That rule reads the
+# backend's log; this one reads the container.
+# Compose only: on Helm a failing probe restarts the pod (llm.bifrost-pod-restarting).
+apiVersion: medic.rules/v1
+kind: Rule
+id: llm.bifrost-container-unhealthy
+title: The bifrost container is running but unhealthy
+revision: 1
+fault: {class: llm, mode: L-4, causes: [L-4]}
+lane: 3
+detection: event
+shapes: [compose]
+signals:
+  state: {sample: {signal: containers, key: state, labels: {service: bifrost}}}
+  health: {sample: {signal: containers, key: health, labels: {service: bifrost}}}
+when:
+  all:
+    - {fn: latest, signal: state, op: "==", value: running}
+    - {fn: latest, signal: health, op: "==", value: unhealthy}
+for: 2m
+keep_firing_for: 5m
+advice:
+  summary: The bifrost container has failed its healthcheck for 2 minutes. While it stays unhealthy, every LLM call fails and AI triage, chat and investigations stall.
+  fix: >-
+    Read the bifrost log (docker compose logs bifrost) for the error behind the
+    failing healthcheck, and check disk space and memory on the host. If it does
+    not recover, restart it (docker compose restart bifrost) and report it as a
+    Vigil defect with this incident and the log. Record what you did.

@@ -1,0 +1,116 @@
+id: v37-core-container-oom-suppresses-down
+title: An out-of-memory kill that leaves redis stopped opens oom-killed at once; container-down is its suppressed child and
+  closes quietly
+covers:
+- §2 latest
+- §4 for 0s
+- §6 suppression
+start: '2026-10-07T10:00:00Z'
+end: +62m
+rules:
+- ref: pipeline-redis-container-down.yaml
+- ref: pipeline-redis-container-oom-killed.yaml
+suppression:
+- parent:
+    rule: pipeline.redis-container-oom-killed
+  children:
+    rule: pipeline.redis-container-down
+sensors:
+- id: docker.containers
+  covers:
+  - containers
+  interval: 30s
+  service: backend
+  states:
+  - - +0s
+    - ok
+types:
+  containers:
+    state: enum
+    oom_killed: bool
+series:
+- signal: containers
+  key: state
+  labels: &id001
+    service: redis
+  steps:
+  - - +0s
+    - running
+  - - +10m
+    - exited
+  - - +30m
+    - running
+- signal: containers
+  key: oom_killed
+  labels: *id001
+  steps:
+  - - +0s
+    - false
+  - - +10m
+    - true
+  - - +30m
+    - false
+expect:
+- at: +9m45s
+  rule: pipeline.redis-container-oom-killed
+  eval: false
+  state: inactive
+- at: +10m
+  rule: pipeline.redis-container-oom-killed
+  eval: true
+  state: firing
+  incident: O
+  note: 'for: 0s'
+- at: +10m
+  rule: pipeline.redis-container-down
+  eval: true
+  state: pending
+- at: +12m
+  rule: pipeline.redis-container-down
+  eval: true
+  state: firing
+  incident: D
+  suppressed: true
+- at: +30m
+  rule: pipeline.redis-container-oom-killed
+  eval: false
+  state: resolving
+  incident: O
+- at: +30m
+  rule: pipeline.redis-container-down
+  eval: false
+  state: resolving
+  incident: D
+  suppressed: true
+- at: +35m
+  rule: pipeline.redis-container-down
+  eval: false
+  state: inactive
+  note: 'parent still open: quiet'
+- at: +59m45s
+  rule: pipeline.redis-container-oom-killed
+  eval: false
+  state: resolving
+  incident: O
+- at: +60m
+  rule: pipeline.redis-container-oom-killed
+  eval: false
+  state: inactive
+incidents:
+  O:
+    rule: pipeline.redis-container-oom-killed
+    active_since: +10m
+    opened_at: +10m
+    resolving_since: +30m
+    resolved_at: +60m
+    reason: cleared
+    routed_at: +10m
+  D:
+    rule: pipeline.redis-container-down
+    active_since: +10m
+    opened_at: +12m
+    resolving_since: +30m
+    resolved_at: +35m
+    reason: closed_quietly
+    suppressed_by: O
+    routed_at: null

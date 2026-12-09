@@ -1,0 +1,32 @@
+# medic-core rule (core containers). Docker restarted the backend container on its own
+# more than once in 5 minutes: a crash loop. The cause isn't in the container's state,
+# so lane 3. An out-of-memory kill is pipeline.backend-container-oom-killed, which
+# suppresses this rule.
+# RestartCount counts only Docker's own restarts (not docker restart or compose up).
+# The containers sensor keys the counter epoch by container id, so each restart of
+# the same container adds 1 and a recreated container starts a new epoch at 0: two
+# restarts in 5 minutes pass, one does not.
+# P-7: a core platform container (backend, postgres or redis). P-7 is new with these
+# rules: B5 has no cell for them. Bifrost is L-4 (llm.bifrost-*).
+# Compose only; Helm reads pods (pipeline.core-pod-restarting).
+apiVersion: medic.rules/v1
+kind: Rule
+id: pipeline.backend-container-restarting
+title: The backend container keeps restarting
+revision: 1
+fault: {class: pipeline, mode: P-7, causes: [P-7]}
+lane: 3
+detection: event
+shapes: [compose]
+signals:
+  restarts: {sample: {signal: containers, key: restart_count, labels: {service: backend}}}
+when: {fn: increase, signal: restarts, window: 5m, op: ">", value: 1}
+for: 1m
+keep_firing_for: 5m
+advice:
+  summary: Docker restarted the backend container more than once in the last 5 minutes. Each time it is down, the console and the API are down, and Medic's reads through medic-gateway fail.
+  fix: >-
+    Read the backend log (docker compose logs backend): the last lines before each
+    restart name the error. Check disk space and memory on the host and that the
+    .env values it reads are set. Report it as a Vigil defect with this incident
+    and the log. Record what you did.

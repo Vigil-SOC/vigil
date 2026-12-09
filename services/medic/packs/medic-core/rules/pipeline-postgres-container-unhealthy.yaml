@@ -1,0 +1,34 @@
+# medic-core rule (core containers). The postgres container runs but its healthcheck
+# has reported unhealthy for 2 minutes. A container with no healthcheck has no health
+# value, so the rule never fires for it. Docker keeps the last health status after
+# the container stops, so the rule also needs state running: a stopped container
+# is pipeline.postgres-container-down, not this rule.
+# P-7: a core platform container (backend, postgres or redis). P-7 is new with these
+# rules: B5 has no cell for them. Bifrost is L-4 (llm.bifrost-*).
+# Compose only: on Helm a failing probe restarts the pod
+# (pipeline.core-pod-restarting).
+apiVersion: medic.rules/v1
+kind: Rule
+id: pipeline.postgres-container-unhealthy
+title: The postgres container is running but unhealthy
+revision: 1
+fault: {class: pipeline, mode: P-7, causes: [P-7]}
+lane: 3
+detection: event
+shapes: [compose]
+signals:
+  state: {sample: {signal: containers, key: state, labels: {service: postgres}}}
+  health: {sample: {signal: containers, key: health, labels: {service: postgres}}}
+when:
+  all:
+    - {fn: latest, signal: state, op: "==", value: running}
+    - {fn: latest, signal: health, op: "==", value: unhealthy}
+for: 2m
+keep_firing_for: 5m
+advice:
+  summary: The postgres container has failed its healthcheck for 2 minutes. While it stays unhealthy, Vigil can't store or read findings, cases or runs.
+  fix: >-
+    Read the postgres log (docker compose logs postgres) for the error behind the
+    failing healthcheck, and check disk space and memory on the host. If it does
+    not recover, restart it (docker compose restart postgres) and report it as a
+    Vigil defect with this incident and the log. Record what you did.

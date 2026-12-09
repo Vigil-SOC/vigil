@@ -114,6 +114,18 @@ class Engine:
             for r in self.rules
             if r.skipped is None and install_shape in r.rule.get("shapes", SHAPES)
         ]
+        # §6: an entry whose parent selects no rule that runs here can never
+        # suppress, so it doesn't hold its children either (a Compose-only parent
+        # on Helm).
+        self.suppression = [
+            e
+            for e in self.suppression
+            if any(suppress.selects(e["parent"], b, None) for b in BUILTINS)
+            or any(
+                suppress.selects(e["parent"], r.id, r.rule["fault"])
+                for r in self.active
+            )
+        ]
         state = copy.deepcopy(state) if state else {"v": 1, "machines": {}}
         if state.get("v") != 1:
             raise ValueError("unknown engine state version")

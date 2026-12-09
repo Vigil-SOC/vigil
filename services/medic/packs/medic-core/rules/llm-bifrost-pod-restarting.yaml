@@ -1,0 +1,31 @@
+# medic-core rule (core containers). The Helm twin of
+# llm.bifrost-container-restarting: a bifrost pod's containers restarted more than
+# once in 5 minutes (restartCount, for the pod's life: the sensor's epoch is the pod
+# UID, so the increase is exact). An out-of-memory kill counts here too, and the pod's
+# previous state names it. The cause isn't in the pod's state, so lane 3.
+# One series per pod (label pod): the rule groups by it.
+# L-4: the LLM gateway, the mode of llm.gateway-unreachable. That rule reads the
+# backend's log; this one reads the container.
+apiVersion: medic.rules/v1
+kind: Rule
+id: llm.bifrost-pod-restarting
+title: A bifrost pod keeps restarting
+revision: 1
+fault: {class: llm, mode: L-4, causes: [L-4]}
+lane: 3
+detection: event
+shapes: [helm]
+signals:
+  bifrost: {sample: {signal: pods, key: restart_count, labels: {service: bifrost}, by: [pod]}}
+group_by: [pod]
+when: {fn: increase, signal: bifrost, window: 5m, op: ">", value: 1}
+for: 1m
+keep_firing_for: 5m
+advice:
+  summary: A bifrost pod restarted more than once in the last 5 minutes, so LLM calls keep failing while it is down.
+  fix: >-
+    Read the previous log of the pod that keeps restarting (kubectl logs
+    --previous on it) and its events (kubectl describe pod); they name the error
+    or an out-of-memory kill. For an out-of-memory kill, raise the pod's memory
+    limit in your values. Otherwise report it as a Vigil defect with this incident
+    and the log. Record what you did.

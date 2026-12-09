@@ -14,7 +14,11 @@ restart, the window's end and its chain's start, and a recorded restart's time.
 
 from __future__ import annotations
 
+import re
+
 from services.medic.engine.history import RETIRE_S, gkey
+
+_CONTAINER_ID_EPOCH = re.compile(r"^container:[0-9a-f]{12}(?::[0-9]+)?$")
 
 WINDOW_S = 900  # 15 min after the last restart (§7, ⚑ 4)
 CAP_S = 3600  # a chain of windows holds no longer than this after its first marker
@@ -83,7 +87,23 @@ class UpgradeWatch:
             # it, or their different start times read as a restart every poll.
             target = obs["target"]
             who = f"{target['service']}|{target.get('instance', '')}"
-            restarted |= self._changed(f"epoch|{obs['signal']}|{who}", t, obs["epoch"])
+            series = f"epoch|{obs['signal']}|{who}"
+            before = self.marks.get(series)
+            epoch = obs["epoch"]
+            changed = self._changed(series, t, epoch)
+            # Legacy containers epochs were container:<StartedAt> or container:unknown;
+            # upgrading Medic alone switches to container:<id> without restarting
+            # containers. Baseline that format shift and let started_at detect restarts.
+            migrated = (
+                obs["signal"] == "containers"
+                and isinstance(epoch, str)
+                and bool(_CONTAINER_ID_EPOCH.fullmatch(epoch))
+                and before is not None
+                and isinstance(before[1], str)
+                and not _CONTAINER_ID_EPOCH.fullmatch(before[1])
+            )
+            if changed and not migrated:
+                restarted = True
         for v in obs.get("values", []):
             if v.get("state") != "present":
                 continue

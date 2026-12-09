@@ -1,0 +1,34 @@
+# medic-core rule (core containers). The kernel killed the backend container for using
+# too much memory (Docker's State.OOMKilled). Docker clears the flag when the
+# container starts again, so a reading sees it only while the container is stopped or
+# waiting out its restart delay. A fast restart can come and go between two 30 s
+# reads, and a loop of them is pipeline.backend-container-restarting. So the rule
+# fires on the first true reading (for: 0s) and keeps the incident for 30 minutes
+# after the flag clears.
+# The cause is known (memory), so lane 2. It suppresses the down and restarting rules
+# for backend: they are what the kill looks like.
+# P-7: a core platform container (backend, postgres or redis). P-7 is new with these
+# rules: B5 has no cell for them. Bifrost is L-4 (llm.bifrost-*).
+# Compose only.
+apiVersion: medic.rules/v1
+kind: Rule
+id: pipeline.backend-container-oom-killed
+title: The backend container was killed for running out of memory
+revision: 1
+fault: {class: pipeline, mode: P-7, causes: [P-7]}
+lane: 2
+detection: event
+shapes: [compose]
+signals:
+  oom: {sample: {signal: containers, key: oom_killed, labels: {service: backend}}}
+when: {fn: latest, signal: oom, op: "==", value: true}
+for: 0s
+keep_firing_for: 30m
+advice:
+  summary: The backend container was killed for running out of memory. Until it is back, the console and the API are down, and Medic's reads through medic-gateway fail.
+  fix: >-
+    Check the host's free memory (free -m) and what else uses it (docker stats
+    --no-stream). Give the host more memory, or stop the optional services you do
+    not use. If the host has room and backend alone keeps growing, report it as a
+    Vigil defect with this incident and the backend log (docker compose logs
+    backend). Record what you did.

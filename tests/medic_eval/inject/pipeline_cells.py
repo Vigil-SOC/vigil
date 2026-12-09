@@ -657,5 +657,7 @@ CELLS = (
         p3e_revert,
         ("docker compose stop postgres",),
         ("docker compose start postgres",),
+        # The stopped postgres container, and the backend if it exits with it.
+        may_fire=("P-7",),
     ),
 )

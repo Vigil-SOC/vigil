@@ -216,7 +216,7 @@ def run(
         return _run(
             data_dir,
             shape=shape,
-            sensors=functools.partial(sensors_for, env, shape),
+            sensors=functools.partial(sensors_for, env, shape, data_dir=data_dir),
             clock=clock,
             sleep=sleep,
             max_cycles=max_cycles,
@@ -235,7 +235,11 @@ def run(
 
 
 def sensors_for(
-    env: Mapping[str, str], shape: str, catalog: Collection[tuple[str, str]]
+    env: Mapping[str, str],
+    shape: str,
+    catalog: Collection[tuple[str, str]],
+    *,
+    data_dir: Path | None = None,
 ) -> list[Sensor]:
     """The sensors this shape runs; raises ConfigError on an unusable address.
 
@@ -254,7 +258,14 @@ def sensors_for(
     if shape == "compose":
         proxy = config.dockerproxy_addr(env, shape)
         if proxy is not None:
-            sensors.append(docker_containers(host=proxy[0], port=proxy[1]))
+            epoch_state = (
+                data_dir / "container-restart-epochs.json"
+                if data_dir is not None
+                else None
+            )
+            sensors.append(
+                docker_containers(host=proxy[0], port=proxy[1], state_path=epoch_state)
+            )
             sensors.extend(compose_log_sensors(proxy[0], proxy[1], catalog=catalog))
     if shape == "helm":
         sensors.append(kube_pods())
