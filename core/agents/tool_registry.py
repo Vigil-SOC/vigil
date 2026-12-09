@@ -4,8 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextvars
-import functools
 import inspect
 import json
 import logging
@@ -18,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple
 from core.agents.attribution import current_claims
 from core.agents.mcp_tools import MCPFailure
 from core.agents.projections import pack_completed_hunts, read_replay
+from core.agents.read_cancel import run_abandonable
 from core.auth.permissions import (
     APPROVE_PERMISSION,
     permission_refusal,
@@ -1609,8 +1608,7 @@ _READ_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tool-read")
 
 
 async def _run_read(fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
-    call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
-    return await asyncio.get_running_loop().run_in_executor(_READ_POOL, call)
+    return await run_abandonable(_READ_POOL, fn, *args, **kwargs)
 
 
 # Returns (result, handled). handled is False only when the name is no backend

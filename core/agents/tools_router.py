@@ -10,7 +10,7 @@ import logging
 from contextlib import nullcontext
 from typing import Any, ContextManager, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core.agents.attribution import (
@@ -25,6 +25,7 @@ from core.agents.attribution import (
 from core.agents.integration_tools import resolve_integration_call
 from core.agents.internal_auth import accepted, authorise, authorise_run
 from core.agents.mcp_tools import MCPFailure, execute_mcp_tool, split_tool_name
+from core.agents.read_cancel import Abandoned, watching_client
 from core.agents.search_ceiling import SearchAfterClose, cap_search_args
 from core.agents.tool_registry import (
     MANIFEST,
@@ -734,7 +735,12 @@ async def read_skill_body(
     return {"name": body.name, "body": text}
 
 
-@router.post("/invoke")
+async def _watch_read_request(request: Request):
+    with watching_client(request.receive):
+        yield
+
+
+@router.post("/invoke", dependencies=[Depends(_watch_read_request)])
 async def invoke(
     body: InvokeRequest,
     authorization: Optional[str] = Header(default=None),
@@ -788,7 +794,7 @@ async def invoke(
         return _failure("refused" if claims.trial else "denied", detail=str(exc))
     except TrailWriteError:
         return _failure("backend_error", detail="the action could not be recorded")
-    except asyncio.TimeoutError:
+    except (asyncio.TimeoutError, Abandoned):
         return _failure("timeout", timeoutMs=body.bounds.timeout_ms)
     # An MCP server that could not be reached is a gap in visibility, not a defect
     # in the call, and the hunt records the two differently.
