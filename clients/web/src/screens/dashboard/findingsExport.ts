@@ -10,18 +10,26 @@ export interface FindingsExportQuery {
   dataSource?: string
   search?: string
   exclusions: ExclusionView
-  sortBy?: 'timestamp' | 'severity'
   sortOrder?: 'asc' | 'desc'
   signal?: AbortSignal
+  matchesRow?: (finding: Finding, raw: ApiFinding) => boolean
 }
 
 class ExportDriftError extends Error {}
+
+function matchesDescription(raw: ApiFinding, query: string): boolean {
+  const description = typeof raw.description === 'string' ? raw.description.toLowerCase() : ''
+  if (!description) return false
+  const terms = query.trim().toLowerCase().split(/[\s,]+/).filter(Boolean)
+  return terms.length > 0 && terms.every((term) => description.includes(term))
+}
 
 async function fetchPagesOnce(query: FindingsExportQuery): Promise<Finding[]> {
   const seen = new Set<string>()
   const collected: Finding[] = []
   let offset = 0
   let expectedTotal: number | null = null
+  let prevLastId: string | null = null
   let rawCount = 0
   const severityFilter = query.severity?.toLowerCase()
 
@@ -29,17 +37,15 @@ async function fetchPagesOnce(query: FindingsExportQuery): Promise<Finding[]> {
     if (query.signal?.aborted) {
       throw new DOMException('Export cancelled', 'AbortError')
     }
+    const overlap = prevLastId !== null
     const res = await findingsApi.getAll(
       {
         limit: EXPORT_PAGE_SIZE,
         offset,
         exclusions: query.exclusions,
-        // Severity is filtered case-insensitively after mapping because the
-        // list endpoint compares stored severity values case-sensitively.
+        sort_by: 'timestamp',
+        sort_order: query.sortOrder ?? 'desc',
         ...(query.dataSource ? { data_source: query.dataSource } : {}),
-        ...(query.search ? { search: query.search } : {}),
-        ...(query.sortBy ? { sort_by: query.sortBy } : {}),
-        ...(query.sortOrder ? { sort_order: query.sortOrder } : {}),
       },
       query.signal,
     )
@@ -54,25 +60,43 @@ async function fetchPagesOnce(query: FindingsExportQuery): Promise<Finding[]> {
     if (hasMore && batch.length < EXPORT_PAGE_SIZE) {
       throw new ExportDriftError('Findings changed during export. Try again.')
     }
-    for (const raw of batch) {
+    if (overlap) {
+      // Verify the 1-row boundary overlap so a delete+insert behind the offset
+      // (which leaves `total` unchanged) cannot silently skip a boundary row.
+      if (batch.length === 0 || batch[0].finding_id !== prevLastId) {
+        throw new ExportDriftError('Findings changed during export. Try again.')
+      }
+    }
+    const fresh = overlap ? batch.slice(1) : batch
+    for (const raw of fresh) {
       const id = raw.finding_id
       if (id && seen.has(id)) {
         throw new ExportDriftError('Findings changed during export. Try again.')
       }
       if (id) seen.add(id)
       const mapped = mapApiFinding(raw)
-      if (!severityFilter || mapped.sev.toLowerCase() === severityFilter) {
-        collected.push(mapped)
+      if (severityFilter && mapped.sev.toLowerCase() !== severityFilter) continue
+      if (
+        query.search
+        && !(query.matchesRow?.(mapped, raw) || matchesDescription(raw, query.search))
+      ) {
+        continue
       }
+      collected.push(mapped)
     }
-    rawCount += batch.length
-    if (!hasMore || batch.length === 0) {
+    rawCount += fresh.length
+    if (!hasMore || fresh.length === 0) {
       if (expectedTotal !== null && rawCount !== expectedTotal) {
         throw new ExportDriftError('Findings changed during export. Try again.')
       }
       break
     }
-    offset += batch.length
+    const lastId = batch[batch.length - 1]?.finding_id
+    if (!lastId) {
+      throw new ExportDriftError('Findings changed during export. Try again.')
+    }
+    prevLastId = lastId
+    offset += batch.length - 1
   }
 
   return collected
