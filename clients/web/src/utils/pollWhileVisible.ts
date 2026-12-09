@@ -25,7 +25,7 @@ export function pollWhileVisible(tick: () => void, ms: number): () => void {
   const onVisibilityChange = () => {
     if (document.hidden) {
       stopTimer()
-    } else {
+    } else if (id === null) {
       tick()
       startTimer()
     }
