@@ -14,7 +14,7 @@ from typing import Optional
 from core.cases.assignee import owner_states
 from core.cases.combined_state import QueueItem
 from core.cases.linked_entities import finding_entities
-from core.findings.arrival_counts import range_window
+from core.findings.arrival_counts import is_not_evidence_source, range_window
 from core.findings.source_evidence import (
     project_finding_source_evidence_for_list,
     stored_rule_guide,
@@ -181,10 +181,15 @@ def overview_parts(
 
     Agents and outcome nodes stay with Overview.
     """
+    evidence_findings = [
+        finding
+        for finding in findings
+        if not is_not_evidence_source(finding.get("data_source"))
+    ]
     linked = best_case_by_finding(cases)
     arrivals: dict[str, int] = {}
     states = []
-    for finding in findings:
+    for finding in evidence_findings:
         when = _when(finding)
         if not in_window(when, window):
             continue
@@ -205,7 +210,7 @@ def overview_parts(
         )
     configs: dict = {}
     ranked = sorted(
-        (finding for finding in findings if not _noise(finding)),
+        (finding for finding in evidence_findings if not _noise(finding)),
         key=lambda finding: (
             _when(finding) is not None,
             _ord(_when(finding)),
@@ -218,7 +223,7 @@ def overview_parts(
         for finding in ranked[:feed_limit]
     ]
     return {
-        "empty": not findings,
+        "empty": not evidence_findings,
         "arrivals": [
             {"data_source": name, "count": arrivals[name]} for name in sorted(arrivals)
         ],
