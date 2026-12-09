@@ -81,6 +81,9 @@ logger = logging.getLogger(__name__)
 _statement_deadline: ContextVar[Optional[float]] = ContextVar(
     "statement_timeout_deadline", default=None
 )
+_statement_failure: ContextVar[Optional[BaseException]] = ContextVar(
+    "statement_timeout_failure", default=None
+)
 pending_statement: ContextVar[Optional[Future[None]]] = ContextVar(
     "pending_bounded_statement", default=None
 )
@@ -91,12 +94,17 @@ def statement_timeout_deadline(
     deadline: Optional[float],
 ) -> Generator[None, None, None]:
     """Bound this worker's PostgreSQL reads to an absolute monotonic deadline."""
-    token = _statement_deadline.set(deadline)
+    deadline_token = _statement_deadline.set(deadline)
+    failure_token = _statement_failure.set(None)
     try:
         yield
     finally:
         end = _statement_deadline.get()
-        _statement_deadline.reset(token)
+        failure = _statement_failure.get()
+        _statement_deadline.reset(deadline_token)
+        _statement_failure.reset(failure_token)
+        if failure is not None:
+            raise failure
         if end is not None and time.monotonic() >= end:
             raise TimeoutError("database read timed out")
 
@@ -925,29 +933,74 @@ class DatabaseManager:
         return session
 
     def _bounded_read(self, state: ORMExecuteState):
-        """Recompute after pool checkout for each statement, even in one transaction."""
+        """Recompute after backend pin for each statement, even in one transaction."""
         deadline = _statement_deadline.get()
         if deadline is None:
             return state.invoke_statement()
+        if time.monotonic() >= deadline:
+            raise TimeoutError("database read timed out")
         connection = state.session.connection()
         finished: Future[None] = Future()
         token = pending_statement.set(finished)
+        capped_by_server = False
         try:
+            # On the first statement of a transaction, round-trip to pg_settings
+            # so PgBouncer transaction pooling assigns a real PostgreSQL backend
+            # before we compute the remaining budget, and capture the true
+            # pre-existing statement_timeout (role, DB, PGOPTIONS, or config)
+            # before our own SET LOCAL changes it.
+            tx = connection.get_transaction()
+            cached_tx, baseline_ms = connection.info.get(
+                "_bounded_read_baseline", (None, None)
+            )
+            if tx is None or cached_tx is not tx:
+                baseline_ms = int(
+                    connection.execute(
+                        text(
+                            "SELECT setting::bigint FROM pg_settings "
+                            "WHERE name = 'statement_timeout'"
+                        )
+                    ).scalar_one()
+                    or 0
+                )
+                connection.info["_bounded_read_baseline"] = (
+                    connection.get_transaction(),
+                    baseline_ms,
+                )
             remaining_ms = math.ceil((deadline - time.monotonic()) * 1000)
             if remaining_ms <= 0:
                 raise TimeoutError("database read timed out")
-            if self.config.statement_timeout_ms > 0:
-                remaining_ms = min(remaining_ms, self.config.statement_timeout_ms)
+            server_limits = [
+                ms
+                for ms in (self.config.statement_timeout_ms, baseline_ms or 0)
+                if ms > 0
+            ]
+            server_limit = min(server_limits) if server_limits else 0
+            effective_ms = min(remaining_ms, 2**31 - 1)
+            if server_limit > 0 and server_limit <= effective_ms:
+                effective_ms = server_limit
+                capped_by_server = True
             connection.execute(
                 text("SELECT set_config('statement_timeout', :ms, true)"),
-                {"ms": str(min(remaining_ms, 2**31 - 1))},
+                {"ms": str(effective_ms)},
             )
+            if time.monotonic() >= deadline:
+                raise TimeoutError("database read timed out")
             return state.invoke_statement()
         except OperationalError as exc:
             if getattr(exc.orig, "pgcode", None) == "57014":
-                # Some read services catch database errors and return an empty page.
-                # End the worker's budget so that fallback still reports a timeout.
-                _statement_deadline.set(time.monotonic())
+                # Some read services catch database errors and return an empty
+                # page. Record the cancellation so the worker still fails even
+                # if the service swallows it, keeping server/operator cancels
+                # distinct from caller deadline expiry.
+                msg = str(exc.orig).lower()
+                is_statement_timeout = "statement timeout" in msg
+                if time.monotonic() >= deadline or (
+                    is_statement_timeout and not capped_by_server
+                ):
+                    _statement_failure.set(TimeoutError("database read timed out"))
+                else:
+                    _statement_failure.set(exc)
             raise
         finally:
             finished.set_result(None)
