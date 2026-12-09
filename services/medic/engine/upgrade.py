@@ -83,7 +83,23 @@ class UpgradeWatch:
             # it, or their different start times read as a restart every poll.
             target = obs["target"]
             who = f"{target['service']}|{target.get('instance', '')}"
-            restarted |= self._changed(f"epoch|{obs['signal']}|{who}", t, obs["epoch"])
+            series = f"epoch|{obs['signal']}|{who}"
+            before = self.marks.get(series)
+            epoch = obs["epoch"]
+            changed = self._changed(series, t, epoch)
+            # Legacy containers epochs were StartedAt timestamps; upgrading Medic
+            # alone switches to container:<id> without restarting containers.
+            # Baseline that format shift and let started_at detect real restarts.
+            migrated = (
+                obs["signal"] == "containers"
+                and isinstance(epoch, str)
+                and epoch.startswith("container:")
+                and before is not None
+                and isinstance(before[1], str)
+                and not before[1].startswith("container:")
+            )
+            if changed and not migrated:
+                restarted = True
         for v in obs.get("values", []):
             if v.get("state") != "present":
                 continue

@@ -168,6 +168,11 @@ class Containers:
     transport: httpx.AsyncBaseTransport | None = field(default=None, repr=False)
     # Last tag every closed-list container shared. A mixed set must not repeat it.
     _uniform: str | None = field(default=None, repr=False)
+    # Container id -> (last restart_count, reset generation) so a RestartCount reset
+    # on the same container id starts a new counter epoch.
+    _restart_epochs: dict[str, tuple[int, int]] = field(
+        default_factory=dict, repr=False
+    )
 
     async def collect(self, ctx: SensorContext) -> Sequence[Reading]:
         limit = httpx.Timeout(self.timeout_s * 0.8)
@@ -194,6 +199,9 @@ class Containers:
                 readings.append(reading)
                 tags.append(tag)
                 failed = failed or inspect_failed
+            seen_ids = {cid for row in rows if isinstance((cid := row.get("Id")), str)}
+            for stale in [cid for cid in self._restart_epochs if cid not in seen_ids]:
+                del self._restart_epochs[stale]
             # A partial inspect must not publish a tag from the containers that
             # answered: that would look like a version change.
             if rows and not failed:
@@ -273,8 +281,23 @@ class Containers:
                 Value.timestamp("started_at", started, labels),
             ],
             instance=instance,
-            epoch=f"container:{cid[:12]}",
+            epoch=self._epoch(cid, count),
         )
+
+    def _epoch(self, cid: str, count: int | None) -> str:
+        prev = self._restart_epochs.get(cid)
+        if count is None:
+            gen = prev[1] if prev is not None else 0
+        elif prev is None:
+            gen = 0
+            self._restart_epochs[cid] = (count, gen)
+        elif count < prev[0]:
+            gen = prev[1] + 1
+            self._restart_epochs[cid] = (count, gen)
+        else:
+            gen = prev[1]
+            self._restart_epochs[cid] = (count, gen)
+        return f"container:{cid[:12]}" if gen == 0 else f"container:{cid[:12]}:{gen}"
 
     def _version(self, tags: list[str | None]) -> Reading:
         return Reading(
