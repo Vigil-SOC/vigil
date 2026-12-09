@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import type { ConnectionOptions } from "node:tls";
 import type { PoolConfig } from "pg";
 import { logger } from "./log.js";
 
@@ -37,6 +38,31 @@ function postgresPassword(): string | undefined {
   return fromFile;
 }
 
+// TLS from POSTGRES_SSL_MODE, read as the Python engine reads it
+// (core/storage/connection.py). At `prefer` (the default) Python sends no sslmode
+// and libpq falls to PGSSLMODE; undefined here lets pg do the same. pg cannot
+// fall back from TLS to cleartext, so `prefer`/`allow` alone stay cleartext, as
+// against the bundled Postgres, which offers no TLS. The CA is PGSSLROOTCERT,
+// else Node's store (plus NODE_EXTRA_CA_CERTS, which the chart's caBundle sets).
+function sslConfig(): PoolConfig["ssl"] {
+  const mode = (process.env["POSTGRES_SSL_MODE"] ?? "").trim().toLowerCase();
+  if (mode === "" || mode === "prefer" || mode === "allow") return undefined;
+  if (mode === "disable") return false;
+  const root = process.env["PGSSLROOTCERT"];
+  const ca = root && root !== "system" ? readFileSync(root, "utf8") : undefined;
+  const opts: ConnectionOptions = ca ? { ca } : {};
+  switch (mode) {
+    case "require":
+      // libpq checks the chain, not the name, at require when a root cert is set.
+      return ca ? { ...opts, checkServerIdentity: () => undefined } : { rejectUnauthorized: false };
+    case "verify-ca":
+      return { ...opts, checkServerIdentity: () => undefined };
+    case "verify-full":
+      return opts;
+  }
+  throw new Error(`POSTGRES_SSL_MODE=${mode} is not a libpq sslmode (disable, allow, prefer, require, verify-ca, verify-full)`);
+}
+
 // DATABASE_URL wins when it is set, but a deployed process has no DSN to pass:
 // the chart ships discrete POSTGRES_* vars because Kubernetes `$(VAR)`
 // substitution does no URL-encoding, so a password containing @ or / would render
@@ -50,19 +76,25 @@ export function poolConfig(): PoolConfig {
   const url = process.env["DATABASE_URL"];
   if (url !== undefined && url !== "") {
     shadowed("DATABASE_URL");
-    return { connectionString: url };
+    // An sslmode (or other ssl param) in the URL wins, as it does for Python.
+    const params = new URL(url).searchParams;
+    const inUrl = ["sslmode", "ssl", "sslrootcert", "sslcert", "sslkey"].some((k) => params.has(k));
+    const ssl = inUrl ? undefined : sslConfig();
+    return ssl === undefined ? { connectionString: url } : { connectionString: url, ssl };
   }
 
   const host = process.env["POSTGRES_HOST"];
   if (host === undefined || host === "") {
     throw new Error("set DATABASE_URL, or POSTGRES_HOST and the other POSTGRES_* vars");
   }
+  const ssl = sslConfig();
   return {
     host,
     port: Number(process.env["POSTGRES_PORT"] ?? 5432),
     database: process.env["POSTGRES_DB"],
     user: process.env["POSTGRES_USER"],
     password: postgresPassword(),
+    ...(ssl === undefined ? {} : { ssl }),
   };
 }
 

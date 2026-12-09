@@ -169,7 +169,7 @@ class ScopedValue:
     """One cited value. Empty jurisdictions and kinds means every install.
 
     A part the source does not state stays unset. ``window_minutes`` is shown
-    and not scored. ``release_gap`` is a stated gap, not a failure.
+    and not scored. ``release_gap`` is a stated gap on the cited value, not a failure.
     """
 
     jurisdictions: tuple[str, ...]
@@ -550,6 +550,19 @@ CHECKS: tuple[ReportCheck, ...] = (
                 clause="V-222411, required by DoDI 8500.01 Encl. 2 §13.u",
                 link=_STIG_DORMANT,
                 date_checked="2026-11-19",
+                # Pointed to from the sweep's exclusions in services/api/dormancy.py.
+                release_gap=(
+                    "V-222411 is met at the number, but the sweep keeps three things. "
+                    "A service account is not deactivated for being idle: its unused "
+                    "tokens are revoked under the unused-credentials setting, and one "
+                    "that signs in with a password has no idle limit. The last person "
+                    "who can manage roles is kept, so the install keeps someone who "
+                    "can restore access, and any other user manager is told. For 7 "
+                    "days after a restore settles nobody is warned or deactivated for "
+                    "being idle, and after that the warning comes first, so at the "
+                    "default an account already idle can be deactivated up to about "
+                    "14 days after the restore."
+                ),
             ),
             _cited(
                 "criminal_justice_information",

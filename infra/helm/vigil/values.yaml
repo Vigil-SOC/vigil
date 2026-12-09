@@ -428,7 +428,8 @@ postgresql:
     existingSecret: ""
     existingSecretKey: POSTGRES_PASSWORD
     # Unused: Helm injects discrete POSTGRES_* vars, not a DSN. Require SSL with
-    # POSTGRES_SSL_MODE=require via extraConfig / extraEnv.
+    # POSTGRES_SSL_MODE=require (or verify-full, with the CA in caBundle) via
+    # extraConfig / extraEnv; every workload, the agent pods included, honours it.
     sslRequired: false
 
   # Bitnami postgresql subchart (issue #114). When enabled, the MVP in-chart

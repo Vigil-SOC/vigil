@@ -13,15 +13,17 @@ The machine-readable version of this policy is published per
 
 ## Supported Versions
 
-Security fixes land on `main` and ship in the next release. The newest minor's
-release line (`release/X.Y.x`) also gets fix releases; earlier minors get no
-backports.
+Reports are handled against the latest release line. Its security fixes merge
+to `main` and ship in the next release, or in a fix release of that line when one
+ships. The line stops being supported when the next minor or major ships; that
+release's date on the [releases page](https://github.com/Vigil-SOC/vigil/releases)
+is the end date.
 
 | Version | Supported | Notes |
 |---------|-----------|-------|
-| Latest released minor ([latest release](https://github.com/Vigil-SOC/vigil/releases/latest)) | ✅ | Fixes ship here. Upgrade before reporting a bug you can only reproduce on an older tag. |
-| Older minors | ❌ | No backports. What may change between releases is in [VERSIONING.md](VERSIONING.md). |
-| `main` (unreleased) | ✅ | Reports welcome; note the commit SHA. |
+| Latest release line ([latest release](https://github.com/Vigil-SOC/vigil/releases/latest)) | ✅ | Reports are handled against it, with fixes shipping as described above. Upgrade before reporting a bug you can only reproduce on an older tag. |
+| Older releases | ❌ | Not supported. |
+| `main` and its betas | Reports welcome | Name the commit SHA or beta version. |
 
 Container images (`ghcr.io/vigil-soc/vigil-backend`, `vigil-daemon`, `vigil-agent`,
 `vigil-mcp-runner`, `vigil-medic`, `vigil-medic-gateway`, `vigil-medic-dockerproxy`)

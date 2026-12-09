@@ -194,6 +194,18 @@ It needs a network plugin that enforces NetworkPolicy.
   `MCP_RUNNER_URL_<SERVER>` on the backend and daemon. The chart does not
   render that yet.
 
+## Bifrost
+
+`bifrost` (on by default) is the model gateway. It holds the AI provider keys,
+and its inference routes take no credential. So its NetworkPolicy renders
+whenever Bifrost does, whatever `networkPolicies.enabled` says. It admits only
+the backend, daemon, LLM worker, agent worker and agent-serve pods, on 8080,
+plus `networkPolicies.probeAllowFrom`. No other pod, in this namespace or any
+other, and no ingress controller, can reach it. Use `kubectl port-forward` for
+its UI. Policies add up, so a policy of your own that admits more pods to
+Bifrost widens this one. Only a network plugin that enforces NetworkPolicy makes
+this real.
+
 ## Declared intent directory
 
 Set `VIGIL_INTENT_DIR` on the daemon to a directory holding `INTENT.md` and
