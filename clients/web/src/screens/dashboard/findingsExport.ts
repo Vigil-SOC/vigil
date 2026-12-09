@@ -8,21 +8,12 @@ const EXPORT_PAGE_SIZE = 1000
 export interface FindingsExportQuery {
   severity?: string
   dataSource?: string
-  search?: string
   exclusions: ExclusionView
-  sortOrder?: 'asc' | 'desc'
   signal?: AbortSignal
-  matchesRow?: (finding: Finding, raw: ApiFinding) => boolean
+  matchesRow?: (finding: Finding) => boolean
 }
 
 class ExportDriftError extends Error {}
-
-function matchesDescription(raw: ApiFinding, query: string): boolean {
-  const description = typeof raw.description === 'string' ? raw.description.toLowerCase() : ''
-  if (!description) return false
-  const terms = query.trim().toLowerCase().split(/[\s,]+/).filter(Boolean)
-  return terms.length > 0 && terms.every((term) => description.includes(term))
-}
 
 async function fetchPagesOnce(query: FindingsExportQuery): Promise<Finding[]> {
   const seen = new Set<string>()
@@ -44,7 +35,7 @@ async function fetchPagesOnce(query: FindingsExportQuery): Promise<Finding[]> {
         offset,
         exclusions: query.exclusions,
         sort_by: 'timestamp',
-        sort_order: query.sortOrder ?? 'desc',
+        sort_order: 'desc',
         ...(query.dataSource ? { data_source: query.dataSource } : {}),
       },
       query.signal,
@@ -76,12 +67,7 @@ async function fetchPagesOnce(query: FindingsExportQuery): Promise<Finding[]> {
       if (id) seen.add(id)
       const mapped = mapApiFinding(raw)
       if (severityFilter && mapped.sev.toLowerCase() !== severityFilter) continue
-      if (
-        query.search
-        && !(query.matchesRow?.(mapped, raw) || matchesDescription(raw, query.search))
-      ) {
-        continue
-      }
+      if (query.matchesRow && !query.matchesRow(mapped)) continue
       collected.push(mapped)
     }
     rawCount += fresh.length

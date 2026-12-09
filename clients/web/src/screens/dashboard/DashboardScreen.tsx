@@ -176,9 +176,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
             await fetchAllFindingsForExport({
               severity: sev !== 'any' ? sev : undefined,
               dataSource: src !== 'any' ? src : undefined,
-              search: trimmedQuery || undefined,
               exclusions: exView,
-              sortOrder: sort?.key === 'time' ? sort.dir : 'desc',
               signal: controller.signal,
               matchesRow: trimmedQuery
                 ? (finding) =>
@@ -309,10 +307,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
         <button className="btn ghost icon" title="Refresh" onClick={refresh}><Icon name="refresh" /></button>
         <button
           className="btn primary"
-          disabled={
-            exporting
-            || (sorted.length === 0 && !query.trim() && !(rows.length >= 1000 && (sev !== 'any' || src !== 'any')))
-          }
+          disabled={exporting || (sorted.length === 0 && rows.length < 1000)}
           title="Export filtered findings as CSV"
           onClick={() => void exportFindings()}
         ><Icon name="download" /> {exporting ? 'Exporting…' : 'Export'}</button>
