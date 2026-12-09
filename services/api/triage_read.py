@@ -37,6 +37,8 @@ from core.findings.alert_outcomes import _cases_for, alert_group
 from core.findings.arrival_counts import (
     Window,
     arrivals_today_by_source,
+    is_evidence_finding,
+    is_not_evidence_source,
     range_window,
     utc_day_bounds,
     window_fields,
@@ -308,7 +310,7 @@ def _rows(session, window: Window):
         Finding.severity.label("severity"),
         Finding.created_at.label("arrived_at"),
         alert_group().label("grp"),
-    )
+    ).filter(is_evidence_finding())
     if window is not None:
         start, end = window
         alert = alert.filter(Finding.created_at >= start, Finding.created_at < end)
@@ -975,6 +977,8 @@ def _demo_triage(
     ):
         finding_id = finding.get("finding_id")
         if not isinstance(finding_id, str):
+            continue
+        if is_not_evidence_source(finding.get("data_source")):
             continue
         case = linked.get(finding_id)
         created = _when(finding)

@@ -19,7 +19,7 @@ from sqlalchemy.orm import aliased
 from core.auth.permissions import case_read_clause
 from core.cases.case_records_service import run_liveness
 from core.cases.closure import closed_by_person
-from core.findings.arrival_counts import Window
+from core.findings.arrival_counts import Window, is_evidence_finding
 from core.response.approval_service import needs_you_case_ids
 from core.storage.case_repository import alertless_opened_exists
 from core.storage.connection import get_db_manager
@@ -252,10 +252,10 @@ def terminal_state_counts_today(
     on-case finding (id, source, one state, and the case it reads), and how many
     waiting alerts ran out of time in the queue, as ``ttl_expired_alerts`` reads it.
     """
-    bounds = []
+    bounds = [is_evidence_finding()]
     if window is not None:
         start, end = window
-        bounds = [Finding.created_at >= start, Finding.created_at < end]
+        bounds.extend([Finding.created_at >= start, Finding.created_at < end])
     # Grouped through a subquery: the CASE carries bound literals, and Postgres
     # will not match two copies of it between SELECT and GROUP BY.
     grouped = (

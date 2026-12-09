@@ -5,7 +5,7 @@ import '../../../../docs/design/console/tokens/tokens.css'
 import '../styles.css'
 import './shell.css'
 import { useAuth } from '../contexts/AuthContext'
-import { approvalsApi, autonomyApi, casesApi, configApi, consoleApi, integrationHealthApi, mcpApi } from '../services/api'
+import { approvalsApi, authApi, autonomyApi, casesApi, configApi, consoleApi, integrationHealthApi, mcpApi } from '../services/api'
 import { Icon } from '../shared/icons'
 import { InfoTip } from '../shared/InfoTip'
 import { anyActs } from '../shared/autonomy'
@@ -205,8 +205,22 @@ function SocConsoleInner() {
     () => (canTourHome ? ['nav', 'attention', 'ask'] : ['nav', 'ask']),
     [canTourHome],
   )
-  const [tourOn, setTourOn] = useState(() => !readConsoleTourSeen())
+  // Seen on this account (any browser) or in this browser for this account:
+  // logout or session revocation clears site storage, so the account flag is
+  // what keeps the tour from replaying on the next sign-in.
+  const accountTourSeen = user?.console_tour_seen === true
+  const [tourOn, setTourOn] = useState(
+    () => !accountTourSeen && !readConsoleTourSeen(userId),
+  )
   const [tourIndex, setTourIndex] = useState(0)
+  // Reset the tour during render when the displayed account changes in-place so
+  // account A's open tour and navigation effect cannot run against account B.
+  const [tourUserId, setTourUserId] = useState(userId)
+  if (tourUserId !== userId) {
+    setTourUserId(userId)
+    setTourOn(!accountTourSeen && !readConsoleTourSeen(userId))
+    setTourIndex(0)
+  }
   const [demoOn, setDemoOn] = useState(false)
   // the stored choice yields to a narrow window and to the open dock, without being rewritten
   const vertical = navPrefs.layout === 'vertical' && viewportWidth > NAV_TOP_MAX && !wallMode
@@ -289,9 +303,12 @@ function SocConsoleInner() {
   }, [closeChat])
 
   const dismissTour = useCallback(() => {
-    markConsoleTourSeen()
+    markConsoleTourSeen(userId)
     setTourOn(false)
-  }, [])
+    // Send the tour owner's user id so a stale tab cannot record a dismissal
+    // against another account signed in on a second tab.
+    void authApi.markConsoleTourSeen(userId).catch(() => {})
+  }, [userId])
 
   useEffect(() => {
     if (!tourOn) return

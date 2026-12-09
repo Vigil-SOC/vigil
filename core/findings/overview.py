@@ -19,6 +19,8 @@ from core.findings.alert_outcomes import (
 )
 from core.findings.arrival_counts import (
     arrivals_today_by_source,
+    is_evidence_finding,
+    is_evidence_source_column,
     range_window,
     utc_day_bounds,
     window_fields,
@@ -357,7 +359,11 @@ def _feed() -> list[dict]:
     return _feed_items(
         lambda session: session.query(Finding)
         .options(*_FEED_LOAD_OPTIONS)
-        .filter(Finding.noise_marked_at.is_(None), exclusion_view_filter("hide"))
+        .filter(
+            Finding.noise_marked_at.is_(None),
+            is_evidence_finding(),
+            exclusion_view_filter("hide"),
+        )
         .order_by(Finding.created_at.desc(), Finding.finding_id.desc())
         .limit(FEED_LIMIT)
         .all()
@@ -463,13 +469,20 @@ def overview_payload(
     with db.session_scope() as session:
         enabled_count = (
             session.query(FederationSource)
-            .filter(FederationSource.enabled.is_(True))
+            .filter(
+                FederationSource.enabled.is_(True),
+                is_evidence_source_column(FederationSource.source_id),
+            )
             .count()
         )
-        # Any finding at all, so Today with nothing yet still shows the diagram and its range control.
+        # Any evidence finding at all, so Today with nothing yet still shows the diagram and its range control.
         any_finding = (
             arrival_total > 0
-            or session.query(Finding.finding_id).limit(1).first() is not None
+            or session.query(Finding.finding_id)
+            .filter(is_evidence_finding())
+            .limit(1)
+            .first()
+            is not None
         )
     return {
         "day": day.isoformat(),
