@@ -934,15 +934,19 @@ class DatabaseManager:
 
     def _bounded_read(self, state: ORMExecuteState):
         """Recompute after backend pin for each statement, even in one transaction."""
+        if (prior := _statement_failure.get()) is not None:
+            raise prior
         deadline = _statement_deadline.get()
         if deadline is None:
             return state.invoke_statement()
         if time.monotonic() >= deadline:
             raise TimeoutError("database read timed out")
         connection = state.session.connection()
+        if time.monotonic() >= deadline:
+            raise TimeoutError("database read timed out")
         finished: Future[None] = Future()
         token = pending_statement.set(finished)
-        capped_by_server = False
+        caller_timeout_applied = False
         try:
             # On the first statement of a transaction, round-trip to pg_settings
             # so PgBouncer transaction pooling assigns a real PostgreSQL backend
@@ -977,6 +981,7 @@ class DatabaseManager:
             ]
             server_limit = min(server_limits) if server_limits else 0
             effective_ms = min(remaining_ms, 2**31 - 1)
+            capped_by_server = False
             if server_limit > 0 and server_limit <= effective_ms:
                 effective_ms = server_limit
                 capped_by_server = True
@@ -984,6 +989,7 @@ class DatabaseManager:
                 text("SELECT set_config('statement_timeout', :ms, true)"),
                 {"ms": str(effective_ms)},
             )
+            caller_timeout_applied = not capped_by_server
             if time.monotonic() >= deadline:
                 raise TimeoutError("database read timed out")
             return state.invoke_statement()
@@ -996,7 +1002,7 @@ class DatabaseManager:
                 msg = str(exc.orig).lower()
                 is_statement_timeout = "statement timeout" in msg
                 if time.monotonic() >= deadline or (
-                    is_statement_timeout and not capped_by_server
+                    is_statement_timeout and caller_timeout_applied
                 ):
                     _statement_failure.set(TimeoutError("database read timed out"))
                 else:
