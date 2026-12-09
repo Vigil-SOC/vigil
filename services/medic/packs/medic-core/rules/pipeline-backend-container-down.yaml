@@ -1,0 +1,34 @@
+# medic-core rule (core containers). The backend container has stopped (exited, or
+# dead) and stays stopped. compose restart: unless-stopped brings back a crash but not
+# a container someone stopped or one that Docker gave up on. A crash loop reads
+# "restarting", not "exited": that is pipeline.backend-container-restarting. An
+# out-of-memory kill is pipeline.backend-container-oom-killed, which suppresses this
+# rule.
+# P-7: a core platform container (backend, postgres or redis). P-7 is new with these
+# rules: B5 has no cell for them. Bifrost is L-4 (llm.bifrost-*).
+# Compose only: Helm's controller recreates a stopped pod itself, and
+# pipeline.core-pod-restarting reads a pod that keeps failing.
+apiVersion: medic.rules/v1
+kind: Rule
+id: pipeline.backend-container-down
+title: The backend container has stopped
+revision: 1
+fault: {class: pipeline, mode: P-7, causes: [P-7]}
+lane: 3
+detection: event
+shapes: [compose]
+signals:
+  state: {sample: {signal: containers, key: state, labels: {service: backend}}}
+when:
+  any:
+    - {fn: latest, signal: state, op: "==", value: exited}
+    - {fn: latest, signal: state, op: "==", value: dead}
+for: 2m
+keep_firing_for: 5m
+advice:
+  summary: The backend container has been stopped for 2 minutes, so the console and the API are down, and Medic's reads through medic-gateway fail.
+  fix: >-
+    Read the backend log (docker compose logs backend) for why it stopped. If
+    nobody stopped it on purpose, start it again (docker compose up -d backend).
+    If it stops again, report it as a Vigil defect with this incident and the log.
+    Record what you did.

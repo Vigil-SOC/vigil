@@ -45,6 +45,13 @@
       "trust": "trusted"
     },
     {
+      "key": "oom_killed",
+      "type": "bool",
+      "state": "present",
+      "value": false,
+      "trust": "trusted"
+    },
+    {
       "key": "started_at",
       "type": "timestamp",
       "state": "present",

@@ -6,6 +6,10 @@ tag, no labels, `target.service` backend) for the upgrade watch. List rows
 have no Health, so each id is inspected. A proxy failure is an error: three
 failed cycles go blind. A stopped container is a result, not an error.
 
+`oom_killed` is Docker's `State.OOMKilled`. It is true from an out-of-memory kill
+until the container starts again, so a reading sees it only while the container
+is stopped or waiting out its restart delay.
+
 The proxy JSON is never logged or stored: only the typed fields below.
 """
 
@@ -246,6 +250,8 @@ class Containers:
             health = "unknown"
         restarts = body.get("RestartCount")
         count = restarts if type(restarts) is int and restarts >= 0 else None
+        oom = state.get("OOMKilled") if isinstance(state, dict) else None
+        oom_killed = oom if isinstance(oom, bool) else None
         started = _timestamp(
             state.get("StartedAt") if isinstance(state, dict) else None
         )
@@ -256,6 +262,7 @@ class Containers:
                 Value.enum("state", _enum(status, _STATES), labels),
                 Value.enum("health", health, labels),
                 Value.counter("restart_count", count, labels),
+                Value.flag("oom_killed", oom_killed, labels),
                 Value.timestamp("started_at", started, labels),
             ],
             instance=instance,

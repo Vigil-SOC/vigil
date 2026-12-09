@@ -1,0 +1,82 @@
+id: v38-core-container-oom-one-reading
+title: One reading of OOMKilled during Docker's restart delay opens bifrost oom-killed and holds it 30 min; restarting is
+  not down
+covers:
+- §2 latest
+- §4 for 0s
+- §4 keep_firing_for
+start: '2026-10-07T10:00:00Z'
+end: +42m
+rules:
+- ref: llm-bifrost-container-down.yaml
+- ref: llm-bifrost-container-oom-killed.yaml
+sensors:
+- id: docker.containers
+  covers:
+  - containers
+  interval: 30s
+  service: backend
+  states:
+  - - +0s
+    - ok
+types:
+  containers:
+    state: enum
+    oom_killed: bool
+series:
+- signal: containers
+  key: state
+  labels: &id001
+    service: bifrost
+  steps:
+  - - +0s
+    - running
+  - - +10m
+    - restarting
+  - - +10m30s
+    - running
+- signal: containers
+  key: oom_killed
+  labels: *id001
+  steps:
+  - - +0s
+    - false
+  - - +10m
+    - true
+  - - +10m30s
+    - false
+expect:
+- at: +10m
+  rule: llm.bifrost-container-oom-killed
+  eval: true
+  state: firing
+  incident: O
+  note: one reading is enough
+- at: +10m
+  rule: llm.bifrost-container-down
+  eval: false
+  state: inactive
+  note: restarting is not down
+- at: +10m30s
+  rule: llm.bifrost-container-oom-killed
+  eval: false
+  state: resolving
+  incident: O
+- at: +40m15s
+  rule: llm.bifrost-container-oom-killed
+  eval: false
+  state: resolving
+  incident: O
+- at: +40m30s
+  rule: llm.bifrost-container-oom-killed
+  eval: false
+  state: inactive
+incidents:
+  O:
+    rule: llm.bifrost-container-oom-killed
+    active_since: +10m
+    opened_at: +10m
+    resolving_since: +10m30s
+    resolved_at: +40m30s
+    reason: cleared
+    routed_at: +10m

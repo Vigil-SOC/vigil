@@ -1,0 +1,33 @@
+# medic-core rule (core containers). The bifrost container has stopped (exited, or
+# dead) and stays stopped. compose restart: unless-stopped brings back a crash but not
+# a container someone stopped or one that Docker gave up on. A crash loop reads
+# "restarting", not "exited": that is llm.bifrost-container-restarting. An
+# out-of-memory kill is llm.bifrost-container-oom-killed, which suppresses this rule.
+# L-4: the LLM gateway, the mode of llm.gateway-unreachable. That rule reads the
+# backend's log; this one reads the container.
+# Compose only: Helm's controller recreates a stopped pod itself, and
+# llm.bifrost-pod-restarting reads a pod that keeps failing.
+apiVersion: medic.rules/v1
+kind: Rule
+id: llm.bifrost-container-down
+title: The bifrost container has stopped
+revision: 1
+fault: {class: llm, mode: L-4, causes: [L-4]}
+lane: 3
+detection: event
+shapes: [compose]
+signals:
+  state: {sample: {signal: containers, key: state, labels: {service: bifrost}}}
+when:
+  any:
+    - {fn: latest, signal: state, op: "==", value: exited}
+    - {fn: latest, signal: state, op: "==", value: dead}
+for: 2m
+keep_firing_for: 5m
+advice:
+  summary: The bifrost container has been stopped for 2 minutes, so every LLM call fails and AI triage, chat and investigations stall.
+  fix: >-
+    Read the bifrost log (docker compose logs bifrost) for why it stopped. If
+    nobody stopped it on purpose, start it again (docker compose up -d bifrost).
+    If it stops again, report it as a Vigil defect with this incident and the log.
+    Record what you did.

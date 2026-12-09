@@ -1,0 +1,39 @@
+# medic-core rule (core containers). The Helm twin of the backend, postgres and redis
+# container-restarting rules: a pod's containers restarted more than once in 5 minutes
+# (restartCount, for the pod's life: the sensor's epoch is the pod UID, so the
+# increase is exact). An out-of-memory kill counts here too, and the pod's previous
+# state names it. The cause isn't in the pod's state, so lane 3. A chart that points
+# at an external Postgres or Redis has no such pod, and its signal stays absent.
+# One series per pod (label pod): the rule groups by it, because without that several
+# series are ambiguous_series and it would never fire.
+# P-7: a core platform container (backend, postgres or redis). P-7 is new with these
+# rules: B5 has no cell for them. Bifrost is L-4 (llm.bifrost-*).
+apiVersion: medic.rules/v1
+kind: Rule
+id: pipeline.core-pod-restarting
+title: A backend, postgres or redis pod keeps restarting
+revision: 1
+fault: {class: pipeline, mode: P-7, causes: [P-7]}
+lane: 3
+detection: event
+shapes: [helm]
+signals:
+  backend: {sample: {signal: pods, key: restart_count, labels: {service: backend}, by: [pod]}}
+  postgres: {sample: {signal: pods, key: restart_count, labels: {service: postgres}, by: [pod]}}
+  redis: {sample: {signal: pods, key: restart_count, labels: {service: redis}, by: [pod]}}
+group_by: [pod]
+when:
+  any:
+    - {fn: increase, signal: backend, window: 5m, op: ">", value: 1}
+    - {fn: increase, signal: postgres, window: 5m, op: ">", value: 1}
+    - {fn: increase, signal: redis, window: 5m, op: ">", value: 1}
+for: 1m
+keep_firing_for: 5m
+advice:
+  summary: A backend, postgres or redis pod restarted more than once in the last 5 minutes, so the console, stored data or the job queues keep dropping out.
+  fix: >-
+    Read the previous log of the pod that keeps restarting (kubectl logs
+    --previous on it) and its events (kubectl describe pod); they name the error
+    or an out-of-memory kill. For an out-of-memory kill, raise the pod's memory
+    limit in your values. Otherwise report it as a Vigil defect with this incident
+    and the log. Record what you did.

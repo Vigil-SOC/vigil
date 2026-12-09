@@ -1,0 +1,32 @@
+# medic-core rule (core containers). Docker restarted the redis container on its own
+# more than once in 5 minutes: a crash loop. The cause isn't in the container's state,
+# so lane 3. An out-of-memory kill is pipeline.redis-container-oom-killed, which
+# suppresses this rule.
+# RestartCount counts only Docker's own restarts (not docker restart or compose up).
+# The containers sensor gives each start its own counter epoch, so the engine adds the
+# whole count at each restart: a container with no history needs two restarts to pass,
+# one that restarted before needs only one.
+# P-7: a core platform container (backend, postgres or redis). P-7 is new with these
+# rules: B5 has no cell for them. Bifrost is L-4 (llm.bifrost-*).
+# Compose only; Helm reads pods (pipeline.core-pod-restarting).
+apiVersion: medic.rules/v1
+kind: Rule
+id: pipeline.redis-container-restarting
+title: The redis container keeps restarting
+revision: 1
+fault: {class: pipeline, mode: P-7, causes: [P-7]}
+lane: 3
+detection: event
+shapes: [compose]
+signals:
+  restarts: {sample: {signal: containers, key: restart_count, labels: {service: redis}}}
+when: {fn: increase, signal: restarts, window: 5m, op: ">", value: 1}
+for: 1m
+keep_firing_for: 5m
+advice:
+  summary: Docker restarted the redis container more than once in the last 5 minutes. Each time it is down, the LLM job queue and the agent run queue stop and AI triage and investigations stall.
+  fix: >-
+    Read the redis log (docker compose logs redis): the last lines before each
+    restart name the error. Check disk space and memory on the host and that the
+    .env values it reads are set. Report it as a Vigil defect with this incident
+    and the log. Record what you did.

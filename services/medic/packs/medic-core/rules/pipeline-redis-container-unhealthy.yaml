@@ -1,0 +1,28 @@
+# medic-core rule (core containers). The redis container runs but its healthcheck has
+# reported unhealthy for 2 minutes. A container with no healthcheck has no health
+# value: the rule is then unknown, never true.
+# P-7: a core platform container (backend, postgres or redis). P-7 is new with these
+# rules: B5 has no cell for them. Bifrost is L-4 (llm.bifrost-*).
+# Compose only: on Helm a failing probe restarts the pod
+# (pipeline.core-pod-restarting).
+apiVersion: medic.rules/v1
+kind: Rule
+id: pipeline.redis-container-unhealthy
+title: The redis container is running but unhealthy
+revision: 1
+fault: {class: pipeline, mode: P-7, causes: [P-7]}
+lane: 3
+detection: event
+shapes: [compose]
+signals:
+  health: {sample: {signal: containers, key: health, labels: {service: redis}}}
+when: {fn: latest, signal: health, op: "==", value: unhealthy}
+for: 2m
+keep_firing_for: 5m
+advice:
+  summary: The redis container has failed its healthcheck for 2 minutes. While it stays unhealthy, the LLM job queue and the agent run queue stop and AI triage and investigations stall.
+  fix: >-
+    Read the redis log (docker compose logs redis) for the error behind the
+    failing healthcheck, and check disk space and memory on the host. If it does
+    not recover, restart it (docker compose restart redis) and report it as a
+    Vigil defect with this incident and the log. Record what you did.

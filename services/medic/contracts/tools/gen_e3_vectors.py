@@ -1682,6 +1682,116 @@ V["v36-intel-backlog-growing"] = {
     },
 }
 
+# v37 · core containers: an out-of-memory kill that leaves redis stopped opens
+# oom-killed at once (for: 0s) and container-down 2 min later as its suppressed child.
+# Redis is started again at +30m: down resolves while its parent is still open, so it
+# closes quietly; oom-killed holds 30 min after the flag clears.
+CONTAINERS = {
+    "id": "docker.containers",
+    "covers": ["containers"],
+    "interval": "30s",
+    "service": "backend",
+    "states": [["+0s", "ok"]],
+}
+CONTAINER_TYPES = {"containers": {"state": "enum", "oom_killed": "bool"}}
+REDIS_DOWN = "pipeline.redis-container-down"
+REDIS_OOM = "pipeline.redis-container-oom-killed"
+REDIS = {"service": "redis"}
+V["v37-core-container-oom-suppresses-down"] = {
+    "title": "An out-of-memory kill that leaves redis stopped opens oom-killed at once; container-down is its suppressed child and closes quietly",
+    "covers": ["§2 latest", "§4 for 0s", "§6 suppression"],
+    "end": "+62m",
+    "rules": [
+        {"ref": "pipeline-redis-container-down.yaml"},
+        {"ref": "pipeline-redis-container-oom-killed.yaml"},
+    ],
+    "suppression": [
+        {"parent": {"rule": REDIS_OOM}, "children": {"rule": REDIS_DOWN}}
+    ],
+    "sensors": [CONTAINERS],
+    "types": CONTAINER_TYPES,
+    "series": [
+        {
+            "signal": "containers",
+            "key": "state",
+            "labels": REDIS,
+            "steps": [["+0s", "running"], ["+10m", "exited"], ["+30m", "running"]],
+        },
+        {
+            "signal": "containers",
+            "key": "oom_killed",
+            "labels": REDIS,
+            "steps": [["+0s", False], ["+10m", True], ["+30m", False]],
+        },
+    ],
+    "expect": [
+        e("+9m45s", REDIS_OOM, False, "inactive"),
+        e("+10m", REDIS_OOM, True, "firing", "O", note="for: 0s"),
+        e("+10m", REDIS_DOWN, True, "pending"),
+        e("+12m", REDIS_DOWN, True, "firing", "D", suppressed=True),
+        e("+30m", REDIS_OOM, False, "resolving", "O"),
+        e("+30m", REDIS_DOWN, False, "resolving", "D", suppressed=True),
+        e("+35m", REDIS_DOWN, False, "inactive", note="parent still open: quiet"),
+        e("+59m45s", REDIS_OOM, False, "resolving", "O"),
+        e("+60m", REDIS_OOM, False, "inactive"),
+    ],
+    "incidents": {
+        "O": inc(REDIS_OOM, "+10m", "+10m", "+30m", "+60m", routed_at="+10m"),
+        "D": inc(
+            REDIS_DOWN,
+            "+10m",
+            "+12m",
+            "+30m",
+            "+35m",
+            reason="closed_quietly",
+            suppressed_by="O",
+            routed_at=None,
+        ),
+    },
+}
+
+# v38 · core containers: Docker clears OOMKilled when the container starts again, so a
+# fast restart shows the flag in one reading, while the state is "restarting". That one
+# reading opens oom-killed; "restarting" is not a stop, so container-down stays quiet.
+BIFROST_DOWN = "llm.bifrost-container-down"
+BIFROST_OOM = "llm.bifrost-container-oom-killed"
+GATEWAY = {"service": "bifrost"}
+V["v38-core-container-oom-one-reading"] = {
+    "title": "One reading of OOMKilled during Docker's restart delay opens bifrost oom-killed and holds it 30 min; restarting is not down",
+    "covers": ["§2 latest", "§4 for 0s", "§4 keep_firing_for"],
+    "end": "+42m",
+    "rules": [
+        {"ref": "llm-bifrost-container-down.yaml"},
+        {"ref": "llm-bifrost-container-oom-killed.yaml"},
+    ],
+    "sensors": [CONTAINERS],
+    "types": CONTAINER_TYPES,
+    "series": [
+        {
+            "signal": "containers",
+            "key": "state",
+            "labels": GATEWAY,
+            "steps": [["+0s", "running"], ["+10m", "restarting"], ["+10m30s", "running"]],
+        },
+        {
+            "signal": "containers",
+            "key": "oom_killed",
+            "labels": GATEWAY,
+            "steps": [["+0s", False], ["+10m", True], ["+10m30s", False]],
+        },
+    ],
+    "expect": [
+        e("+10m", BIFROST_OOM, True, "firing", "O", note="one reading is enough"),
+        e("+10m", BIFROST_DOWN, False, "inactive", note="restarting is not down"),
+        e("+10m30s", BIFROST_OOM, False, "resolving", "O"),
+        e("+40m15s", BIFROST_OOM, False, "resolving", "O"),
+        e("+40m30s", BIFROST_OOM, False, "inactive"),
+    ],
+    "incidents": {
+        "O": inc(BIFROST_OOM, "+10m", "+10m", "+10m30s", "+40m30s", routed_at="+10m")
+    },
+}
+
 for vid, body in V.items():
     doc = {
         "id": vid,

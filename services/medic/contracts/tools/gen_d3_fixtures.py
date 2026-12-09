@@ -213,6 +213,7 @@ o["values"] = [
     val("state", "enum", "running"),
     val("health", "enum", "healthy"),
     val("restart_count", "counter", 0),
+    val("oom_killed", "bool", False),
     val("started_at", "timestamp", "2026-10-07T08:12:01Z"),
 ]
 V["platform-containers"] = o
