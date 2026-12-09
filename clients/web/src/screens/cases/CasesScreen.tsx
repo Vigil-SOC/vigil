@@ -237,16 +237,24 @@ function originOf(state: unknown): { pathname: string; search: string } | null {
   return typeof o?.pathname === 'string' ? { pathname: o.pathname, search: typeof o.search === 'string' ? o.search : '' } : null
 }
 
+// the chip for the cases Overview counts: alerts from the span, or opened in it with none
+const COUNTED_CHIP = {
+  all: 'Holds alerts, or opened with none, any day',
+  today: 'Holds alerts today, or opened today with none',
+  '24h': 'Holds alerts in 24h, or opened then with none',
+}
+
 export default function CasesScreen({ setViewFull, viewFull, openCase, caseSeed, onCaseSeedConsumed }: ConsoleScreenProps) {
   // the full page is a ?case=<id> param, so it is deep-linkable; rows open the drawer instead
   const [searchParams, setSearchParams] = useSearchParams()
   const selected = searchParams.get('case')
   // ?state=closed, ?needs_you=1 and ?working=1 open the list on that chip, and ?closed_by and
-  // ?alerts_from narrow it, so an Overview count can link to the cases its alerts are in; ?owner opens
+  // ?alerts_from and ?alerts_or_new_from narrow it, so an Overview count can link to the cases its alerts are in; ?owner opens
   // it on one assignee's cases (?unassigned=1 on cases with none), as a notice about an account's open work links
   const [filters, setFilters] = useState<CaseFilters>(() => {
     const closedBy = searchParams.get('closed_by')
     const alertsFrom = searchParams.get('alerts_from')
+    const alertsOrNewFrom = searchParams.get('alerts_or_new_from')
     return {
       ...INITIAL_CASE_FILTERS,
       state: searchParams.get('state') === 'closed' || isClosedBy(closedBy) ? 'closed' : '',
@@ -254,6 +262,7 @@ export default function CasesScreen({ setViewFull, viewFull, openCase, caseSeed,
       working: searchParams.get('working') === '1',
       closedBy: isClosedBy(closedBy) ? closedBy : '',
       alertsFrom: alertsFrom === '24h' || alertsFrom === 'today' || alertsFrom === 'all' ? alertsFrom : '',
+      alertsOrNewFrom: alertsOrNewFrom === '24h' || alertsOrNewFrom === 'today' || alertsOrNewFrom === 'all' ? alertsOrNewFrom : '',
       assignee: searchParams.get('owner') ?? '',
       unassigned: searchParams.get('unassigned') === '1',
     }
@@ -381,6 +390,7 @@ function CasesTable({
     (filters.working ? 1 : 0) +
     (filters.closedBy ? 1 : 0) +
     (filters.alertsFrom ? 1 : 0) +
+    (filters.alertsOrNewFrom ? 1 : 0) +
     (filters.kind ? 1 : 0) +
     (filters.sla ? 1 : 0)
   const showingSearch = results !== null
@@ -404,6 +414,7 @@ function CasesTable({
       working: false,
       closedBy: '',
       alertsFrom: '',
+      alertsOrNewFrom: '',
       kind: '',
       priority: 'any',
       sla: '',
@@ -593,6 +604,16 @@ function CasesTable({
                 count={<Icon name="close" size={11} />}
                 title="Remove this filter"
                 onClick={() => setFilters({ alertsFrom: '' })}
+              />
+            )}
+            {filters.alertsOrNewFrom && (
+              <FilterChip
+                list
+                active
+                label={COUNTED_CHIP[filters.alertsOrNewFrom]}
+                count={<Icon name="close" size={11} />}
+                title="Remove this filter"
+                onClick={() => setFilters({ alertsOrNewFrom: '' })}
               />
             )}
           </div>

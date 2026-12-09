@@ -170,6 +170,29 @@ def feed_item(finding: dict, case: Optional[dict], *, link_configs: dict) -> dic
     }
 
 
+def alertless_demo_cases(cases: list[dict], findings: list[dict], window) -> list[dict]:
+    """Demo cases holding no alert, opened in ``window``, as the live read's rows.
+
+    Demo cases have no run, no trail and no merge, so the origin is not recorded.
+    """
+    held = {
+        f["finding_id"]
+        for f in findings
+        if isinstance(f.get("finding_id"), str) and not _noise(f)
+    }
+    return [
+        {
+            "case_id": case["case_id"],
+            "terminal_state": terminal_state(case),
+            "origin": "not_recorded",
+        }
+        for case in cases
+        if isinstance(case.get("case_id"), str)
+        and not held.intersection(_ids(case.get("finding_ids")))
+        and in_window(parse_utc(case.get("created_at")), window)
+    ]
+
+
 def overview_parts(
     findings: list[dict],
     cases: list[dict],
@@ -217,8 +240,10 @@ def overview_parts(
         feed_item(finding, linked.get(finding.get("finding_id")), link_configs=configs)
         for finding in ranked[:feed_limit]
     ]
+    alertless = alertless_demo_cases(cases, findings, window)
     return {
-        "empty": not findings,
+        "empty": not findings and not alertless_demo_cases(cases, findings, None),
+        "alertless": alertless,
         "arrivals": [
             {"data_source": name, "count": arrivals[name]} for name in sorted(arrivals)
         ],
@@ -301,6 +326,7 @@ def _matches(
     working: bool,
     closed_by: Optional[str],
     alerts_from_ids: Optional[set[str]],
+    counted_ids: Optional[set[str]] = None,
     team_ids: Optional[set[str]] = None,
 ) -> bool:
     # Demo cases have no workflow and no SLA, so those filters keep nothing.
@@ -329,6 +355,8 @@ def _matches(
     if alerts_from_ids is not None and not alerts_from_ids.intersection(
         _ids(case.get("finding_ids"))
     ):
+        return False
+    if counted_ids is not None and case_id not in counted_ids:
         return False
     if priority and (case.get("priority") or "") != priority:
         return False
@@ -365,7 +393,11 @@ def _case_team_id(case: dict) -> Optional[str]:
     return team_id if isinstance(team_id, str) else None
 
 
-def _in_span(case: dict, alerts_from_ids: Optional[set[str]]) -> bool:
+def _in_span(
+    case: dict, alerts_from_ids: Optional[set[str]], counted_ids: Optional[set[str]]
+) -> bool:
+    if counted_ids is not None and case.get("case_id") not in counted_ids:
+        return False
     if alerts_from_ids is None:
         return True
     return bool(alerts_from_ids.intersection(_ids(case.get("finding_ids"))))
@@ -400,11 +432,12 @@ def case_queue(
     working: bool = False,
     closed_by: Optional[str] = None,
     alerts_from: Optional[str] = None,
+    alerts_or_new_from: Optional[str] = None,
     teams: Optional[list[str]] = None,
 ) -> dict:
     """One page of demo cases, in the queue's shape.
 
-    The strip follows ``alerts_from`` and ``teams``, and ignores the other
+    The strip follows ``alerts_from``, ``alerts_or_new_from`` and ``teams``, and ignores the other
     filters. ``waiting`` is open unowned cases: a demo case has no live run.
     """
     needs = open_case_ids(cases)
@@ -424,6 +457,24 @@ def case_queue(
             if not _noise(finding) and in_window(_when(finding), window)
         }
     )
+    # Cases holding an alert from the span, or opened in it holding none.
+    counted_ids = None
+    if alerts_or_new_from is not None:
+        counted_window = range_window(alerts_or_new_from, now)
+        held = {
+            finding_id
+            for finding_id, finding in findings_by_id.items()
+            if not _noise(finding) and in_window(_when(finding), counted_window)
+        }
+        counted_ids = {
+            case["case_id"]
+            for case in cases
+            if isinstance(case.get("case_id"), str)
+            and held.intersection(_ids(case.get("finding_ids")))
+        } | {
+            row["case_id"]
+            for row in alertless_demo_cases(cases, findings, counted_window)
+        }
     team_ids = set(teams) if teams else None
     matched = [
         case
@@ -445,6 +496,7 @@ def case_queue(
             working=working,
             closed_by=closed_by,
             alerts_from_ids=alerts_from_ids,
+            counted_ids=counted_ids,
             team_ids=team_ids,
         )
     ]
@@ -505,7 +557,7 @@ def case_queue(
     for case in cases:
         if team_ids is not None and _case_team_id(case) not in team_ids:
             continue
-        if not _in_span(case, alerts_from_ids):
+        if not _in_span(case, alerts_from_ids, counted_ids):
             continue
         status = (case.get("status") or "").strip()
         if not status or status == _CLOSED:

@@ -82,6 +82,8 @@ export interface CaseFilters {
   closedBy: '' | ClosedByFilter
   // cases holding an alert created in that span
   alertsFrom: '' | '24h' | 'today' | 'all'
+  // those, and also the cases opened in that span that hold no alert (the cases Overview counts)
+  alertsOrNewFrom: '' | '24h' | 'today' | 'all'
   kind: string
   priority: string
   sla: '' | 'risk'
@@ -101,6 +103,7 @@ export const INITIAL_CASE_FILTERS: CaseFilters = {
   working: false,
   closedBy: '',
   alertsFrom: '',
+  alertsOrNewFrom: '',
   kind: '',
   priority: 'any',
   sla: '',
@@ -141,6 +144,7 @@ function toParams(f: CaseFilters, teamIds: string[]) {
   if (f.working) params.working = true
   if (f.closedBy) params.closed_by = f.closedBy
   if (f.alertsFrom) params.alerts_from = f.alertsFrom
+  if (f.alertsOrNewFrom) params.alerts_or_new_from = f.alertsOrNewFrom
   if (f.kind) params.kind = f.kind
   if (f.priority && f.priority !== 'any') params.priority = f.priority
   if (f.sla === 'risk') params.sla_at_risk = true

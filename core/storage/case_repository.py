@@ -30,6 +30,7 @@ from core.storage.models import (
     Case,
     CaseClosureInfo,
     CaseComment,
+    CaseRelationship,
     CaseSLA,
     Finding,
     Investigation,
@@ -398,6 +399,34 @@ def _alerts_in_span_exists(span: AlertSpan):
     return exists(held)
 
 
+def alertless_opened_exists(span: AlertSpan):
+    """Cases that hold no alert now, opened in ``span``, and were not merged away.
+
+    "Holds none" is ``_alerts_in_span_exists`` over no span, so a case whose only
+    alerts are noise-marked or unlinked counts. A merge source is closed with a
+    ``merged_into`` link; its alerts moved, so the target already counts them.
+    The Overview's alert-less cases and the Cases filter both read this.
+    """
+    merged = exists(
+        select(CaseRelationship.relationship_id).where(
+            CaseRelationship.case_id == Case.case_id,
+            CaseRelationship.relationship_type == "merged_into",
+        )
+    )
+    clauses = [~_alerts_in_span_exists((None, None)), ~merged]
+    start, end = span
+    if start is not None:
+        clauses.append(Case.created_at >= start)
+    if end is not None:
+        clauses.append(Case.created_at < end)
+    return and_(*clauses)
+
+
+def _counted_in_span(span: AlertSpan):
+    """Cases the Overview counts for a range: holding an alert in it, or opened in it with none."""
+    return or_(_alerts_in_span_exists(span), alertless_opened_exists(span))
+
+
 @dataclass(frozen=True)
 class CaseQueueRow:
     """One queue row before combined state and the health words.
@@ -750,6 +779,7 @@ class CaseRepository:
         closed_by: Optional[str] = None,
         person_channels: Sequence[str] = (),
         alerts_span: Optional[AlertSpan] = None,
+        counted_span: Optional[AlertSpan] = None,
         team_ids: Optional[Sequence[str]] = None,
     ) -> Tuple[List[CaseQueueRow], int, int]:
         """One page of the queue, its total, and how many restricted cases the
@@ -772,7 +802,8 @@ class CaseRepository:
         that is not a person's. ``person_channels`` are the close channels
         that read as a person.
         ``alerts_span`` keeps cases holding an alert created in ``(start, end)``,
-        either bound open.
+        either bound open. ``counted_span`` keeps those and also the cases opened
+        in it that hold no alert (``alertless_opened_exists``).
         """
         now = now or utcnow()
         if closed_by:
@@ -882,6 +913,8 @@ class CaseRepository:
                 stmt = stmt.where(~person)
         if alerts_span is not None:
             stmt = stmt.where(_alerts_in_span_exists(alerts_span))
+        if counted_span is not None:
+            stmt = stmt.where(_counted_in_span(counted_span))
         total = self.session.execute(
             select(func.count()).select_from(stmt.subquery())
         ).scalar_one()
@@ -951,6 +984,7 @@ class CaseRepository:
         now: Optional[datetime] = None,
         needs_you_ids: Optional[set[str]] = None,
         alerts_span: Optional[AlertSpan] = None,
+        counted_span: Optional[AlertSpan] = None,
         team_ids: Optional[Sequence[str]] = None,
     ) -> CaseQueueStrip:
         """Open cases by combined state, SLA at risk, closures today.
@@ -958,7 +992,7 @@ class CaseRepository:
         ``needs_you`` counts the open (not closed) cases in ``needs_you_ids``.
         ``waiting`` counts unowned open cases with no assigned or executing
         live run, plus open cases whose live run is waiting on a person.
-        ``alerts_span`` and ``team_ids``, when set, narrow every count here;
+        ``alerts_span``, ``counted_span`` and ``team_ids``, when set, narrow every count here;
         ``None`` counts every case. The other queue filters are ignored.
 
         At risk is the same SQL predicate as the queue filter, over cases
@@ -973,6 +1007,8 @@ class CaseRepository:
         narrowed = [case_read_clause()]
         if alerts_span is not None:
             narrowed.append(_alerts_in_span_exists(alerts_span))
+        if counted_span is not None:
+            narrowed.append(_counted_in_span(counted_span))
         if team_ids:
             narrowed.append(Case.team_id.in_(list(team_ids)))
         grouped = self.session.execute(

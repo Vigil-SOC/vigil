@@ -2,6 +2,8 @@
 
 ## Upgrade notes (unreleased)
 
+* **overview:** the Overview counts cases that hold no alerts (#6013): an intel hunt, a scheduled run, a person's ask to the daemon, or a case opened by hand. A line beside the alert arrivals (`case_arrivals` on `GET /api/overview`) says how many opened in the range and what started them, by the first run's trigger, else by the kind of principal that created the case, else "not recorded". Each is also counted in the case count of the node its state puts it in, never in an alert count, the arrivals or the feed; merged-away cases and restricted cases the reader can't read are left out. Case nodes link to Cases through a new `alerts_or_new_from` filter on `GET /api/v1/cases`; `alerts_from` returns what it did. No migration. Nothing to do on Compose, Helm or desktop.
+
 * **autonomy:** a run no person started that calls a gated outside tool directly (a custom agent or compose phase granted it) now meets four-eyes, its workflow's priority cap and its step bar, as a proposal of the same act does; it was held only to the act flags. The call is refused with the reason, and under a bar a run with no stored score holds as unknown. A proposal the ceiling released is not gated again when it is carried out. The hourly release cap still counts released proposals only. No migration. Nothing to do on Compose, Helm or desktop.
 
 * **backup:** a restore refuses a snapshot whose manifest names a path that leaves the staging directory, by `..` or a symlink, instead of moving files from outside it into Vigil's state locations. No migration. Nothing to do on Compose, Helm or desktop.

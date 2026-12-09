@@ -513,6 +513,7 @@ def get_cases(
     working: bool = False,
     closed_by: Optional[Literal["agent", "person", "draw"]] = None,
     alerts_from: Optional[Literal["today", "24h", "all"]] = None,
+    alerts_or_new_from: Optional[Literal["today", "24h", "all"]] = None,
     kind: Optional[str] = None,
     limit: int = Query(default=PAGE_LIMIT, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
@@ -532,8 +533,11 @@ def get_cases(
     keeps open cases that do not need you, ``closed_by=agent|person|draw`` keeps
     closed cases by who closed them (``draw`` is a sampled dismissal still on
     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
-    alert created that UTC day, in the last 24 hours, or ever. The strip follows
-    ``alerts_from`` and ``team``, and ignores the other filters. ``team`` is
+    alert created that UTC day, in the last 24 hours, or ever.
+    ``alerts_or_new_from`` (same ranges) keeps those and also the cases opened in
+    the range that hold no alert and were not merged away: the cases the Overview
+    counts. ``alerts_from`` alone returns what it always did. The strip follows
+    ``alerts_from``, ``alerts_or_new_from`` and ``team``, and ignores the other filters. ``team`` is
     the owning team's id, repeated for several; omitting it returns every
     readable case. ``assignee`` is an exact stored owner; ``unassigned=true``
     adds cases with no owner (NULL or "").
@@ -565,6 +569,7 @@ def get_cases(
             working=working,
             closed_by=closed_by,
             alerts_from=alerts_from,
+            alerts_or_new_from=alerts_or_new_from,
             workflow_constrained=bool(_blank(workflow) or _blank(kind)),
             data_source=_blank(data_source),
             teams=team_ids,
@@ -582,6 +587,11 @@ def get_cases(
     )
     alerts_span = (
         None if alerts_from is None else range_window(alerts_from, now) or (None, None)
+    )
+    counted_span = (
+        None
+        if alerts_or_new_from is None
+        else range_window(alerts_or_new_from, now) or (None, None)
     )
     with unit_of_work() as session:
         repo = CaseRepository(session)
@@ -605,12 +615,14 @@ def get_cases(
             closed_by=closed_by,
             person_channels=PERSON_CHANNELS,
             alerts_span=alerts_span,
+            counted_span=counted_span,
             team_ids=team_ids,
         )
         strip = repo.strip(
             now=now,
             needs_you_ids=needs_you_ids,
             alerts_span=alerts_span,
+            counted_span=counted_span,
             team_ids=team_ids,
         )
         cases = [
