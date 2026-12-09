@@ -99,6 +99,13 @@ def _text(value: Any) -> Optional[str]:
     return text or None
 
 
+def telemetry_kind_spellings(kind: str) -> set[str]:
+    """Lower-case stored spellings that normalize to ``kind``, for SQL that
+    matches stored evidence without normalizing every row first."""
+    names = {kind} | {alias for alias, to in _KIND_ALIASES.items() if to == kind}
+    return names | {name.replace("_", "-") for name in names}
+
+
 def _telemetry_kind(value: Any) -> Optional[str]:
     text = _text(value)
     if not text:

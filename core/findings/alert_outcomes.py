@@ -20,6 +20,7 @@ from core.auth.permissions import case_read_clause
 from core.cases.case_records_service import run_liveness
 from core.cases.closure import closed_by_person
 from core.findings.arrival_counts import Window
+from core.memory.source_tier import NOT_EVIDENCE_SOURCES
 from core.response.approval_service import needs_you_case_ids
 from core.storage.connection import get_db_manager
 from core.storage.ip_exclusion_repository import exclusion_view_filter
@@ -30,6 +31,7 @@ from core.storage.models import (
     IntakeTrigger,
     case_findings,
 )
+from core.storage.score_floor import anomaly_score_floor
 
 TERMINAL_LABELS = {
     "dismissed": "Dropped",
@@ -241,6 +243,9 @@ def ttl_expired_alerts(finding_ids: Sequence[str]) -> set[str]:
 
 def terminal_state_counts_today(
     window: Window,
+    *,
+    min_anomaly_score: Optional[float] = None,
+    include_unscored: bool = True,
 ) -> tuple[dict[str, int], list[dict], int]:
     """Outcome counts for the findings created in ``window``, or ever when None.
 
@@ -249,11 +254,17 @@ def terminal_state_counts_today(
     rows. Returns the count per state of the findings not on a case, one row per
     on-case finding (id, source, one state, and the case it reads), and how many
     waiting alerts ran out of time in the queue, as ``ttl_expired_alerts`` reads it.
+
+    The findings are those the arrivals count: from evidence sources, and at or
+    above ``min_anomaly_score`` when one is given (core.storage.score_floor).
     """
-    bounds = []
+    bounds = [Finding.data_source.notin_(sorted(NOT_EVIDENCE_SOURCES))]
     if window is not None:
         start, end = window
-        bounds = [Finding.created_at >= start, Finding.created_at < end]
+        bounds += [Finding.created_at >= start, Finding.created_at < end]
+    floor = anomaly_score_floor(min_anomaly_score, include_unscored)
+    if floor is not None:
+        bounds.append(floor)
     # Grouped through a subquery: the CASE carries bound literals, and Postgres
     # will not match two copies of it between SELECT and GROUP BY.
     grouped = (

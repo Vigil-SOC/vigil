@@ -74,6 +74,9 @@ _NOT_EVIDENCE: Set[str] = {
     "dispatcher",
     "probe",
 }
+# The same names, for the reads that leave them out of what a source sent
+# (arrival counts, the source profile, score analytics).
+NOT_EVIDENCE_SOURCES = frozenset(_NOT_EVIDENCE)
 
 # The nine values present in `findings.data_source`, enumerated against live
 # data on 2026-08-28: `loglm` carries 98% of rows and the rest are the ingest

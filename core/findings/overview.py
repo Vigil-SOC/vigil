@@ -23,9 +23,11 @@ from core.findings.arrival_counts import (
 )
 from core.findings.source_evidence import project_finding_source_evidence_for_list
 from core.findings.source_link import resolve_source_link
+from core.findings.source_profile import has_any_source
 from core.storage.connection import get_db_manager
 from core.storage.ip_exclusion_repository import exclusion_view_filter
-from core.storage.models import FederationSource, Finding, WorkflowRun, WorkflowRunPhase
+from core.storage.models import Finding, WorkflowRun, WorkflowRunPhase
+from core.storage.score_floor import anomaly_score_floor, passes_score_floor
 from core.time import utcnow
 from core.workflows.run_rating import RATED_STATUS
 from core.workflows.workflow_run_service import IN_FLIGHT_STATUSES
@@ -306,12 +308,18 @@ def _feed_items(load) -> list[dict]:
     return items
 
 
-def _feed() -> list[dict]:
+def _feed(
+    min_anomaly_score: Optional[float] = None, include_unscored: bool = True
+) -> list[dict]:
     # excluded findings are hidden, as the findings queue hides them
+    criteria = [Finding.noise_marked_at.is_(None), exclusion_view_filter("hide")]
+    floor = anomaly_score_floor(min_anomaly_score, include_unscored)
+    if floor is not None:
+        criteria.append(floor)
     return _feed_items(
         lambda session: session.query(Finding)
         .options(*_FEED_LOAD_OPTIONS)
-        .filter(Finding.noise_marked_at.is_(None), exclusion_view_filter("hide"))
+        .filter(*criteria)
         .order_by(Finding.created_at.desc(), Finding.finding_id.desc())
         .limit(FEED_LIMIT)
         .all()
@@ -370,11 +378,19 @@ def overview_payload(
     day: Optional[date] = None,
     now: Optional[datetime] = None,
     range: str = "today",
+    min_anomaly_score: Optional[float] = None,
+    include_unscored: bool = True,
 ) -> dict:
     """One payload for the Overview screen.
 
     ``range`` is ``today`` (the UTC day, ``day`` by default), ``24h`` (the
     rolling day before ``now``) or ``all``. One window bounds every count.
+    ``min_anomaly_score`` keeps the arrivals, outcomes and feed to findings at
+    or above it, and to unscored ones unless ``include_unscored`` is false.
+
+    ``empty`` is true only when no source is connected: none is enabled (an
+    integration that sends findings, or a federation source) and no evidence
+    source has sent a finding. ``probe`` findings do not count.
     """
     if now is None:
         now = utcnow()
@@ -385,6 +401,13 @@ def overview_payload(
         from core.findings.demo_reads import load_demo, overview_parts
 
         findings, cases = load_demo()
+        findings = [
+            finding
+            for finding in findings
+            if passes_score_floor(
+                finding.get("anomaly_score"), min_anomaly_score, include_unscored
+            )
+        ]
         parts = overview_parts(findings, cases, window=window, feed_limit=FEED_LIMIT)
         return {
             "day": day.isoformat(),
@@ -405,29 +428,23 @@ def overview_payload(
             "feed": parts["feed"],
             "feed_limit": FEED_LIMIT,
         }
+    floor = {
+        "min_anomaly_score": min_anomaly_score,
+        "include_unscored": include_unscored,
+    }
     arrivals = [
         {**row, "source_text": ARRIVAL_SOURCE[range]}
-        for row in arrivals_today_by_source(window)
+        for row in arrivals_today_by_source(window, **floor)
     ]
-    counted, on_case, expired = terminal_state_counts_today(window)
-    arrival_total = sum(row["count"] for row in arrivals)
-    db = get_db_manager()
-    with db.session_scope() as session:
-        enabled_count = (
-            session.query(FederationSource)
-            .filter(FederationSource.enabled.is_(True))
-            .count()
-        )
-        # Any finding at all, so Today with nothing yet still shows the diagram and its range control.
-        any_finding = (
-            arrival_total > 0
-            or session.query(Finding.finding_id).limit(1).first() is not None
-        )
+    counted, on_case, expired = terminal_state_counts_today(window, **floor)
+    # Any source at all, so Today with nothing yet still shows the diagram and its
+    # range control. An enabled integration that has sent nothing yet is a source.
+    connected = any(row["count"] > 0 for row in arrivals) or has_any_source()
     return {
         "day": day.isoformat(),
         "range": range,
         **window_fields(range, window),
-        "empty": enabled_count == 0 and not any_finding,
+        "empty": not connected,
         "arrivals": arrivals,
         "outcomes": _outcome_nodes(on_case, expired, counted),
         "running_source": RUNNING_SOURCE,
@@ -436,6 +453,6 @@ def overview_payload(
         "good_at": GOOD_AT,
         "fair_at": FAIR_AT,
         "agents": _agent_rows(now),
-        "feed": _feed(),
+        "feed": _feed(**floor),
         "feed_limit": FEED_LIMIT,
     }
