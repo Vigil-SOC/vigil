@@ -89,7 +89,9 @@ def main() -> int:
     if args.source:
         raw = args.source.read_bytes()
     else:
-        with urllib.request.urlopen(SOURCE_URL, timeout=60) as resp:  # noqa: S310
+        # Fixed https URL, never user input.
+        request = urllib.request.Request(SOURCE_URL)
+        with urllib.request.urlopen(request, timeout=60) as resp:  # nosec B310
             raw = resp.read()
     copy = reduce(json.loads(raw))
     args.out.write_text(render(copy), encoding="utf-8")

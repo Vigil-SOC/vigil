@@ -15,11 +15,11 @@ from typing import Any, Dict, Iterator, List, Optional
 
 from sqlalchemy import func, select
 
-from core.agents.enablement import disabled_agent_ids
 from core import kev_ctid
+from core.agents.enablement import disabled_agent_ids
 from core.detections import gap_run
-from core.detections.inventory import catalog
 from core.detections.engineering import proposals
+from core.detections.inventory import catalog
 from core.detections.tools import get_security_detection_tools
 from core.storage.connection import get_db_manager
 from core.workflows.enablement import is_enabled
