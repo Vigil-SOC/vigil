@@ -10,6 +10,13 @@ failed cycles go blind. A stopped container is a result, not an error.
 until the container starts again, so a reading sees it only while the container
 is stopped or waiting out its restart delay.
 
+The counter epoch is the container id (its first 12 characters, Docker's short
+id). `RestartCount` belongs to one container: a recreate (`docker compose up`
+after a change) starts a new id at 0, so the engine adds the new count, and an
+in-place restart keeps the id, so the engine adds only the step. Keying it by
+`StartedAt` instead would change it at every restart and add the whole count.
+`started_at` stays a value: the upgrade watch reads its change as a restart.
+
 The proxy JSON is never logged or stored: only the typed fields below.
 """
 
@@ -227,21 +234,23 @@ class Containers:
                 True,
             )
         instance = _instance(row.get("Names"), body.get("Name")) or instance
-        return self._reading(service, instance, body, row), _image_tag(body), False
+        reading = self._reading(service, instance, cid, body, row)
+        return reading, _image_tag(body), False
 
     def _reading(
         self,
         service: str,
         instance: str | None,
+        cid: str,
         body: dict[str, Any],
         row: dict[str, Any],
     ) -> Reading:
         labels = {"service": service}
         state = body.get("State") if isinstance(body.get("State"), dict) else {}
-        status = state.get("Status") if isinstance(state, dict) else None
+        status = state.get("Status")
         if not isinstance(status, str):
             status = row.get("State")
-        health_block = state.get("Health") if isinstance(state, dict) else None
+        health_block = state.get("Health")
         if health_block is None:
             health: str | None = None
         elif isinstance(health_block, dict):
@@ -250,11 +259,9 @@ class Containers:
             health = "unknown"
         restarts = body.get("RestartCount")
         count = restarts if type(restarts) is int and restarts >= 0 else None
-        oom = state.get("OOMKilled") if isinstance(state, dict) else None
+        oom = state.get("OOMKilled")
         oom_killed = oom if isinstance(oom, bool) else None
-        started = _timestamp(
-            state.get("StartedAt") if isinstance(state, dict) else None
-        )
+        started = _timestamp(state.get("StartedAt"))
         return Reading(
             "containers",
             service,
@@ -266,7 +273,7 @@ class Containers:
                 Value.timestamp("started_at", started, labels),
             ],
             instance=instance,
-            epoch=f"container:{started}" if started else "container:unknown",
+            epoch=f"container:{cid[:12]}",
         )
 
     def _version(self, tags: list[str | None]) -> Reading:

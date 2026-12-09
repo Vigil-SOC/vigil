@@ -3,9 +3,9 @@
 # so lane 3. An out-of-memory kill is llm.bifrost-container-oom-killed, which
 # suppresses this rule.
 # RestartCount counts only Docker's own restarts (not docker restart or compose up).
-# The containers sensor gives each start its own counter epoch, so the engine adds the
-# whole count at each restart: a container with no history needs two restarts to pass,
-# one that restarted before needs only one.
+# The containers sensor keys the counter epoch by container id, so each restart of
+# the same container adds 1 and a recreated container starts a new epoch at 0: two
+# restarts in 5 minutes pass, one does not.
 # L-4: the LLM gateway, the mode of llm.gateway-unreachable. That rule reads the
 # backend's log; this one reads the container.
 # Compose only; Helm reads pods (llm.bifrost-pod-restarting).

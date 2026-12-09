@@ -208,7 +208,7 @@ V["datastore-redis-queues"] = o
 o = base(
     "sample", "containers", "docker.containers", "soc-daemon", "2026-10-07T10:00:15Z"
 )
-o["epoch"] = "container:2026-10-07T08:12:01Z"
+o["epoch"] = "container:3f9a1c2b7d4e"
 o["values"] = [
     val("state", "enum", "running"),
     val("health", "enum", "healthy"),

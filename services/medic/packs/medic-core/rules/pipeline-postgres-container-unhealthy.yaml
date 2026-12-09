@@ -1,6 +1,8 @@
 # medic-core rule (core containers). The postgres container runs but its healthcheck
 # has reported unhealthy for 2 minutes. A container with no healthcheck has no health
-# value: the rule is then unknown, never true.
+# value, so the rule never fires for it. Docker keeps the last health status after
+# the container stops, so the rule also needs state running: a stopped container
+# is pipeline.postgres-container-down, not this rule.
 # P-7: a core platform container (backend, postgres or redis). P-7 is new with these
 # rules: B5 has no cell for them. Bifrost is L-4 (llm.bifrost-*).
 # Compose only: on Helm a failing probe restarts the pod
@@ -15,8 +17,12 @@ lane: 3
 detection: event
 shapes: [compose]
 signals:
+  state: {sample: {signal: containers, key: state, labels: {service: postgres}}}
   health: {sample: {signal: containers, key: health, labels: {service: postgres}}}
-when: {fn: latest, signal: health, op: "==", value: unhealthy}
+when:
+  all:
+    - {fn: latest, signal: state, op: "==", value: running}
+    - {fn: latest, signal: health, op: "==", value: unhealthy}
 for: 2m
 keep_firing_for: 5m
 advice:
