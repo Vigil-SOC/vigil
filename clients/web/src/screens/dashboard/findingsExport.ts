@@ -1,5 +1,59 @@
 import type { Finding } from '../../data/data'
+import { mapApiFinding, type ApiFinding } from '../../data/mappers'
+import { findingsApi, type ExclusionView } from '../../services/api'
 import { stateWord } from '../../shared/findingState'
+
+const EXPORT_PAGE_SIZE = 1000
+
+export interface FindingsExportQuery {
+  severity?: string
+  dataSource?: string
+  search?: string
+  exclusions: ExclusionView
+  sortBy?: 'timestamp' | 'severity'
+  sortOrder?: 'asc' | 'desc'
+  signal?: AbortSignal
+}
+
+/** Pages through GET /api/v1/findings so CSV export is not capped at the 1,000
+ *  rows held by the table hook. Deduplicates by finding id in case new rows
+ *  arrive between pages. */
+export async function fetchAllFindingsForExport(query: FindingsExportQuery): Promise<Finding[]> {
+  const seen = new Set<string>()
+  const collected: Finding[] = []
+  let offset = 0
+
+  while (true) {
+    if (query.signal?.aborted) {
+      throw new DOMException('Export cancelled', 'AbortError')
+    }
+    const res = await findingsApi.getAll(
+      {
+        limit: EXPORT_PAGE_SIZE,
+        offset,
+        exclusions: query.exclusions,
+        ...(query.severity ? { severity: query.severity } : {}),
+        ...(query.dataSource ? { data_source: query.dataSource } : {}),
+        ...(query.search ? { search: query.search } : {}),
+        ...(query.sortBy ? { sort_by: query.sortBy } : {}),
+        ...(query.sortOrder ? { sort_order: query.sortOrder } : {}),
+      },
+      query.signal,
+    )
+    const batch = (res.data?.findings || []) as ApiFinding[]
+    for (const raw of batch) {
+      const id = raw.finding_id
+      if (id && seen.has(id)) continue
+      if (id) seen.add(id)
+      collected.push(mapApiFinding(raw))
+    }
+    const hasMore = Boolean(res.data?.has_more)
+    if (!hasMore || batch.length === 0) break
+    offset += batch.length
+  }
+
+  return collected
+}
 
 const FIXED_HEADERS = [
   'finding_id',

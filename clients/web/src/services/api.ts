@@ -200,6 +200,7 @@ export const findingsApi = {
     cluster_id?: number
     min_anomaly_score?: number
     search?: string
+    offset?: number
     limit?: number
     exclusions?: ExclusionView
     sort_by?: string

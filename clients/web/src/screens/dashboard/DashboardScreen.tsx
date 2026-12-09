@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { isCancel } from 'axios'
 import { Icon } from '../../shared/icons'
 import { Pie, Hbars } from '../../shared/charts'
 import { useFindings, useDashboardKpis } from './useFindings'
@@ -16,7 +17,7 @@ import AttackTechniqueFindings from './AttackTechniqueFindings'
 import { SEV_COLOR, TL_MONTHS, type TimelineEvent } from './attackData'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { useToast } from '../../shell/toast'
-import { downloadFindingsCsv } from './findingsExport'
+import { downloadFindingsCsv, fetchAllFindingsForExport } from './findingsExport'
 import {
   isFindingsSeverityFilter,
   loadFindingsViewPreferences,
@@ -152,12 +153,46 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
 
   const sorted = useMemo(() => sortRows(filtered, allColumns, sort), [filtered, allColumns, sort])
 
-  const exportFindings = () => {
+  const [exporting, setExporting] = useState(false)
+  const exportControllerRef = useRef<AbortController | null>(null)
+  useEffect(() => () => { exportControllerRef.current?.abort() }, [])
+
+  const exportFindings = async () => {
+    if (exporting) return
+    const controller = new AbortController()
+    exportControllerRef.current = controller
+    setExporting(true)
     try {
-      downloadFindingsCsv(sorted)
-      notify('ok', `Exported ${sorted.length} finding${sorted.length === 1 ? '' : 's'} as CSV.`)
+      const exported = await fetchAllFindingsForExport({
+        severity: sev !== 'any' ? sev : undefined,
+        dataSource: src !== 'any' ? src : undefined,
+        search: query.trim() || undefined,
+        exclusions: exView,
+        sortBy: sort?.key === 'sev' ? 'severity' : 'timestamp',
+        sortOrder: sort?.dir ?? 'desc',
+        signal: controller.signal,
+      })
+      if (controller.signal.aborted) return
+      if (exported.length === 0) {
+        notify('info', 'No matching findings to export.')
+        return
+      }
+      downloadFindingsCsv(exported)
+      notify('ok', `Exported ${exported.length} finding${exported.length === 1 ? '' : 's'} as CSV.`)
     } catch (error) {
+      if (
+        controller.signal.aborted
+        || isCancel(error)
+        || (error as { name?: string })?.name === 'AbortError'
+      ) {
+        return
+      }
       notify('err', (error as { message?: string })?.message || 'Failed to export findings.')
+    } finally {
+      if (exportControllerRef.current === controller) {
+        exportControllerRef.current = null
+      }
+      setExporting(false)
     }
   }
 
@@ -251,10 +286,13 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
         <button className="btn ghost icon" title="Refresh" onClick={refresh}><Icon name="refresh" /></button>
         <button
           className="btn primary"
-          disabled={sorted.length === 0}
+          disabled={
+            exporting
+            || (sorted.length === 0 && !(rows.length >= 1000 && (query.trim() || sev !== 'any' || src !== 'any')))
+          }
           title="Export filtered findings as CSV"
-          onClick={exportFindings}
-        ><Icon name="download" /> Export</button>
+          onClick={() => void exportFindings()}
+        ><Icon name="download" /> {exporting ? 'Exporting…' : 'Export'}</button>
       </div>
 
       {exView !== 'hide' && (
