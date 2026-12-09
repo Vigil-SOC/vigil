@@ -22,6 +22,7 @@ import { ModelLine, modelRow } from '../workflows/runSteps'
 import type { RecordedCall } from '../workflows/runRead'
 import { errorText } from '../../shared/errorText'
 import { rangeWhen, useCountRange } from '../../shared/countRange'
+import { pollWhileVisible } from '../../shared/pollWhileVisible'
 
 const POLL_MS = 10_000
 const ROW_CAP = 200 // the server stops at this many rows
@@ -537,8 +538,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
 
   useEffect(() => {
     load()
-    const id = setInterval(load, POLL_MS)
-    return () => clearInterval(id)
+    return pollWhileVisible(load, POLL_MS)
   }, [load])
 
   // the queue fills the view and scrolls inside its card (as Cases, #2151)
