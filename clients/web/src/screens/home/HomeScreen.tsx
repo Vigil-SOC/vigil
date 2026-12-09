@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { IntakeBanners } from '../../shared/AutoOpsOffBanner'
 import { useAutoOpsOff } from '../../shared/useAutoOpsOff'
+import { pollWhileVisible } from '../../shared/pollWhileVisible'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { approvalsApi, configApi, day1Api, ingestionApi, parallelRunApi, productionReportApi, productionStartApi, triageApi, type NeedsYouItem } from '../../services/api'
@@ -630,18 +631,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
 
   useEffect(() => {
     void load()
-    const id = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return
-      void load()
-    }, POLL_MS)
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') void load()
-    }
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => {
-      window.clearInterval(id)
-      document.removeEventListener('visibilitychange', onVisibility)
-    }
+    return pollWhileVisible(() => void load(), POLL_MS)
   }, [load])
 
   // a fused commit just landed or failed (possibly after Home was left and reopened): refresh

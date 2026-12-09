@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { configApi } from '../services/api'
+import { pollWhileVisible } from './pollWhileVisible'
 
 const POLL_MS = 15_000
 
@@ -15,16 +16,11 @@ export function useAutoOpsOff(): boolean | null {
         .then((res) => live && setOff(res?.data?.enabled === false))
         .catch(() => live && setOff(null))
     }
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') read()
-    }
     read()
-    const id = setInterval(read, POLL_MS)
-    document.addEventListener('visibilitychange', onVisibility)
+    const stop = pollWhileVisible(read, POLL_MS)
     return () => {
       live = false
-      clearInterval(id)
-      document.removeEventListener('visibilitychange', onVisibility)
+      stop()
     }
   }, [])
   return off
