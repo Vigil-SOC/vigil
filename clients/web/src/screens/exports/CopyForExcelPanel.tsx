@@ -59,7 +59,6 @@ export default function CopyForExcelPanel({
   const load = (start: number) => {
     if (blocked) return
     cancel()
-    if (start === 0) sessionColumns.current = null
     const controller = new AbortController()
     inFlight.current = controller
     setLoading(true)

@@ -422,7 +422,7 @@ def get_affected_entities(
     kind = sql_case(
         *((field.c.key == key, literal(type_)) for key, type_ in _ENTITY_TYPES.items())
     )
-    trimmed = func.nullif(func.btrim(item.c.value), "")
+    trimmed = func.nullif(func.btrim(item.c.value, " \t\n\r\f\v"), "")
     rows = (
         db.query(
             Finding.severity,

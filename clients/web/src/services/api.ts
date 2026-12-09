@@ -1496,20 +1496,26 @@ export const exportsApi = {
     filters: ExportFilters,
     page: { rows?: number; start?: number; columns?: string[] } = {},
     signal?: AbortSignal,
-  ) =>
-    api.get<ExportPreview>(`/v1/exports/${dataset}/preview`, {
-      params: {
-        ...exportParams(dataset, filters),
-        rows: page.rows ?? 50,
-        start: page.start ?? 0,
-        ...(dataset === 'evidence' && page.columns?.length
-          ? { columns: page.columns.join(',') }
-          : {}),
-      },
+  ) => {
+    const query = new URLSearchParams()
+    const baseParams: Record<string, string | number | boolean | undefined> = {
+      ...exportParams(dataset, filters),
+      rows: page.rows ?? 50,
+      start: page.start ?? 0,
+    }
+    for (const [key, value] of Object.entries(baseParams)) {
+      if (value !== undefined) query.append(key, String(value))
+    }
+    if (dataset === 'evidence' && page.columns?.length) {
+      for (const col of page.columns) query.append('column', col)
+    }
+    return api.get<ExportPreview>(`/v1/exports/${dataset}/preview`, {
+      params: query,
       signal,
       // a 10,000-row page of a busy install can take longer than a screen read
       timeout: 120_000,
-    }),
+    })
+  },
 
   /** The streaming CSV's URL, for a plain link: the browser downloads it with no row cap. */
   buildExportCsvUrl: (dataset: ExportDataset, filters: ExportFilters, options: { bom?: boolean } = {}) =>
