@@ -307,7 +307,7 @@ def preview_evidence(
     ),
     user: User = Depends(_FINDINGS_READ),
 ):
-    fixed_columns = [c for c in columns if c] if columns else None
+    fixed_columns = list(columns) if columns is not None else None
     return _preview(
         "evidence",
         user,

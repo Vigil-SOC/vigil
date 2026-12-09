@@ -592,7 +592,7 @@ def evidence_preview_table(
     When ``columns`` is given (from page 1 of a Copy-for-Excel session), every
     row is projected onto that exact fixed header so later pages stay aligned
     even if new evidence kinds arrive between requests."""
-    if columns:
+    if columns is not None:
         fixed = list(columns)
         projected = (
             evidence_row(item, fixed)
