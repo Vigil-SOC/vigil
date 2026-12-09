@@ -51,9 +51,11 @@ const hhmm = (t: Date) => t.toISOString().slice(11, 16)
 const ymd = (t: Date) => t.toISOString().slice(0, 10)
 
 /** A bucket's exact UTC span: `Dec 9, 08:47–09:47 UTC`, across midnight
- *  `Dec 8 23:47 – Dec 9 05:47 UTC`, and by date from two days up. */
+ *  `Dec 8 23:47 – Dec 9 05:47 UTC`, and full ISO dates with times from two days up. */
 function bucketSpan(start: Date, end: Date): string {
-  if (end.getTime() - start.getTime() >= 2 * DAY_MS) return `${ymd(start)} to ${ymd(end)} UTC`
+  if (end.getTime() - start.getTime() >= 2 * DAY_MS) {
+    return `${ymd(start)} ${hhmm(start)} to ${ymd(end)} ${hhmm(end)} UTC`
+  }
   if (ymd(start) === ymd(end)) return `${DAY_FMT.format(start)}, ${hhmm(start)}–${hhmm(end)} UTC`
   return `${DAY_FMT.format(start)} ${hhmm(start)} – ${DAY_FMT.format(end)} ${hhmm(end)} UTC`
 }
@@ -103,7 +105,29 @@ export default function FindingsMetricsPanel() {
           <FindingsBody data={data} range={range} />
         </div>
       ) : (
-        <EmptyState icon="bars" title="No findings in this window" body="Choose a longer range, or connect a source on Settings › Data." />
+        <div style={phase === 'loading' ? { opacity: 0.6 } : undefined} aria-busy={phase === 'loading'}>
+          {data.metrics.totalCases != null && data.metrics.totalCases > 0 && (
+            <div className="fm-kpis grid border-b border-line grid-cols-2">
+              <Kpi label="Findings" note={changeNote(data.metrics.findingsChange, range) ?? 'created in the window'}>
+                <span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">0</span>
+              </Kpi>
+              <Kpi
+                label="Cases opened"
+                note={
+                  changeNote(data.metrics.casesChange ?? 0, range) ??
+                  (data.metrics.restrictedNotCounted
+                    ? `${count(data.metrics.restrictedNotCounted)} restricted not counted`
+                    : 'created in the window')
+                }
+              >
+                <span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">
+                  {count(data.metrics.totalCases)}
+                </span>
+              </Kpi>
+            </div>
+          )}
+          <EmptyState icon="bars" title="No findings in this window" body="Choose a longer range, or connect a source on Settings › Data." />
+        </div>
       )}
     </>
   )

@@ -483,8 +483,9 @@ export interface paths {
          *     entities, the day-and-hour heatmap and techniques.
          *
          *     The case aggregates (``metrics.totalCases`` and the other case metrics,
-         *     each bucket's ``cases``, ``agent_agreement``) need cases.read as well;
-         *     without it each is null and ``missing`` names the permission. In demo mode
+         *     each bucket's ``cases``) need ``cases.read`` as well; ``agent_agreement``
+         *     needs both ``cases.read`` and ``platform.read``. Without a permission, its
+         *     fields are null and ``missing`` names the absent permissions. In demo mode
          *     the payload is worked out from the demo rows, with no database open.
          */
         get: operations["get_api_analytics"];

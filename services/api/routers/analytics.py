@@ -85,24 +85,34 @@ def get_analytics(
     entities, the day-and-hour heatmap and techniques.
 
     The case aggregates (``metrics.totalCases`` and the other case metrics,
-    each bucket's ``cases``, ``agent_agreement``) need cases.read as well;
-    without it each is null and ``missing`` names the permission. In demo mode
+    each bucket's ``cases``) need ``cases.read`` as well; ``agent_agreement``
+    needs both ``cases.read`` and ``platform.read``. Without a permission, its
+    fields are null and ``missing`` names the absent permissions. In demo mode
     the payload is worked out from the demo rows, with no database open.
     """
     cases_read = missing_permission(user.user_id, "cases.read", db) is None
+    platform_read = missing_permission(user.user_id, "platform.read", db) is None
+    agreement_read = cases_read and platform_read
     if is_demo_mode():
         findings, cases = load_demo()
         payload = demo_analytics(findings, cases, time_range, cases_read=cases_read)
     elif db is None:
         raise HTTPException(status_code=503, detail="The database is not open")
     else:
-        payload = _analytics(db, time_range, cases_read)
+        payload = _analytics(db, time_range, cases_read, agreement_read)
+    missing = []
     if not cases_read:
-        payload["missing"] = ["cases.read"]
+        missing.append("cases.read")
+    if not platform_read:
+        missing.append("platform.read")
+    if missing:
+        payload["missing"] = missing
     return payload
 
 
-def _analytics(db, time_range: str, cases_read: bool) -> Dict[str, Any]:
+def _analytics(
+    db, time_range: str, cases_read: bool, agreement_read: bool
+) -> Dict[str, Any]:
     start_time, end_time = get_time_range(time_range)
     prev_start = start_time - (end_time - start_time)
     # NOTE: AI insights are intentionally NOT generated here — they are
@@ -123,7 +133,7 @@ def _analytics(db, time_range: str, cases_read: bool) -> Dict[str, Any]:
         "mitreTechniques": get_mitre_technique_distribution(db, start_time, end_time),
         # The investigation's verdict against the closure, for closures in the window
         "agent_agreement": (
-            get_agent_agreement(db, start_time, end_time) if cases_read else None
+            get_agent_agreement(db, start_time, end_time) if agreement_read else None
         ),
     }
 
