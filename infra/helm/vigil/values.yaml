@@ -988,6 +988,10 @@ config:
   # Also labels telemetry and Sentry (deployment.environment).
   ENVIRONMENT: "production"
 
+  # PostgreSQL session limits in milliseconds. Zero disables the corresponding limit.
+  DB_STATEMENT_TIMEOUT_MS: "0"
+  DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: "300000"
+
   # Secrets / auth policy
   ENABLE_KEYRING: "false"
   # Key rotation period in whole days. Empty is 12 months (365), the longest
