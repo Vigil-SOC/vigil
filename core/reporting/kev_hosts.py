@@ -29,18 +29,22 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Any, Iterator, Optional
 
-from sqlalchemy import text
+from sqlalchemy import Text
+from sqlalchemy import case as sql_case
+from sqlalchemy import column, func, or_, text, true
 from sqlalchemy.orm import Session
 
-from core import kev
+from core import kev, site
 from core.integrations import health
 from core.integrations.crowdstrike import vulnerabilities as crowdstrike_vulns
 from core.integrations.kev_rows import DETECTED, NotRead, fold
 from core.integrations.microsoft_defender import vulnerabilities as defender_vulns
 from core.integrations.wazuh import vulnerabilities as wazuh_vulns
+from core.reporting.analytics_service import _NOT_PROBE, rank_entities
 from core.reporting.checks import KEV
 from core.reporting.enablement import disabled_module_ids
 from core.storage.connection import get_db_manager
+from core.storage.models import Finding
 from core.storage.unit_of_work import unit_of_work
 
 logger = logging.getLogger(__name__)
@@ -563,13 +567,7 @@ def _present_source(session: Session, source: str, label: str, state: dict) -> d
         for e in copy["vulnerabilities"]
         if e["knownRansomwareCampaignUse"] == "Known"
     }
-    rows = session.execute(
-        text(
-            "SELECT DISTINCT cve_id, vendor_state, host, short_name "
-            "FROM kev_host_entries WHERE source = :s AND cve_id = ANY(:cves)"
-        ),
-        {"s": source, "cves": [e["cveID"] for e in copy["vulnerabilities"]]},
-    ).all()
+    rows = _rows(session, source, copy)
     grouped: dict[tuple[str, str], list[dict]] = {}
     for cve, vendor_state, host, short in rows:
         grouped.setdefault((cve, vendor_state), []).append(
@@ -595,7 +593,176 @@ def _present_source(session: Session, source: str, label: str, state: dict) -> d
         entries=[e for e in entries if e["state"] == DETECTED],
         other=[e for e in entries if e["state"] != DETECTED],
     )
+    ranked = _rank(session, copy, rows)
+    body.update(
+        hosts=ranked[:SHOWN],
+        hosts_more=max(0, len(ranked) - SHOWN),
+        findings_days=FINDINGS_DAYS,
+        findings_since=_z((now - timedelta(days=FINDINGS_DAYS)).isoformat()),
+        not_read=NOT_READ_INPUTS,
+    )
     return body
+
+
+# --- the ranking of hosts (#6000) ---------------------------------------------------
+
+FINDINGS_DAYS = 30
+SHOWN = 50
+NOT_READ_INPUTS = "not read: no per-host EDR, MFA or cloud-control read exists"
+
+
+def _rows(session: Session, source: str, copy: dict) -> list:
+    return session.execute(
+        text(
+            "SELECT DISTINCT cve_id, vendor_state, host, short_name "
+            "FROM kev_host_entries WHERE source = :s AND cve_id = ANY(:cves)"
+        ),
+        {"s": source, "cves": [e["cveID"] for e in copy["vulnerabilities"]]},
+    ).all()
+
+
+def _findings(session: Session, hosts: dict[str, str]) -> dict[str, dict]:
+    """Per store host (name -> short name), the findings of the last
+    ``FINDINGS_DAYS`` days naming it in ``entity_context`` (``hostnames``,
+    ``hostname``), scored by ``rank_entities``' weights. One query; probes left
+    out as analytics leaves them. Folded as the section folds: a full name finds
+    the full name or its short label, a short name the short name."""
+    names = set(hosts) | set(hosts.values())
+    listed = sql_case(
+        (
+            func.jsonb_typeof(Finding.entity_context["hostnames"]) == "array",
+            Finding.entity_context["hostnames"],
+        ),
+        else_=func.jsonb_build_array(),
+    ).op("||")(func.jsonb_build_array(Finding.entity_context["hostname"].astext))
+    field = (
+        func.jsonb_array_elements_text(listed)
+        .table_valued(column("value", Text))
+        .lateral()
+    )
+    name = func.lower(func.btrim(field.c.value))
+    sightings = (
+        session.query(Finding.severity, name, func.count())
+        .select_from(Finding)
+        .join(field, true())
+        .filter(
+            Finding.created_at >= func.now() - timedelta(days=FINDINGS_DAYS),
+            _NOT_PROBE,
+            or_(name.in_(names), func.split_part(name, ".", 1).in_(names)),
+        )
+        .group_by(Finding.severity, name)
+        .all()
+    )
+    by_host: dict[str, list[str]] = {}
+    by_short: dict[str, list[str]] = {}
+    for host, short in hosts.items():
+        by_host.setdefault(host, []).append(host)
+        by_short.setdefault(short, []).append(host)
+    rows = []
+    for severity, found, count in sightings:
+        full, short = fold(found)
+        targets = (
+            by_host.get(full, []) + by_host.get(short, [])
+            if full != short
+            else by_short.get(short, [])
+        )
+        rows += [(severity, host, count) for host in dict.fromkeys(targets)]
+    return {e["entity"]: e for e in rank_entities(rows, len(rows) + 1)}
+
+
+def _rank(session: Session, copy: dict, rows: list) -> list[dict]:
+    """A served source's hosts carrying a detected entry, in order: one with a
+    ransomware-Known entry, then the detected entry count, then the findings
+    score, then name. It only orders; it closes and decides nothing.
+
+    A vendor-labelled entry shows on its host with the vendor's label and is not
+    ranked. No permission check, so a machine caller can use it; ``present``
+    holds the gate and the served check."""
+    by_id = {e["cveID"]: e for e in copy["vulnerabilities"]}
+    detected: dict[str, set[str]] = {}
+    aside: dict[str, dict[str, str]] = {}
+    shorts: dict[str, str] = {}
+    for cve, vendor_state, host, short in rows:
+        shorts[host] = short
+        if vendor_state == DETECTED:
+            detected.setdefault(host, set()).add(cve)
+        else:
+            aside.setdefault(host, {})[cve] = vendor_state
+    if not detected:
+        return []
+    scores = _findings(session, {h: shorts[h] for h in detected})
+    declared = site.applied_site()
+    out = []
+    for host, cves in detected.items():
+        # Ransomware-Known first, then most recently added.
+        ordered = sorted(cves, key=lambda c: (by_id[c]["dateAdded"], c), reverse=True)
+        ordered.sort(key=lambda c: by_id[c]["knownRansomwareCampaignUse"] != "Known")
+        found = scores.get(host, {})
+        jewel = site.crown_jewel([f"host:{host}"], declared)
+        out.append(
+            {
+                "host": host,
+                "short_name": shorts[host],
+                "ransomware": any(
+                    by_id[c]["knownRansomwareCampaignUse"] == "Known" for c in cves
+                ),
+                "entries": [
+                    {
+                        "cve": c,
+                        "ransomware": by_id[c]["knownRansomwareCampaignUse"] == "Known",
+                    }
+                    for c in ordered
+                ],
+                # Not ranked; an entry also detected on the host counts there.
+                "other": [
+                    {"cve": c, "state": st}
+                    for c, st in sorted(aside.get(host, {}).items())
+                    if c not in cves
+                ],
+                "findings": {
+                    k: found.get(k, 0)
+                    for k in ("count", "critical", "high", "medium", "low")
+                },
+                "score": found.get("riskScore", 0),
+                # Beside the host; not in the order.
+                "crown_jewel": jewel["name"] if jewel else None,
+            }
+        )
+    out.sort(key=_order)
+    return out
+
+
+def _order(h: dict, source: str = "") -> tuple:
+    return (not h["ransomware"], -len(h["entries"]), -h["score"], h["host"], source)
+
+
+def ranked_pairs(session: Session) -> list[dict[str, str]]:
+    """Every served source's (source, host, CVE) pairs in rank order, for the hunt
+    launcher: each source ranked inside its own block, the blocks merged by the
+    same key. Nothing for a source the section would not serve, or while the
+    module is off, so it never names a pair the section would not show. No
+    permission check: the caller is a machine."""
+    if KEV.id in disabled_module_ids():
+        return []
+    copy = kev.effective(session)
+    now = datetime.fromisoformat(_now(session))
+    every = states(session)
+    ranked = []
+    for source in SOURCES:
+        state = every.get(source)
+        if state is None or not _set_up(source):
+            continue
+        if _unserved(session, source, state, copy, now):
+            continue
+        ranked += [
+            (source, h) for h in _rank(session, copy, _rows(session, source, copy))
+        ]
+    ranked.sort(key=lambda sh: _order(sh[1], sh[0]))
+    return [
+        {"source": source, "host": h["host"], "cve": e["cve"]}
+        for source, h in ranked
+        for e in h["entries"]
+    ]
 
 
 # --- an alert's hosts, joined beside the entity-facts read (#5917) -----------------

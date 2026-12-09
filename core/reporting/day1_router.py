@@ -427,6 +427,39 @@ class KevEntry(BaseModel):
     hosts: List[KevHost]
 
 
+class KevRankedEntry(BaseModel):
+    cve: str
+    # CISA's knownRansomwareCampaignUse is Known; anything else reads Unknown.
+    ransomware: bool
+
+
+class KevOtherEntry(BaseModel):
+    cve: str
+    # The vendor's own label ("suppressed in CrowdStrike"); not ranked.
+    state: str
+
+
+class KevFindings(BaseModel):
+    count: int
+    critical: int
+    high: int
+    medium: int
+    low: int
+
+
+class KevRankedHost(BaseModel):
+    host: str
+    short_name: str
+    ransomware: bool
+    entries: List[KevRankedEntry]
+    other: List[KevOtherEntry] = Field(default_factory=list)
+    findings: KevFindings
+    # critical x10, high x5, medium x2, low x1, as the analytics ranking weights them.
+    score: int
+    # A declared crown jewel's name; shown beside the host, never moves it.
+    crown_jewel: Optional[str] = None
+
+
 class KevSourceList(BaseModel):
     source: str
     label: str
@@ -442,6 +475,13 @@ class KevSourceList(BaseModel):
     uncovered: Optional[int] = None
     entries: List[KevEntry] = Field(default_factory=list)
     other: List[KevEntry] = Field(default_factory=list)
+    # Hosts carrying a detected entry, ranked; at most the first 50.
+    hosts: List[KevRankedHost] = Field(default_factory=list)
+    hosts_more: int = 0
+    findings_days: Optional[int] = None
+    findings_since: Optional[str] = None
+    # The inputs that are not read, as one line.
+    not_read: Optional[str] = None
 
 
 class KevList(BaseModel):

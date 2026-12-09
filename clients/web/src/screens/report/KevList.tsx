@@ -1,40 +1,142 @@
-import type { Schema } from '../../services/apiTypes'
-import { reportStamp } from './stamp'
+import type { Schema } from "../../services/apiTypes";
+import { reportStamp } from "./stamp";
 
-type KevList = Schema<'KevList'>
-type Source = Schema<'KevSourceList'>
-type Entry = Schema<'KevEntry'>
+type KevList = Schema<"KevList">;
+type Source = Schema<"KevSourceList">;
+type Entry = Schema<"KevEntry">;
+type Ranked = Schema<"KevRankedHost">;
 
 function hosts(n: number): string {
-  return `${n} ${n === 1 ? 'host' : 'hosts'}`
+  return `${n} ${n === 1 ? "host" : "hosts"}`;
 }
 
-function EntryRow({ entry }: { entry: Entry }) {
-  const count = entry.hosts.length
+const entryId = (source: string, cve: string) => `kev-${source}-${cve}`;
+
+// The link to an entry's host list opens it too: a closed <details> hides its target.
+function openEntry(event: React.MouseEvent, id: string) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  event.preventDefault();
+  el.querySelector("details")?.setAttribute("open", "");
+  el.scrollIntoView({ block: "center" });
+}
+
+function EntryRow({ entry, source }: { entry: Entry; source?: string }) {
+  const count = entry.hosts.length;
   return (
-    <div className="d1-row">
+    <div
+      className="d1-row"
+      id={source ? entryId(source, entry.cve) : undefined}
+    >
       <p>
         <span className="d1-kev-id">{entry.cve}</span>
-        {entry.ransomware ? ' · used in ransomware campaigns (Known)' : ''} · {hosts(count)}
-        {entry.state !== 'detected' ? ` · ${entry.state}` : ''}
+        {entry.ransomware
+          ? " · used in ransomware campaigns (Known)"
+          : ""} · {hosts(count)}
+        {entry.state !== "detected" ? ` · ${entry.state}` : ""}
       </p>
       <details className="d1-facts d1-kev-more">
-        <summary>Show {count === 1 ? 'the host' : `the ${count} hosts`}</summary>
+        <summary>
+          Show {count === 1 ? "the host" : `the ${count} hosts`}
+        </summary>
         <ul className="d1-kev-hosts">
           {entry.hosts.map((host) => (
             <li key={host.host}>
-              <span className="d1-kev-id">{host.host}</span> · short name {host.short_name} · {host.source}
+              <span className="d1-kev-id">{host.host}</span> · short name{" "}
+              {host.short_name} · {host.source}
             </li>
           ))}
         </ul>
       </details>
     </div>
-  )
+  );
+}
+
+function days(n: number): string {
+  return `${n} ${n === 1 ? "day" : "days"}`;
+}
+
+function RankedHost({ host, source }: { host: Ranked; source: Source }) {
+  const f = host.findings;
+  const read = source.refreshed_at
+    ? reportStamp(source.refreshed_at)
+    : "its last complete read";
+  const since = source.findings_since ? reportStamp(source.findings_since) : "";
+  return (
+    <div className="d1-row">
+      <p>
+        <span className="d1-kev-id">{host.host}</span>
+        {host.crown_jewel ? ` · crown jewel: ${host.crown_jewel}` : ""}
+      </p>
+      <ul className="d1-kev-hosts">
+        {host.entries.map((entry) => (
+          <li key={entry.cve}>
+            <a
+              className="d1-kev-id"
+              href={`#${entryId(source.source, entry.cve)}`}
+              onClick={(e) => openEntry(e, entryId(source.source, entry.cve))}
+            >
+              {entry.cve}
+            </a>{" "}
+            · ransomware use: {entry.ransomware ? "Known" : "Unknown"} (CISA,
+            release of {source.release?.slice(0, 10)})
+          </li>
+        ))}
+        {(host.other ?? []).map((entry) => (
+          <li key={`${entry.cve}-${entry.state}`}>
+            <span className="d1-kev-id">{entry.cve}</span> · {entry.state}, not
+            ranked
+          </li>
+        ))}
+      </ul>
+      <p className="d1-facts">
+        {host.entries.length} KEV{" "}
+        {host.entries.length === 1 ? "entry" : "entries"} ({source.label}, read{" "}
+        {read}) ·{" "}
+        {f.count === 0
+          ? `0 findings in the last ${days(source.findings_days ?? 0)}`
+          : `${f.count} ${f.count === 1 ? "finding" : "findings"} in the last ${days(source.findings_days ?? 0)}, score ${host.score} (${f.critical} critical, ${f.high} high, ${f.medium} medium, ${f.low} low)`}{" "}
+        (Vigil findings, since {since})
+      </p>
+    </div>
+  );
+}
+
+function RankedHosts({ source }: { source: Source }) {
+  const hosts = source.hosts ?? [];
+  return (
+    <>
+      <p className="d1-sub">Hosts to look at first</p>
+      <p className="d1-facts">
+        Hosts carrying a detected entry now, in this order: a ransomware-Known
+        entry, then the number of entries, then the findings score (critical
+        ×10, high ×5, medium ×2, low ×1). A host patched earlier is not covered.
+        A declared crown jewel shows beside a host and does not move it. The
+        order closes and decides nothing.
+      </p>
+      {hosts.length > 0 ? (
+        <div className="d1-rows">
+          {hosts.map((host) => (
+            <RankedHost key={host.host} host={host} source={source} />
+          ))}
+        </div>
+      ) : (
+        <p className="d1-quiet">No host carries a detected KEV entry.</p>
+      )}
+      {(source.hosts_more ?? 0) > 0 && (
+        <p className="d1-facts">
+          {hosts.length > 0 &&
+            `${source.hosts_more} more ${source.hosts_more === 1 ? "host" : "hosts"}`}
+        </p>
+      )}
+      {source.not_read && <p className="d1-facts">{source.not_read}</p>}
+    </>
+  );
 }
 
 function SourceList({ source }: { source: Source }) {
-  const entries = source.entries ?? []
-  const other = source.other ?? []
+  const entries = source.entries ?? [];
+  const other = source.other ?? [];
   return (
     <div className="d1-kev">
       <p className="d1-sub">{source.label}</p>
@@ -43,20 +145,33 @@ function SourceList({ source }: { source: Source }) {
         <p className="d1-facts">{source.not_checked}</p>
       ) : (
         <>
-          {source.unverified && <p className="d1-facts">{source.unverified[0].toUpperCase() + source.unverified.slice(1)}.</p>}
+          {source.unverified && (
+            <p className="d1-facts">
+              {source.unverified[0].toUpperCase() + source.unverified.slice(1)}.
+            </p>
+          )}
           <p className="d1-facts">
-            Current as of {source.refreshed_at ? reportStamp(source.refreshed_at) : 'its last complete read'}. {source.copy_notes}
+            Current as of{" "}
+            {source.refreshed_at
+              ? reportStamp(source.refreshed_at)
+              : "its last complete read"}
+            . {source.copy_notes}
           </p>
           <p className="d1-facts">
-            {hosts(source.covered ?? 0)} covered.{' '}
+            {hosts(source.covered ?? 0)} covered.{" "}
             {source.uncovered == null
               ? `Hosts not covered by ${source.label}'s sensor: not counted.`
               : `${hosts(source.uncovered)} not covered by ${source.label}'s sensor.`}
           </p>
+          <RankedHosts source={source} />
           {entries.length > 0 ? (
             <div className="d1-rows">
               {entries.map((entry) => (
-                <EntryRow key={entry.cve} entry={entry} />
+                <EntryRow
+                  key={entry.cve}
+                  entry={entry}
+                  source={source.source}
+                />
               ))}
             </div>
           ) : (
@@ -64,7 +179,9 @@ function SourceList({ source }: { source: Source }) {
           )}
           {other.length > 0 && (
             <>
-              <p className="d1-facts">Not counted as detected, as {source.label} labels them:</p>
+              <p className="d1-facts">
+                Not counted as detected, as {source.label} labels them:
+              </p>
               <div className="d1-rows">
                 {other.map((entry) => (
                   <EntryRow key={`${entry.cve}-${entry.state}`} entry={entry} />
@@ -75,14 +192,19 @@ function SourceList({ source }: { source: Source }) {
         </>
       )}
     </div>
-  )
+  );
 }
 
 /** The KEV card's per-entry list and host names, read when viewed. Never on the record. */
 export function KevListSection({ list }: { list: KevList | null | undefined }) {
-  if (!list) return null
+  if (!list) return null;
   if (list.needs) {
-    return <p className="d1-withheld">The per-entry list and host names are not included. They need {list.needs}.</p>
+    return (
+      <p className="d1-withheld">
+        The per-entry list and host names are not included. They need{" "}
+        {list.needs}.
+      </p>
+    );
   }
   return (
     <>
@@ -90,5 +212,5 @@ export function KevListSection({ list }: { list: KevList | null | undefined }) {
         <SourceList key={source.source} source={source} />
       ))}
     </>
-  )
+  );
 }

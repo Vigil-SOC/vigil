@@ -17282,6 +17282,19 @@ export interface components {
             /** State */
             state: string;
         };
+        /** KevFindings */
+        KevFindings: {
+            /** Count */
+            count: number;
+            /** Critical */
+            critical: number;
+            /** High */
+            high: number;
+            /** Low */
+            low: number;
+            /** Medium */
+            medium: number;
+        };
         /** KevHost */
         KevHost: {
             /** Host */
@@ -17301,6 +17314,38 @@ export interface components {
             /** Sources */
             sources?: components["schemas"]["KevSourceList"][];
         };
+        /** KevOtherEntry */
+        KevOtherEntry: {
+            /** Cve */
+            cve: string;
+            /** State */
+            state: string;
+        };
+        /** KevRankedEntry */
+        KevRankedEntry: {
+            /** Cve */
+            cve: string;
+            /** Ransomware */
+            ransomware: boolean;
+        };
+        /** KevRankedHost */
+        KevRankedHost: {
+            /** Crown Jewel */
+            crown_jewel?: string | null;
+            /** Entries */
+            entries: components["schemas"]["KevRankedEntry"][];
+            findings: components["schemas"]["KevFindings"];
+            /** Host */
+            host: string;
+            /** Other */
+            other?: components["schemas"]["KevOtherEntry"][];
+            /** Ransomware */
+            ransomware: boolean;
+            /** Score */
+            score: number;
+            /** Short Name */
+            short_name: string;
+        };
         /** KevSourceList */
         KevSourceList: {
             /** Copy Notes */
@@ -17309,10 +17354,23 @@ export interface components {
             covered?: number | null;
             /** Entries */
             entries?: components["schemas"]["KevEntry"][];
+            /** Findings Days */
+            findings_days?: number | null;
+            /** Findings Since */
+            findings_since?: string | null;
+            /** Hosts */
+            hosts?: components["schemas"]["KevRankedHost"][];
+            /**
+             * Hosts More
+             * @default 0
+             */
+            hosts_more: number;
             /** Label */
             label: string;
             /** Not Checked */
             not_checked?: string | null;
+            /** Not Read */
+            not_read?: string | null;
             /** Other */
             other?: components["schemas"]["KevEntry"][];
             /** Refreshed At */
