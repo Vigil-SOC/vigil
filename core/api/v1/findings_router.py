@@ -38,6 +38,7 @@ from core.findings.source_evidence import (
 from core.routing import Auth, RouterMeta
 from core.storage.database_data_service import DatabaseDataService
 from core.storage.schemas.finding import FindingSchema
+from core.storage.score_floor import INCLUDE_UNSCORED_TEXT, SCORE_FLOOR_TEXT
 from core.storage.technique_confidence import restore_bool_confidences
 
 router = APIRouter()
@@ -66,6 +67,9 @@ _STATE_QUERY = Query(
         "dismissed, or resolved (in a closed case, not dismissed). Absent is all."
     ),
 )
+
+_SCORE_FLOOR_QUERY = Query(None, description=SCORE_FLOOR_TEXT)
+_INCLUDE_UNSCORED_QUERY = Query(True, description=INCLUDE_UNSCORED_TEXT)
 
 _EXCLUSIONS_QUERY = Query(
     "include",
@@ -203,7 +207,8 @@ def get_findings(
     severity: Optional[str] = Query(None),
     data_source: Optional[str] = Query(None),
     cluster_id: Optional[int] = Query(None),
-    min_anomaly_score: Optional[float] = Query(None),
+    min_anomaly_score: Optional[float] = _SCORE_FLOOR_QUERY,
+    include_unscored: bool = _INCLUDE_UNSCORED_QUERY,
     state: Optional[FindingState] = _STATE_QUERY,
     search: Optional[str] = Query(
         None,
@@ -229,6 +234,7 @@ def get_findings(
         data_source=data_source,
         cluster_id=cluster_id_str,
         min_anomaly_score=min_anomaly_score,
+        include_unscored=include_unscored,
         state=state,
         search_query=search,
         exclusions=exclusions,
@@ -240,6 +246,7 @@ def get_findings(
         data_source=data_source,
         cluster_id=cluster_id_str,
         min_anomaly_score=min_anomaly_score,
+        include_unscored=include_unscored,
         state=state,
         search_query=search,
         sort_by=sort_by,
@@ -291,6 +298,8 @@ def get_finding(finding_id: str):
 def get_findings_summary(
     exclusions: ExclusionView = _SUMMARY_EXCLUSIONS_QUERY,
     state: Optional[FindingState] = _STATE_QUERY,
+    min_anomaly_score: Optional[float] = _SCORE_FLOOR_QUERY,
+    include_unscored: bool = _INCLUDE_UNSCORED_QUERY,
 ):
     """
     Get summary statistics for findings.
@@ -301,7 +310,12 @@ def get_findings_summary(
     Returns:
         Summary statistics
     """
-    return data_service.get_findings_summary(exclusions=exclusions, state=state)
+    return data_service.get_findings_summary(
+        exclusions=exclusions,
+        state=state,
+        min_anomaly_score=min_anomaly_score,
+        include_unscored=include_unscored,
+    )
 
 
 @router.patch(

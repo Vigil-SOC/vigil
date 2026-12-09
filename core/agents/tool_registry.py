@@ -274,6 +274,8 @@ def list_findings(
         "state": state,
         "cluster_id": cluster_id,
         "min_anomaly_score": min_anomaly_score,
+        # The frozen tool's floor is "score at or above it": scored findings only.
+        "include_unscored": False,
         "exclusions": "hide",
     }
     limit = _page_limit(limit)

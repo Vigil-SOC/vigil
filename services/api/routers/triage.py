@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from core.auth.permissions import permission_gate
 from core.reporting.analytics_service import get_finding_calls
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
+from core.storage.score_floor import INCLUDE_UNSCORED_TEXT, SCORE_FLOOR_TEXT
 from services.api.triage_read import triage_payload
 
 router = APIRouter()
@@ -28,6 +29,8 @@ def get_triage(
     source: Optional[str] = Query(None),
     state: Optional[str] = Query(None),
     range: Literal["today", "24h", "all"] = Query("today"),
+    min_anomaly_score: Optional[float] = Query(None, description=SCORE_FLOOR_TEXT),
+    include_unscored: bool = Query(True, description=INCLUDE_UNSCORED_TEXT),
 ):
     """Intake rows, ranking inputs, and the strip. Polled.
 
@@ -42,6 +45,8 @@ def get_triage(
             source=source or None,
             state=state or None,
             range=range,
+            min_anomaly_score=min_anomaly_score,
+            include_unscored=include_unscored,
         )
     )
 

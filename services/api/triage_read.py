@@ -51,6 +51,7 @@ from core.storage.models import (
     Investigation,
     WorkflowRun,
 )
+from core.storage.score_floor import anomaly_score_floor, passes_score_floor
 from core.storage.shared_ioc_repository import CaseMatch
 from core.time import utcnow
 from services.daemon.orchestrator import _link_note, intake_rank_inputs, rank_intake_row
@@ -249,10 +250,11 @@ def _ranking(row: dict, now: datetime, config: OrchestratorConfig) -> dict:
     }
 
 
-def _sources(window: Window, now: datetime) -> list[dict]:
+def _sources(window: Window, now: datetime, floor: Optional[dict] = None) -> list[dict]:
     """Arrivals in ``window`` (all time when None) already keep enabled sources. Lag only annotates those."""
     arrivals = {
-        row["data_source"]: row["count"] for row in arrivals_today_by_source(window)
+        row["data_source"]: row["count"]
+        for row in arrivals_today_by_source(window, **(floor or {}))
     }
     lags = {row["source_id"]: row for row in source_collection_lag(now)}
     sources = []
@@ -292,7 +294,7 @@ def _other_source():
     )
 
 
-def _rows(session, window: Window):
+def _rows(session, window: Window, floor: Optional[dict] = None):
     """Every alert in range as one row, plus the schedule and ask rows.
 
     An alert's ``state`` comes from ``alert_group``. ``intake_id`` is its latest
@@ -300,6 +302,7 @@ def _rows(session, window: Window):
     only one may be queued per alert and a new row waits for the old to be decided.
     ``arrived_at`` is when the alert arrived (an Ask or schedule row's own
     creation); with ``window`` set only rows that arrived in it are kept.
+    ``floor`` (``min_anomaly_score``, ``include_unscored``) bounds the alerts.
     """
     newer = aliased(IntakeTrigger)
     alert = session.query(
@@ -312,6 +315,9 @@ def _rows(session, window: Window):
     if window is not None:
         start, end = window
         alert = alert.filter(Finding.created_at >= start, Finding.created_at < end)
+    score_floor = anomaly_score_floor(**(floor or {}))
+    if score_floor is not None:
+        alert = alert.filter(score_floor)
     # OFFSET 0 keeps Postgres from inlining ``grp`` into each CASE and filter that
     # reads it, so the group (and its exclusion scan) is computed once per alert.
     alert = alert.offset(0).subquery("alerts")
@@ -1108,13 +1114,21 @@ def triage_payload(
     day: Optional[date] = None,
     now: Optional[datetime] = None,
     range: str = "today",
+    min_anomaly_score: Optional[float] = None,
+    include_unscored: bool = True,
 ) -> dict:
     """Queued rows by ``rank_intake_row``, then decided rows newest first.
 
     ``range="today"`` keeps rows that arrived on ``day`` (the UTC day by
     default), ``"24h"`` rows from the 24 hours before ``now``, and ``"all"``
-    every row. One window bounds every count.
+    every row. One window bounds every count. ``min_anomaly_score`` keeps
+    alerts at or above it, and unscored ones unless ``include_unscored`` is
+    false (core.storage.score_floor); schedule and ask rows have no score.
     """
+    floor = {
+        "min_anomaly_score": min_anomaly_score,
+        "include_unscored": include_unscored,
+    }
     if now is None:
         now = utcnow()
     if now.tzinfo is not None:
@@ -1128,6 +1142,11 @@ def triage_payload(
         from core.findings.demo_reads import load_demo
 
         findings, cases = load_demo()
+        findings = [
+            finding
+            for finding in findings
+            if passes_score_floor(finding.get("anomaly_score"), **floor)
+        ]
         return _demo_triage(
             findings,
             cases,
@@ -1143,7 +1162,7 @@ def triage_payload(
         # One snapshot for every read: a row claimed between the queued and
         # decided queries would otherwise be listed twice.
         session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-        rows = _rows(session, window)
+        rows = _rows(session, window, floor)
         groups = _groups(session, rows)
         counts = _counts(groups)
         strip = _strip(session, groups, counts, window)
@@ -1168,7 +1187,7 @@ def triage_payload(
         "matched": matched,
         "strip": strip,
         "counts": counts,
-        "sources": _sources(window, now),
+        "sources": _sources(window, now, floor),
         "range": range,
         **window_fields(range, window),
         "arrival_info": _ARRIVAL_INFOS[range],

@@ -64,6 +64,7 @@ from core.storage.models.finding import (
     HAS_ACTIVITY,
 )
 from core.storage.schemas import FindingSchema
+from core.storage.score_floor import anomaly_score_floor
 from core.storage.shared_ioc_repository import reconcile_case_safely
 from core.storage.technique_confidence import rank_by_confidence
 from core.time import utcnow
@@ -419,6 +420,11 @@ def _state_bucket():
     )
 
 
+# The same two expressions for reads outside this module (the findings export).
+finding_state_predicate = _state_predicate
+finding_state_bucket = _state_bucket
+
+
 def _finding_filters(
     severity: Optional[str] = None,
     data_source: Optional[str] = None,
@@ -427,8 +433,13 @@ def _finding_filters(
     state: Optional[str] = None,
     search_query: Optional[str] = None,
     exclusions: str = "include",
+    include_unscored: bool = True,
 ) -> list:
-    """WHERE clauses every findings list, count and summary filters by."""
+    """WHERE clauses every findings list, count and summary filters by.
+
+    A score floor keeps unscored findings unless ``include_unscored`` is
+    false (core.storage.score_floor).
+    """
     filters = []
     if severity:
         filters.append(Finding.severity == severity)
@@ -436,8 +447,9 @@ def _finding_filters(
         filters.append(Finding.data_source == data_source)
     if cluster_id is not None:
         filters.append(Finding.cluster_id == cluster_id)
-    if min_anomaly_score is not None:
-        filters.append(Finding.anomaly_score >= min_anomaly_score)
+    floor = anomaly_score_floor(min_anomaly_score, include_unscored)
+    if floor is not None:
+        filters.append(floor)
     if state:
         filters.append(_state_predicate(state))
     # each whitespace/comma-separated term must match one of the text columns
@@ -802,6 +814,7 @@ class DatabaseService:
         data_source: Optional[str] = None,
         cluster_id: Optional[str] = None,
         min_anomaly_score: Optional[float] = None,
+        include_unscored: bool = True,
         state: Optional[str] = None,
         search_query: Optional[str] = None,
         limit: int = 1000,
@@ -823,6 +836,7 @@ class DatabaseService:
             data_source: Filter by data source
             cluster_id: Filter by cluster ID
             min_anomaly_score: Minimum anomaly score
+            include_unscored: with a floor, also keep findings no source scored
             state: ``open``, ``dismissed`` or ``resolved`` (FINDING_STATES); None is all
             search_query: Terms (split on whitespace/commas) that must all match
                 finding_id, description or entity_context. A term that is one
@@ -854,6 +868,7 @@ class DatabaseService:
                 data_source=data_source,
                 cluster_id=cluster_id,
                 min_anomaly_score=min_anomaly_score,
+                include_unscored=include_unscored,
                 state=state,
                 search_query=search_query,
                 exclusions=exclusions,
@@ -1014,6 +1029,7 @@ class DatabaseService:
         data_source: Optional[str] = None,
         cluster_id: Optional[str] = None,
         min_anomaly_score: Optional[float] = None,
+        include_unscored: bool = True,
         state: Optional[str] = None,
         search_query: Optional[str] = None,
         exclusions: str = "include",
@@ -1028,6 +1044,7 @@ class DatabaseService:
                 data_source=data_source,
                 cluster_id=cluster_id,
                 min_anomaly_score=min_anomaly_score,
+                include_unscored=include_unscored,
                 state=state,
                 search_query=search_query,
                 exclusions=exclusions,
@@ -1044,6 +1061,7 @@ class DatabaseService:
         data_source: Optional[str] = None,
         cluster_id: Optional[str] = None,
         min_anomaly_score: Optional[float] = None,
+        include_unscored: bool = True,
         state: Optional[str] = None,
         search_query: Optional[str] = None,
         exclusions: str = "include",
@@ -1062,6 +1080,7 @@ class DatabaseService:
             data_source=data_source,
             cluster_id=cluster_id,
             min_anomaly_score=min_anomaly_score,
+            include_unscored=include_unscored,
             state=state,
             search_query=search_query,
             exclusions=exclusions,

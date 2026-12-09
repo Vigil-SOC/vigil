@@ -10,6 +10,11 @@ from pydantic import BaseModel
 from core.auth.permissions import permission_gate
 from core.routing import Auth, RouterMeta
 from core.storage.database_data_service import get_database_data_service
+from core.storage.score_floor import (
+    INCLUDE_UNSCORED_TEXT,
+    SCORE_FLOOR_TEXT,
+    passes_score_floor,
+)
 
 router = APIRouter()
 router.dependencies.append(permission_gate("findings.read"))
@@ -78,6 +83,8 @@ def get_timeline_range(
     end: Optional[datetime] = Query(None, description="End time (ISO format)"),
     severity: Optional[str] = Query(None, description="Filter by severity"),
     data_source: Optional[str] = Query(None, description="Filter by data source"),
+    min_anomaly_score: Optional[float] = Query(None, description=SCORE_FLOOR_TEXT),
+    include_unscored: bool = Query(True, description=INCLUDE_UNSCORED_TEXT),
     limit: int = Query(default=500, ge=1, le=5000),
 ):
     """
@@ -111,6 +118,8 @@ def get_timeline_range(
         exclusions="hide",
         severity=severity,
         data_source=data_source,
+        min_anomaly_score=min_anomaly_score,
+        include_unscored=include_unscored,
         timestamp_start=_column_time(start_time) if start_time else None,
         timestamp_end=_column_time(end_time) if end_time else None,
     )
@@ -137,6 +146,11 @@ def get_timeline_range(
 
         # Filter by data source if specified
         if data_source and finding.get("data_source") != data_source:
+            continue
+
+        if not passes_score_floor(
+            finding.get("anomaly_score"), min_anomaly_score, include_unscored
+        ):
             continue
 
         events.append(
