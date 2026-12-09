@@ -57,6 +57,7 @@ from core.llm.tool_schemas import FIND_INTEGRATION_TOOLS, INTEGRATION_TOOLS
 from core.memory.recall_contract import RECALL_TOOL
 from core.skills.skill_hold import agent_skills
 from core.skills.skill_library import READ_SKILL_TOOL, read_skill
+from core.storage.connection import statement_timeout_deadline
 from core.storage.models import Finding
 from core.teams import default_team
 from core.workflows.workflow_run_service import run_unreadable
@@ -1608,8 +1609,14 @@ _READS = frozenset(
 _READ_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tool-read")
 
 
-async def _run_read(fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
-    call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
+async def _run_read(
+    fn: Callable[..., Any], args: Args, deadline: Optional[float]
+) -> Any:
+    def read() -> Any:
+        with statement_timeout_deadline(deadline):
+            return fn(**args)
+
+    call = functools.partial(contextvars.copy_context().run, read)
     return await asyncio.get_running_loop().run_in_executor(_READ_POOL, call)
 
 
@@ -1619,6 +1626,8 @@ async def execute_backend_tool(
     tool_name: str,
     tool_input: Optional[Args],
     registry: Optional["MCPRegistry"] = None,
+    *,
+    deadline: Optional[float] = None,
 ) -> Tuple[Any, bool]:
     args = dict(tool_input or {})
     # permission_refusal reads the permissions-module binding. A caller bound to
@@ -1647,7 +1656,7 @@ async def execute_backend_tool(
         return saved, True
 
     if tool_name in _READS:
-        return await _run_read(globals()[tool_name], **args), True
+        return await _run_read(globals()[tool_name], args, deadline), True
 
     if tool_name in _OWNED:
         result = globals()[tool_name](**args)
