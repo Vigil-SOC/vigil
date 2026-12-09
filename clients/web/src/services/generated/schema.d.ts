@@ -482,7 +482,8 @@ export interface paths {
          * @description Get comprehensive analytics data for the specified time range.
          *
          *     Args:
-         *         time_range: Time range for analytics ('24h', '7d', '30d')
+         *         time_range: Time range for analytics ('24h', '7d', '30d', '90d', 'all')
+         *         start, end: ``from``/``to`` ISO timestamps; either overrides the range
          *         db: Database session
          *
          *     Returns:
@@ -632,6 +633,32 @@ export interface paths {
          *     ``is_stale`` is true or ``generated_at`` is null.
          */
         get: operations["get_api_analytics_insights"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/analytics/scores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Score Analytics
+         * @description Anomaly scores of findings created in the window, from any scoring source.
+         *
+         *     A 20-bin histogram, median and p99 per hour (windows up to two days) or
+         *     day, the count and share of scored findings at or above each threshold
+         *     0.05 … 0.95, and per source how many findings carry a score. Reads
+         *     ``findings.read`` on top of the router's ``platform.read``: the figures
+         *     describe findings.
+         */
+        get: operations["get_api_analytics_scores"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1354,6 +1381,29 @@ export interface paths {
          */
         put: operations["put_api_auth_me"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/me/console-tour-seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark Console Tour Seen
+         * @description Record that this account has been shown the console tour.
+         *
+         *     ``console_tour_seen`` on ``GET /me`` (and the sign-in payload) reads it
+         *     back. Calling it again changes nothing.
+         */
+        post: operations["post_api_auth_me_console-tour-seen"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7684,7 +7734,8 @@ export interface paths {
          * @description Arrivals, outcome nodes, agent rows, and the latest findings. Polled.
          *
          *     ``range`` bounds arrivals and outcomes to the UTC day, the last 24 hours
-         *     (``window_start``/``window_end`` name it), or not at all.
+         *     (``window_start``/``window_end`` name it), or not at all. A score floor
+         *     bounds the same counts and the feed.
          *
          *     A missing read leaves that part empty and names the permission. The keys
          *     stay arrays: the console calls ``feed.find``.
@@ -11185,6 +11236,156 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/exports/case-metrics.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Case Metrics
+         * @description Per case, the times Metrics averages: to first activity (MTTD) and to
+         *     close (MTTR), in seconds from creation.
+         */
+        get: operations["get_api_v1_exports_case-metrics.csv"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/exports/case-metrics/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview Case Metrics */
+        get: operations["get_api_v1_exports_case-metrics_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/exports/cases.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Cases
+         * @description Every case the reader may read matching the filters, oldest first.
+         */
+        get: operations["get_api_v1_exports_cases.csv"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/exports/cases/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview Cases */
+        get: operations["get_api_v1_exports_cases_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/exports/evidence.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Evidence
+         * @description One row per source evidence record of the matching findings. The columns
+         *     after the first six are the records' own fields.
+         */
+        get: operations["get_api_v1_exports_evidence.csv"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/exports/evidence/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview Evidence */
+        get: operations["get_api_v1_exports_evidence_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/exports/findings.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Findings
+         * @description Every finding matching the filters, oldest first.
+         */
+        get: operations["get_api_v1_exports_findings.csv"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/exports/findings/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview Findings */
+        get: operations["get_api_v1_exports_findings_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/findings": {
         parameters: {
             query?: never;
@@ -11272,6 +11473,28 @@ export interface paths {
          *         Updated finding
          */
         patch: operations["patch_api_v1_findings_finding_id"];
+        trace?: never;
+    };
+    "/api/v1/source-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Source Profile
+         * @description Sources with findings in the window, what kinds of data they carry, and
+         *     whether any source is connected at all. ``probe`` and other sources that
+         *     observe Vigil itself are left out.
+         */
+        get: operations["get_api_v1_source-profile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/workflows": {
@@ -15835,6 +16058,21 @@ export interface components {
         ExclusionRemove: {
             /** Reason */
             reason?: string | null;
+        };
+        /** ExportPreview */
+        ExportPreview: {
+            /** Columns */
+            columns?: string[];
+            /** Dataset */
+            dataset: string;
+            /** Has More */
+            has_more: boolean;
+            /** Returned */
+            returned: number;
+            /** Rows */
+            rows?: string[][];
+            /** Start */
+            start: number;
         };
         /** ExtendBody */
         ExtendBody: {
@@ -20781,6 +21019,74 @@ export interface components {
              */
             version: 1;
         };
+        /** SourceProfileCapabilities */
+        SourceProfileCapabilities: {
+            /**
+             * Anomaly Scores
+             * @default false
+             */
+            anomaly_scores: boolean;
+            /**
+             * Flow Evidence
+             * @default false
+             */
+            flow_evidence: boolean;
+            /**
+             * Host Entities
+             * @default false
+             */
+            host_entities: boolean;
+            /**
+             * Ip Entities
+             * @default false
+             */
+            ip_entities: boolean;
+            /**
+             * Mitre Techniques
+             * @default false
+             */
+            mitre_techniques: boolean;
+            /**
+             * Rule Detections
+             * @default false
+             */
+            rule_detections: boolean;
+            /**
+             * User Entities
+             * @default false
+             */
+            user_entities: boolean;
+        };
+        /** SourceProfileResponse */
+        SourceProfileResponse: {
+            capabilities: components["schemas"]["SourceProfileCapabilities"];
+            /** Has Any Source */
+            has_any_source: boolean;
+            /** Sources */
+            sources?: components["schemas"]["SourceProfileSource"][];
+            /**
+             * Window
+             * @enum {string}
+             */
+            window: "24h" | "7d" | "30d" | "90d" | "all";
+            /** Window End */
+            window_end?: string | null;
+            /** Window Start */
+            window_start?: string | null;
+        };
+        /** SourceProfileSource */
+        SourceProfileSource: {
+            /** Data Source */
+            data_source: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Findings */
+            findings: number;
+            /** Last Seen */
+            last_seen?: string | null;
+            /** Scored Share */
+            scored_share?: number | null;
+        };
         /**
          * SourcesAcceptBody
          * @description The revision, hash and sources the person reviewed; a mismatch is a 409.
@@ -23167,6 +23473,10 @@ export interface operations {
         parameters: {
             query?: {
                 time_range?: string;
+                /** @description ISO start; overrides the range. */
+                from?: string | null;
+                /** @description ISO end; overrides the range. */
+                to?: string | null;
             };
             header?: {
                 authorization?: string | null;
@@ -23202,6 +23512,10 @@ export interface operations {
         parameters: {
             query?: {
                 time_range?: string;
+                /** @description ISO start; overrides the range. */
+                from?: string | null;
+                /** @description ISO end; overrides the range. */
+                to?: string | null;
             };
             header?: {
                 authorization?: string | null;
@@ -23415,6 +23729,46 @@ export interface operations {
         parameters: {
             query?: {
                 time_range?: string;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_analytics_scores: {
+        parameters: {
+            query?: {
+                range?: string;
+                data_source?: string | null;
+                /** @description ISO start; overrides the range. */
+                from?: string | null;
+                /** @description ISO end; overrides the range. */
+                to?: string | null;
             };
             header?: {
                 authorization?: string | null;
@@ -24602,6 +24956,35 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_auth_me_console-tour-seen": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -33067,7 +33450,10 @@ export interface operations {
                 severity?: string | null;
                 data_source?: string | null;
                 cluster_id?: number | null;
+                /** @description Keep findings whose anomaly score is at or above this. Findings their source never scored are kept too unless include_unscored is false. */
                 min_anomaly_score?: number | null;
+                /** @description With min_anomaly_score: also keep findings with no anomaly score (default true), so a floor never hides alerts a source did not score. */
+                include_unscored?: boolean;
                 /** @description The finding's derived state: open (not dismissed, in no closed case), dismissed, or resolved (in a closed case, not dismissed). Absent is all. */
                 state?: ("open" | "dismissed" | "resolved") | null;
                 /** @description Text search across finding IDs, descriptions, entity context; whitespace/comma-separated terms must all match */
@@ -33145,6 +33531,10 @@ export interface operations {
                 exclusions?: "include" | "hide" | "only";
                 /** @description The finding's derived state: open (not dismissed, in no closed case), dismissed, or resolved (in a closed case, not dismissed). Absent is all. */
                 state?: ("open" | "dismissed" | "resolved") | null;
+                /** @description Keep findings whose anomaly score is at or above this. Findings their source never scored are kept too unless include_unscored is false. */
+                min_anomaly_score?: number | null;
+                /** @description With min_anomaly_score: also keep findings with no anomaly score (default true), so a floor never hides alerts a source did not score. */
+                include_unscored?: boolean;
             };
             header?: {
                 authorization?: string | null;
@@ -36025,6 +36415,10 @@ export interface operations {
         parameters: {
             query?: {
                 range?: "today" | "24h" | "all";
+                /** @description Keep findings whose anomaly score is at or above this. Findings their source never scored are kept too unless include_unscored is false. */
+                min_anomaly_score?: number | null;
+                /** @description With min_anomaly_score: also keep findings with no anomaly score (default true), so a floor never hides alerts a source did not score. */
+                include_unscored?: boolean;
             };
             header?: {
                 authorization?: string | null;
@@ -38443,6 +38837,10 @@ export interface operations {
                 severity?: string | null;
                 /** @description Filter by data source */
                 data_source?: string | null;
+                /** @description Keep findings whose anomaly score is at or above this. Findings their source never scored are kept too unless include_unscored is false. */
+                min_anomaly_score?: number | null;
+                /** @description With min_anomaly_score: also keep findings with no anomaly score (default true), so a floor never hides alerts a source did not score. */
+                include_unscored?: boolean;
                 limit?: number;
             };
             header?: {
@@ -38651,6 +39049,10 @@ export interface operations {
                 source?: string | null;
                 state?: string | null;
                 range?: "today" | "24h" | "all";
+                /** @description Keep findings whose anomaly score is at or above this. Findings their source never scored are kept too unless include_unscored is false. */
+                min_anomaly_score?: number | null;
+                /** @description With min_anomaly_score: also keep findings with no anomaly score (default true), so a floor never hides alerts a source did not score. */
+                include_unscored?: boolean;
             };
             header?: {
                 authorization?: string | null;
@@ -42298,13 +42700,364 @@ export interface operations {
             };
         };
     };
+    "get_api_v1_exports_case-metrics.csv": {
+        parameters: {
+            query?: {
+                /** @description Start with a UTF-8 byte order mark, for Excel. */
+                bom?: boolean;
+                status?: string | null;
+                priority?: string | null;
+                /** @description Cases created at or after this. */
+                from?: string | null;
+                /** @description Cases created before this. */
+                to?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The CSV. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_v1_exports_case-metrics_preview": {
+        parameters: {
+            query?: {
+                rows?: number;
+                /** @description Rows to skip, for paging. */
+                start?: number;
+                status?: string | null;
+                priority?: string | null;
+                /** @description Cases created at or after this. */
+                from?: string | null;
+                /** @description Cases created before this. */
+                to?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_v1_exports_cases.csv": {
+        parameters: {
+            query?: {
+                /** @description Start with a UTF-8 byte order mark, for Excel. */
+                bom?: boolean;
+                status?: string | null;
+                priority?: string | null;
+                /** @description Cases created at or after this. */
+                from?: string | null;
+                /** @description Cases created before this. */
+                to?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The CSV. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_v1_exports_cases_preview: {
+        parameters: {
+            query?: {
+                rows?: number;
+                /** @description Rows to skip, for paging. */
+                start?: number;
+                status?: string | null;
+                priority?: string | null;
+                /** @description Cases created at or after this. */
+                from?: string | null;
+                /** @description Cases created before this. */
+                to?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_v1_exports_evidence.csv": {
+        parameters: {
+            query?: {
+                /** @description Start with a UTF-8 byte order mark, for Excel. */
+                bom?: boolean;
+                data_source?: string | null;
+                severity?: string | null;
+                /** @description open (not dismissed, in no closed case), dismissed, or resolved (in a closed case). Absent is all. */
+                status?: ("open" | "dismissed" | "resolved") | null;
+                min_anomaly_score?: number | null;
+                max_anomaly_score?: number | null;
+                /** @description With min_anomaly_score: also keep findings with no anomaly score (default true), so a floor never hides alerts a source did not score. */
+                include_unscored?: boolean;
+                /** @description Findings created at or after this. */
+                from?: string | null;
+                /** @description Findings created before this. */
+                to?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The CSV. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_v1_exports_evidence_preview: {
+        parameters: {
+            query?: {
+                rows?: number;
+                /** @description Rows to skip, for paging. */
+                start?: number;
+                data_source?: string | null;
+                severity?: string | null;
+                /** @description open (not dismissed, in no closed case), dismissed, or resolved (in a closed case). Absent is all. */
+                status?: ("open" | "dismissed" | "resolved") | null;
+                min_anomaly_score?: number | null;
+                max_anomaly_score?: number | null;
+                /** @description With min_anomaly_score: also keep findings with no anomaly score (default true), so a floor never hides alerts a source did not score. */
+                include_unscored?: boolean;
+                /** @description Findings created at or after this. */
+                from?: string | null;
+                /** @description Findings created before this. */
+                to?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_v1_exports_findings.csv": {
+        parameters: {
+            query?: {
+                /** @description Start with a UTF-8 byte order mark, for Excel. */
+                bom?: boolean;
+                data_source?: string | null;
+                severity?: string | null;
+                /** @description open (not dismissed, in no closed case), dismissed, or resolved (in a closed case). Absent is all. */
+                status?: ("open" | "dismissed" | "resolved") | null;
+                min_anomaly_score?: number | null;
+                max_anomaly_score?: number | null;
+                /** @description With min_anomaly_score: also keep findings with no anomaly score (default true), so a floor never hides alerts a source did not score. */
+                include_unscored?: boolean;
+                /** @description Findings created at or after this. */
+                from?: string | null;
+                /** @description Findings created before this. */
+                to?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The CSV. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_v1_exports_findings_preview: {
+        parameters: {
+            query?: {
+                rows?: number;
+                /** @description Rows to skip, for paging. */
+                start?: number;
+                data_source?: string | null;
+                severity?: string | null;
+                /** @description open (not dismissed, in no closed case), dismissed, or resolved (in a closed case). Absent is all. */
+                status?: ("open" | "dismissed" | "resolved") | null;
+                min_anomaly_score?: number | null;
+                max_anomaly_score?: number | null;
+                /** @description With min_anomaly_score: also keep findings with no anomaly score (default true), so a floor never hides alerts a source did not score. */
+                include_unscored?: boolean;
+                /** @description Findings created at or after this. */
+                from?: string | null;
+                /** @description Findings created before this. */
+                to?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_v1_findings: {
         parameters: {
             query?: {
                 severity?: string | null;
                 data_source?: string | null;
                 cluster_id?: number | null;
+                /** @description Keep findings whose anomaly score is at or above this. Findings their source never scored are kept too unless include_unscored is false. */
                 min_anomaly_score?: number | null;
+                /** @description With min_anomaly_score: also keep findings with no anomaly score (default true), so a floor never hides alerts a source did not score. */
+                include_unscored?: boolean;
                 /** @description The finding's derived state: open (not dismissed, in no closed case), dismissed, or resolved (in a closed case, not dismissed). Absent is all. */
                 state?: ("open" | "dismissed" | "resolved") | null;
                 /** @description Text search across finding IDs, descriptions, entity context; whitespace/comma-separated terms must all match */
@@ -42351,6 +43104,10 @@ export interface operations {
                 exclusions?: "include" | "hide" | "only";
                 /** @description The finding's derived state: open (not dismissed, in no closed case), dismissed, or resolved (in a closed case, not dismissed). Absent is all. */
                 state?: ("open" | "dismissed" | "resolved") | null;
+                /** @description Keep findings whose anomaly score is at or above this. Findings their source never scored are kept too unless include_unscored is false. */
+                min_anomaly_score?: number | null;
+                /** @description With min_anomaly_score: also keep findings with no anomaly score (default true), so a floor never hides alerts a source did not score. */
+                include_unscored?: boolean;
             };
             header?: {
                 authorization?: string | null;
@@ -42437,6 +43194,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FindingUpdateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_v1_source-profile": {
+        parameters: {
+            query?: {
+                /** @description Findings created in the last 24h, 7d, 30d or 90d, or all. */
+                window?: "24h" | "7d" | "30d" | "90d" | "all";
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceProfileResponse"];
                 };
             };
             /** @description Validation Error */
