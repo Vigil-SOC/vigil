@@ -190,6 +190,7 @@ jobs:
           context: .
           file: infra/docker/Dockerfile.backend
           push: true
+          sbom: true             # SPDX SBOM per platform, inside the index
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # Cache layers in the registry — free for public repos
@@ -259,6 +260,7 @@ jobs:
           context: .
           file: infra/docker/Dockerfile.daemon
           push: true
+          sbom: true             # SPDX SBOM per platform, inside the index
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=registry,ref=ghcr.io/vigil-soc/vigil-daemon:buildcache
@@ -326,6 +328,7 @@ jobs:
           context: .
           file: infra/docker/Dockerfile.mcp-runner
           push: true
+          sbom: true             # SPDX SBOM per platform, inside the index
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=registry,ref=ghcr.io/vigil-soc/vigil-mcp-runner:buildcache
@@ -393,6 +396,7 @@ jobs:
           context: .
           file: infra/docker/Dockerfile.medic
           push: true
+          sbom: true             # SPDX SBOM per platform, inside the index
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=registry,ref=ghcr.io/vigil-soc/vigil-medic:buildcache
@@ -460,6 +464,7 @@ jobs:
           context: .
           file: infra/docker/Dockerfile.medic-gateway
           push: true
+          sbom: true             # SPDX SBOM per platform, inside the index
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=registry,ref=ghcr.io/vigil-soc/vigil-medic-gateway:buildcache
@@ -527,6 +532,7 @@ jobs:
           context: .
           file: infra/docker/Dockerfile.medic-dockerproxy
           push: true
+          sbom: true             # SPDX SBOM per platform, inside the index
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=registry,ref=ghcr.io/vigil-soc/vigil-medic-dockerproxy:buildcache
@@ -590,6 +596,7 @@ jobs:
           context: .
           file: infra/docker/Dockerfile.agent
           push: true
+          sbom: true             # SPDX SBOM per platform, inside the index
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=registry,ref=ghcr.io/vigil-soc/vigil-agent:buildcache

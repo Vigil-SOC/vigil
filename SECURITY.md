@@ -40,6 +40,12 @@ Each release publishes, all signed keyless by `.github/workflows/release.yml`
   (Vigil's and third-party) by index and per-platform digest, and the source tree
   of the commit the release was built from.
 
+From `1.4.0`, each platform of each of the seven images also has a signed SBOM
+(SPDX JSON) in the image's own index. Releases before `1.4.0` carry none, and a
+patch release on a line cut before `1.4.0` (for example `1.3.x`) carries none
+either: release lines take fixes only, and a line cut from `1.4.0` on builds with
+SBOMs. Betas carry them too, signed by `beta.yml`.
+
 Confirm an artifact came from that workflow — the identity is pinned to this
 file and issuer, not any Actions run in the repo. Tags drop the leading `v`;
 the certificate identity uses the git tag:
@@ -53,6 +59,12 @@ cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" g
 AMD64=$(docker buildx imagetools inspect --raw ghcr.io/vigil-soc/vigil-backend:<version> \
   | jq -r '.manifests[] | select(.platform.architecture == "amd64") | .digest')
 cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" "ghcr.io/vigil-soc/vigil-backend@$AMD64"
+# That platform's SBOM: the attestation manifest in the same index that describes it, signed the same way
+SBOM=$(docker buildx imagetools inspect --raw ghcr.io/vigil-soc/vigil-backend:<version> \
+  | jq -r --arg p "$AMD64" '.manifests[] | select(.annotations["vnd.docker.reference.digest"] == $p) | .digest')
+cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" "ghcr.io/vigil-soc/vigil-backend@$SBOM"
+# Print it (SPDX JSON; use "linux/arm64" for the other platform)
+docker buildx imagetools inspect ghcr.io/vigil-soc/vigil-backend:<version> --format '{{ json (index .SBOM "linux/amd64") }}'
 # The chart and the list
 cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" ghcr.io/vigil-soc/charts/vigil:<version>
 cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" ghcr.io/vigil-soc/vigil-release:<version>
@@ -62,6 +74,36 @@ Betas (`X.Y.0-beta.DATE.RUN`) publish the same artifacts, signed by
 `.github/workflows/beta.yml`; the release identity above rejects them. Verify
 one with
 `ID=https://github.com/Vigil-SOC/vigil/.github/workflows/beta.yml@refs/heads/main`.
+
+### SBOMs
+
+- **Where.** One SPDX SBOM per platform (amd64, arm64) for each of the seven
+  images, stored in the image's multi-arch index as an attestation manifest and
+  found from the image's digest. The block above verifies and prints one.
+- **What they cover.** The OS packages and installed language dependencies in
+  the final image, for Vigil's seven images only. Third-party images in
+  `list.json` (database, cache, gateway) carry their vendors' SBOMs where the
+  vendor publishes one; Vigil makes none for them. The chart and
+  `vigil-release` have none.
+- **One limit.** `vigil-backend` bundles the web app as minified files built in
+  a separate stage, so its SBOM cannot list the npm packages compiled into
+  them. Their record is `clients/web/package-lock.json` in the
+  `vigil-<version>-source.tar.gz` held by `ghcr.io/vigil-soc/vigil-release`.
+- **Mirrors.** Copy the index whole and the SBOM comes along; the signatures do
+  not, because they are stored as `sha256-<digest>` tags beside the image.
+  `oras copy -r` copies the index with its signatures:
+
+  ```bash
+  oras copy -r ghcr.io/vigil-soc/vigil-backend@<index digest> registry.example.com/vigil/vigil-backend:<version>
+  ```
+
+  Verify at the mirror with the commands above. (`cosign copy` is deprecated and
+  mis-copies cosign 3 signatures; do not use it.) A single-platform copy or a
+  `docker save` tarball, including the one `clients/desktop/scripts/bundle-image.sh`
+  builds for Vigil Desktop, drops the SBOM: take images from the registry or a
+  complete mirror.
+- **What this is.** A list of what each image holds, published with every
+  release. It makes no claim of compliance with any regulation.
 
 ---
 
