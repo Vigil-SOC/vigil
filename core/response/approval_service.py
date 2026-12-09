@@ -1399,6 +1399,14 @@ def _evidence_ids(action: PendingAction) -> List[str]:
     return [one for one in map(_text_id, action.evidence or []) if one]
 
 
+def _read_scope(session):
+    return (
+        nullcontext(session)
+        if session is not None
+        else get_db_manager().session_scope()
+    )
+
+
 def _case_lookups(
     actions: List[PendingAction],
     session: Any = None,
@@ -1426,12 +1434,7 @@ def _case_lookups(
     statuses: Dict[str, str] = {}
     if not run_ids and not investigation_ids and not evidence_ids and not case_ids:
         return runs, investigations, evidence_cases, stored, statuses
-    scope = (
-        nullcontext(session)
-        if session is not None
-        else get_db_manager().session_scope()
-    )
-    with scope as session:
+    with _read_scope(session) as session:
         if run_ids:
             rows = session.query(WorkflowRun).filter(WorkflowRun.run_id.in_(run_ids))
             for row in rows:
@@ -1491,7 +1494,9 @@ WAITING_FOR_READER = (
 DECIDE_PERMISSION = "ai_decisions.approve"
 
 
-def _restricted_cases(case_ids: set[str]) -> tuple[set[str], Dict[str, List[str]]]:
+def _restricted_cases(
+    case_ids: set[str], session=None
+) -> tuple[set[str], Dict[str, List[str]]]:
     """Of ``case_ids``: the ones the caller can't read, and each restricted
     case's readers: the named principals and the members of named teams."""
     if not case_ids:
@@ -1499,7 +1504,7 @@ def _restricted_cases(case_ids: set[str]) -> tuple[set[str], Dict[str, List[str]
     from core.auth.permissions import case_read_clause, case_restricted
     from core.storage.models import TeamMembership
 
-    with get_db_manager().session_scope() as session:
+    with _read_scope(session) as session:
         hidden = {
             cid
             for (cid,) in session.query(Case.case_id).filter(
@@ -1528,14 +1533,14 @@ def _restricted_cases(case_ids: set[str]) -> tuple[set[str], Dict[str, List[str]
     return hidden, readers
 
 
-def _deciders(principal_ids: set[str]) -> set[str]:
+def _deciders(principal_ids: set[str], session=None) -> set[str]:
     """Those principals that are active accounts holding the decide permission."""
     if not principal_ids:
         return set()
     from core.auth.permissions import missing_permission
     from core.storage.models import User
 
-    with get_db_manager().session_scope() as session:
+    with _read_scope(session) as session:
         return {
             principal
             for user_id, principal in session.query(
@@ -1571,14 +1576,15 @@ def _placeholder(action: PendingAction) -> PendingAction:
 def screen_actions(
     actions: List[PendingAction],
     resolved: Optional[Dict[str, List[str]]] = None,
+    session=None,
 ) -> List[PendingAction]:
     """``actions`` as the caller may see them; ``resolved`` is each action's
     cases when already worked out."""
     if resolved is None:
-        lookups = _case_lookups(actions)
+        lookups = _case_lookups(actions, session)
         resolved = {a.action_id: _case_ids_for_action(a, *lookups[:3]) for a in actions}
     hidden, readers = _restricted_cases(
-        {cid for ids in resolved.values() for cid in ids}
+        {cid for ids in resolved.values() for cid in ids}, session
     )
     pending = {
         a.action_id: a
@@ -1592,7 +1598,8 @@ def screen_actions(
             for a in pending.values()
             for cid in resolved.get(a.action_id, [])
             for p in readers.get(cid, [])
-        }
+        },
+        session,
     )
     shown = []
     for action in actions:
@@ -1691,15 +1698,14 @@ _EXTENDABLE_KINDS = ("hunt", "adjudicate")
 PARKED_TITLE = "Keep the hunt going?"
 
 
-def _parked_runs(pending_runs: set[str]) -> List[Dict[str, Any]]:
+def _parked_runs(pending_runs: set[str], session=None) -> List[Dict[str, Any]]:
     """Hunts stopped at a limit -- turns, time or budget -- and waiting on a person.
 
     Nothing else asks for them: there is no approval row behind a parked hunt, so
     the case read "Needs you 0" while it sat there. A run with a pending approval
     is that approval's, and a run waiting on a checkpoint is not at a limit.
     """
-    db = get_db_manager()
-    with db.session_scope() as session:
+    with _read_scope(session) as session:
         rows = (
             session.query(WorkflowRun)
             .filter(WorkflowRun.status == "paused")
@@ -1760,7 +1766,7 @@ def _restricted_item(action: PendingAction, kind: str) -> Dict[str, Any]:
     }
 
 
-def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
+def needs_you(case_id: Optional[str] = None, *, session=None) -> Dict[str, Any]:
     """Pending rows that need a person, oldest first, with no cap, then the hunts
     stopped at a limit.
 
@@ -1777,8 +1783,7 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
 
         _findings, cases = load_demo()
         return needs_you_items(cases, case_id)
-    db = get_db_manager()
-    with db.session_scope() as session:
+    with _read_scope(session) as read_session:
         stmt = (
             select(ApprovalActionRow)
             .where(ApprovalActionRow.status == ActionStatus.PENDING.value)
@@ -1786,16 +1791,20 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
             .order_by(ApprovalActionRow.created_at.asc())
         )
         actions = [
-            _row_to_pending(row) for row in session.execute(stmt).scalars().all()
+            _row_to_pending(row) for row in read_session.execute(stmt).scalars().all()
         ]
-    runs, investigations, evidence_cases, stored, statuses = _case_lookups(actions)
+    runs, investigations, evidence_cases, stored, statuses = _case_lookups(
+        actions, session
+    )
     wanted = _text_id(case_id)
     by_action = {
         a.action_id: _case_ids_for_action(a, runs, investigations, evidence_cases)
         for a in actions
     }
     items: List[Dict[str, Any]] = []
-    for original, action in zip(actions, screen_actions(list(actions), by_action)):
+    for original, action in zip(
+        actions, screen_actions(list(actions), by_action, session)
+    ):
         resolved = by_action[action.action_id]
         if wanted is not None and wanted not in resolved:
             continue
@@ -1835,9 +1844,9 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
             }
         )
     pending_runs = {action.workflow_run_id for action in actions}
-    parked_runs = _parked_runs({run for run in pending_runs if run})
+    parked_runs = _parked_runs({run for run in pending_runs if run}, session)
     hidden, _readers = _restricted_cases(
-        {p["case_id"] for p in parked_runs if p["case_id"]}
+        {p["case_id"] for p in parked_runs if p["case_id"]}, session
     )
     for parked in parked_runs:
         if wanted is not None and parked["case_id"] != wanted:
@@ -1849,9 +1858,11 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
     return {"count": len(items), "items": items}
 
 
-def needs_you_case_ids() -> set[str]:
+def needs_you_case_ids(*, session=None) -> set[str]:
     """Case ids that need a person, from one ``needs_you()`` read."""
-    return {one for item in needs_you()["items"] for one in item["case_ids"]}
+    return {
+        one for item in needs_you(session=session)["items"] for one in item["case_ids"]
+    }
 
 
 # ---- A close settles its unanswered asks (#5107) ---------------------------

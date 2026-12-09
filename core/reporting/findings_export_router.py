@@ -1,52 +1,44 @@
 """Versioned Findings CSV download, without a legacy console alias."""
 
+import logging
+from functools import partial
+from tempfile import TemporaryFile
 from threading import BoundedSemaphore
 from typing import Annotated
 
 import anyio
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
-from starlette.requests import ClientDisconnect
 
 from core.auth import trail_events
 from core.auth.permissions import permission_gate
 from core.config import is_demo_mode
 from core.findings.demo_reads import parse_utc
-from core.reporting.findings_export import ExportFilters, csv_batches
+from core.reporting.findings_export import ExportFilters, write_findings_csv
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
 from core.time import utcnow
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 ROUTER_META = RouterMeta(
     prefix="/api/v1/findings", tags=["findings"], auth=Auth.REQUIRED
 )
 _EXPORT_SLOTS = BoundedSemaphore(4)
+_ERROR_CONTENT = {
+    "application/json": {
+        "schema": {"type": "object", "properties": {"detail": {"type": "string"}}}
+    }
+}
 
 
-class _FindingsCsv(StreamingResponse):
+class _FindingsCsv(Response):
     def __init__(self, filters: ExportFilters, user: User, demo: bool):
-        self.rows = 0
-        self.outcome = "cancelled"
+        super().__init__()
+        self.filters = filters
         self.actor = user.principal_id
-        self.filters = filters.model_dump(mode="json", exclude_none=True)
-        filename = utcnow().strftime("vigil-findings-%Y%m%d-%H%M%S.csv")
-
-        def body():
-            for chunk, count in csv_batches(filters, demo):
-                yield chunk
-                self.rows += count
-            self.outcome = "done"
-
-        super().__init__(
-            body(),
-            media_type="text/csv",
-            headers={
-                "Content-Disposition": f'attachment; filename="{filename}"',
-                "Cache-Control": "no-store",
-            },
-        )
+        self.demo = demo
 
     async def __call__(self, scope, receive, send):
         if not _EXPORT_SLOTS.acquire(blocking=False):
@@ -56,13 +48,44 @@ class _FindingsCsv(StreamingResponse):
                 headers={"Retry-After": "15"},
             )
             return await busy(scope, receive, send)
+        rows_generated = 0
+        outcome = "failed"
         try:
-            await super().__call__(scope, receive, send)
-        except ClientDisconnect:
-            raise
+            with TemporaryFile(mode="w+", encoding="utf-8", newline="") as output:
+                rows_generated = await run_in_threadpool(
+                    write_findings_csv, output, self.filters, self.demo
+                )
+                length = output.buffer.tell()
+                output.seek(0)
+                filename = utcnow().strftime("vigil-findings-%Y%m%d-%H%M%S.csv")
+                download = StreamingResponse(
+                    iter(partial(output.buffer.read, 64 * 1024), b""),
+                    media_type="text/csv",
+                    headers={
+                        "Content-Disposition": f'attachment; filename="{filename}"',
+                        "Content-Length": str(length),
+                        "Cache-Control": "no-store",
+                    },
+                )
+                outcome = "cancelled"
+
+                async def send_chunk(message):
+                    nonlocal outcome
+                    await send(message)
+                    if message["type"] == "http.response.body" and not message.get(
+                        "more_body"
+                    ):
+                        outcome = "done"
+
+                await download(scope, receive, send_chunk)
         except Exception:
-            self.outcome = "failed"
-            raise
+            if outcome != "failed":
+                raise
+            logger.exception("Could not generate Findings CSV")
+            error = JSONResponse(
+                {"detail": "Failed to generate findings CSV."}, status_code=500
+            )
+            await error(scope, receive, send)
         finally:
             _EXPORT_SLOTS.release()
             with anyio.CancelScope(shield=True):
@@ -72,28 +95,28 @@ class _FindingsCsv(StreamingResponse):
                     actor=self.actor,
                     object="findings",
                     kind="csv",
-                    rows=self.rows,
-                    outcome=self.outcome,
-                    filters=self.filters,
+                    rows_generated=rows_generated,
+                    outcome=outcome,
+                    filters=self.filters.model_dump(mode="json", exclude_none=True),
                 )
 
 
 @router.get(
-    "/export.csv",
+    "/exports/findings.csv",
     response_class=StreamingResponse,
     responses={
-        200: {"content": {"text/csv": {"schema": {"type": "string"}}}},
+        200: {
+            "headers": {"Content-Length": {"schema": {"type": "integer"}}},
+            "content": {"text/csv": {"schema": {"type": "string"}}},
+        },
+        500: {
+            "description": "The export could not be generated.",
+            "content": _ERROR_CONTENT,
+        },
         503: {
             "description": "Four exports are already running.",
             "headers": {"Retry-After": {"schema": {"type": "integer"}}},
-            "content": {
-                "application/json": {
-                    "schema": {
-                        "type": "object",
-                        "properties": {"detail": {"type": "string"}},
-                    }
-                }
-            },
+            "content": _ERROR_CONTENT,
         },
     },
     openapi_extra={"x-vigil-beta": True},

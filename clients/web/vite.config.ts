@@ -65,12 +65,13 @@ export default defineConfig(({ mode }) => {
       react(),
     ],
     server: {
-      // tokens.css lives under docs/, outside this package. Setting allow
-      // replaces Vite's default (the web root), so both are named. Not the repo
-      // root: that would serve logs/ and backend source to anyone who can reach
-      // this port, which VIGIL_ALLOWED_HOSTS makes possible through a proxy.
+      // Serve only the shared design tokens and technique metadata outside the web root.
       fs: {
-        allow: [__dirname, resolve(__dirname, '..', '..', 'docs', 'design', 'console', 'tokens')],
+        allow: [
+          __dirname,
+          resolve(__dirname, '../../docs/design/console/tokens'),
+          resolve(__dirname, '../../core/reporting/dashboard_techniques.json'),
+        ],
       },
       port: 6988,
       host: '127.0.0.1', // Use IPv4 explicitly

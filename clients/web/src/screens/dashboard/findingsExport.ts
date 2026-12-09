@@ -1,8 +1,8 @@
 import axios from 'axios'
 import { findingsApi, type FindingsExportFilters } from '../../services/api'
 
-export async function downloadFindingsCsv(filters: FindingsExportFilters): Promise<void> {
-  const response = await findingsApi.exportCsv(filters).catch((error: unknown) => {
+export async function downloadFindingsCsv(filters: FindingsExportFilters, signal: AbortSignal): Promise<void> {
+  const response = await findingsApi.exportCsv(filters, signal).catch((error: unknown) => {
     if (axios.isAxiosError(error) && error.response?.status === 503) {
       const seconds = Number(error.response.headers['retry-after'])
       throw new Error(Number.isInteger(seconds) && seconds > 0
@@ -11,6 +11,7 @@ export async function downloadFindingsCsv(filters: FindingsExportFilters): Promi
     }
     throw error
   })
+  signal.throwIfAborted()
   const filename = /filename="(vigil-findings-\d{8}-\d{6}\.csv)"/.exec(
     response.headers['content-disposition'] ?? '',
   )?.[1]

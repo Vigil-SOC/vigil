@@ -1,42 +1,44 @@
-"""Bounded CSV batches for the Findings screen, over live or demo rows."""
+"""Generate the dashboard CSV over a consistent, paginated Findings read."""
 
 import csv
-import io
 import json
 import math
 import sys
+from contextlib import closing
 from datetime import datetime
-from itertools import islice
+from decimal import Decimal
+from functools import lru_cache
+from pathlib import Path
+from tempfile import TemporaryFile
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func, select, true
+from sqlalchemy import case, func, select, text
 
+from core.findings.alert_outcomes import finding_states, unreadable_cases
 from core.findings.demo_reads import parse_utc
 from core.findings.exclusions import current_active_ips, excluded_ips_of
 from core.platform.demo_data_service import DemoDataService
+from core.response.approval_service import needs_you_case_ids
 from core.storage.models import Finding, FindingMitrePrediction
-from core.storage.service import _finding_filters, _state_bucket
+from core.storage.service import _finding_filters
 from core.storage.technique_confidence import is_score, rank_by_confidence
 from core.storage.unit_of_work import unit_of_work
-from core.threat_intel.mitre_lookup import technique_tactics
 
 BATCH_SIZE = 250
+DASH = "—"
 COLUMNS = (
     "finding_id",
-    "timestamp",
-    "data_source",
     "severity",
-    "state",
-    "anomaly_score",
-    "title",
-    "description",
     "mitre_technique",
     "confidence_percent",
     "tactic",
+    "source",
     "host",
     "user",
-    "entities",
+    "timestamp",
+    "anomaly_score",
+    "status",
 )
 
 
@@ -60,62 +62,69 @@ class ExportFilters(BaseModel):
 
 def _stored_rows(filters):
     criteria = _finding_filters(
-        severity=filters.severity,
         data_source=filters.data_source,
         state=filters.state,
         exclusions=filters.exclusions,
         min_anomaly_score=filters.min_anomaly_score,
     )
+    if filters.severity:
+        criteria.append(func.lower(Finding.severity) == filters.severity.lower())
     if filters.start_date:
         criteria.append(Finding.created_at >= parse_utc(filters.start_date))
     if filters.end_date:
         criteria.append(Finding.created_at < parse_utc(filters.end_date))
-
-    # One top technique, in the same scored-first order as the dashboard.
-    top = (
-        select(FindingMitrePrediction.technique_id, FindingMitrePrediction.confidence)
-        .where(FindingMitrePrediction.finding_id == Finding.finding_id)
-        .order_by(
-            FindingMitrePrediction.confidence.desc().nullslast(),
-            FindingMitrePrediction.technique_id,
-        )
-        .limit(1)
-        .lateral()
-    )
     query = (
         select(
             Finding.finding_id,
             Finding.timestamp,
             Finding.data_source,
             Finding.severity,
-            _state_bucket().label("state"),
             Finding.anomaly_score,
-            Finding.title,
-            Finding.description,
             case(
                 (
                     func.jsonb_typeof(Finding.entity_context) == "object",
                     Finding.entity_context.op("-")("source_evidence"),
-                ),
+                )
             ).label("entity_context"),
-            top.c.technique_id.label("mitre_technique"),
-            top.c.confidence,
         )
-        .select_from(Finding)
-        .outerjoin(top, true())
         .where(*criteria)
         .order_by(Finding.finding_id)
         .limit(BATCH_SIZE)
     )
-    after = None
-    while True:
-        page = query if after is None else query.where(Finding.finding_id > after)
-        with unit_of_work() as session:
+    with unit_of_work() as session:
+        session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        session.execute(text("SET TRANSACTION READ ONLY"))
+        needs_you = needs_you_case_ids(session=session)
+        page = query
+        while True:
             rows = session.execute(page).mappings().all()
-        yield from rows
-        if len(rows) < BATCH_SIZE:
-            return
-        after = rows[-1]["finding_id"]
+            ids = [row["finding_id"] for row in rows]
+            if not ids:
+                break
+            states = finding_states(ids, session=session, needs_you_ids=needs_you)
+            hidden = unreadable_cases((cid for _, cid in states.values()), session)
+            predictions = {fid: {} for fid in ids}
+            for fid, technique, confidence in session.execute(
+                select(
+                    FindingMitrePrediction.finding_id,
+                    FindingMitrePrediction.technique_id,
+                    FindingMitrePrediction.confidence,
+                ).where(FindingMitrePrediction.finding_id.in_(ids))
+            ):
+                predictions[fid][technique] = confidence
+            for row in rows:
+                fid = row["finding_id"]
+                state, cid = states[fid]
+                yield {
+                    **row,
+                    "terminal_state": state,
+                    "case_restricted": cid in hidden,
+                    "case_id": None if cid in hidden else cid,
+                    "mitre_predictions": predictions[fid],
+                }
+            if len(ids) < BATCH_SIZE:
+                break
+            page = query.where(Finding.finding_id > ids[-1])
 
 
 def _demo_rows(filters):
@@ -135,7 +144,10 @@ def _demo_rows(filters):
         score = row.get("anomaly_score")
         when = parse_utc(row.get("created_at") or row.get("timestamp"))
         if (
-            (filters.severity and filters.severity != row.get("severity"))
+            (
+                filters.severity
+                and filters.severity.lower() != (row.get("severity") or "").lower()
+            )
             or (filters.data_source and filters.data_source != row.get("data_source"))
             or (filters.state and filters.state != state)
             or (
@@ -150,15 +162,7 @@ def _demo_rows(filters):
             filters.exclusions == "only"
         ):
             continue
-        predictions = row.get("mitre_predictions") or {}
-        ranked = rank_by_confidence(predictions, predictions.get)
-        tech = ranked[0] if ranked else None
-        yield {
-            **row,
-            "state": state,
-            "mitre_technique": tech,
-            "confidence": predictions.get(tech),
-        }
+        yield row
 
 
 def _csv_cell(value):
@@ -168,73 +172,168 @@ def _csv_cell(value):
     ):
         return "'" + value
     if isinstance(value, float):
-        return repr(value)
-    if isinstance(value, datetime):
-        return value.isoformat() + "Z"
+        return _number_text(value)
     return value
 
 
-def _csv_rows(rows, needle):
-    for row in rows:
-        context = row.get("entity_context")
-        entities = {}
-        if isinstance(context, dict):
-            for key, value in context.items():
-                if isinstance(value, list):
-                    entities[key] = ", ".join(str(v) for v in value if v)
-                elif value is not None and not isinstance(value, dict):
-                    entities[key] = str(value)
-        host = entities.pop("hostnames", "").split(", ", 1)[0]
-        user = entities.pop("usernames", "").split(", ", 1)[0]
-        if needle and not any(
-            needle in str(v or "").lower()
-            for v in (
-                row["finding_id"],
-                row.get("data_source"),
-                row.get("mitre_technique"),
-                host,
-                user,
-                *entities.values(),
-            )
+def _number_text(value):
+    """Dashboard Number.toString() uses fixed notation for 1e-6 through 1e21 exclusive."""
+    if not math.isfinite(value):
+        return ""
+    if value == 0:
+        return "0"
+    mantissa, _, exponent = repr(value).partition("e")
+    if not exponent:
+        return mantissa.removesuffix(".0")
+    power = int(exponent)
+    if -6 <= power < 21:
+        return format(Decimal(repr(value)), "f")
+    return f"{mantissa}e{power:+d}"
+
+
+def _status(row):
+    state = row.get("terminal_state")
+    if state in ("working", "case_idle", "needs_you"):
+        case_id = row.get("case_id")
+        if case_id:
+            return case_id if case_id.startswith("case-") else f"Case {case_id}"
+        return "In a restricted case" if row.get("case_restricted") else "In a case"
+    return {
+        "waiting": "New",
+        "scoring": "Waiting for triage",
+        "resolved_auto": "Resolved",
+        "resolved_person": "Resolved",
+        "dismissed": "Dropped",
+        "excluded": "Excluded",
+    }.get(state, DASH if state else "")
+
+
+@lru_cache(maxsize=1)
+def _dashboard_techniques():
+    return json.loads(
+        Path(__file__)
+        .with_name("dashboard_techniques.json")
+        .read_text(encoding="utf-8")
+    )
+
+
+def _entity_text(value):
+    # The dashboard renders JSON scalars with String() and arrays with join().
+    if isinstance(value, list):
+        return ",".join(_entity_text(item) for item in value)
+    if isinstance(value, dict):
+        return "[object Object]"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float):
+        return _number_text(value)
+    return "" if value is None else str(value)
+
+
+def _first_entity(context, key):
+    values = context.get(key)
+    if isinstance(values, (str, list)) and values and values[0]:
+        return (
+            _entity_text(values[0])
+            if isinstance(values[0], (dict, list))
+            else values[0]
+        )
+    return DASH
+
+
+def _csv_row(row, needle):
+    context = row.get("entity_context")
+    if not isinstance(context, dict):
+        context = {}
+    extra = {}
+    for key, value in context.items():
+        if (
+            key in ("hostnames", "usernames", "__proto__")
+            or value is None
+            or isinstance(value, dict)
         ):
             continue
-        confidence = row.get("confidence")
-        percent = 100 * confidence if is_score(confidence) else None
-        tactics = (
-            technique_tactics(row["mitre_technique"])
-            if row.get("mitre_technique")
-            else []
+        cell = (
+            ", ".join(
+                _entity_text(item)
+                for item in value
+                if item or isinstance(item, (list, dict))
+            )
+            if isinstance(value, list)
+            else _entity_text(value)
         )
-        record = {
-            **row,
-            "host": host,
-            "user": user,
-            "confidence_percent": (
+        if cell:
+            extra[key] = cell
+    host = _first_entity(context, "hostnames")
+    user = _first_entity(context, "usernames")
+    predictions = row.get("mitre_predictions") or {}
+    ranked = rank_by_confidence(predictions, predictions.get)
+    tech = ranked[0] if ranked else DASH
+    source = row.get("data_source") or DASH
+    if needle and not any(
+        needle in str(value).lower()
+        for value in (row["finding_id"], tech, source, host, user, *extra.values())
+    ):
+        return None
+    confidence = predictions.get(tech)
+    percent = confidence * 100 if is_score(confidence) else None
+    metadata = _dashboard_techniques()
+    tactic = (metadata.get(tech) or metadata.get(tech.split(".")[0]) or {}).get(
+        "tactic", DASH
+    )
+    severity = (row.get("severity") or "").lower()
+    when = parse_utc(row.get("timestamp"))
+    return (
+        [
+            row["finding_id"],
+            (
+                severity.capitalize()
+                if severity in ("critical", "high", "medium", "low")
+                else "Unrated"
+            ),
+            tech,
+            (
                 math.floor(percent + 0.5)
                 if percent is not None and math.isfinite(percent)
                 else None
             ),
-            "tactic": tactics[0] if tactics else None,
-            "entities": json.dumps(entities, ensure_ascii=False) if entities else None,
-        }
-        yield [_csv_cell(record.get(key)) for key in COLUMNS]
+            tactic,
+            source,
+            host,
+            user,
+            when.isoformat(timespec="milliseconds") + "Z" if when else "",
+            row.get("anomaly_score"),
+            _status(row),
+        ],
+        extra,
+    )
 
 
-def csv_batches(filters: ExportFilters, demo: bool):
-    """Yield the CSV and row count per batch. Even an empty export has a header."""
+def write_findings_csv(output, filters: ExportFilters, demo: bool) -> int:
+    """Spool matching rows once to discover the sorted union of entity columns."""
     rows = _demo_rows(filters) if demo else _stored_rows(filters)
     needle = (filters.search or "").strip().lower()
-    with io.StringIO(newline="") as buf:
+    keys = set()
+    count = 0
+    with TemporaryFile(mode="w+", encoding="utf-8") as staged:
+        with closing(rows):
+            for row in rows:
+                record = _csv_row(row, needle)
+                if record is not None:
+                    keys.update(record[1])
+                    staged.write(json.dumps(record, ensure_ascii=False) + "\n")
+        staged.seek(0)
+        # JavaScript sorts strings by UTF-16 code unit.
+        extra_keys = sorted(keys, key=lambda key: key.encode("utf-16-be"))
         if filters.bom:
-            buf.write("\ufeff")
-        writer = csv.writer(buf)
-        writer.writerow(COLUMNS)
-        while True:
-            batch = list(islice(rows, BATCH_SIZE))
-            matched = list(_csv_rows(batch, needle))
-            writer.writerows(matched)
-            yield buf.getvalue(), len(matched)
-            if len(batch) < BATCH_SIZE:
-                return
-            buf.seek(0)
-            buf.truncate()
+            output.write("\ufeff")
+        writer = csv.writer(output)
+        writer.writerow([*COLUMNS, *map(_csv_cell, extra_keys)])
+        for line in staged:
+            fixed, extra = json.loads(line)
+            writer.writerow(
+                map(_csv_cell, [*fixed, *(extra.get(key) for key in extra_keys)])
+            )
+            count += 1
+        output.flush()
+    return count

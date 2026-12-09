@@ -201,14 +201,19 @@ def finding_states(
     }
 
 
-def unreadable_cases(case_ids) -> set[str]:
+def unreadable_cases(case_ids, session=None) -> set[str]:
     """Of these case ids, the restricted cases the reader may not read, in one
     query. A finding linked to one shows "a restricted case": no id, its state
     as computed (#4356)."""
     ids = sorted({case_id for case_id in case_ids if case_id})
     if not ids:
         return set()
-    with get_db_manager().session_scope() as session:
+    scope = (
+        nullcontext(session)
+        if session is not None
+        else get_db_manager().session_scope()
+    )
+    with scope as session:
         return set(
             session.scalars(
                 select(Case.case_id).where(Case.case_id.in_(ids), ~case_read_clause())

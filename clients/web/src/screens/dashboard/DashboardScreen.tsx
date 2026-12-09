@@ -1,3 +1,4 @@
+import axios from 'axios'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '../../shared/icons'
 import { Pie, Hbars } from '../../shared/charts'
@@ -86,6 +87,8 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
   const [initialPreferences] = useState(loadFindingsViewPreferences)
   const [query, setQuery] = useState('')
   const [exporting, setExporting] = useState(false)
+  const exportRequest = useRef<AbortController | null>(null)
+  useEffect(() => () => exportRequest.current?.abort(), [])
   const [sev, setSev] = useState(initialPreferences.severity)
   const [src, setSrc] = useState(initialPreferences.source)
   const [detailId, setDetailId] = useState<string | null>(null)
@@ -154,6 +157,9 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
   const sorted = useMemo(() => sortRows(filtered, allColumns, sort), [filtered, allColumns, sort])
 
   const exportFindings = async () => {
+    if (exportRequest.current) return
+    const controller = new AbortController()
+    exportRequest.current = controller
     setExporting(true)
     try {
       await downloadFindingsCsv({
@@ -161,12 +167,15 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
         data_source: src === 'any' ? undefined : src,
         exclusions: exView,
         search: query.trim() || undefined,
-      })
-      notify('ok', 'Findings CSV downloaded.')
+      }, controller.signal)
+      if (!controller.signal.aborted) notify('ok', 'Findings CSV downloaded.')
     } catch (error) {
-      notify('err', (error as { message?: string })?.message || 'Failed to export findings.')
+      if (!controller.signal.aborted && !axios.isCancel(error)) {
+        notify('err', (error as { message?: string })?.message || 'Failed to export findings.')
+      }
     } finally {
-      setExporting(false)
+      exportRequest.current = null
+      if (!controller.signal.aborted) setExporting(false)
     }
   }
 

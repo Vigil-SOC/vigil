@@ -11232,7 +11232,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/findings/export.csv": {
+    "/api/v1/findings/exports/findings.csv": {
         parameters: {
             query?: never;
             header?: never;
@@ -11243,7 +11243,7 @@ export interface paths {
          * Export Findings
          * @description Download every finding matching the filters as CSV.
          */
-        get: operations["get_api_v1_findings_export.csv"];
+        get: operations["get_api_v1_findings_exports_findings.csv"];
         put?: never;
         post?: never;
         delete?: never;
@@ -42484,7 +42484,7 @@ export interface operations {
             };
         };
     };
-    "get_api_v1_findings_export.csv": {
+    "get_api_v1_findings_exports_findings.csv": {
         parameters: {
             query?: {
                 severity?: string | null;
@@ -42511,6 +42511,7 @@ export interface operations {
             /** @description Successful Response */
             200: {
                 headers: {
+                    "Content-Length"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -42524,6 +42525,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The export could not be generated. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail?: string;
+                    };
                 };
             };
             /** @description Four exports are already running. */

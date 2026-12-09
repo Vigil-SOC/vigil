@@ -32,6 +32,7 @@ COPY clients/web/ .
 # SocConsole imports this from the repo's docs tree, outside clients/web.
 # From /build/web/src/shell the relative path is /docs/design/...
 COPY docs/design/console/tokens/tokens.css /docs/design/console/tokens/tokens.css
+COPY core/reporting/dashboard_techniques.json /core/reporting/dashboard_techniques.json
 RUN npm run build
 # Output: /build/web/build
 
