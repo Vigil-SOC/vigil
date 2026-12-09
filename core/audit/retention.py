@@ -186,7 +186,10 @@ def list_text() -> str:
 def set_period(
     session, days: int, actor: str, now: datetime, updated_by: Optional[str] = None
 ) -> dict:
-    """Store a period and announce it. It is not in force until ``WAIT`` has passed."""
+    """Store a period and announce it. It is not in force until ``WAIT`` has passed.
+
+    A period still waiting is withdrawn by this one: it never takes effect.
+    """
     now = _aware(now)
     if isinstance(days, int) and not isinstance(days, bool) and days > MAX_DAYS:
         raise RetentionError(f"retention is at most {MAX_DAYS} days")
@@ -1636,14 +1639,25 @@ def _view(session, now: datetime) -> dict:
     }
 
 
+def _superseded(item: dict, periods: list[dict]) -> bool:
+    """A period replaced by a newer one set before its wait ended never takes effect."""
+    start = _stamp(item)
+    return any(start < _stamp(other) < start + WAIT for other in periods)
+
+
 def _effective(periods: list[dict], now: datetime) -> Optional[dict]:
-    ready = [item for item in periods if _stamp(item) + WAIT <= now]
+    ready = [
+        item
+        for item in periods
+        if _stamp(item) + WAIT <= now and not _superseded(item, periods)
+    ]
     if not ready:
         return None
     return max(ready, key=_stamp)
 
 
 def _pending(periods: list[dict], now: datetime) -> Optional[dict]:
+    # Only the newest waiting period can take effect; earlier ones are superseded.
     waiting = [item for item in periods if _stamp(item) + WAIT > now]
     if not waiting:
         return None

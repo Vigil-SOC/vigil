@@ -14,7 +14,7 @@ A username can't be, or be spelled like, a principal id (`user-` and 12 hex digi
 
 Erasure needs `audit.manage`. Erasing a principal that has an account also deactivates that account, so it asks what deactivating does as well: `users.write` with "Confirm it's you", a role that grants everything the account's role grants, and someone left who can manage roles. An erasure that waited seven days stays waiting if applying it would leave nobody holding `roles.manage`.
 
-Once a retention period is in force, entries older than that period are removed from the oldest end of the trail, as a prefix, and the chain's anchor moves to the last removed entry. That removes rows. It does not rewrite a row that remains. The period is at least 365 days and takes effect 7 days after it is set.
+Once a retention period is in force, entries older than that period are removed from the oldest end of the trail, as a prefix, and the chain's anchor moves to the last removed entry. That removes rows. It does not rewrite a row that remains. The period is at least 365 days and takes effect 7 days after it is set. Setting another period during those 7 days withdraws the waiting one: only the newest takes effect, 7 days after it was set.
 
 The agent ledger (`agent_events`), one chain per run, is separate. The application may read it and insert into it. It may not update or delete a ledger row. Erasure and trail retention do not change it.
 
