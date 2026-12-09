@@ -156,7 +156,6 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
   const [exporting, setExporting] = useState(false)
   const exportControllerRef = useRef<AbortController | null>(null)
   useEffect(() => () => { exportControllerRef.current?.abort() }, [])
-  const timeOrderFallback = sort != null && sort.key !== 'time'
 
   const exportFindings = async () => {
     if (exporting) return
@@ -173,32 +172,35 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
       const trimmedQuery = query.trim()
       const exported = demoFlag
         ? sorted
-        : await fetchAllFindingsForExport({
-            severity: sev !== 'any' ? sev : undefined,
-            dataSource: src !== 'any' ? src : undefined,
-            search: trimmedQuery || undefined,
-            exclusions: exView,
-            sortOrder: sort?.key === 'time' ? sort.dir : 'desc',
-            signal: controller.signal,
-            matchesRow: trimmedQuery
-              ? (finding) =>
-                  searchRows(
-                    [finding],
-                    [...allColumns, ...extraFindingColumns([finding])],
-                    trimmedQuery,
-                  ).length > 0
-              : undefined,
-          })
+        : sortRows(
+            await fetchAllFindingsForExport({
+              severity: sev !== 'any' ? sev : undefined,
+              dataSource: src !== 'any' ? src : undefined,
+              search: trimmedQuery || undefined,
+              exclusions: exView,
+              sortOrder: sort?.key === 'time' ? sort.dir : 'desc',
+              signal: controller.signal,
+              matchesRow: trimmedQuery
+                ? (finding) =>
+                    searchRows(
+                      [finding],
+                      [...allColumns, ...extraFindingColumns([finding])],
+                      trimmedQuery,
+                    ).length > 0
+                : undefined,
+            }),
+            allColumns,
+            sort,
+          )
       if (controller.signal.aborted) return
       if (exported.length === 0) {
         notify('info', 'No matching findings to export.')
         return
       }
       downloadFindingsCsv(exported)
-      const orderNote = !demoFlag && timeOrderFallback ? ' (ordered by time)' : ''
       notify(
         'ok',
-        `Exported ${exported.length} finding${exported.length === 1 ? '' : 's'} as CSV${orderNote}.`,
+        `Exported ${exported.length} finding${exported.length === 1 ? '' : 's'} as CSV.`,
       )
     } catch (error) {
       if (
@@ -311,11 +313,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
             exporting
             || (sorted.length === 0 && !query.trim() && !(rows.length >= 1000 && (sev !== 'any' || src !== 'any')))
           }
-          title={
-            timeOrderFallback
-              ? 'Export filtered findings as CSV (ordered by time)'
-              : 'Export filtered findings as CSV'
-          }
+          title="Export filtered findings as CSV"
           onClick={() => void exportFindings()}
         ><Icon name="download" /> {exporting ? 'Exporting…' : 'Export'}</button>
       </div>
