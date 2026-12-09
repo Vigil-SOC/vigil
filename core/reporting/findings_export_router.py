@@ -30,6 +30,7 @@ ROUTER_META = RouterMeta(
     prefix="/api/v1/findings", tags=["findings"], auth=Auth.REQUIRED
 )
 _EXPORT_SLOTS = BoundedSemaphore(4)
+_CANCEL_LIMITER = anyio.CapacityLimiter(4)
 _ERROR_CONTENT = {
     "application/json": {
         "schema": {"type": "object", "properties": {"detail": {"type": "string"}}}
@@ -62,7 +63,9 @@ async def _generate_until_disconnect(output, filters, demo, receive):
         finally:
             cancel_event.mark_cancelled()
             with anyio.CancelScope(shield=True):
-                await run_in_threadpool(cancel_event.cancel_query)
+                await anyio.to_thread.run_sync(
+                    cancel_event.cancel_query, limiter=_CANCEL_LIMITER
+                )
     return count
 
 

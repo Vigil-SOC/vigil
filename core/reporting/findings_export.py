@@ -94,19 +94,10 @@ class ExportCancel:
 
     def bind_connection(self, raw_conn) -> None:
         cancel = getattr(raw_conn, "cancel", None)
-        if cancel is None:
-            return
         with self._lock:
             if self._event.is_set():
-                run_now = True
-            else:
-                self._cancel_db = cancel
-                run_now = False
-        if run_now:
-            try:
-                cancel()
-            except Exception:
-                pass
+                raise ExportCancelled
+            self._cancel_db = cancel
 
     def unbind_connection(self) -> None:
         with self._lock:
@@ -116,14 +107,16 @@ class ExportCancel:
         self._event.set()
 
     def cancel_query(self) -> None:
+        # Hold the lock across cancel() so unbind_connection() cannot return the
+        # pooled connection to another request while cancellation is in flight.
         with self._lock:
             self._event.set()
             cancel = self._cancel_db
-        if cancel is not None:
-            try:
-                cancel()
-            except Exception:
-                pass
+            if cancel is not None:
+                try:
+                    cancel()
+                except Exception:
+                    pass
 
     def set(self) -> None:
         self.cancel_query()
@@ -195,28 +188,10 @@ def _stored_rows(filters, cancel_event):
             else_=Finding.entity_context,
         ).label("entity_context"),
     ).where(*criteria)
+    _check_cancelled(cancel_event)
     with unit_of_work() as session:
         conn = session.connection(
             execution_options={"isolation_level": "REPEATABLE READ"}
-        )
-        session.execute(text("SET TRANSACTION READ ONLY"))
-        current_ms = int(
-            session.execute(
-                text(
-                    "SELECT setting::bigint FROM pg_settings "
-                    "WHERE name = 'statement_timeout'"
-                )
-            ).scalar_one()
-            or 0
-        )
-        effective_ms = (
-            min(EXPORT_STATEMENT_TIMEOUT_MS, current_ms)
-            if current_ms > 0
-            else EXPORT_STATEMENT_TIMEOUT_MS
-        )
-        session.execute(
-            text("SELECT set_config('statement_timeout', :ms, true)"),
-            {"ms": str(effective_ms)},
         )
         raw_conn = getattr(conn.connection, "driver_connection", None) or getattr(
             conn.connection, "dbapi_connection", None
@@ -224,6 +199,27 @@ def _stored_rows(filters, cancel_event):
         if hasattr(cancel_event, "bind_connection"):
             cancel_event.bind_connection(raw_conn)
         try:
+            _check_cancelled(cancel_event)
+            session.execute(text("SET TRANSACTION READ ONLY"))
+            current_ms = int(
+                session.execute(
+                    text(
+                        "SELECT setting::bigint FROM pg_settings "
+                        "WHERE name = 'statement_timeout'"
+                    )
+                ).scalar_one()
+                or 0
+            )
+            effective_ms = (
+                min(EXPORT_STATEMENT_TIMEOUT_MS, current_ms)
+                if current_ms > 0
+                else EXPORT_STATEMENT_TIMEOUT_MS
+            )
+            session.execute(
+                text("SELECT set_config('statement_timeout', :ms, true)"),
+                {"ms": str(effective_ms)},
+            )
+            _check_cancelled(cancel_event)
             needs_you = needs_you_case_ids(session=session)
             sort_key = _sort_expression(filters.sort_by, needs_you)
             ascending = filters.sort_order == "asc"
