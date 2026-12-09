@@ -13,9 +13,9 @@ objectives:
   - "Classify the alert and decide whether it warrants response"
   - "Establish root cause, attack vector and blast radius"
   - "Contain the threat and plan eradication and recovery"
-  - "Produce an audit-ready record of what happened and what was done"
+  - "Produce a record of what happened and what was done"
 ---
 
 # Incident Response Workflow
 
-Respond to an active security incident. Classify the alert and decide whether it warrants a response. Establish the root cause, the attack vector, and the blast radius. Contain the threat and plan eradication and recovery. Leave an audit-ready record of what happened and what was done.
+Respond to an active security incident. Classify the alert and decide whether it warrants a response. Establish the root cause, the attack vector, and the blast radius. Contain the threat and plan eradication and recovery. Leave a record of what happened and what was done.
