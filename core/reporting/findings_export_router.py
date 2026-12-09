@@ -4,10 +4,9 @@ import logging
 from functools import partial
 from tempfile import TemporaryFile
 from threading import BoundedSemaphore, Event
-from typing import Annotated
 
 import anyio
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -88,7 +87,8 @@ class _FindingsCsv(Response):
                 )
                 if count is None:
                     outcome = "cancelled"
-                    return
+                    # Complete the ASGI exchange for middleware after the peer leaves.
+                    return await Response(status_code=499)(scope, receive, send)
                 rows_generated = count
                 length = output.buffer.tell()
                 output.seek(0)
@@ -137,11 +137,15 @@ class _FindingsCsv(Response):
                     outcome=outcome,
                     filters={
                         **self.filters.model_dump(
+                            mode="json",
                             include={
                                 "severity",
                                 "data_source",
                                 "state",
                                 "exclusions",
+                                "start_date",
+                                "end_date",
+                                "min_anomaly_score",
                                 "bom",
                                 "sort_by",
                                 "sort_order",
@@ -153,7 +157,7 @@ class _FindingsCsv(Response):
                 )
 
 
-@router.get(
+@router.post(
     "/exports/findings.csv",
     response_class=StreamingResponse,
     responses={
@@ -174,7 +178,7 @@ class _FindingsCsv(Response):
     openapi_extra={"x-vigil-beta": True},
 )
 def export_findings(
-    filters: Annotated[ExportFilters, Query()],
+    filters: ExportFilters = Body(default_factory=ExportFilters),
     user: User = permission_gate("findings.read"),
 ):
     """Download every finding matching the filters as CSV."""

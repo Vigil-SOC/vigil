@@ -1,4 +1,4 @@
-"""Generate the dashboard CSV over a consistent, paginated Findings read."""
+"""Generate the dashboard CSV over a consistent, streamed Findings read."""
 
 import csv
 import json
@@ -14,7 +14,7 @@ from threading import Event
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, func, or_, select, text
+from sqlalchemy import and_, case, func, select, text
 
 from core.findings.alert_outcomes import alert_group, finding_states, unreadable_cases
 from core.findings.demo_reads import parse_utc
@@ -130,24 +130,21 @@ def _stored_rows(filters, cancel_event):
         criteria.append(Finding.created_at >= parse_utc(filters.start_date))
     if filters.end_date:
         criteria.append(Finding.created_at < parse_utc(filters.end_date))
-    query = (
-        select(
-            Finding.finding_id,
-            Finding.timestamp,
-            Finding.data_source,
-            Finding.severity,
-            Finding.anomaly_score,
-            case(
-                (
-                    func.jsonb_typeof(Finding.entity_context) == "object",
-                    Finding.entity_context.op("-")("source_evidence"),
-                ),
-                else_=Finding.entity_context,
-            ).label("entity_context"),
-        )
-        .where(*criteria)
-        .limit(BATCH_SIZE)
-    )
+    query = select(
+        Finding.finding_id,
+        Finding.timestamp,
+        Finding.data_source,
+        Finding.severity,
+        Finding.anomaly_score,
+        alert_group().label("alert_group"),
+        case(
+            (
+                func.jsonb_typeof(Finding.entity_context) == "object",
+                Finding.entity_context.op("-")("source_evidence"),
+            ),
+            else_=Finding.entity_context,
+        ).label("entity_context"),
+    ).where(*criteria)
     with unit_of_work() as session:
         session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         session.execute(text("SET TRANSACTION READ ONLY"))
@@ -156,52 +153,39 @@ def _stored_rows(filters, cancel_event):
         ascending = filters.sort_order == "asc"
         direction = sort_key.asc() if ascending else sort_key.desc()
         id_key = Finding.finding_id.collate("C")
-        query = query.add_columns(sort_key.label("sort_key")).order_by(
-            direction.nulls_last(), id_key
+        query = query.order_by(direction.nulls_last(), id_key).execution_options(
+            stream_results=True, max_row_buffer=BATCH_SIZE, yield_per=BATCH_SIZE
         )
-        page = query
-        while True:
-            _check_cancelled(cancel_event)
-            rows = session.execute(page).mappings().all()
-            ids = [row["finding_id"] for row in rows]
-            if not ids:
-                break
-            _check_cancelled(cancel_event)
-            states = finding_states(ids, session=session, needs_you_ids=needs_you)
-            hidden = unreadable_cases((cid for _, cid in states.values()), session)
-            predictions = {fid: {} for fid in ids}
-            for fid, technique, confidence in session.execute(
-                select(
-                    FindingMitrePrediction.finding_id,
-                    FindingMitrePrediction.technique_id,
-                    FindingMitrePrediction.confidence,
-                ).where(FindingMitrePrediction.finding_id.in_(ids))
-            ):
-                predictions[fid][technique] = confidence
-            for row in rows:
-                fid = row["finding_id"]
-                state, cid = states[fid]
-                yield {
-                    **row,
-                    "terminal_state": state,
-                    "case_restricted": cid in hidden,
-                    "case_id": None if cid in hidden else cid,
-                    "mitre_predictions": predictions[fid],
-                }
-            if len(ids) < BATCH_SIZE:
-                break
-            last = rows[-1]["sort_key"]
-            later_id = id_key > ids[-1]
-            if last is None:
-                page = query.where(sort_key.is_(None), later_id)
-            else:
-                page = query.where(
-                    or_(
-                        sort_key > last if ascending else sort_key < last,
-                        and_(sort_key == last, later_id),
-                        sort_key.is_(None),
-                    )
+        _check_cancelled(cancel_event)
+        with closing(session.execute(query)) as result:
+            for rows in result.mappings().partitions(BATCH_SIZE):
+                _check_cancelled(cancel_event)
+                groups = {row["finding_id"]: row["alert_group"] for row in rows}
+                ids = list(groups)
+                states = finding_states(
+                    ids, session=session, needs_you_ids=needs_you, known_groups=groups
                 )
+                hidden = unreadable_cases((cid for _, cid in states.values()), session)
+                predictions = {fid: {} for fid in ids}
+                for fid, technique, confidence in session.execute(
+                    select(
+                        FindingMitrePrediction.finding_id,
+                        FindingMitrePrediction.technique_id,
+                        FindingMitrePrediction.confidence,
+                    ).where(FindingMitrePrediction.finding_id.in_(ids))
+                ):
+                    predictions[fid][technique] = confidence
+                for row in rows:
+                    fid = row["finding_id"]
+                    state, cid = states[fid]
+                    yield {
+                        **row,
+                        "terminal_state": state,
+                        "case_restricted": cid in hidden,
+                        "case_id": None if cid in hidden else cid,
+                        "mitre_predictions": predictions[fid],
+                    }
+                _check_cancelled(cancel_event)
 
 
 def _demo_rows(filters, cancel_event):
@@ -336,6 +320,14 @@ def _first_entity(context, key):
 
 def _csv_row(row, needle):
     context = row.get("entity_context")
+    if isinstance(context, str):
+        # Object.entries indexes strings by UTF-16 code unit. A browser Blob
+        # encodes a lone surrogate in its own CSV cell as U+FFFD.
+        units = context.encode("utf-16-le", errors="surrogatepass")
+        context = [
+            units[i : i + 2].decode("utf-16-le", errors="surrogatepass")
+            for i in range(0, len(units), 2)
+        ]
     if isinstance(context, list):
         context = {str(index): value for index, value in enumerate(context)}
     elif not isinstance(context, dict):
@@ -371,6 +363,13 @@ def _csv_row(row, needle):
     ):
         return None
     confidence = predictions.get(tech)
+    if isinstance(row.get("entity_context"), str):
+        extra = {
+            key: value.encode("utf-16-le", errors="surrogatepass").decode(
+                "utf-16-le", errors="replace"
+            )
+            for key, value in extra.items()
+        }
     percent = confidence * 100 if is_score(confidence) else None
     metadata = _dashboard_techniques()
     tactic = (metadata.get(tech) or metadata.get(tech.split(".")[0]) or {}).get(

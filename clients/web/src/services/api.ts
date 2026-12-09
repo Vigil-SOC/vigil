@@ -193,11 +193,11 @@ export const approvalsApi = {
 /** how a findings read treats findings naming an analyst-excluded IP */
 export type ExclusionView = 'include' | 'hide' | 'only'
 
-export type FindingsExportFilters = NonNullable<operations['get_api_v1_findings_exports_findings.csv']['parameters']['query']>
+export type FindingsExportFilters = NonNullable<operations['post_api_v1_findings_exports_findings.csv']['requestBody']>['content']['application/json']
 
 export const findingsApi = {
-  exportCsv: (params: FindingsExportFilters, signal: AbortSignal) =>
-    api.get<Blob>('/v1/findings/exports/findings.csv', { params, signal, responseType: 'blob', timeout: 0 }),
+  exportCsv: (body: FindingsExportFilters, signal: AbortSignal) =>
+    api.post<Blob>('/v1/findings/exports/findings.csv', body, { signal, responseType: 'blob', timeout: 0 }),
 
   getAll: (params?: {
     severity?: string

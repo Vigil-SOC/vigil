@@ -163,6 +163,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
     setExporting(true)
     try {
       await downloadFindingsCsv({
+        bom: false,
         severity: sev === 'any' ? undefined : sev,
         data_source: src === 'any' ? undefined : src,
         exclusions: exView,

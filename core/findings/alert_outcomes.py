@@ -155,14 +155,19 @@ _ID_CHUNK = 5000
 
 
 def finding_states(
-    finding_ids: Sequence[str], session=None, needs_you_ids: Optional[set[str]] = None
+    finding_ids: Sequence[str],
+    session=None,
+    needs_you_ids: Optional[set[str]] = None,
+    *,
+    known_groups: Optional[dict[str, str]] = None,
 ) -> dict[str, tuple[str, Optional[str]]]:
     """``{finding_id: (terminal_state, case_id)}``; the case is the one the state reads.
 
     Reads in the caller's ``session`` when given one, so a caller holding a
     snapshot gets states that agree with what it already read. That caller
     passes ``needs_you_ids`` too: reading them here opens further sessions,
-    and it would hold its connection while waiting for another.
+    and it would hold its connection while waiting for another. Pass
+    ``known_groups`` when that read already selected ``alert_group()`` for every id.
     """
     ids = list(finding_ids)
     if not ids:
@@ -170,7 +175,7 @@ def finding_states(
     if needs_you_ids is None:
         needs_you_ids = needs_you_case_ids()
     cases: dict[str, _LinkedCase] = {}
-    groups: dict[str, str] = {}
+    groups = {} if known_groups is None else known_groups
     scope = (
         nullcontext(session)
         if session is not None
@@ -180,11 +185,12 @@ def finding_states(
         for at in range(0, len(ids), _ID_CHUNK):
             chunk = ids[at : at + _ID_CHUNK]
             cases.update(_cases_for(session, chunk))
-            groups.update(
-                session.query(Finding.finding_id, alert_group()).filter(
-                    Finding.finding_id.in_(chunk)
+            if known_groups is None:
+                groups.update(
+                    session.query(Finding.finding_id, alert_group()).filter(
+                        Finding.finding_id.in_(chunk)
+                    )
                 )
-            )
         runs_live = run_liveness(session, {c.case_id for c in cases.values()})
     return {
         finding_id: (

@@ -11239,13 +11239,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        get?: never;
+        put?: never;
         /**
          * Export Findings
          * @description Download every finding matching the filters as CSV.
          */
-        get: operations["get_api_v1_findings_exports_findings.csv"];
-        put?: never;
-        post?: never;
+        post: operations["post_api_v1_findings_exports_findings.csv"];
         delete?: never;
         options?: never;
         head?: never;
@@ -15884,6 +15884,55 @@ export interface components {
         ExclusionRemove: {
             /** Reason */
             reason?: string | null;
+        };
+        /** ExportFilters */
+        ExportFilters: {
+            /**
+             * Bom
+             * @default false
+             */
+            bom: boolean;
+            /** Data Source */
+            data_source?: string | null;
+            /**
+             * End Date
+             * @description Exclusive finding creation time (UTC).
+             */
+            end_date?: string | null;
+            /**
+             * Exclusions
+             * @default hide
+             * @enum {string}
+             */
+            exclusions: "include" | "hide" | "only";
+            /** Min Anomaly Score */
+            min_anomaly_score?: number | null;
+            /**
+             * Search
+             * @description Text in a searchable Findings table column.
+             */
+            search?: string | null;
+            /** Severity */
+            severity?: string | null;
+            /**
+             * Sort By
+             * @default timestamp
+             * @enum {string}
+             */
+            sort_by: "timestamp" | "severity" | "status";
+            /**
+             * Sort Order
+             * @default desc
+             * @enum {string}
+             */
+            sort_order: "asc" | "desc";
+            /**
+             * Start Date
+             * @description Inclusive finding creation time (UTC).
+             */
+            start_date?: string | null;
+            /** State */
+            state?: ("open" | "dismissed" | "resolved") | null;
         };
         /** ExtendBody */
         ExtendBody: {
@@ -42484,31 +42533,20 @@ export interface operations {
             };
         };
     };
-    "get_api_v1_findings_exports_findings.csv": {
+    "post_api_v1_findings_exports_findings.csv": {
         parameters: {
-            query?: {
-                severity?: string | null;
-                data_source?: string | null;
-                state?: ("open" | "dismissed" | "resolved") | null;
-                exclusions?: "include" | "hide" | "only";
-                /** @description Text in a searchable Findings table column. */
-                search?: string | null;
-                /** @description Inclusive finding creation time (UTC). */
-                start_date?: string | null;
-                /** @description Exclusive finding creation time (UTC). */
-                end_date?: string | null;
-                min_anomaly_score?: number | null;
-                bom?: boolean;
-                sort_by?: "timestamp" | "severity" | "status";
-                sort_order?: "asc" | "desc";
-            };
+            query?: never;
             header?: {
                 authorization?: string | null;
             };
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ExportFilters"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

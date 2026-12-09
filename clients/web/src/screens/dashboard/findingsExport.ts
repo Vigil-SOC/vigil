@@ -1,8 +1,8 @@
 import axios from 'axios'
 import { findingsApi, type FindingsExportFilters } from '../../services/api'
 
-export async function downloadFindingsCsv(filters: FindingsExportFilters, signal: AbortSignal): Promise<void> {
-  const response = await findingsApi.exportCsv(filters, signal).catch((error: unknown) => {
+export async function downloadFindingsCsv(body: FindingsExportFilters, signal: AbortSignal): Promise<void> {
+  const response = await findingsApi.exportCsv(body, signal).catch((error: unknown) => {
     if (axios.isAxiosError(error) && error.response?.status === 503) {
       const seconds = Number(error.response.headers['retry-after'])
       throw new Error(Number.isInteger(seconds) && seconds > 0
