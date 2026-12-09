@@ -9,7 +9,7 @@ import { useAttack, type LayerVerdict } from './useAttack'
 import { useTimeline } from './useTimeline'
 import { EmptyState, FilterButton, FilterGroup } from '../../shared/ui'
 import { DataTable, useTableSort, searchRows, sortRows, ColumnPicker } from '../../shared/DataTable'
-import { baseFindingColumns, extraFindingColumns } from './findingsColumns'
+import { baseFindingColumns, compareFindingIds, extraFindingColumns } from './findingsColumns'
 import FindingPopup from './FindingPopup'
 import ExclusionsSection from './ExclusionsSection'
 import type { ExclusionView } from '../../services/api'
@@ -154,7 +154,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
     return searchRows(byFacet, allColumns, query)
   }, [rows, query, sev, src, allColumns])
 
-  const sorted = useMemo(() => sortRows(filtered, allColumns, sort), [filtered, allColumns, sort])
+  const sorted = useMemo(() => sortRows(filtered, allColumns, sort, compareFindingIds), [filtered, allColumns, sort])
 
   const exportFindings = async () => {
     if (exportRequest.current) return
@@ -167,6 +167,8 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
         data_source: src === 'any' ? undefined : src,
         exclusions: exView,
         search: query.trim() || undefined,
+        sort_by: sort.key === 'sev' ? 'severity' : sort.key === 'status' ? 'status' : 'timestamp',
+        sort_order: sort.dir,
       }, controller.signal)
       if (!controller.signal.aborted) notify('ok', 'Findings CSV downloaded.')
     } catch (error) {

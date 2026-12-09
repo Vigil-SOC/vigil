@@ -52,7 +52,7 @@ export interface Finding {
   user: string
   time: string
   /** `time` above is display-only and not safely comparable */
-  ts?: number
+  ts?: string
   score: number | null
   /** the derived terminal state (shared/findingState); null when the read carried none */
   status: TerminalState | null

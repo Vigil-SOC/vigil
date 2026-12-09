@@ -10,23 +10,36 @@ from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryFile
+from threading import Event
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func, select, text
+from sqlalchemy import and_, case, func, or_, select, text
 
-from core.findings.alert_outcomes import finding_states, unreadable_cases
+from core.findings.alert_outcomes import alert_group, finding_states, unreadable_cases
 from core.findings.demo_reads import parse_utc
 from core.findings.exclusions import current_active_ips, excluded_ips_of
 from core.platform.demo_data_service import DemoDataService
 from core.response.approval_service import needs_you_case_ids
-from core.storage.models import Finding, FindingMitrePrediction
+from core.storage.models import Case, Finding, FindingMitrePrediction, case_findings
 from core.storage.service import _finding_filters
 from core.storage.technique_confidence import is_score, rank_by_confidence
 from core.storage.unit_of_work import unit_of_work
 
 BATCH_SIZE = 250
 DASH = "—"
+SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+STATUS_RANK = {
+    "waiting": 0,
+    "scoring": 1,
+    "working": 2,
+    "case_idle": 2,
+    "needs_you": 2,
+    "resolved_auto": 3,
+    "resolved_person": 3,
+    "dismissed": 4,
+    "excluded": 4,
+}
 COLUMNS = (
     "finding_id",
     "severity",
@@ -58,9 +71,53 @@ class ExportFilters(BaseModel):
     )
     min_anomaly_score: Optional[float] = None
     bom: bool = False
+    sort_by: Literal["timestamp", "severity", "status"] = "timestamp"
+    sort_order: Literal["asc", "desc"] = "desc"
 
 
-def _stored_rows(filters):
+class ExportCancelled(Exception):
+    """The client left before generation finished."""
+
+
+def _check_cancelled(cancel_event):
+    if cancel_event.is_set():
+        raise ExportCancelled
+
+
+def _sort_expression(sort_by, needs_you):
+    if sort_by == "timestamp":
+        return Finding.timestamp
+    if sort_by == "severity":
+        return case(SEVERITY_RANK, value=func.lower(Finding.severity), else_=0)
+    # Match finding_states: the newest linked case wins, and a case needing a
+    # person is active even if closed. All active states have the same board rank.
+    case_rank = (
+        select(
+            case(
+                (and_(Case.status == "closed", Case.case_id.not_in(needs_you)), 3),
+                else_=2,
+            )
+        )
+        .select_from(case_findings.join(Case, Case.case_id == case_findings.c.case_id))
+        .where(case_findings.c.finding_id == Finding.finding_id)
+        .order_by(Case.updated_at.desc(), Case.case_id.desc())
+        .limit(1)
+        .correlate(Finding)
+        .scalar_subquery()
+    )
+    return case(
+        {
+            "on_case": case_rank,
+            **{
+                s: STATUS_RANK[s]
+                for s in ("waiting", "scoring", "dismissed", "excluded")
+            },
+        },
+        value=alert_group(),
+    )
+
+
+def _stored_rows(filters, cancel_event):
     criteria = _finding_filters(
         data_source=filters.data_source,
         state=filters.state,
@@ -84,23 +141,32 @@ def _stored_rows(filters):
                 (
                     func.jsonb_typeof(Finding.entity_context) == "object",
                     Finding.entity_context.op("-")("source_evidence"),
-                )
+                ),
+                else_=Finding.entity_context,
             ).label("entity_context"),
         )
         .where(*criteria)
-        .order_by(Finding.finding_id)
         .limit(BATCH_SIZE)
     )
     with unit_of_work() as session:
         session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         session.execute(text("SET TRANSACTION READ ONLY"))
         needs_you = needs_you_case_ids(session=session)
+        sort_key = _sort_expression(filters.sort_by, needs_you)
+        ascending = filters.sort_order == "asc"
+        direction = sort_key.asc() if ascending else sort_key.desc()
+        id_key = Finding.finding_id.collate("C")
+        query = query.add_columns(sort_key.label("sort_key")).order_by(
+            direction.nulls_last(), id_key
+        )
         page = query
         while True:
+            _check_cancelled(cancel_event)
             rows = session.execute(page).mappings().all()
             ids = [row["finding_id"] for row in rows]
             if not ids:
                 break
+            _check_cancelled(cancel_event)
             states = finding_states(ids, session=session, needs_you_ids=needs_you)
             hidden = unreadable_cases((cid for _, cid in states.values()), session)
             predictions = {fid: {} for fid in ids}
@@ -124,10 +190,21 @@ def _stored_rows(filters):
                 }
             if len(ids) < BATCH_SIZE:
                 break
-            page = query.where(Finding.finding_id > ids[-1])
+            last = rows[-1]["sort_key"]
+            later_id = id_key > ids[-1]
+            if last is None:
+                page = query.where(sort_key.is_(None), later_id)
+            else:
+                page = query.where(
+                    or_(
+                        sort_key > last if ascending else sort_key < last,
+                        and_(sort_key == last, later_id),
+                        sort_key.is_(None),
+                    )
+                )
 
 
-def _demo_rows(filters):
+def _demo_rows(filters, cancel_event):
     service = DemoDataService()
     closed = {
         fid
@@ -137,7 +214,23 @@ def _demo_rows(filters):
     }
     active = current_active_ips() if filters.exclusions != "include" else ()
     start, end = parse_utc(filters.start_date), parse_utc(filters.end_date)
-    for row in service.get_findings(sys.maxsize):
+
+    def sort_key(row):
+        if filters.sort_by == "timestamp":
+            value = parse_utc(row.get("timestamp"))
+        elif filters.sort_by == "severity":
+            value = SEVERITY_RANK.get((row.get("severity") or "").lower(), 0)
+        else:
+            value = STATUS_RANK.get(row.get("terminal_state"))
+        # Stable sort keeps finding_id ascending within ties, including nulls.
+        return (
+            value is None if filters.sort_order == "asc" else value is not None,
+            value,
+        )
+
+    rows = sorted(service.get_findings(sys.maxsize), key=lambda row: row["finding_id"])
+    for row in sorted(rows, key=sort_key, reverse=filters.sort_order == "desc"):
+        _check_cancelled(cancel_event)
         state = "resolved" if row["finding_id"] in closed else "open"
         if row.get("noise_marked_at") or row.get("noise_marked"):
             state = "dismissed"
@@ -243,7 +336,9 @@ def _first_entity(context, key):
 
 def _csv_row(row, needle):
     context = row.get("entity_context")
-    if not isinstance(context, dict):
+    if isinstance(context, list):
+        context = {str(index): value for index, value in enumerate(context)}
+    elif not isinstance(context, dict):
         context = {}
     extra = {}
     for key, value in context.items():
@@ -309,15 +404,23 @@ def _csv_row(row, needle):
     )
 
 
-def write_findings_csv(output, filters: ExportFilters, demo: bool) -> int:
+def write_findings_csv(
+    output, filters: ExportFilters, demo: bool, cancel_event: Event
+) -> int:
     """Spool matching rows once to discover the sorted union of entity columns."""
-    rows = _demo_rows(filters) if demo else _stored_rows(filters)
+    _check_cancelled(cancel_event)
+    rows = (
+        _demo_rows(filters, cancel_event)
+        if demo
+        else _stored_rows(filters, cancel_event)
+    )
     needle = (filters.search or "").strip().lower()
     keys = set()
     count = 0
     with TemporaryFile(mode="w+", encoding="utf-8") as staged:
         with closing(rows):
             for row in rows:
+                _check_cancelled(cancel_event)
                 record = _csv_row(row, needle)
                 if record is not None:
                     keys.update(record[1])
@@ -330,6 +433,7 @@ def write_findings_csv(output, filters: ExportFilters, demo: bool) -> int:
         writer = csv.writer(output)
         writer.writerow([*COLUMNS, *map(_csv_cell, extra_keys)])
         for line in staged:
+            _check_cancelled(cancel_event)
             fixed, extra = json.loads(line)
             writer.writerow(
                 map(_csv_cell, [*fixed, *(extra.get(key) for key in extra_keys)])

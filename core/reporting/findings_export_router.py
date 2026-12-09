@@ -3,7 +3,7 @@
 import logging
 from functools import partial
 from tempfile import TemporaryFile
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Event
 from typing import Annotated
 
 import anyio
@@ -15,7 +15,11 @@ from core.auth import trail_events
 from core.auth.permissions import permission_gate
 from core.config import is_demo_mode
 from core.findings.demo_reads import parse_utc
-from core.reporting.findings_export import ExportFilters, write_findings_csv
+from core.reporting.findings_export import (
+    ExportCancelled,
+    ExportFilters,
+    write_findings_csv,
+)
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
 from core.time import utcnow
@@ -31,6 +35,33 @@ _ERROR_CONTENT = {
         "schema": {"type": "object", "properties": {"detail": {"type": "string"}}}
     }
 }
+
+
+async def _generate_until_disconnect(output, filters, demo, receive):
+    """Join the worker before closing its file or returning its export slot."""
+    cancel_event = Event()
+    count = None
+    async with anyio.create_task_group() as tasks:
+
+        async def generate():
+            nonlocal count
+            try:
+                count = await run_in_threadpool(
+                    write_findings_csv, output, filters, demo, cancel_event
+                )
+            except ExportCancelled:
+                pass
+            finally:
+                tasks.cancel_scope.cancel()
+
+        tasks.start_soon(generate)
+        try:
+            while True:
+                if (await receive())["type"] == "http.disconnect":
+                    return None
+        finally:
+            cancel_event.set()
+    return count
 
 
 class _FindingsCsv(Response):
@@ -52,9 +83,13 @@ class _FindingsCsv(Response):
         outcome = "failed"
         try:
             with TemporaryFile(mode="w+", encoding="utf-8", newline="") as output:
-                rows_generated = await run_in_threadpool(
-                    write_findings_csv, output, self.filters, self.demo
+                count = await _generate_until_disconnect(
+                    output, self.filters, self.demo, receive
                 )
+                if count is None:
+                    outcome = "cancelled"
+                    return
+                rows_generated = count
                 length = output.buffer.tell()
                 output.seek(0)
                 filename = utcnow().strftime("vigil-findings-%Y%m%d-%H%M%S.csv")
@@ -78,6 +113,9 @@ class _FindingsCsv(Response):
                         outcome = "done"
 
                 await download(scope, receive, send_chunk)
+        except anyio.get_cancelled_exc_class():
+            outcome = "cancelled"
+            raise
         except Exception:
             if outcome != "failed":
                 raise
@@ -97,7 +135,21 @@ class _FindingsCsv(Response):
                     kind="csv",
                     rows_generated=rows_generated,
                     outcome=outcome,
-                    filters=self.filters.model_dump(mode="json", exclude_none=True),
+                    filters={
+                        **self.filters.model_dump(
+                            include={
+                                "severity",
+                                "data_source",
+                                "state",
+                                "exclusions",
+                                "bom",
+                                "sort_by",
+                                "sort_order",
+                            },
+                            exclude_none=True,
+                        ),
+                        "search_used": bool(self.filters.search),
+                    },
                 )
 
 

@@ -214,6 +214,15 @@ function epochMs(s?: string): number | undefined {
   return Number.isNaN(d.getTime()) ? undefined : d.getTime()
 }
 
+/** Sort by UTC instant with PostgreSQL's microsecond precision. */
+function findingTimeKey(raw?: string | null): string | undefined {
+  if (!raw) return undefined
+  const millis = epochMs(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw) ? raw : raw + 'Z')
+  if (millis === undefined) return undefined
+  const micros = (raw.match(/\.\d{3}(\d{1,3})/)?.[1] ?? '').padEnd(3, '0')
+  return new Date(millis).toISOString().slice(0, -1) + micros + 'Z'
+}
+
 function findingSev(s?: string | null): Finding['sev'] {
   const v = (s || '').toLowerCase()
   if (v === 'critical') return 'Critical'
@@ -276,7 +285,7 @@ export function mapApiFinding(f: ApiFinding): Finding {
     host: ec?.hostnames?.[0] || DASH,
     user: ec?.usernames?.[0] || DASH,
     time: f.timestamp ? fmt(f.timestamp, 'MMM d, HH:mm') : MISSING_FINDING_TIME,
-    ts: epochMs(f.timestamp ?? undefined),
+    ts: findingTimeKey(f.timestamp),
     score: typeof f.anomaly_score === 'number' ? f.anomaly_score : null,
     status: (f.terminal_state as TerminalState | null | undefined) ?? null,
     caseId: f.case_id ?? null,

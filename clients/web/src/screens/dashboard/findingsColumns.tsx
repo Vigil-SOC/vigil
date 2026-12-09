@@ -7,6 +7,19 @@ import { STATE_RANK, stateWord, type TerminalState } from '../../shared/findingS
 
 const NDASH = '—'
 
+/** PostgreSQL's C collation and the demo exporter compare IDs by Unicode code point. */
+export function compareFindingIds(a: Finding, b: Finding): number {
+  let offset = 0
+  for (const char of a.id) {
+    const other = b.id.codePointAt(offset)
+    if (other === undefined) return 1
+    const difference = char.codePointAt(0)! - other
+    if (difference) return difference
+    offset += char.length
+  }
+  return a.id.length - b.id.length
+}
+
 const SEV_RANK: Record<Finding['sev'], number> = {
   Critical: 4, High: 3, Medium: 2, Low: 1, Unrated: 0,
 }
@@ -14,11 +27,6 @@ const SEV_RANK: Record<Finding['sev'], number> = {
 const STATE_TONE: Record<TerminalState, string> = {
   waiting: 'open', scoring: 'open', working: 'investigating', case_idle: 'open', needs_you: 'investigating',
   resolved_auto: 'closed', resolved_person: 'closed', dismissed: 'dropped', excluded: 'dropped',
-}
-
-/** comparable time key: epoch-ms `ts` when the source supplied a time */
-function timeKey(f: Finding): number {
-  return typeof f.ts === 'number' ? f.ts : 0
 }
 
 function labelFor(key: string): string {
@@ -71,7 +79,7 @@ export function baseFindingColumns(
     {
       key: 'time', label: 'Time',
       render: (f) => <span className="muted">{f.time}</span>,
-      sortVal: timeKey, defaultDir: 'desc',
+      sortVal: (f) => f.ts, defaultDir: 'desc',
     },
     {
       key: 'status', label: 'Status',
@@ -89,7 +97,7 @@ export function baseFindingColumns(
         )
       ),
       // status reads best in board order (New first); the rest read best high->low
-      sortVal: (f) => (f.status ? STATE_RANK[f.status] : Number.POSITIVE_INFINITY), defaultDir: 'asc',
+      sortVal: (f) => f.status ? STATE_RANK[f.status] : undefined, defaultDir: 'asc',
     },
     {
       key: 'actions', label: 'Actions', headless: true,

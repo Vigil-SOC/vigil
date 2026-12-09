@@ -14,7 +14,7 @@ export interface ColumnDef<T> {
   label: string
   render: (row: T) => ReactNode
   /** presence makes the column sortable */
-  sortVal?: (row: T) => number | string
+  sortVal?: (row: T) => number | string | undefined
   /** presence makes the column searchable */
   searchVal?: (row: T) => string
   defaultDir?: 'asc' | 'desc'
@@ -39,13 +39,16 @@ export function searchRows<T>(rows: T[], columns: ColumnDef<T>[], query: string)
   return rows.filter((r) => searchable.some((c) => c.searchVal!(r).toLowerCase().includes(q)))
 }
 
-export function sortRows<T>(rows: T[], columns: ColumnDef<T>[], sort: SortState): T[] {
+export function sortRows<T>(rows: T[], columns: ColumnDef<T>[], sort: SortState, compareTies?: (a: T, b: T) => number): T[] {
   const col = columns.find((c) => c.key === sort.key && c.sortVal)
   if (!col) return rows
   const val = col.sortVal!
   return [...rows].sort((a, b) => {
     const x = val(a)
     const y = val(b)
+    if (x === y) return compareTies?.(a, b) ?? 0
+    if (x === undefined) return 1
+    if (y === undefined) return -1
     const d = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y))
     return sort.dir === 'asc' ? d : -d
   })

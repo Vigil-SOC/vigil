@@ -42499,6 +42499,8 @@ export interface operations {
                 end_date?: string | null;
                 min_anomaly_score?: number | null;
                 bom?: boolean;
+                sort_by?: "timestamp" | "severity" | "status";
+                sort_order?: "asc" | "desc";
             };
             header?: {
                 authorization?: string | null;
