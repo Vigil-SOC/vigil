@@ -601,7 +601,7 @@ function AgentModelTable({ ma, notify }: { ma: ReturnType<typeof useModelAssignm
   // no Act workflow (or can't be previewed) saves as before, with no extra step.
   const [drops, setDrops] = useState<{ component: string; next: RowState; preview: ModelChangePreview } | null>(null)
   // The candidate the replay row runs while it is replayed first, unsaved; null is the assigned model.
-  const [replayFor, setReplayFor] = useState<{ providerId: string; modelId: string } | null>(null)
+  const [replayFor, setReplayFor] = useState<{ providerId: string; modelId: string; effort: Effort } | null>(null)
   const [replayKey, setReplayKey] = useState(0)
   const dropsRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -651,11 +651,12 @@ function AgentModelTable({ ma, notify }: { ma: ReturnType<typeof useModelAssignm
   // Starts a replay of the candidate and leaves the assignment as it is.
   const replayFirst = async () => {
     if (!drops) return
-    const { providerId, modelId } = drops.next
+    const { providerId, modelId, effort } = drops.next
     dropCancel()
     try {
-      await aiConfigApi.startInvestigationReplay({ provider_id: providerId, model_id: modelId })
-      setReplayFor({ providerId, modelId })
+      // One candidate, no baseline: the judgement reads only the candidate's result.
+      await aiConfigApi.startComparison([{ provider_id: providerId, model_id: modelId, effort: effort || null, baseline: false }])
+      setReplayFor({ providerId, modelId, effort })
       notify('ok', `Replaying ${modelId}. The assignment was not changed.`)
     } catch (e) {
       notify('err', `The replay of ${modelId} did not start: ${errorDetail(e)}. The assignment was not changed.`)
@@ -770,11 +771,12 @@ function AgentModelTable({ ma, notify }: { ma: ReturnType<typeof useModelAssignm
 
   // The model this row is showing: its own, or Chat's while it inherits (including a pending reset).
   const replayOf = ownOf('investigation') ?? assignments[CHAT_DEFAULT_KEY]
+  // The assigned model replays as the comparison's baseline, at its saved effort.
   const replayIds =
     replayFor ??
     (replayOf?.provider_id && replayOf.model_id
-      ? { providerId: replayOf.provider_id, modelId: replayOf.model_id }
-      : { providerId: '', modelId: '' })
+      ? { providerId: replayOf.provider_id, modelId: replayOf.model_id, effort: savedEffort(replayOf) }
+      : { providerId: '', modelId: '', effort: '' as Effort })
 
   // An inheriting row runs on chat_default's row, so it shows that fallback
   const fallbackOf = (c: string) =>
@@ -938,7 +940,13 @@ function AgentModelTable({ ma, notify }: { ma: ReturnType<typeof useModelAssignm
                               </p>
                             </div>
                           )}
-                          <InvestigationReplay key={replayKey} providerId={replayIds.providerId} modelId={replayIds.modelId} />
+                          <InvestigationReplay
+                            key={`${replayKey}:${replayIds.modelId}`}
+                            providerId={replayIds.providerId}
+                            modelId={replayIds.modelId}
+                            effort={replayIds.effort}
+                            baseline={!replayFor}
+                          />
                         </td>
                       </tr>
                     )}

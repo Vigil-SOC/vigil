@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { SpendPayload } from "./contracts/budget.js";
-import type { CallPayload, ContentPayload, FramePayload } from "./contracts/events.js";
+import type { CallPayload, ConclusionPayload, ContentPayload, FramePayload } from "./contracts/events.js";
 import { runAgent, type AgentKinds } from "./core/agent.js";
 import { agentProjection, childLedgers, dispositionOf, modelCallsByTurn } from "./core/agent-view.js";
 import { noAnswers } from "./core/answers.js";
@@ -14,7 +14,7 @@ import { stable } from "./core/frames.js";
 import { nullMemory } from "./core/memory.js";
 import type { Provider } from "./core/provider.js";
 import type { State, ToolDispatch } from "./core/seams.js";
-import { DEFAULT_BUDGETS, DEFAULT_RUNTIME, SpecError, type RunSpec } from "./core/spec.js";
+import { DEFAULT_BUDGETS, DEFAULT_RUNTIME, EFFORTS, SpecError, type Effort, type RunSpec } from "./core/spec.js";
 import { InProcessState } from "./core/state.js";
 import { harnessFor } from "./harness.js";
 import { toolsFrom } from "./tools/remote.js";
@@ -26,6 +26,8 @@ export interface ReplayRequest {
   run_id: string;
   provider: string;
   model: string;
+  // The candidate's effort. Absent runs with none, never the recorded run's.
+  effort?: Effort;
 }
 
 // A frame nothing settled. Its own entry, not a SpendPayload outcome: budgets fold that contract.
@@ -38,7 +40,9 @@ export interface StoppedCall {
 
 export type ReplayCall = SpendPayload | StoppedCall;
 
-export type ReplayOutcome = { disposition: string | null; cost_usd: number; calls: ReplayCall[] } | { skipped: string };
+export type ReplayOutcome =
+  | { disposition: string | null; summary: string | null; duration_ms: number; cost_usd: number; calls: ReplayCall[] }
+  | { skipped: string };
 
 export function replayRequest(value: unknown): ReplayRequest {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -50,7 +54,16 @@ export function replayRequest(value: unknown): ReplayRequest {
     if (typeof held !== "string" || held === "") throw new SpecError(`${key} must be a string`);
     return held;
   };
-  return { run_id: text("run_id"), provider: text("provider"), model: text("model") };
+  const effort = fields["effort"];
+  if (effort !== undefined && effort !== null && !(EFFORTS as readonly unknown[]).includes(effort)) {
+    throw new SpecError(`effort must be one of ${EFFORTS.join(", ")}`);
+  }
+  return {
+    run_id: text("run_id"),
+    provider: text("provider"),
+    model: text("model"),
+    ...(typeof effort === "string" ? { effort: effort as Effort } : {}),
+  };
 }
 
 // The opening task is the first frame's task text. No frame, or no content for
@@ -190,8 +203,11 @@ export async function replayRecordedRun(state: State, request: ReplayRequest, pr
   // has no approval to release it. The set still marks response tools so the
   // wrapper never executes them; the run itself approves nothing.
   const response = new Set(recorded.approvals ?? []);
+  // The recorded effort never rides along: the candidate's, or none.
+  const { effort: _recorded, ...rest } = recorded;
   const spec: RunSpec = {
-    ...recorded,
+    ...rest,
+    ...(request.effort === undefined ? {} : { effort: request.effort }),
     model: request.model,
     provider: request.provider,
     budgets: { ...DEFAULT_BUDGETS },
@@ -199,13 +215,21 @@ export async function replayRecordedRun(state: State, request: ReplayRequest, pr
     approvals: [],
   };
   const results = recordedResults(events);
-  const { disposition, cost_usd, calls } = await runInMemory({
+  const started = Date.now();
+  const run = await runInMemory({
     spec,
     task,
     dispatch: (inner) => recordedDispatch(inner, results, response),
     started_by: "replay",
     ...(provider === undefined ? {} : { provider }),
   });
-  // The response shape core/reporting/investigation_replay.py reads: unchanged.
-  return { disposition, cost_usd, calls };
+  const said = (run.events.findLast((event) => event.kind === "conclusion")?.payload as ConclusionPayload | undefined)?.value["summary"];
+  // The shape core/reporting/investigation_replay.py reads.
+  return {
+    disposition: run.disposition,
+    summary: typeof said === "string" ? said : null,
+    duration_ms: Date.now() - started,
+    cost_usd: run.cost_usd,
+    calls: run.calls,
+  };
 }

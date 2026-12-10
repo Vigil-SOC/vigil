@@ -672,7 +672,7 @@ function lastChange(entry: WorkflowTier | undefined): string {
 }
 const TOOLS_SHOWN = 8
 
-/** The latest replay's line for one workflow, marked as a replay with its model and start date. */
+/** The newest replay's line for one workflow, marked as a replay with its model and start date. */
 function replayLine(replay: InvestigationReplayResponse | null, id: string): string | null {
   const part = replay?.status === 'succeeded' ? replay.by_workflow?.[id] : undefined
   if (!replay || !part) return null
@@ -806,10 +806,18 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
   const { config, setConfig, defaults, bounds, profiles, phase, reload, save } = useOrchestrator()
   const ceiling = useCeiling()
   const investigate = useInvestigateWorkflows()
-  // The latest replay, shown per workflow apart from live agreement; none or unreadable shows nothing.
+  // The investigation model's newest succeeded replay, shown per workflow apart from live
+  // agreement, as the model-change judgement reads it; none or unreadable shows nothing.
   const [replay, setReplay] = useState<InvestigationReplayResponse | null>(null)
   useEffect(() => {
-    aiConfigApi.getInvestigationReplay().then((r) => setReplay(r.data), () => setReplay(null))
+    aiConfigApi
+      .getConfig()
+      .then((r) => {
+        const model = (r.data.assignments.investigation ?? r.data.assignments.chat_default)?.model_id
+        if (!model) return null
+        return aiConfigApi.listComparisonResults({ model_id: model, status: 'succeeded', limit: 1 })
+      })
+      .then((r) => setReplay(r?.data.results[0] ?? null), () => setReplay(null))
   }, [])
   const [floor, setFloor] = useState('')
   const outsideTools = useOutsideTools()

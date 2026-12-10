@@ -371,11 +371,27 @@ class ChatMessage(Base):
 
 
 class InvestigationReplay(Base):
-    """The one investigation-model replay. A new start replaces this row."""
+    """One candidate's result in a model comparison (#6058). Kept: a later
+    comparison adds rows, and none is replaced or deleted."""
 
     __tablename__ = "investigation_replay"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    comparison_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    effort: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    provider_type: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    # The residency class of the provider when the candidate started.
+    provider_class: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    vigil_version: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    # Ollama's digest for the tag; null for any other provider.
+    model_digest: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    baseline: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    # One entry per finished case: case id, workflow, disposition or skip, summary, time, cost.
+    cases: Mapped[list] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     provider_id: Mapped[str] = mapped_column(String(64), nullable=False)

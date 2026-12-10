@@ -1112,6 +1112,8 @@ export interface AIConfigResponse {
 
 export type InvestigationReplayResponse = Schema<'InvestigationReplayResponse'>
 export type WorkflowReplayTally = Schema<'WorkflowReplayTally'>
+export type ModelComparisonResponse = Schema<'ModelComparisonResponse'>
+export type ComparisonCandidate = Schema<'ComparisonCandidate'>
 
 export const aiConfigApi = {
   getConfig: () => api.get<AIConfigResponse>('/ai/config'),
@@ -1122,10 +1124,15 @@ export const aiConfigApi = {
   clearComponent: (component: string) =>
     api.delete<{ component: string; cleared: boolean }>(`/ai/config/${component}`),
   listModels: () => api.get<{ models: AIModelInfo[] }>('/ai/models'),
-  // The one investigation replay (#4389). A 404 is "no investigation replay".
-  getInvestigationReplay: () => api.get<InvestigationReplayResponse>('/ai/investigation-replay'),
-  startInvestigationReplay: (body: Schema<'InvestigationReplayStart'>) =>
-    api.post<InvestigationReplayResponse>('/ai/investigation-replay', body),
+  // Model comparison (#6058): every candidate result is kept, newest first.
+  listComparisonResults: (params: { model_id?: string; status?: string; limit?: number } = {}) =>
+    api.get<Schema<'ModelComparisonResults'>>('/ai/model-comparisons', { params }),
+  getComparison: (comparisonId: string) =>
+    api.get<ModelComparisonResponse>(`/ai/model-comparisons/${encodeURIComponent(comparisonId)}`),
+  startComparison: (candidates: ComparisonCandidate[]) =>
+    api.post<ModelComparisonResponse>('/ai/model-comparisons', { component: 'investigation', candidates }),
+  stopComparison: (comparisonId: string) =>
+    api.post<ModelComparisonResponse>(`/ai/model-comparisons/${encodeURIComponent(comparisonId)}/stop`),
 }
 
 export interface IngestionJob {
