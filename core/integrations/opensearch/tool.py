@@ -86,7 +86,11 @@ async def handle_list_tools():
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "OpenSearch query DSL as a JSON string",
+                        "description": "Either an OpenSearch query clause as JSON, "
+                        'e.g. {"term": {"user.name": "alice"}}, or a Lucene query '
+                        "string, e.g. user.name:alice AND event.code:4625 (run as a "
+                        "query_string query, terms ANDed). Either is wrapped in a bool "
+                        "query with the @timestamp filter.",
                     },
                     "index": {"type": "string", "description": INDEX_DESC},
                     "time_range": {
@@ -163,12 +167,31 @@ async def handle_call_tool(name: str, arguments: dict | None):
         return result({"error": f"Unknown tool: {name}"})
 
 
+QUERY_HINT = (
+    'query takes a query-DSL clause as JSON ({"term": {"host.name": "WS-01"}}) '
+    "or a Lucene query string (host.name:WS-01 AND event.code:4625)"
+)
+
+
 async def _search_logs(svc, args: dict):
-    query_str = args.get("query", '{"match_all": {}}')
-    try:
-        query = json.loads(query_str) if isinstance(query_str, str) else query_str
-    except json.JSONDecodeError as exc:
-        return result({"error": f"Invalid JSON in query: {exc}"})
+    query = args.get("query", {"match_all": {}})
+    lucene = isinstance(query, str) and query.strip()[:1] not in ("{", "[")
+    if lucene:
+        # Not JSON: a Lucene query string; blank means match_all.
+        text = query.strip()
+        query = (
+            {"query_string": {"query": text, "default_operator": "AND"}}
+            if text
+            else {"match_all": {}}
+        )
+        lucene = bool(text)
+    else:
+        try:
+            query = json.loads(query) if isinstance(query, str) else query
+        except json.JSONDecodeError as exc:
+            return result(
+                {"error": f"Invalid JSON in query: {exc}", "hint": QUERY_HINT}
+            )
 
     time_range = validate_time_range(args.get("time_range", "24h"))
     wrapped = {
@@ -187,17 +210,22 @@ async def _search_logs(svc, args: dict):
         size=min(args.get("max_results", 100), 500),
     )
     if data is None:
-        return result(search_failure(svc.last_search_error, index, LOG_INDICES))
+        err = svc.last_search_error
+        out = search_failure(err, index, LOG_INDICES)
+        if lucene and getattr(getattr(err, "response", None), "status_code", 0) == 400:
+            out["hint"] = QUERY_HINT
+        return result(out)
 
     hits = data.get("hits", {})
-    return result(
-        {
-            "total": hits.get("total", {}).get("value", 0),
-            "results": [
-                {"_id": h["_id"], **h.get("_source", {})} for h in hits.get("hits", [])
-            ],
-        }
-    )
+    out = {
+        "total": hits.get("total", {}).get("value", 0),
+        "results": [
+            {"_id": h["_id"], **h.get("_source", {})} for h in hits.get("hits", [])
+        ],
+    }
+    if lucene:
+        out["query_read_as"] = "query_string"
+    return result(out)
 
 
 async def _search_by_ioc(svc, args: dict):
