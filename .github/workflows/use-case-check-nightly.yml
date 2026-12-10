@@ -124,8 +124,8 @@ jobs:
             curl -sS -o "$1" -w '%{http_code}' -X "$2" "$API$3" "${auth[@]}" \
               -H 'Content-Type: application/json' -H 'X-CSRF-Token: ucc' -H 'Cookie: csrf_token=ucc' ${4:+-d "$4"}
           }
-          expect() { # STATUS WANTED WHAT
-            [[ $1 =~ ^$2$ ]] || { echo "::error::$3: HTTP $1"; cat "$WORK/body.json"; echo; exit 1; }
+          expect() { # STATUS WANTED WHAT: the newest response body is printed on a mismatch
+            [[ $1 =~ ^$2$ ]] || { echo "::error::$3: HTTP $1"; cat "$(ls -t "$WORK"/*.json | head -1)"; echo; exit 1; }
           }
 
           # The first admin, as erasure-nightly.yml makes one.
@@ -138,6 +138,16 @@ jobs:
           expect "$(call "$WORK/body.json" POST /api/auth/login \
             "{\"username_or_email\":\"nightly-admin\",\"password\":\"$pass\"}")" 200 login
           TOKEN=$(jq -r .access_token "$WORK/body.json")
+          REFRESH=$(jq -r .refresh_token "$WORK/body.json")
+          minted=$(date +%s)
+          # An access token lasts 30 minutes and the check runs longer: renew it at 15.
+          renew() {
+            (( $(date +%s) - minted >= 900 )) || return 0
+            expect "$(TOKEN= call "$WORK/body.json" POST /api/auth/refresh "{\"refresh_token\":\"$REFRESH\"}")" 200 'renew the session'
+            TOKEN=$(jq -r .access_token "$WORK/body.json")
+            REFRESH=$(jq -r .refresh_token "$WORK/body.json")
+            minted=$(date +%s)
+          }
           # An admin is held at MFA setup until it has a second factor.
           expect "$(call "$WORK/body.json" POST /api/auth/mfa/setup)" 200 'MFA setup'
           totp=$(python3 -c 'import base64,hashlib,hmac,struct,sys,time
@@ -157,6 +167,7 @@ jobs:
 
           deadline=$(( $(date +%s) + CHECK_MINUTES * 60 ))
           while :; do
+            renew
             expect "$(call "$WORK/status.json" GET /api/use-case-check/status)" 200 'check status'
             # Ended with no record since the start: the harness's failure, with its reason.
             if [[ $(jq -r --arg s "$started" '(.incomplete_since // "") >= $s' "$WORK/status.json") == true ]]; then
@@ -168,6 +179,7 @@ jobs:
             (( $(date +%s) < deadline )) || { echo "::error::the check did not complete in $CHECK_MINUTES minutes"; exit 1; }
             sleep 30
           done
+          renew
           expect "$(call "$WORK/record.json" GET /api/use-case-check)" 200 'read the record'
           echo "record $(jq -r .id "$WORK/record.json"): $(jq -r '[.scenarios[] | "\(.scenario) \(.outcome)"] | join(", ")' "$WORK/record.json")"
 
