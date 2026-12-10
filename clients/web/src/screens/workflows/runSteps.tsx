@@ -358,7 +358,7 @@ export const CALLER_LABEL: Record<string, string> = {
   triage: 'Triage', ai_insights: 'AI insights', condense: 'Condense', hunt_claim: 'Hunt claims',
   skill_test: 'Skill tests', detection_drafting: 'Detection drafting', agent_generator: 'Agent generator',
   workflow_generator: 'Workflow generator', skill_generator: 'Skill generator', integration_generator: 'Integration generator',
-  replay: 'Investigation replay', not_recorded: 'Not recorded',
+  replay: 'Investigation replay', use_case_check: 'Use case check', not_recorded: 'Not recorded',
 }
 export const callerLabel = (c: string) => CALLER_LABEL[c] ?? c
 

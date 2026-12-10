@@ -97,7 +97,7 @@ function ScenarioRow({ scenario, comparedAt }: { scenario: Scenario; comparedAt:
               comparedAt && expectation.was_held != null && expectation.was_held !== expectation.held
             return (
               <li key={index}>
-                <span className={expectation.held ? undefined : 'd1-uc-unheld'}>
+                <span className={expectation.held || expectation.mark !== 'must' ? undefined : 'd1-uc-unheld'}>
                   {expectation.mark === 'must' ? 'Must' : 'Report'}: {written(expectation)}, {heldWord(expectation.held)}.
                 </span>{' '}
                 <span className="d1-facts">Saw {expectation.saw}.</span>
