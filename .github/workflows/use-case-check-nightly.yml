@@ -1,0 +1,310 @@
+name: Use case check nightly
+
+# The install's own use case check (#6050), each night, on a local model (#6054,
+# epic #6047 D8). The Compose stack comes up as an operator brings it up,
+# scripts/local_model.sh serves a pinned qwen2.5 through Ollama and Bifrost, and the
+# check is driven only through the API: assign the investigation model, start the
+# check, poll its status, read its record. No second runner.
+#
+# The summary lists each use case the install ships with its outcome, every failed
+# `must` first, and the change since the previous night. The artifact carries the
+# rolling history: the previous successful run's history, fetched with this run's own
+# token, with tonight appended. No secret, so a fork can run it.
+#
+# Red only for a harness failure: the bring-up, the model not answering, a refused
+# start (503/409), a check that ends with no record or never ends, or a scenario the
+# install could not run (not_configured). A failed `must` or a stopped scenario is
+# reported and leaves it green.
+
+on:
+  schedule:
+    # Clear of every other scheduled job (daily 02:00, 03:30, 04:30, 05:00, 06:00,
+    # 06:17, 07:41; Mon 06:00, Mon 08:00, Sun 10:00 UTC), with hours to spare.
+    - cron: '0 23 * * *'
+  workflow_dispatch:
+  push:  # TEMPORARY: measurement on the branch
+    branches: [factory/6054-use-case-check-nightly-run-the-bbac712f]
+
+permissions:
+  actions: read    # the previous run's history artifact
+  contents: read
+
+env:
+  # Apache-2.0 weights, tool calls on the wire the agent sends (local_model.sh).
+  # The largest size whose scenarios finish inside their budgets on ubuntu-latest.
+  MODEL: qwen2.5:7b
+  WORK: /tmp/use-case-check
+  API: http://127.0.0.1:6987
+  # One scenario's wall is 30 min and the check runs two at a time; past this the
+  # check has not completed.
+  CHECK_MINUTES: 150
+
+jobs:
+  check:
+    name: Use case check on a local model
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'Vigil-SOC/vigil'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:  # TEMPORARY: size measurement
+      fail-fast: false
+      matrix:
+        model: ['qwen2.5:1.5b', 'qwen2.5:3b', 'qwen2.5:7b', 'qwen2.5:14b']
+    env:
+      MODEL: ${{ matrix.model }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.11.7"
+
+      # A night with no previous history starts it fresh. Only this branch's runs, so
+      # a dispatch on a branch does not continue main's history.
+      - name: Previous night's history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$WORK/previous"
+          prev=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow use-case-check-nightly.yml \
+            --branch "$GITHUB_REF_NAME" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [[ -n $prev ]] && gh run download "$prev" --repo "$GITHUB_REPOSITORY" \
+              -n use-case-check-history -D "$WORK/previous"; then
+            echo "history from run $prev: $(jq length "$WORK/previous/history.json") night(s)"
+          else
+            echo "no previous history; starting it fresh"
+          fi
+
+      # As the README's Compose path: mint the secrets, export them, bring the stack up.
+      - name: Bring up the stack
+        run: |
+          ./start.sh secrets
+          d=~/.vigil
+          {
+            echo "JWT_SECRET_KEY=$(cat $d/jwt_secret)"
+            echo "REDIS_PASSWORD=$(cat $d/redis_password)"
+            echo "POSTGRES_PASSWORD=$(cat $d/postgres_password)"
+            echo "POSTGRES_APP_PASSWORD=$(cat $d/postgres_app_password)"
+            echo "POSTGRES_AGENT_PASSWORD=$(cat $d/postgres_agent_password)"
+          } > "$WORK/compose.env"
+          set -a; . "$WORK/compose.env"; set +a
+          docker compose --env-file .env -f infra/docker/docker-compose.yml \
+            up -d --build backend agent-serve agent-worker
+          for _ in $(seq 120); do curl -fs "$API/api/health" >/dev/null && break; sleep 5; done
+          curl -fsS "$API/api/health" >/dev/null || { echo "::error::the backend never answered /api/health"; exit 1; }
+          for c in deeptempo-agent-serve deeptempo-agent-worker; do
+            for _ in $(seq 60); do
+              [[ $(docker inspect -f '{{.State.Health.Status}}' "$c") == healthy ]] && break; sleep 5
+            done
+            [[ $(docker inspect -f '{{.State.Health.Status}}' "$c") == healthy ]] || { echo "::error::$c is not healthy"; exit 1; }
+          done
+
+      # local_model.sh mirrors Ollama into the database from the host, so it needs the
+      # project venv and the owner's password file, as start.sh provides them.
+      - name: Local model
+        run: |
+          bash -c 'source scripts/lib.sh && ensure_venv && install_python_deps'
+          export POSTGRES_PASSWORD_FILE=~/.vigil/postgres_password
+          start=$(date +%s)
+          name=$(scripts/local_model.sh "$MODEL")
+          echo "NAME=$name" >> "$GITHUB_ENV"
+          echo "$name served in $(( $(date +%s) - start ))s"
+          # The model answers through the gateway the check calls.
+          code=$(curl -sS -o "$WORK/probe.json" -w '%{http_code}' --max-time 600 \
+            http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
+            -d "{\"model\":\"ollama/$name\",\"messages\":[{\"role\":\"user\",\"content\":\"Say ok.\"}],\"max_tokens\":8}")
+          [[ $code == 200 ]] || { echo "::error::$name did not answer through Bifrost: HTTP $code"; cat "$WORK/probe.json"; exit 1; }
+
+      - name: Run the use case check
+        run: |
+          set -euo pipefail
+          call() { # OUTFILE METHOD PATH [JSON]: the status on stdout, the body in OUTFILE
+            local auth=()
+            [[ -z ${TOKEN:-} ]] || auth=(-H "Authorization: Bearer $TOKEN")
+            curl -sS -o "$1" -w '%{http_code}' -X "$2" "$API$3" "${auth[@]}" \
+              -H 'Content-Type: application/json' -H 'X-CSRF-Token: ucc' -H 'Cookie: csrf_token=ucc' ${4:+-d "$4"}
+          }
+          expect() { # STATUS WANTED WHAT
+            [[ $1 =~ ^$2$ ]] || { echo "::error::$3: HTTP $1"; cat "$WORK/body.json"; echo; exit 1; }
+          }
+
+          # The first admin, as erasure-nightly.yml makes one.
+          code=$(docker logs deeptempo-backend 2>&1 | grep -o 'First-run setup code: [0-9a-f]*' | head -1 | awk '{print $NF}')
+          [[ -n $code ]] || { echo "::error::no setup code in the backend log"; exit 1; }
+          pass="Aa1!$(openssl rand -hex 12)"
+          TOKEN=
+          expect "$(call "$WORK/body.json" POST /api/auth/bootstrap \
+            "{\"username\":\"nightly-admin\",\"email\":\"nightly-admin@example.com\",\"password\":\"$pass\",\"setup_code\":\"$code\"}")" 201 bootstrap
+          expect "$(call "$WORK/body.json" POST /api/auth/login \
+            "{\"username_or_email\":\"nightly-admin\",\"password\":\"$pass\"}")" 200 login
+          TOKEN=$(jq -r .access_token "$WORK/body.json")
+          # An admin is held at MFA setup until it has a second factor.
+          expect "$(call "$WORK/body.json" POST /api/auth/mfa/setup)" 200 'MFA setup'
+          totp=$(python3 -c 'import base64,hashlib,hmac,struct,sys,time
+          k = base64.b32decode(sys.argv[1].upper() + "=" * (-len(sys.argv[1]) % 8))
+          h = hmac.new(k, struct.pack(">Q", int(time.time()) // 30), hashlib.sha1).digest()
+          o = h[-1] & 15
+          print("%06d" % ((struct.unpack(">I", h[o:o + 4])[0] & 0x7FFFFFFF) % 10**6))' "$(jq -r .secret "$WORK/body.json")")
+          expect "$(call "$WORK/body.json" POST /api/auth/mfa/verify \
+            "{\"code\":\"$totp\",\"password\":\"$pass\"}")" 200 'MFA verify'
+
+          expect "$(call "$WORK/body.json" PUT /api/ai/config/investigation \
+            "{\"provider_id\":\"bifrost-ollama\",\"model_id\":\"$NAME\"}")" 200 'assign the investigation model'
+          # Before the start: the run's own started_at is stamped inside it.
+          started=$(date -u -d '-5 seconds' +%Y-%m-%dT%H:%M:%S)
+          expect "$(call "$WORK/body.json" POST /api/use-case-check)" 202 'start the check'
+          jq -r '"started \(.run_id) on \(.provider_type) \(.model)"' "$WORK/body.json"
+
+          deadline=$(( $(date +%s) + CHECK_MINUTES * 60 ))
+          while :; do
+            expect "$(call "$WORK/status.json" GET /api/use-case-check/status)" 200 'check status'
+            # Ended with no record since the start: the harness's failure, with its reason.
+            if [[ $(jq -r --arg s "$started" '(.incomplete_since // "") >= $s' "$WORK/status.json") == true ]]; then
+              echo "::error::the check ended with no record: $(jq -r .incomplete_reason "$WORK/status.json")"; exit 1
+            fi
+            if [[ $(jq -r --arg s "$started" '.running_since == null and (.latest_at // "") >= $s' "$WORK/status.json") == true ]]; then
+              break
+            fi
+            (( $(date +%s) < deadline )) || { echo "::error::the check did not complete in $CHECK_MINUTES minutes"; exit 1; }
+            sleep 30
+          done
+          expect "$(call "$WORK/record.json" GET /api/use-case-check)" 200 'read the record'
+          echo "record $(jq -r .id "$WORK/record.json"): $(jq -r '[.scenarios[] | "\(.scenario) \(.outcome)"] | join(", ")' "$WORK/record.json")"
+
+      # Tonight appended to the history; the summary from both. Red, after writing
+      # everything, only for a scenario the install could not run.
+      - name: Summary and history
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          mkdir -p "$WORK/out"
+          python3 - <<'PY'
+          import json, os, sys
+          from pathlib import Path
+
+          work = Path(os.environ["WORK"])
+          record = json.loads((work / "record.json").read_text())
+          prev = work / "previous" / "history.json"
+          history = json.loads(prev.read_text()) if prev.exists() else []
+          KEEP = 90  # nights
+
+          def key(e):
+              return json.dumps({k: e.get(k) for k in ("mark", "kind", "tool", "in", "with")}, sort_keys=True)
+
+          def said(e):
+              parts = [e["mark"], e["kind"]]
+              if e.get("tool"): parts.append(e["tool"])
+              if e.get("in"): parts.append("in " + ", ".join(e["in"]))
+              if e.get("with"): parts.append("with " + ", ".join(e["with"]))
+              return " ".join(parts)
+
+          def cell(text):
+              return str(text or "").replace("|", "\\|").replace("\n", " ")[:200]
+
+          tonight = {
+              "run_url": os.environ["RUN_URL"],
+              "sha": os.environ["GITHUB_SHA"],
+              "recorded_at": record["recorded_at"],
+              "vigil_version": record["vigil_version"],
+              "provider_type": record.get("provider_type"),
+              "model": record.get("model"),
+              "scenarios": [
+                  {k: s.get(k) for k in ("scenario", "use_case", "outcome", "reason", "elapsed_ms", "calls")}
+                  | {"expectations": [{k: e.get(k) for k in ("mark", "kind", "tool", "in", "with", "held", "saw")}
+                                      for e in s.get("expectations") or []]}
+                  for s in record["scenarios"]
+              ],
+          }
+          last = history[-1] if history else None
+          before = {s["scenario"]: s for s in (last or {}).get("scenarios", [])}
+          history = (history + [tonight])[-KEEP:]
+
+          def change(s):
+              if last is None: return "first night"
+              was = before.get(s["scenario"])
+              if was is None: return "new"
+              held = {key(e): e["held"] for e in was["expectations"]}
+              moved = [e for e in s["expectations"] if key(e) in held and held[key(e)] != e["held"]]
+              if was["outcome"] == s["outcome"] and not moved: return "unchanged"
+              bits = [] if was["outcome"] == s["outcome"] else [f"was {was['outcome']}"]
+              bits += [f"{said(e)}: {'now holds' if e['held'] else 'no longer holds'}" for e in moved]
+              return "; ".join(bits)
+
+          def trail(scenario, e):
+              # Oldest to newest; a dot where the night had no such expectation.
+              marks = []
+              for night in history:
+                  s = next((x for x in night["scenarios"] if x["scenario"] == scenario), None)
+                  h = next((x["held"] for x in (s or {}).get("expectations", []) if key(x) == key(e)), None)
+                  marks.append("·" if h is None else "✓" if h else "✗")
+              return "".join(marks)
+
+          lines = [
+              f"## Use case check: {tonight['provider_type']} {tonight['model']}",
+              "",
+              f"Vigil {tonight['vigil_version']}, recorded {tonight['recorded_at']}. "
+              f"{len(tonight['scenarios'])} scenario(s) shipped; history holds {len(history)} night(s)"
+              + (f", compared with [the previous night]({last['run_url']})." if last else ", tonight is its first."),
+              "",
+          ]
+          failed = [(s, e) for s in tonight["scenarios"] for e in s["expectations"] if e["mark"] == "must" and not e["held"]]
+          lines += ["### Failed `must` expectations", ""]
+          if failed:
+              lines += ["| Use case | Expectation | Saw |", "|---|---|---|"]
+              lines += [f"| {cell(s['use_case'])} | {cell(said(e))} | {cell(e['saw'])} |" for s, e in failed]
+          else:
+              lines.append("None.")
+          lines += ["", "### Use cases", "", "| Use case | Outcome | Reason | Time | Calls | Since the previous night |",
+                    "|---|---|---|---|---|---|"]
+          for s in tonight["scenarios"]:
+              secs = f"{round((s['elapsed_ms'] or 0) / 1000)}s"
+              lines.append(f"| {cell(s['use_case'])} | {s['outcome']} | {cell(s['reason'])} | {secs} | {s['calls']} | {cell(change(s))} |")
+          ran = {s["scenario"] for s in tonight["scenarios"]}
+          gone = [s for s in before.values() if s["scenario"] not in ran]
+          if gone:
+              lines += ["", "Not run tonight, run the previous night: " + ", ".join(s["use_case"] or s["scenario"] for s in gone) + "."]
+          reports = [(s, e) for s in tonight["scenarios"] for e in s["expectations"] if e["mark"] == "report"]
+          if reports:
+              lines += ["", "### `report` expectations, oldest night first", "",
+                        "| Use case | Expectation | Tonight | History |", "|---|---|---|---|"]
+              lines += [f"| {cell(s['use_case'])} | {cell(said(e))} | {'held' if e['held'] else 'did not hold'} | {trail(s['scenario'], e)} |"
+                        for s, e in reports]
+
+          out = work / "out"
+          (out / "history.json").write_text(json.dumps(history, indent=1))
+          (out / "record.json").write_text(json.dumps(record, indent=1))
+          (out / "summary.md").write_text("\n".join(lines) + "\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("\n".join(lines) + "\n")
+
+          unrun = [s["scenario"] for s in tonight["scenarios"] if s["outcome"] == "not_configured"]
+          if unrun:
+              print(f"::error::the install could not run: {', '.join(unrun)}")
+              sys.exit(1)
+          PY
+
+      - name: Upload the history
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: use-case-check-history-${{ strategy.job-index }}
+          path: ${{ env.WORK }}/out
+          retention-days: 90
+
+      - name: Stack logs
+        if: failure()
+        run: |
+          mkdir -p "$WORK/logs"
+          for c in $(docker ps -a --format '{{.Names}}' | grep ^deeptempo-); do
+            docker logs "$c" > "$WORK/logs/$c.log" 2>&1 || true
+          done
+          sudo journalctl -u ollama --no-pager > "$WORK/logs/ollama.log" 2>&1 || true
+          cp "$WORK"/*.json "$WORK/logs/" 2>/dev/null || true
+
+      - name: Upload the logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: use-case-check-logs-${{ strategy.job-index }}
+          path: ${{ env.WORK }}/logs
+          if-no-files-found: warn
