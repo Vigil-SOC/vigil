@@ -14,7 +14,6 @@ from core.agents.enablement import disabled_agent_ids, disabled_message
 from core.agents.run_limits import MAX_COST_USD, MAX_ITERATIONS
 from core.config import get_settings
 from core.integrations import bindings
-from core.llm.defaults import DEFAULT_MODEL
 from core.response.ceiling import IRREVERSIBLE, REVERSIBLE, gated_tools, tool_classes
 from core.workflows.routing import DETECTION_GAPS_WORKFLOW
 
@@ -616,7 +615,7 @@ def resolve(
     investigate = definition.run_kind == "investigate"
     runtime = DEFAULT_RUNTIME if investigate else compose_runtime(definition.id)
     config = {
-        "model": model or DEFAULT_MODEL,
+        "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
         **_instructions(),
@@ -899,7 +898,7 @@ def resolve_hunt(
 
     hunt_budgets, hunt_thresholds = _hunt_config_limits()
     config = {
-        "model": model or DEFAULT_MODEL,
+        "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
         **_instructions(),
@@ -952,7 +951,7 @@ def resolve_root_cause(
     }
 
     config = {
-        "model": model or DEFAULT_MODEL,
+        "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
         **_instructions(),

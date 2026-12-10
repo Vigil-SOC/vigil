@@ -5,10 +5,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { workflowApi } from '../../services/api'
 
 export function errMsg(e: unknown): string {
-  const r = e as { response?: { data?: { detail?: string | { msg?: string }[] } }; message?: string }
+  const r = e as { response?: { data?: { detail?: string | { msg?: string }[] | { message?: string } } }; message?: string }
   const detail = r?.response?.data?.detail
-  // a 422 carries a list of {msg} objects, which must not reach the page as is
-  const text = Array.isArray(detail) ? detail.map((d) => d?.msg).filter(Boolean).join('; ') : detail
+  // a 422 carries a list of {msg} objects, a coded refusal one {code, message}; neither reaches the page as is
+  const text = Array.isArray(detail)
+    ? detail.map((d) => d?.msg).filter(Boolean).join('; ')
+    : typeof detail === 'object' ? detail?.message : detail
   return text || r?.message || 'Something went wrong'
 }
 

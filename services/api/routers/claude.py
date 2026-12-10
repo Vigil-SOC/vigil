@@ -32,10 +32,10 @@ from core.llm.chat_layers import (
     integrations_line,
     run_id_for,
 )
-from core.llm.defaults import DEFAULT_MODEL
 from core.llm.providers.registry import get_registry
 from core.llm.system_prompt import operator_instructions
 from core.llm.target import (
+    NO_PROVIDER_DETAIL,
     component_fallback,
     model_for,
     provider_for,
@@ -139,16 +139,6 @@ def _persist_chat_turn(
 logger = logging.getLogger(__name__)
 
 
-NO_PROVIDER_DETAIL: Dict[str, str] = {
-    "code": "no_llm_provider_configured",
-    "message": (
-        "No LLM provider is configured. "
-        "Add one in Settings › AI models, then try again."
-    ),
-    "settings_path": "/settings#llm-providers",
-}
-
-
 def _agent_for(agent_id: Optional[str]) -> Any:
     """The named agent, or None; a failed lookup never fails the turn. Blocking."""
     if not agent_id:
@@ -164,15 +154,14 @@ def _agent_for(agent_id: Optional[str]) -> Any:
 
 def _resolve_provider_model_for_request(
     agent: Any,
-) -> Tuple[Optional[str], str, Optional[str], str]:
+) -> Tuple[Optional[str], Optional[str], Optional[str], str]:
     """(provider id, model, the assignment's fallback, component). Every agent
     runs on the investigation assignment; chat with none on chat_default."""
     category = AGENT_COMPONENT if agent is not None else "chat_default"
     resolved = get_registry().resolve_model_for_component(category)
     if resolved is None:
-        # Hard fallback (no provider/registry hit) — centralised so Ollama-only
-        # deployments can override via DEFAULT_MODEL instead of hardcoding Claude.
-        return (None, DEFAULT_MODEL, None, category)
+        # No model of our own: provider_for() 503s with no provider, else its default.
+        return (None, None, None, category)
     provider_id, assignment_model = resolved
     return (provider_id, assignment_model, component_fallback(category), category)
 
