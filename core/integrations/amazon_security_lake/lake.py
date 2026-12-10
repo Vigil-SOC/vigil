@@ -348,8 +348,11 @@ def tokenize(sql: str) -> List[Token]:
             i = j + 1
         elif c.isalpha() or c == "_":
             j = i
-            while j < n and (sql[j].isalnum() or sql[j] in "_$"):
+            # Trino's unquoted identifiers also take @ and :.
+            while j < n and (sql[j].isalnum() or sql[j] in "_$@:"):
                 j += 1
+            if not sql[i:j].isascii():  # Trino may fold such a word to a keyword
+                raise LakeError("Quote any identifier with non-ASCII letters.")
             tokens.append(Token("word", sql[i:j], i, j))
             i = j
         else:
@@ -396,6 +399,124 @@ def check_sql(sql: str) -> Tuple[List[Token], str]:
     return tokens, sql[: tokens[-1].end]
 
 
+# Reserved in Trino only: a non-reserved word (limit, window...) can be an alias.
+_CLAUSE_END = {
+    "where", "group", "having", "order", "union", "intersect", "except", "select",
+}  # fmt: skip
+_QUERY_START = {"select", "with", "values"}
+
+
+def _is(t: Optional[Token], *values: str) -> bool:
+    """An unquoted keyword or punctuation, never an identifier or a string."""
+    return t is not None and t.kind in ("word", "punct") and t.value.lower() in values
+
+
+def _match(tokens: List[Token]) -> Dict[int, int]:
+    """Index of each ( or [ -> index of its closing token."""
+    pairs, stack = {}, []
+    for i, t in enumerate(tokens):
+        if t.kind == "punct" and t.value in "([":
+            stack.append(i)
+        elif t.kind == "punct" and t.value in ")]":
+            if not stack or tokens[stack[-1]].value + t.value not in ("()", "[]"):
+                raise LakeError("The SQL has unbalanced brackets.")
+            pairs[stack.pop()] = i
+    if stack:
+        raise LakeError("The SQL has unbalanced brackets.")
+    return pairs
+
+
+def _ctes(
+    tokens: List[Token], i: int, pairs: Mapping[int, int]
+) -> List[Tuple[str, int]]:
+    """The WITH at i's CTEs: (name, index of the closing paren of its body)."""
+
+    def at(k: int) -> Optional[Token]:
+        return tokens[k] if k < len(tokens) else None
+
+    found, j = [], i + 1
+    while at(j) is not None and tokens[j].kind in ("word", "quoted"):
+        name = tokens[j].value.lower()
+        j += 1
+        if _is(at(j), "("):  # column list
+            j = pairs[j] + 1
+        if not (_is(at(j), "as") and _is(at(j + 1), "(")):
+            break
+        found.append((name, pairs[j + 1]))
+        j = pairs[j + 1] + 1
+        if not _is(at(j), ","):
+            break
+        j += 1
+    return found
+
+
+def relations(tokens: List[Token], sources: Mapping[str, Source]) -> List[str]:
+    """Every table the SQL reads must be a source short name or a CTE in scope.
+
+    Anything else would reach Athena unbounded by time and outside the
+    discovered sources. Returns the source names read.
+    """
+    pairs = _match(tokens)
+    used: set = set()
+    # One frame per open bracket: is it a query, is a FROM list open, its CTEs.
+    frames: List[Dict[str, Any]] = [{"query": True, "from": False, "ctes": []}]
+    expect = False  # the next token names a relation
+    for i, t in enumerate(tokens):
+        frame = frames[-1]
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+        if expect:
+            expect = False
+            if _is(t, "("):
+                query = _is(nxt, *_QUERY_START)
+                frames.append({"query": True, "from": not query, "ctes": []})
+                expect = not query  # a parenthesised join
+                continue
+            if _is(t, "unnest") or (_is(t, "lateral") and _is(nxt, "(")):
+                continue
+            if t.kind not in ("word", "quoted") or _is(nxt, "."):
+                raise LakeError(
+                    "Read only this region's sources, by short name, or your own "
+                    f"CTEs: {', '.join(sorted(sources))}."
+                )
+            name = t.value.lower()
+            if any(n == name and end < i for f in frames for n, end in f["ctes"]):
+                continue
+            if name not in sources:
+                raise LakeError(
+                    f"{t.value} is not a source of this region or a CTE defined "
+                    f"before it. Use one of: {', '.join(sorted(sources))}."
+                )
+            used.add(name)
+            continue
+        if t.kind == "punct" and t.value in "([":
+            query = t.value == "(" and _is(nxt, *_QUERY_START)
+            frames.append({"query": query, "from": False, "ctes": []})
+            continue
+        if t.kind == "punct" and t.value in ")]":
+            frames.pop()
+            continue
+        if _is(t, "table"):  # TABLE t is a query term; TABLE(...) is refused
+            expect = True
+            continue
+        if _is(t, *_QUERY_START):
+            frame["query"] = True  # e.g. ((SELECT 1) UNION SELECT ...)
+        if not frame["query"]:
+            continue
+        if _is(t, "with") and (i == 0 or _is(tokens[i - 1], "(")):
+            frame["ctes"].extend(_ctes(tokens, i, pairs))
+        elif _is(t, "from") and not _is(tokens[i - 1] if i else None, "distinct"):
+            frame["from"] = expect = True
+        elif _is(t, "join"):
+            expect = True
+        elif _is(t, ",") and frame["from"]:
+            expect = True
+        elif _is(t, *_CLAUSE_END):
+            frame["from"] = False
+    if expect:
+        raise LakeError("The SQL ends where a table name is expected.")
+    return sorted(used)
+
+
 def _ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
@@ -431,13 +552,7 @@ def build_sql(
 ) -> Tuple[str, List[Source]]:
     """The agent's SQL with each source short name it uses bound as a CTE."""
     tokens, body = check_sql(sql)
-    named = sorted(
-        {
-            t.value.lower()
-            for t in tokens
-            if t.kind in ("word", "quoted") and t.value.lower() in sources
-        }
-    )
+    named = relations(tokens, sources)
     if not named:
         raise LakeError(
             "The SQL names no source of this region. Use one of: "
