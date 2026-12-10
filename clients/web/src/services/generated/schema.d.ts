@@ -436,6 +436,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ai/model-record": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Model Record
+         * @description Each model's evidence for investigation and triage, from reads that exist.
+         */
+        get: operations["get_api_ai_model-record"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ai/models": {
         parameters: {
             query?: never;
@@ -14910,6 +14930,13 @@ export interface components {
              */
             role_id: string;
         };
+        /** CurrentModel */
+        CurrentModel: {
+            /** Model */
+            model: string;
+            /** Provider Id */
+            provider_id: string;
+        };
         /**
          * CustomIntegrationRequest
          * @description Request to generate a custom integration from documentation.
@@ -15428,6 +15455,15 @@ export interface components {
             deploy_target: boolean;
             /** Github Enterprise */
             github_enterprise?: boolean | null;
+        };
+        /** DifferingCase */
+        DifferingCase: {
+            /** Case Id */
+            case_id: string;
+            /** Closure Category */
+            closure_category?: string | null;
+            /** Disposition */
+            disposition?: string | null;
         };
         /** DirectiveRequest */
         DirectiveRequest: {
@@ -16050,6 +16086,18 @@ export interface components {
         FromRuleRequest: {
             /** Rule Id */
             rule_id: number;
+        };
+        /** FunctionRecord */
+        FunctionRecord: {
+            current?: components["schemas"]["CurrentModel"] | null;
+            /**
+             * Function
+             * @enum {string}
+             */
+            function: "investigation" | "triage";
+            /** Rows */
+            rows: components["schemas"]["ModelRow"][];
+            unattributed: components["schemas"]["Unattributed"];
         };
         /**
          * GeneralConfig
@@ -17438,6 +17486,32 @@ export interface components {
             /** Routable */
             routable: boolean;
         };
+        /** KindFlags */
+        KindFlags: {
+            /** Flagged */
+            flagged: {
+                [key: string]: number;
+            };
+            /** Kind */
+            kind: string;
+            /** Runs */
+            runs: number;
+        };
+        /** KindSpend */
+        KindSpend: {
+            /** Cost Usd */
+            cost_usd: number;
+            /** Costed */
+            costed: number;
+            /** Kind */
+            kind: string;
+            /** Runs */
+            runs: number;
+            /** Seconds */
+            seconds: number;
+            /** Timed */
+            timed: number;
+        };
         /** LLMProviderCreate */
         LLMProviderCreate: {
             /** Api Key */
@@ -17922,6 +17996,61 @@ export interface components {
             supports_tools: boolean;
             /** Supports Vision */
             supports_vision: boolean;
+        };
+        /** ModelRecord */
+        ModelRecord: {
+            /** As Of */
+            as_of: string;
+            /** Days */
+            days: number;
+            /** Functions */
+            functions: components["schemas"]["FunctionRecord"][];
+        };
+        /** ModelRow */
+        ModelRow: {
+            agreement?: components["schemas"]["Rate"] | null;
+            /** As Of */
+            as_of?: string | null;
+            /** By Kind */
+            by_kind: components["schemas"]["KindSpend"][];
+            /** Cases */
+            cases: number;
+            /** Configured */
+            configured: boolean;
+            /** Cost Per Case */
+            cost_per_case?: number | null;
+            /** Current */
+            current: boolean;
+            false_alarms?: components["schemas"]["Rate"] | null;
+            false_closes?: components["schemas"]["Rate"] | null;
+            /** Flags */
+            flags: components["schemas"]["KindFlags"][];
+            missed?: components["schemas"]["Rate"] | null;
+            /** Model */
+            model: string;
+            /** Provider Id */
+            provider_id: string;
+            /** Provider Name */
+            provider_name: string;
+            /** Provider Type */
+            provider_type: string;
+            replay?: components["schemas"]["ReplayEvidence"] | null;
+            /**
+             * Residency
+             * @enum {string}
+             */
+            residency: "local_by_address" | "your_cloud" | "hosted" | "unknown";
+            /** Runs */
+            runs: number;
+            /** Seconds Per Case */
+            seconds_per_case?: number | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "live" | "replay" | "none";
+            /** Workflows */
+            workflows: components["schemas"]["WorkflowRates"][];
         };
         /** ModelsListResponse */
         ModelsListResponse: {
@@ -19027,6 +19156,19 @@ export interface components {
             /** Min */
             min: number;
         };
+        /** Rate */
+        Rate: {
+            /** Count */
+            count: number;
+            /** High */
+            high?: number | null;
+            /** Low */
+            low?: number | null;
+            /** Of */
+            of: number;
+            /** Rate */
+            rate: number;
+        };
         /**
          * ReadLibraryRequest
          * @description A repo to read (owner/repo, a GitHub link, an https URL, with @ref), or a
@@ -19167,6 +19309,19 @@ export interface components {
             related_case_id: string;
             /** Relationship Type */
             relationship_type: string;
+        };
+        /** ReplayEvidence */
+        ReplayEvidence: {
+            agreement?: components["schemas"]["Rate"] | null;
+            /** Cases */
+            cases: number;
+            /** False Close Cases */
+            false_close_cases: components["schemas"]["DifferingCase"][];
+            false_closes?: components["schemas"]["Rate"] | null;
+            /** Started At */
+            started_at: string;
+            /** Workflows */
+            workflows: components["schemas"]["WorkflowRates"][];
         };
         /** ReplayRequest */
         ReplayRequest: {
@@ -21773,6 +21928,13 @@ export interface components {
             /** Values */
             values: string[];
         };
+        /** Unattributed */
+        Unattributed: {
+            /** Cases */
+            cases: number;
+            /** Runs */
+            runs: number;
+        };
         /** UndoRequest */
         UndoRequest: {
             /**
@@ -22223,6 +22385,13 @@ export interface components {
             purpose: string | null;
             /** Steps */
             steps?: string[];
+        };
+        /** WorkflowRates */
+        WorkflowRates: {
+            agreement?: components["schemas"]["Rate"] | null;
+            false_closes?: components["schemas"]["Rate"] | null;
+            /** Workflow Id */
+            workflow_id: string;
         };
         /** WorkflowReplayTally */
         WorkflowReplayTally: {
@@ -23153,6 +23322,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InvestigationReplayResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_ai_model-record": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelRecord"];
                 };
             };
             /** @description Validation Error */

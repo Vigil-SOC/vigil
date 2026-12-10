@@ -275,6 +275,20 @@ def _amount(value: float, unit: str) -> str:
 def _triage(
     session: Session, start: datetime, end: datetime, cutoff: datetime
 ) -> Measure:
+    judged = triage_judged(session, start, end, cutoff)
+    return Measure(
+        len(judged),
+        sum(missed for missed, _ in judged.values()),
+        sum(false_alarm for _, false_alarm in judged.values()),
+    )
+
+
+def triage_judged(
+    session: Session, start: datetime, end: datetime, cutoff: datetime
+) -> dict[str, tuple[bool, bool]]:
+    """Each person-judged finding whose standing triage verdict was made in the
+    window: whether it was missed, and whether it was a false alarm. The model
+    record (:mod:`core.supervisory.model_record`) counts by this same rule."""
     said = Finding.ai_enrichment["ai_triage"]["result"]["verdict"].astext
     stamp = Finding.ai_enrichment["ai_triage"]["timestamp"].astext
     # Guarded: a stamp that is not an ISO time is left out, not a failed cast.
@@ -301,7 +315,7 @@ def _triage(
             Finding.noise_marked_by_kind,
         ).where(*where)
     )
-    labelled = missed = false_alarms = 0
+    judged: dict[str, tuple[bool, bool]] = {}
     for fid, verdict, marked, kind in rows:
         known = [c for c in closes.get(fid, []) if c.at <= cutoff]
         if marked is not None and _aware(marked) > cutoff:
@@ -309,12 +323,11 @@ def _triage(
         won = determination_of(known, marked, kind)
         if won is None or not won.analyst:
             continue
-        labelled += 1
-        if won.real and verdict in _SAID_NOT_REAL:
-            missed += 1
-        elif not won.real and verdict in _SAID_REAL:
-            false_alarms += 1
-    return Measure(labelled, missed, false_alarms)
+        judged[fid] = (
+            bool(won.real) and verdict in _SAID_NOT_REAL,
+            not won.real and verdict in _SAID_REAL,
+        )
+    return judged
 
 
 def _in_person_closed_case():

@@ -32,7 +32,7 @@ const STATE_WORD: Record<SupervisorStatus['state'], [string, 'good' | 'fair' | n
 const PART_WORD: Record<string, string> = {
   review_threshold: 'review threshold check',
   investigation_limits: 'investigation limits check',
-  run_judge: 'model judge check',
+  model_check: 'model check',
   medic_hold: 'Medic read',
   follow_up: 'follow-up',
 }

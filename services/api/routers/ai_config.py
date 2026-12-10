@@ -8,6 +8,7 @@ Endpoints (registered under /api/ai):
   GET    /models/{model_id}/info — capability + pricing detail for one model
   POST   /investigation-replay  — replay recent person-determined cases
   GET    /investigation-replay  — the latest replay
+  GET    /model-record           — each model's evidence per function (#6060)
 """
 
 from __future__ import annotations
@@ -35,6 +36,8 @@ from core.response.ceiling import investigation_model, judge_after_commit
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.storage.config_service import write_config_audit
 from core.storage.models import AIModelConfig, LLMProviderConfig, User
+from core.supervisory import model_record
+from core.supervisory.model_record import ModelRecord
 from services.api.middleware.auth import get_current_active_user
 
 logger = logging.getLogger(__name__)
@@ -359,6 +362,17 @@ def start_investigation_replay(
 @router.get("/investigation-replay", response_model=InvestigationReplayResponse)
 def get_investigation_replay(db: UnitOfWorkSession):
     return read(db)
+
+
+# ---------------------------------------------------------------------------
+# Model record (#6060). Reads only; works with the supervisory model off.
+# ---------------------------------------------------------------------------
+
+
+@router.get("/model-record", response_model=ModelRecord)
+async def get_model_record():
+    """Each model's evidence for investigation and triage, from reads that exist."""
+    return await model_record.public()
 
 
 # ---------------------------------------------------------------------------

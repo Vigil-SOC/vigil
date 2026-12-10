@@ -3376,6 +3376,21 @@ def get_proof_report(record_id: Optional[str] = None) -> str:
     return _call(read)
 
 
+@tool("Model record", reads=True)
+@requires("platform.read")
+async def get_model_record() -> str:
+    """Each model's evidence for investigation and triage, as AI models shows it
+    and GET /api/ai/model-record returns it: per function, one row per configured
+    model or model with evidence in the last 30 days, with its provider and
+    provider class, the cases, agreement and false closes (investigation) or
+    missed attacks and false alarms (triage) with Wilson bounds, run flags, cost
+    and model time per case, the latest replay, whether the evidence is live or a
+    replay, and what could not be given to one provider and model."""
+    from core.supervisory import model_record
+
+    return await _acall(model_record.public)
+
+
 # Building the report reads the API's process health, which tools/ cannot reach.
 # The API that serves /mcp hands it in at startup.
 _process_health: Any = None
