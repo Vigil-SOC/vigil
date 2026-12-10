@@ -132,6 +132,9 @@ name and not its type.
   counts, outcome or failure reason.
 - **A call refused before Athena starts a query**, by validation or because the
   region cannot be read, returns an error with the region and no query id.
+  Validation refuses any table that is not one of the region's sources by short
+  name or a CTE the query defined before it, so nothing outside the sources or
+  the time range is read.
 - **A query still running when the call ends** keeps running in Athena. The
   agent collects it with the same region and the query id. Only queries this
   server started can be collected.
