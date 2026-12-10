@@ -16,7 +16,7 @@ runtime:
   # Must be positive; the eval's memory is empty, so nothing is recalled.
   recall_limit: 1
 
-# Answered from the case file by eval/estate.ts, never by a real system.
+# Answered from the case file by core/estate.ts (read_case_shell by eval/case-shell.ts), never by a real system.
 tools:
   - id: read_case_shell
     kind: remote

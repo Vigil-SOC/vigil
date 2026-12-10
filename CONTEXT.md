@@ -753,6 +753,18 @@ cause `gateway_budget_refused`. A run a model call did not stop has none. The co
 words each cause and its next step in one table (`clients/web/src/shared/stopCause.ts`).
 _Avoid_: provider error, failure reason (the reason is the provider's own text)
 
+**Use Case Check**:
+Running a shipped **Scenario** on a named model to learn whether a use case works on
+this install. A Scenario (`services/agent/scenarios/<id>.yaml`) is an engine eval case
+(alert and scripted estate, `services/agent/core/estate.ts`) plus its use case, the
+workflow it runs by reference (`workflow:<id>`), the tools that run is offered, and
+`expect`: deterministic predicates over the run's own events, each `must` or `report`.
+The run is in memory (`runInMemory`, shared with Investigation Replay): no live
+**Ledger**, no memory, no approvals, the default budgets. Its outcome is passed (every
+`must` holds), failed, stopped (out of budget or cut off) or not configured (the
+workflow did not resolve, or no model is configured). No model grades it.
+_Avoid_: eval (the engine eval compares engines with a grader), Replay
+
 ### Console (web client)
 
 Vocabulary of `clients/web/src/` — TypeScript, outside `core/`, and here for the
