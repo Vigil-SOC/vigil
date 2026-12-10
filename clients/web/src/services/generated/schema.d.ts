@@ -9211,6 +9211,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/use-case-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Use Case Check
+         * @description The latest use case check, or the one named by ``record``.
+         */
+        get: operations["get_api_use-case-check"];
+        put?: never;
+        /**
+         * Start Use Case Check
+         * @description Start a check on the install's investigation model. 503 with no model, 409 while one runs.
+         */
+        post: operations["post_api_use-case-check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/use-case-check/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Use Case Check Status
+         * @description Whether a check is running, ended with no record (and why), and the latest.
+         */
+        get: operations["get_api_use-case-check_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/users/": {
         parameters: {
             query?: never;
@@ -22013,6 +22057,141 @@ export interface components {
             full_name?: string | null;
             /** Role Id */
             role_id?: string | null;
+        };
+        /** UseCaseChange */
+        UseCaseChange: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "new" | "unchanged" | "changed";
+            /** Prior Outcome */
+            prior_outcome?: ("passed" | "failed" | "stopped" | "not_configured") | null;
+        };
+        /** UseCaseCheck */
+        UseCaseCheck: {
+            /** Actor Id */
+            actor_id?: string | null;
+            /** Actor Name */
+            actor_name?: string | null;
+            compared?: components["schemas"]["UseCaseCompared"] | null;
+            /** Id */
+            id: string;
+            /** Model */
+            model?: string | null;
+            /** Not Run */
+            not_run?: components["schemas"]["UseCaseNotRun"][];
+            /** Provider Type */
+            provider_type?: string | null;
+            /** Recorded At */
+            recorded_at: string;
+            /** Run Id */
+            run_id: string;
+            /** Scenarios */
+            scenarios: components["schemas"]["UseCaseScenario"][];
+            /** Started At */
+            started_at: string;
+            /**
+             * Trigger
+             * @constant
+             */
+            trigger: "use_case_check";
+            /** Vigil Version */
+            vigil_version: string;
+        };
+        /** UseCaseCheckStarted */
+        UseCaseCheckStarted: {
+            /** Model */
+            model: string;
+            /** Provider Type */
+            provider_type: string;
+            /** Run Id */
+            run_id: string;
+            status: components["schemas"]["UseCaseCheckStatus"];
+        };
+        /** UseCaseCheckStatus */
+        UseCaseCheckStatus: {
+            /** Incomplete Reason */
+            incomplete_reason?: string | null;
+            /** Incomplete Since */
+            incomplete_since?: string | null;
+            /** Latest At */
+            latest_at?: string | null;
+            /** Latest Id */
+            latest_id?: string | null;
+            /** Running Since */
+            running_since?: string | null;
+        };
+        /** UseCaseCompared */
+        UseCaseCompared: {
+            /** Id */
+            id: string;
+            /** Model */
+            model?: string | null;
+            /** Provider Type */
+            provider_type?: string | null;
+            /** Recorded At */
+            recorded_at: string;
+        };
+        /** UseCaseExpectation */
+        UseCaseExpectation: {
+            /** Held */
+            held: boolean;
+            /** In */
+            in?: string[] | null;
+            /** Kind */
+            kind: string;
+            /**
+             * Mark
+             * @enum {string}
+             */
+            mark: "must" | "report";
+            /** Saw */
+            saw: string;
+            /** Tool */
+            tool?: string | null;
+            /** Was Held */
+            was_held?: boolean | null;
+            /** With */
+            with?: string[] | null;
+        };
+        /** UseCaseNotRun */
+        UseCaseNotRun: {
+            /** Scenario */
+            scenario?: string | null;
+            /** Use Case */
+            use_case?: string | null;
+        };
+        /** UseCaseScenario */
+        UseCaseScenario: {
+            /**
+             * Calls
+             * @default 0
+             */
+            calls: number;
+            change?: components["schemas"]["UseCaseChange"] | null;
+            /** Cost Usd */
+            cost_usd?: number | null;
+            /** Elapsed Ms */
+            elapsed_ms?: number | null;
+            /** Expectations */
+            expectations?: components["schemas"]["UseCaseExpectation"][];
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "passed" | "failed" | "stopped" | "not_configured";
+            /** Reason */
+            reason?: string | null;
+            /** Scenario */
+            scenario: string;
+            /**
+             * Unpriced
+             * @default false
+             */
+            unpriced: boolean;
+            /** Use Case */
+            use_case: string;
         };
         /**
          * VStrikeAdjacentAsset
@@ -38971,6 +39150,101 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_use-case-check": {
+        parameters: {
+            query?: {
+                record?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UseCaseCheck"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_use-case-check": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UseCaseCheckStarted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_use-case-check_status": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UseCaseCheckStatus"];
                 };
             };
             /** @description Validation Error */
