@@ -2,6 +2,8 @@
 
 import asyncio
 import contextlib
+import hashlib
+import json
 import logging
 import ssl
 import threading
@@ -311,6 +313,8 @@ class PersistentServerSession:
         self.lock = asyncio.Lock()
         # The server's mcp-session-id for the open transport; new on each reconnect.
         self.mcp_session_id: Optional[str] = None
+        # Digest of the saved settings it was started with (MCPClient._settings_digest).
+        self.settings: Optional[str] = None
 
     @property
     def url(self) -> Optional[str]:
@@ -509,6 +513,8 @@ class MCPClient:
         # Servers held back because the install has not set them up (rules not
         # fetched), keyed to the reason. Retried once that clears.
         self.last_setup_required: Dict[str, str] = {}
+        # One settings check-and-restart per server at a time.
+        self._settings_locks: Dict[str, asyncio.Lock] = {}
 
     async def connect_to_server(
         self,
@@ -641,6 +647,8 @@ class MCPClient:
             # what stdio_env builds and nothing else from the backend. Built here
             # so a setting changed since the catalog loaded is picked up.
             server_params = None
+            # Read before the start, so a save racing it is caught next call.
+            settings = await asyncio.to_thread(self._settings_digest, server_name)
             if server.url:
                 url, headers = await asyncio.to_thread(
                     self.mcp_service.remote_target, server
@@ -671,6 +679,7 @@ class MCPClient:
                     if err:
                         self.last_errors[server_name] = err
                     return False
+                self.persistent_sessions[server_name].settings = settings
 
                 # Get tools from the persistent session
                 session = self.persistent_sessions[server_name].session
@@ -754,6 +763,40 @@ class MCPClient:
         self.setup_required(server_name)
         # Looked up at each start: reload_server_configs replaces the entry.
         return runner_env(self.mcp_service.servers[server_name])
+
+    def _settings_digest(self, server_name: str) -> Optional[str]:
+        """Digest of the saved settings a spawned server starts with, or None for
+        a remote entry, whose URL and headers are resolved at each connect."""
+        server = self.mcp_service.servers.get(server_name)
+        if server is None or server.url:
+            return None
+        env = json.dumps(self._runner_env(server_name), sort_keys=True)
+        return hashlib.sha256(env.encode()).hexdigest()
+
+    async def _restart_if_settings_changed(self, server_name: str) -> bool:
+        """Reconnect a live session whose saved settings changed since it started.
+
+        A spawned server reads them from its env, set only at a start: without
+        this, a narrowed setting (Security Lake's Regions Returning Rows, a
+        revoked credential) would not apply to an open session. In the runner
+        the reconnect's PUT restarts the shared server with the new env. False
+        when the session could not be brought to the saved settings.
+        """
+        lock = self._settings_locks.setdefault(server_name, asyncio.Lock())
+        async with lock:
+            session = self.persistent_sessions.get(server_name)
+            if session is None:
+                return True
+            current = await asyncio.to_thread(self._settings_digest, server_name)
+            if current == session.settings:
+                return True
+            logger.info("Settings of %s changed; reconnecting it", server_name)
+            # Not disconnect_from_server: in the runner that stops the server for
+            # every process, where the reconnect's PUT restarts it in place.
+            del self.persistent_sessions[server_name]
+            self.tools_cache.pop(server_name, None)
+            await session.disconnect()
+            return await self.connect_to_server(server_name, persistent=True)
 
     def _missing_credentials_for(self, server) -> List[str]:
         # Resolves through get_secret, so a credential saved via the integration
@@ -958,6 +1001,25 @@ class MCPClient:
                 except Exception:
                     pass
                 return _err
+
+        try:
+            current = await self._restart_if_settings_changed(server_name)
+        except Exception as e:  # noqa: BLE001 - fail closed, never the stale session
+            logger.error("Could not check the settings of %s: %s", server_name, e)
+            current = False
+        if not current:
+            if _mcp_span is not None:
+                _mcp_span.end()
+            return {
+                "error": True,
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"{server_name} could not restart with its saved settings: "
+                        + (self.last_errors.get(server_name) or "connect failed"),
+                    }
+                ],
+            }
 
         persistent_session = self.persistent_sessions[server_name]
 
