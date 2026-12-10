@@ -99,8 +99,10 @@ async def handle_list_tools():
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Elasticsearch query clause as JSON, e.g. "
-                        '{"term": {"user.name": "alice"}}. It is wrapped in a bool '
+                        "description": "Either an Elasticsearch query clause as JSON, "
+                        'e.g. {"term": {"user.name": "alice"}}, or a Lucene query '
+                        'string, e.g. user.name:alice AND event.code:4625 (run as a '
+                        "query_string query, terms ANDed). Either is wrapped in a bool "
                         "query with the @timestamp filter, so pass the clause, not a "
                         "whole request body.",
                     },
@@ -214,9 +216,18 @@ def _json_arg(value):
     return json.loads(value) if isinstance(value, str) else value
 
 
+QUERY_HINT = (
+    'query takes a query-DSL clause as JSON ({"term": {"host.name": "WS-01"}}) '
+    "or a Lucene query string (host.name:WS-01 AND event.code:4625)"
+)
+
+
 def _bad_json(arg: str, exc: json.JSONDecodeError):
     # e.g. "query: Expecting ',' delimiter: line 1 column 42 (char 41)"
-    return result({"error": f"Invalid JSON in {arg}: {exc}"})
+    out = {"error": f"Invalid JSON in {arg}: {exc}"}
+    if arg == "query":
+        out["hint"] = QUERY_HINT
+    return result(out)
 
 
 async def _field_names(svc, args: dict):
@@ -255,8 +266,19 @@ async def _field_names(svc, args: dict):
 async def _search_logs(svc, args: dict):
     if args.get("names_only") is True or args.get("names_only") == "true":
         return await _field_names(svc, args)
+    query = args.get("query", {"match_all": {}})
+    lucene = isinstance(query, str) and query.strip()[:1] not in ("{", "[")
+    if lucene:
+        # Not JSON: a Lucene query string; blank means match_all.
+        text = query.strip()
+        query = (
+            {"query_string": {"query": text, "default_operator": "AND"}}
+            if text
+            else {"match_all": {}}
+        )
+        lucene = bool(text)
     try:
-        query = _json_arg(args.get("query", {"match_all": {}}))
+        query = _json_arg(query)
     except json.JSONDecodeError as exc:
         return _bad_json("query", exc)
     fields = args.get("fields")
@@ -320,7 +342,11 @@ async def _search_logs(svc, args: dict):
     )
     if data is None:
         index = args.get("index") or svc.index_pattern
-        return result(search_failure(svc.last_search_error, index, svc.index_pattern))
+        err = svc.last_search_error
+        out = search_failure(err, index, svc.index_pattern)
+        if lucene and getattr(getattr(err, "response", None), "status_code", 0) == 400:
+            out["hint"] = QUERY_HINT
+        return result(out)
 
     hits = data.get("hits", {})
     out = {
@@ -329,6 +355,8 @@ async def _search_logs(svc, args: dict):
             {"_id": h["_id"], **h.get("_source", {})} for h in hits.get("hits", [])
         ],
     }
+    if lucene:
+        out["query_read_as"] = "query_string"
     if "aggregations" in data:
         out["aggregations"] = data["aggregations"]
     return result(out)
