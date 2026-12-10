@@ -59,20 +59,26 @@ def capabilities(
         return {"bound": [], "unbound": [], "absent": []}
 
 
-# What the run will be charged at, and how confidently. An unpriced model is
-# refused a few calls in, correctly but after the spend, so it is said here.
+# What the run will be charged at, and how confidently: the model the
+# investigation assignment resolves to. An unpriced model is refused a few calls
+# in, correctly but after the spend, so it is said here. With none, the model is
+# None and the source "none": no run starts, so there is nothing to price.
 def pricing() -> Dict[str, Any]:
+    from core.llm import target
     from core.llm.cost.pricing_router import priced_as
-    from core.llm.defaults import DEFAULT_MODEL
     from core.llm.providers.registry import get_registry
 
+    resolved = target.resolve_component("investigation")
+    if resolved is None:
+        return {"model": None, "source": "none"}
+    provider_type, resolved_model = resolved
     try:
-        provider, model = priced_as("bifrost", DEFAULT_MODEL)
+        provider, model = priced_as(provider_type, resolved_model)
         source = get_registry().get_pricing_source(model, provider)
     except Exception as exc:  # noqa: BLE001
-        logger.debug("could not read the rate for the default model: %s", exc)
-        return {"model": DEFAULT_MODEL, "source": "unknown"}
-    return {"model": DEFAULT_MODEL, "source": source}
+        logger.debug("could not read the rate for %s: %s", resolved_model, exc)
+        return {"model": resolved_model, "source": "unknown"}
+    return {"model": resolved_model, "source": source}
 
 
 # What the lead of each engine holds besides its needs, as each plugin.yaml's roles

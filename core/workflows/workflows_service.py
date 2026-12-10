@@ -753,6 +753,16 @@ class WorkflowsService:
                 "error": disabled_message(workflow_id),
                 "disabled": True,
             }
+        # The playbook fetch refuses a run with no model; said here too, before a
+        # run record is left behind, so the starter hears why.
+        from core.llm import target
+
+        if target.resolve_component("investigation") is None:
+            return {
+                "success": False,
+                "error": target.NO_PROVIDER_DETAIL["message"],
+                "no_provider": True,
+            }
         # Caught here as well as in the resolver, so a definition with nothing to
         # run is refused before it leaves a run record behind. The two loops read
         # different sections, so they are empty in different ways.

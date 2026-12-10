@@ -185,7 +185,7 @@ Security keys (WebAuthn) are tied to the hostname the console is reached at: set
 - **Node.js 20+**: runs the agent layer and the frontend. Without Node, neither starts and workflows cannot run.
 - **Git**.
 - **No system Python needed**: `start.sh` provisions the version pinned in `.python-version` with uv, independent of any Python you already have.
-- **An LLM provider** (optional to reach the UI): Anthropic (default), OpenAI, Google Vertex, or Ollama (local, no key). Configure it under **Settings → AI models → Providers & Keys**; see the [Bifrost notes](https://vigilsoc.org/docs/bifrost/). With no provider key, `scripts/local_model.sh` serves a small local model Bifrost can reach and prints the model id to use.
+- **An LLM provider** (optional to reach the UI): a local Ollama model (no key), or a remote provider such as Anthropic, OpenAI or Google Vertex. Vigil names none as the default: until you choose one, chat and runs refuse rather than guess. Configure it under **Settings → AI models → Providers & Keys**; see the [Bifrost notes](https://vigilsoc.org/docs/bifrost/). With no provider key, `scripts/local_model.sh` serves a small local model Bifrost can reach and prints the model id to use.
 
 ### Windows (WSL2)
 
