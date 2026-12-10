@@ -2341,6 +2341,7 @@ def list_detection_rules(
     rule_ids: Annotated[Optional[list[int]], Field(max_length=1000)] = None,
     has_exceptions: bool = False,
     stage: Optional[Literal["shadow", "live", "off"]] = None,
+    import_held: bool = False,
 ) -> str:
     """Every listed rule copy's health, stage and data source, as GET
     /api/detection-rules/rules returns it: a page from ``offset``, narrowed by
@@ -2351,7 +2352,9 @@ def list_detection_rules(
     ``caught`` (its Caught check passed), ``caught_at`` (when that stored result
     was written) and ``stale`` (a pass older than the rollout limits'
     caught_max_days, read on each call): stale is shown beside a pass, not a
-    state or filter."""
+    state or filter. ``import_held`` keeps only copies the import check holds
+    from coverage (``import_result`` pending, flagged or failed; approve one
+    with approve_detection_rule), not a row's ``held``, a person's shadow hold."""
     from core.detections.inventory import catalog
 
     return jdump(
@@ -2365,6 +2368,7 @@ def list_detection_rules(
             rule_ids=rule_ids,
             has_exceptions=has_exceptions,
             stage=stage,
+            import_held=import_held,
         )
     )
 
