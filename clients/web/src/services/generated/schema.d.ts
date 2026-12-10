@@ -3627,17 +3627,7 @@ export interface paths {
          */
         get: operations["get_api_config_claude"];
         put?: never;
-        /**
-         * Set Claude Config
-         * @description Set Claude API configuration.
-         *
-         *     Args:
-         *         config: Claude configuration
-         *
-         *     Returns:
-         *         Success status
-         */
-        post: operations["post_api_config_claude"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -14658,14 +14648,6 @@ export interface components {
         CitedFindings: {
             /** Finding Ids */
             finding_ids?: string[];
-        };
-        /**
-         * ClaudeConfig
-         * @description Claude API configuration.
-         */
-        ClaudeConfig: {
-            /** Api Key */
-            api_key: string;
         };
         /**
          * ClosureCategory
@@ -28690,41 +28672,6 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    post_api_config_claude: {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ClaudeConfig"];
-            };
-        };
         responses: {
             /** @description Successful Response */
             200: {

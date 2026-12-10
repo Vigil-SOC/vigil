@@ -696,8 +696,8 @@ interface WfLimits {
   wall_note?: string | null
   /** set when a phase's agent is turned off: the server will refuse the run. */
   roles_note?: string | null
-  /** exact, zero or unknown — how confidently the model's rate resolved. */
-  pricing?: { model: string; source: string }
+  /** exact, zero or unknown — how confidently the model's rate resolved; none (model null) when no model is configured. */
+  pricing?: { model: string | null; source: string }
 }
 
 /** The ceiling, not an estimate: per-call cost varies several-fold as the transcript
@@ -855,7 +855,16 @@ function HypothesisPreview({
 
 /** An unpriced model cannot be held to a cost ceiling, so the hunt stops a few
  *  calls in. Said here, before the spend, rather than after it. */
-function Unpriced({ pricing }: { pricing?: { model: string; source: string } }) {
+// The server's no_llm_provider_configured message, word for word.
+const NO_PROVIDER = 'No LLM provider is configured. Add one in Settings › AI models, then try again.'
+
+function Unpriced({ pricing, error }: { pricing?: { model: string | null; source: string }; error?: string | null }) {
+  // said once: a refused start already shows the same words above
+  if (pricing?.source === 'none') {
+    return error === NO_PROVIDER ? null : (
+      <div className="text-[12.5px] leading-[1.5]" style={{ color: 'var(--high)' }}>{NO_PROVIDER}</div>
+    )
+  }
   if (pricing === undefined || pricing.source !== 'unknown') return null
   return (
     <div className="text-[12.5px] leading-[1.5]" style={{ color: 'var(--high)' }}>
@@ -1306,7 +1315,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
         {isHuntLike && limits?.roles_note && (
           <div className="text-[12.5px] leading-[1.5]" style={{ color: 'var(--high)' }}>{limits.roles_note}</div>
         )}
-        {isHuntLike && <Unpriced pricing={limits?.pricing} />}
+        {isHuntLike && <Unpriced pricing={limits?.pricing} error={error} />}
         {(isHuntLike || isInvestigate) && (
           <Blindness unbound={limits?.capabilities?.unbound ?? []} investigation={isInvestigate} />
         )}

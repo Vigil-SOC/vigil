@@ -77,7 +77,6 @@ from core.integrations.metrics_endpoint.descriptor import METRICS_ENDPOINT
 from core.integrations.readiness import evaluate, sources_settled
 from core.intent import declared_dir
 from core.intent_report import intent_body
-from core.llm.defaults import DEFAULT_MODEL
 from core.llm.security import MAX_SYSTEM_PROMPT_BYTES
 from core.llm.system_prompt import OPERATOR_INSTRUCTIONS_KEY, validate_system_prompt
 from core.platform.process_health import ProcessHealth
@@ -191,12 +190,6 @@ def _mirror_to_file(filename: str, config_data: Dict[str, Any]) -> None:
             json.dump(config_data, f, indent=2)
     except OSError as e:
         logger.warning(f"Could not mirror {filename} to the State Directory: {e}")
-
-
-class ClaudeConfig(BaseModel):
-    """Claude API configuration."""
-
-    api_key: str
 
 
 class S3Config(BaseModel):
@@ -382,70 +375,6 @@ def get_claude_config():
     except Exception as e:
         logger.error(f"Error getting Claude config: {e}")
         return {"configured": False, "error": INTERNAL_ERROR_DETAIL}
-
-
-@router.post("/claude", dependencies=_PLATFORM_WRITE)
-def set_claude_config(
-    config: ClaudeConfig,
-    current_user: User = Depends(get_current_active_user),
-):
-    """
-    Set Claude API configuration.
-
-    Args:
-        config: Claude configuration
-
-    Returns:
-        Success status
-    """
-    # The key's value never reaches the entry, only that it changed.
-    with _audited(
-        current_user,
-        "llm_provider",
-        "CLAUDE_API_KEY",
-        {"configured": bool(get_secret("CLAUDE_API_KEY"))},
-        {"configured": True, "key_change": "set"},
-    ):
-        # Use standard environment variable name
-        if not set_secret("CLAUDE_API_KEY", config.api_key):
-            raise HTTPException(
-                status_code=500,
-                detail=secret_write_failure_detail("Failed to save API key"),
-            )
-
-    # GH #88: keep the new llm_provider_configs table in sync so the
-    # Settings "AI Config" tab and the legacy endpoint agree on the
-    # Anthropic default. Best-effort — a DB failure here (including the
-    # commit) must NOT block the secret write that already succeeded, so
-    # this runs in its own transaction rather than the request's.
-    try:
-        from core.storage.models import LLMProviderConfig
-        from core.storage.unit_of_work import unit_of_work
-
-        with unit_of_work() as session:
-            row = session.get(LLMProviderConfig, "anthropic-default")
-            if row is None:
-                row = LLMProviderConfig(
-                    provider_id="anthropic-default",
-                    provider_type="anthropic",
-                    name="Anthropic (default)",
-                    api_key_ref="CLAUDE_API_KEY",
-                    default_model=DEFAULT_MODEL,
-                    is_active=True,
-                    is_default=True,
-                    config={},
-                )
-                session.add(row)
-            else:
-                row.api_key_ref = "CLAUDE_API_KEY"
-                row.is_active = True
-    except Exception as sync_err:  # noqa: BLE001
-        logger.warning(
-            "Legacy /config/claude could not sync llm_provider_configs: %s",
-            sync_err,
-        )
-
-    return {"success": True, "message": "API key saved securely"}
 
 
 @router.get("/s3", dependencies=_PLATFORM_READ)

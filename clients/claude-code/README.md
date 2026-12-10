@@ -15,7 +15,7 @@ Claude Code alone can reason about a log you paste into it. It holds no cases, n
 
 ## What it is
 
-A Claude Code plugin, named `vigil-soc`, that works your own Vigil from a Claude Code session. It holds no logic: an MCP entry that points at your Vigil's `/mcp` surface under a credential you minted, and a short skill for each kind of work.
+A Claude Code plugin, named `vigil-soc`, that works your own Vigil from a Claude Code session. It holds no logic: an MCP entry that points at your Vigil's `/mcp` surface under a credential you minted, and short skills, one for each kind of work.
 
 Vigil's kernel does the work. The session starts investigations and hunts, steers them and reads what they conclude, with their citations and declared gaps. Vigil enforces role, the autonomy ceiling and approvals, and records every call on its audit trail under the credential's person, the same as the console.
 
@@ -29,7 +29,18 @@ Vigil's kernel does the work. The session starts investigations and hunts, steer
 | `/vigil-soc:waiting` | What waits on a person, and reject one | `get_run`, `list_approval_actions`, `get_approval_action`, `reject_action` |
 | `/vigil-soc:trail` | The audit trail | `list_audit_entries` |
 | `/vigil-soc:build <description>` | Build a new custom agent or edit a saved one: draft, check, try on a past case, save (an edit is refused if someone saved it since), and route it off | `get_agent_starter`, `get_operator_agent`, `check_agent`, `try_agent`, `get_run`, `get_case`, `save_agent`, `preview_route`, `save_route`, `list_commands` |
-| `/vigil-soc:posture` | What Vigil cannot see and what its reports say: gaps, coverage by layer, the declared site, the Day 1, Production Start and Proof Reports, and which gaps have no proposal; starts a gaps run when asked. Try "what can't we see?" or "what does the latest Proof Report say?" | `get_gaps_report`, `get_detection_coverage`, `get_site_context`, `get_day1_report`, `get_production_report`, `get_proof_report`, `list_detection_proposals`, `start_gaps_run` |
+| `/vigil-soc:posture` | What Vigil cannot see and what its reports say: gaps, coverage by layer, the declared site, the Day 1, Production Start and Proof Reports, and which gaps have no proposal; starts a gaps run when asked. | `get_gaps_report`, `get_detection_coverage`, `get_site_context`, `get_day1_report`, `get_production_report`, `get_proof_report`, `list_detection_proposals`, `start_gaps_run` |
+| `/vigil-soc:ai-agents [agent] [hypothesis]` | The AI agents declared and sighted, which are undeclared, their grants and where they differ from the declaration, and a hunt on one agent's activity | `get_site_context`, `list_workflows`, `create_case`, `start_run`, `get_run` |
+| `/vigil-soc:leads [finding id]` | The insider and decoy leads the operator's rules produce and how their hunts ended, the restricted hunt Vigil proposes for one, and its result for its readers | `insider_leads`, `propose_lead_hunt`, `start_run`, `get_run`, `get_case` |
+
+Example prompts, with no tool named:
+
+- "Which AI agents run on our estate, and which hold grants we never declared?" (`ai-agents`)
+- "Hunt on what svc-copilot did with its mail access this week, on case 1234." (`ai-agents`)
+- "What insider and decoy leads have our rules produced, and how did their hunts end?" (`leads`)
+- "Start the hunt Vigil proposes for finding f-5678 and tell me what it found." (`leads`)
+- "What can't we see?" (`posture`)
+- "What does the latest Proof Report say?" (`posture`)
 
 ## Open the surface and mint a credential
 
