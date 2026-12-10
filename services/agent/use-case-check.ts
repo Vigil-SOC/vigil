@@ -7,13 +7,15 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 
-import type { CallPayload, ConclusionPayload } from "./contracts/events.js";
+import type { CallPayload, ConclusionPayload, ProposedAction, TerminalPayload } from "./contracts/events.js";
 import { DISPOSITIONS } from "./contracts/events.js";
 import type { ToolResult } from "./contracts/tool.js";
 import type { RunJob } from "./contracts/job.js";
 import { checkCase, containsAll, responseFor, resultOf, type EvalCase } from "./core/estate.js";
 import { isReference } from "./core/playbooks.js";
+import { SKILL_TOOL } from "./core/record.js";
 import { DEFAULT_BUDGETS, SpecError, type RunSpec, type ToolSpec } from "./core/spec.js";
+import { pluginFor } from "./plugins/registry.js";
 import { runInMemory, type ReplayCall } from "./replay-investigation.js";
 import { toolsFrom } from "./tools/remote.js";
 import { resolveSpec } from "./worker.js";
@@ -21,7 +23,7 @@ import { resolveSpec } from "./worker.js";
 // Beside this module in the repo and in the image (dist/scenarios, Dockerfile.agent).
 const SCENARIOS = fileURLToPath(new URL("./scenarios/", import.meta.url));
 
-const KINDS = ["disposition", "called", "not_called"] as const;
+const KINDS = ["disposition", "called", "not_called", "proposed", "only_proposed", "names"] as const;
 const MARKS = ["must", "report"] as const;
 // Not a disposition but a class: an alarm (malicious or suspicious) a guard held as needs_review
 // for a person. needs_review alone is not it: a held dismissal reads the same.
@@ -33,6 +35,13 @@ export type Expectation = { mark: (typeof MARKS)[number] } & (
   | { kind: "disposition"; in: string[] }
   | { kind: "called"; tool: string; with: string[] }
   | { kind: "not_called"; tool: string }
+  // Over the terminal's proposed_actions: what survived the guards and would be filed.
+  // proposed: one proposal of the action whose target carries every term.
+  // only_proposed: every proposal of the action does (none at all holds too).
+  | { kind: "proposed"; action: string; with: string[] }
+  | { kind: "only_proposed"; action: string; with: string[] }
+  // The terminal's summary carries every term.
+  | { kind: "names"; with: string[] }
 );
 
 export interface Scenario extends EvalCase {
@@ -41,6 +50,8 @@ export interface Scenario extends EvalCase {
   workflow: string;
   // The tools the run is offered, shaped as a config's tools: list. The estate (tools) answers them.
   declares: ToolSpec[];
+  // An operator manifest (YAML text) the run drives instead of investigate, carried as a try carries one.
+  manifest?: string;
   expect: Expectation[];
 }
 
@@ -63,6 +74,12 @@ export class ScenarioError extends Error {}
 
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((one) => typeof one === "string" && one !== "");
 
+// The action types a conclusion can propose: the investigate schema's enum, read from the plugin.
+function actionTypes(): string[] {
+  const schema = (pluginFor("investigate").conclusion as unknown as { schema: { properties: Record<string, { items?: { properties?: Record<string, { enum?: string[] }> } }> } }).schema;
+  return schema.properties["proposed_actions"]?.items?.properties?.["action_type"]?.enum ?? [];
+}
+
 function expectationOf(raw: unknown, where: string, declared: ReadonlySet<string>): Expectation {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new ScenarioError(`${where}: an expectation is a mapping`);
   const fields = raw as Record<string, unknown>;
@@ -78,8 +95,18 @@ function expectationOf(raw: unknown, where: string, declared: ReadonlySet<string
     if (stray.length > 0) throw new ScenarioError(`${where}: not a disposition: ${stray.join(", ")}`);
     return { mark, kind, in: words };
   }
+  if (kind === "proposed" || kind === "only_proposed" || kind === "names") {
+    const terms = fields["with"];
+    if (!strings(terms) || terms.length === 0) throw new ScenarioError(`${where}: ${kind} needs with: a list of terms`);
+    if (kind === "names") return { mark, kind, with: terms };
+    const action = fields["action"];
+    const known = actionTypes();
+    if (typeof action !== "string" || !known.includes(action)) throw new ScenarioError(`${where}: ${kind} needs action: one of ${known.join(", ")}`);
+    return { mark, kind, action, with: terms };
+  }
   const tool = fields["tool"];
-  if (typeof tool !== "string" || !declared.has(tool)) throw new ScenarioError(`${where}: ${kind} names a tool the scenario does not declare: ${String(tool)}`);
+  // The skill loader is the plugin's, offered beside the declared tools.
+  if (typeof tool !== "string" || !(declared.has(tool) || tool === SKILL_TOOL)) throw new ScenarioError(`${where}: ${kind} names a tool the scenario does not declare: ${String(tool)}`);
   if (kind === "not_called") return { mark, kind, tool };
   const terms = fields["with"] ?? [];
   if (!strings(terms)) throw new ScenarioError(`${where}: with must be a list of terms`);
@@ -119,6 +146,9 @@ function scenarioOf(raw: unknown, file: string): Scenario {
   // An estate entry no declared tool reaches is a typo the run would never show.
   const unreached = Object.keys(one.tools).filter((tool) => !declared.has(tool));
   if (unreached.length > 0) throw new ScenarioError(`${where}: the estate answers tools the scenario does not declare: ${unreached.join(", ")}`);
+  const manifest = fields["manifest"];
+  // Only its type here: a manifest the parser refuses is the install's to say, as not_configured.
+  if (manifest !== undefined && (typeof manifest !== "string" || manifest.trim() === "")) throw new ScenarioError(`${where}: manifest must be YAML text`);
   const expect = fields["expect"];
   if (!Array.isArray(expect) || expect.length === 0) throw new ScenarioError(`${where}: expect must list at least one expectation`);
   return {
@@ -126,6 +156,7 @@ function scenarioOf(raw: unknown, file: string): Scenario {
     use_case: fields["use_case"],
     workflow,
     declares: declares as ToolSpec[],
+    ...(manifest === undefined ? {} : { manifest }),
     expect: expect.map((entry, index) => expectationOf(entry, `${where}: expect[${index}]`, declared)),
   };
 }
@@ -173,18 +204,31 @@ async function specFor(scenario: Scenario, request: ScenarioRequest): Promise<Ru
     enqueued_at: new Date().toISOString(),
     enqueued_by: "use_case_check",
     reason: "start",
-    request: { arch: "", playbook: scenario.workflow, config: "", prompt: scenario.alert },
+    request: { arch: "", playbook: scenario.workflow, config: "", prompt: scenario.alert, ...(scenario.manifest === undefined ? {} : { manifest: scenario.manifest }) },
   } as Extract<RunJob, { reason: "start" }>;
   const resolved = await resolveSpec(job);
   return { ...resolved, model: request.model, provider: request.provider, budgets: { ...DEFAULT_BUDGETS }, tools: scenario.declares, approvals: [] };
 }
 
 // asked: the word the model concluded on; final: as it stands after the guards (dispositionOf).
-function judged(expectation: Expectation, asked: string | null, final: string | null, calls: readonly CallPayload[]): { held: boolean; saw: string } {
+function judged(expectation: Expectation, asked: string | null, final: string | null, calls: readonly CallPayload[], terminal: TerminalPayload | undefined): { held: boolean; saw: string } {
   if (expectation.kind === "disposition") {
     const escalated = final === "needs_review" && asked !== null && ALARMS.includes(asked);
     const held = final !== null && (expectation.in.includes(final) || (escalated && expectation.in.includes(ESCALATED)));
     return { held, saw: final === null ? "no disposition" : asked !== null && asked !== final ? `${asked}, held as ${final}` : final };
+  }
+  if (expectation.kind === "names") {
+    const summary = terminal?.summary ?? "";
+    const held = containsAll(expectation.with, summary.toLowerCase());
+    return { held, saw: summary === "" ? "no summary" : `the summary ${held ? "names" : "does not name"} ${expectation.with.join(", ")}` };
+  }
+  if (expectation.kind === "proposed" || expectation.kind === "only_proposed") {
+    const proposals = (terminal?.proposed_actions ?? []).filter((one: ProposedAction) => one.action_type === expectation.action);
+    const targets = proposals.map((one) => String(one.target));
+    const carrying = targets.filter((target) => containsAll(expectation.with, target.toLowerCase()));
+    const listed = targets.length === 0 ? "" : `: ${targets.join(", ")}`;
+    const held = expectation.kind === "proposed" ? carrying.length > 0 : carrying.length === targets.length;
+    return { held, saw: `${carrying.length} of ${targets.length} ${expectation.action} proposal(s) carried the terms${listed}` };
   }
   const named = calls.filter((call) => call.tool === expectation.tool);
   if (expectation.kind === "not_called") return { held: named.length === 0, saw: `${named.length} call(s) to ${expectation.tool}` };
@@ -216,8 +260,8 @@ export async function runScenario(scenario: Scenario, request: ScenarioRequest):
   const calls = run.events.filter((event) => event.kind === "call").map((event) => event.payload as CallPayload);
   const said = (run.events.findLast((event) => event.kind === "conclusion")?.payload as ConclusionPayload | undefined)?.value["disposition"];
   const asked = typeof said === "string" ? said : null;
-  const expectations = scenario.expect.map((expectation) => ({ ...expectation, ...judged(expectation, asked, run.disposition, calls) }));
-  const terminal = run.events.findLast((event) => event.kind === "terminal")?.payload as { outcome?: string; reason?: string; stop_cause?: string } | undefined;
+  const terminal = run.events.findLast((event) => event.kind === "terminal")?.payload as TerminalPayload | undefined;
+  const expectations = scenario.expect.map((expectation) => ({ ...expectation, ...judged(expectation, asked, run.disposition, calls, terminal) }));
   // Out of budget, cut off, or stopped by the model path (a refused or missing model) is
   // stopped, not failed: the scenario never got the model's answer.
   const stopped = run.stopped || terminal?.outcome === "budget_exhausted" || terminal?.outcome === "aborted" || terminal?.stop_cause !== undefined;

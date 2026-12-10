@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { archFor } from "./plugins/kinds.js";
 import { deniedPark, runAgent, type AgentKinds } from "./core/agent.js";
-import { loadPlugin } from "./plugins/index.js";
+import { loadPlugin, type Plugin } from "./plugins/index.js";
 import { ADDED_SKILLS, carriedSkills, operatorPlugin } from "./plugins/registry.js";
 import { toolsFrom } from "./tools/remote.js";
 import { httpAnswers, journalAnswers, noAnswers, type Answers } from "./core/answers.js";
@@ -47,6 +47,13 @@ import { DirectiveRepository } from "./ledger/directives.js";
 const log = logger("agent.worker");
 
 type StartJob = Extract<RunJob, { reason: "start" }>;
+
+// The plugin a run drives: the operator manifest it carries, else the stock one. Read off
+// the spec, never the request: a resume has none, and the run event holds it.
+export function pluginOf(spec: RunSpec, id: string): Plugin {
+  const carried = spec.sections["operator_manifest"];
+  return carried === undefined ? loadPlugin(id) : { manifest: operatorPlugin(carried, spec.sections["operator_skills"]) };
+}
 
 // The registry is the only resolver, and it runs before the ledger opens: an
 // unregistered run kind fails at startup rather than seven iterations in.
@@ -252,9 +259,7 @@ async function drive(
   // A kind whose plugin the worker drives directly: investigate. The others run their
   // plugin through the wrappers below, which carry what each one reports out.
   if (entry.plugin !== undefined) {
-    // Read off the spec, never the request: a resume has none, and the run event holds it.
-    const carried = spec.sections["operator_manifest"];
-    const { manifest, hooks } = carried === undefined ? loadPlugin(entry.plugin) : { manifest: operatorPlugin(carried, spec.sections["operator_skills"]), hooks: undefined };
+    const { manifest, hooks } = pluginOf(spec, entry.plugin);
     const harness = build(spec, as<AgentKinds>(state), undefined, seed);
     // The plugin's grants, not the arch's: the kernel registers the deployment's
     // tools, the plugin's own and the skill loader, and grants by the plugin's needs.

@@ -17,9 +17,8 @@ import type { State, ToolDispatch } from "./core/seams.js";
 import { DEFAULT_BUDGETS, DEFAULT_RUNTIME, SpecError, type RunSpec } from "./core/spec.js";
 import { InProcessState } from "./core/state.js";
 import { harnessFor } from "./harness.js";
-import { loadPlugin } from "./plugins/index.js";
 import { toolsFrom } from "./tools/remote.js";
-import { specOf } from "./worker.js";
+import { pluginOf, specOf } from "./worker.js";
 
 const NEVER = "the recorded run never made this call";
 
@@ -144,7 +143,8 @@ export interface InMemoryResult {
 }
 
 export async function runInMemory(run: InMemoryRun): Promise<InMemoryResult> {
-  const plugin = loadPlugin("investigate");
+  // An operator manifest the spec carries runs as itself, as the worker runs it.
+  const plugin = pluginOf(run.spec, "investigate");
   const fresh = new InProcessState<AgentKinds>();
   const built = harnessFor(run.spec, fresh, nullMemory);
   const harness = {
