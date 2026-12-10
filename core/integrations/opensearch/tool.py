@@ -88,7 +88,7 @@ async def handle_list_tools():
                         "type": "string",
                         "description": "Either an OpenSearch query clause as JSON, "
                         'e.g. {"term": {"user.name": "alice"}}, or a Lucene query '
-                        'string, e.g. user.name:alice AND event.code:4625 (run as a '
+                        "string, e.g. user.name:alice AND event.code:4625 (run as a "
                         "query_string query, terms ANDed). Either is wrapped in a bool "
                         "query with the @timestamp filter.",
                     },
