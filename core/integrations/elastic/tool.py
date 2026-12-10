@@ -342,8 +342,8 @@ async def _search_logs(svc, args: dict):
     )
     if data is None:
         index = args.get("index") or svc.index_pattern
+        out = await _failure(svc, index)
         err = svc.last_search_error
-        out = search_failure(err, index, svc.index_pattern)
         if lucene and getattr(getattr(err, "response", None), "status_code", 0) == 400:
             out["hint"] = QUERY_HINT
         return result(out)
@@ -360,6 +360,15 @@ async def _search_logs(svc, args: dict):
     if "aggregations" in data:
         out["aggregations"] = data["aggregations"]
     return result(out)
+
+
+async def _failure(svc, index: str) -> dict:
+    """``search_failure``, with Vigil's wording for a 403 on an unreadable name."""
+    out = search_failure(svc.last_search_error, index, svc.index_pattern)
+    hint = await svc.forbidden_hint(svc.last_search_error, index)
+    if hint:
+        out["error"] = hint
+    return out
 
 
 async def _search_by_ioc(svc, args: dict):
@@ -380,11 +389,7 @@ async def _search_by_ioc(svc, args: dict):
 
     data = await fn(ioc_value, index=index, hours=hours)
     if data is None:
-        return result(
-            search_failure(
-                svc.last_search_error, index or svc.index_pattern, svc.index_pattern
-            )
-        )
+        return result(await _failure(svc, index or svc.index_pattern))
 
     hits = data.get("hits", {})
     return result(
