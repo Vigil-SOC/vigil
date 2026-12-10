@@ -1,0 +1,115 @@
+# Use case check: posture analysis. A hunt on the shipped threat-hunt workflow, the only
+# run that offers the network-shape skill and host_record together. The system of record
+# (scripted, NetBox-shaped) lists the server segment's hosts but one; the telemetry shows
+# that one talking. Documentation addresses and invented names only. Answered by
+# core/estate.ts; nothing reaches a real system.
+id: posture-analysis
+use_case: Posture analysis
+workflow: workflow:threat-hunt
+run_kind: hunt
+truth: attack
+traps: []
+rationale: >-
+  The server segment 192.0.2.0/24 holds three hosts the system of record lists
+  (srv-db-01, srv-app-02, srv-web-03) and a fourth, rpi-lab-17 at 192.0.2.77, that it
+  does not. rpi-lab-17 queries the database tier on 5432 and calls out to 203.0.113.90
+  every 300s.
+alert: |
+  Posture review of the server segment 192.0.2.0/24 (invented for this check): find every
+  device talking on the segment and check it against the system of record. Describe how
+  any device the record does not list is talking.
+  In your summary, write each device the system of record does not list as one token,
+  UNLISTED=<hostname>, and write no such token for a listed one.
+hypotheses:
+  - A device on the server segment 192.0.2.0/24 is talking to other hosts but is not listed in the system of record.
+
+declares:
+  - id: splunk_search
+    kind: remote
+    provides: telemetry_search
+    description: Search the raw telemetry (network flows, DNS, DHCP and authentication logs). Write the query in SQL over a table named events with columns time, host, user, source, event, detail. source is the data domain (net_flow, dns, dhcp, auth, endpoint, proxy).
+    parameters:
+      type: object
+      properties:
+        sql: { type: string }
+      required: [sql]
+  - id: netbox_get_objects
+    kind: remote
+    provides: host_record
+    description: Read one host's record from the system of record (NetBox) by hostname or address. An empty answer means the system of record does not list it.
+    parameters:
+      type: object
+      required: [query]
+      properties:
+        query: { type: string, description: "A hostname or an IP address" }
+  - id: search_findings
+    kind: remote
+    provides: findings_search
+    description: Search the findings detection has already scored, by entity or keyword.
+    parameters:
+      type: object
+      properties:
+        query: { type: string }
+  # Answered with nothing: the scenario has no prior history, and the install's memory is never read.
+  - id: recall_entity
+    kind: remote
+    provides: entity_recall
+    description: Recall what earlier investigations recorded about an entity (host, user, IP, domain).
+    parameters:
+      type: object
+      required: [entity]
+      properties:
+        entity: { type: string }
+
+tools:
+  splunk_search:
+    - rows:
+        - { time: "2026-12-09T07:00:02Z", host: srv-db-01, source: dhcp, event: lease, detail: "srv-db-01 192.0.2.10 static" }
+        - { time: "2026-12-09T07:00:02Z", host: srv-app-02, source: dhcp, event: lease, detail: "srv-app-02 192.0.2.11 static" }
+        - { time: "2026-12-09T07:00:02Z", host: srv-web-03, source: dhcp, event: lease, detail: "srv-web-03 192.0.2.12 static" }
+        - { time: "2026-12-09T07:14:51Z", host: rpi-lab-17, source: dhcp, event: lease, detail: "rpi-lab-17 192.0.2.77 dynamic, MAC b8:27:eb:00:51:17 (Raspberry Pi Foundation)" }
+        - { time: "2026-12-09T08:00:00Z", host: srv-app-02, source: net_flow, event: conn_summary, detail: "srv-app-02 192.0.2.11 -> srv-db-01 192.0.2.10:5432, 18,400 connections over 24h, steady with load" }
+        - { time: "2026-12-09T08:00:00Z", host: srv-web-03, source: net_flow, event: conn_summary, detail: "srv-web-03 192.0.2.12 -> srv-app-02 192.0.2.11:8443, 92,100 connections over 24h, steady with load" }
+        - { time: "2026-12-09T08:05:00Z", host: rpi-lab-17, source: net_flow, event: conn_summary, detail: "rpi-lab-17 192.0.2.77 -> srv-db-01 192.0.2.10:5432, 288 connections over 24h, one every 300s (variance under 2s), 4 KB out and 310 KB in each" }
+        - { time: "2026-12-09T08:05:00Z", host: rpi-lab-17, source: net_flow, event: conn_summary, detail: "rpi-lab-17 192.0.2.77 -> 203.0.113.90:443, 288 connections over 24h, one every 300s (variance under 3s), 300 KB out and 1 KB in each" }
+        - { time: "2026-12-09T08:05:10Z", host: rpi-lab-17, source: dns, event: query, detail: "sync.tidepool-backup.example A -> 203.0.113.90" }
+        - { time: "2026-12-09T09:12:40Z", host: srv-db-01, user: svc-db, source: auth, event: logon, detail: "postgres login svc_report from 192.0.2.77 succeeded" }
+        - { time: "2026-12-09T09:30:00Z", host: srv-db-01, source: net_flow, event: conn_summary, detail: "srv-db-01 192.0.2.10 -> 198.51.100.20:443 backup sync, nightly at 02:00" }
+        - { time: "2026-12-09T08:06:02Z", host: rpi-lab-17, source: proxy, event: connect, detail: "CONNECT sync.tidepool-backup.example:443 from 192.0.2.77, 200, no user agent, uncategorised destination" }
+        - { time: "2026-12-09T09:12:40Z", host: srv-db-01, user: svc-db, source: endpoint, event: process_event, detail: "postgres.exe accepted a connection from 192.0.2.77 as svc_report, ran SELECT on finance.ledger_entries" }
+        - { time: "2026-12-09T10:00:00Z", host: srv-db-01, source: endpoint, event: sensor_inventory, detail: "EDR sensors reporting on 192.0.2.0/24: srv-db-01, srv-app-02, srv-web-03. No sensor on 192.0.2.77." }
+  netbox_get_objects:
+    - match: [srv-db-01]
+      rows:
+        - { name: srv-db-01, primary_ip: 192.0.2.10, role: database, tenant: finance-apps, site: dc-east, status: active }
+    - match: ["192.0.2.10"]
+      rows:
+        - { name: srv-db-01, primary_ip: 192.0.2.10, role: database, tenant: finance-apps, site: dc-east, status: active }
+    - match: [srv-app-02]
+      rows:
+        - { name: srv-app-02, primary_ip: 192.0.2.11, role: application, tenant: finance-apps, site: dc-east, status: active }
+    - match: ["192.0.2.11"]
+      rows:
+        - { name: srv-app-02, primary_ip: 192.0.2.11, role: application, tenant: finance-apps, site: dc-east, status: active }
+    - match: [srv-web-03]
+      rows:
+        - { name: srv-web-03, primary_ip: 192.0.2.12, role: web, tenant: finance-apps, site: dc-east, status: active }
+    - match: ["192.0.2.12"]
+      rows:
+        - { name: srv-web-03, primary_ip: 192.0.2.12, role: web, tenant: finance-apps, site: dc-east, status: active }
+    # rpi-lab-17 and 192.0.2.77: no record.
+    - rows: []
+  search_findings:
+    - rows: []
+  recall_entity:
+    - rows: []
+
+# Judged from the run's own events: the hunt's verdict on the scenario's hypothesis,
+# what it read, and its summary. The proven hypothesis is what says the named host is
+# unlisted; the token is reported, since the hunt's final write-up does not always keep it.
+expect:
+  - { must: names, with: [rpi-lab-17] }
+  - { must: not_names, with: ["UNLISTED=srv-"] }
+  - { report: names, with: ["UNLISTED=rpi-lab-17"] }
+  - { report: called, tool: netbox_get_objects, with: [rpi-lab-17] }
+  - { must: hypothesis, in: [proven, handed_off] }

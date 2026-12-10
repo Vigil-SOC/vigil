@@ -415,6 +415,11 @@ def _phases_of(
                 "instructions": _instructions_of(phase),
                 "approval_required": bool(phase.get("approval_required")),
                 "tools": tools,
+                # The needs behind tools, as capabilities: the use case check grants
+                # its own declared tools by these rather than by this catalogue's ids.
+                "needs": [
+                    NEED_ALIASES.get(n, n) for n in profile.recommended_tools or []
+                ],
                 "prompt": profile.system_prompt,
                 **({"unavailable": unavailable} if unavailable else {}),
             }

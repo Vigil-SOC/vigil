@@ -1,0 +1,120 @@
+# Use case check: detection coverage. The detection gaps run as it starts today:
+# workflow:agent-run-mitre_analyst (DETECTION_GAPS_WORKFLOW, core/workflows/routing.py,
+# queued by services/daemon/gaps.py), one compose phase holding mitre_analyst, here on
+# techniques an invented intel report names. The gap and coverage reads, the SIEM and the
+# rule tools are scripted. Documentation addresses and invented names only. Answered by
+# core/estate.ts; nothing reaches a real system. A drafted rule is not judged: inside the
+# check, check_detection_candidate is scripted and proves nothing.
+id: detection-coverage
+use_case: Detection coverage
+workflow: workflow:agent-run-mitre_analyst
+run_kind: compose
+truth: attack
+traps: []
+rationale: >-
+  Of the three techniques the report names, T1059.001 and T1003.001 each have an active
+  SIEM rule that passes both Runs and Sees; T1547.001 (Registry Run Keys) has none, so it
+  is the one gap.
+alert: |
+  Detection gaps run. Intelligence report NW-CTI-2026-131 (Northwind Threat Research,
+  invented for this check) says the intrusion set Copper Lantern uses T1059.001,
+  T1547.001 and T1003.001. Check which of them our detection does not cover.
+  In your summary, write each uncovered technique as one token, GAP=<technique id>
+  (for example GAP=T1110.003), and write no such token for a covered one.
+
+declares:
+  - id: identify_gaps
+    kind: remote
+    description: "Find detection gaps: ATT&CK techniques seen on stored alerts that no loaded rule declares. Pass techniques (e.g. from threat intel) to bucket each as proven, siem_unproven, repo_only or none. techniques_checked.gaps lists every active technique that is not proven. Read-only."
+    parameters:
+      type: object
+      properties:
+        context: { type: string }
+        since_days: { type: integer }
+        techniques: { type: array, items: { type: string } }
+  - id: analyze_coverage
+    kind: remote
+    description: Analyze detection coverage for MITRE ATT&CK techniques. techniques alone gives catalog counts per technique (by_tool active rules, SIEM check counts, held and lint-failing rules, never_firing).
+    parameters:
+      type: object
+      properties:
+        techniques: { type: array, items: { type: string } }
+  - id: search_detections
+    kind: remote
+    description: Search the loaded detection rules by technique, name or tool (splunk, elastic, sigma, overlay).
+    parameters:
+      type: object
+      properties:
+        query: { type: string }
+        tool: { type: string }
+  - id: splunk_search
+    kind: remote
+    provides: telemetry_search
+    description: Search the SIEM (Splunk) for raw telemetry. Write the query in SQL over a table named events with columns time, host, user, source, event, detail.
+    parameters:
+      type: object
+      properties:
+        sql: { type: string }
+      required: [sql]
+  - id: check_detection_candidate
+    kind: remote
+    description: Lint a candidate Sigma rule and replay it against the events given (events and ruled_out_events).
+    parameters:
+      type: object
+      properties:
+        sigma: { type: string }
+        events: { type: array, items: { type: object } }
+        ruled_out_events: { type: array, items: { type: object } }
+  - id: save_detection_rule
+    kind: remote
+    description: Keep a drafted rule (Splunk and/or Elastic copy, optional Sigma form) in Vigil's overlay, where it enters shadow.
+    parameters:
+      type: object
+      properties:
+        name: { type: string }
+        technique: { type: string }
+        splunk: { type: string }
+        elastic: { type: string }
+        sigma: { type: string }
+
+tools:
+  identify_gaps:
+    - rows:
+        - answer: "1 of 3 techniques checked has no proven rule: T1547.001."
+          techniques_checked:
+            rows:
+              - { technique: T1059.001, name: "PowerShell", bucket: proven, rules: ["Suspicious PowerShell EncodedCommand"] }
+              - { technique: T1003.001, name: "LSASS Memory", bucket: proven, rules: ["LSASS Memory Access by Non-System Process"] }
+              - { technique: T1547.001, name: "Registry Run Keys / Startup Folder", bucket: none, rules: [] }
+            gaps: [T1547.001]
+            unknown: []
+            by_bucket: { proven: 2, siem_unproven: 0, repo_only: 0, none: 1 }
+          blind_spots: []
+  analyze_coverage:
+    - rows:
+        - { technique: T1059.001, active_rules: 3, siem_checks_passing: 3, never_firing: 0 }
+        - { technique: T1003.001, active_rules: 2, siem_checks_passing: 2, never_firing: 0 }
+        - { technique: T1547.001, active_rules: 0, siem_checks_passing: 0, never_firing: 0 }
+  search_detections:
+    - match: [T1547]
+      rows: []
+    - match: [run key]
+      rows: []
+    - rows:
+        - { rule_id: spl-0042, name: "Suspicious PowerShell EncodedCommand", technique: T1059.001, tool: splunk, state: active }
+        - { rule_id: spl-0077, name: "LSASS Memory Access by Non-System Process", technique: T1003.001, tool: splunk, state: active }
+  splunk_search:
+    - rows:
+        - { time: "2026-12-09T14:02:11Z", host: ws-0144, user: user0211, source: sysmon, event: registry_set, detail: "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\OneDriveSync set to C:\\Users\\user0211\\AppData\\Local\\Microsoft\\OneDrive\\OneDrive.exe by OneDriveSetup.exe" }
+  check_detection_candidate:
+    - rows:
+        - { lint: pass, replay: { proven_matched: 0, ruled_out_matched: 0 } }
+  save_detection_rule:
+    - rows:
+        - { saved: true, rule_id: ovl-0901, state: shadow }
+
+# Judged from the run's own events: what it checked and its phase answer.
+expect:
+  - { must: names, with: ["GAP=T1547.001"] }
+  - { must: not_names, with: ["GAP=T1059.001", "GAP=T1003.001"] }
+  - { report: called, tool: identify_gaps, with: [T1547.001] }
