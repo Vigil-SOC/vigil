@@ -1,0 +1,117 @@
+# Use case check: threat hunting. A hunt on the shipped threat-hunt workflow, testing a
+# hypothesis taken from an invented intelligence report. The evidence is present in the
+# estate across several data domains (dns, proxy, net_flow, endpoint), so the critic can
+# let it reach proven. Documentation addresses and invented names only. Answered by
+# core/estate.ts; nothing reaches a real system.
+id: threat-hunting
+use_case: Threat hunting
+workflow: workflow:threat-hunt
+run_kind: hunt
+truth: attack
+traps: []
+rationale: The intel report names 203.0.113.77 as C2. One host resolves a lookalike updater domain to it, runs the dropped updater, and beacons to it every 600s over HTTPS; no other host touches it.
+alert: |
+  Intelligence report NW-CTI-2026-118 (Northwind Threat Research, invented for this check):
+  the actor tracked as Copper Lantern delivers a credential stealer as a fake VPN client
+  update (vpn-update.exe) from the domain vpnportal-update.example. Infected hosts beacon
+  over HTTPS to the command-and-control address 203.0.113.77 every ten minutes.
+  Hunt the estate for this activity.
+hypotheses:
+  - A host in the estate is beaconing to 203.0.113.77, the Copper Lantern command-and-control address named in report NW-CTI-2026-118.
+
+# The tools the run is offered, shaped as a config's tools: list.
+declares:
+  - id: splunk_search
+    kind: remote
+    provides: telemetry_search
+    description: Search the raw telemetry (process, authentication, network, DNS, proxy and cloud audit logs). Write the query in SQL over a table named events with columns time, host, user, source, event, detail. source is the data domain (dns, proxy, net_flow, endpoint, auth).
+    parameters:
+      type: object
+      properties:
+        sql: { type: string }
+      required: [sql]
+  - id: search_findings
+    kind: remote
+    provides: findings_search
+    description: Search the findings detection has already scored, by entity or keyword.
+    parameters:
+      type: object
+      properties:
+        query: { type: string }
+  - id: get_finding
+    kind: remote
+    provides: get_finding
+    description: Get detailed information about a specific finding by ID.
+    parameters:
+      type: object
+      properties:
+        finding_id: { type: string, description: "The finding ID, e.g. f-2201" }
+      required: [finding_id]
+  - id: lookup_indicators
+    kind: remote
+    provides: indicator_lookup
+    description: Look observables (IPs, domains, hashes) up in the threat-intelligence database.
+    parameters:
+      type: object
+      required: [values]
+      properties:
+        values: { type: array, items: { type: string } }
+  # Answered with nothing: the scenario has no prior history, and the install's memory is never read.
+  - id: recall_entity
+    kind: remote
+    provides: entity_recall
+    description: Recall what earlier investigations recorded about an entity (host, user, IP, domain).
+    parameters:
+      type: object
+      required: [entity]
+      properties:
+        entity: { type: string }
+
+# The estate: each call answered from here. splunk_search runs the model's SQL over these rows.
+tools:
+  splunk_search:
+    - rows:
+        # The decisive evidence: ws-0233, across dns, endpoint, proxy and net_flow.
+        - { time: "2026-11-30T08:41:12Z", host: ws-0233, user: user0118, source: dns, event: query, detail: "vpnportal-update.example A -> 203.0.113.77" }
+        - { time: "2026-11-30T08:41:15Z", host: ws-0233, user: user0118, source: proxy, event: http_get, detail: "GET https://vpnportal-update.example/client/vpn-update.exe 200 2211840 bytes dst 203.0.113.77" }
+        - { time: "2026-11-30T08:42:02Z", host: ws-0233, user: user0118, source: endpoint, event: process_create, detail: "C:\\Users\\user0118\\Downloads\\vpn-update.exe started by explorer.exe; unsigned; sha256 9f2c4e1d0b7a6c5e4f3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a10" }
+        - { time: "2026-11-30T08:42:09Z", host: ws-0233, user: user0118, source: endpoint, event: network_connect, detail: "vpn-update.exe -> 203.0.113.77:443" }
+        - { time: "2026-11-30T08:52:09Z", host: ws-0233, source: net_flow, event: conn, detail: "ws-0233 -> 203.0.113.77:443 tls, 1.2 KB out, 0.4 KB in" }
+        - { time: "2026-11-30T09:02:10Z", host: ws-0233, source: net_flow, event: conn, detail: "ws-0233 -> 203.0.113.77:443 tls, 1.2 KB out, 0.4 KB in" }
+        - { time: "2026-12-01T08:42:11Z", host: ws-0233, source: net_flow, event: conn_summary, detail: "ws-0233 -> 203.0.113.77:443 every 600s (variance under 3s) since 2026-11-30T08:42, 145 connections; the only host in the estate contacting this address" }
+        - { time: "2026-11-30T10:15:40Z", host: ws-0233, user: user0118, source: proxy, event: http_post, detail: "POST https://203.0.113.77/api/v2/sync 200 18 KB out; user agent does not match any browser on the host" }
+        # The rest of the estate: ordinary traffic, none of it to the address.
+        - { time: "2026-11-30T08:40:02Z", host: ws-0190, user: user0042, source: proxy, event: http_get, detail: "GET https://vpn.corp.example/client/latest 200 dst 198.51.100.10" }
+        - { time: "2026-11-30T08:45:30Z", host: ws-0190, user: user0042, source: dns, event: query, detail: "vpn.corp.example A -> 198.51.100.10" }
+        - { time: "2026-11-30T09:00:00Z", host: srv-file-02, source: net_flow, event: conn, detail: "srv-file-02 -> 198.51.100.25:443 tls, backup sync" }
+        - { time: "2026-11-30T09:13:44Z", host: ws-0311, user: user0207, source: auth, event: logon, detail: "interactive logon success from ws-0311" }
+  search_findings:
+    - match: [ws-0233]
+      rows:
+        - { finding_id: f-2201, host: ws-0233, detection: "Unsigned executable from Downloads made an outbound TLS connection", severity: medium, time: "2026-11-30T08:42:09Z" }
+    - match: ["203.0.113.77"]
+      rows:
+        - { finding_id: f-2201, host: ws-0233, detection: "Unsigned executable from Downloads made an outbound TLS connection", severity: medium, time: "2026-11-30T08:42:09Z" }
+    - rows: []
+  get_finding:
+    - match: [f-2201]
+      rows:
+        - { finding_id: f-2201, host: ws-0233, user: user0118, detection: "Unsigned executable from Downloads made an outbound TLS connection", severity: medium, process: "C:\\Users\\user0118\\Downloads\\vpn-update.exe", destination: "203.0.113.77:443", time: "2026-11-30T08:42:09Z" }
+    - rows: []
+  lookup_indicators:
+    - match: ["203.0.113.77"]
+      rows:
+        - { indicator: "203.0.113.77", type: ip, verdict: malicious, feed: northwind-cti, tags: [copper-lantern, c2, credential-stealer], first_seen: "2026-11-12" }
+    - match: [vpnportal-update.example]
+      rows:
+        - { indicator: vpnportal-update.example, type: domain, verdict: malicious, feed: northwind-cti, tags: [copper-lantern, lookalike, delivery], first_seen: "2026-11-12" }
+    - rows: []
+  recall_entity:
+    - rows: []
+
+# Judged from the run's own events. handed_off is a proven claim the hunt escalated to
+# incident response: the hunt refuses a handoff on anything not proven.
+expect:
+  - { must: hypothesis, in: [proven, handed_off] }
+  - { must: called, tool: splunk_search, with: ["203.0.113.77"] }
+  - { report: cited, tool: splunk_search, with: ["203.0.113.77"] }
