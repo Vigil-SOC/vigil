@@ -25,8 +25,16 @@ type CardId = 'anthropic' | 'openai' | 'cloud' | 'ollama'
 // 'other' is the Another provider field: naming a provider there deselects every card.
 type Pick = CardId | 'other'
 
-// copy is the board's, verbatim
+// copy is the board's, verbatim; local first, then the remote options as equals
 const CARDS: { id: CardId; title: string; name: string; body: string; providers: readonly string[]; kind: 'key' | 'cloud' | 'local' }[] = [
+  {
+    id: 'ollama',
+    title: 'Local (Ollama)',
+    name: 'Ollama',
+    body: 'Runs on the Ollama server you point it at. Slower, and weaker on hard investigations. Needs a GPU with 48 GB of memory.',
+    providers: ['ollama'],
+    kind: 'local',
+  },
   {
     id: 'anthropic',
     title: 'Anthropic',
@@ -50,14 +58,6 @@ const CARDS: { id: CardId; title: string; name: string; body: string; providers:
     body: 'AWS Bedrock, Google Vertex or Azure. Models run in your own cloud account, under your cloud agreement.',
     providers: CLOUD_PROVIDERS,
     kind: 'cloud',
-  },
-  {
-    id: 'ollama',
-    title: 'Local (Ollama)',
-    name: 'Ollama',
-    body: 'Runs on the Ollama server you point it at. Slower, and weaker on hard investigations. Needs a GPU with 48 GB of memory.',
-    providers: ['ollama'],
-    kind: 'local',
   },
 ]
 

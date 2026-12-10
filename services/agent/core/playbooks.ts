@@ -59,6 +59,12 @@ export function httpPlaybooks(options: ResolverOptions): PlaybookResolver {
       throw new Error(`could not resolve ${reference}: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (response.status === 404) throw new SpecError(`no such workflow: ${idOf(reference)}`);
+    // No model configured is the operator's to fix, not a blip to retry: the run
+    // fails once, in the words chat uses.
+    if (response.status === 503) {
+      const detail = ((await response.json().catch(() => null)) as { detail?: { code?: unknown; message?: unknown } } | null)?.detail;
+      if (detail?.code === "no_llm_provider_configured" && typeof detail.message === "string") throw new SpecError(detail.message);
+    }
     if (!response.ok) throw new Error(`could not resolve ${reference}: the endpoint answered ${response.status}`);
     return layersOf(await response.json(), reference);
   };

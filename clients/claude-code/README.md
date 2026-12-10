@@ -15,7 +15,7 @@ Claude Code alone can reason about a log you paste into it. It holds no cases, n
 
 ## What it is
 
-A Claude Code plugin, named `vigil-soc`, that works your own Vigil from a Claude Code session. It holds no logic: an MCP entry that points at your Vigil's `/mcp` surface under a credential you minted, and short skills.
+A Claude Code plugin, named `vigil-soc`, that works your own Vigil from a Claude Code session. It holds no logic: an MCP entry that points at your Vigil's `/mcp` surface under a credential you minted, and short skills, one for each kind of work.
 
 Vigil's kernel does the work. The session starts investigations and hunts, steers them and reads what they conclude, with their citations and declared gaps. Vigil enforces role, the autonomy ceiling and approvals, and records every call on its audit trail under the credential's person, the same as the console.
 
@@ -31,6 +31,15 @@ Vigil's kernel does the work. The session starts investigations and hunts, steer
 | `/vigil-soc:build <description>` | Build a new custom agent or edit a saved one: draft, check, try on a past case, save (an edit is refused if someone saved it since), and route it off | `get_agent_starter`, `get_operator_agent`, `check_agent`, `try_agent`, `get_run`, `get_case`, `save_agent`, `preview_route`, `save_route`, `list_commands` |
 | `/vigil-soc:detections` | Rules by health and stage, a proposal with its replay and checks, a rule library imported at a commit, and the rules the import check holds, approved on request. Try "which rules need attention?", "import two Sigma files from SigmaHQ/sigma" or "approve held rule 412: the tables are there" | `list_detection_rules`, `get_detection_rule`, `list_detection_proposals`, `get_detection_proposal`, `approve_detection_rule`, `read_rule_repo`, `import_rules`, `remove_rule_library`, `dismiss_detection_proposal`, `switch_off_detection_rule` |
 | `/vigil-soc:validate` | What to emulate next, an emulation on listed hosts, an outside engagement and its steps, and what each layer caught along each path. Try "what should we emulate next?", "emulate T1059.001 on lab-a" or "record last week's red team and read the result" | `get_emulate_next`, `start_run`, `list_runs`, `get_run`, `record_engagement`, `import_engagement_steps`, `change_engagement`, `end_engagement`, `get_engagement`, `get_detection_coverage` |
+| `/vigil-soc:ai-agents [agent] [hypothesis]` | The AI agents declared and sighted, which are undeclared, their grants and where they differ from the declaration, and a hunt on one agent's activity | `get_site_context`, `list_workflows`, `create_case`, `start_run`, `get_run` |
+| `/vigil-soc:leads [finding id]` | The insider and decoy leads the operator's rules produce and how their hunts ended, the restricted hunt Vigil proposes for one, and its result for its readers | `insider_leads`, `propose_lead_hunt`, `start_run`, `get_run`, `get_case` |
+
+Example prompts, with no tool named:
+
+- "Which AI agents run on our estate, and which hold grants we never declared?" (`ai-agents`)
+- "Hunt on what svc-copilot did with its mail access this week, on case 1234." (`ai-agents`)
+- "What insider and decoy leads have our rules produced, and how did their hunts end?" (`leads`)
+- "Start the hunt Vigil proposes for finding f-5678 and tell me what it found." (`leads`)
 
 ## Open the surface and mint a credential
 

@@ -2,6 +2,8 @@
 
 ## Upgrade notes (unreleased)
 
+* **security lake:** `security_lake_query` now refuses SQL that reads any table other than this region's sources, by short name, or a CTE the query defines before using it. Another Glue database or table, `information_schema`, a qualified name, `TABLE(...)` or an unquoted identifier with non-ASCII letters is refused before Athena is called, so every table a query reads stays limited to `[start, end)`. A `WINDOW` clause defining more than one window straight after `FROM` is refused too; put a `WHERE` before it. No migration. Nothing to do on Compose, Helm or desktop.
+
 * **agents:** each agent tool's description is now at most 600 characters, and CI fails a longer one (`scripts/check_tool_descriptions.py`, #6036). The full text of `analyze_coverage`, `search_detections`, `identify_gaps`, `save_detection_rule`, `detection_rule_exception` and `detection_metrics` moved unchanged to `core/skills/library/detection-evaluation/references/<tool>.md`; each short description ends with the `read_skill` call that reads it. Tool names and input schemas are unchanged. A custom agent granted these tools without `read_skill` sees only the short description.
 
 * **autonomy:** a run no person started that calls a gated outside tool directly (a custom agent or compose phase granted it) now meets four-eyes, its workflow's priority cap and its step bar, as a proposal of the same act does; it was held only to the act flags. The call is refused with the reason, and under a bar a run with no stored score holds as unknown. A proposal the ceiling released is not gated again when it is carried out. The hourly release cap still counts released proposals only. No migration. Nothing to do on Compose, Helm or desktop.

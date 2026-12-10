@@ -140,12 +140,23 @@ export interface RecalledNote extends RecallProvenance {
   writtenBy: string
 }
 
+/** A verdict on another entity sharing a queried key's declared role and zone (#6037). */
+export interface RecalledPeer extends RecalledVerdict {
+  peerKeys: string[]
+  role: string
+  zone: string
+  count: number
+}
+
 interface RecallView {
   keys: string[]
   notes: RecalledNote[]
   gaps: RecalledGap[]
   sightings: RecalledSighting[]
   verdicts: RecalledVerdict[]
+  peers: RecalledPeer[]
+  /** Why there are no peers: no site declared, or one that could not be read; null otherwise. */
+  peerSite: 'none' | 'unreadable' | null
   unavailable: string | null
 }
 
@@ -593,10 +604,26 @@ function recallOf(raw: unknown): RecallView | null {
     str(r.statement) ? { ...provenanceOf(r), entity: str(r.entity_key), statement: str(r.statement), writtenBy: str(r.written_by) } : null,
   )
   const verdicts = rowsOf(o.verdicts, (r) => (str(r.statement) ? { ...provenanceOf(r), outcome: str(r.outcome), statement: str(r.statement) } : null))
+  // A ledger journaled before peer history has no key: none.
+  const peerSection = o.peers && typeof o.peers === 'object' ? (o.peers as Record<string, unknown>) : {}
+  const peers = rowsOf(peerSection.verdicts, (r) =>
+    str(r.statement)
+      ? {
+          ...provenanceOf(r),
+          outcome: str(r.outcome),
+          statement: str(r.statement),
+          peerKeys: Array.isArray(r.peer_keys) ? r.peer_keys.flatMap((k) => (typeof k === 'string' ? [k] : [])) : [],
+          role: str(r.role),
+          zone: str(r.zone),
+          count: num(r.count) ?? 1,
+        }
+      : null,
+  )
+  const peerSite = peerSection.site === 'none' || peerSection.site === 'unreadable' ? peerSection.site : null
   const unavailable = typeof o.unavailable === 'string' ? o.unavailable : null
   // A journaled empty result is known-to-be-none. An absent payload is not a recall.
   if (unavailable === null && !Array.isArray(o.keys)) return null
-  return { keys, notes, gaps, sightings, verdicts, unavailable }
+  return { keys, notes, gaps, sightings, verdicts, peers, peerSite, unavailable }
 }
 
 function checkpointOf(raw: unknown): OpenCheckpointRow | null {

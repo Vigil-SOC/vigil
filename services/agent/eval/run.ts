@@ -11,7 +11,7 @@ import { estateDispatch, loadCases, type DispatchLike, type EvalCase } from "./e
 import { grade, keywordGrade, type Graded, type GraderClient } from "./grade.js";
 
 // Runs the labelled cases through one engine, a result line per case:
-// npx tsx eval/run.ts --engine <repo root> --label kernel --model anthropic/claude-sonnet-5-5
+// npx tsx eval/run.ts --engine <repo root> --label kernel --model <provider/model>
 
 // The engine loads by path from the checkout named, each case one worker.advance() with tools
 // from the case (estate.ts), no recall and prices.yaml; the model is the gateway's --model.
@@ -28,7 +28,8 @@ const { values: flags } = parseArgs({
   options: {
     engine: { type: "string" },
     label: { type: "string" },
-    model: { type: "string", default: "anthropic/claude-sonnet-5-5" },
+    // No default: the model is the operator's choice, never a vendor's.
+    model: { type: "string" },
     "grader-model": { type: "string" },
     cases: { type: "string", default: join(HERE, "cases") },
     only: { type: "string" },
@@ -41,8 +42,8 @@ const { values: flags } = parseArgs({
   },
 });
 
-if (flags.engine === undefined || flags.label === undefined) {
-  console.error("usage: tsx eval/run.ts --engine <repo root> --label <name> [--model provider/model] [--grader-model provider/model] [--only id,id] [--out file] [--concurrency n] [--dry] [--max-calls n] [--max-cost-usd n] [--max-wall-seconds n]");
+if (flags.engine === undefined || flags.label === undefined || (flags.model === undefined && !flags.dry)) {
+  console.error("usage: tsx eval/run.ts --engine <repo root> --label <name> --model provider/model (unless --dry) [--grader-model provider/model] [--only id,id] [--out file] [--concurrency n] [--dry] [--max-calls n] [--max-cost-usd n] [--max-wall-seconds n]");
   process.exit(2);
 }
 

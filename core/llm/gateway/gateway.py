@@ -16,7 +16,6 @@ from arq.connections import ArqRedis, RedisSettings
 from arq.jobs import DeserializationError, JobStatus
 from arq.worker import JobExecutionFailed
 
-from core.llm.defaults import DEFAULT_MODEL
 from core.llm.security import redact_credentials
 from core.redis_client import arq_redis_settings
 
@@ -88,7 +87,7 @@ class LLMGateway:
     Usage::
 
         gateway = await LLMGateway.create()
-        result = await gateway.submit("Analyze this finding ...")
+        result = await gateway.submit("Analyze this finding ...", model=model)
     """
 
     def __init__(self, redis_pool: ArqRedis):
@@ -134,7 +133,7 @@ class LLMGateway:
         self,
         prompt: str,
         *,
-        model: str = DEFAULT_MODEL,
+        model: str,
         max_tokens: int = 2048,
         temperature: Optional[float] = None,
         timeout: int = 90,

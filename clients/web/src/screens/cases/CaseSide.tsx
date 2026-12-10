@@ -346,6 +346,12 @@ function Known({ fold, hasRun, keys, onWritten }: { fold: RunFold | null; hasRun
       meta: 'Sighting',
     })),
     ...(read?.gaps ?? []).map((g, i) => ({ key: `g${i}`, text: [g.disposition.replace(/_/g, ' '), g.statement].filter(Boolean).join(' — '), meta: 'Gap' })),
+    // Other entities the site declares alike, after this entity's own history.
+    ...(read?.peers ?? []).map((p, i) => ({
+      key: `p${i}`,
+      text: [p.peerKeys.map(entityShown).join(', '), p.outcome, p.statement].filter(Boolean).join(' — '),
+      meta: `Peer · ${p.role} in ${p.zone}${p.count > 1 ? ` · one of ${p.count}` : ''}`,
+    })),
   ]
   const saved = (note: Note) => {
     standing.patch((rows) => [asNote(note), ...rows])
@@ -390,6 +396,7 @@ function Known({ fold, hasRun, keys, onWritten }: { fold: RunFold | null; hasRun
           ))}
         </div>
       )}
+      {read?.peerSite && <p className="muted">{read.peerSite === 'none' ? 'No peer history: no site is declared.' : 'No peer history: the declared site could not be read.'}</p>}
       {standing.error && <p className="muted">Couldn’t load notes: {standing.error}</p>}
       {writeError && <p role="alert" className="text-crit">{writeError}</p>}
       {canWrite && keys.length > 0 && (writing
