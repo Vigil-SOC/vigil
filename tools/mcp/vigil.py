@@ -3312,6 +3312,66 @@ def get_day1_report(record_id: Optional[str] = None) -> str:
     return _call(read)
 
 
+@tool("Production Start Report", reads=True)
+@requires("platform.read")
+def get_production_report(record_id: Optional[str] = None) -> str:
+    """The Production Start Report as the console shows it to you: the latest
+    record, or ``record_id``, with each section you may not read withheld.
+    ``start`` is the declared production start (both times null when unset).
+    ``status`` says whether a run is being written, did not complete, and which
+    record is the latest (``latest_id``)."""
+    from core.reporting import production
+    from core.reporting.production_report_router import ProductionReport
+
+    principal, _ = _person()
+    if principal is None:
+        return jdump({"error": "no person is bound to this call"})
+
+    def read() -> dict:
+        report = production.read_record(principal, record_id)
+        if report is None:
+            return {
+                "error": "No Production Start Report yet.",
+                "status": production.status(),
+            }
+        # The API's model, so the fields match GET /api/production-report.
+        return {
+            "status": production.status(),
+            "start": production.read(),
+            "report": ProductionReport.model_validate(report).model_dump(mode="json"),
+        }
+
+    return _call(read)
+
+
+@tool("Proof Report", reads=True)
+@requires("platform.read")
+def get_proof_report(record_id: Optional[str] = None) -> str:
+    """The Proof Report as the console shows it to you: the latest record, or
+    ``record_id``, with each section you may not read withheld and the pairing,
+    tuning and value sections cut to what you may read. ``status`` says whether
+    a run is being written, did not complete, and which record is the latest."""
+    from fastapi import HTTPException
+
+    from core.reporting import proof
+    from core.reporting.proof_report_router import _report
+
+    principal, _ = _person()
+    if principal is None:
+        return jdump({"error": "no person is bound to this call"})
+
+    def read() -> dict:
+        try:
+            report = _report(principal, record_id)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            return {"error": exc.detail, "status": proof.status()}
+        return {"status": proof.status(), "report": report.model_dump(mode="json")}
+
+    return _call(read)
+
+
 # Building the report reads the API's process health, which tools/ cannot reach.
 # The API that serves /mcp hands it in at startup.
 _process_health: Any = None

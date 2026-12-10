@@ -7,9 +7,14 @@
 # .gitignore drops every .mcp.json, and 1.1.0 through 1.1.3 shipped without it.
 # The entry now lives in plugin.json, and this checks it stays there and stays
 # wired to the two values the plugin asks the operator for.
+#
+# It also checks the README's skill table: one row per skills/*/ directory, and
+# every backticked tool in "Tools it uses" served by tools/mcp/vigil.py (read
+# with ast, not imported), so a skill never names a tool the server lacks.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import sys
@@ -17,12 +22,18 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = ROOT / "clients" / "claude-code" / ".claude-plugin" / "plugin.json"
+CLIENT = ROOT / "clients" / "claude-code"
+MANIFEST = CLIENT / ".claude-plugin" / "plugin.json"
+README = CLIENT / "README.md"
+SKILLS = CLIENT / "skills"
+SERVER_SOURCE = ROOT / "tools" / "mcp" / "vigil.py"
 
 SERVER = "vigil"
 SURFACE = "/mcp"
 REFERENCE = re.compile(r"\$\{user_config\.([A-Za-z_][A-Za-z0-9_]*)\}")
 BEARER = re.compile(r"^Bearer \$\{user_config\.([A-Za-z_][A-Za-z0-9_]*)\}$")
+SKILL_CELL = re.compile(r"^`/vigil-soc:([a-z0-9-]+)[^`]*`$")
+TOOLS_COLUMN = "Tools it uses"
 
 
 def problems(manifest: dict[str, Any]) -> list[str]:
@@ -80,6 +91,64 @@ def problems(manifest: dict[str, Any]) -> list[str]:
     return found
 
 
+def served_tools(source: str) -> set[str]:
+    """Names of the functions in vigil.py decorated with a call to ``tool``."""
+    return {
+        node.name
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and any(
+            isinstance(d, ast.Call)
+            and isinstance(d.func, ast.Name)
+            and d.func.id == "tool"
+            for d in node.decorator_list
+        )
+    }
+
+
+def skill_problems(readme: str, skills: set[str], tools: set[str]) -> list[str]:
+    found: list[str] = []
+    lines = readme.splitlines()
+    start = next(
+        (i for i, r in enumerate(lines) if r.startswith("|") and TOOLS_COLUMN in r),
+        None,
+    )
+    if start is None:
+        return [f"has no skill table with a {TOOLS_COLUMN!r} column"]
+    header = lines[start]
+    # The table ends at the first line that is not a row.
+    end = next(
+        (i for i in range(start, len(lines)) if not lines[i].startswith("|")),
+        len(lines),
+    )
+    cells = [c.strip() for c in header.strip("|").split("|")]
+    column = cells.index(TOOLS_COLUMN)
+    listed: list[str] = []
+    for row in lines[start + 2 : end]:  # past the header and its rule
+        cells = [c.strip() for c in row.strip("|").split("|")]
+        skill = SKILL_CELL.match(cells[0])
+        if skill is None:
+            found.append(f"row {cells[0]!r} does not name a /vigil-soc:<skill>")
+            continue
+        listed.append(skill.group(1))
+        # Only backticked names count: "the same, and `x`" checks x alone.
+        for name in re.findall(
+            r"`([^`]+)`", cells[column] if column < len(cells) else ""
+        ):
+            if name not in tools:
+                found.append(
+                    f"/vigil-soc:{skill.group(1)} names `{name}`, which "
+                    f"{SERVER_SOURCE.relative_to(ROOT)} does not serve"
+                )
+    for name in sorted({n for n in listed if listed.count(n) > 1}):
+        found.append(f"/vigil-soc:{name} has more than one row")
+    for name in sorted(skills - set(listed)):
+        found.append(f"skills/{name}/ has no row in the skill table")
+    for name in sorted(set(listed) - skills):
+        found.append(f"/vigil-soc:{name} has a row but no skills/{name}/ directory")
+    return found
+
+
 def main() -> int:
     try:
         manifest = json.loads(MANIFEST.read_text(encoding="utf8"))
@@ -93,10 +162,26 @@ def main() -> int:
     found = problems(manifest)
     for problem in found:
         print(f"{MANIFEST.relative_to(ROOT)}: {problem}")
-    if found:
+
+    try:
+        tools = served_tools(SERVER_SOURCE.read_text(encoding="utf8"))
+        readme = README.read_text(encoding="utf8")
+    except (OSError, SyntaxError) as error:
+        print(f"cannot read the skill table or the server's tools: {error}")
+        return 1
+    skills = {p.name for p in SKILLS.iterdir() if (p / "SKILL.md").is_file()}
+    listed = skill_problems(readme, skills, tools)
+    for problem in listed:
+        print(f"{README.relative_to(ROOT)}: {problem}")
+
+    if found or listed:
         return 1
     print(
         f"{MANIFEST.relative_to(ROOT)}: the `{SERVER}` MCP server is declared and wired"
+    )
+    print(
+        f"{README.relative_to(ROOT)}: {len(skills)} skills, each with a row, "
+        f"every tool named served by `{SERVER}`"
     )
     return 0
 
