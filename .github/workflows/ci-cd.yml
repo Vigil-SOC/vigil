@@ -72,6 +72,12 @@ jobs:
           pip install -r requirements.lock
           python scripts/check_schema_head.py
 
+      # Each agent tool's description at most 600 characters (#6036): it rides
+      # on every model call of an agent granted it. After the step above, which
+      # installs what importing core.llm.tool_schemas needs.
+      - name: Run tool-description gate
+        run: python scripts/check_tool_descriptions.py
+
       # No comment block over two lines in the agent layer. Advisory for now: #661
       # landed 33 that predate the gate, and they are its author's to rule on.
       - name: Run comment-style gate

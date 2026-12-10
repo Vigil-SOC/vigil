@@ -2,6 +2,8 @@
 
 ## Upgrade notes (unreleased)
 
+* **agents:** each agent tool's description is now at most 600 characters, and CI fails a longer one (`scripts/check_tool_descriptions.py`, #6036). The full text of `analyze_coverage`, `search_detections`, `identify_gaps`, `save_detection_rule`, `detection_rule_exception` and `detection_metrics` moved unchanged to `core/skills/library/detection-evaluation/references/<tool>.md`; each short description ends with the `read_skill` call that reads it. Tool names and input schemas are unchanged. A custom agent granted these tools without `read_skill` sees only the short description.
+
 * **autonomy:** a run no person started that calls a gated outside tool directly (a custom agent or compose phase granted it) now meets four-eyes, its workflow's priority cap and its step bar, as a proposal of the same act does; it was held only to the act flags. The call is refused with the reason, and under a bar a run with no stored score holds as unknown. A proposal the ceiling released is not gated again when it is carried out. The hourly release cap still counts released proposals only. No migration. Nothing to do on Compose, Helm or desktop.
 
 * **backup:** a restore refuses a snapshot whose manifest names a path that leaves the staging directory, by `..` or a symlink, instead of moving files from outside it into Vigil's state locations. No migration. Nothing to do on Compose, Helm or desktop.
