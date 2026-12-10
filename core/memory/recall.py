@@ -37,7 +37,7 @@ the table in ``infra/database/init/27_episodic_read_log.sql``.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import (
     Any,
     Dict,
@@ -54,6 +54,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import ARRAY as PGArray
 from sqlalchemy.orm import Session
 
+from core import site
 from core.agents.attribution import column_present, current_claims
 from core.agents.mcp_tools import MCPFailure
 from core.memory import parallel_hold
@@ -68,6 +69,7 @@ from core.memory.recall_contract import (
     RECALL_KEY_ARGS,
     RECALL_ORDER,
     RECALL_OVERALL_CAP,
+    RECALL_PEER_MAX_AGE_DAYS,
     RECALL_PER_KEY_CAP,
     RECALL_TOOL,
     UNKNOWN_CALLER,
@@ -570,6 +572,135 @@ def attach_sources(session: Session, by_id: Mapping[int, Row]) -> None:
         )
 
 
+# Peer history (#6037): offered verdicts in the age window that name none of the
+# queried keys but name a key of a type some group's role selects. No LIMIT: the
+# per-group counts and the withheld count cover every offered peer verdict.
+# Membership is decided in Python by site.match -- selectors never become SQL.
+_PEER_CANDIDATES = text(f"""
+    SELECT p.*
+    FROM episodic_verdicts AS p
+    WHERE p.concluded_at BETWEEN :peer_from AND :as_of
+      AND NOT (p.subject_entities && CAST(:keys AS text[]))
+      AND EXISTS (
+          SELECT 1 FROM unnest(p.subject_entities) AS s(key)
+          WHERE split_part(s.key, ':', 1) = ANY(CAST(:peer_types AS text[])))
+      AND {_OFFERED.format(alias="p")}{_IMPORTED_HOLD.format(alias="p")}{_RUN_HOLD["verdicts"].format(alias="p")}
+    ORDER BY {_order_by("p")}
+    """).bindparams(
+    bindparam("keys", type_=PGArray(SAText)),
+    bindparam("peer_types", type_=PGArray(SAText)),
+)
+
+
+def _site_row() -> Tuple[str, Dict[str, Any]]:
+    """The applied site, read once per recall, and its condition.
+
+    A revision whose site files were removed declares nothing, and reads as none.
+    """
+    try:
+        row = site.applied_site(strict=True)
+    except site.SiteUnreadable:
+        return "unreadable", {}
+    if site.declared(row) and any((row.get("items") or {}).values()):
+        return "declared", row
+    return "none", {}
+
+
+def _roles_zones(key: str, row: Dict[str, Any]) -> Tuple[set, set]:
+    found = site.match([key], row=row)
+    return (
+        {m["name"] for m in found if m["kind"] == "roles"},
+        {m["name"] for m in found if m["kind"] == "zones"},
+    )
+
+
+def _peers(
+    session: Session, keys: List[str], params: Mapping[str, Any]
+) -> Dict[str, Any]:
+    """Verdicts on other entities sharing a queried key's declared role and zone.
+
+    Outside both caps: per (role, zone) group, the newest verdict of each outcome
+    with the count it stands for; the rest are withheld. Counted after the access
+    filters, so a restricted Case's verdict reaches no count.
+    """
+    condition, row = _site_row()
+    peers: Dict[str, Any] = {
+        "site": condition,
+        "groups": [],
+        "verdicts": [],
+        "withheld": 0,
+    }
+    groups: Dict[Tuple[str, str], None] = {}
+    for key in keys:
+        roles, zones = _roles_zones(key, row)
+        groups.update({(r, z): None for r in sorted(roles) for z in sorted(zones)})
+    if not groups:
+        return peers
+    peers["groups"] = [{"role": r, "zone": z} for r, z in groups]
+
+    # Key types any group's role selects; a cidr selector selects ip keys.
+    wanted = {r for r, _ in groups}
+    types = sorted(
+        {
+            "ip" if sel.startswith("cidr:") else sel.partition(":")[0]
+            for item in (row.get("items") or {}).get("roles") or []
+            if item.get("name") in wanted
+            for sel in item.get("selectors") or []
+        }
+    )
+    queried = set(keys)
+    memo: Dict[str, Tuple[set, set]] = {}
+    chosen: Dict[Tuple[str, str, str], Row] = {}
+    base: Dict[int, Row] = {}
+    for verdict in session.execute(
+        _PEER_CANDIDATES,
+        {
+            **params,
+            "peer_from": params["as_of"] - timedelta(days=RECALL_PEER_MAX_AGE_DAYS),
+            "peer_types": types,
+        },
+    ).mappings():
+        members: Dict[Tuple[str, str], List[str]] = {}
+        for subject in verdict["subject_entities"] or []:
+            if subject in queried:
+                continue
+            if subject not in memo:
+                memo[subject] = _roles_zones(subject, row)
+            roles, zones = memo[subject]
+            for r, z in groups:
+                if r in roles and z in zones:
+                    members.setdefault((r, z), []).append(subject)
+        for (r, z), peer_keys in members.items():
+            slot = (r, z, verdict["outcome"])
+            if slot in chosen:  # newer one already stands for this outcome
+                chosen[slot]["count"] += 1
+                continue
+            vid = int(verdict["id"])
+            if vid not in base:
+                base[vid] = verdict_row(verdict)
+            # Shallow copy: one verdict in two groups shares its sources list.
+            chosen[slot] = {
+                **base[vid],
+                "peer_keys": peer_keys,
+                "role": r,
+                "zone": z,
+                "count": 1,
+            }
+
+    attach_sources(session, base)
+    order = list(groups)
+    rows = sorted(
+        chosen.values(), key=lambda v: order.index((v["role"], v["zone"]))
+    )  # stable: RECALL_ORDER within a group
+    peers["verdicts"] = rows
+    peers["withheld"] = sum(v["count"] - 1 for v in rows)
+    return peers
+
+
+def _empty_peers(condition: str) -> Dict[str, Any]:
+    return {"site": condition, "groups": [], "verdicts": [], "withheld": 0}
+
+
 def _log(
     session: Session,
     result: Mapping[str, Any],
@@ -596,12 +727,34 @@ def _log(
     dropped = dict(result["dropped"])
     if held is not None:
         dropped["held"] = dict(held)
+    peers = result["peers"]
+    # Peers sit outside both caps; their withheld count and groups go under their own key.
+    dropped["peers"] = {
+        "site": peers["site"],
+        "withheld": peers["withheld"],
+        "groups": [
+            {
+                **group,
+                "rows": sum(
+                    1
+                    for v in peers["verdicts"]
+                    if (v["role"], v["zone"]) == (group["role"], group["zone"])
+                ),
+            }
+            for group in peers["groups"]
+        ],
+    }
     params: Dict[str, Any] = {
         "caller_kind": caller_kind,
         "caller_id": caller_id,
         "keys": list(result["keys"]),
         "as_of": as_of,
-        "row_counts": json.dumps({kind: len(result[kind]) for kind in KINDS}),
+        "row_counts": json.dumps(
+            {
+                **{kind: len(result[kind]) for kind in KINDS},
+                "peers": len(peers["verdicts"]),
+            }
+        ),
         "dropped": json.dumps(dropped),
         "ranking": json.dumps(result["ranking"]),
     }
@@ -671,6 +824,7 @@ def recall(
         "notes": [],
         "dropped": empty_dropped(),
         "ranking": recall_ranking(),
+        "peers": None,
     }
 
     held: Optional[Dict[str, int]] = None
@@ -698,11 +852,14 @@ def recall(
                 result["dropped"][kind]["overall_cap"] = spent[kind]
 
             attach_sources(db, {s.id: s.row for s in kept["verdicts"]})
+            result["peers"] = _peers(db, normalised, params)
             if hold is not None:
                 held = {
                     kind: int(db.execute(stmt, params).scalar() or 0)
                     for kind, stmt in _HELD_COUNTS.items()
                 }
+        else:
+            result["peers"] = _empty_peers(_site_row()[0])
 
         _log(
             db,

@@ -37,6 +37,11 @@ Notes are what a person on the team said about an entity, with who wrote it and
 when. They are context to weigh, not evidence this run gathered, and a note
 calling an entity expected is held to the same rule as a benign verdict.
 
+Peer history is what was concluded about *other* entities the operator declared
+alike — the same role in the same zone — and each such line says so. It may change
+what you look at first; it never corroborates and never decides anything about
+this entity.
+
 Memory may change what you look at first. It never changes what counts as having
 found something; you conclude from evidence you gathered yourself. It is
 read-only to you: your conclusions reach memory when the investigation ends, not
