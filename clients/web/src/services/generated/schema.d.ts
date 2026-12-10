@@ -6648,6 +6648,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/kev-hunts/per-day": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Per Day
+         * @description KEV hunts per day. No row is 0, which is off.
+         */
+        get: operations["get_api_kev-hunts_per-day"];
+        /**
+         * Write Per Day
+         * @description Set how many KEV hunts the offer pass may launch in a day.
+         */
+        put: operations["put_api_kev-hunts_per-day"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/kev/download": {
         parameters: {
             query?: never;
@@ -17332,6 +17356,11 @@ export interface components {
             short_name: string;
             /** Source */
             source: string;
+        };
+        /** KevHuntsPerDay */
+        KevHuntsPerDay: {
+            /** Per Day */
+            per_day: number;
         };
         /**
          * KevList
@@ -34222,6 +34251,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KevStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_kev-hunts_per-day": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KevHuntsPerDay"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_kev-hunts_per-day": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KevHuntsPerDay"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KevHuntsPerDay"];
                 };
             };
             /** @description Validation Error */

@@ -185,6 +185,16 @@ class TaskScheduler:
             )
         )
 
+        # Hourly tick; the setting, the daily count and the one queued row pace it.
+        # Its own task: the feed poller returns early without a TAXII feed.
+        self._tasks.append(
+            ScheduledTask(
+                name="kev_hunts",
+                func=self._run_kev_hunts,
+                interval=3600,
+            )
+        )
+
         self._tasks.append(
             ScheduledTask(
                 name="detection_rules_sync",
@@ -509,6 +519,12 @@ class TaskScheduler:
     async def _run_threat_feed_poll(self):
         """Pull every declared TAXII feed's indicators into threat_indicators."""
         return await ThreatFeedPoller().run_once()
+
+    async def _run_kev_hunts(self):
+        """Offer a due KEV hunt to the intake (``services.daemon.kev_hunts``)."""
+        from services.daemon.kev_hunts import run_pass
+
+        await run_pass()
 
     async def _run_detection_rules_sync(self):
         """Run the overlay copies (rollout), record new, changed and removed rules
