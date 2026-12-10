@@ -496,7 +496,14 @@ def _denial(claims: Claims, tool: str, args: Dict[str, Any]) -> Optional[str]:
     """
     permission = required_permission(tool)
     if claims.username:
-        refusal = permission_refusal(permission) if permission else None
+        # An outside tool names no permission of its own; reaching an
+        # integration takes integrations.read, as finding its tools does.
+        from core.response.ceiling import own_tool_names
+
+        needed = permission or (
+            None if tool in own_tool_names() else "integrations.read"
+        )
+        refusal = permission_refusal(needed) if needed else None
         return None if refusal is None else refusal["error"]
     writes = not (permission or "").endswith(".read")
     return unattended_refusal(tool, writes=writes, run_id=claims.run_id, args=args)
