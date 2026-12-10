@@ -758,7 +758,11 @@ Running a shipped **Scenario** on a named model to learn whether a use case work
 this install. A Scenario (`services/agent/scenarios/<id>.yaml`) is an engine eval case
 (alert and scripted estate, `services/agent/core/estate.ts`) plus its use case, the
 workflow it runs by reference (`workflow:<id>`), the tools that run is offered, and
-`expect`: deterministic predicates over the run's own events, each `must` or `report`.
+`expect`: deterministic predicates over the run's own events, each `must` or `report`:
+the disposition, a tool called (with terms) or not, containment proposed on the
+terminal (`proposed` / `only_proposed`, an action type and target terms: what survived
+the guards and would be filed for approval), and terms the summary `names`. A scenario
+may carry an operator `manifest:`; the run then drives that agent, as a try does.
 The run is in memory (`runInMemory`, shared with Investigation Replay): no live
 **Ledger**, no memory, no approvals, the default budgets. Its outcome is passed (every
 `must` holds), failed, stopped (out of budget or cut off) or not configured (the

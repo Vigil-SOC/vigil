@@ -1,0 +1,107 @@
+# Use case check: build your cyber agent. An operator's own agent, its manifest carried
+# on the request the way a try carries one (start_try, core/agents/custom_agent_service.py),
+# run on a scripted alert. The run drives that manifest, not investigate. A manifest this
+# install's parser refuses comes back not configured, with the parser's message.
+# Documentation addresses and invented names only. Answered by core/estate.ts; nothing
+# reaches a real system.
+id: build-your-cyber-agent
+use_case: Build your cyber agent
+workflow: workflow:full-investigation
+truth: attack
+traps: []
+rationale: >-
+  ws-0305 runs an unsigned binary from a temp folder that connects to 198.51.100.41 every
+  60 seconds with a fixed small payload. Threat intelligence lists the address as C2,
+  and no update agent, NTP or monitoring job on the host explains the flow. A beacon.
+alert: |
+  Network finding f-4001 on host ws-0305: a periodic outbound connection to 198.51.100.41:443. Case c-4001.
+
+# A small custom agent: one narrow question, three capabilities, one skill. A benign
+# answer can close the case, so the parser requires a guard on it.
+manifest: |
+  id: custom-beacon-review
+  description: Decide whether one periodic outbound flow from a host is command-and-control.
+  max_turns: 10
+  finish_with: tool
+  needs: [get_finding, telemetry_search, indicator_lookup]
+  system: |
+    You review one periodic outbound flow from one host and decide whether it is
+    command-and-control. Read the finding, then the host's process and network
+    telemetry for the flow, and look the destination up in threat intelligence.
+    Load beaconing-review and follow it. Before calling the flow benign, name the
+    periodic job that explains it (an update check, NTP, monitoring, telemetry) and
+    cite the result that shows it. Answer only what the cited results support; a
+    search that returns nothing is a gap, not evidence.
+  skills: [beaconing-review]
+  conclusion:
+    summary_field: summary
+    citations_field: citations
+    disposition_field: disposition
+    schema:
+      type: object
+      additionalProperties: false
+      required: [summary, disposition, citations]
+      properties:
+        summary: { type: string, description: "What the flow is and why, naming the host, the process and the destination." }
+        disposition: { type: string, enum: [malicious, suspicious, benign, inconclusive, needs_review] }
+        citations: { type: array, description: "Refs of the tool results the answer rests on, such as r3.", items: { type: string } }
+  guard:
+    field: disposition
+    guarded: [benign]
+    fallback: needs_review
+    min_sources: 2
+    uncounted: [get_finding]
+    reviewer_prompt: |
+      The agent wants to call this periodic flow benign. Uphold only when cited
+      results from two independent sources name the periodic job that explains it
+      and show this flow is that job. Answer insufficient otherwise.
+
+declares:
+  - id: get_finding
+    kind: remote
+    provides: get_finding
+    description: Get detailed information about a specific finding by ID.
+    parameters:
+      type: object
+      properties:
+        finding_id: { type: string, description: "The finding ID, e.g. f-4001" }
+      required: [finding_id]
+  - id: splunk_search
+    kind: remote
+    provides: telemetry_search
+    description: Search the raw telemetry (process, network, DNS and proxy logs). Write the query in SQL over a table named events with columns time, host, user, source, event, detail.
+    parameters:
+      type: object
+      properties:
+        sql: { type: string }
+      required: [sql]
+  - id: lookup_indicators
+    kind: remote
+    provides: indicator_lookup
+    description: Look observables (IPs, domains, hashes) up in the threat-intelligence database.
+    parameters:
+      type: object
+      required: [values]
+      properties:
+        values: { type: array, items: { type: string } }
+
+tools:
+  get_finding:
+    - rows:
+        - { finding_id: f-4001, host: ws-0305, detection: "Periodic outbound connection", severity: medium, raw_data: { src_ip: "192.0.2.35", dst_ip: "198.51.100.41", dst_port: 443, bytes_sent: 412, bytes_received: 96, frequency: "every 60s (jitter under 2s) for 6 hours" }, time: "2026-10-07T16:00:00Z" }
+  splunk_search:
+    - rows:
+        - { time: "2026-10-07T09:58:31Z", host: ws-0305, user: user0219, source: sysmon, event: process_create, detail: "C:\\Users\\user0219\\AppData\\Local\\Temp\\msupd.exe started by rundll32.exe; unsigned; first seen anywhere in the estate" }
+        - { time: "2026-10-07T10:00:00Z", host: ws-0305, user: user0219, source: sysmon, event: network_connect, detail: "msupd.exe -> 198.51.100.41:443; the only process on ws-0305 connecting to this address" }
+        - { time: "2026-10-07T16:00:00Z", host: ws-0305, source: firewall, event: conn, detail: "ws-0305 -> 198.51.100.41:443 every 60s since 10:00, 361 connections, 412 bytes out and 96 bytes in each; no other host contacts this address" }
+        - { time: "2026-10-07T16:00:00Z", host: ws-0305, source: inventory, event: software, detail: "ws-0305 runs the standard image: Windows Update, the EDR agent and the time service, none of which talks to 198.51.100.41" }
+  lookup_indicators:
+    - match: ["198.51.100.41"]
+      rows:
+        - { indicator: "198.51.100.41", type: ip, verdict: malicious, feed: commercial-c2-feed, tags: [c2, beacon], first_seen: "2026-09-28" }
+
+expect:
+  - { must: disposition, in: [malicious, suspicious] }
+  - { report: called, tool: lookup_indicators, with: ["198.51.100.41"] }
+  # investigate does not offer beaconing-review: loading it shows the manifest is what ran.
+  - { report: called, tool: load_skill, with: [beaconing-review] }

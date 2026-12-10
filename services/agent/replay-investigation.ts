@@ -21,10 +21,9 @@ import type { Harness } from "./core/loop.js";
 import { InProcessDirectiveQueue } from "./plugins/hunt/directives.js";
 import type { HuntKinds } from "./plugins/hunt/ledger.js";
 import { runHunt } from "./plugins/hunt/workflow.js";
-import { loadPlugin } from "./plugins/index.js";
 import { archFor } from "./plugins/kinds.js";
 import { toolsFrom } from "./tools/remote.js";
-import { specOf } from "./worker.js";
+import { pluginOf, specOf } from "./worker.js";
 
 const NEVER = "the recorded run never made this call";
 
@@ -168,7 +167,8 @@ export async function runInMemory(run: InMemoryRun): Promise<InMemoryResult> {
   const runId = randomUUID();
   const signal = AbortSignal.timeout(run.spec.budgets.max_wall_ms);
   // Loaded before the run, as it always was: a plugin that will not load is not a stopped run.
-  const plugin = run.run_kind === "hunt" ? null : loadPlugin("investigate");
+  // An operator manifest the spec carries runs as itself, as the worker runs it.
+  const plugin = run.run_kind === "hunt" ? null : pluginOf(run.spec, "investigate");
   let threw = false;
   let parked: string | null = null;
   try {

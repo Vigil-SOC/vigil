@@ -1936,6 +1936,7 @@ def health_listing(
     rule_ids: Optional[Iterable[int]] = None,
     has_exceptions: bool = False,
     stage: Optional[str] = None,
+    import_held: bool = False,
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Every listed copy's health, ``RULE_ROWS`` from ``offset``, narrowed to one
@@ -1946,7 +1947,9 @@ def health_listing(
     ``rule_ids`` (the copies a rule-health entry names) before the cap. ``sort``
     is one of SORTS: worst first across every check (the default), most or
     fewest fires, or by name. ``has_exceptions`` lists every copy with an active
-    exception, whatever its health.
+    exception, whatever its health. ``import_held`` keeps only copies the import
+    check holds from coverage (``import_result`` in IMPORT_HELD), not a row's
+    ``held``, which is a person's shadow hold.
 
     The counts cover every copy of ``tool`` (every copy when none); rule_total
     and mapped count each rule once, across every tool. With ``q``,
@@ -1986,6 +1989,7 @@ def health_listing(
         and (stage is None or row["stage"] == stage)
         and (flag is None or flag in _row_flags(row))
         and (not has_exceptions or row.get("exceptions"))
+        and (not import_held or row.get("import_result") in IMPORT_HELD)
     ]
     shown_ids = {row["rule_id"] for row in shown}
     excepted = [
