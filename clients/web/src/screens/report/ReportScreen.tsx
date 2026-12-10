@@ -35,6 +35,7 @@ import { SiteItems } from './SiteItems'
 import { TimeSection } from './TimeSection'
 import { SETTINGS as RAISE_IN_SETTINGS, TrackRecordSection } from './TrackRecordSection'
 import { ValueSection } from './ValueSection'
+import { UseCaseCheckPage } from './UseCaseCheck'
 import { TuningProgressSection } from './TuningProgressSection'
 import { reportStamp } from './stamp'
 import { residencyLabel, type ResidencyClass } from '../../shared/residency'
@@ -1617,7 +1618,13 @@ function Summary({ report, hideNames }: { report: Loaded; hideNames: boolean }) 
   )
 }
 
+// ?kind=check is the use case check (#6050): its own record shape and start.
 export default function ReportScreen() {
+  const [params] = useSearchParams()
+  return params.get('kind') === 'check' ? <UseCaseCheckPage /> : <ReportBody />
+}
+
+function ReportBody() {
   const [params, setParams] = useSearchParams()
   const record = params.get('record')
   // ?kind=proof opens the latest Proof Report. A record link finds its own kind.
@@ -1918,6 +1925,9 @@ export default function ReportScreen() {
                 Proof Report
               </Link>
             )}
+            <Link className="btn no-underline" to="/report?kind=check">
+              Use case check
+            </Link>
             {report && (
               <button type="button" className="btn" onClick={() => window.print()}>
                 Print summary

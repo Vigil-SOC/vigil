@@ -368,3 +368,7 @@
 }
 
 .d1-kev-hosts li { overflow-wrap: anywhere; }
+
+/* Use case check (#6050): the use case's name, and an expectation that did not hold. */
+.d1-row p.d1-uc-name { color: var(--tx0); font-weight: 650; }
+.d1-uc-unheld { color: var(--poor); }

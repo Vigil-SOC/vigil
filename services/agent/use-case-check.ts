@@ -8,22 +8,26 @@ import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 
 import type { CallPayload, ConclusionPayload, ProposedAction, TerminalPayload } from "./contracts/events.js";
-import { DISPOSITIONS } from "./contracts/events.js";
+import { DISPOSITIONS, HYPOTHESIS_STATUSES } from "./contracts/events.js";
 import type { ToolResult } from "./contracts/tool.js";
 import type { RunJob } from "./contracts/job.js";
 import { checkCase, containsAll, responseFor, resultOf, type EvalCase } from "./core/estate.js";
 import { isReference } from "./core/playbooks.js";
 import { SKILL_TOOL } from "./core/record.js";
 import { DEFAULT_BUDGETS, SpecError, type RunSpec, type ToolSpec } from "./core/spec.js";
+import { fold, type HuntEvent, type Projection } from "./plugins/hunt/ledger.js";
+import { OPERATOR_HYPOTHESIS_PROVENANCE } from "./plugins/hunt/opening.js";
 import { pluginFor } from "./plugins/registry.js";
-import { runInMemory, type ReplayCall } from "./replay-investigation.js";
+import { IN_MEMORY_KINDS, runInMemory, type InMemoryKind, type ReplayCall } from "./replay-investigation.js";
 import { toolsFrom } from "./tools/remote.js";
 import { resolveSpec } from "./worker.js";
 
 // Beside this module in the repo and in the image (dist/scenarios, Dockerfile.agent).
 const SCENARIOS = fileURLToPath(new URL("./scenarios/", import.meta.url));
 
-const KINDS = ["disposition", "called", "not_called", "proposed", "only_proposed", "names"] as const;
+const KINDS = ["disposition", "called", "not_called", "proposed", "only_proposed", "names", "hypothesis", "cited"] as const;
+// Read off the hunt's own record, so only a hunt scenario may expect them.
+const HUNT_ONLY: readonly string[] = ["hypothesis", "cited"];
 const MARKS = ["must", "report"] as const;
 // Not a disposition but a class: an alarm (malicious or suspicious) a guard held as needs_review
 // for a person. needs_review alone is not it: a held dismissal reads the same.
@@ -35,6 +39,10 @@ export type Expectation = { mark: (typeof MARKS)[number] } & (
   | { kind: "disposition"; in: string[] }
   | { kind: "called"; tool: string; with: string[] }
   | { kind: "not_called"; tool: string }
+  // The verdict on the scenario's own hypotheses (not the seeded benign one), as the hunt folds it.
+  | { kind: "hypothesis"; in: string[] }
+  // A piece of the hunt's evidence names, as where it was read, an answered call to tool carrying the terms.
+  | { kind: "cited"; tool: string; with: string[] }
   // Over the terminal's proposed_actions: what survived the guards and would be filed.
   // proposed: one proposal of the action whose target carries every term.
   // only_proposed: every proposal of the action does (none at all holds too).
@@ -48,6 +56,11 @@ export interface Scenario extends EvalCase {
   use_case: string;
   // workflow:<id>, resolved as any run's playbook is.
   workflow: string;
+  // The kind the workflow runs as; investigate when the file names none. Checked against
+  // the workflow when it resolves, so neither runs as the other.
+  run_kind: InMemoryKind;
+  // A hunt's: what it is out to test, put up as the caller's own claims. Empty for investigate.
+  hypotheses: string[];
   // The tools the run is offered, shaped as a config's tools: list. The estate (tools) answers them.
   declares: ToolSpec[];
   // An operator manifest (YAML text) the run drives instead of investigate, carried as a try carries one.
@@ -80,7 +93,7 @@ function actionTypes(): string[] {
   return schema.properties["proposed_actions"]?.items?.properties?.["action_type"]?.enum ?? [];
 }
 
-function expectationOf(raw: unknown, where: string, declared: ReadonlySet<string>): Expectation {
+function expectationOf(raw: unknown, where: string, declared: ReadonlySet<string>, runKind: InMemoryKind): Expectation {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new ScenarioError(`${where}: an expectation is a mapping`);
   const fields = raw as Record<string, unknown>;
   const marks = MARKS.filter((mark) => mark in fields);
@@ -88,6 +101,14 @@ function expectationOf(raw: unknown, where: string, declared: ReadonlySet<string
   const mark = marks[0]!;
   const kind = fields[mark] as (typeof KINDS)[number];
   if (!(KINDS as readonly unknown[]).includes(kind)) throw new ScenarioError(`${where}: unknown expectation kind ${String(kind)}; expected one of ${KINDS.join(", ")}`);
+  if (HUNT_ONLY.includes(kind) && runKind !== "hunt") throw new ScenarioError(`${where}: ${kind} is judged off a hunt's record; this scenario runs as ${runKind}`);
+  if (kind === "hypothesis") {
+    const words = fields["in"];
+    if (!strings(words) || words.length === 0) throw new ScenarioError(`${where}: hypothesis needs in: a list of hypothesis statuses`);
+    const stray = words.filter((word) => !(HYPOTHESIS_STATUSES as readonly string[]).includes(word));
+    if (stray.length > 0) throw new ScenarioError(`${where}: not a hypothesis status: ${stray.join(", ")}; expected any of ${HYPOTHESIS_STATUSES.join(", ")}`);
+    return { mark, kind, in: words };
+  }
   if (kind === "disposition") {
     const words = fields["in"];
     if (!strings(words) || words.length === 0) throw new ScenarioError(`${where}: disposition needs in: a list of dispositions`);
@@ -110,7 +131,7 @@ function expectationOf(raw: unknown, where: string, declared: ReadonlySet<string
   if (kind === "not_called") return { mark, kind, tool };
   const terms = fields["with"] ?? [];
   if (!strings(terms)) throw new ScenarioError(`${where}: with must be a list of terms`);
-  return { mark, kind, tool, with: terms };
+  return { mark, kind, tool, with: terms } as Expectation;
 }
 
 function scenarioOf(raw: unknown, file: string): Scenario {
@@ -146,18 +167,29 @@ function scenarioOf(raw: unknown, file: string): Scenario {
   // An estate entry no declared tool reaches is a typo the run would never show.
   const unreached = Object.keys(one.tools).filter((tool) => !declared.has(tool));
   if (unreached.length > 0) throw new ScenarioError(`${where}: the estate answers tools the scenario does not declare: ${unreached.join(", ")}`);
+  const runKind = (fields["run_kind"] ?? "investigate") as InMemoryKind;
+  if (!(IN_MEMORY_KINDS as readonly unknown[]).includes(runKind)) throw new ScenarioError(`${where}: run_kind must be one of ${IN_MEMORY_KINDS.join(", ")}`);
+  const hypotheses = fields["hypotheses"] ?? [];
+  if (!strings(hypotheses)) throw new ScenarioError(`${where}: hypotheses must be a list of statements`);
+  // A hunt is refused without one, as threat-hunt refuses a run that states none.
+  if (runKind === "hunt" && hypotheses.length === 0) throw new ScenarioError(`${where}: a hunt scenario states the hypothesis it tests`);
+  if (runKind !== "hunt" && hypotheses.length > 0) throw new ScenarioError(`${where}: hypotheses are a hunt's; this scenario runs as ${runKind}`);
   const manifest = fields["manifest"];
   // Only its type here: a manifest the parser refuses is the install's to say, as not_configured.
   if (manifest !== undefined && (typeof manifest !== "string" || manifest.trim() === "")) throw new ScenarioError(`${where}: manifest must be YAML text`);
+  // A manifest stands in for investigate; a hunt runs its own plugin and would never drive it.
+  if (manifest !== undefined && runKind === "hunt") throw new ScenarioError(`${where}: a manifest stands in for investigate; this scenario runs as hunt`);
   const expect = fields["expect"];
   if (!Array.isArray(expect) || expect.length === 0) throw new ScenarioError(`${where}: expect must list at least one expectation`);
   return {
     ...one,
     use_case: fields["use_case"],
     workflow,
+    run_kind: runKind,
+    hypotheses,
     declares: declares as ToolSpec[],
     ...(manifest === undefined ? {} : { manifest }),
-    expect: expect.map((entry, index) => expectationOf(entry, `${where}: expect[${index}]`, declared)),
+    expect: expect.map((entry, index) => expectationOf(entry, `${where}: expect[${index}]`, declared, runKind)),
   };
 }
 
@@ -194,24 +226,60 @@ export function scenarioRequest(value: unknown): ScenarioRequest {
   return { provider: text("provider"), model: text("model") };
 }
 
-// The workflow as a run would resolve it, then pointed at the model under test, offered
-// only the scenario's tools, gated on nothing and held to the default budgets.
+// The workflow as a run of the scenario's kind would resolve it, then pointed at the model
+// under test, offered only the scenario's tools and gated on nothing. An investigate run
+// is held to the default budgets; a hunt keeps the budgets its workflow resolves to.
 async function specFor(scenario: Scenario, request: ScenarioRequest): Promise<RunSpec> {
   const job = {
     schema_version: 1,
     run_id: "use-case-check",
-    run_kind: "investigate",
+    run_kind: scenario.run_kind,
     enqueued_at: new Date().toISOString(),
     enqueued_by: "use_case_check",
     reason: "start",
-    request: { arch: "", playbook: scenario.workflow, config: "", prompt: scenario.alert, ...(scenario.manifest === undefined ? {} : { manifest: scenario.manifest }) },
+    request: {
+      arch: "",
+      playbook: scenario.workflow,
+      config: "",
+      prompt: scenario.alert,
+      ...(scenario.hypotheses.length === 0 ? {} : { hypotheses: scenario.hypotheses }),
+      ...(scenario.manifest === undefined ? {} : { manifest: scenario.manifest }),
+    },
   } as Extract<RunJob, { reason: "start" }>;
+  // A hunt workflow resolved as investigate is refused by resolveSpec (its hypotheses are
+  // no investigate section). The other way round parses, so a hunt checks it got a hunt's
+  // config: only the hunt resolver writes hypothesis_loop.
   const resolved = await resolveSpec(job);
-  return { ...resolved, model: request.model, provider: request.provider, budgets: { ...DEFAULT_BUDGETS }, tools: scenario.declares, approvals: [] };
+  if (scenario.run_kind === "hunt" && !("hypothesis_loop" in resolved.sections)) {
+    throw new ScenarioError(`${scenario.id}: ${scenario.workflow} is not a hunt workflow, but the scenario runs as hunt`);
+  }
+  const budgets = scenario.run_kind === "hunt" ? resolved.budgets : { ...DEFAULT_BUDGETS };
+  return { ...resolved, model: request.model, provider: request.provider, budgets, tools: scenario.declares, approvals: [] };
+}
+
+function foldOf(events: readonly { kind: string }[]): Projection | null {
+  try {
+    return fold(events as readonly HuntEvent[]);
+  } catch {
+    // No run event: the hunt never opened, so there is no record to read.
+    return null;
+  }
 }
 
 // asked: the word the model concluded on; final: as it stands after the guards (dispositionOf).
-function judged(expectation: Expectation, asked: string | null, final: string | null, calls: readonly CallPayload[], terminal: TerminalPayload | undefined): { held: boolean; saw: string } {
+function judged(expectation: Expectation, asked: string | null, final: string | null, calls: readonly CallPayload[], terminal: TerminalPayload | undefined, hunt: Projection | null): { held: boolean; saw: string } {
+  if (expectation.kind === "hypothesis") {
+    const stated = [...(hunt?.hypotheses.values() ?? [])].filter((one) => one.provenance === OPERATOR_HYPOTHESIS_PROVENANCE);
+    if (stated.length === 0) return { held: false, saw: "the scenario's hypothesis is not on the hunt's board" };
+    return { held: stated.every((one) => expectation.in.includes(one.status)), saw: stated.map((one) => one.status).join(", ") };
+  }
+  if (expectation.kind === "cited") {
+    const byRef = new Map(calls.map((call) => [call.ref, call]));
+    const cited = [...(hunt?.evidence.values() ?? [])].flatMap((record) => (record.read_ref !== undefined ? [record.read_ref] : (record.call_refs ?? [])));
+    const named = [...new Set(cited)].map((ref) => byRef.get(ref)).filter((call) => call?.tool === expectation.tool && call.ok) as CallPayload[];
+    const matching = named.filter((call) => containsAll(expectation.with, call.arguments.toLowerCase()));
+    return { held: matching.length > 0, saw: `${matching.length} of ${named.length} cited call(s) to ${expectation.tool} carried the terms` };
+  }
   if (expectation.kind === "disposition") {
     const escalated = final === "needs_review" && asked !== null && ALARMS.includes(asked);
     const held = final !== null && (expectation.in.includes(final) || (escalated && expectation.in.includes(ESCALATED)));
@@ -256,18 +324,20 @@ export async function runScenario(scenario: Scenario, request: ScenarioRequest):
         tool.local ? inner.invoke(tool, args, ...rest) : Promise.resolve(resultOf(responseFor(scenario, tool.id, args), tool.id) as ToolResult),
     }),
     started_by: "use_case_check",
+    run_kind: scenario.run_kind,
   });
   const calls = run.events.filter((event) => event.kind === "call").map((event) => event.payload as CallPayload);
   const said = (run.events.findLast((event) => event.kind === "conclusion")?.payload as ConclusionPayload | undefined)?.value["disposition"];
   const asked = typeof said === "string" ? said : null;
+  const hunt = scenario.run_kind === "hunt" ? foldOf(run.events) : null;
   const terminal = run.events.findLast((event) => event.kind === "terminal")?.payload as TerminalPayload | undefined;
-  const expectations = scenario.expect.map((expectation) => ({ ...expectation, ...judged(expectation, asked, run.disposition, calls, terminal) }));
+  const expectations = scenario.expect.map((expectation) => ({ ...expectation, ...judged(expectation, asked, run.disposition, calls, terminal, hunt) }));
   // Out of budget, cut off, or stopped by the model path (a refused or missing model) is
   // stopped, not failed: the scenario never got the model's answer.
-  const stopped = run.stopped || terminal?.outcome === "budget_exhausted" || terminal?.outcome === "aborted" || terminal?.stop_cause !== undefined;
+  const stopped = run.stopped || run.parked !== null || terminal?.outcome === "budget_exhausted" || terminal?.outcome === "aborted" || terminal?.stop_cause !== undefined;
   const unheld = expectations.filter((one) => one.mark === "must" && !one.held);
   const outcome: Outcome = stopped ? "stopped" : unheld.length > 0 ? "failed" : "passed";
   const cause = terminal?.stop_cause === undefined ? "" : `${terminal.stop_cause}: `;
-  const reason = stopped ? `${cause}${terminal?.reason ?? "the run was cut off"}` : unheld.length > 0 ? `${unheld.length} must expectation(s) did not hold` : null;
+  const reason = stopped ? (run.parked !== null ? `parked: ${run.parked}` : `${cause}${terminal?.reason ?? "the run was cut off"}`) : unheld.length > 0 ? `${unheld.length} must expectation(s) did not hold` : null;
   return { ...base, outcome, reason, expectations, elapsed_ms: Date.now() - started, cost_usd: run.cost_usd, calls: run.calls };
 }

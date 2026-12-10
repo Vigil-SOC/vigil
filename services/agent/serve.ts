@@ -557,7 +557,14 @@ async function checkScenario(req: IncomingMessage, res: ServerResponse, id: stri
   if (loaded === null) return;
   const scenario = loaded.find((one) => one.id === id);
   if (scenario === undefined) return refuse(res, 404, `no such scenario: ${id}`);
-  const result = await runScenario(scenario, request);
+  let result: Awaited<ReturnType<typeof runScenario>>;
+  try {
+    result = await runScenario(scenario, request);
+  } catch (error) {
+    // A scenario whose run kind its workflow does not run as: the harness's, like a bad file.
+    if (!(error instanceof ScenarioError)) throw error;
+    return fail(res, 500, "scenarios", id, error);
+  }
   res.writeHead(200, { "content-type": "application/json" });
   res.end(JSON.stringify(result));
 }

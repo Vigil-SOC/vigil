@@ -999,6 +999,14 @@ export const proofReportApi = {
   run: () => api.post<Schema<'ProofReport'>>('/proof-report'),
 }
 
+// Use case check (#6050): the start returns at once; the status line says when it is written.
+export const useCaseCheckApi = {
+  status: () => api.get<Schema<'UseCaseCheckStatus'>>('/use-case-check/status'),
+  get: (record?: string) =>
+    api.get<Schema<'UseCaseCheck'>>('/use-case-check', { params: record ? { record } : {} }),
+  start: () => api.post<Schema<'UseCaseCheckStarted'>>('/use-case-check'),
+}
+
 export const day1Api = {
   status: () => api.get<Schema<'Day1Status'>>('/day1-report/status'),
   get: (record?: string) =>
