@@ -19,6 +19,7 @@ import { chatEvents, sse } from "./plugins/chat/sse.js";
 import { runChat, type Turn } from "./plugins/chat/workflow.js";
 import { harnessFor, internalToken, previousInternalToken, type HarnessFactory } from "./harness.js";
 import { replayRecordedRun, replayRequest } from "./replay-investigation.js";
+import { loadScenarios, runScenario, ScenarioError, scenarioRequest } from "./use-case-check.js";
 import { guardChanges, operatorPlugin, pluginFor } from "./plugins/registry.js";
 import type { ProjectionOptions } from "./plugins/hunt/projection.js";
 import { narrateRun } from "./plugins/hunt/workflow.js";
@@ -63,6 +64,10 @@ const CALL = /^\/runs\/([0-9a-fA-F-]{36})\/calls\/(r\d+)$/;
 // GET /runs/<id>/frames/<seq>[?ledger=<id>]: what the model was given on one frame, in labelled
 // parts. The ledger is the run's own or one of its child ledgers; anything else is a 404.
 const FRAME = /^\/runs\/([0-9a-fA-F-]{36})\/frames\/(\d+)$/;
+// GET /scenarios -- the use case check's shipped scenarios. POST /scenarios/<id>/run
+// {provider, model} -- one run in memory, judged from its own events (use-case-check.ts).
+const SCENARIOS = "/scenarios";
+const SCENARIO_RUN = /^\/scenarios\/([a-z0-9-]+)\/run$/;
 // A conversation is prose and a config, not an upload. Anything larger is a
 // mistake or an attack, and either way it is refused before it is parsed.
 const MAX_BODY = 1_000_000;
@@ -522,6 +527,41 @@ async function checkManifest(req: IncomingMessage, res: ServerResponse): Promise
   }
 }
 
+// A scenario file that will not load is the harness's failure, not the caller's: 500, by name.
+function scenarios(res: ServerResponse): ReturnType<typeof loadScenarios> | null {
+  try {
+    return loadScenarios();
+  } catch (error) {
+    if (!(error instanceof ScenarioError)) throw error;
+    fail(res, 500, "scenarios", "", error);
+    return null;
+  }
+}
+
+function listScenarios(res: ServerResponse): void {
+  const loaded = scenarios(res);
+  if (loaded === null) return;
+  res.writeHead(200, { "content-type": "application/json" });
+  res.end(JSON.stringify({ scenarios: loaded.map((one) => ({ id: one.id, use_case: one.use_case, workflow: one.workflow, expect: one.expect })) }));
+}
+
+async function checkScenario(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> {
+  let request: ReturnType<typeof scenarioRequest>;
+  try {
+    request = scenarioRequest(JSON.parse(await body(req)));
+  } catch (error) {
+    if (error instanceof SpecError || error instanceof SyntaxError) return refuse(res, 422, error.message);
+    throw error;
+  }
+  const loaded = scenarios(res);
+  if (loaded === null) return;
+  const scenario = loaded.find((one) => one.id === id);
+  if (scenario === undefined) return refuse(res, 404, `no such scenario: ${id}`);
+  const result = await runScenario(scenario, request);
+  res.writeHead(200, { "content-type": "application/json" });
+  res.end(JSON.stringify(result));
+}
+
 export type VerifyRun = (runId: string) => Promise<VerifyResult>;
 
 export function chatServer(state: State, ready: Ready, build: HarnessFactory = harnessFor, verify?: VerifyRun): Server {
@@ -585,6 +625,10 @@ export function chatServer(state: State, ready: Ready, build: HarnessFactory = h
         }
         return;
       }
+
+      if (req.method === "GET" && parsed.pathname === SCENARIOS) return listScenarios(res);
+      const scenario = req.method === "POST" ? SCENARIO_RUN.exec(parsed.pathname) : null;
+      if (scenario !== null) return checkScenario(req, res, scenario[1] as string);
 
       const replayed = req.method === "GET" ? REPLAY.exec(parsed.pathname) : null;
       if (replayed !== null) return readReplay(state, replayed[1] as string, parsed.searchParams.get("decision_id"), res);

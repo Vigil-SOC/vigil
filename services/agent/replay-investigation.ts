@@ -121,6 +121,64 @@ async function callsOf(state: InProcessState<AgentKinds>, runId: string, events:
   return trailing.map((one) => one.spend ?? { role: one.role, model_id: one.model_id, provider_type: one.provider_type, outcome: "stopped" as const });
 }
 
+// One investigate run in memory: a fresh InProcessState, no memory, the spec's tools
+// answered by whatever dispatch the caller wraps around the harness's own. Nothing is
+// journaled to the live ledger. Investigation Replay and the use case check both run here.
+export interface InMemoryRun {
+  spec: RunSpec;
+  // The opening task the plugin's brief returns.
+  task: string;
+  dispatch: (inner: ToolDispatch) => ToolDispatch;
+  started_by: string;
+  provider?: Provider;
+}
+
+export interface InMemoryResult {
+  disposition: string | null;
+  cost_usd: number;
+  calls: ReplayCall[];
+  // The run's own ledger, for whoever judges it.
+  events: Awaited<ReturnType<InProcessState<AgentKinds>["read"]>>;
+  // runAgent threw, or the run was cut off by its wall: no answer to judge.
+  stopped: boolean;
+}
+
+export async function runInMemory(run: InMemoryRun): Promise<InMemoryResult> {
+  const plugin = loadPlugin("investigate");
+  const fresh = new InProcessState<AgentKinds>();
+  const built = harnessFor(run.spec, fresh, nullMemory);
+  const harness = {
+    ...built,
+    memory: nullMemory,
+    dispatch: run.dispatch(built.dispatch),
+    ...(run.provider === undefined ? {} : { provider: run.provider }),
+  };
+  const runId = randomUUID();
+  const signal = AbortSignal.timeout(run.spec.budgets.max_wall_ms);
+  let threw = false;
+  try {
+    await runAgent(harness, {
+      run_id: runId,
+      run_kind: "investigate",
+      spec: run.spec,
+      plugin: plugin.manifest,
+      hooks: { ...plugin.hooks, brief: async () => run.task },
+      tools: toolsFrom(run.spec.tools),
+      started_by: run.started_by,
+      answers: noAnswers,
+      announce: noAnnounce,
+      stop: async () => null,
+      signal,
+    });
+  } catch {
+    threw = true;
+  }
+  const events = await fresh.read(runId);
+  const result = { cost_usd: costUsd(events), calls: await callsOf(fresh, runId, events), events };
+  if (threw) return { disposition: null, ...result, stopped: true };
+  return { disposition: dispositionOf(agentProjection(runId, events)), ...result, stopped: signal.aborted };
+}
+
 export async function replayRecordedRun(state: State, request: ReplayRequest, provider?: Provider): Promise<ReplayOutcome> {
   const events = await state.read(request.run_id);
   const task = openingTask(events);
@@ -140,35 +198,14 @@ export async function replayRecordedRun(state: State, request: ReplayRequest, pr
     runtime: { ...DEFAULT_RUNTIME, ...recorded.runtime },
     approvals: [],
   };
-  const plugin = loadPlugin("investigate");
-  const fresh = new InProcessState<AgentKinds>();
-  const built = harnessFor(spec, fresh, nullMemory);
-  const harness = {
-    ...built,
-    memory: nullMemory,
-    dispatch: recordedDispatch(built.dispatch, recordedResults(events), response),
+  const results = recordedResults(events);
+  const { disposition, cost_usd, calls } = await runInMemory({
+    spec,
+    task,
+    dispatch: (inner) => recordedDispatch(inner, results, response),
+    started_by: "replay",
     ...(provider === undefined ? {} : { provider }),
-  };
-  const runId = randomUUID();
-  try {
-    await runAgent(harness, {
-      run_id: runId,
-      run_kind: "investigate",
-      spec,
-      plugin: plugin.manifest,
-      hooks: { ...plugin.hooks, brief: async () => task },
-      tools: toolsFrom(spec.tools),
-      started_by: "replay",
-      answers: noAnswers,
-      announce: noAnnounce,
-      stop: async () => null,
-      signal: AbortSignal.timeout(DEFAULT_BUDGETS.max_wall_ms),
-    });
-  } catch {
-    const partial = await fresh.read(runId);
-    return { disposition: null, cost_usd: costUsd(partial), calls: await callsOf(fresh, runId, partial) };
-  }
-  const replayed = await fresh.read(runId);
-  const disposition = dispositionOf(agentProjection(runId, replayed));
-  return { disposition, cost_usd: costUsd(replayed), calls: await callsOf(fresh, runId, replayed) };
+  });
+  // The response shape core/reporting/investigation_replay.py reads: unchanged.
+  return { disposition, cost_usd, calls };
 }

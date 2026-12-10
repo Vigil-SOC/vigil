@@ -7,14 +7,15 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import OpenAI from "openai";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { estateDispatch, loadCases, type DispatchLike, type EvalCase } from "./estate.js";
+import { loadCases, type DispatchLike, type EvalCase } from "../core/estate.js";
+import { shellDispatch } from "./case-shell.js";
 import { grade, keywordGrade, type Graded, type GraderClient } from "./grade.js";
 
 // Runs the labelled cases through one engine, a result line per case:
 // npx tsx eval/run.ts --engine <repo root> --label kernel --model <provider/model>
 
 // The engine loads by path from the checkout named, each case one worker.advance() with tools
-// from the case (estate.ts), no recall and prices.yaml; the model is the gateway's --model.
+// from the case (core/estate.ts, the shell in case-shell.ts), no recall and prices.yaml; the model is the gateway's --model.
 
 // --dry swaps in a model that answers by schema and calls nothing: wiring only, no measure.
 
@@ -265,7 +266,7 @@ async function runCase(engine: Engine, one: EvalCase, config: string, grader: Gr
   const calls: { tool: string; args: string }[] = [];
   const build = (...args: unknown[]) => {
     const harness = engine.harnessFor(...args);
-    return { ...harness, memory: engine.nullMemory, dispatch: estateDispatch(one, harness.dispatch, calls), ...(flags.dry ? { provider: dryProvider } : {}) };
+    return { ...harness, memory: engine.nullMemory, dispatch: shellDispatch(one, harness.dispatch, calls), ...(flags.dry ? { provider: dryProvider } : {}) };
   };
   const job = {
     schema_version: 1,
