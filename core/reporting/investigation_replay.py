@@ -368,8 +368,8 @@ def _number(value: Any) -> Optional[float]:
     return float(value) if isinstance(value, (int, float)) else None
 
 
-def _call_record(case_id: str, call: dict[str, Any]) -> Any:
-    """One replayed call as its facts-only row, priced as the agent ledger priced it."""
+def _call_record(served: str, call: dict[str, Any], caller: str) -> Any:
+    """One in-memory call as its facts-only row, priced as the agent ledger priced it."""
     outcome = call.get("outcome") or "not_recorded"
     # A stopped call, or one whose provider reported no usage, has no price.
     reported = call.get("usage_reported") is not False and outcome != "stopped"
@@ -398,8 +398,8 @@ def _call_record(case_id: str, call: dict[str, Any]) -> Any:
         interaction_id=uuid.uuid4().hex,
         model=str(call.get("model_id") or "unknown"),
         provider_type=str(call.get("provider_type") or ""),
-        caller="replay",
-        served=f"case:{case_id}",
+        caller=caller,
+        served=served,
         outcome=outcome,
         error=call.get("error"),
         attempts=attempts,
@@ -411,19 +411,20 @@ def _call_record(case_id: str, call: dict[str, Any]) -> Any:
     )
 
 
-def _record_calls(case_id: str, body: dict[str, Any]) -> None:
-    """Write one row per replayed call. Kept like every other facts-only row:
-    nothing here or in the next replay deletes them. Never fails the replay."""
+def _record_calls(served: str, body: dict[str, Any], caller: str) -> None:
+    """Write one row per in-memory call. Kept like every other facts-only row:
+    nothing here or in the next run deletes them. Never fails the run.
+    Investigation Replay and the use case check both write here."""
     calls = body.get("calls")
     if not isinstance(calls, list):
         return
     try:
-        rows = [_call_record(case_id, c) for c in calls if isinstance(c, dict)]
+        rows = [_call_record(served, c, caller) for c in calls if isinstance(c, dict)]
         if rows:
             with unit_of_work() as db:
                 db.add_all(rows)
     except Exception as exc:  # noqa: BLE001 -- the record never fails the replay
-        logger.error("replay calls of case %s not recorded: %s", case_id, exc)
+        logger.error("%s calls of %s not recorded: %s", caller, served, exc)
 
 
 async def _one(
@@ -471,7 +472,9 @@ async def drive(
                 return
             body = await _one(client, case, provider, model)
             # Real money was spent even if this drive was superseded meanwhile.
-            await asyncio.to_thread(_record_calls, case.case_id, body)
+            await asyncio.to_thread(
+                _record_calls, f"case:{case.case_id}", body, "replay"
+            )
         async with lock:
             if stopped:
                 return

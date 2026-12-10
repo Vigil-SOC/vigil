@@ -24,6 +24,10 @@ class ReportRun(Base):
     actor_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # A Proof Report's automatic run: 7 or 30 days after Production Start.
     edition: Mapped[Optional[int]] = mapped_column(SmallInteger, nullable=True)
+    # A use case check's: why it ended with no record, and when it last moved.
+    # The only columns vigil_app may update (0160_use_case_check_trigger).
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    progressed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
     __table_args__ = (Index("report_runs_started_at_idx", "started_at"),)
 

@@ -3372,6 +3372,51 @@ def get_proof_report(record_id: Optional[str] = None) -> str:
     return _call(read)
 
 
+@tool("Use case check", reads=True)
+@requires("platform.read")
+def get_use_case_check(record_id: Optional[str] = None) -> str:
+    """The use case check as the console shows it: the latest record, or
+    ``record_id``. Each use case with its outcome (passed, failed, stopped,
+    not_configured), each expectation held or not, time and cost, the model it
+    ran on, and the change since the previous check. ``status`` says whether a
+    check is running (``running_since``), ended with no record and why
+    (``incomplete_reason``), and which record is the latest (``latest_id``)."""
+    from core.reporting.use_case_check import NO_CHECK, status
+    from core.reporting.use_case_check_router import presented
+
+    def read() -> dict:
+        report = presented(record_id)
+        if report is None:
+            return {"error": NO_CHECK, "status": status()}
+        return {"status": status(), "report": report}
+
+    return _call(read)
+
+
+@tool("Start a use case check")
+@requires("platform.write")
+async def start_use_case_check() -> str:
+    """Run every shipped use case scenario on the install's investigation model,
+    as you. Returns at once with ``run_id`` and the model: poll
+    ``get_use_case_check`` until ``status.latest_id`` changes and its
+    ``report.run_id`` is this ``run_id``, or ``status.incomplete_reason`` says
+    why it ended. Refused with no model assigned, or while a check runs."""
+    from fastapi import HTTPException
+
+    from core.auth import tool_principal
+    from core.reporting.use_case_check import start
+
+    if tool_principal.current_claims() is not None:
+        return jdump(_OUTSIDE_ONLY)
+    principal, _ = _person()
+    if principal is None:
+        return jdump({"error": "no person is bound to this call"})
+    try:
+        return jdump(await start(principal))
+    except HTTPException as exc:
+        return jdump({"error": exc.detail})
+
+
 # Building the report reads the API's process health, which tools/ cannot reach.
 # The API that serves /mcp hands it in at startup.
 _process_health: Any = None
