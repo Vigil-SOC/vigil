@@ -17286,6 +17286,8 @@ export interface components {
              * @default []
              */
             cases: components["schemas"]["ReplayCaseRow"][];
+            /** Cases Note */
+            cases_note?: string | null;
             /** Comparison Id */
             comparison_id: string;
             /** Cost Usd */
@@ -17325,6 +17327,13 @@ export interface components {
             reason?: string | null;
             /** Replayed */
             replayed: number;
+            /**
+             * Scenarios
+             * @default []
+             */
+            scenarios: components["schemas"]["ReplayScenarioRow"][];
+            /** Scenarios Reason */
+            scenarios_reason?: string | null;
             /** Skipped */
             skipped: number;
             /** Started At */
@@ -19584,11 +19593,19 @@ export interface components {
             agreement?: components["schemas"]["Rate"] | null;
             /** Cases */
             cases: number;
+            /** Effort */
+            effort?: string | null;
             /** False Close Cases */
             false_close_cases: components["schemas"]["DifferingCase"][];
             false_closes?: components["schemas"]["Rate"] | null;
+            /** Old */
+            old: string[];
+            /** Result Id */
+            result_id: number;
             /** Started At */
             started_at: string;
+            /** Vigil Version */
+            vigil_version?: string | null;
             /** Workflows */
             workflows: components["schemas"]["WorkflowRates"][];
         };
@@ -19603,6 +19620,39 @@ export interface components {
             named?: {
                 [key: string]: string[];
             } | null;
+        };
+        /**
+         * ReplayScenarioRow
+         * @description One shipped scenario on a candidate: pass or fail, never a score.
+         */
+        ReplayScenarioRow: {
+            /**
+             * Calls
+             * @default 0
+             */
+            calls: number;
+            /** Cost Usd */
+            cost_usd?: number | null;
+            /** Elapsed Ms */
+            elapsed_ms?: number | null;
+            /**
+             * Expectations
+             * @default []
+             */
+            expectations: components["schemas"]["ScenarioExpectationRow"][];
+            /** Outcome */
+            outcome?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Scenario */
+            scenario?: string | null;
+            /**
+             * Unpriced
+             * @default false
+             */
+            unpriced: boolean;
+            /** Use Case */
+            use_case?: string | null;
         };
         /** ResendRequest */
         ResendRequest: {
@@ -20091,6 +20141,23 @@ export interface components {
              *     ]
              */
             severities: unknown[];
+        };
+        /** ScenarioExpectationRow */
+        ScenarioExpectationRow: {
+            /** Held */
+            held?: boolean | null;
+            /** In */
+            in?: string[] | null;
+            /** Kind */
+            kind?: string | null;
+            /** Mark */
+            mark?: string | null;
+            /** Saw */
+            saw?: string | null;
+            /** Tool */
+            tool?: string | null;
+            /** With */
+            with?: string[] | null;
         };
         /** SearchHit */
         SearchHit: {
@@ -22374,6 +22441,8 @@ export interface components {
             /** Actor Name */
             actor_name?: string | null;
             compared?: components["schemas"]["UseCaseCompared"] | null;
+            /** Effort */
+            effort?: string | null;
             /** Id */
             id: string;
             /** Model */
@@ -22400,6 +22469,8 @@ export interface components {
         };
         /** UseCaseCheckStarted */
         UseCaseCheckStarted: {
+            /** Effort */
+            effort?: string | null;
             /** Model */
             model: string;
             /** Provider Type */

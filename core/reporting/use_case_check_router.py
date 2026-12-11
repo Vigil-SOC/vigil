@@ -94,6 +94,8 @@ class UseCaseCheck(BaseModel):
     vigil_version: str
     provider_type: Optional[str] = None
     model: Optional[str] = None
+    # The investigation assignment's effort the check ran at; None for the model's own.
+    effort: Optional[str] = None
     scenarios: List[UseCaseScenario]
     # Scenarios the previous check ran that this one did not.
     not_run: List[UseCaseNotRun] = Field(default_factory=list)
@@ -104,6 +106,7 @@ class UseCaseCheckStarted(BaseModel):
     run_id: str
     provider_type: str
     model: str
+    effort: Optional[str] = None
     status: UseCaseCheckStatus
 
 

@@ -1,5 +1,6 @@
 /* The investigation row's model comparison: pick candidates and replay the
-   same person-closed cases on each, then read kept results side by side. The
+   same person-closed cases and every shipped use case scenario on each, then
+   read kept results side by side. Scenarios are a pass/fail list only. The
    figures, differences and old marks are the server's (computed on read);
    there is no score and no suggested model. The assignment saves elsewhere. */
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -20,6 +21,7 @@ import { NotMeasured } from '../../shared/NotMeasured'
 import { Select, TextInput } from '../../shared/ui'
 import { RESIDENCY_LABEL, type ResidencyClass } from '../../shared/residency'
 import { utcDayClock } from '../../shared/utc'
+import { heldWord, outcomeOf, scenarioCost, took, written } from '../../shared/useCase'
 
 type Result = InvestigationReplayResponse
 type Effort = '' | 'low' | 'medium' | 'high'
@@ -200,7 +202,7 @@ function Status({ r, onStop, stopping }: { r: Result; onStop: () => void; stoppi
       return (
         <>
           <p className="aim-replay-line">
-            Running · {r.replayed} replayed · {r.skipped} skipped · {r.false_closes} {r.false_closes === 1 ? 'false close' : 'false closes'} · {r.total} total · {money(r.cost_usd)}
+            Running · {r.replayed} replayed · {r.skipped} skipped · {r.false_closes} {r.false_closes === 1 ? 'false close' : 'false closes'} · {r.total} total · {r.scenarios.length} {r.scenarios.length === 1 ? 'scenario' : 'scenarios'} · {money(r.cost_usd)}
           </p>
           {r.reason && <p className="aim-replay-line">{r.reason}</p>}
           <div className="aim-replay-top">
@@ -217,11 +219,11 @@ function Status({ r, onStop, stopping }: { r: Result; onStop: () => void; stoppi
     case 'stopped':
       return (
         <p className="aim-replay-line">
-          Stopped after {r.replayed + r.skipped} of {r.total} cases{r.reason ? `: ${r.reason}` : ''}. The finished cases are kept.
+          Stopped after {r.replayed + r.skipped} of {r.total} cases and {r.scenarios.length} {r.scenarios.length === 1 ? 'scenario' : 'scenarios'}{r.reason ? `: ${r.reason}` : ''}. The finished ones are kept.
         </p>
       )
     case 'succeeded':
-      return <p className="aim-replay-line">{r.total === 0 ? 'Succeeded · there were no qualifying cases' : 'Succeeded'}</p>
+      return <p className="aim-replay-line">{r.total > 0 ? 'Succeeded' : r.scenarios.length > 0 ? 'Succeeded · on scenarios alone' : 'Succeeded · there were no qualifying cases'}</p>
     default:
       return <p className="aim-replay-line">{r.status}</p>
   }
@@ -242,7 +244,89 @@ const FIELDS: { label: string; cell: (r: Result) => ReactNode }[] = [
   { label: 'False closes', cell: (r) => falseCloseLine(r) ?? <NotMeasured label="False close" /> },
   { label: 'Cost', cell: (r) => money(r.cost_usd) },
   { label: 'Time per case', cell: (r) => perCase(r) ?? '—' },
+  { label: 'Scenarios run', cell: (r) => (r.scenarios_reason ? `${r.scenarios.length} · ${r.scenarios_reason}` : String(r.scenarios.length)) },
 ]
+
+type ScenarioRow = Result['scenarios'][number]
+
+function ScenarioCell({ s }: { s: ScenarioRow | undefined }) {
+  if (!s) return <span className="aim-note">Not run</span>
+  const outcome = outcomeOf(s.outcome)
+  const facts = [took(s.elapsed_ms), scenarioCost(s)].filter(Boolean).join(' · ')
+  return (
+    <>
+      <span className={`state-pill ${outcome.tone}`}>
+        <span className="state-dot" aria-hidden="true" />
+        {outcome.word}
+      </span>
+      {s.reason && <p className="aim-replay-line">{s.reason}</p>}
+      {s.expectations.length > 0 && (
+        <ul className="aim-replay-cases aim-cmp-expect">
+          {s.expectations.map((e, i) => (
+            <li key={i} className={e.held || e.mark !== 'must' ? undefined : 'aim-cmp-unheld'}>
+              {e.mark === 'must' ? 'Must' : 'Report'}: {written(e)}, {heldWord(!!e.held)}.
+            </li>
+          ))}
+        </ul>
+      )}
+      {facts && <p className="aim-note">{facts}</p>}
+    </>
+  )
+}
+
+/* Each shipped scenario on each result: outcome and expectations, no score. */
+function ScenarioTable({ results }: { results: Result[] }) {
+  const ids: string[] = []
+  const useCase = new Map<string, string>()
+  for (const r of results) {
+    for (const s of r.scenarios) {
+      if (!s.scenario || ids.includes(s.scenario)) continue
+      ids.push(s.scenario)
+      if (s.use_case) useCase.set(s.scenario, s.use_case)
+    }
+  }
+  const notes = results.filter((r) => r.cases_note)
+  return (
+    <>
+      <p className="aim-cmp-title">Use case scenarios</p>
+      {notes.length > 0 && (
+        <p className="aim-replay-line">
+          {notes.length === results.length ? notes[0].cases_note : `${notes.map(name).join(', ')}: ${notes[0].cases_note}`}
+        </p>
+      )}
+      {ids.length === 0 ? (
+        <p className="aim-replay-line">No scenario has run on these results.</p>
+      ) : (
+        <div className="table-wrap aim-cmp-wrap">
+          <table className="tbl aim-cmp-table">
+            <thead>
+              <tr>
+                <th scope="col">Scenario</th>
+                {results.map((r) => (
+                  <th key={r.id} scope="col">
+                    <span className="aim-replay-id">{name(r)}</span>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {ids.map((id) => (
+                <tr key={id}>
+                  <th scope="row">{useCase.get(id) ?? id}</th>
+                  {results.map((r) => (
+                    <td key={r.id}>
+                      <ScenarioCell s={r.scenarios.find((s) => s.scenario === id)} />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  )
+}
 
 function SideBySideTable({ results, onStop, stopping }: { results: Result[]; onStop: (r: Result) => void; stopping: boolean }) {
   return (
@@ -628,7 +712,7 @@ export function ModelComparison({ assignment, models, classOf, providerName }: {
   return (
     <div className="aim-replay aim-cmp">
       <Schedule />
-      <p className="aim-cmp-title">Compare models on replayed cases</p>
+      <p className="aim-cmp-title">Compare models on replayed cases and use case scenarios</p>
       <Picker picks={picks} setPicks={setPicks} models={models} classOf={classOf} providerName={providerName} disabled={running || starting} />
       <div className="aim-replay-top">
         <button type="button" className="btn ghost" disabled={!canStart} onClick={() => void start()}>
@@ -673,6 +757,7 @@ export function ModelComparison({ assignment, models, classOf, providerName }: {
             )}
           </ul>
           {picked.length > 0 && <SideBySideTable results={picked} onStop={(r) => void stop(r)} stopping={stopping} />}
+          {picked.length > 0 && <ScenarioTable results={picked} />}
           {picked.length === 1 && <p className="aim-replay-line">Tick a second result to compare them on the cases both replayed.</p>}
           {readNote && <p className="aim-replay-reason">{readNote}</p>}
           {read?.pairs.map((pair) => <Pair key={`${pair.a}:${pair.b}`} pair={pair} byId={byId} />)}

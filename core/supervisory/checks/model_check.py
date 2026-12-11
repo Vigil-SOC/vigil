@@ -218,6 +218,8 @@ def _propose(fn_record: dict, passes, days: int) -> Optional[dict[str, Any]]:
             secs if secs is not None else float("inf"),
         )
         held.append((order, cand, beats, reasons, (cost, cur_cost, secs, cur_secs)))
+    if fn == "investigation":
+        held += _efforts(current_row)
     held.sort(key=lambda h: h[0])
     for _, cand, beats, reasons, spend in held:
         # Only the preferred candidate is weighed for a gain; one passed over for
@@ -227,8 +229,126 @@ def _propose(fn_record: dict, passes, days: int) -> Optional[dict[str, Any]]:
         preview = _preview(fn, cand)
         if preview is None:
             continue
-        return _proposal(fn, cur, cand, beats, reasons, spend, preview, days)
+        base = cand.get("base", cur)
+        return _proposal(fn, base, cand, beats, reasons, spend, preview, days)
     return None
+
+
+def _efforts(current_row: dict) -> list[tuple]:
+    """The current investigation model at another effort, each judged on the
+    cases it and a kept result at the current effort both replayed, in the
+    shape ``_propose`` ranks. None without a kept result at the current effort:
+    live spend records no effort, so nothing live stands in for it."""
+    from fastapi import HTTPException
+
+    from core.auth.permissions import builtin_reader
+    from core.llm.target import resolve_effort
+    from core.reporting.investigation_replay import compare_results
+    from core.storage.unit_of_work import unit_of_work
+
+    effort = resolve_effort("investigation")
+    pair = (current_row["provider_id"], current_row["model"])
+    out = []
+    with unit_of_work() as session:
+        kept = [
+            p
+            for p in model_record.kept(session)
+            if (p["provider_id"], p["model_id"]) == pair
+        ]
+        base = next((p for p in kept if p["effort"] == effort), None)
+        for p in kept if base else ():
+            if p is base:
+                continue
+            try:
+                # Every case counts in the figures, read as Vigil's own work; the
+                # card names none of them.
+                with builtin_reader():
+                    read = compare_results(session, [base["id"], p["id"]])
+            except HTTPException as exc:  # gone since read: not judged
+                logger.info("model check: effort %s not compared: %s", p["effort"], exc)
+                continue
+            held = _effort(current_row, effort, read)
+            if held is not None:
+                out.append(held)
+    return out
+
+
+def _effort(current_row: dict, effort: Optional[str], read: dict) -> Optional[tuple]:
+    """One effort candidate from ``compare_results``' read of (current, other)."""
+    from core.model_assignment import with_effort
+    from core.reporting.investigation_replay import _OUTCOMES
+
+    (a, b), pair = read["results"], read["pairs"][0]
+    total, ids = pair["total"], (a["id"], b["id"])
+    if min(total["a"]["scored"], total["b"]["scored"]) < model_record.FLOOR:
+        return None
+    # A stated difference names the higher side; agreement up is better,
+    # false closes up worse.
+    parts = [("agreement with people", total["agreement"], ids)]
+    parts += [
+        (f"agreement on {wf}", part["agreement"], ids)
+        for wf, part in pair["by_workflow"].items()
+    ]
+    parts.append(("false closes", total["false_close"], ids[::-1]))
+    worse = [w for w, d, (good, bad) in parts if d["shown"] and d["higher"] == good]
+    beats = [w for w, d, (good, bad) in parts if d["shown"] and d["higher"] == bad]
+    if worse:
+        return None
+    shared = set.intersection(
+        *(
+            {e["case_id"] for e in p["cases"] if e.get("outcome") in _OUTCOMES}
+            for p in (a, b)
+        )
+    )
+
+    def per_case(p: dict, key: str, scale: float) -> Optional[float]:
+        got = [
+            e[key] / scale
+            for e in p["cases"]
+            if e["case_id"] in shared and isinstance(e.get(key), (int, float))
+        ]
+        return round(sum(got) / len(got), 6) if got else None
+
+    def side(p: dict, figures: dict) -> dict:
+        return {
+            **current_row,
+            "kind": "effort",
+            "effort": p["effort"],
+            "result_id": p["id"],
+            "old": p["old"],
+            "cases": figures["scored"],
+            "agreement": model_record._rate(figures["agreed"], figures["scored"]),
+            "false_closes": model_record._rate(
+                figures["false_closes"], figures["replayed"]
+            ),
+            "flags": [],
+            "replay": None,
+            "current": p is a,
+        }
+
+    cur, cand = side(a, total["a"]), side(b, total["b"])
+    cand["base"] = cur
+    cand["stated"] = {
+        "agreement": "better" if "agreement with people" in beats else "same",
+        "false_closes": "better" if "false closes" in beats else "same",
+    }
+    cur["value"] = with_effort(_name(current_row), effort)
+    cand["value"] = with_effort(_name(current_row), b["effort"])
+    cost, cur_cost = per_case(b, "cost_usd", 1), per_case(a, "cost_usd", 1)
+    secs, cur_secs = per_case(b, "duration_ms", 1000), per_case(a, "duration_ms", 1000)
+    reasons = (["lower cost per case"] if _less(cost, cur_cost) else []) + (
+        ["less time per case"] if _less(secs, cur_secs) else []
+    )
+    # One with nothing to gain must not rank ahead of a model card that has.
+    if not beats and not reasons:
+        return None
+    order = (
+        not beats,
+        model_record.class_rank(current_row["residency"]),
+        cost if cost is not None else float("inf"),
+        secs if secs is not None else float("inf"),
+    )
+    return order, cand, beats, reasons, (cost, cur_cost, secs, cur_secs)
 
 
 def _preview(fn: str, cand: dict) -> Optional[str]:
@@ -295,7 +415,18 @@ def _current_fails(drops: list[dict]) -> Optional[set[str]]:
 
 
 def _name(row: dict) -> str:
-    return f"{row['provider_id']}/{row['model']}"
+    return row.get("value") or f"{row['provider_id']}/{row['model']}"
+
+
+def _results(cur: dict, cand: dict) -> list[tuple[int, list[str]]]:
+    """The comparison results the card rests on, with why each is old."""
+    out = []
+    for row in (cur, cand):
+        if row["kind"] == "effort":
+            out.append((row["result_id"], row["old"]))
+        elif row["kind"] == "replay":
+            out.append((row["replay"]["result_id"], row["replay"]["old"]))
+    return out
 
 
 def _of(rate: Optional[dict]) -> str:
@@ -323,15 +454,33 @@ def _secs(v: Optional[float]) -> str:
 
 def _proposal(fn, cur, cand, beats, reasons, spend, preview, days) -> dict[str, Any]:
     cost, cur_cost, secs, cur_secs = spend
+    effort = cand["kind"] == "effort"
     sample = "replay" if cand["kind"] == "replay" else "live"
-    why = (
-        f"{cand['model']} on {cand['provider_id']} holds the {fn} work on "
-        f"{cand['cases']} {sample} cases"
-    )
-    if beats:
-        why += f", and {cur['model']} is clearly worse on {', '.join(beats)}"
+    if effort:
+        why = (
+            f"{cand['model']} on {cand['provider_id']} at effort "
+            f"{cand['effort'] or 'default'} holds the {fn} work on the "
+            f"{cand['cases']} cases it and effort {cur['effort'] or 'default'} "
+            "both replayed"
+        )
+        if beats:
+            why += f", and effort {cur['effort'] or 'default'} is clearly worse on {', '.join(beats)}"
+    else:
+        why = (
+            f"{cand['model']} on {cand['provider_id']} holds the {fn} work on "
+            f"{cand['cases']} {sample} cases"
+        )
+        if beats:
+            why += f", and {cur['model']} is clearly worse on {', '.join(beats)}"
     if reasons:
         why += f", with {' and '.join(reasons)}"
+    results = _results(cur, cand)
+    old = [f"result {i} {w}" for i, reasons_ in results for w in reasons_]
+    if old:
+        why += (
+            f". The comparison evidence is old ({'; '.join(old)}), so Vigil "
+            "won't apply it itself"
+        )
     rows = []
     if fn == "triage":
         rows += [
@@ -354,13 +503,21 @@ def _proposal(fn, cur, cand, beats, reasons, spend, preview, days) -> dict[str, 
                 "label": "Agreement with people",
                 "now": _of(cur["agreement"]),
                 "next": _of(cand["agreement"]),
-                "effect": _effect(cur["agreement"], cand["agreement"], True),
+                "effect": (
+                    cand["stated"]["agreement"]
+                    if effort
+                    else _effect(cur["agreement"], cand["agreement"], True)
+                ),
             },
             {
                 "label": "False closes",
                 "now": _of(cur["false_closes"]),
                 "next": _of(cand["false_closes"]),
-                "effect": _effect(cur["false_closes"], cand["false_closes"], False),
+                "effect": (
+                    cand["stated"]["false_closes"]
+                    if effort
+                    else _effect(cur["false_closes"], cand["false_closes"], False)
+                ),
             },
         ]
         mine = {f["kind"]: f for f in cand["flags"]}
@@ -418,7 +575,14 @@ def _proposal(fn, cur, cand, beats, reasons, spend, preview, days) -> dict[str, 
     ]
     unit = "findings judged" if fn == "triage" else "scored closes"
     differ = (cand.get("replay") or {}).get("false_close_cases") or []
-    if cand["kind"] == "replay":
+    if effort:
+        table_rows = []
+        foot = (
+            f"Figures are on the cases both results replayed ({cur['cases']} and "
+            f"{cand['cases']} scored), every Case counted; none is named here. "
+            "Kept results shows them side by side"
+        )
+    elif cand["kind"] == "replay":
         # Only Cases that name no reader: every reader of the page sees the card.
         shown = model_record.open_cases({e["case_id"] for e in differ})
         table_rows = [
@@ -445,7 +609,16 @@ def _proposal(fn, cur, cand, beats, reasons, spend, preview, days) -> dict[str, 
             "measures compare each model's own cases"
         )
     plain = (
-        f"Over the last {days} days {cand['model']} was not clearly worse than "
+        f"Comparison results of {cand['model']} at two efforts, each kept within "
+        f"the last {days} days, read side by side on the cases both replayed. "
+        "Clearly worse means that read states a difference: both have 20 scored "
+        "closes and the Wilson intervals do not overlap. Effort is suggested "
+        "when it is clearly better, or 10% cheaper or faster per case and not "
+        "clearly worse. Applying it writes the effort with the same provider and "
+        "model, and keeps the fallback; it needs platform.write. Vigil never "
+        "applies it itself on an old comparison result."
+        if effort
+        else f"Over the last {days} days {cand['model']} was not clearly worse than "
         f"{cur['model']} on any measure both have enough cases for. Clearly worse "
         "means the Wilson bounds do not overlap, or for run flags the run judge's "
         "gap. The check prefers a nearer provider class, then lower cost, then less "
@@ -466,6 +639,7 @@ def _proposal(fn, cur, cand, beats, reasons, spend, preview, days) -> dict[str, 
             "replay": preview,
             "check": None,
             "plain_words": plain,
+            "evidence_results": [i for i, _ in results],
             "table": {
                 "title": "Cases where the two models differ",
                 "columns": [

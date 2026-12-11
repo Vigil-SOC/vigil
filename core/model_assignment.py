@@ -156,6 +156,22 @@ def write_assignment(
     return row
 
 
+# An effort card's value: ``<provider_id>/<model_id> · effort <level>``, where
+# ``default`` is no effort set. A model card's value carries no effort part.
+EFFORT_MARK = " · effort "
+NO_EFFORT = "default"
+
+
+def split_effort(value: str) -> tuple[str, Optional[str]]:
+    """``value`` without its effort part, and the effort word (None when absent)."""
+    head, mark, effort = str(value).strip().rpartition(EFFORT_MARK)
+    return (head, effort.strip()) if mark else (str(value).strip(), None)
+
+
+def with_effort(value: str, effort: Optional[str]) -> str:
+    return f"{value}{EFFORT_MARK}{effort or NO_EFFORT}"
+
+
 def split_model(value: str) -> tuple[str, str]:
     """``<provider_id>/<model_id>`` split on the first slash; a model id may hold more."""
     provider_id, _, model_id = str(value).strip().partition("/")
@@ -163,9 +179,11 @@ def split_model(value: str) -> tuple[str, str]:
 
 
 def assign_value(db: Any, component: str, value: str, actor: str) -> AIModelConfig:
-    """Set ``component`` to ``value`` (``<provider_id>/<model_id>``) through
-    :func:`write_assignment`. Effort and the fallback stay as they would on a
+    """Set ``component`` to ``value`` (``<provider_id>/<model_id>``, with an
+    effort part on an effort card) through :func:`write_assignment`. The
+    fallback, and the effort when the value names none, stay as they would on a
     save that changes only the model."""
+    value, effort = split_effort(value)
     provider_id, model_id = split_model(value)
     if not provider_id or not model_id:
         raise AssignmentRefused(f"{value} does not name a provider and a model")
@@ -177,6 +195,12 @@ def assign_value(db: Any, component: str, value: str, actor: str) -> AIModelConf
         for k, v in ((source.settings if source else None) or {}).items()
         if k != FALLBACK_KEY
     }
+    if effort is not None:
+        if effort not in ("low", "medium", "high", NO_EFFORT):
+            raise AssignmentRefused(f"effort {effort} is not low, medium or high")
+        kept.pop("effort", None)
+        if effort != NO_EFFORT:
+            kept["effort"] = effort
     payload = ComponentAssignmentUpdate(
         provider_id=provider_id, model_id=model_id, settings=kept
     )

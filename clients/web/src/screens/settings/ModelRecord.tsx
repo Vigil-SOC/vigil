@@ -33,13 +33,20 @@ function Rate({ r }: { r: ModelRecordRate | null | undefined }) {
 function Evidence({ row, unit }: { row: ModelRecordRow; unit: string }) {
   if (row.source === 'none') return <>No evidence</>
   const short = row.cases < FLOOR
+  // The comparison panel's own "old" mark and reasons (computed on read).
+  const replay = row.source === 'replay' ? row.replay : null
   return (
     <>
-      <div>{`${row.source === 'replay' ? 'Replay' : 'Live'} · ${row.cases} ${unit}`}</div>
+      <div>
+        {`${replay ? 'Replay' : 'Live'} · ${row.cases} ${unit}`}
+        {replay && replay.old.length > 0 && <span className="aim-cmp-old">old</span>}
+      </div>
       <div className="aim-note">
         {row.as_of ? row.as_of.slice(0, 10) : ''}
+        {replay ? ` · effort ${replay.effort ?? 'default'}` : ''}
         {short ? ` · not sufficient, ${FLOOR} needed` : ''}
       </div>
+      {replay && replay.old.length > 0 && <div className="aim-note">Old: {replay.old.join('; ')}.</div>}
     </>
   )
 }
