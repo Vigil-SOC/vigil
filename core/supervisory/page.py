@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from core.daemon_config import DaemonConfig
+from core.model_assignment import split_model
 from core.orchestrator_settings import OrchestratorSettingsConfig
 from core.response.config import applied_intent
 from core.supervisory import medic_hold, store, worker
@@ -83,12 +84,6 @@ def orchestrator_fields(effective) -> dict[str, Any]:
         for name in OrchestratorSettingsConfig.model_fields
         if hasattr(effective, name)
     }
-
-
-def split_model(value: str) -> tuple[str, str]:
-    """``<provider_id>/<model_id>`` split on the first slash; a model id may hold more."""
-    provider_id, _, model_id = str(value).strip().partition("/")
-    return provider_id, model_id
 
 
 def _provider_refusal(value: str, seen: dict[str, Any]) -> str | None:

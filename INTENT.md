@@ -44,6 +44,11 @@ act:
   # Hold a model's act on a declared crown jewel for a person. On is tighter; no
   # env setting moves it, and a declared false waits for a person's accept.
   hold_crown_jewels: true
+  # Let Vigil apply a model card itself: same or nearer provider class, no Act
+  # workflow dropped, one per function per follow-up window, undone when the
+  # follow-up reads worse. Off is tighter; no env setting moves it, and a
+  # declared true waits for a person's accept. (autonomy.ceiling)
+  auto_model_changes: false
 
 investigate:
   # Autonomous investigation orchestrator. (ORCHESTRATOR_ENABLED, or the

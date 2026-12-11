@@ -32,6 +32,8 @@ EFFECTS = ("better", "worse", "same")
 RESUGGEST_AFTER = timedelta(days=30)
 LIVE = ("open", "held")
 HISTORY_LIMIT = 100
+# The history actor of a change Vigil made itself (core.supervisory.model_change).
+VIGIL = "Vigil"
 
 # Settings one click can change: the autonomy ceiling, the orchestrator settings,
 # and the investigation and triage models (which also need platform.write).
@@ -426,10 +428,14 @@ def read(
             else {}
         )
         latest = _latest_per_suggestion(session, applied_ids)
+        whys = _whys(session, {h.suggestion_id for h in history if h.actor == VIGIL})
         return {
             "suggestions": [_suggestion(s, ctx) for s in live if s.state == "open"],
             "held": [_held(s) for s in live if s.state == "held"],
-            "history": [_entry(h, _undoable(h, states, latest, ctx)) for h in history],
+            "history": [
+                _entry(h, _undoable(h, states, latest, ctx), whys.get(h.suggestion_id))
+                for h in history
+            ],
         }
 
 
@@ -693,7 +699,21 @@ def _held(s: SupervisorySuggestion) -> dict[str, Any]:
     }
 
 
-def _entry(h: SupervisoryHistory, undoable: bool = False) -> dict[str, Any]:
+def _whys(session: Session, ids: set[str]) -> dict[str, str]:
+    """The card's why for each suggestion, so Vigil's own entries say why it acted."""
+    if not ids:
+        return {}
+    rows = session.execute(
+        select(SupervisorySuggestion.suggestion_id, SupervisorySuggestion.card).where(
+            SupervisorySuggestion.suggestion_id.in_(ids)
+        )
+    )
+    return {sid: (card or {}).get("why") or "" for sid, card in rows}
+
+
+def _entry(
+    h: SupervisoryHistory, undoable: bool = False, why: str | None = None
+) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "id": str(h.id),
         "at": _iso(h.at),
@@ -706,6 +726,9 @@ def _entry(h: SupervisoryHistory, undoable: bool = False) -> dict[str, Any]:
     if h.outcome == "applied":
         entry["improved"] = h.improved
         entry["undoable"] = undoable
+    if h.actor == VIGIL:
+        entry["by_vigil"] = True
+        entry["why"] = why or ""
     return entry
 
 

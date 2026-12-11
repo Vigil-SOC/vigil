@@ -29,10 +29,11 @@ export function FailuresPanel({ failures }: { failures: { days: number; items: F
 }
 
 function outcomeLine(h: HistoryEntry): { text: string; tone: string } {
+  const by = h.by_vigil ? ' by Vigil' : ''
   if (h.outcome === 'dismissed') return { text: `Dismissed · "${h.note}"`, tone: 'muted' }
-  if (h.outcome === 'undone') return { text: `Undone · ${ago(h.at)}`, tone: 'muted' }
-  if (!h.note) return { text: `Applied · ${ago(h.at)}`, tone: 'good' }
-  return { text: `Applied · ${h.note}`, tone: h.improved ? 'good' : h.improved === false ? 'poor' : 'muted' }
+  if (h.outcome === 'undone') return { text: `Undone${by} · ${h.by_vigil && h.note ? h.note : ago(h.at)}`, tone: 'muted' }
+  if (!h.note) return { text: `Applied${by} · ${ago(h.at)}`, tone: 'good' }
+  return { text: `Applied${by} · ${h.note}`, tone: h.improved ? 'good' : h.improved === false ? 'poor' : 'muted' }
 }
 
 function UndoButton({ entry, onUndo }: { entry: HistoryEntry; onUndo: (h: HistoryEntry) => Promise<void> }) {
@@ -73,6 +74,7 @@ export function HistoryPanel({ items, canUndo, onUndo }: { items: HistoryEntry[]
               {o.text}
               {canUndo && h.undoable && <UndoButton entry={h} onUndo={onUndo} />}
             </span>
+            {h.by_vigil && h.outcome === 'applied' && h.why && <span className="spv-note">Why: {h.why}</span>}
           </div>
         )
       })}
