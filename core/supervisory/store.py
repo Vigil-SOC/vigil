@@ -614,6 +614,11 @@ def _write_refusal(key: str, from_value: str, to_value: str, ctx: _Ctx) -> str |
     orchestrator write sends every managed investigate.* key, another of those
     keys already wider than declared.
     """
+    row = ctx.current.get(key) or {}
+    change = row.get("change") or {}
+    # A model write needs platform.write either way, so an undo is refused too.
+    if key.startswith("model.") and not change.get("possible"):
+        return change.get("reason") or _NOT_APPLICABLE
     if ctx.validate is not None:
         refused = ctx.validate(key, to_value)
         if refused:
@@ -621,8 +626,7 @@ def _write_refusal(key: str, from_value: str, to_value: str, ctx: _Ctx) -> str |
     refused = _past_declared(key, to_value, ctx.applied)
     if refused:
         return refused
-    row = ctx.current.get(key) or {}
-    reason = (row.get("change") or {}).get("reason")
+    reason = change.get("reason")
     # The ceiling write refuses while the ceiling can't be read, and any raise
     # of an act flag while the environment forces them off.
     if key.startswith("act.") and reason == CEILING_UNREAD:

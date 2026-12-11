@@ -257,16 +257,19 @@ def _assign(component: str, value: str, session, user: User) -> None:
     """Set ``component`` to ``value`` (``<provider_id>/<model_id>``) through AI
     models' own write. Effort and the fallback stay as they would on a save
     that changes only the model."""
-    from core.llm.providers.registry import FALLBACK_KEY, get_registry
+    from core.llm.providers.registry import FALLBACK_KEY
+    from core.storage.models import AIModelConfig
 
     provider_id, model_id = split_model(value)
     if not provider_id or not model_id:
         raise HTTPException(
             status_code=409, detail=f"{value} does not name a provider and a model"
         )
-    assignments = get_registry().get_all_assignments()
-    # Its own row, else the one it inherits; an inherited fallback would cross over.
-    source = assignments.get(component) or assignments.get("chat_default")
+    # Its own row, else the one it inherits, read on the write's own session;
+    # an inherited fallback would cross over.
+    source = session.get(AIModelConfig, component) or session.get(
+        AIModelConfig, "chat_default"
+    )
     kept = {
         k: v
         for k, v in ((source.settings if source else None) or {}).items()
