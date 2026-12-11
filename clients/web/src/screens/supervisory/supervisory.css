@@ -112,7 +112,8 @@
   display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 10px; padding: 9px 12px;
   background: var(--bg2); border: 1px solid var(--ln0); border-radius: 10px; font-size: 13px; color: var(--tx1);
 }
-.spv-replay-row .spv-mono { white-space: nowrap; color: var(--tx3); }
+/* Values wrap when they do not fit: a scenario row names its unheld musts. */
+.spv-replay-row .spv-mono { min-width: 0; overflow-wrap: anywhere; color: var(--tx3); }
 .spv-now { color: var(--tx2); }
 .spv-next { font-weight: 600; color: var(--tx0); }
 .spv-next.better { color: var(--good); }

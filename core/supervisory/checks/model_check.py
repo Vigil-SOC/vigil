@@ -12,7 +12,9 @@ Per function (``investigation``, ``triage``), at most one proposal a tick:
   agreement with people (per workflow and over all) when its Wilson high is
   under the other's Wilson low; false closes, missed attacks and false alarms
   when its Wilson low is over the other's high; run flags by the run judge's
-  ``GAP`` and ``GAP_RUNS`` (live runs only: a replay records no flags).
+  ``GAP`` and ``GAP_RUNS`` (live runs only: a replay records no flags); must
+  use case scenario expectations not held, by the same gap with no floor, on
+  the scenarios both sides' kept comparison results ran to passed or failed.
 - A candidate holds the work when it is clearly worse on none. Of those, the
   nearer class wins, then lower cost per case, then less time per case, each
   weighed at the current model's mix of run kinds. It is suggested when its
@@ -39,6 +41,8 @@ from core.supervisory.checks import run_judge
 from core.supervisory.followup import Measure
 
 logger = logging.getLogger(__name__)
+
+MUSTS = "must scenario expectations"
 
 CLASS_WORDS = {
     "local_by_address": "local by address",
@@ -139,6 +143,9 @@ def worse_on(a: dict, b: dict, fn: str) -> list[str]:
             out.append(f"agreement on {w['workflow_id']}")
     if _above(a["false_closes"], b["false_closes"]):
         out.append("false closes")
+    musts = _musts(a, b)
+    if musts and run_judge._gap(musts[0], musts[1], "unheld"):
+        out.append(MUSTS)
     mine = {f["kind"]: f for f in a["flags"]}
     for f in b["flags"]:
         kind, x = f["kind"], mine.get(f["kind"])
@@ -147,6 +154,51 @@ def worse_on(a: dict, b: dict, fn: str) -> list[str]:
         if run_judge._clearly_worse(_stats(x), _stats(f), kind):
             out.append(f"{run_judge.KIND_LABELS[kind].lower()} flags")
     return out
+
+
+def _scenarios(row: dict) -> list:
+    """The scenarios of the kept result a row is judged on: an effort side's own,
+    else its model's newest kept result."""
+    if "scenarios" in row:
+        return row["scenarios"] or []
+    return (row.get("replay") or {}).get("scenarios") or []
+
+
+def _words(e: dict) -> str:
+    what = e.get("tool") or ", ".join(e.get("in") or e.get("with") or ())
+    return f"{e.get('kind') or 'expectation'} {what}".strip()
+
+
+def _musts(a: dict, b: dict) -> Optional[tuple[dict, dict, list]]:
+    """Unheld must expectations on the scenarios both ran to an outcome, as run
+    judge stats for ``a`` and ``b``, and the scenarios where they differ as
+    (scenario, a's unheld, b's unheld). None when either side counts none."""
+    sides = [
+        {
+            s["scenario"]: s
+            for s in _scenarios(r)
+            if s.get("scenario") and s.get("outcome") in model_record.RAN
+        }
+        for r in (a, b)
+    ]
+    stats = [{"runs": 0, "unheld": 0}, {"runs": 0, "unheld": 0}]
+    differ = []
+    for sid in (sid for sid in sides[0] if sid in sides[1]):
+        unheld = []
+        for n, side in enumerate(sides):
+            musts = [
+                e
+                for e in side[sid].get("expectations") or ()
+                if e.get("mark") == "must"
+            ]
+            unheld.append(sorted(_words(e) for e in musts if not e.get("held")))
+            stats[n]["runs"] += len(musts)
+            stats[n]["unheld"] += len(unheld[-1])
+        if unheld[0] != unheld[1]:
+            differ.append((sid, *unheld))
+    if not stats[0]["runs"] or not stats[1]["runs"]:
+        return None
+    return stats[0], stats[1], differ
 
 
 def _stats(flag: dict) -> dict[str, int]:
@@ -292,6 +344,12 @@ def _effort(current_row: dict, effort: Optional[str], read: dict) -> Optional[tu
     parts.append(("false closes", total["false_close"], ids[::-1]))
     worse = [w for w, d, (good, bad) in parts if d["shown"] and d["higher"] == good]
     beats = [w for w, d, (good, bad) in parts if d["shown"] and d["higher"] == bad]
+    # Must expectations on the scenarios both results ran, by the run judge's gap.
+    musts = _musts({"scenarios": b["scenarios"]}, {"scenarios": a["scenarios"]})
+    if musts and run_judge._gap(musts[0], musts[1], "unheld"):
+        worse.append(MUSTS)
+    if musts and run_judge._gap(musts[1], musts[0], "unheld"):
+        beats.append(MUSTS)
     if worse:
         return None
     shared = set.intersection(
@@ -323,6 +381,7 @@ def _effort(current_row: dict, effort: Optional[str], read: dict) -> Optional[tu
             ),
             "flags": [],
             "replay": None,
+            "scenarios": p["scenarios"],
             "current": p is a,
         }
 
@@ -421,10 +480,12 @@ def _name(row: dict) -> str:
 def _results(cur: dict, cand: dict) -> list[tuple[int, list[str]]]:
     """The comparison results the card rests on, with why each is old."""
     out = []
+    # A live row rests on its kept result too when its scenarios were compared.
+    scenarios = _musts(cur, cand) is not None
     for row in (cur, cand):
         if row["kind"] == "effort":
             out.append((row["result_id"], row["old"]))
-        elif row["kind"] == "replay":
+        elif row["kind"] == "replay" or (scenarios and row.get("replay")):
             out.append((row["replay"]["result_id"], row["replay"]["old"]))
     return out
 
@@ -540,6 +601,35 @@ def _proposal(fn, cur, cand, beats, reasons, spend, preview, days) -> dict[str, 
                         ),
                     }
                 )
+    musts = _musts(cur, cand) if fn == "investigation" else None
+    if musts:
+        now, then, differ = musts
+        rows.append(
+            {
+                "label": "Must scenario expectations",
+                "now": f"{now['unheld']} unheld of {now['runs']}",
+                "next": f"{then['unheld']} unheld of {then['runs']}",
+                "effect": (
+                    "better"
+                    if run_judge._gap(now, then, "unheld")
+                    else "worse" if run_judge._gap(then, now, "unheld") else "same"
+                ),
+            }
+        )
+        # Each scenario where a must held on one side and not the other.
+        rows += [
+            {
+                "label": sid,
+                "now": "; ".join(x) or "all held",
+                "next": "; ".join(y) or "all held",
+                "effect": (
+                    "better"
+                    if len(y) < len(x)
+                    else "worse" if len(y) > len(x) else "same"
+                ),
+            }
+            for sid, x, y in differ
+        ]
     rows += [
         {
             "label": "Provider class",
@@ -612,7 +702,8 @@ def _proposal(fn, cur, cand, beats, reasons, spend, preview, days) -> dict[str, 
         f"Comparison results of {cand['model']} at two efforts, each kept within "
         f"the last {days} days, read side by side on the cases both replayed. "
         "Clearly worse means that read states a difference: both have 20 scored "
-        "closes and the Wilson intervals do not overlap. Effort is suggested "
+        "closes and the Wilson intervals do not overlap, or for must scenario "
+        "expectations the run judge's gap on the scenarios both ran. Effort is suggested "
         "when it is clearly better, or 10% cheaper or faster per case and not "
         "clearly worse. Applying it writes the effort with the same provider and "
         "model, and keeps the fallback; it needs platform.write. Vigil never "
@@ -620,8 +711,9 @@ def _proposal(fn, cur, cand, beats, reasons, spend, preview, days) -> dict[str, 
         if effort
         else f"Over the last {days} days {cand['model']} was not clearly worse than "
         f"{cur['model']} on any measure both have enough cases for. Clearly worse "
-        "means the Wilson bounds do not overlap, or for run flags the run judge's "
-        "gap. The check prefers a nearer provider class, then lower cost, then less "
+        "means the Wilson bounds do not overlap, or for run flags and must scenario "
+        "expectations (on the scenarios both kept comparison results ran) the run "
+        "judge's gap. The check prefers a nearer provider class, then lower cost, then less "
         "time, and asks for a 10% margin on cost or time. Applying it needs "
         "platform.write; the follow-up counts any model incident Medic opens "
         "after it against the change."

@@ -52,3 +52,9 @@ export function written(expectation: WrittenExpectation): string {
 export function heldWord(held: boolean): string {
   return held ? 'held' : 'did not hold'
 }
+
+/** "7 of 9 musts held · 3 scenarios run": a kept result's must expectations over the
+   scenarios that ran to passed or failed. */
+export function mustsHeld(m: { held: number; counted: number; scenarios: number }): string {
+  return `${m.held} of ${m.counted} musts ${heldWord(true)} · ${m.scenarios} ${m.scenarios === 1 ? 'scenario' : 'scenarios'} run`
+}
