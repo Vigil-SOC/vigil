@@ -1,5 +1,5 @@
 import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import { InfoTip } from '../../shared/InfoTip'
 import { utcDay } from '../../shared/utc'
@@ -108,9 +108,11 @@ export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenP
   ]
   // the Watch a run page carries its own header, as the board has it; the tab strip comes back with the catalog
   const watching = tab === 'workflows' && runId !== null
+  // the agent builder is a page too: a custom agent, a new one, or /build
+  const building = tab === 'agents' && (!!searchParams.get('agent')?.startsWith('custom-') || searchParams.has('new') || searchParams.has('build'))
   return (
     <AgentRowsProvider value={agents.rows}>
-      <div className={`flex flex-col gap-3.5 px-[26px] pt-5${watching ? ' hidden' : ''}`}>
+      <div className={`flex flex-col gap-3.5 px-[26px] pt-5${watching || building ? ' hidden' : ''}`}>
         <div className="wf-head flex items-end justify-between gap-5">
           <div className="flex flex-col gap-[5px] min-w-0">
             {/* inline weight: the shell's unlayered h1 rule would beat a utility class */}
@@ -4252,9 +4254,16 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
   // the builder opens from the address: ?agent=<id> a saved one, ?new=investigate or ?new=<custom id> to start
   // from investigate or a copy, ?build=<description> as /build opens it
   const [params, setParams] = useSearchParams()
+  const location = useLocation()
   const newFrom = editId ? null : params.get('new')
   const build = editId || newFrom ? null : params.get('build')
-  const startNew = (from: string) => setParams({ tab: 'agents', new: from }, { replace: true })
+  // Opening the builder adds a history entry, so Back returns to the list; a built-in's drawer replaces it as before.
+  // The entry is marked, so Close goes back to the list rather than adding another.
+  const BUILDER = { builder: true }
+  const opened = (location.state as { builder?: boolean } | null)?.builder === true
+  const startNew = (from: string) => setParams({ tab: 'agents', new: from }, { state: BUILDER })
+  const openAgent = (handle: string) => (handle.startsWith('custom-') ? setParams({ tab: 'agents', agent: handle }, { state: BUILDER }) : setEditId(handle))
+  const closeBuilder = () => (opened ? navigate(-1) : setEditId(null))
   // a create moves the address to the new id without reopening the builder
   const adopted = useRef<{ id: string; key: string } | null>(null)
   // one key for /build: a second one drafts into the open builder instead of replacing it
@@ -4283,6 +4292,29 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
     })
   }
 
+  // the builder is a page in place of the list
+  if (!builtinOpen && builderKey) return (
+    <AgentBuilder
+      key={builderKey}
+      agentId={editId}
+      from={newFrom}
+      intent={build}
+      toolChanges={rows.find((a) => a.handle === editId)?.toolChanges}
+      // offered while the agent is on: chat refuses one that is off
+      onAsk={editOpen && (enabledNow[editOpen.handle] ?? editOpen.enabled) ? () => {
+        closeBuilder()
+        openChat(undefined, { agent: { id: editOpen.handle, name: editOpen.name } })
+      } : undefined}
+      onClose={() => { adopted.current = null; closeBuilder() }}
+      // the builder stays open on what the save noted; the list reads the agent again. The address moves to the
+      // new id in place, so Back never reopens the "new" address
+      onSaved={(id, created) => {
+        reload()
+        if (created && builderKey) { adopted.current = { id, key: builderKey }; setParams({ tab: 'agents', agent: id }, { replace: true, state: location.state }) }
+      }}
+    />
+  )
+
   return (
     <div className="ag-page">
       <div className="ag-bar">
@@ -4302,12 +4334,12 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
         <>
           <AgentTable
             agents={ordered.map((a) => ({ ...a, enabled: enabledNow[a.handle] ?? a.enabled }))}
-            onOpen={(a) => setEditId(a.handle)}
+            onOpen={(a) => openAgent(a.handle)}
             onToggle={setEnabled}
             renderActions={(a) => a.custom ? (
               <span className="row-act">
                 <RunAgentButton agent={a} onRun={setRunAgent} />
-                <button title="Edit" aria-label={`Edit ${a.name}`} onClick={() => setEditId(a.handle)}><Icon name="edit" /></button>
+                <button title="Edit" aria-label={`Edit ${a.name}`} onClick={() => openAgent(a.handle)}><Icon name="edit" /></button>
                 <button title="Copy into a new agent" aria-label={`Copy ${a.name}`} onClick={() => startNew(a.handle)}><Icon name="copy" /></button>
                 <button title="Delete" aria-label={`Delete ${a.name}`} onClick={() => setDeleteAgent(a)}><Icon name="trash" /></button>
               </span>
@@ -4331,26 +4363,6 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
             openChat(undefined, { agent: { id: editOpen.handle, name: editOpen.name } })
           } : undefined}
           onClose={() => setEditId(null)}
-        />
-      )}
-      {!builtinOpen && builderKey && (
-        <AgentBuilder
-          key={builderKey}
-          agentId={editId}
-          from={newFrom}
-          intent={build}
-          toolChanges={rows.find((a) => a.handle === editId)?.toolChanges}
-          // offered while the agent is on: chat refuses one that is off
-          onAsk={editOpen && (enabledNow[editOpen.handle] ?? editOpen.enabled) ? () => {
-            setEditId(null)
-            openChat(undefined, { agent: { id: editOpen.handle, name: editOpen.name } })
-          } : undefined}
-          onClose={() => { adopted.current = null; setEditId(null) }}
-          // the builder stays open on what the save noted; the list reads the agent again
-          onSaved={(id, created) => {
-            reload()
-            if (created && builderKey) { adopted.current = { id, key: builderKey }; setEditId(id) }
-          }}
         />
       )}
       {deleteAgent && <AgentDeleteModal agent={deleteAgent} onClose={() => setDeleteAgent(null)} onDeleted={() => { setDeleteAgent(null); reload() }} />}
