@@ -1,17 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '../../shared/icons'
-import { ConfirmDialog, OverlayPortal } from '../../shared/ui'
-import { TabStrip } from '../../shared/TabStrip'
-import { agentsApi, workflowApi, type AgentRoute } from '../../services/api'
+import { ConfirmDialog } from '../../shared/ui'
+import { useAuth } from '../../contexts/AuthContext'
+import { holdPopstate } from '../../routing/popstateHold'
+import { agentsApi, autonomyApi, workflowApi, type AgentRoute, type Ceiling } from '../../services/api'
 import { skillsApi, skillsManagedText, type ApiSkill } from '../../services/skillsApi'
+import { workflowTier } from '../../shared/autonomy'
 import type { ToolChange } from '../../data/appData'
 import { errMsg } from './runRead'
-import { RoutePage, RoutePermission, RouteStep, Said, TryCompare } from './AgentRoute'
-import { draftOf, routeChanged, rulesOf, type RouteDraft } from './routeDraft'
+import { Chips, RoutePermission, RouteStep, TryCompare } from './AgentRoute'
+import { draftOf, routeChanged, rulesOf, useRoutePreview, type RouteDraft } from './routeDraft'
 import { AgentVersions, SameMark } from './AgentVersions'
+import { AgentCard, type CardGroup, type CardSide } from './AgentCard'
 import {
-  GUARD_LABELS, PREFIX, STARTER_BASE, asList, asMap, asText, blindSpotNote, brief, canClose, isGuardNote, labelOf, shown,
-  VIA_LABEL, linesGone, paragraphMarks, paragraphs, readText, withKey, withSubKey, words, type Doc,
+  PREFIX, STARTER_BASE, asList, asMap, asText, brief, canClose, harmlessNotes, labelOf, linesGone, paragraphMarks, paragraphSpans,
+  paragraphs, permissionNote, readText, same, shown, VIA_LABEL, when, withKey, withSubKey, words, type Doc,
 } from './agentText'
 
 /** One row of GET /agents/custom/_meta/tools' `catalog`: "vigil" serves Vigil's own tools. */
@@ -23,38 +26,30 @@ interface CatalogTool {
 const CAPABILITY_SERVER = 'Capabilities'
 const RECORD_MODES = ['off', 'available', 'required'] as const
 const GUARD = { field: 'disposition', guarded: [], fallback: 'needs_review', reviewer_prompt: '' }
-const EFFECT_WORDS: Record<string, string> = {
-  read: 'Reads only',
-  reversible: 'Changes something it can undo',
-  irreversible: 'Changes something it can’t undo',
-}
+const EFFECT_WORDS: Record<string, string> = { read: 'read', reversible: 'change · reversible', irreversible: 'change · irreversible' }
 
 const STEPS = ['Base and intent', 'Route', 'Steps and skills', 'Tools', 'Harmless bar', 'Check, try, save'] as const
-// the top-level fields each step shows; the rest are settings no step shows
-const STEP_KEYS: Record<number, string[]> = { 0: ['name', 'description'], 2: ['system', 'skills'], 3: ['needs', 'optional'], 4: ['guard', 'conclusion', 'record'] }
-const SHOWN = new Set(['id', ...Object.values(STEP_KEYS).flat()])
+const LAST = STEPS.length - 1
+const TITLES = ['Base agent and intent', 'Route', 'Steps and skills', 'Tools', 'Harmless bar', 'Check, try, save']
+const HINTS = [
+  'A custom agent starts as a copy of its base, taken when you make it. After that it is your own file: later changes to the base don’t reach it.',
+  'All set fields must match; any value within a field matches. Plain values only, no code or regular expressions. Custom routes are checked before built-in routing; the first match wins.',
+  'Steps are the agent’s instructions in plain words. The agent gets only the skills it names.',
+  'An unknown tool is refused. A known tool that isn’t connected here, or that needs a permission you don’t have, is a note, not an error.',
+  'The evidence the agent needs before it may return the verdict harmless. Edit any value in “this agent”. Exceptions are not supported.',
+  'One check before you save. A try runs the unsaved agent and investigate on the same past case, read-only.',
+]
+// the top-level fields the steps show; the rest are the card's other settings
+const SHOWN = new Set(['id', 'name', 'description', 'system', 'skills', 'needs', 'optional', 'guard', 'conclusion', 'record'])
+const WRITE = 'automation.write'
 
 /** What the builder compares the file with: the base's current file, or why there are no marks. */
 type Base = { id: string | null; doc: Doc | null; reason: string | null }
-
-function ToolMark({ change }: { change: ToolChange | null | undefined }) {
-  if (change === null) return null
-  if (!change) return <span className="vg-side-mark none">Not connected</span>
-  if (change === 'asks_first') return <span className="vg-side-mark asks_first">Asks you</span>
-  return (
-    <span className={`vg-side-mark ${change}`}>
-      On its own{change === 'on_its_own' && <span className="poor"> changes things</span>}
-    </span>
-  )
-}
+type Check = { refusals: string[]; notes: string[] } | 'unavailable' | null
 
 /** Find a capability or tool by name, server or description, under what serves it.
  *  Groups start folded; a search unfolds every group with a match, and Enter adds the first. */
-function ToolFinder({ catalog, markOf, onAdd }: {
-  catalog: CatalogTool[] | null
-  markOf: (tool: string) => ToolChange | null | undefined
-  onAdd: (tool: string) => void
-}) {
+function ToolFinder({ catalog, onAdd }: { catalog: CatalogTool[] | null; onAdd: (tool: string) => void }) {
   const [query, setQuery] = useState('')
   const [unfolded, setUnfolded] = useState<Set<string>>(new Set())
   const needle = query.trim().toLowerCase()
@@ -82,12 +77,12 @@ function ToolFinder({ catalog, markOf, onAdd }: {
         value={query}
         autoComplete="off"
         disabled={!catalog?.length}
-        placeholder={catalog === null ? 'Add a need…' : catalog.length ? `Find a capability or tool among ${catalog.length}` : 'Nothing more to add'}
+        placeholder={catalog === null ? 'Add a tool…' : catalog.length ? `Add another: find a capability or tool among ${catalog.length}` : 'Nothing more to add'}
         onChange={(e) => setQuery(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && needle && first) { onAdd(first.name); setQuery('') } }}
       />
       {!!catalog?.length && (
-        <div className="vg-side-finder-list" role="list" aria-label="Needs to add">
+        <div className="vg-side-finder-list" role="list" aria-label="Tools to add">
           {groups.length === 0 && <span className="vg-side-hint">Nothing matches “{query.trim()}”.</span>}
           {groups.map(([server, tools]) => {
             const open = needle !== '' || unfolded.has(server)
@@ -101,10 +96,9 @@ function ToolFinder({ catalog, markOf, onAdd }: {
                 {open && tools.map((t) => (
                   <button key={t.name} type="button" className="vg-side-finder-tool" title={t.description || t.name} aria-label={`Add ${t.name}`} onClick={() => onAdd(t.name)}>
                     <span className="vg-side-finder-main">
-                      <span className="vg-side-tool-name">{t.name}</span>
+                      <span className="mono">{t.name}</span>
                       {t.description && <span className="vg-side-finder-desc">{t.description}</span>}
                     </span>
-                    <ToolMark change={markOf(t.name)} />
                   </button>
                 ))}
               </div>
@@ -116,49 +110,94 @@ function ToolFinder({ catalog, markOf, onAdd }: {
   )
 }
 
-function RemoveX({ name, onRemove }: { name: string; onRemove: () => void }) {
+/** The instructions as editable text, with the paragraphs that differ from the base highlighted behind it: a mirror
+ *  of the same text, laid out the same way, carries the highlights and the "differs" marks. */
+function Instructions({ value, differs, onChange, readOnly }: { value: string; differs: boolean[] | null; onChange: (v: string) => void; readOnly: boolean }) {
+  const spans = paragraphSpans(value)
+  const parts: React.ReactNode[] = []
+  let at = 0
+  spans.forEach((s, i) => {
+    parts.push(value.slice(at, s.start))
+    const text = value.slice(s.start, s.end)
+    parts.push(differs?.[i]
+      ? <Fragment key={i}><span className="vg-ab-instr-badge">differs</span><mark>{text}</mark></Fragment>
+      : text)
+    at = s.end
+  })
+  // a trailing newline needs a character after it, or the mirror is a line short
+  parts.push(`${value.slice(at)}\u200b`)
   return (
-    <button type="button" className="vg-side-x" aria-label={`Remove ${name}`} onClick={onRemove}>
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />
-      </svg>
-    </button>
-  )
-}
-
-/** "Same as <base>" or "Differs from <base>"; nothing when there is no base to compare with. */
-function Mark({ base, mine, theirs }: { base: Base; mine: unknown; theirs: unknown }) {
-  if (!base.doc || !base.id) return null
-  return <SameMark label={<span className="mono">{base.id}</span>} mine={mine} theirs={theirs} />
-}
-
-/** A labelled field with its mark beside the label. */
-function Part({ label, htmlFor, mark, children }: { label: string; htmlFor?: string; mark?: React.ReactNode; children: React.ReactNode }) {
-  return (
-    <div className="vg-side-field">
-      <span className="vg-build-part-head">
-        {htmlFor ? <label htmlFor={htmlFor} className="vg-side-label">{label}</label> : <span className="vg-side-label">{label}</span>}
-        {mark}
-      </span>
-      {children}
+    <div className="vg-ab-instr">
+      <div className="vg-ab-instr-mirror" aria-hidden="true">{parts}</div>
+      <textarea id="vg-b-system" className="vg-ab-instr-input" aria-label="Instructions" spellCheck={false} readOnly={readOnly} value={value} onChange={(e) => onChange(e.target.value)} />
     </div>
   )
 }
 
-const numOrNone = (raw: string) => (raw.trim() === '' ? undefined : Number(raw))
-// split as typed, so a trailing comma survives until the next item
-const listOrNone = (raw: string) => (raw.trim() === '' ? undefined : raw.split(/,\s*/))
-
-function skillState(s: ApiSkill): { text: string; cls: string } {
-  if (s.scan?.held && s.scan.state === 'pending') return { text: 'Being scanned', cls: 'asks_first' }
-  if (s.scan?.held) return { text: 'Held', cls: 'held' }
-  return { text: 'Ready', cls: 'read_only' }
+/** A text box that shows its first line until it is clicked. */
+function Folded({ id, value, onChange, readOnly }: { id: string; value: string; onChange: (v: string) => void; readOnly: boolean }) {
+  const [open, setOpen] = useState(false)
+  if (!open) {
+    return (
+      <button type="button" id={id} className="vg-ab-folded" aria-expanded={false} onClick={() => setOpen(true)}>
+        <span>{value.split('\n')[0] || 'Vigil’s default'}</span>
+        <Icon name="chevD" size={12} />
+      </button>
+    )
+  }
+  return <textarea id={id} className="vg-side-input" rows={6} autoFocus readOnly={readOnly} value={value} onChange={(e) => onChange(e.target.value)} />
 }
 
-/** The one place a custom agent is created and edited. The YAML text is its only state: every step reads from it and
- *  writes into it through `withKey`, so nothing the builder doesn't show is dropped. `agentId` opens a saved agent on its
- *  summary; otherwise `from` (investigate, or a custom agent to copy) starts a new one on step 1, and `intent` drafts
- *  it as soon as it opens. Each part is marked same or differs against the base's file as it is now. */
+function skillState(s: ApiSkill | undefined, loaded: boolean): { text: string; cls: string; why: string | null } {
+  if (!s) return { text: loaded ? 'missing' : '…', cls: 'bad', why: loaded ? 'Not in the skill library.' : null }
+  if (s.scan?.held && s.scan.state === 'pending') return { text: 'scanning', cls: 'warn', why: 'Still being scanned. Agents can’t use it until the scan passes.' }
+  if (s.scan?.held) return { text: 'held', cls: 'bad', why: 'Held by the scan. Agents can’t use it until an admin approves it.' }
+  return { text: 'ready', cls: 'ok', why: null }
+}
+
+const numOrNone = (raw: string) => (raw.trim() === '' ? undefined : Number(raw))
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+/** Asks before unsaved edits are lost to a reload, the browser's Back or Forward, or a nav click. The console uses a
+ *  plain BrowserRouter, so this guards itself: Back is held before the router hears it (popstateHold) and the builder's
+ *  entry is put back, then `ask` gets the way to go on if the person discards. */
+function useLeaveGuard(dirty: boolean, ask: (proceed: () => void) => void) {
+  const here = useRef<{ state: unknown; url: string }>({ state: null, url: '' })
+  const passing = useRef(false)
+  // the entry to put back is the builder's own, as of its last render
+  useEffect(() => { here.current = { state: window.history.state, url: window.location.href } })
+  useEffect(() => {
+    if (!dirty) return
+    const onUnload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
+    // a discard lets one navigation through, then the guard holds again
+    holdPopstate(() => {
+      if (passing.current) { passing.current = false; return false }
+      window.history.pushState(here.current.state, '', here.current.url)
+      ask(() => { passing.current = true; window.history.back() })
+      return true
+    })
+    const onClick = (e: MouseEvent) => {
+      const el = (e.target as Element | null)?.closest?.('nav.vg-nav .vg-nav-btn:not([aria-haspopup])') as HTMLElement | null
+      if (!el) return
+      if (passing.current) { passing.current = false; return }
+      e.preventDefault()
+      e.stopPropagation()
+      ask(() => { passing.current = true; el.click() })
+    }
+    window.addEventListener('beforeunload', onUnload)
+    document.addEventListener('click', onClick, true)
+    return () => {
+      holdPopstate(null)
+      window.removeEventListener('beforeunload', onUnload)
+      document.removeEventListener('click', onClick, true)
+    }
+  }, [dirty, ask])
+}
+
+/** The one place a custom agent is created and edited, as a page with a step for each part. The YAML text is its only
+ *  state: every step reads from it and writes into it through `withKey`, so nothing the builder doesn't show is dropped.
+ *  `agentId` opens a saved agent; otherwise `from` (investigate, or a custom agent to copy) starts a new one, and
+ *  `intent` drafts it as soon as it opens. Each part is marked same or differs against the base's file as it is now. */
 export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose, onSaved, onAsk }: {
   agentId: string | null
   from: string | null
@@ -171,6 +210,9 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
   /** opens Ask Vigil under this agent; absent while the agent is off */
   onAsk?: () => void
 }) {
+  const { hasPermission } = useAuth()
+  const readOnly = !hasPermission(WRITE)
+  const canChat = hasPermission('ai_chat.use')
   // what it opened on; the address may move to the new id after a create without reopening it
   const [start] = useState({ agentId, from, intent })
   const [createdId, setCreatedId] = useState<string | null>(null)
@@ -182,16 +224,22 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading')
   const [loadErr, setLoadErr] = useState<string | null>(null)
   const [base, setBase] = useState<Base>({ id: null, doc: null, reason: null })
-  // the open step; null shows the summary alone, as a saved agent opens
-  const [step, setStep] = useState<number | null>(start.agentId ? null : 0)
-  const [side, setSide] = useState<'summary' | 'yaml' | 'versions'>('summary')
-  const [confirmClose, setConfirmClose] = useState(false)
+  const [step, setStep] = useState(0)
+  // the steps left behind; a saved agent opens with every one done
+  const [visited, setVisited] = useState<Set<number>>(() => new Set(start.agentId ? STEPS.map((_, i) => i) : []))
+  const go = (n: number) => { setVisited((v) => new Set(v).add(step)); setStep(n) }
+  const [side, setSide] = useState<CardSide>('summary')
+  // the discard dialog, and what to do once the person discards
+  const [leaving, setLeaving] = useState<(() => void) | null>(null)
+  const ask = useCallback((proceed: () => void) => setLeaving(() => proceed), [])
 
   const [meta, setMeta] = useState<{ changes: Record<string, ToolChange>; effects: Record<string, string>; capabilities: Map<string, string[]> } | null>(null)
   const [catalog, setCatalog] = useState<CatalogTool[] | null>(null)
   const [skills, setSkills] = useState<ApiSkill[] | null>(null)
   const [commands, setCommands] = useState<{ builtin: string[]; agents: { name: string; agent_id: string }[] } | null>(null)
-  // the saved route (undefined while it loads, null when there is none) and the Route step's rules as typed
+  // the autonomy ceiling, for the tier and the stop; null when it can't be read
+  const [ceiling, setCeiling] = useState<Ceiling | null | undefined>(undefined)
+  // the saved route (undefined while it loads, null when there is none) and the rules as typed
   const [route, setRoute] = useState<AgentRoute | null | undefined>(start.agentId ? undefined : null)
   const [routeDraft, setRouteDraft] = useState<RouteDraft>(draftOf(null))
   // the agent saved but its route did not: the server's reason, and a retry of the route alone
@@ -200,36 +248,40 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
   const [routeLoadErr, setRouteLoadErr] = useState<string | null>(null)
   const routeDraftNow = useRef(routeDraft)
   routeDraftNow.current = routeDraft
-  const command = route?.command ?? null
   const routeDirty = route !== undefined && routeChanged(routeDraft, route)
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [saved, setSaved] = useState<{ by: string | null; via: string | null }>({ by: null, via: null })
+  // a save refused because the agent was saved since it opened: the server's words, and a reload
+  const [stale, setStale] = useState<string | null>(null)
+  const [saved, setSaved] = useState<{ by: string | null; via: string | null; at: string | null }>({ by: null, via: null, at: null })
   const [version, setVersion] = useState<number | null>(null)
   // a roll back loaded this version's file; its note shows while the text is still that file
   const [rolledBack, setRolledBack] = useState<{ n: number; text: string } | null>(null)
-  // the last Check ('unavailable' on a 503) and the last save's notes, both of the text as it then stood
-  const [check, setCheck] = useState<{ refusals: string[]; notes: string[] } | 'unavailable' | null>(null)
+  // the last check ('unavailable' on a 503) and the last save's notes, both of the text as it then stood
+  const [check, setCheck] = useState<Check>(null)
   const [checking, setChecking] = useState(false)
   const [saveNotes, setSaveNotes] = useState<string[] | null>(null)
   useEffect(() => { setCheck(null); setSaveNotes(null) }, [text])
+  const [lastTry, setLastTry] = useState<string | null>(null)
   // a reply about text since edited is dropped
   const textNow = useRef(text)
   textNow.current = text
 
-  const [ask, setAsk] = useState(start.intent ?? '')
+  const [askText, setAskText] = useState(start.intent ?? '')
   const [drafting, setDrafting] = useState(false)
   const [draftErr, setDraftErr] = useState<string | null>(null)
   const [changed, setChanged] = useState<string[] | null>(null)
 
-  const dirty = text !== opened || routeDirty || (isCreate && phase === 'ready' && changed !== null)
-  const close = useCallback(() => (dirty ? setConfirmClose(true) : onClose()), [dirty, onClose])
+  const dirty = !readOnly && (text !== opened || routeDirty || (isCreate && phase === 'ready' && changed !== null))
+  // a discard lets its own way out through the Back hold: closing may go back in history
+  const close = useCallback(() => (dirty ? ask(() => { holdPopstate(null); onClose() }) : onClose()), [dirty, ask, onClose])
+  useLeaveGuard(dirty, ask)
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') close() }
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented && !leaving) close() }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [close])
+  }, [close, leaving])
 
   useEffect(() => {
     let cancelled = false
@@ -244,6 +296,8 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
     }).catch(() => {})
     skillsApi.list().then((rows) => !cancelled && setSkills(rows)).catch(() => {})
     workflowApi.commands().then((r) => !cancelled && setCommands(r.data)).catch(() => {})
+    // the tier needs the permission to read autonomy; without it, or on any error, the tier is unknown
+    autonomyApi.get().then((r) => !cancelled && setCeiling(r.data)).catch(() => !cancelled && setCeiling(null))
     if (start.agentId) {
       agentsApi.getRoute(start.agentId)
         .then((r) => { if (!cancelled) { setRoute(r.data); setRouteDraft(draftOf(r.data)) } })
@@ -266,17 +320,18 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
   }, [])
 
   // a saved agent opens on its stored text; a copy on the source's under a new id; otherwise investigate's file
+  const loadSaved = useCallback((id: string) => agentsApi.getManifest(id).then((r) => {
+    setSaved({ by: r.data.saved_by ?? null, via: r.data.saved_via ?? null, at: r.data.updated_at ?? null })
+    setUpdatedAt(r.data.updated_at ?? null)
+    setVersion(r.data.version ?? null)
+    return loadBase(r.data.forked_from).then((b) => ({ text: r.data.manifest, base: b }))
+  }), [loadBase])
   useEffect(() => {
     let cancelled = false
     const { agentId: id, from: src } = start
     const copy = src && src !== STARTER_BASE ? src : null
     const load = id
-      ? agentsApi.getManifest(id).then((r) => {
-        setSaved({ by: r.data.saved_by ?? null, via: r.data.saved_via ?? null })
-        setUpdatedAt(r.data.updated_at ?? null)
-        setVersion(r.data.version ?? null)
-        return loadBase(r.data.forked_from).then((b) => ({ text: r.data.manifest, base: b }))
-      })
+      ? loadSaved(id)
       : copy
         ? agentsApi.getManifest(copy).then((r) => ({
           text: withKey(r.data.manifest, 'id', `${copy}-copy`),
@@ -293,7 +348,7 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
       })
       .catch((e) => { if (!cancelled) { setLoadErr(errMsg(e)); setPhase('error') } })
     return () => { cancelled = true }
-  }, [start, loadBase])
+  }, [start, loadSaved])
 
   const read = useMemo(() => readText(text), [text])
   const doc = read.doc ?? {}
@@ -327,26 +382,28 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
   useEffect(() => {
     if (!intent || intent === lastIntent.current || phase !== 'ready') return
     lastIntent.current = intent
-    setAsk(intent)
+    setAskText(intent)
     setStep(0)
     draft(intent)
   }, [intent, phase, draft])
   // /build drafts its description once the base has loaded
   const drafted = useRef(false)
   useEffect(() => {
-    if (phase !== 'ready' || drafted.current || !start.intent) return
+    if (phase !== 'ready' || drafted.current || !start.intent || readOnly) return
     drafted.current = true
     draft(start.intent)
-  }, [phase, start, draft])
+  }, [phase, start, draft, readOnly])
 
-  const runCheck = (sent = text) => {
+  const runCheck = useCallback((sent: string) => {
     setChecking(true)
-    setError(null)
     agentsApi.checkManifest(sent)
       .then((r) => textNow.current === sent && setCheck({ refusals: r.data.refusals, notes: r.data.notes }))
       .catch((e) => (e?.response?.status === 503 ? setCheck('unavailable') : setError(errMsg(e))))
       .finally(() => setChecking(false))
-  }
+  }, [])
+  // the check runs as the last step opens
+  const checkable = phase === 'ready' && !readOnly && read.error === null
+  useEffect(() => { if (step === LAST && checkable) runCheck(textNow.current) }, [step, checkable, runCheck])
 
   const target = openId ?? (id || PREFIX)
   // A new route is saved off and an edit keeps its on/off: a save never turns anything on. The server gates the rest.
@@ -367,11 +424,13 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
     await saveRoute(openId!)
     setBusy(false)
   }
-  // the agent first, then its route; an edit that changes only the route leaves the agent's file as it is
+  // The check first, shown on the last step; then the agent, then its route. An edit that changes only the route
+  // leaves the agent's file as it is.
   const save = async () => {
     const sent = text
     setBusy(true)
     setError(null)
+    setStale(null)
     setRouteErr(null)
     if (!isCreate && sent === opened) {
       await saveRoute(openId!)
@@ -379,6 +438,12 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
       return
     }
     try {
+      const c = await agentsApi.checkManifest(sent).then((r) => r.data, (e) => {
+        if (e?.response?.status === 503) setCheck('unavailable')
+        throw e
+      })
+      if (textNow.current === sent) setCheck({ refusals: c.refusals, notes: c.notes })
+      if (c.refusals.length) throw new Error(`The check refuses it: ${c.refusals.join(' ')}`)
       // a PUT replaces: a new agent must not land on an id that is taken
       if (isCreate) {
         const taken = await agentsApi.getManifest(target).then(() => true, () => false)
@@ -390,42 +455,62 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
       setChanged(null)
       setCreatedId(res.data.id)
       setUpdatedAt(res.data.updated_at ?? null)
-      setSaved({ by: res.data.saved_by ?? null, via: res.data.saved_via ?? null })
+      setSaved({ by: res.data.saved_by ?? null, via: res.data.saved_via ?? null, at: res.data.updated_at ?? null })
       setVersion(res.data.version ?? null)
       setRolledBack(null)
-      setCheck(null)
+      setVisited(new Set(STEPS.map((_, i) => i)))
       if (textNow.current === sent) setSaveNotes(res.data.notes ?? [])
       if (routeDirty) await saveRoute(res.data.id)
+      // the tier a create wrote
+      if (isCreate) autonomyApi.get().then((r) => setCeiling(r.data)).catch(() => {})
       onSaved(res.data.id, isCreate)
     } catch (e) {
-      setError(errMsg(e))
+      if ((e as { response?: { status?: number } })?.response?.status === 409) setStale(errMsg(e))
+      else setError(e instanceof Error && !(e as { response?: unknown }).response ? e.message : errMsg(e))
     }
     setBusy(false)
   }
+  // a stale save's Reload: the agent as saved now, dropping the edits
+  const reload = () => {
+    if (!openId) return
+    setStale(null)
+    setError(null)
+    loadSaved(openId).then((l) => { setText(l.text); setOpened(l.text); setBase(l.base) }).catch((e) => setError(errMsg(e)))
+  }
 
   // A tool is connected when the list knows it. Before the list arrives, the row's marks stand in.
-  const markOf = (tool: string): ToolChange | null | undefined =>
-    meta?.capabilities.has(tool) ? null : meta ? meta.changes[tool] : toolChanges[tool] ?? null
+  const toolOf = (need: string) => {
+    const cap = meta?.capabilities.get(need)
+    return cap ? cap.find((t) => meta?.changes[t]) : need
+  }
+  const changeOf = (tool: string | undefined): ToolChange | undefined => (tool ? (meta ? meta.changes[tool] : toolChanges[tool]) : undefined)
   const addable = useMemo(() => catalog && catalog.filter((t) => !needs.includes(t.name)), [catalog, needs])
 
-  // the slash command: the saved route's, marked as GET /api/commands has it
+  // the slash command as typed, marked as GET /api/commands has it
+  const command = routeDraft.command.trim().replace(/^\//, '')
   const commandMark = (() => {
-    if (!command) return null
-    if (!commands) return null
+    if (!command || !commands) return null
     if (commands.builtin.includes(command)) return { ok: false, text: `Refused: /${command} is a built-in command.` }
     const holder = commands.agents.find((a) => a.name === command)
     if (holder && holder.agent_id !== openId) return { ok: false, text: `Refused: /${command} is already ${holder.agent_id}’s command.` }
-    return holder ? { ok: true, text: 'Available' } : { ok: false, text: 'Not offered in the bar: the agent is off, or another route holds it.' }
+    return { ok: true, text: 'Available' }
   })()
 
+  const previewId = openId ?? (id.startsWith(PREFIX) && id.length > PREFIX.length ? id : null)
+  const [moves, setMoves] = useState(0)
+  const pv = useRoutePreview(previewId, routeDraft, route, phase === 'ready' && !readOnly && route !== undefined, moves)
+
   const hasVersions = !isCreate && openId!.startsWith(PREFIX)
-  const title = isCreate ? 'New agent' : `Agent · ${openId!.replace(PREFIX, '')}`
   const sys = asText(doc.system)
   const bsys = asText(bdoc.system)
   const marks = base.doc ? paragraphMarks(sys, bsys) : null
   const gone = base.doc ? linesGone(sys, bsys) : 0
   const others = [...new Set([...Object.keys(doc), ...Object.keys(bdoc)])].filter((k) => !SHOWN.has(k))
   const managed = skills?.find((s) => s.managed)?.managed ?? null
+  // the ceiling keys an agent by the workflow its runs start
+  const tierEntry = workflowTier(ceiling, openId && `agent-run-${openId}`)
+  const tier = isCreate ? 'assist' : ceiling === undefined ? '…' : tierEntry?.tier ?? 'tier unknown'
+  const baseName = base.id ?? 'its base'
 
   const [upload, setUpload] = useState<{ busy: boolean; text: string | null; err: boolean }>({ busy: false, text: null, err: false })
   const doUpload = (file: File) => {
@@ -435,417 +520,621 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
       .catch((e) => setUpload({ busy: false, text: errMsg(e), err: true }))
   }
   const [skillQuery, setSkillQuery] = useState('')
-  const library = (skills ?? []).filter((s) => !chosenSkills.includes(s.name) && `${s.name} ${s.description}`.toLowerCase().includes(skillQuery.trim().toLowerCase()))
+  const [dropping, setDropping] = useState(false)
+
+  /** "Same as <base>" or "Differs from <base>" on a part's header; nothing when there is no base to compare with. */
+  const mark = (mine: unknown, theirs: unknown, extra?: string) => (base.doc && base.id
+    ? <SameMark label={<><span className="mono">{base.id}</span>{extra}</>} mine={mine} theirs={theirs} />
+    : null)
+  const diffPill = (mine: unknown, theirs: unknown) => (base.doc && !same(mine, theirs) ? <span className="vg-ab-pill differs">differs</span> : null)
 
   const stepBody = (n: number) => {
     if (n === 0) return (
       <>
-        <div className="vg-side-card">
-          {base.doc && base.id ? (
-            <span className="vg-side-hint">
-              Started from <span className="mono">{base.id}</span>: {paragraphs(bsys).length} steps in its instructions,{' '}
-              {asList(bdoc.skills).length} skills and {asList(bdoc.needs).length} tools.
-            </span>
-          ) : <span className="vg-side-hint">{base.reason}</span>}
-        </div>
-        <Part label="Intent" htmlFor="vg-b-intent">
-          <textarea
-            id="vg-b-intent"
-            className="vg-side-input"
-            rows={3}
-            value={ask}
-            placeholder="What should this agent do differently? e.g. phishing triage for our mail gateway"
-            onChange={(e) => setAsk(e.target.value)}
-          />
-          <div className="flex items-center justify-end gap-2.5 flex-wrap">
-            {changed && !drafting && !draftErr && <span className="vg-side-hint mr-auto">Drafted: changed {changed.map(labelOf).join(', ').toLowerCase()}.</span>}
-            <button type="button" className="vg-side-btn small line" disabled={drafting || !ask.trim()} onClick={() => draft(ask)}>
-              <Icon name="sparkle" size={13} />&nbsp;{drafting ? 'Drafting…' : 'Draft'}
-            </button>
+        <div className="vg-ab-card vg-ab-form">
+          <div className="vg-ab-frow">
+            <span className="vg-ab-flabel"><b>Base agent</b><span>investigate or one of your custom agents</span></span>
+            {base.id ? (
+              <span className="vg-ab-base">
+                <Icon name="sparkle" size={13} />
+                <span className="mono">{base.id}</span>
+                {base.doc && <span className="vg-ab-base-n">{plural(paragraphs(bsys).length, 'step')} in its instructions · {plural(asList(bdoc.skills).length, 'skill')} · {plural(asList(bdoc.needs).length, 'tool')}</span>}
+              </span>
+            ) : null}
+            {!base.doc && <span className="vg-side-hint">{base.reason}</span>}
           </div>
-          {draftErr && <div className="vg-side-err" role="alert">Couldn’t draft, so the file is as it was: {draftErr} Go on by hand, or draft again.</div>}
-        </Part>
-        <div className="flex flex-col gap-3.5">
-          <Part label="Name" htmlFor="vg-b-name" mark={<Mark base={base} mine={doc.name} theirs={bdoc.name} />}>
-            <input
-              id="vg-b-name"
-              className="vg-side-input"
-              value={asText(doc.name)}
-              autoComplete="off"
-              placeholder={id.startsWith(PREFIX) ? id.slice(PREFIX.length) : 'The id, without custom-'}
-              onChange={(e) => set('name', e.target.value === '' ? undefined : e.target.value)}
-            />
-          </Part>
-          <Part label="Id" htmlFor="vg-b-id">
-            <div className="flex items-center gap-2">
-              <span className="mono text-[12px] text-tx-2">{PREFIX}</span>
-              <input
-                id="vg-b-id"
-                className="vg-side-input mono"
-                value={id.startsWith(PREFIX) ? id.slice(PREFIX.length) : id}
-                autoComplete="off"
-                spellCheck={false}
-                disabled={!isCreate}
-                onChange={(e) => set('id', `${PREFIX}${e.target.value}`)}
-              />
+          {!readOnly && (
+            <div className="vg-ab-frow">
+              <label htmlFor="vg-b-intent" className="vg-ab-flabel"><b>Intent</b><span>Vigil drafts the changes into the file</span></label>
+              <span className="flex flex-col gap-2 min-w-0">
+                <textarea
+                  id="vg-b-intent"
+                  className="vg-side-input"
+                  rows={3}
+                  value={askText}
+                  placeholder="What should this agent do differently? e.g. phishing triage for our mail gateway"
+                  onChange={(e) => setAskText(e.target.value)}
+                />
+                <span className="flex items-center gap-2.5 flex-wrap">
+                  <button type="button" className="vg-side-btn primary small" disabled={drafting || !askText.trim()} onClick={() => draft(askText)}>
+                    <Icon name="sparkle" size={13} /> {drafting ? 'Drafting…' : 'Draft'}
+                  </button>
+                  <span className="vg-side-hint">Drafting edits the agent file. You can change everything after.</span>
+                </span>
+                {draftErr && <div className="vg-side-err" role="alert">Couldn’t draft, so the file is as it was: {draftErr} Go on by hand, or draft again.</div>}
+              </span>
             </div>
-          </Part>
+          )}
+          <div className="vg-ab-frow">
+            <label htmlFor="vg-b-name" className="vg-ab-flabel"><b>Name</b>{mark(doc.name, bdoc.name)}</label>
+            <span className="vg-ab-inline">
+              <input
+                id="vg-b-name"
+                className="vg-side-input vg-ab-w-md"
+                value={asText(doc.name)}
+                autoComplete="off"
+                placeholder={id.startsWith(PREFIX) ? id.slice(PREFIX.length) : 'The id, without custom-'}
+                onChange={(e) => set('name', e.target.value === '' ? undefined : e.target.value)}
+              />
+              <span className="vg-ab-idbox">
+                <span className="mono">{PREFIX}</span>
+                <input
+                  aria-label="Id, after custom-"
+                  className="mono"
+                  value={id.startsWith(PREFIX) ? id.slice(PREFIX.length) : id}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={!isCreate}
+                  onChange={(e) => set('id', `${PREFIX}${e.target.value}`)}
+                />
+              </span>
+              <span className="vg-side-hint">{isCreate ? 'the id, set once: prefix custom-' : 'the id is set'}</span>
+            </span>
+          </div>
+          <div className="vg-ab-frow">
+            <label htmlFor="vg-b-desc" className="vg-ab-flabel"><b>Description</b><span>Shown on the agent’s page</span>{mark(doc.description, bdoc.description)}</label>
+            <textarea id="vg-b-desc" className="vg-side-input" rows={2} value={asText(doc.description)} onChange={(e) => set('description', e.target.value)} />
+          </div>
+          <div className="vg-ab-frow">
+            <label htmlFor="vg-b-cmd" className="vg-ab-flabel"><b>Slash command</b><span>Unique across built-ins and agents</span></label>
+            <span className="flex flex-col gap-1.5 min-w-0">
+              <span className="vg-ab-inline">
+                <span className="vg-ab-idbox">
+                  <span>/</span>
+                  <input id="vg-b-cmd" value={command} autoComplete="off" spellCheck={false} placeholder="none" onChange={(e) => setRouteDraft({ ...routeDraft, command: e.target.value.replace(/^\//, '') })} />
+                </span>
+                {commandMark && <span className={`vg-ab-pill ${commandMark.ok ? 'ok' : 'bad'}`}>{commandMark.ok ? 'Available' : 'Refused'}</span>}
+                {route === undefined && <span className="vg-side-hint">{routeLoadErr ? `Couldn’t load the route: ${routeLoadErr}` : 'Loading the route…'}</span>}
+              </span>
+              {commandMark && !commandMark.ok && <span className="vg-side-err">{commandMark.text}</span>}
+              {pv.refused && <span className="vg-side-err">Refused as entered: {pv.refused}</span>}
+              <span className="vg-side-hint">Saved with the route, which the Route step edits. It runs this agent from the command bar and matches no alert.</span>
+            </span>
+          </div>
         </div>
-        <Part label="Description" htmlFor="vg-b-desc" mark={<Mark base={base} mine={doc.description} theirs={bdoc.description} />}>
-          <textarea id="vg-b-desc" className="vg-side-input" rows={2} value={asText(doc.description)} onChange={(e) => set('description', e.target.value)} />
-        </Part>
-        <Part label="Slash command">
-          {command
-            ? <span className="vg-side-note"><span className="mono">/{command}</span> · <span className={commandMark?.ok ? 'vg-build-ok' : 'vg-build-no'}>{commandMark?.text ?? 'Checking…'}</span></span>
-            : <span className="vg-side-hint">None saved.</span>}
-          <span className="vg-side-hint">Set in the <button type="button" className="vg-side-link" onClick={() => setStep(1)}>Route step</button>, which checks it as you type.</span>
-        </Part>
+        {changed && !drafting && !draftErr && (
+          <div className="vg-ab-banner"><Icon name="sparkle" size={14} /><span>Drafted: changed {changed.map(labelOf).join(', ').toLowerCase()}. Nothing is saved yet.</span></div>
+        )}
       </>
     )
     if (n === 1) return route === undefined
       ? routeLoadErr
         ? <div className="vg-side-err">Couldn’t load the route, so it can’t be edited here: {routeLoadErr}</div>
         : <span className="vg-side-hint">Loading the route…</span>
-      : <RouteStep agentId={openId ?? (id.startsWith(PREFIX) && id.length > PREFIX.length ? id : null)} draft={routeDraft} onDraft={setRouteDraft} saved={route} />
-    if (n === 2) return (
-      <>
-        <Part label="Instructions" htmlFor="vg-b-system" mark={<Mark base={base} mine={doc.system} theirs={bdoc.system} />}>
-          <textarea id="vg-b-system" className="vg-side-input mono" rows={14} value={sys} onChange={(e) => set('system', e.target.value)} />
-        </Part>
-        {marks && marks.some((m) => m.differs) && (
-          <div className="flex flex-col gap-1.5" aria-label="Paragraphs that differ">
-            <span className="vg-side-label">
-              {marks.filter((m) => m.differs).length} of {marks.length} paragraphs differ from <span className="mono">{base.id}</span>
-              {gone > 0 && `; ${gone} of its lines are gone`}
-            </span>
-            {marks.map((m, i) => m.differs && <p key={i} tabIndex={0} className="vg-build-para"><span>{m.text}</span></p>)}
+      : (
+        <RouteStep
+          agentId={previewId}
+          savedId={hasVersions ? openId : null}
+          draft={routeDraft}
+          onDraft={setRouteDraft}
+          saved={route}
+          onRoute={(r) => { setRoute(r); if (!routeDirty) setRouteDraft(draftOf(r)) }}
+          onMoved={() => setMoves((n) => n + 1)}
+          pv={pv}
+          readOnly={readOnly}
+          stopped={ceiling ? ceiling.stopped : undefined}
+        />
+      )
+    if (n === 2) {
+      const bskills = asList(bdoc.skills)
+      const q = skillQuery.trim().toLowerCase()
+      const names = [...new Set([...chosenSkills, ...(skills ?? []).map((s) => s.name)])]
+        .filter((name) => !q || `${name} ${skills?.find((s) => s.name === name)?.description ?? ''}`.toLowerCase().includes(q))
+      const toggle = (name: string, on: boolean) => {
+        const next = on ? [...chosenSkills, name] : chosenSkills.filter((x) => x !== name)
+        set('skills', next.length ? next : undefined)
+      }
+      const differing = marks?.filter((m) => m.differs).length ?? 0
+      return (
+        <>
+          <div className="vg-ab-card">
+            <div className="vg-ab-card-head vg-ab-pad-x">
+              <span className="vg-ab-card-title">Instructions {mark(doc.system, bdoc.system, differing ? ` · ${plural(differing, 'paragraph')}` : '')}</span>
+              <span className="vg-side-hint">{readOnly ? 'Read only' : 'Editable'}{base.doc ? ` · highlighted paragraphs differ from ${baseName}` : ''}{gone > 0 ? ` · ${plural(gone, 'line')} of ${baseName}’s gone` : ''}</span>
+            </div>
+            <div className="vg-ab-pad-x vg-ab-pad-b">
+              <Instructions value={sys} differs={marks ? marks.map((m) => m.differs) : null} readOnly={readOnly} onChange={(v) => set('system', v)} />
+            </div>
           </div>
-        )}
-        {marks && !marks.some((m) => m.differs) && gone > 0 && <span className="vg-side-hint">{gone} of <span className="mono">{base.id}</span>’s lines are gone.</span>}
-        <Part label="Skills" mark={<Mark base={base} mine={doc.skills} theirs={bdoc.skills} />}>
-          {chosenSkills.length === 0 && <span className="vg-side-hint">No skills.</span>}
-          {chosenSkills.map((name) => {
-            const row = skills?.find((s) => s.name === name)
-            const st = row ? skillState(row) : { text: skills ? 'Not in the library' : '', cls: 'held' }
-            return (
-              <div key={name} className="vg-side-tool">
-                <span className="vg-side-tool-name">{name}</span>
-                <span className={`vg-side-mark ${st.cls}`}>{st.text}</span>
-                <RemoveX name={name} onRemove={() => set('skills', chosenSkills.length > 1 ? chosenSkills.filter((x) => x !== name) : undefined)} />
-              </div>
-            )
-          })}
-        </Part>
-        <div className="vg-side-finder">
-          <input className="vg-side-input" aria-label="Find a skill" value={skillQuery} placeholder={skills === null ? 'Loading the skill library…' : `Find a skill among ${library.length}`} onChange={(e) => setSkillQuery(e.target.value)} />
-          <div className="vg-side-finder-list" role="list" aria-label="Skill library">
-            {skills !== null && library.length === 0 && <span className="vg-side-hint">No more skills match.</span>}
-            {library.map((s) => {
-              const st = skillState(s)
-              return (
-                <button key={s.name} role="listitem" type="button" className="vg-side-finder-tool" aria-label={`Add ${s.name}`} onClick={() => set('skills', [...chosenSkills, s.name])}>
-                  <span className="vg-side-finder-main">
-                    <span className="vg-side-tool-name">{s.name}</span>
-                    {s.description && <span className="vg-side-finder-desc">{s.description}</span>}
+          <div className="vg-ab-card">
+            <div className="vg-ab-card-head vg-ab-pad-x">
+              <span className="vg-ab-card-title">Skills {mark(doc.skills, bdoc.skills)}</span>
+              <input className="vg-side-input vg-ab-w-sm" aria-label="Find a skill" value={skillQuery} placeholder={skills === null ? 'Loading the skill library…' : `Find among ${skills.length}`} onChange={(e) => setSkillQuery(e.target.value)} />
+            </div>
+            <div className="vg-ab-scroll vg-ab-tall">
+              <table className="vg-ab-table">
+                <thead><tr><th className="chk"><span className="sr-only">Named</span></th><th>Skill</th><th>Source</th><th className="num">Status</th></tr></thead>
+                <tbody>
+                  {names.length === 0 && <tr><td colSpan={4} className="vg-ab-dim">{skills === null ? 'Loading…' : 'No skills match.'}</td></tr>}
+                  {names.map((name) => {
+                    const row = skills?.find((s) => s.name === name)
+                    const st = skillState(row, skills !== null)
+                    const on = chosenSkills.includes(name)
+                    return (
+                      <tr key={name} className={on !== bskills.includes(name) && base.doc ? 'hl' : ''}>
+                        <td className="chk"><input type="checkbox" aria-label={`Name ${name}`} checked={on} disabled={readOnly} onChange={(e) => toggle(name, e.target.checked)} /></td>
+                        <td>
+                          <span className="mono">{name}</span> {diffPill(on, bskills.includes(name))}
+                          {st.why && <span className="vg-ab-sub">{st.why}</span>}
+                        </td>
+                        <td>{row ? (row.bundled ? 'bundled' : row.source ? `from ${row.source.label}` : 'uploaded') : '—'}</td>
+                        <td className="num"><span className={`vg-ab-pill ${st.cls}`}>{st.text}</span></td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {!readOnly && (
+              <div
+                className={`vg-ab-drop${dropping ? ' over' : ''}`}
+                onDragOver={(e) => { e.preventDefault(); setDropping(true) }}
+                onDragLeave={() => setDropping(false)}
+                onDrop={(e) => { e.preventDefault(); setDropping(false); const f = e.dataTransfer.files?.[0]; if (f && !managed) doUpload(f) }}
+              >
+                <span className="vg-ab-drop-ico"><Icon name="upload" size={16} /></span>
+                <span className="flex flex-col gap-0.5 min-w-0 grow">
+                  <b>Upload a skill</b>
+                  <span className={upload.err ? 'vg-side-err' : 'vg-side-hint'}>
+                    {managed ? skillsManagedText(managed) : upload.text ?? 'Drop a SKILL.md, or a .zip of skills. It is added to the skill library and scanned before any agent can use it.'}
                   </span>
-                  <span className={`vg-side-mark ${st.cls}`}>{st.text}</span>
-                </button>
-              )
-            })}
+                </span>
+                <label className={`vg-side-btn small line${managed || upload.busy ? ' opacity-50 pointer-events-none' : ''}`}>
+                  <Icon name="upload" size={13} /> {upload.busy ? 'Uploading…' : 'Choose file'}
+                  <input type="file" accept=".md,.zip" className="sr-only" disabled={!!managed || upload.busy} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) doUpload(f) }} />
+                </label>
+              </div>
+            )}
+          </div>
+        </>
+      )
+    }
+    if (n === 3) {
+      const bneeds = asList(bdoc.needs)
+      const rows = [...needs, ...bneeds.filter((x) => !needs.includes(x))]
+      const toggle = (need: string, on: boolean) => setText((t) => {
+        if (on) return withKey(t, 'needs', [...needs, need])
+        const next = withKey(t, 'needs', needs.filter((x) => x !== need))
+        return optional.includes(need) ? withKey(next, 'optional', optional.length > 1 ? optional.filter((o) => o !== need) : undefined) : next
+      })
+      const setOptional = (need: string, opt: boolean) => set('optional', opt ? [...optional, need] : (optional.length > 1 ? optional.filter((o) => o !== need) : undefined))
+      return (
+        <>
+          <div className="vg-ab-card">
+            <div className="vg-ab-card-head vg-ab-pad-x">
+              <span className="vg-ab-card-title">Tools {mark(doc.needs, bdoc.needs)}</span>
+              {(doc.optional !== undefined || bdoc.optional !== undefined) && <span className="vg-ab-card-title">Optional {mark(doc.optional, bdoc.optional)}</span>}
+            </div>
+            <div className="vg-ab-scroll">
+              <table className="vg-ab-table vg-ab-tools">
+                <thead><tr><th className="chk"><span className="sr-only">Granted</span></th><th>Tool</th><th>Effect</th><th>On this install</th><th className="num">If missing</th></tr></thead>
+                <tbody>
+                  {rows.length === 0 && <tr><td colSpan={5} className="vg-ab-dim">No tools yet.</td></tr>}
+                  {rows.map((need) => {
+                    const on = needs.includes(need)
+                    const cap = meta?.capabilities.has(need)
+                    const unbound = notes.some((x) => x.startsWith(`Nothing connected here provides ${need},`))
+                    const tool = unbound ? undefined : meta ? toolOf(need) : need
+                    const change = changeOf(tool)
+                    const perm = tool ? permissionNote(notes, tool) : null
+                    const opt = optional.includes(need)
+                    const effect = tool && meta ? EFFECT_WORDS[meta.effects[tool]] : undefined
+                    const install = !meta && !change ? { text: 'reading…', cls: '' }
+                      : unbound || !change ? { text: opt ? 'not connected · goes without' : 'not connected = blind spot', cls: '' }
+                        : perm ? { text: `needs a permission: ${perm}`, cls: 'warn' }
+                          : change === 'asks_first' && effect !== 'read' ? { text: 'always asks a person', cls: 'bad' }
+                            : { text: 'connected', cls: 'ok' }
+                    return (
+                      <tr key={need} className={on !== bneeds.includes(need) && base.doc ? 'hl' : ''}>
+                        <td className="chk"><input type="checkbox" aria-label={`Grant ${need}`} checked={on} disabled={readOnly} onChange={(e) => toggle(need, e.target.checked)} /></td>
+                        <td>
+                          <span className="vg-ab-tool"><span className="vg-ab-tool-ico"><Icon name={cap ? 'grid' : 'wrench'} size={13} /></span><span className="mono">{need}</span> {diffPill(on, bneeds.includes(need))}</span>
+                          {cap && tool && <span className="vg-ab-sub">bound here to <span className="mono">{tool}</span></span>}
+                        </td>
+                        <td className="nowrap">{effect ?? (tool && meta ? 'unknown' : '—')}</td>
+                        <td><span className={`vg-ab-pill ${install.cls}`}>{install.text}</span></td>
+                        <td className="num">
+                          <span className="vg-ab-seg" role="group" aria-label={`If ${need} is missing`}>
+                            <button type="button" aria-pressed={!opt} disabled={readOnly || !on} onClick={() => opt && setOptional(need, false)}>Required</button>
+                            <button type="button" aria-pressed={opt} disabled={readOnly || !on} onClick={() => !opt && setOptional(need, true)}>Optional</button>
+                          </span>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <span className="vg-side-hint vg-ab-pad-x vg-ab-pad-b">
+              Required: if nothing here provides it, the run goes on and names it as a blind spot. Optional: the run goes without it.
+              {check === null && ' Install marks from the check show once it runs on the last step.'}
+            </span>
+          </div>
+          {!readOnly && <ToolFinder catalog={addable} onAdd={(tool) => set('needs', [...needs, tool])} />}
+        </>
+      )
+    }
+    if (n === 4) {
+      const hn = harmlessNotes(notes)
+      const noted = (key: string) => hn.some((x) => x.field === key || x.field === '*')
+      const prose = notes.filter((x) => x.startsWith('It ends in prose'))
+      const putG = (key: string, value: unknown) => setText((t) => withSubKey(t, 'guard', key, value))
+      const verdicts = asList(asMap(asMap(asMap(asMap(doc.conclusion)?.schema)?.properties)?.[asText(guard?.field)])?.enum)
+      const fallbacks = verdicts.filter((v) => !asList(guard?.guarded).includes(v))
+      const row = (key: string, label: string, hint: string | null, mine: unknown, theirs: unknown, control: React.ReactNode) => (
+        <tr key={key} className={noted(key) ? 'warn' : ''}>
+          <td><b>{label}</b>{hint && <span className="vg-ab-sub">{hint}</span>}</td>
+          <td className="vg-ab-dim"><span className="vg-ab-clamp">{!base.doc ? '—' : key === 'conclusion' ? (asMap(theirs) ? 'Structured' : shown(theirs)) : key === 'reviewer_prompt' ? asText(theirs).split('\n')[0] || 'Vigil’s default' : shown(theirs)}</span></td>
+          <td>{control}</td>
+          <td className="num nowrap">{base.doc && <>{diffPill(mine, theirs) ?? <span className="vg-ab-pill">same</span>}</>}{noted(key) && <> <span className="vg-ab-pill warn">{key === 'reviewer_prompt' ? 'noted' : 'looser'}</span></>}</td>
+        </tr>
+      )
+      return (
+        <>
+          {hn.length > 0 && (
+            <div className="vg-ab-banner warn" role="note"><Icon name="alert" size={14} /><span className="flex flex-col gap-1">{hn.map((x) => <span key={x.note}>{x.note}</span>)}</span></div>
+          )}
+          {check === null && !readOnly && (
+            <span className="vg-side-hint">
+              The check says how this bar compares with investigate’s. <button type="button" className="vg-side-link" disabled={checking || !checkable} onClick={() => runCheck(text)}>{checking ? 'Checking…' : 'Run the check'}</button>
+            </span>
+          )}
+          <div className="vg-ab-card">
+            <div className="vg-ab-scroll">
+              <table className="vg-ab-table vg-ab-bar">
+                <thead><tr><th>Field</th><th className="mono">{base.doc ? base.id : 'base'}</th><th>this agent</th><th><span className="sr-only">Mark</span></th></tr></thead>
+                <tbody>
+                  {guard && row('min_sources', 'Minimum sources', 'Independent sources that must agree', guard.min_sources, bguard?.min_sources,
+                    <input className="vg-side-input vg-ab-w-xs" aria-label="Minimum sources" type="number" min={1} value={asText(guard.min_sources)} placeholder="Not set" onChange={(e) => putG('min_sources', numOrNone(e.target.value))} />)}
+                  {guard && row('uncounted', 'Not counted', 'Evidence that never counts as a source', guard.uncounted, bguard?.uncounted,
+                    <Chips label="Not counted" mono values={asList(guard.uncounted)} disabled={readOnly} onChange={(next) => putG('uncounted', next.length ? next : undefined)} />)}
+                  {guard && row('min_hypotheses', 'Minimum hypotheses', 'Explanations it must test', guard.min_hypotheses, bguard?.min_hypotheses,
+                    <input className="vg-side-input vg-ab-w-xs" aria-label="Minimum hypotheses" type="number" min={1} value={asText(guard.min_hypotheses)} placeholder="Not set" onChange={(e) => putG('min_hypotheses', numOrNone(e.target.value))} />)}
+                  {row('record', 'Hypothesis record', 'Tested explanations kept with the verdict', doc.record, bdoc.record,
+                    <select className="vg-side-input vg-ab-w-sm" aria-label="Hypothesis record" value={asText(doc.record)} onChange={(e) => set('record', e.target.value || undefined)}>
+                      <option value="">Not set (available)</option>
+                      {RECORD_MODES.map((m) => <option key={m} value={m}>{words(m)}</option>)}
+                      {doc.record != null && !RECORD_MODES.includes(asText(doc.record) as typeof RECORD_MODES[number]) && <option value={asText(doc.record)}>{asText(doc.record)}</option>}
+                    </select>)}
+                  {guard && row('guarded', 'Verdicts it double-checks', 'Sent to the reviewer agent first', guard.guarded, bguard?.guarded, verdicts.length ? (
+                    <span className="vg-ab-chips" role="group" aria-label="Verdicts it double-checks">
+                      {[...new Set([...verdicts, ...asList(guard.guarded)])].map((v) => {
+                        const on = asList(guard.guarded).includes(v)
+                        return <button key={v} type="button" className="vg-ab-toggle" aria-pressed={on} disabled={readOnly} onClick={() => putG('guarded', on ? asList(guard.guarded).filter((x) => x !== v) : [...asList(guard.guarded), v])}>{words(v)}</button>
+                      })}
+                    </span>
+                  ) : <Chips label="Verdicts it double-checks" mono values={asList(guard.guarded)} disabled={readOnly} onChange={(next) => putG('guarded', next)} />)}
+                  {guard && row('fallback', 'If the bar isn’t met', null, guard.fallback, bguard?.fallback, (
+                    <select className="vg-side-input vg-ab-w-sm" aria-label="If the bar isn’t met" value={asText(guard.fallback)} onChange={(e) => putG('fallback', e.target.value)}>
+                      {[...new Set([...fallbacks, asText(guard.fallback)])].filter(Boolean).map((v) => <option key={v} value={v}>{words(v)}</option>)}
+                    </select>
+                  ))}
+                  {guard && row('reviewer_prompt', 'Reviewer instructions', 'What the reviewer agent checks', guard.reviewer_prompt, bguard?.reviewer_prompt,
+                    <Folded id="vg-b-reviewer" value={asText(guard.reviewer_prompt)} readOnly={readOnly} onChange={(v) => putG('reviewer_prompt', v)} />)}
+                  {guard && row('field', 'Field it checks', 'The conclusion field the reviewer reads', guard.field, bguard?.field,
+                    <input className="vg-side-input vg-ab-w-sm mono" aria-label="Field it checks" value={asText(guard.field)} autoComplete="off" onChange={(e) => putG('field', e.target.value)} />)}
+                  {row('conclusion', 'Verdict', 'How the agent ends', doc.conclusion, bdoc.conclusion, (
+                    <span className="flex flex-col gap-0.5">
+                      <span>
+                        {asMap(doc.conclusion) ? 'Structured' : doc.conclusion === undefined ? 'Not set' : words(doc.conclusion)} ·{' '}
+                        <button type="button" className="vg-side-link" onClick={() => setSide('yaml')}>Edit in YAML</button>
+                      </span>
+                      {prose.map((x) => <span key={x} className="vg-side-hint">{x}</span>)}
+                    </span>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
           <div className="flex items-center gap-2.5 flex-wrap">
-            <label className={`vg-side-btn small line${managed || upload.busy ? ' opacity-50 pointer-events-none' : ''}`}>
-              <Icon name="upload" size={13} /> {upload.busy ? 'Uploading…' : 'Upload a skill'}
-              <input type="file" accept=".md,.zip" className="sr-only" disabled={!!managed || upload.busy} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) doUpload(f) }} />
-            </label>
-            <span className={upload.err ? 'vg-side-err' : 'vg-side-hint'}>{managed ? skillsManagedText(managed) : upload.text ?? 'A SKILL.md, or a .zip of skills. Held skills are kept from agents until they pass the scan.'}</span>
+            <span className="vg-side-hint">{canClose(doc) ? 'Can close a case: its conclusion can give a verdict the reviewer double-checks, where autonomy lets it.' : 'Can’t close a case: its conclusion can give no verdict the reviewer double-checks.'}</span>
+            {!guard && !readOnly && <button type="button" className="vg-side-btn small line" onClick={() => set('guard', GUARD)}>Add a reviewer</button>}
+            {guard && !readOnly && <button type="button" className="vg-side-btn small line" onClick={() => set('guard', undefined)}>Remove the reviewer</button>}
+          </div>
+          {!guard && <span className="vg-side-hint">No reviewer: nothing is double-checked.</span>}
+        </>
+      )
+    }
+    return lastStep()
+  }
+
+  const saveLabel = busy ? 'Saving…' : `Save · ${tier}`
+  const saveLine = isCreate
+    ? `Saves v1 at assist, recording ${base.id ?? STARTER_BASE} as its base. The route is saved off.`
+    : text === opened ? (routeDirty ? 'Saves the route; the file is unchanged.' : 'Nothing has changed.') : `Saves ${version != null ? `v${version + 1}` : 'a new version'}.`
+  const canSave = !readOnly && !busy && check !== 'unavailable' && read.error === null && (isCreate || text !== opened || routeDirty)
+  // what a save left to say: a refusal, a stale edit, a route that didn't save
+  const saveTrouble = (
+    <>
+      {error && <div className="vg-side-err" role="alert">{error}{step !== LAST && <> <button type="button" className="vg-side-link" onClick={() => go(LAST)}>See step 6</button></>}</div>}
+      {stale && (
+        <div className="vg-ab-banner bad" role="alert">
+          <Icon name="alert" size={14} />
+          <span className="grow">Refused: {stale}</span>
+          <button type="button" className="vg-side-btn small line" onClick={reload}><Icon name="refresh" size={12} /> Reload</button>
+        </div>
+      )}
+      {routeErr && (
+        <div className="vg-ab-banner bad" role="alert">
+          <span className="grow">The agent is saved; its route is not: {routeErr}</span>
+          <button type="button" className="vg-side-btn small line" disabled={busy} onClick={retryRoute}>{busy ? 'Saving…' : 'Save the route again'}</button>
+        </div>
+      )}
+      {check === 'unavailable' && <div className="vg-side-err" role="alert">Couldn’t check: the agent service did not answer. Saving waits until the check can run; try again.</div>}
+    </>
+  )
+
+  const lastStep = () => {
+    if (saveNotes && openId) return (
+      <div className="flex flex-col gap-4" aria-label="Saved">
+        <span className="vg-ab-saved-ico"><Icon name="check" size={18} /></span>
+        <h3 className="vg-ab-h2">Saved <span className="mono">{openId}</span>{version != null && ` v${version}`}</h3>
+        <div className="vg-ab-card vg-ab-scroll">
+          <table className="vg-ab-table">
+            <thead><tr><th>When</th><th>Who</th><th>From</th><th>Change</th></tr></thead>
+            <tbody>
+              <tr>
+                <td className="mono nowrap">{saved.at ? when(saved.at) : '—'}</td>
+                <td>{saved.by ?? 'not recorded'}</td>
+                <td><span className="vg-ab-pill">{saved.via ? VIA_LABEL[saved.via] ?? saved.via : 'unknown'}</span></td>
+                <td className="wrap">
+                  {version === 1 ? 'created' : 'saved'}{version != null && ` v${version}`} · {tier === 'tier unknown' ? tier : `tier ${tier}`} · route {route ? (route.on ? 'on' : 'off') : 'none'} ·{' '}
+                  <button type="button" className="vg-side-link" onClick={() => setSide('yaml')}>see the file</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div className="vg-ab-cards3">
+          <div className="vg-ab-card vg-ab-pad">
+            <span className="vg-ab-card-title">Manual</span>
+            <span className="vg-side-hint">{route?.command ? <><span className="mono">/{route.command}</span> on a finding or case. </> : 'With no slash command, it runs from the agents list. '}It runs as the person who started it, with their access.</span>
+          </div>
+          <div className="vg-ab-card vg-ab-pad">
+            <span className="vg-ab-card-title">Route</span>
+            <span className="vg-side-hint">{route?.on ? 'On.' : 'Saved off.'} Turning it on is done on the agent’s Route step; that needs raise autonomy and is refused while autonomy is stopped.</span>
+            <button type="button" className="vg-side-btn small line self-start" onClick={() => go(1)}>Open the Route step</button>
+          </div>
+          <div className="vg-ab-card vg-ab-pad">
+            <span className="vg-ab-card-title">API · MCP</span>
+            <span className="vg-side-hint">Tokens, service accounts and MCP can read the file, check, try, save, preview, narrow a route and turn it off. They can never turn a route on.</span>
           </div>
         </div>
-      </>
+        {saveNotes.length > 0 && <div className="vg-ab-card vg-ab-pad"><span className="vg-ab-card-title">The save noted</span>{saveNotes.map((x) => <span key={x} className="vg-side-note">{x}</span>)}</div>}
+        {saveTrouble}
+      </div>
     )
-    if (n === 3) return (
-      <>
-        <span className="vg-build-part-head">
-          <span className="vg-side-hint">A capability binds whichever tool this install has for it; a tool is granted by name.</span>
-          <Mark base={base} mine={doc.needs} theirs={bdoc.needs} />
-        </span>
-        {needs.length === 0 && <span className="vg-side-hint">No needs yet.</span>}
-        {needs.map((need) => {
-          const cap = meta?.capabilities.get(need)
-          // the check is the authority on what is connected: Vigil's own tools are listed either way
-          const unbound = notes.some((n) => n.startsWith(`Nothing connected here provides ${need},`))
-          const tool = unbound ? undefined : cap ? cap.find((t) => meta?.changes[t]) : meta?.changes[need] ? need : undefined
-          const opt = optional.includes(need)
-          const blind = !opt ? blindSpotNote(notes, need) : undefined
-          return (
-            <div key={need} className="vg-build-need">
-              <div className="vg-side-tool">
-                <span className="vg-side-tool-name">{need}</span>
-                <button
-                  type="button"
-                  className="vg-side-btn small"
-                  title={opt ? 'Make it required: missing, it is a blind spot' : 'Make it optional: missing, the agent goes without it'}
-                  onClick={() => set('optional', opt ? (optional.length > 1 ? optional.filter((o) => o !== need) : undefined) : [...optional, need])}
-                >
-                  {opt ? 'Optional' : 'Required'}
-                </button>
-                <RemoveX name={need} onRemove={() => setText((t) => {
-                  const next = withKey(t, 'needs', needs.filter((x) => x !== need))
-                  return opt ? withKey(next, 'optional', optional.length > 1 ? optional.filter((o) => o !== need) : undefined) : next
-                })} />
-              </div>
-              <span className="vg-side-hint">
-                {!meta ? 'Reading what is connected…' : !tool ? 'Nothing connected' : (
-                  <>
-                    {cap && <><span className="mono">{tool}</span> · </>}
-                    {EFFECT_WORDS[meta.effects[tool]] ?? 'Effect unknown'} · {meta.changes[tool] === 'asks_first' ? 'asks for approval' : 'no approval asked'}
-                  </>
-                )}
-              </span>
-              {blind && <span className="vg-side-err">Blind spot: {blind}</span>}
-            </div>
-          )
-        })}
-        {(doc.optional !== undefined || bdoc.optional !== undefined) && <span className="vg-build-part-head"><span className="vg-side-hint">Optional needs</span><Mark base={base} mine={doc.optional} theirs={bdoc.optional} /></span>}
-        <ToolFinder catalog={addable} markOf={markOf} onAdd={(tool) => set('needs', [...needs, tool])} />
-        {check === null && <span className="vg-side-hint">Run the check to see which required needs would be blind spots here.</span>}
-      </>
-    )
-    if (n === 4) return (
-      <>
-        <div className="vg-side-card">
-          <span className="vg-side-title">{canClose(doc) ? 'Can close a case' : 'Can’t close a case'}</span>
-          <span className="vg-side-hint">
-            {canClose(doc)
-              ? 'Its conclusion can give a verdict the reviewer double-checks, so it can close a case where autonomy lets it.'
-              : 'Its conclusion can give no verdict the reviewer double-checks.'}
-          </span>
-        </div>
-        {!guard && (
-          <div className="flex items-center gap-2">
-            <span className="vg-side-hint grow">No reviewer: nothing is double-checked.</span>
-            <button type="button" className="vg-side-btn small line" onClick={() => set('guard', GUARD)}>Add a reviewer</button>
-          </div>
-        )}
-        {guard && GUARD_LABELS.map(([key, label]) => {
-          const v = guard[key]
-          const bv = bguard?.[key]
-          const fid = `vg-b-g-${key}`
-          const put = (value: unknown) => setText((t) => withSubKey(t, 'guard', key, value))
-          return (
-            <Part key={key} label={label} htmlFor={fid} mark={<Mark base={base} mine={v} theirs={bv} />}>
-              {key === 'reviewer_prompt'
-                ? <textarea id={fid} className="vg-side-input" rows={6} value={asText(v)} onChange={(e) => put(e.target.value)} />
-                : key === 'min_sources' || key === 'min_hypotheses'
-                  ? <input id={fid} className="vg-side-input" type="number" min={1} value={asText(v)} placeholder="Not set" onChange={(e) => put(numOrNone(e.target.value))} />
-                  : key === 'guarded' || key === 'uncounted'
-                    ? <input id={fid} className="vg-side-input mono" value={asList(v).join(', ')} placeholder="None" autoComplete="off" onChange={(e) => put(listOrNone(e.target.value) ?? (key === 'guarded' ? [] : undefined))} />
-                    : <input id={fid} className="vg-side-input mono" value={asText(v)} autoComplete="off" onChange={(e) => put(e.target.value)} />}
-              {(key === 'guarded' || key === 'fallback') && v != null && v !== '' && <span className="vg-side-hint">Reads: {shown(v)}</span>}
-              {base.doc && key !== 'reviewer_prompt' && <span className="vg-side-hint"><span className="mono">{base.id}</span>: {shown(bv)}</span>}
-            </Part>
-          )
-        })}
-        <Part label="Conclusion" mark={<Mark base={base} mine={doc.conclusion} theirs={bdoc.conclusion} />}>
-          <span className="vg-side-hint">
-            {asMap(doc.conclusion) ? 'Structured' : doc.conclusion === undefined ? 'Not set' : words(doc.conclusion)}. Its schema and fields are edited in{' '}
-            <button type="button" className="vg-side-link" onClick={() => setSide('yaml')}>YAML</button>.
-          </span>
-        </Part>
-        <Part label="Hypothesis record" htmlFor="vg-b-record" mark={<Mark base={base} mine={doc.record} theirs={bdoc.record} />}>
-          <select id="vg-b-record" className="vg-side-input" value={asText(doc.record)} onChange={(e) => set('record', e.target.value || undefined)}>
-            <option value="">Not set (available)</option>
-            {RECORD_MODES.map((m) => <option key={m} value={m}>{words(m)}</option>)}
-            {doc.record != null && !RECORD_MODES.includes(asText(doc.record) as typeof RECORD_MODES[number]) && <option value={asText(doc.record)}>{asText(doc.record)}</option>}
-          </select>
-          {base.doc && <span className="vg-side-hint"><span className="mono">{base.id}</span>: {shown(bdoc.record)}</span>}
-        </Part>
-        {guard && (
-          <button type="button" className="vg-side-btn small line self-start" onClick={() => set('guard', undefined)}>Remove the reviewer</button>
-        )}
-        {check && check !== 'unavailable'
-          ? <Said title="Against investigate’s checks, as the check words it" lines={notes.filter(isGuardNote).length ? notes.filter(isGuardNote) : ['It holds every check investigate does.']} />
-          : <span className="vg-side-hint">Run the check to see how this bar compares with investigate’s.</span>}
-      </>
-    )
+    const c = check && check !== 'unavailable' ? check : null
+    const badge = !c ? null : c.refusals.length ? { text: 'refused', cls: 'bad' } : c.notes.length ? { text: 'passes with notes', cls: 'warn' } : { text: 'passes', cls: 'ok' }
     return (
       <>
-        <span className="vg-side-hint">The check is the one a save runs, shown word for word.</span>
         {rolledBack && rolledBack.text === text && (
-          <div className="vg-side-card" aria-label="Roll back">
-            <span className="vg-side-title">Rolling back to v{rolledBack.n}</span>
-            <span className="vg-side-hint">
+          <div className="vg-ab-banner" aria-label="Roll back">
+            <Icon name="refresh" size={14} />
+            <span>
+              Rolling back to v{rolledBack.n}.{' '}
               {text === opened
                 ? `v${rolledBack.n}’s file is the current file, so there is nothing to save.`
                 : `Saving makes a new version with v${rolledBack.n}’s file, checked as any save is. The agent’s route is not versioned, so it stays as it is.`}
             </span>
           </div>
         )}
-        {check === 'unavailable' && <div className="vg-side-err" role="alert">Couldn’t check: the agent service did not answer. Saving waits until the check can run; try again.</div>}
-        {check && check !== 'unavailable' && (
-          <div className="vg-side-card" aria-label="Check">
-            {check.refusals.length === 0 && <span className="vg-side-hint">The check refuses nothing.</span>}
-            <Said title="Refused" lines={check.refusals} tone="err" />
-            <Said title="Notes" lines={check.notes} />
+        <div className="vg-ab-checktry">
+          <div className="vg-ab-card" aria-label="Check">
+            <div className="vg-ab-card-head vg-ab-pad-x">
+              <span className="vg-ab-card-title">Check {badge && <span className={`vg-ab-pill ${badge.cls}`}>{badge.text}</span>}</span>
+              {!readOnly && <button type="button" className="vg-side-btn small line" disabled={checking || !checkable} onClick={() => runCheck(text)}>{checking ? 'Checking…' : 'Run again'}</button>}
+            </div>
+            {readOnly && <span className="vg-side-hint vg-ab-pad-x vg-ab-pad-b">The check needs <span className="mono">{WRITE}</span>.</span>}
+            {!readOnly && !c && <span className="vg-side-hint vg-ab-pad-x vg-ab-pad-b">{checking ? 'Checking…' : check === 'unavailable' ? 'The check can’t run.' : 'Not checked yet.'}</span>}
+            {c && (
+              <ul className="vg-ab-checks">
+                {c.refusals.map((x) => <li key={`r${x}`} className="bad"><Icon name="alert" size={14} /><span>{x}<small>refused</small></span></li>)}
+                {c.notes.map((x) => <li key={`n${x}`}><Icon name={/permission/.test(x) ? 'lock' : /tier/.test(x) ? 'shield' : 'info'} size={14} /><span>{x}<small>note</small></span></li>)}
+                {!c.refusals.length && !c.notes.length && <li className="ok"><Icon name="check" size={14} /><span>The check refuses nothing.</span></li>}
+              </ul>
+            )}
+          </div>
+          <TryCompare
+            manifest={text}
+            agentId={id || 'this agent'}
+            blocked={readOnly ? `Trying needs ${WRITE} and ai_chat.use.` : !canChat ? 'Trying needs ai_chat.use as well.' : null}
+            onTried={setLastTry}
+          />
+        </div>
+        {!readOnly && (
+          <div className="flex flex-col gap-2">
+            <span className="flex items-center gap-3 flex-wrap">
+              <button type="button" className="vg-side-btn primary" disabled={!canSave} title={check === 'unavailable' ? 'The check can’t run, so it can’t be saved' : undefined} onClick={save}>{saveLabel}</button>
+              <span className="vg-side-hint">{saveLine}</span>
+            </span>
+            {routeDirty && <RoutePermission saved={route} />}
+            {saveTrouble}
           </div>
         )}
-        {saveNotes && (
-          <div className="vg-side-card" aria-label="Saved">
-            <span className="vg-side-hint">Saved.</span>
-            <Said title="Notes" lines={saveNotes} />
-          </div>
-        )}
-        {error && <div className="vg-side-err" role="alert">{error}</div>}
-        {routeErr && (
-          <div className="vg-side-card" aria-label="Route not saved">
-            <div className="vg-side-err" role="alert">The agent is saved; its route is not: {routeErr}</div>
-            <button type="button" className="vg-side-btn small line self-start" disabled={busy} onClick={retryRoute}>{busy ? 'Saving…' : 'Save the route again'}</button>
-          </div>
-        )}
-        {!check && !saveNotes && !error && <span className="vg-side-hint">Check it, then save. {isCreate ? `It is saved at assist, recording ${base.id ?? STARTER_BASE} as its base${routeDirty ? ', then its route, off' : ''}.` : ''}</span>}
-        {routeDirty && <RoutePermission saved={route} />}
-        <TryCompare manifest={text} />
       </>
     )
   }
 
-  // the summary's rows for one step's fields, or the settings no step shows
-  const rows = (keys: string[]) => keys.map((k) => (
-    <div key={k} className="vg-build-row">
-      <span className="vg-build-row-label">{labelOf(k)}</span>
-      <Mark base={base} mine={doc[k]} theirs={bdoc[k]} />
-      <span className="vg-build-row-val">{k === 'system' ? `${paragraphs(sys).length} steps` : k === 'description' ? asText(doc[k]) || 'Not set' : brief(doc[k])}</span>
-    </div>
-  ))
+  // ---- the agent card
+  const rules = rulesOf(routeDraft, route)
+  const list = (v: string[]) => (v.length ? v.join(', ') : 'any')
+  // a code value as it reads in the file, without its underscores
+  const code = (v: unknown) => (Array.isArray(v) ? asList(v) : [asText(v)]).map((x) => x.replace(/_/g, ' ')).join(', ') || 'none'
+  const groups: CardGroup[] = [
+    { title: 'Base', step: 0, rows: [
+      { label: 'copy_of', value: base.id ?? 'none' },
+      { label: 'name', value: asText(doc.name) || 'Not set', mark: base.doc ? [doc.name, bdoc.name] : undefined },
+      { label: 'command', value: command ? `/${command}` : 'none' },
+    ] },
+    { title: 'Route', step: 1, rows: [
+      { label: 'source', value: list(rules.sources) },
+      { label: 'technique', value: rules.techniques.length ? `${rules.techniques.join(', ')} (+subs)` : 'any' },
+      { label: 'severity', value: list(rules.severities) },
+      { label: 'title_contains', value: rules.title_words.length ? plural(rules.title_words.length, 'phrase') : 'any' },
+      { label: 'take_critical', value: route?.take_critical ? 'on' : 'off' },
+    ] },
+    { title: 'Steps · skills', step: 2, rows: [
+      { label: 'instructions', value: plural(paragraphs(sys).length, 'paragraph'), mark: base.doc ? [doc.system, bdoc.system] : undefined },
+      { label: 'skills', value: `${chosenSkills.length} named`, mark: base.doc ? [doc.skills, bdoc.skills] : undefined },
+    ] },
+    { title: 'Tools', step: 3, rows: [
+      { label: 'tools', value: `${needs.length} granted`, mark: base.doc ? [doc.needs, bdoc.needs] : undefined },
+      { label: 'required', value: `${needs.filter((x) => !optional.includes(x)).length} of ${needs.length}`, mark: base.doc ? [doc.optional, bdoc.optional] : undefined },
+    ] },
+    { title: 'Harmless bar', step: 4, rows: guard ? [
+      { label: 'minimum sources', value: shown(guard.min_sources), mark: base.doc ? [guard.min_sources, bguard?.min_sources] : undefined },
+      { label: 'if not met', value: code(guard.fallback), mark: base.doc ? [guard.fallback, bguard?.fallback] : undefined },
+      { label: 'double-checks', value: code(guard.guarded), mark: base.doc ? [guard.guarded, bguard?.guarded] : undefined },
+      { label: 'verdict', value: asMap(doc.conclusion) ? 'structured' : 'prose', mark: base.doc ? [doc.conclusion, bdoc.conclusion] : undefined },
+    ] : [{ label: 'reviewer', value: 'none', mark: base.doc ? [doc.guard, bdoc.guard] : undefined }] },
+    { title: 'Lifecycle', step: LAST, rows: [
+      { label: 'tier', value: tier },
+      { label: 'route', value: route ? (route.on ? 'on' : 'off') : route === null ? 'not saved' : '…' },
+      { label: 'last try', value: lastTry ?? 'none' },
+      { label: 'saved', value: version != null ? `v${version} · ${saved.via ? VIA_LABEL[saved.via] ?? saved.via : 'unknown'}` : 'no' },
+    ] },
+    ...(others.length ? [{
+      title: 'Other settings',
+      step: null,
+      action: <button type="button" className="vg-side-link" onClick={() => setSide('yaml')}>Edit in YAML</button>,
+      rows: others.map((k) => ({ label: k, value: brief(doc[k]), mark: base.doc ? [doc[k], bdoc[k]] as [unknown, unknown] : undefined })),
+    }] : []),
+  ]
+  const cardLine = [`base ${base.id ?? 'none'}`, command ? `/${command}` : null, isCreate ? 'draft' : version != null ? `v${version}` : null, isCreate ? null : tier].filter(Boolean).join(' · ')
 
-  const summary = (
-    <div className="flex flex-col gap-3">
-      <span className="vg-side-hint">
-        {base.doc ? <>Compared with <span className="mono">{base.id}</span> as it is now.</> : base.reason}
-      </span>
-      {STEPS.map((label, n) => (n === 1 || n === 5 ? null : (
-        <div key={label} className="vg-build-group">
-          <button type="button" className="vg-build-group-head" onClick={() => setStep(n)}>{label}</button>
-          {rows(STEP_KEYS[n])}
-          {n === 4 && <span className="vg-side-hint">{canClose(doc) ? 'Can close a case' : 'Can’t close a case'}</span>}
-        </div>
-      )))}
-      {others.length > 0 && (
-        <div className="vg-build-group">
-          <span className="vg-build-group-head static">Settings no step shows</span>
-          {rows(others)}
-          <button type="button" className="vg-side-link" onClick={() => setSide('yaml')}>Edit them in YAML</button>
-        </div>
-      )}
-      {!isCreate && openId!.startsWith(PREFIX)
-        ? <RoutePage agentId={openId!} route={route} loadErr={routeLoadErr} onRoute={(r) => { setRoute(r); if (!routeDirty) setRouteDraft(draftOf(r)) }} onEdit={() => setStep(1)} />
-        : <span className="vg-side-hint">Its route’s switches and place in the order come after the first save.</span>}
-    </div>
-  )
+  const title = isCreate ? 'New custom agent' : openId!
+  const state = isCreate ? 'Draft · unsaved' : saveNotes && !dirty ? `Saved · v${version ?? '?'} · ${tier}` : 'Edits save as a new version'
+  const showFootSave = !isCreate && !readOnly && dirty && step !== LAST
 
   return (
-    <OverlayPortal>
-      <div className="vg-side-scrim" onMouseDown={close}>
-        <aside className="vg-side-panel vg-build" role="dialog" aria-label={isCreate ? 'New agent' : 'Agent'} onMouseDown={(event) => event.stopPropagation()}>
-          <div className="flex items-start gap-3">
-            <span className="flex flex-col gap-[3px] grow min-w-0">
-              <span className="text-[20px] font-bold leading-[1.25] tracking-[-0.2px] text-tx break-words">{title}</span>
+    <div className="vg-ab" aria-label={isCreate ? 'New custom agent' : `Agent ${openId}`}>
+      <div className="vg-ab-head">
+        <div className="flex flex-col gap-1 min-w-0">
+          <nav className="vg-ab-crumbs" aria-label="Breadcrumb">
+            <button type="button" className="vg-side-link" onClick={close}>Agents</button>
+            <span aria-hidden="true">›</span>
+            <span className={isCreate ? '' : 'mono'}>{isCreate ? 'New custom agent' : openId}</span>
+          </nav>
+          <span className="flex items-baseline gap-2 flex-wrap min-w-0">
+            {/* inline weight: the shell's unlayered h1 rule would beat a utility class */}
+            <h1 className={`vg-ab-h1${isCreate ? '' : ' mono'}`} style={{ fontWeight: 700 }}>{title}</h1>
+            {!isCreate && (
               <span className="vg-side-hint">
                 {version != null && <><span className="mono">v{version}</span> · </>}
-                {saved.by
-                  ? <>Last saved by {saved.by}{saved.via ? ` from ${VIA_LABEL[saved.via] ?? saved.via}` : ''}</>
-                  : version != null ? 'Saver not recorded' : 'An agent is its manifest. Every step and the YAML edit the same text.'}
+                {saved.by ? <>last saved by {saved.by}{saved.via ? ` from ${VIA_LABEL[saved.via] ?? saved.via}` : ''}</> : version != null ? 'saver not recorded' : ''}
               </span>
-            </span>
-            {onAsk && (
-              <button type="button" className="vg-side-btn small line shrink-0" disabled={dirty} title={dirty ? 'Save or discard your changes first' : 'Start a conversation that runs under this agent'} onClick={onAsk}>
-                <Icon name="sparkle" size={14} /> Ask Vigil
-              </button>
             )}
-            <button type="button" className="vg-side-close" aria-label="Close" onClick={close}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />
-              </svg>
+          </span>
+        </div>
+        <span className="vg-ab-head-right">
+          <span className="vg-side-hint">{readOnly ? 'Read only' : state}</span>
+          {onAsk && (
+            <button type="button" className="vg-side-btn small line" disabled={dirty} title={dirty ? 'Save or discard your changes first' : 'Start a conversation that runs under this agent'} onClick={onAsk}>
+              <Icon name="sparkle" size={13} /> Ask Vigil
             </button>
-          </div>
-          {phase === 'loading' && <p className="text-[13px] text-tx-3">Loading agent…</p>}
-          {phase === 'error' && <div className="vg-side-err">Couldn’t load agent: {loadErr}</div>}
-          {phase === 'ready' && (
-            <>
-              <div className="vg-build-body">
-                <div className="vg-build-steps">
-                  {read.error !== null && (
-                    <div className="vg-side-err">
-                      The YAML does not read as fields ({read.error}).{' '}
-                      <button type="button" className="vg-side-link" onClick={() => setSide('yaml')}>Fix it in YAML</button>
-                    </div>
-                  )}
-                  {STEPS.map((label, n) => (
-                    <section key={label} className="vg-build-step" aria-label={label}>
-                      <button type="button" className="vg-build-step-head" aria-expanded={step === n} onClick={() => setStep(step === n ? null : n)}>
-                        <span style={{ transform: step === n ? 'rotate(90deg)' : 'none', display: 'inline-flex' }}><Icon name="chevR" size={12} /></span>
-                        {label}
-                      </button>
-                      {step === n && read.error === null && <div className="vg-build-step-body">{stepBody(n)}</div>}
-                    </section>
-                  ))}
-                </div>
-                <div className="vg-build-side">
-                  <TabStrip
-                    label="Agent views"
-                    tabs={[{ id: 'summary', label: 'Summary' }, { id: 'yaml', label: 'YAML' }, ...(hasVersions ? [{ id: 'versions', label: 'Versions' } as const] : [])] as const}
-                    active={side}
-                    onChange={setSide}
-                  />
-                  {side === 'summary' && summary}
-                  {side === 'versions' && hasVersions && (
-                    <AgentVersions
-                      agentId={openId!}
-                      current={version}
-                      dirty={dirty}
-                      onRollBack={(n, file) => { setText(file); setRolledBack({ n, text: file }); setStep(STEPS.length - 1); runCheck(file) }}
-                    />
-                  )}
-                  {side === 'yaml' && (
-                    <div className="vg-side-field">
-                      <label htmlFor="vg-b-yaml" className="vg-side-label">Manifest (YAML)</label>
-                      <textarea id="vg-b-yaml" className="vg-side-input mono" rows={28} spellCheck={false} value={text} onChange={(e) => setText(e.target.value)} />
-                    </div>
-                  )}
-                </div>
-              </div>
-              <div className="vg-side-foot">
-                {step !== null && (
-                  <>
-                    <button type="button" className="vg-side-btn line" disabled={step === 0} onClick={() => setStep(step - 1)}>Back</button>
-                    {step < STEPS.length - 1 && <button type="button" className="vg-side-btn line" onClick={() => setStep(step + 1)}>Next</button>}
-                  </>
-                )}
-                <span className="grow" />
-                <button type="button" className="vg-side-btn" onClick={close}>{dirty ? 'Cancel' : 'Close'}</button>
-                <button type="button" className="vg-side-btn line" disabled={checking} onClick={() => { setStep(5); runCheck() }}>{checking ? 'Checking…' : 'Check'}</button>
-                <button
-                  type="button"
-                  className="vg-side-btn primary"
-                  title={check === 'unavailable' ? 'The check can’t run, so it can’t be saved' : undefined}
-                  disabled={busy || check === 'unavailable' || (!isCreate && text === opened && !routeDirty)}
-                  onClick={() => { setStep(5); save() }}
-                >
-                  {busy ? (isCreate ? 'Creating…' : 'Saving…') : isCreate ? 'Create agent' : 'Save'}
-                </button>
-              </div>
-            </>
           )}
-        </aside>
+          <button type="button" className="vg-side-btn small line" onClick={close}>Close</button>
+        </span>
       </div>
+      {readOnly && <div className="vg-ab-banner"><Icon name="lock" size={14} /><span>Read only: editing agents needs <span className="mono">{WRITE}</span>, which you do not have.</span></div>}
+
+      <ol className="vg-ab-stepper" aria-label="Steps">
+        {STEPS.map((label, n) => {
+          const done = visited.has(n)
+          return (
+            <li key={label} className={`${done ? 'done' : ''}${n === step ? ' open' : ''}`}>
+              <button type="button" aria-current={n === step ? 'step' : undefined} aria-label={`${n + 1}. ${label}${done ? ', done' : ''}`} onClick={() => go(n)}>
+                <span className="vg-ab-num">{done && n !== step ? <Icon name="check" size={12} /> : n + 1}</span>
+                <span className="vg-ab-step-label">{label}</span>
+              </button>
+              {n < LAST && <span className="vg-ab-line" aria-hidden="true" />}
+            </li>
+          )
+        })}
+      </ol>
+
+      {phase === 'loading' && <p className="vg-side-hint">Loading agent…</p>}
+      {phase === 'error' && <div className="vg-side-err">Couldn’t load agent: {loadErr}</div>}
+      {phase === 'ready' && (
+        <div className="vg-ab-body">
+          <div className="vg-ab-main">
+            <section className="vg-ab-step" aria-label={STEPS[step]}>
+              <h2 className="vg-ab-h2" style={{ fontWeight: 700 }}>{TITLES[step]}</h2>
+              <p className="vg-ab-hint">{HINTS[step]}</p>
+              {read.error !== null ? (
+                <div className="vg-side-err">
+                  The YAML does not read as fields ({read.error}).{' '}
+                  <button type="button" className="vg-side-link" onClick={() => setSide('yaml')}>Fix it in YAML</button>
+                </div>
+              ) : (
+                // read only: every control in the step is off, the links and tabs are not
+                <fieldset className="vg-ab-fields" disabled={readOnly && step !== 1 && step !== LAST}>{stepBody(step)}</fieldset>
+              )}
+            </section>
+            <div className="vg-ab-foot">
+              <button type="button" className="vg-side-btn line" onClick={() => (step === 0 ? close() : go(step - 1))}><Icon name="chevL" size={13} /> Back</button>
+              <span className="grow" />
+              <span className="vg-side-hint">Step {step + 1} of {STEPS.length}</span>
+              {showFootSave && <button type="button" className="vg-side-btn line" disabled={!canSave} onClick={save}>{saveLabel}</button>}
+              {step < LAST && <button type="button" className="vg-side-btn primary" onClick={() => go(step + 1)}>Next <Icon name="arrowR" size={13} /></button>}
+            </div>
+            {showFootSave && saveTrouble}
+          </div>
+          <AgentCard
+            id={id || (isCreate ? `${PREFIX}…` : openId!)}
+            line={cardLine}
+            side={side}
+            onSide={setSide}
+            hasVersions={hasVersions}
+            groups={groups}
+            openStep={step}
+            yaml={(
+              <div className="vg-side-field">
+                <label htmlFor="vg-b-yaml" className="vg-side-label">Manifest (YAML)</label>
+                <textarea id="vg-b-yaml" className="vg-side-input mono vg-ab-yaml" rows={28} spellCheck={false} readOnly={readOnly} value={text} onChange={(e) => setText(e.target.value)} />
+              </div>
+            )}
+            versions={hasVersions && (
+              <AgentVersions
+                agentId={openId!}
+                current={version}
+                dirty={dirty}
+                // the check runs as the last step opens, or now if it is open
+                onRollBack={(n, file) => { setText(file); setRolledBack({ n, text: file }); if (step === LAST) runCheck(file); else go(LAST) }}
+              />
+            )}
+          />
+        </div>
+      )}
       <ConfirmDialog
-        open={confirmClose}
+        open={leaving !== null}
         title="Discard changes?"
         body={`Your changes to ${openId ? openId.replace(PREFIX, '') : 'this agent'} are not saved.`}
         confirmLabel="Discard changes"
-        onConfirm={onClose}
-        onClose={() => setConfirmClose(false)}
+        onConfirm={() => { const proceed = leaving; setLeaving(null); proceed?.() }}
+        onClose={() => setLeaving(null)}
       />
-    </OverlayPortal>
+    </div>
   )
 }

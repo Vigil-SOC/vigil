@@ -1,4 +1,5 @@
 import { parseDocument } from 'yaml'
+import { utcDayClock } from '../../shared/utc'
 
 /** The agent builder's reading of a manifest's YAML text, which stays its only state. */
 
@@ -134,3 +135,44 @@ export const isGuardNote = (note: string) => /^(Its check on|It ends in prose|It
 /** The check's note that a required need has nothing connected. */
 export const blindSpotNote = (notes: string[], need: string) =>
   notes.find((n) => n.startsWith(`Nothing connected here provides ${need},`) && n.includes('blind spot'))
+
+/** Where each paragraph sits in the text, in the order `paragraphs` gives them. */
+export function paragraphSpans(s: string): { start: number; end: number }[] {
+  const out: { start: number; end: number }[] = []
+  const push = (a: number, b: number) => {
+    const chunk = s.slice(a, b)
+    const lead = chunk.length - chunk.trimStart().length
+    const len = chunk.trim().length
+    if (len) out.push({ start: a + lead, end: a + lead + len })
+  }
+  const re = /\n\s*\n/g
+  let at = 0
+  for (let m = re.exec(s); m; m = re.exec(s)) {
+    push(at, m.index)
+    at = m.index + m[0].length
+  }
+  push(at, s.length)
+  return out
+}
+
+/** The check's notes on the harmless call's guard, and which bar field each is about ('*' for all of them). */
+const HARMLESS_NOTE = 'Its check on a harmless call'
+const NOTE_FIELDS: [RegExp, string][] = [
+  [/ is removed: /, '*'],
+  [/ reads \S+ rather than /, 'field'],
+  [/ no longer holds /, 'guarded'],
+  [/ falls back to /, 'fallback'],
+  [/independent source/, 'min_sources'],
+  [/hypothes[ie]s/, 'min_hypotheses'],
+  [/ as a source, which /, 'uncounted'],
+  [/reviewer instructions/, 'reviewer_prompt'],
+]
+export function harmlessNotes(notes: string[]): { note: string; field: string | null }[] {
+  return notes.filter((n) => n.startsWith(HARMLESS_NOTE)).map((note) => ({ note, field: NOTE_FIELDS.find(([re]) => re.test(note))?.[1] ?? null }))
+}
+/** The check's note that a tool needs a permission the saver lacks: that permission. */
+export const permissionNote = (notes: string[], tool: string) =>
+  notes.map((n) => (n.startsWith(`${tool} needs the `) ? /needs the (\S+) permission/.exec(n)?.[1] : undefined)).find(Boolean) ?? null
+
+// saved_at is UTC without a zone
+export const when = (iso: string) => utcDayClock(/(?:[zZ]|[+-]\d\d:?\d\d)$/.test(iso) ? iso : `${iso}Z`) ?? iso
