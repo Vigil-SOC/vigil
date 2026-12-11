@@ -392,6 +392,12 @@ class InvestigationReplay(Base):
     cases: Mapped[list] = mapped_column(
         JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
     )
+    # One entry per finished use case scenario (#6071): outcome, expectations, time, cost.
+    scenarios: Mapped[list] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    # Why the scenario part stopped short (the agent's harness failure), if it did.
+    scenarios_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     provider_id: Mapped[str] = mapped_column(String(64), nullable=False)

@@ -7,23 +7,18 @@ import { errorText } from '../../shared/errorText'
 import { useToast } from '../../shell/toast'
 import { stepUpDetailOf } from '../../services/stepUp'
 import { reportStamp } from './stamp'
+import { SCENARIO_OUTCOME, heldWord, scenarioCost, took, written } from '../../shared/useCase'
 import './report.css'
 
 type Check = Schema<'UseCaseCheck'>
 type Scenario = Schema<'UseCaseScenario'>
-type Expectation = Schema<'UseCaseExpectation'>
 type Status = Schema<'UseCaseCheckStatus'>
 type Outcome = Scenario['outcome']
 
 // While a check runs, the status line is read again this often.
 const POLL_MS = 5000
 
-const OUTCOME: Record<Outcome, { word: string; tone: string }> = {
-  passed: { word: 'Passed', tone: 'good' },
-  failed: { word: 'Failed', tone: 'needs' },
-  stopped: { word: 'Stopped', tone: 'fair' },
-  not_configured: { word: 'Not configured', tone: 'idle' },
-}
+const OUTCOME = SCENARIO_OUTCOME as Record<Outcome, { word: string; tone: string }>
 
 function isStatus(err: unknown, code: number): boolean {
   return (err as { response?: { status?: number } })?.response?.status === code
@@ -33,37 +28,6 @@ function isStatus(err: unknown, code: number): boolean {
 function settingsPath(err: unknown): string | null {
   const detail = (err as { response?: { data?: { detail?: { settings_path?: unknown } } } })?.response?.data?.detail
   return typeof detail?.settings_path === 'string' ? detail.settings_path : null
-}
-
-function took(ms: number | null | undefined): string | null {
-  if (typeof ms !== 'number') return null
-  const seconds = Math.round(ms / 1000)
-  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`
-}
-
-function cost(scenario: Scenario): string | null {
-  if (typeof scenario.cost_usd !== 'number') return null
-  const dollars = `$${scenario.cost_usd.toFixed(4)}`
-  return scenario.unpriced ? `${dollars}, some calls not priced` : dollars
-}
-
-function written(expectation: Expectation): string {
-  switch (expectation.kind) {
-    case 'disposition':
-      return `Disposition is one of ${(expectation.in ?? []).join(', ')}`
-    case 'called': {
-      const terms = expectation.with ?? []
-      return terms.length > 0 ? `${expectation.tool} is called with ${terms.join(', ')}` : `${expectation.tool} is called`
-    }
-    case 'not_called':
-      return `${expectation.tool} is not called`
-    default:
-      return expectation.kind
-  }
-}
-
-function heldWord(held: boolean): string {
-  return held ? 'held' : 'did not hold'
 }
 
 function changeLine(scenario: Scenario, comparedAt: string | null): string | null {
@@ -78,7 +42,7 @@ function changeLine(scenario: Scenario, comparedAt: string | null): string | nul
 
 function ScenarioRow({ scenario, comparedAt }: { scenario: Scenario; comparedAt: string | null }) {
   const outcome = OUTCOME[scenario.outcome]
-  const facts = [took(scenario.elapsed_ms), cost(scenario), `${scenario.calls} model ${scenario.calls === 1 ? 'call' : 'calls'}`]
+  const facts = [took(scenario.elapsed_ms), scenarioCost(scenario), `${scenario.calls} model ${scenario.calls === 1 ? 'call' : 'calls'}`]
     .filter(Boolean)
     .join(' · ')
   const change = changeLine(scenario, comparedAt)

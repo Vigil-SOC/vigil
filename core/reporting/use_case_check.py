@@ -73,8 +73,9 @@ def _stale(run: ReportRun, now: datetime) -> bool:
     return now - (run.progressed_at or run.started_at) >= _QUIET
 
 
-def begin(actor_id: str) -> tuple[str, str, str]:
-    """Resolve the model and claim the one check. Returns (run_id, provider_type, model).
+def begin(actor_id: str) -> tuple[str, str, str, Optional[str]]:
+    """Resolve the model and claim the one check. Returns (run_id, provider_type,
+    model, effort): the investigation assignment's effort, None for the model's own.
 
     Nothing is written when no model resolves or a check is already running.
     """
@@ -82,6 +83,7 @@ def begin(actor_id: str) -> tuple[str, str, str]:
     if resolved is None:
         raise HTTPException(status_code=503, detail=target.NO_PROVIDER_DETAIL)
     provider_type, model = resolved
+    effort = target.resolve_effort("investigation")
     now = utcnow()
     with unit_of_work() as session:
         session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _LOCK})
@@ -99,7 +101,7 @@ def begin(actor_id: str) -> tuple[str, str, str]:
                 progressed_at=now,
             )
         )
-    return run_id, provider_type, model
+    return run_id, provider_type, model, effort
 
 
 def _owned(session: Session, run_id: str) -> Optional[ReportRun]:
@@ -132,7 +134,12 @@ def _fail(run_id: str, reason: str) -> None:
 
 
 def _record(
-    run_id: str, actor_id: str, provider_type: str, model: str, results: list[dict]
+    run_id: str,
+    actor_id: str,
+    provider_type: str,
+    model: str,
+    effort: Optional[str],
+    results: list[dict],
 ) -> Optional[str]:
     with unit_of_work() as session:
         if _owned(session, run_id) is None:
@@ -152,6 +159,7 @@ def _record(
                     USE_CASE_CHECK: {
                         "provider_type": provider_type,
                         "model": model,
+                        "effort": effort,
                         "scenarios": results,
                     }
                 },
@@ -218,12 +226,20 @@ def _kept(body: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _one(
-    client: httpx.AsyncClient, scenario: str, provider_type: str, model: str
+    client: httpx.AsyncClient,
+    scenario: str,
+    provider_type: str,
+    model: str,
+    effort: Optional[str] = None,
 ) -> dict[str, Any]:
+    """One scenario on the named model. No effort sends none: the model's own."""
+    request: dict[str, Any] = {"provider": provider_type, "model": model}
+    if effort:
+        request["effort"] = effort
     try:
         response = await client.post(
             agent_route(f"/scenarios/{scenario}/run"),
-            json={"provider": provider_type, "model": model},
+            json=request,
             headers=_headers(),
             timeout=_ANSWER_S,
         )
@@ -241,7 +257,13 @@ async def _one(
     return body
 
 
-async def drive(run_id: str, actor_id: str, provider_type: str, model: str) -> None:
+async def drive(
+    run_id: str,
+    actor_id: str,
+    provider_type: str,
+    model: str,
+    effort: Optional[str] = None,
+) -> None:
     """Run every scenario at concurrency 2, then write the record or the reason."""
     gate = asyncio.Semaphore(CONCURRENCY)
     results: dict[str, dict[str, Any]] = {}
@@ -257,7 +279,7 @@ async def drive(run_id: str, actor_id: str, provider_type: str, model: str) -> N
                 return
             # Caught here, so the client stays open for the scenario still in flight.
             try:
-                body = await _one(client, scenario, provider_type, model)
+                body = await _one(client, scenario, provider_type, model, effort)
                 # Real money was spent even if the check is failing meanwhile.
                 await asyncio.to_thread(
                     _record_calls, f"scenario:{scenario}", body, USE_CASE_CHECK
@@ -280,7 +302,7 @@ async def drive(run_id: str, actor_id: str, provider_type: str, model: str) -> N
         if not stopped:
             kept = [results[one] for one in ids]
             await asyncio.to_thread(
-                _record, run_id, actor_id, provider_type, model, kept
+                _record, run_id, actor_id, provider_type, model, effort, kept
             )
     except HarnessFailure as exc:
         logger.warning("use case check %s did not complete: %s", run_id, exc)
@@ -292,14 +314,15 @@ async def drive(run_id: str, actor_id: str, provider_type: str, model: str) -> N
 
 async def start(actor_id: str) -> dict[str, Any]:
     """Claim the check and run it in the background. Returns the run and its model."""
-    run_id, provider_type, model = await asyncio.to_thread(begin, actor_id)
-    task = asyncio.create_task(drive(run_id, actor_id, provider_type, model))
+    run_id, provider_type, model, effort = await asyncio.to_thread(begin, actor_id)
+    task = asyncio.create_task(drive(run_id, actor_id, provider_type, model, effort))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return {
         "run_id": run_id,
         "provider_type": provider_type,
         "model": model,
+        "effort": effort,
         "status": await asyncio.to_thread(status),
     }
 
@@ -424,6 +447,7 @@ def read_record(record_id: Optional[str]) -> Optional[dict[str, Any]]:
             "vigil_version": record.vigil_version,
             "provider_type": check.get("provider_type"),
             "model": check.get("model"),
+            "effort": check.get("effort"),
             "scenarios": check["scenarios"],
             "not_run": check.get("not_run") or [],
             "compared": (

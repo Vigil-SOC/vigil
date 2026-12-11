@@ -3306,8 +3306,11 @@ def compare_model_results(
     closes there and the intervals do not overlap, otherwise ``shown`` false
     ("no difference shown by this sample"); and the shared cases whose
     dispositions differ, with both answers and the person's closure category.
-    Each result's ``old`` says why it no longer stands for its model. Cases you
-    may not read are left out. Read only: no score, no ranking, and no start or
+    Each result's ``old`` says why it no longer stands for its model, and its
+    ``scenarios`` lists each shipped use case scenario it ran (outcome, each
+    expectation held or not, time, cost; pass/fail only, never scored), with
+    ``scenarios_reason`` when that part stopped short and ``cases_note`` when no
+    closed cases were available. Cases you may not read are left out. Read only: no score, no ranking, and no start or
     stop (the console starts comparisons)."""
     from fastapi import HTTPException
 

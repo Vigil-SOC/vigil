@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 from fastapi import HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
@@ -63,6 +63,7 @@ PAUSE_S = 15
 LIVE = ("pending", "running")
 EFFORTS = ("low", "medium", "high")  # services/agent/core/spec.ts EFFORTS
 MAX_CANDIDATES = 8
+NO_CASES = "No closed cases were available."
 
 
 @dataclass
@@ -112,6 +113,10 @@ class Tally:
     first_error: Optional[str] = None
     # Same counts per workflow id; their cost and lists go unused.
     by_workflow: dict[str, "Tally"] = field(default_factory=dict)
+    # Shipped use case scenarios, as use_case_check._kept keeps them; top tally only.
+    scenarios: list = field(default_factory=list)
+    # Why the scenario part stopped short (the agent's harness failure), if it did.
+    scenarios_reason: Optional[str] = None
 
     @classmethod
     def of(cls, cases: list["Selected"]) -> "Tally":
@@ -293,6 +298,9 @@ def payload_of(row: InvestigationReplay) -> dict[str, Any]:
         "false_close": row.false_close or [],
         "by_workflow": row.by_workflow or {},
         "cases": row.cases or [],
+        "scenarios": row.scenarios or [],
+        "scenarios_reason": row.scenarios_reason,
+        "cases_note": NO_CASES if row.total == 0 else None,
     }
 
 
@@ -309,6 +317,8 @@ def _apply(
     row.updated_at = now
     for key, value in rated.items():
         setattr(row, key, value)
+    row.scenarios = list(tally.scenarios)
+    row.scenarios_reason = tally.scenarios_reason
 
 
 def _candidates(db: Session, candidates: list[Candidate]) -> list[LLMProviderConfig]:
@@ -604,8 +614,11 @@ def _recount(p: dict[str, Any], withheld: int) -> None:
 
     p.update(counts(p["cases"]))
     p["total"] = max(p["total"] - withheld, 0)
+    # Scenarios count toward the cost, as the stored figure has them.
     p["cost_usd"] = round(
-        sum(e.get("cost_usd") or 0 for e in p["cases"] if e.get("outcome")), 6
+        sum(e.get("cost_usd") or 0 for e in p["cases"] if e.get("outcome"))
+        + sum(s.get("cost_usd") or 0 for s in p["scenarios"]),
+        6,
     )
     groups: dict[str, list[dict[str, Any]]] = {}
     for e in p["cases"]:
@@ -997,6 +1010,20 @@ async def _one(
     return body
 
 
+def _touch(row_id: int) -> None:
+    with unit_of_work() as db:
+        row = db.get(InvestigationReplay, row_id, with_for_update=True)
+        if row is not None and row.status == "running":
+            row.updated_at = utcnow()
+
+
+async def _beat(row_id: int, lock: asyncio.Lock) -> None:
+    while True:
+        await asyncio.sleep(PAUSE_S * 4)
+        async with lock:
+            await asyncio.to_thread(_touch, row_id)
+
+
 async def _drive_one(
     client: httpx.AsyncClient, cases: list[Selected], one: Planned
 ) -> bool:
@@ -1045,10 +1072,70 @@ async def _drive_one(
             lost = True
             raise
 
+    # Then every shipped scenario, in the same turn, under the same pause and stop.
+    from core.reporting import use_case_check as check
+
+    order: dict[str, int] = {}
+
+    async def scenario(sid: str) -> None:
+        nonlocal lost
+        try:
+            async with gate:
+                # After a harness failure nothing more starts, as in the check.
+                if tally.scenarios_reason:
+                    return
+                if lost or not await wait_for_live_work():
+                    lost = True
+                    return
+                try:
+                    body = await check._one(
+                        client, sid, one.provider_type, one.model_id, one.effort
+                    )
+                except (check.HarnessFailure, ValueError) as exc:
+                    # ValueError: an answer that is not JSON, the harness's too.
+                    tally.scenarios_reason = tally.scenarios_reason or str(exc)
+                    return
+                await asyncio.to_thread(
+                    _record_calls, f"scenario:{sid}", body, "replay"
+                )
+            async with lock:
+                if lost:
+                    return
+                kept = check._kept(body)
+                tally.scenarios.append(kept)
+                tally.scenarios.sort(key=lambda s: order.get(s.get("scenario"), 0))
+                cost = kept.get("cost_usd")
+                if isinstance(cost, (int, float)):
+                    tally.cost_usd += float(cost)
+                if not await asyncio.to_thread(
+                    _save, one.row_id, tally, "running", None
+                ):
+                    lost = True
+        except Exception:
+            lost = True
+            raise
+
     results = await asyncio.gather(
         *(run(case) for case in cases), return_exceptions=True
     )
     failure = next((r for r in results if isinstance(r, Exception)), None)
+    if failure is None and not lost:
+        try:
+            ids = await check._list(client)
+        except check.HarnessFailure as exc:
+            tally.scenarios_reason = str(exc)
+            ids = []
+        order.update((sid, n) for n, sid in enumerate(ids))
+        # A scenario may run past one wall before it answers (_ANSWER_S); keep the
+        # row fresh meanwhile so the sweep does not read a live candidate as stale.
+        beat = asyncio.create_task(_beat(one.row_id, lock))
+        try:
+            results = await asyncio.gather(
+                *(scenario(sid) for sid in ids), return_exceptions=True
+            )
+        finally:
+            beat.cancel()
+        failure = next((r for r in results if isinstance(r, Exception)), None)
     if failure is not None:
         logger.error("model comparison candidate %s failed: %s", one.model_id, failure)
         await asyncio.to_thread(_save, one.row_id, tally, "failed", str(failure))
@@ -1057,6 +1144,10 @@ async def _drive_one(
         return False
     if tally.replayed and tally.errors == tally.replayed:
         reason = f"no case was answered: {tally.first_error}"
+        await asyncio.to_thread(_save, one.row_id, tally, "failed", reason)
+    elif not cases and not tally.scenarios:
+        # Nothing ran at all: no closed cases and no scenario.
+        reason = f"no closed cases, and no scenario ran: {tally.scenarios_reason}"
         await asyncio.to_thread(_save, one.row_id, tally, "failed", reason)
     else:
         await asyncio.to_thread(_save, one.row_id, tally, "succeeded", None)
@@ -1103,6 +1194,33 @@ class ReplayCaseRow(BaseModel):
     duration_ms: Optional[int] = None
     cost_usd: Optional[float] = None
     error: Optional[str] = None
+
+
+class ScenarioExpectationRow(BaseModel):
+    mark: Optional[str] = None
+    kind: Optional[str] = None
+    tool: Optional[str] = None
+    in_: Optional[List[str]] = Field(default=None, alias="in")
+    with_: Optional[List[str]] = Field(default=None, alias="with")
+    held: Optional[bool] = None
+    saw: Optional[str] = None
+
+    model_config = {"populate_by_name": True, "serialize_by_alias": True}
+
+
+class ReplayScenarioRow(BaseModel):
+    """One shipped scenario on a candidate: pass or fail, never a score."""
+
+    scenario: Optional[str] = None
+    use_case: Optional[str] = None
+    # passed, failed, stopped or not_configured, as the agent answered.
+    outcome: Optional[str] = None
+    reason: Optional[str] = None
+    expectations: List[ScenarioExpectationRow] = []
+    elapsed_ms: Optional[int] = None
+    cost_usd: Optional[float] = None
+    calls: int = 0
+    unpriced: bool = False
 
 
 class WorkflowReplayTally(BaseModel):
@@ -1156,6 +1274,11 @@ class InvestigationReplayResponse(BaseModel):
     false_close: List[FalseCloseRow]
     by_workflow: Dict[str, WorkflowReplayTally] = {}
     cases: List[ReplayCaseRow] = []
+    scenarios: List[ReplayScenarioRow] = []
+    # Why the scenario part stopped short, when it did.
+    scenarios_reason: Optional[str] = None
+    # Set when the comparison found no closed cases to replay.
+    cases_note: Optional[str] = None
     # Why this result no longer stands for its model; empty when it does.
     old: List[str] = []
 

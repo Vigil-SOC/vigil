@@ -3696,6 +3696,16 @@
   "nullable": false,
   "type": "integer"
  },
+ "column investigation_replay.scenarios": {
+  "default": "'[]'::jsonb",
+  "nullable": false,
+  "type": "jsonb"
+ },
+ "column investigation_replay.scenarios_reason": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
  "column investigation_replay.skipped": {
   "default": null,
   "nullable": false,
