@@ -270,9 +270,15 @@ def _current_fails(drops: list[dict]) -> Optional[set[str]]:
         return None
     with unit_of_work() as session:
         tallies, window_end = ceiling.agreement_by_workflow(session)
-        replay = ceiling._latest_replay(session)
+        # Each current model's own newest replay, as judge_model_change reads it.
+        replays = {
+            m: ceiling._latest_replay(session, m)
+            for m in {w.get("from_model") for w in drops}
+            if m
+        }
     out = set()
     for w in drops:
+        replay = replays.get(w.get("from_model"))
         entry = stored[0].workflows.get(w["workflow_id"]) or {}
         keeps, _, _ = ceiling._verdict(
             w["workflow_id"],

@@ -6,8 +6,10 @@ Endpoints (registered under /api/ai):
   DELETE /config/{component}     — clear one assignment (falls back to chat_default)
   GET    /models                 — aggregated model list across active providers
   GET    /models/{model_id}/info — capability + pricing detail for one model
-  POST   /investigation-replay  — replay recent person-determined cases
-  GET    /investigation-replay  — the latest replay
+  POST   /model-comparisons                — replay person-determined cases on candidates
+  GET    /model-comparisons                — kept candidate results, newest first
+  GET    /model-comparisons/{id}           — one comparison and its candidates
+  POST   /model-comparisons/{id}/stop      — end a running comparison
   GET    /model-record           — each model's evidence per function (#6060)
 """
 
@@ -17,7 +19,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from core.auth.permissions import permission_gate
@@ -31,7 +33,14 @@ from core.llm.providers.registry import (
     is_valid_component,
 )
 from core.llm.target import blank_model
-from core.reporting.investigation_replay import begin, drive, read
+from core.reporting.investigation_replay import (
+    Candidate,
+    begin,
+    drive,
+    read_comparison,
+    read_results,
+    stop,
+)
 from core.response.ceiling import investigation_model, judge_after_commit
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.storage.config_service import write_config_audit
@@ -281,13 +290,22 @@ def clear_component_assignment(
 
 
 # ---------------------------------------------------------------------------
-# Investigation replay (#4389). Does not change the assignment.
+# Model comparison (#4389, #6058). Changes no assignment and no autonomy.
 # ---------------------------------------------------------------------------
 
 
-class InvestigationReplayStart(BaseModel):
+class ComparisonCandidate(BaseModel):
     provider_id: str
     model_id: str
+    # Absent runs with no effort, never the recorded run's.
+    effort: Optional[str] = None
+    baseline: bool = False
+
+
+class ComparisonStart(BaseModel):
+    # Only investigation has person-determined ground truth to replay.
+    component: str = Field(default="investigation", pattern="^investigation$")
+    candidates: List[ComparisonCandidate] = Field(min_length=1)
 
 
 class FalseCloseRow(BaseModel):
@@ -295,6 +313,19 @@ class FalseCloseRow(BaseModel):
     closure_category: str
     disposition: str
     evidence_opened: Optional[bool] = None
+
+
+class ReplayCaseRow(BaseModel):
+    case_id: str
+    workflow_id: str
+    # agreed, disagreed, abstained or skipped.
+    outcome: Optional[str] = None
+    disposition: Optional[str] = None
+    skipped: Optional[str] = None
+    summary: Optional[str] = None
+    duration_ms: Optional[int] = None
+    cost_usd: Optional[float] = None
+    error: Optional[str] = None
 
 
 class WorkflowReplayTally(BaseModel):
@@ -314,12 +345,23 @@ class WorkflowReplayTally(BaseModel):
 
 
 class InvestigationReplayResponse(BaseModel):
+    """One candidate's kept result."""
+
+    id: int
+    comparison_id: str
     status: str
     reason: Optional[str] = None
     provider_id: str
+    provider_type: Optional[str] = None
+    provider_class: Optional[str] = None
     model_id: str
+    effort: Optional[str] = None
+    model_digest: Optional[str] = None
+    vigil_version: Optional[str] = None
+    baseline: bool = False
     started_by: str
     started_at: str
+    updated_at: str
     total: int
     replayed: int
     skipped: int
@@ -336,32 +378,63 @@ class InvestigationReplayResponse(BaseModel):
     cost_usd: float
     false_close: List[FalseCloseRow]
     by_workflow: Dict[str, WorkflowReplayTally] = {}
+    cases: List[ReplayCaseRow] = []
+
+
+class ModelComparisonResponse(BaseModel):
+    comparison_id: str
+    started_by: str
+    started_at: str
+    running: bool
+    candidates: List[InvestigationReplayResponse]
+
+
+class ModelComparisonResults(BaseModel):
+    results: List[InvestigationReplayResponse]
 
 
 @router.post(
-    "/investigation-replay",
-    response_model=InvestigationReplayResponse,
+    "/model-comparisons",
+    response_model=ModelComparisonResponse,
     dependencies=_SETTINGS_WRITE,
 )
-def start_investigation_replay(
-    payload: InvestigationReplayStart,
+def start_model_comparison(
+    payload: ComparisonStart,
     background: BackgroundTasks,
     db: UnitOfWorkSession,
     current_user: User = Depends(get_current_active_user),
     agent_http: httpx.AsyncClient = Depends(provide_agent_http),
 ):
-    public, cases, provider_type, started_at = begin(
-        db, payload.provider_id, payload.model_id, str(current_user.user_id)
-    )
-    background.add_task(
-        drive, agent_http, cases, provider_type, payload.model_id, started_at
-    )
+    candidates = [Candidate(**c.model_dump()) for c in payload.candidates]
+    public, cases, planned = begin(db, candidates, str(current_user.user_id))
+    background.add_task(drive, agent_http, public["comparison_id"], cases, planned)
     return public
 
 
-@router.get("/investigation-replay", response_model=InvestigationReplayResponse)
-def get_investigation_replay(db: UnitOfWorkSession):
-    return read(db)
+@router.get("/model-comparisons", response_model=ModelComparisonResults)
+def list_model_comparison_results(
+    db: UnitOfWorkSession,
+    model_id: Optional[str] = None,
+    status: Optional[str] = None,
+    limit: int = Query(default=50, ge=1, le=200),
+):
+    return {"results": read_results(db, model_id, status, limit)}
+
+
+@router.get(
+    "/model-comparisons/{comparison_id}", response_model=ModelComparisonResponse
+)
+def get_model_comparison(comparison_id: str, db: UnitOfWorkSession):
+    return read_comparison(db, comparison_id)
+
+
+@router.post(
+    "/model-comparisons/{comparison_id}/stop",
+    response_model=ModelComparisonResponse,
+    dependencies=_SETTINGS_WRITE,
+)
+def stop_model_comparison(comparison_id: str, db: UnitOfWorkSession):
+    return stop(db, comparison_id)
 
 
 # ---------------------------------------------------------------------------

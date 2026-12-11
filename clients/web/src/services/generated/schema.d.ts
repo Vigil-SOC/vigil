@@ -418,18 +418,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/ai/investigation-replay": {
+    "/api/ai/model-comparisons": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Get Investigation Replay */
-        get: operations["get_api_ai_investigation-replay"];
+        /** List Model Comparison Results */
+        get: operations["get_api_ai_model-comparisons"];
         put?: never;
-        /** Start Investigation Replay */
-        post: operations["post_api_ai_investigation-replay"];
+        /** Start Model Comparison */
+        post: operations["post_api_ai_model-comparisons"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ai/model-comparisons/{comparison_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Model Comparison */
+        get: operations["get_api_ai_model-comparisons_comparison_id"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ai/model-comparisons/{comparison_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop Model Comparison */
+        post: operations["post_api_ai_model-comparisons_comparison_id_stop"];
         delete?: never;
         options?: never;
         head?: never;
@@ -12817,7 +12851,10 @@ export interface components {
         };
         /** Body_attach_case_document_api_cases__case_id__attachments_post */
         Body_attach_case_document_api_cases__case_id__attachments_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Name */
             name?: string | null;
@@ -12829,7 +12866,10 @@ export interface components {
         };
         /** Body_import_detection_skill_api_detection_rules_detection_skill_import_post */
         Body_import_detection_skill_api_detection_rules_detection_skill_import_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Proven Event Ids */
             proven_event_ids?: string | null;
@@ -12843,7 +12883,10 @@ export interface components {
         };
         /** Body_import_list_api_session_policy_breached_list_post */
         Body_import_list_api_session_policy_breached_list_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_ingest_from_string_api_ingest_ingest_string_post */
@@ -12863,7 +12906,10 @@ export interface components {
         };
         /** Body_read_hunt_document_api_workflows_threat_hunt_document_post */
         Body_read_hunt_document_api_workflows_threat_hunt_document_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_and_ingest_file_api_ingest_upload_post */
@@ -12873,7 +12919,10 @@ export interface components {
              * @default finding
              */
             data_type: string;
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Format */
             format?: string | null;
@@ -12885,22 +12934,34 @@ export interface components {
         };
         /** Body_upload_api_kev_post */
         Body_upload_api_kev_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_skill_api_skills_upload_post */
         Body_upload_skill_api_skills_upload_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_survey_api_deployment_survey_post */
         Body_upload_survey_api_deployment_survey_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_tickets_api_parallel_run__run_id__tickets_post */
         Body_upload_tickets_api_parallel_run__run_id__tickets_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /**
              * Source
@@ -14780,6 +14841,30 @@ export interface components {
         CommentUpdate: {
             /** Content */
             content: string;
+        };
+        /** ComparisonCandidate */
+        ComparisonCandidate: {
+            /**
+             * Baseline
+             * @default false
+             */
+            baseline: boolean;
+            /** Effort */
+            effort?: string | null;
+            /** Model Id */
+            model_id: string;
+            /** Provider Id */
+            provider_id: string;
+        };
+        /** ComparisonStart */
+        ComparisonStart: {
+            /** Candidates */
+            candidates: components["schemas"]["ComparisonCandidate"][];
+            /**
+             * Component
+             * @default investigation
+             */
+            component: string;
         };
         /** ComponentAssignmentResponse */
         ComponentAssignmentResponse: {
@@ -17106,7 +17191,10 @@ export interface components {
             balanced: components["schemas"]["InvestigationProfile"];
             conservative: components["schemas"]["InvestigationProfile"];
         };
-        /** InvestigationReplayResponse */
+        /**
+         * InvestigationReplayResponse
+         * @description One candidate's kept result.
+         */
         InvestigationReplayResponse: {
             /** Abstained */
             abstained: number;
@@ -17119,16 +17207,30 @@ export interface components {
             /** Agreement Wilson Low */
             agreement_wilson_low?: number | null;
             /**
+             * Baseline
+             * @default false
+             */
+            baseline: boolean;
+            /**
              * By Workflow
              * @default {}
              */
             by_workflow: {
                 [key: string]: components["schemas"]["WorkflowReplayTally"];
             };
+            /**
+             * Cases
+             * @default []
+             */
+            cases: components["schemas"]["ReplayCaseRow"][];
+            /** Comparison Id */
+            comparison_id: string;
             /** Cost Usd */
             cost_usd: number;
             /** Disagreed */
             disagreed: number;
+            /** Effort */
+            effort?: string | null;
             /** False Close */
             false_close: components["schemas"]["FalseCloseRow"][];
             /** False Close Rate */
@@ -17139,10 +17241,18 @@ export interface components {
             false_close_wilson_low?: number | null;
             /** False Closes */
             false_closes: number;
+            /** Id */
+            id: number;
+            /** Model Digest */
+            model_digest?: string | null;
             /** Model Id */
             model_id: string;
+            /** Provider Class */
+            provider_class?: string | null;
             /** Provider Id */
             provider_id: string;
+            /** Provider Type */
+            provider_type?: string | null;
             /** Reason */
             reason?: string | null;
             /** Replayed */
@@ -17157,13 +17267,10 @@ export interface components {
             status: string;
             /** Total */
             total: number;
-        };
-        /** InvestigationReplayStart */
-        InvestigationReplayStart: {
-            /** Model Id */
-            model_id: string;
-            /** Provider Id */
-            provider_id: string;
+            /** Updated At */
+            updated_at: string;
+            /** Vigil Version */
+            vigil_version?: string | null;
         };
         /**
          * InviteCheck
@@ -18017,6 +18124,24 @@ export interface components {
             provider_id: string;
             /** Workflows */
             workflows: components["schemas"]["ModelChangeOutcome"][];
+        };
+        /** ModelComparisonResponse */
+        ModelComparisonResponse: {
+            /** Candidates */
+            candidates: components["schemas"]["InvestigationReplayResponse"][];
+            /** Comparison Id */
+            comparison_id: string;
+            /** Running */
+            running: boolean;
+            /** Started At */
+            started_at: string;
+            /** Started By */
+            started_by: string;
+        };
+        /** ModelComparisonResults */
+        ModelComparisonResults: {
+            /** Results */
+            results: components["schemas"]["InvestigationReplayResponse"][];
         };
         /** ModelInfoResponse */
         ModelInfoResponse: {
@@ -19353,6 +19478,27 @@ export interface components {
             related_case_id: string;
             /** Relationship Type */
             relationship_type: string;
+        };
+        /** ReplayCaseRow */
+        ReplayCaseRow: {
+            /** Case Id */
+            case_id: string;
+            /** Cost Usd */
+            cost_usd?: number | null;
+            /** Disposition */
+            disposition?: string | null;
+            /** Duration Ms */
+            duration_ms?: number | null;
+            /** Error */
+            error?: string | null;
+            /** Outcome */
+            outcome?: string | null;
+            /** Skipped */
+            skipped?: string | null;
+            /** Summary */
+            summary?: string | null;
+            /** Workflow Id */
+            workflow_id: string;
         };
         /** ReplayEvidence */
         ReplayEvidence: {
@@ -23448,9 +23594,13 @@ export interface operations {
             };
         };
     };
-    "get_api_ai_investigation-replay": {
+    "get_api_ai_model-comparisons": {
         parameters: {
-            query?: never;
+            query?: {
+                model_id?: string | null;
+                status?: string | null;
+                limit?: number;
+            };
             header?: {
                 authorization?: string | null;
             };
@@ -23465,7 +23615,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InvestigationReplayResponse"];
+                    "application/json": components["schemas"]["ModelComparisonResults"];
                 };
             };
             /** @description Validation Error */
@@ -23479,7 +23629,7 @@ export interface operations {
             };
         };
     };
-    "post_api_ai_investigation-replay": {
+    "post_api_ai_model-comparisons": {
         parameters: {
             query?: never;
             header?: {
@@ -23490,7 +23640,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["InvestigationReplayStart"];
+                "application/json": components["schemas"]["ComparisonStart"];
             };
         };
         responses: {
@@ -23500,7 +23650,73 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InvestigationReplayResponse"];
+                    "application/json": components["schemas"]["ModelComparisonResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_ai_model-comparisons_comparison_id": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                comparison_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelComparisonResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_ai_model-comparisons_comparison_id_stop": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                comparison_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelComparisonResponse"];
                 };
             };
             /** @description Validation Error */

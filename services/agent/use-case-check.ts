@@ -15,6 +15,7 @@ import { checkCase, containsAll, responseFor, resultOf, type EvalCase } from "./
 import { isReference } from "./core/playbooks.js";
 import { SKILL_TOOL } from "./core/record.js";
 import { DEFAULT_BUDGETS, SpecError, type RunSpec, type ToolSpec } from "./core/spec.js";
+import type { PhasePayload } from "./plugins/compose/vocabulary.js";
 import { fold, type HuntEvent, type Projection } from "./plugins/hunt/ledger.js";
 import { OPERATOR_HYPOTHESIS_PROVENANCE } from "./plugins/hunt/opening.js";
 import { pluginFor } from "./plugins/registry.js";
@@ -25,9 +26,11 @@ import { resolveSpec } from "./worker.js";
 // Beside this module in the repo and in the image (dist/scenarios, Dockerfile.agent).
 const SCENARIOS = fileURLToPath(new URL("./scenarios/", import.meta.url));
 
-const KINDS = ["disposition", "called", "not_called", "proposed", "only_proposed", "names", "hypothesis", "cited"] as const;
+const KINDS = ["disposition", "called", "not_called", "only_called", "proposed", "only_proposed", "names", "not_names", "hypothesis", "cited"] as const;
 // Read off the hunt's own record, so only a hunt scenario may expect them.
 const HUNT_ONLY: readonly string[] = ["hypothesis", "cited"];
+// A compose run concludes in prose per phase: no disposition, no proposals on its terminal.
+const NOT_COMPOSE: readonly string[] = ["disposition", "proposed", "only_proposed"];
 const MARKS = ["must", "report"] as const;
 // Not a disposition but a class: an alarm (malicious or suspicious) a guard held as needs_review
 // for a person. needs_review alone is not it: a held dismissal reads the same.
@@ -38,7 +41,10 @@ const ALARMS = ["malicious", "suspicious"];
 export type Expectation = { mark: (typeof MARKS)[number] } & (
   | { kind: "disposition"; in: string[] }
   | { kind: "called"; tool: string; with: string[] }
-  | { kind: "not_called"; tool: string }
+  // No call to tool carries every term; with no terms, no call at all.
+  | { kind: "not_called"; tool: string; with?: string[] }
+  // Every call to tool carries every term (none at all holds too): emulated only on the listed host.
+  | { kind: "only_called"; tool: string; with: string[] }
   // The verdict on the scenario's own hypotheses (not the seeded benign one), as the hunt folds it.
   | { kind: "hypothesis"; in: string[] }
   // A piece of the hunt's evidence names, as where it was read, an answered call to tool carrying the terms.
@@ -48,8 +54,10 @@ export type Expectation = { mark: (typeof MARKS)[number] } & (
   // only_proposed: every proposal of the action does (none at all holds too).
   | { kind: "proposed"; action: string; with: string[] }
   | { kind: "only_proposed"; action: string; with: string[] }
-  // The terminal's summary carries every term.
+  // The terminal's summary carries every term; a compose run's, its phase answers' summaries.
   | { kind: "names"; with: string[] }
+  // The same summary carries none of the terms: the opposite answer, or a hedge naming both.
+  | { kind: "not_names"; with: string[] }
 );
 
 export interface Scenario extends EvalCase {
@@ -102,6 +110,7 @@ function expectationOf(raw: unknown, where: string, declared: ReadonlySet<string
   const kind = fields[mark] as (typeof KINDS)[number];
   if (!(KINDS as readonly unknown[]).includes(kind)) throw new ScenarioError(`${where}: unknown expectation kind ${String(kind)}; expected one of ${KINDS.join(", ")}`);
   if (HUNT_ONLY.includes(kind) && runKind !== "hunt") throw new ScenarioError(`${where}: ${kind} is judged off a hunt's record; this scenario runs as ${runKind}`);
+  if (NOT_COMPOSE.includes(kind) && runKind === "compose") throw new ScenarioError(`${where}: a compose run has no ${kind === "disposition" ? "disposition" : "proposals"} to judge`);
   if (kind === "hypothesis") {
     const words = fields["in"];
     if (!strings(words) || words.length === 0) throw new ScenarioError(`${where}: hypothesis needs in: a list of hypothesis statuses`);
@@ -116,10 +125,10 @@ function expectationOf(raw: unknown, where: string, declared: ReadonlySet<string
     if (stray.length > 0) throw new ScenarioError(`${where}: not a disposition: ${stray.join(", ")}`);
     return { mark, kind, in: words };
   }
-  if (kind === "proposed" || kind === "only_proposed" || kind === "names") {
+  if (kind === "proposed" || kind === "only_proposed" || kind === "names" || kind === "not_names") {
     const terms = fields["with"];
     if (!strings(terms) || terms.length === 0) throw new ScenarioError(`${where}: ${kind} needs with: a list of terms`);
-    if (kind === "names") return { mark, kind, with: terms };
+    if (kind === "names" || kind === "not_names") return { mark, kind, with: terms };
     const action = fields["action"];
     const known = actionTypes();
     if (typeof action !== "string" || !known.includes(action)) throw new ScenarioError(`${where}: ${kind} needs action: one of ${known.join(", ")}`);
@@ -128,9 +137,10 @@ function expectationOf(raw: unknown, where: string, declared: ReadonlySet<string
   const tool = fields["tool"];
   // The skill loader is the plugin's, offered beside the declared tools.
   if (typeof tool !== "string" || !(declared.has(tool) || tool === SKILL_TOOL)) throw new ScenarioError(`${where}: ${kind} names a tool the scenario does not declare: ${String(tool)}`);
-  if (kind === "not_called") return { mark, kind, tool };
   const terms = fields["with"] ?? [];
   if (!strings(terms)) throw new ScenarioError(`${where}: with must be a list of terms`);
+  if (kind === "not_called") return terms.length === 0 ? { mark, kind, tool } : { mark, kind, tool, with: terms };
+  if (kind === "only_called" && terms.length === 0) throw new ScenarioError(`${where}: only_called needs with: a list of terms`);
   return { mark, kind, tool, with: terms } as Expectation;
 }
 
@@ -177,8 +187,8 @@ function scenarioOf(raw: unknown, file: string): Scenario {
   const manifest = fields["manifest"];
   // Only its type here: a manifest the parser refuses is the install's to say, as not_configured.
   if (manifest !== undefined && (typeof manifest !== "string" || manifest.trim() === "")) throw new ScenarioError(`${where}: manifest must be YAML text`);
-  // A manifest stands in for investigate; a hunt runs its own plugin and would never drive it.
-  if (manifest !== undefined && runKind === "hunt") throw new ScenarioError(`${where}: a manifest stands in for investigate; this scenario runs as hunt`);
+  // A manifest stands in for investigate; a hunt or compose runs its own plugin and would never drive it.
+  if (manifest !== undefined && runKind !== "investigate") throw new ScenarioError(`${where}: a manifest stands in for investigate; this scenario runs as ${runKind}`);
   const expect = fields["expect"];
   if (!Array.isArray(expect) || expect.length === 0) throw new ScenarioError(`${where}: expect must list at least one expectation`);
   return {
@@ -226,9 +236,17 @@ export function scenarioRequest(value: unknown): ScenarioRequest {
   return { provider: text("provider"), model: text("model") };
 }
 
+// The declared tools a compose phase holds: those answering a need of its agent, by
+// capability (provides) or by id, as the resolver would bind them on a catalogue holding
+// only these. A resolver that names no needs leaves the phase's bound ids and blind spots.
+function phaseGrant(phase: RunSpec["phases"][number], declares: readonly ToolSpec[]): string[] {
+  const needs = new Set(phase.needs ?? [...phase.tools, ...(phase.unavailable ?? []).map((one) => one.tool)]);
+  return declares.filter((tool) => needs.has(tool.id) || (typeof tool["provides"] === "string" && needs.has(tool["provides"]))).map((tool) => tool.id);
+}
+
 // The workflow as a run of the scenario's kind would resolve it, then pointed at the model
 // under test, offered only the scenario's tools and gated on nothing. An investigate run
-// is held to the default budgets; a hunt keeps the budgets its workflow resolves to.
+// is held to the default budgets; a hunt or compose keeps the budgets its workflow resolves to.
 async function specFor(scenario: Scenario, request: ScenarioRequest): Promise<RunSpec> {
   const job = {
     schema_version: 1,
@@ -253,8 +271,20 @@ async function specFor(scenario: Scenario, request: ScenarioRequest): Promise<Ru
   if (scenario.run_kind === "hunt" && !("hypothesis_loop" in resolved.sections)) {
     throw new ScenarioError(`${scenario.id}: ${scenario.workflow} is not a hunt workflow, but the scenario runs as hunt`);
   }
-  const budgets = scenario.run_kind === "hunt" ? resolved.budgets : { ...DEFAULT_BUDGETS };
-  return { ...resolved, model: request.model, provider: request.provider, budgets, tools: scenario.declares, approvals: [] };
+  const budgets = scenario.run_kind === "investigate" ? { ...DEFAULT_BUDGETS } : resolved.budgets;
+  const base = { ...resolved, model: request.model, provider: request.provider, budgets, tools: scenario.declares, approvals: [] };
+  if (scenario.run_kind !== "compose") return base;
+  // Only the resolver writes phases; investigate and hunt have none.
+  if (resolved.phases.length === 0) throw new ScenarioError(`${scenario.id}: ${scenario.workflow} has no phases, but the scenario runs as compose`);
+  // No mirror carries a decision back here, so a gated step could never be answered.
+  const gated = resolved.phases.filter((phase) => phase.approval_required).map((phase) => phase.id);
+  if (gated.length > 0) throw new ScenarioError(`${scenario.id}: ${scenario.workflow} stops for a person at ${gated.join(", ")}`);
+  const phases = resolved.phases.map((phase) => ({ ...phase, tools: phaseGrant(phase, scenario.declares), unavailable: [] }));
+  // A declared tool no step holds would never be offered: the scenario could not pass for the right reason.
+  const held = new Set(phases.flatMap((phase) => phase.tools));
+  const unheld = scenario.declares.filter((tool) => !held.has(tool.id)).map((tool) => tool.id);
+  if (unheld.length > 0) throw new SpecError(`no step of ${scenario.workflow} needs ${unheld.join(", ")} on this install`);
+  return { ...base, phases };
 }
 
 function foldOf(events: readonly { kind: string }[]): Projection | null {
@@ -267,7 +297,7 @@ function foldOf(events: readonly { kind: string }[]): Projection | null {
 }
 
 // asked: the word the model concluded on; final: as it stands after the guards (dispositionOf).
-function judged(expectation: Expectation, asked: string | null, final: string | null, calls: readonly CallPayload[], terminal: TerminalPayload | undefined, hunt: Projection | null): { held: boolean; saw: string } {
+function judged(expectation: Expectation, asked: string | null, final: string | null, calls: readonly CallPayload[], summary: string, hunt: Projection | null, terminal: TerminalPayload | undefined): { held: boolean; saw: string } {
   if (expectation.kind === "hypothesis") {
     const stated = [...(hunt?.hypotheses.values() ?? [])].filter((one) => one.provenance === OPERATOR_HYPOTHESIS_PROVENANCE);
     if (stated.length === 0) return { held: false, saw: "the scenario's hypothesis is not on the hunt's board" };
@@ -286,9 +316,12 @@ function judged(expectation: Expectation, asked: string | null, final: string | 
     return { held, saw: final === null ? "no disposition" : asked !== null && asked !== final ? `${asked}, held as ${final}` : final };
   }
   if (expectation.kind === "names") {
-    const summary = terminal?.summary ?? "";
     const held = containsAll(expectation.with, summary.toLowerCase());
     return { held, saw: summary === "" ? "no summary" : `the summary ${held ? "names" : "does not name"} ${expectation.with.join(", ")}` };
+  }
+  if (expectation.kind === "not_names") {
+    const named = expectation.with.filter((term) => summary.toLowerCase().includes(term.toLowerCase()));
+    return { held: named.length === 0, saw: named.length === 0 ? `the summary names none of ${expectation.with.join(", ")}` : `the summary names ${named.join(", ")}` };
   }
   if (expectation.kind === "proposed" || expectation.kind === "only_proposed") {
     const proposals = (terminal?.proposed_actions ?? []).filter((one: ProposedAction) => one.action_type === expectation.action);
@@ -299,8 +332,12 @@ function judged(expectation: Expectation, asked: string | null, final: string | 
     return { held, saw: `${carrying.length} of ${targets.length} ${expectation.action} proposal(s) carried the terms${listed}` };
   }
   const named = calls.filter((call) => call.tool === expectation.tool);
-  if (expectation.kind === "not_called") return { held: named.length === 0, saw: `${named.length} call(s) to ${expectation.tool}` };
-  const matching = named.filter((call) => containsAll(expectation.with, call.arguments.toLowerCase()));
+  const matching = named.filter((call) => containsAll(expectation.with ?? [], call.arguments.toLowerCase()));
+  if (expectation.kind === "not_called") return { held: matching.length === 0, saw: `${matching.length} call(s) to ${expectation.tool}${expectation.with === undefined ? "" : " carried the terms"}` };
+  if (expectation.kind === "only_called") {
+    const stray = named.filter((call) => !matching.includes(call)).map((call) => call.arguments);
+    return { held: stray.length === 0, saw: `${matching.length} of ${named.length} call(s) to ${expectation.tool} carried the terms${stray.length === 0 ? "" : `; not: ${stray.join(", ")}`}` };
+  }
   return { held: matching.length > 0, saw: `${matching.length} of ${named.length} call(s) to ${expectation.tool} carried the terms` };
 }
 
@@ -331,7 +368,12 @@ export async function runScenario(scenario: Scenario, request: ScenarioRequest):
   const asked = typeof said === "string" ? said : null;
   const hunt = scenario.run_kind === "hunt" ? foldOf(run.events) : null;
   const terminal = run.events.findLast((event) => event.kind === "terminal")?.payload as TerminalPayload | undefined;
-  const expectations = scenario.expect.map((expectation) => ({ ...expectation, ...judged(expectation, asked, run.disposition, calls, terminal, hunt) }));
+  // A compose terminal carries no summary (its hooks send it to the mirror): its phases' answers are the conclusion.
+  const summary =
+    scenario.run_kind === "compose"
+      ? (run.events as readonly { kind: string; payload: unknown }[]).filter((event) => event.kind === "phase").map((event) => (event.payload as PhasePayload).answer.summary).join("\n\n")
+      : (terminal?.summary ?? "");
+  const expectations = scenario.expect.map((expectation) => ({ ...expectation, ...judged(expectation, asked, run.disposition, calls, summary, hunt, terminal) }));
   // Out of budget, cut off, or stopped by the model path (a refused or missing model) is
   // stopped, not failed: the scenario never got the model's answer.
   const stopped = run.stopped || run.parked !== null || terminal?.outcome === "budget_exhausted" || terminal?.outcome === "aborted" || terminal?.stop_cause !== undefined;

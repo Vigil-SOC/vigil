@@ -6,8 +6,9 @@ with evidence in the last ``WINDOW_DAYS``. It combines reads that exist:
 - investigation: agreement with people and false closes per workflow and model
   (``agent_agreement``'s ``by_model``, with its Wilson bounds), run flags per
   kind and model (:func:`core.supervisory.checks.run_judge.rates`), cost and
-  model time per run from the spend events (``_RUN_CALLS``), and the latest
-  replay (the row ``judge_model_change`` reads). Every agent-run kind that
+  model time per run from the spend events (``_RUN_CALLS``), and each
+  provider and model's newest succeeded comparison result in the agreement
+  window (the row ``judge_model_change`` reads for a model). Every agent-run kind that
   investigates takes its model from this one function, so their flags and
   spend all count here.
 - triage: missed and false alarm on person-judged findings, counted by the
@@ -25,7 +26,7 @@ guessed. A configured model with no evidence is a row with ``source`` none.
 
 A row's class is the provider's (:mod:`core.llm.residency`). ``cases`` is the
 scored sample of ``source``: live is closes scored (investigation) or findings
-judged (triage) in the window; replay is the replay's scored closes, used only
+judged (triage) in the window; replay is its replay's scored closes, used only
 when the live sample is under ``FLOOR``.
 """
 
@@ -125,10 +126,10 @@ def read(gateway: Optional[dict] = None, now=None) -> dict[str, Any]:
     providers, configured = _configured()
     classes = {p.provider_id: residency.row_residency(p, gateway) for p in providers}
     with unit_of_work() as session:
-        from core.response.ceiling import _latest_replay, agreement_by_workflow
+        from core.response.ceiling import agreement_by_workflow
 
         tallies, _ = agreement_by_workflow(session)
-        replay = _latest_replay(session)
+        replays = _replays(session)
         spend = session.execute(
             _RUN_SPEND,
             {
@@ -143,7 +144,7 @@ def read(gateway: Optional[dict] = None, now=None) -> dict[str, Any]:
     flags = run_judge.rates(end)
     owner = _Owner(providers, configured)
     functions = [
-        _investigation(owner, tallies, replay, spend, flags, end),
+        _investigation(owner, tallies, replays, spend, flags, end),
         _triage(owner, calls, judged, end),
     ]
     for fn in functions:
@@ -207,6 +208,38 @@ def _configured() -> tuple[list, set]:
     return providers, configured
 
 
+def _replays(session) -> list[dict[str, Any]]:
+    """Per (provider, model), its newest succeeded comparison result in the
+    agreement window, at any effort (a baseline counts: it replays that model)."""
+    from core.response.ceiling import AGREEMENT_WINDOW
+    from core.storage.models import InvestigationReplay
+
+    rows = (
+        session.query(InvestigationReplay)
+        .filter(
+            InvestigationReplay.status == "succeeded",
+            InvestigationReplay.started_at >= utcnow() - AGREEMENT_WINDOW,
+        )
+        .order_by(InvestigationReplay.started_at.desc(), InvestigationReplay.id.desc())
+        .all()
+    )
+    out, seen = [], set()
+    for r in rows:
+        if (r.provider_id, r.model_id) in seen:
+            continue
+        seen.add((r.provider_id, r.model_id))
+        out.append(
+            {
+                "provider_id": r.provider_id,
+                "model": r.model_id,
+                "started_at": r.started_at.isoformat(),
+                "by_workflow": dict(r.by_workflow or {}),
+                "false_close": list(r.false_close or []),
+            }
+        )
+    return out
+
+
 def _rate(count: int, of: int) -> Optional[dict[str, Any]]:
     if not of:
         return None
@@ -251,7 +284,7 @@ def _types_by_model(spend) -> dict[str, set]:
     return types
 
 
-def _investigation(owner, tallies, replay, spend, flags, end) -> dict[str, Any]:
+def _investigation(owner, tallies, replays, spend, flags, end) -> dict[str, Any]:
     rows: dict[tuple, dict] = {}
     unattributed = {"cases": 0, "runs": 0}
     types = _types_by_model(spend)
@@ -347,13 +380,9 @@ def _investigation(owner, tallies, replay, spend, flags, end) -> dict[str, Any]:
                 }
             )
 
-    # The latest replay names its provider.
-    if replay is not None:
-        with unit_of_work() as session:
-            from core.storage.models import InvestigationReplay
-
-            stored = session.get(InvestigationReplay, 1)
-            provider_id = stored.provider_id if stored is not None else None
+    # Each replay names its provider.
+    for replay in replays:
+        provider_id = replay["provider_id"]
         key = (provider_id, replay["model"])
         if any(p.provider_id == provider_id for p in owner.providers):
             row = rows.setdefault(key, _row(key))
@@ -382,7 +411,7 @@ def _investigation(owner, tallies, replay, spend, flags, end) -> dict[str, Any]:
                         "closure_category": e.get("closure_category"),
                         "disposition": e.get("disposition"),
                     }
-                    for e in (stored.false_close if stored is not None else None) or []
+                    for e in replay["false_close"]
                     if e.get("case_id")
                 ],
             }

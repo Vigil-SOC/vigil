@@ -1,5 +1,6 @@
-/* The investigation row's replay: start it on the row's model and show the
-   latest result. The assignment itself saves on select, elsewhere. */
+/* The investigation row's replay: start a one-candidate comparison on the row's
+   model and show that model's newest kept result. The assignment itself saves
+   on select, elsewhere. */
 import { useEffect, useRef, useState } from 'react'
 import { aiConfigApi, type InvestigationReplayResponse } from '../../services/api'
 import { agreementText, falseCloseText } from '../../shared/autonomy'
@@ -9,7 +10,7 @@ import { NotMeasured } from '../../shared/NotMeasured'
 const POLL_MS = 2_000
 const FALSE_CLOSE_SHOWN = 3
 
-const REPLAY_STATUS = ['running', 'failed', 'succeeded'] as const
+const REPLAY_STATUS = ['pending', 'running', 'failed', 'succeeded', 'stopped', 'not_run'] as const
 type ReplayStatus = (typeof REPLAY_STATUS)[number]
 
 const CLOSURE_LABEL: Record<string, string> = {
@@ -132,14 +133,35 @@ function Finished({ row }: { row: InvestigationReplayResponse }) {
   )
 }
 
-function ReplayResult({ row }: { row: InvestigationReplayResponse }) {
+function ReplayResult({ row, onStop, stopping }: { row: InvestigationReplayResponse; onStop: () => void; stopping: boolean }) {
   const status = replayStatus(row.status)
   if (status === null) return <p className="aim-replay-line">{row.status}</p>
   switch (status) {
+    case 'pending':
+      return <p className="aim-replay-line">Waiting for an earlier candidate in this comparison.</p>
     case 'running':
-      return <RunningCounts row={row} />
+      return (
+        <>
+          <RunningCounts row={row} />
+          {row.reason && <p className="aim-replay-line">{row.reason}</p>}
+          <div className="aim-replay-top">
+            <button type="button" className="btn ghost" disabled={stopping} onClick={onStop}>
+              {stopping ? 'Stopping…' : 'Stop'}
+            </button>
+          </div>
+        </>
+      )
     case 'failed':
       return <p className="aim-replay-reason">{row.reason || 'Replay failed.'}</p>
+    case 'not_run':
+      return <p className="aim-replay-line">Not run: {row.reason || 'the comparison ended first'}.</p>
+    case 'stopped':
+      return (
+        <>
+          <p className="aim-replay-line">Stopped after {row.replayed + row.skipped} of {row.total} cases. The finished cases are kept.</p>
+          <Finished row={row} />
+        </>
+      )
     case 'succeeded':
       return <Finished row={row} />
     default: {
@@ -149,64 +171,72 @@ function ReplayResult({ row }: { row: InvestigationReplayResponse }) {
   }
 }
 
-export function InvestigationReplay({ providerId, modelId }: { providerId: string; modelId: string }) {
+const live = (row: InvestigationReplayResponse | null) => row?.status === 'running' || row?.status === 'pending'
+
+export function InvestigationReplay({
+  providerId,
+  modelId,
+  effort,
+  baseline,
+}: {
+  providerId: string
+  modelId: string
+  // The candidate's effort; empty runs with none.
+  effort: string
+  // The current assignment re-run as the comparison's baseline.
+  baseline: boolean
+}) {
   const [row, setRow] = useState<InvestigationReplayResponse | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
+  const [stopping, setStopping] = useState(false)
   const readGen = useRef(0)
   const startGen = useRef(0)
-  // Bumps whenever a payload is applied, so a 404 from a read that started earlier cannot clear it.
-  const epoch = useRef(0)
   const rowRef = useRef(row)
   rowRef.current = row
 
   const take = (next: InvestigationReplayResponse) => {
-    epoch.current += 1
     // A read that started before this replay must not paint over it.
-    setRow((cur) => (cur && next.started_at < cur.started_at ? cur : next))
+    setRow((cur) => (cur && cur.id > next.id ? cur : next))
     setNote(null)
   }
 
   const read = () => {
+    if (!modelId) return
     const mine = ++readGen.current
     const started = startGen.current
-    const seen = epoch.current
     aiConfigApi
-      .getInvestigationReplay()
+      .listComparisonResults({ model_id: modelId, limit: 1 })
       .then((res) => {
         if (mine !== readGen.current || started !== startGen.current) return
-        take(res.data)
+        const newest = res.data.results[0]
+        if (newest) take(newest)
+        else if (!rowRef.current) setNote(null)
       })
       .catch((e: unknown) => {
         if (mine !== readGen.current || started !== startGen.current) return
-        if (httpStatus(e) === 404) {
-          if (epoch.current !== seen) return
-          setRow(null)
-          setNote(null)
-          return
-        }
         if (!rowRef.current) setNote(apiDetail(e, 'Could not load the replay.'))
       })
   }
 
   useEffect(() => {
-    let live = true
+    let on = true
     const tick = () => {
-      if (!live || document.visibilityState === 'hidden') return
+      if (!on || document.visibilityState === 'hidden') return
       read()
     }
     tick()
     const id = window.setInterval(() => {
-      if (rowRef.current?.status === 'running') tick()
+      if (live(rowRef.current)) tick()
     }, POLL_MS)
     const onVisible = () => {
       if (document.visibilityState !== 'visible') return
       // A hidden first load never read; a running replay keeps moving while the tab is away.
-      if (!rowRef.current || rowRef.current.status === 'running') read()
+      if (!rowRef.current || live(rowRef.current)) read()
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => {
-      live = false
+      on = false
       window.clearInterval(id)
       document.removeEventListener('visibilitychange', onVisible)
     }
@@ -214,7 +244,7 @@ export function InvestigationReplay({ providerId, modelId }: { providerId: strin
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const running = row?.status === 'running'
+  const running = live(row)
   const canStart = !!providerId && !!modelId && !running && !starting
 
   const start = async () => {
@@ -223,18 +253,35 @@ export function InvestigationReplay({ providerId, modelId }: { providerId: strin
     const mine = ++startGen.current
     readGen.current += 1
     try {
-      const res = await aiConfigApi.startInvestigationReplay({ provider_id: providerId, model_id: modelId })
-      if (mine === startGen.current) take(res.data)
+      const res = await aiConfigApi.startComparison([
+        { provider_id: providerId, model_id: modelId, effort: effort || null, baseline },
+      ])
+      const mineRow = res.data.candidates[0]
+      if (mine === startGen.current && mineRow) take(mineRow)
     } catch (e: unknown) {
       if (mine !== startGen.current) return
-      // A replay is already running: keep whatever is on screen and refresh it.
+      // Another model's comparison holds the run: this panel only reads its own model.
       if (httpStatus(e) === 409) {
-        read()
+        setNote('A comparison is already running. Start this one when it ends.')
         return
       }
       setNote(apiDetail(e, 'Could not start the replay.'))
     } finally {
       if (mine === startGen.current) setStarting(false)
+    }
+  }
+
+  const stop = async () => {
+    if (!row || stopping) return
+    setStopping(true)
+    try {
+      const res = await aiConfigApi.stopComparison(row.comparison_id)
+      const mineRow = res.data.candidates.find((c) => c.id === row.id)
+      if (mineRow) take(mineRow)
+    } catch (e: unknown) {
+      setNote(apiDetail(e, 'Could not stop the replay.'))
+    } finally {
+      setStopping(false)
     }
   }
 
@@ -247,7 +294,9 @@ export function InvestigationReplay({ providerId, modelId }: { providerId: strin
         {!providerId || !modelId ? <span className="aim-note">Assign a model before replaying.</span> : null}
       </div>
       {note && <p className="aim-replay-reason">{note}</p>}
-      {row && <ReplayResult key={`${row.started_at}:${row.status}`} row={row} />}
+      {row && (
+        <ReplayResult key={`${row.id}:${row.status}`} row={row} onStop={() => void stop()} stopping={stopping} />
+      )}
     </div>
   )
 }

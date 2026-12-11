@@ -769,6 +769,22 @@ The run is in memory (`runInMemory`, shared with Investigation Replay): no live
 workflow did not resolve, or no model is configured). No model grades it.
 _Avoid_: eval (the engine eval compares engines with a grader), Replay
 
+**Investigation Replay** (model comparison):
+Replaying the site's person-closed cases on one or more investigation candidates, each
+a provider, a model and an optional effort, to read how each agrees with people before
+an assignment changes (`core/reporting/investigation_replay.py`). `select_cases` runs
+once and every candidate gets those cases, one candidate after another, each case
+through `replayRecordedRun` in memory at the candidate's effort (never the recorded
+run's). Each candidate is one kept row in `investigation_replay`: its counts, Wilson
+bounds, false closes and per-case list (disposition or skip, the conclusion's summary,
+time, cost), stamped with the Vigil version, the provider class at start and, for
+Ollama, the tag's digest. Rows are never replaced or deleted. One comparison runs at a
+time; it waits before each case while live runs wait in the run queue or a Medic
+incident holds investigation, and a stop keeps finished cases and marks candidates
+that never started `not_run`. The model-change judgement reads the candidate's newest
+succeeded row. It changes no assignment and no autonomy.
+_Avoid_: Replay alone (`GET /runs/<id>/replay` rebuilds what a decision was shown)
+
 ### Console (web client)
 
 Vocabulary of `clients/web/src/` — TypeScript, outside `core/`, and here for the

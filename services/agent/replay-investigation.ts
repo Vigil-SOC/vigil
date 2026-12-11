@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { SpendPayload } from "./contracts/budget.js";
-import type { CallPayload, ContentPayload, FramePayload } from "./contracts/events.js";
+import type { CallPayload, ConclusionPayload, ContentPayload, FramePayload } from "./contracts/events.js";
 import { runAgent, type AgentKinds } from "./core/agent.js";
 import { agentProjection, childLedgers, dispositionOf, modelCallsByTurn } from "./core/agent-view.js";
 import { noAnswers } from "./core/answers.js";
@@ -14,10 +14,12 @@ import { stable } from "./core/frames.js";
 import { nullMemory } from "./core/memory.js";
 import type { Provider } from "./core/provider.js";
 import type { State, ToolDispatch } from "./core/seams.js";
-import { DEFAULT_BUDGETS, DEFAULT_RUNTIME, SpecError, type RunSpec } from "./core/spec.js";
+import { DEFAULT_BUDGETS, DEFAULT_RUNTIME, EFFORTS, SpecError, type Effort, type RunSpec } from "./core/spec.js";
 import { InProcessState } from "./core/state.js";
 import { harnessFor } from "./harness.js";
 import type { Harness } from "./core/loop.js";
+import type { ComposeKinds } from "./plugins/compose/vocabulary.js";
+import { runCompose } from "./plugins/compose/workflow.js";
 import { InProcessDirectiveQueue } from "./plugins/hunt/directives.js";
 import type { HuntKinds } from "./plugins/hunt/ledger.js";
 import { runHunt } from "./plugins/hunt/workflow.js";
@@ -31,6 +33,8 @@ export interface ReplayRequest {
   run_id: string;
   provider: string;
   model: string;
+  // The candidate's effort. Absent runs with none, never the recorded run's.
+  effort?: Effort;
 }
 
 // A frame nothing settled. Its own entry, not a SpendPayload outcome: budgets fold that contract.
@@ -43,7 +47,9 @@ export interface StoppedCall {
 
 export type ReplayCall = SpendPayload | StoppedCall;
 
-export type ReplayOutcome = { disposition: string | null; cost_usd: number; calls: ReplayCall[] } | { skipped: string };
+export type ReplayOutcome =
+  | { disposition: string | null; summary: string | null; duration_ms: number; cost_usd: number; calls: ReplayCall[] }
+  | { skipped: string };
 
 export function replayRequest(value: unknown): ReplayRequest {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -55,7 +61,16 @@ export function replayRequest(value: unknown): ReplayRequest {
     if (typeof held !== "string" || held === "") throw new SpecError(`${key} must be a string`);
     return held;
   };
-  return { run_id: text("run_id"), provider: text("provider"), model: text("model") };
+  const effort = fields["effort"];
+  if (effort !== undefined && effort !== null && !(EFFORTS as readonly unknown[]).includes(effort)) {
+    throw new SpecError(`effort must be one of ${EFFORTS.join(", ")}`);
+  }
+  return {
+    run_id: text("run_id"),
+    provider: text("provider"),
+    model: text("model"),
+    ...(typeof effort === "string" ? { effort: effort as Effort } : {}),
+  };
 }
 
 // The opening task is the first frame's task text. No frame, or no content for
@@ -126,17 +141,18 @@ async function callsOf(state: InProcessState<AgentKinds>, runId: string, events:
 }
 
 // The run kinds runInMemory drives.
-export const IN_MEMORY_KINDS = ["investigate", "hunt"] as const;
+export const IN_MEMORY_KINDS = ["investigate", "hunt", "compose"] as const;
 export type InMemoryKind = (typeof IN_MEMORY_KINDS)[number];
 
-// One investigate or hunt run in memory: a fresh InProcessState, no memory, the spec's
+// One investigate, hunt or compose run in memory: a fresh InProcessState, no memory, the spec's
 // tools answered by whatever dispatch the caller wraps around the harness's own. Nothing
 // is journaled to the live ledger. Investigation Replay and the use case check both run here.
 export interface InMemoryRun {
   spec: RunSpec;
-  // investigate when absent. A hunt runs its own plugin on a directive queue nobody else holds.
+  // investigate when absent. A hunt runs its own plugin on a directive queue nobody else holds;
+  // compose walks the spec's phases with no mirror, so nothing is told and no gate can be answered.
   run_kind?: InMemoryKind;
-  // The opening task the investigate plugin's brief returns. A hunt briefs from its spec.
+  // The opening task the investigate plugin's brief returns. A hunt or compose briefs from its spec.
   task: string;
   dispatch: (inner: ToolDispatch) => ToolDispatch;
   started_by: string;
@@ -168,7 +184,7 @@ export async function runInMemory(run: InMemoryRun): Promise<InMemoryResult> {
   const signal = AbortSignal.timeout(run.spec.budgets.max_wall_ms);
   // Loaded before the run, as it always was: a plugin that will not load is not a stopped run.
   // An operator manifest the spec carries runs as itself, as the worker runs it.
-  const plugin = run.run_kind === "hunt" ? null : pluginOf(run.spec, "investigate");
+  const plugin = run.run_kind === "hunt" || run.run_kind === "compose" ? null : pluginOf(run.spec, "investigate");
   let threw = false;
   let parked: string | null = null;
   try {
@@ -185,19 +201,21 @@ export async function runInMemory(run: InMemoryRun): Promise<InMemoryResult> {
             announce: noAnnounce,
             signal,
           })
-        : await runAgent(harness, {
-            run_id: runId,
-            run_kind: "investigate",
-            spec: run.spec,
-            plugin: plugin!.manifest,
-            hooks: { ...plugin!.hooks, brief: async () => run.task },
-            tools: toolsFrom(run.spec.tools),
-            started_by: run.started_by,
-            answers: noAnswers,
-            announce: noAnnounce,
-            stop: async () => null,
-            signal,
-          });
+        : run.run_kind === "compose"
+          ? await runCompose(harness as unknown as Harness<ComposeKinds>, { run_id: runId, spec: run.spec, started_by: run.started_by, signal })
+          : await runAgent(harness, {
+              run_id: runId,
+              run_kind: "investigate",
+              spec: run.spec,
+              plugin: plugin!.manifest,
+              hooks: { ...plugin!.hooks, brief: async () => run.task },
+              tools: toolsFrom(run.spec.tools),
+              started_by: run.started_by,
+              answers: noAnswers,
+              announce: noAnnounce,
+              stop: async () => null,
+              signal,
+            });
     if (report.status === "waiting_approval") parked = report.reason;
   } catch {
     threw = true;
@@ -219,8 +237,11 @@ export async function replayRecordedRun(state: State, request: ReplayRequest, pr
   // has no approval to release it. The set still marks response tools so the
   // wrapper never executes them; the run itself approves nothing.
   const response = new Set(recorded.approvals ?? []);
+  // The recorded effort never rides along: the candidate's, or none.
+  const { effort: _recorded, ...rest } = recorded;
   const spec: RunSpec = {
-    ...recorded,
+    ...rest,
+    ...(request.effort === undefined ? {} : { effort: request.effort }),
     model: request.model,
     provider: request.provider,
     budgets: { ...DEFAULT_BUDGETS },
@@ -228,13 +249,21 @@ export async function replayRecordedRun(state: State, request: ReplayRequest, pr
     approvals: [],
   };
   const results = recordedResults(events);
-  const { disposition, cost_usd, calls } = await runInMemory({
+  const started = Date.now();
+  const run = await runInMemory({
     spec,
     task,
     dispatch: (inner) => recordedDispatch(inner, results, response),
     started_by: "replay",
     ...(provider === undefined ? {} : { provider }),
   });
-  // The response shape core/reporting/investigation_replay.py reads: unchanged.
-  return { disposition, cost_usd, calls };
+  const said = (run.events.findLast((event) => event.kind === "conclusion")?.payload as ConclusionPayload | undefined)?.value["summary"];
+  // The shape core/reporting/investigation_replay.py reads.
+  return {
+    disposition: run.disposition,
+    summary: typeof said === "string" ? said : null,
+    duration_ms: Date.now() - started,
+    cost_usd: run.cost_usd,
+    calls: run.calls,
+  };
 }
