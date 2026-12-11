@@ -3957,6 +3957,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/config/integrations/loglm/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Loglm Status
+         * @description LogLM's one status (#6089): intake on/off (the ``loglm`` row's
+         *     ``enabled``), findings received, pushes refused while off, and the
+         *     connector, agent-tools and admin-panel facts.
+         */
+        get: operations["get_api_config_integrations_loglm_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/config/integrations/{integration_id}": {
         parameters: {
             query?: never;
@@ -29987,6 +30009,39 @@ export interface operations {
         };
     };
     get_api_config_integrations_declared: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_config_integrations_loglm_status: {
         parameters: {
             query?: never;
             header?: {

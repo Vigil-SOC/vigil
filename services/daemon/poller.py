@@ -100,6 +100,9 @@ class DataPoller:
         self.stats = {
             "webhook_findings": 0,
             "webhook_rejections": {},
+            # Pushes refused per data_source while its integration is off,
+            # since the daemon started; read by the LogLM status (#6089).
+            "disabled_pushes": {},
         }
 
     def set_loop_watcher(self, watch: Callable[..., None]) -> None:
@@ -197,6 +200,9 @@ class DataPoller:
                     s for f in findings if (s := f.get("data_source")) in disabled
                 }
                 if blocked:
+                    refused = self.stats["disabled_pushes"]
+                    for s in blocked:
+                        refused[s] = refused.get(s, 0) + 1
                     reject(
                         request,
                         DISABLED,
