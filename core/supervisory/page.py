@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from core.daemon_config import DaemonConfig
-from core.model_assignment import split_model
+from core.model_assignment import split_effort, split_model
 from core.orchestrator_settings import OrchestratorSettingsConfig
 from core.response.config import applied_intent
 from core.supervisory import medic_hold, store, worker
@@ -91,7 +91,7 @@ def _provider_refusal(value: str, seen: dict[str, Any]) -> str | None:
     from core.storage.models import LLMProviderConfig
     from core.storage.unit_of_work import unit_of_work
 
-    provider_id, model_id = split_model(value)
+    provider_id, model_id = split_model(split_effort(value)[0])
     if not provider_id or not model_id:
         return f"{value} does not name a provider and a model"
     if provider_id not in seen:

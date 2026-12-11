@@ -8,7 +8,8 @@ with evidence in the last ``WINDOW_DAYS``. It combines reads that exist:
   kind and model (:func:`core.supervisory.checks.run_judge.rates`), cost and
   model time per run from the spend events (``_RUN_CALLS``), and each
   provider and model's newest succeeded comparison result in the agreement
-  window (the row ``judge_model_change`` reads for a model). Every agent-run kind that
+  window, at any effort, with its effort and ``old`` reasons (the comparison's
+  own marking: another Vigil version, or a newer result with another digest). Every agent-run kind that
   investigates takes its model from this one function, so their flags and
   spend all count here.
 - triage: missed and false alarm on person-judged findings, counted by the
@@ -208,9 +209,10 @@ def _configured() -> tuple[list, set]:
     return providers, configured
 
 
-def _replays(session) -> list[dict[str, Any]]:
-    """Per (provider, model), its newest succeeded comparison result in the
-    agreement window, at any effort (a baseline counts: it replays that model)."""
+def kept(session) -> list[dict[str, Any]]:
+    """Per (provider, model, effort), its newest succeeded comparison result in
+    the agreement window, as :func:`payload_of` reads it, with ``old`` marked."""
+    from core.reporting.investigation_replay import _mark_old, payload_of
     from core.response.ceiling import AGREEMENT_WINDOW
     from core.storage.models import InvestigationReplay
 
@@ -225,18 +227,21 @@ def _replays(session) -> list[dict[str, Any]]:
     )
     out, seen = [], set()
     for r in rows:
-        if (r.provider_id, r.model_id) in seen:
-            continue
-        seen.add((r.provider_id, r.model_id))
-        out.append(
-            {
-                "provider_id": r.provider_id,
-                "model": r.model_id,
-                "started_at": r.started_at.isoformat(),
-                "by_workflow": dict(r.by_workflow or {}),
-                "false_close": list(r.false_close or []),
-            }
-        )
+        if (r.provider_id, r.model_id, r.effort) not in seen:
+            seen.add((r.provider_id, r.model_id, r.effort))
+            out.append(payload_of(r))
+    _mark_old(session, out)
+    return out
+
+
+def _replays(session) -> list[dict[str, Any]]:
+    """Per (provider, model), its newest kept result at any effort (a baseline
+    counts: it replays that model)."""
+    out, seen = [], set()
+    for p in kept(session):
+        if (p["provider_id"], p["model_id"]) not in seen:
+            seen.add((p["provider_id"], p["model_id"]))
+            out.append(p)
     return out
 
 
@@ -383,7 +388,7 @@ def _investigation(owner, tallies, replays, spend, flags, end) -> dict[str, Any]
     # Each replay names its provider.
     for replay in replays:
         provider_id = replay["provider_id"]
-        key = (provider_id, replay["model"])
+        key = (provider_id, replay["model_id"])
         if any(p.provider_id == provider_id for p in owner.providers):
             row = rows.setdefault(key, _row(key))
             workflows, agreed, scored, closes, answered = [], 0, 0, 0, 0
@@ -400,6 +405,10 @@ def _investigation(owner, tallies, replays, spend, flags, end) -> dict[str, Any]
                 agreed, scored = agreed + a, scored + a + d
                 closes, answered = closes + fc, answered + n
             row["replay"] = {
+                "result_id": replay["id"],
+                "effort": replay["effort"],
+                "vigil_version": replay["vigil_version"],
+                "old": replay["old"],
                 "started_at": replay["started_at"],
                 "cases": scored,
                 "agreement": _rate(agreed, scored),
@@ -572,6 +581,11 @@ class DifferingCase(BaseModel):
 
 
 class ReplayEvidence(BaseModel):
+    result_id: int
+    effort: Optional[str] = None
+    vigil_version: Optional[str] = None
+    # Why the result no longer stands for its model; empty when it does.
+    old: list[str]
     started_at: str
     cases: int
     agreement: Optional[Rate] = None

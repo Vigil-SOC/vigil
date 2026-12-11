@@ -10,6 +10,9 @@ unless the autonomy ceiling's ``auto_model_changes`` is on. Each tick it first
 undoes any change it made whose follow-up read worse (not "no clear change"),
 then applies each open model card that holds to all of:
 
+- a card resting on comparison results names none marked old (another Vigil
+  version, or a newer result with another digest); live evidence needs no
+  such check, and a person can still apply an old-evidence card;
 - the candidate's provider class is the current one's or nearer;
 - the candidate's provider still passes the model processing check;
 - the preview drops no Act workflow;
@@ -36,7 +39,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.audit.trail import SYSTEM
-from core.model_assignment import AssignmentRefused, assign_value, split_model
+from core.model_assignment import (
+    AssignmentRefused,
+    assign_value,
+    split_effort,
+    split_model,
+)
 from core.response.ceiling import (
     ModelJudgeError,
     preview_model_change,
@@ -64,13 +72,16 @@ class ModelChangeRefused(Exception):
 def change_model(
     session: Session, key: str, expected: str, value: str, actor: str
 ) -> None:
-    """Write ``value`` (``<provider_id>/<model_id>``) to ``key`` in ``session``,
-    as ``actor``, if it is ``expected`` now. Raises ModelChangeRefused."""
+    """Write ``value`` (``<provider_id>/<model_id>``, with an effort part on an
+    effort card) to ``key`` in ``session``, as ``actor``, if it is ``expected``
+    now. Raises ModelChangeRefused."""
     if key not in MODEL_KEYS:
         raise ModelChangeRefused(f"Vigil can't change {key}")
-    now = _row(key)
-    if now is None or not store.same_value(now["value"], expected):
-        shown = now["value"] if now else "unknown"
+    now = store.now_as(
+        {r["key"]: r for r in settings(may_change_models=True)}, key, expected
+    )
+    if now is None or not store.same_value(now, expected):
+        shown = now or "unknown"
         raise ModelChangeRefused(
             f"{key} is {shown} now, not {expected}: it changed since"
         )
@@ -78,10 +89,6 @@ def change_model(
         assign_value(session, key.removeprefix("model."), value, actor)
     except AssignmentRefused as exc:
         raise ModelChangeRefused(str(exc)) from None
-
-
-def _row(key: str) -> dict[str, Any] | None:
-    return next((r for r in settings(may_change_models=True) if r["key"] == key), None)
 
 
 def step(apply: bool = True) -> dict[str, int] | None:
@@ -97,9 +104,11 @@ def step(apply: bool = True) -> dict[str, int] | None:
         return done
     rows = {r["key"]: r for r in settings(may_change_models=True)}
     read = _gateway()
-    for suggestion_id, key, to_value in _open():
+    for suggestion_id, key, to_value, card in _open():
         _count(
-            done, "applied", lambda: _apply(suggestion_id, key, to_value, rows, read)
+            done,
+            "applied",
+            lambda: _apply(suggestion_id, key, to_value, card, rows, read),
         )
     return done
 
@@ -122,11 +131,14 @@ def _apply(
     suggestion_id: str,
     key: str,
     to_value: str,
+    card: dict[str, Any] | None,
     rows: dict[str, dict[str, Any]],
     read: tuple,
 ) -> bool:
     """Apply one card if it qualifies; False, with the reason logged, if not."""
-    why = _blocked(key, to_value, rows.get(key), read)
+    why = _old((card or {}).get("evidence_results") or []) or _blocked(
+        key, to_value, rows.get(key), read
+    )
     if why:
         logger.info("automatic model change left for a person: %s: %s", key, why)
         return False
@@ -146,6 +158,26 @@ def _apply(
     return True
 
 
+def _old(result_ids: list[int]) -> str | None:
+    """Why the comparison results a card rests on no longer stand, or None.
+    A card on live evidence names none, and needs no such check."""
+    if not result_ids:
+        return None
+    from core.reporting.investigation_replay import _mark_old, payload_of
+    from core.storage.models import InvestigationReplay
+
+    with unit_of_work() as session:
+        rows = session.scalars(
+            select(InvestigationReplay).where(InvestigationReplay.id.in_(result_ids))
+        ).all()
+        if len(rows) < len(set(result_ids)):
+            return "a comparison result it rests on is gone"
+        payloads = [payload_of(r) for r in rows]
+        _mark_old(session, payloads)
+    reasons = [f"result {p['id']} {w}" for p in payloads for w in p["old"]]
+    return "its comparison evidence is old: " + "; ".join(reasons) if reasons else None
+
+
 def _blocked(
     key: str, to_value: str, row: dict[str, Any] | None, read: tuple
 ) -> str | None:
@@ -157,6 +189,7 @@ def _blocked(
     with unit_of_work() as session:
         if _changed_lately(session, key):
             return "Vigil changed it within the follow-up's span"
+    to_value = split_effort(to_value)[0]
     now = _provider(split_model(row["value"])[0], read[0])
     to = _provider(split_model(to_value)[0], read[0])
     # An unknown class is nothing to compare against, as the model check reads it.
@@ -227,8 +260,8 @@ def _worse() -> list[int]:
         )
 
 
-def _open() -> list[tuple[str, str, str]]:
-    """Open (not held) model cards: id, key and target value."""
+def _open() -> list[tuple[str, str, str, dict | None]]:
+    """Open (not held) model cards: id, key, target value and card."""
     with unit_of_work() as session:
         return [
             tuple(r)
@@ -237,6 +270,7 @@ def _open() -> list[tuple[str, str, str]]:
                     SupervisorySuggestion.suggestion_id,
                     SupervisorySuggestion.setting_key,
                     SupervisorySuggestion.to_value,
+                    SupervisorySuggestion.card,
                 )
                 .where(
                     SupervisorySuggestion.state == "open",
