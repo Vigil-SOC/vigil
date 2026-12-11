@@ -2149,7 +2149,8 @@ def get_autonomy_ceiling() -> str:
     (confidence_precedent, confidence_blind_spots, confidence_run_quality,
     confidence_proven_detection, confidence_detector_score,
     confidence_seen_before, confidence_rule_guide: on counts the factor),
-    released_per_hour and each workflow's own tier. Read only.
+    released_per_hour, auto_model_changes (on: Vigil applies qualifying model
+    cards itself) and each workflow's own tier. Read only.
     """
     try:
         return jdump(ceiling_read())
