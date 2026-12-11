@@ -114,6 +114,7 @@ export default function SignInsDialog({
               />
             ) : (
               <PasswordInput
+                login
                 autoFocus
                 autoComplete="current-password"
                 value={secret}

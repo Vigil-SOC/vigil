@@ -148,6 +148,7 @@ export default function ChangePasswordDialog({
         )}
         <Field label="Current password" error={shown.current}>
           <PasswordInput
+            login
             name="current-password"
             autoComplete="current-password"
             value={form.current}
@@ -163,6 +164,7 @@ export default function ChangePasswordDialog({
           error={shown.next}
         >
           <PasswordInput
+            login
             name="new-password"
             autoComplete="new-password"
             value={form.next}
@@ -174,6 +176,7 @@ export default function ChangePasswordDialog({
         </Field>
         <Field label="Confirm new password" error={shown.confirm}>
           <PasswordInput
+            login
             name="confirm-password"
             autoComplete="new-password"
             value={form.confirm}
