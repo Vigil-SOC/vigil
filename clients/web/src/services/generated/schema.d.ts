@@ -19540,11 +19540,19 @@ export interface components {
             agreement?: components["schemas"]["Rate"] | null;
             /** Cases */
             cases: number;
+            /** Effort */
+            effort?: string | null;
             /** False Close Cases */
             false_close_cases: components["schemas"]["DifferingCase"][];
             false_closes?: components["schemas"]["Rate"] | null;
+            /** Old */
+            old: string[];
+            /** Result Id */
+            result_id: number;
             /** Started At */
             started_at: string;
+            /** Vigil Version */
+            vigil_version?: string | null;
             /** Workflows */
             workflows: components["schemas"]["WorkflowRates"][];
         };

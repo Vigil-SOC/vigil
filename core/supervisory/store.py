@@ -138,7 +138,8 @@ def propose(
         _lock(session, key)
         if _held_back(session, key, from_value, to_value):
             return None
-        card = {k: card.get(k) for k in _CARD_FIELDS}
+        # The comparison results the card rests on stay with it, not on the page.
+        card = {k: card.get(k) for k in (*_CARD_FIELDS, "evidence_results")}
         if card.get("check") is None:
             card["check"] = _kept_check(session, key, from_value, to_value)
         if held_incident is None and medic_unread:
@@ -273,6 +274,22 @@ def record_check(
         # A new dict, so the JSONB column is written rather than mutated in place.
         row.card = {**(row.card or {}), "check": check}
         return row.suggestion_id
+
+
+def now_as(current: dict[str, dict[str, Any]], key: str, like: str) -> str | None:
+    """``key``'s value now, spelled as ``like`` is: on a model key, with the
+    effort in force when ``like`` is an effort card's value. None when unread."""
+    from core.model_assignment import split_effort, with_effort
+
+    now = current.get(key)
+    if now is None or not key.startswith("model.") or split_effort(like)[1] is None:
+        return None if now is None else now["value"]
+    effort = current.get("effort." + key.removeprefix("model."))
+    if effort is None:
+        return None
+    return with_effort(
+        now["value"], None if effort["value"] == "not set" else effort["value"]
+    )
 
 
 def same_value(a: str, b: str) -> bool:
@@ -450,8 +467,8 @@ def can_undo(
     """Whether an apply that set ``key`` to ``applied_value`` can be put back to
     ``before`` now: the setting still has the applied value and the write path
     would take the old one."""
-    now = current.get(key)
-    if now is None or not same_value(now["value"], applied_value):
+    now = now_as(current, key, applied_value)
+    if now is None or not same_value(now, applied_value):
         return False
     ctx = _Ctx(current, applied, validate)
     return _write_refusal(key, applied_value, before, ctx) is None
@@ -557,8 +574,8 @@ def _undoable(
         return False
     if latest.get(h.suggestion_id) != h.id:
         return False
-    now = ctx.current.get(h.setting_key)
-    if now is None or not same_value(now["value"], h.to_value):
+    now = now_as(ctx.current, h.setting_key, h.to_value)
+    if now is None or not same_value(now, h.to_value):
         return False
     refused = _write_refusal(h.setting_key, h.to_value, h.from_value, ctx)
     return refused is None
@@ -602,10 +619,11 @@ def _apply_state(s: SupervisorySuggestion, ctx: _Ctx) -> dict[str, Any]:
     change = setting.get("change") or {}
     if not change.get("possible"):
         return {"possible": False, "reason": change.get("reason") or _NOT_APPLICABLE}
-    if not same_value(setting["value"], s.from_value):
+    now = now_as(ctx.current, s.setting_key, s.from_value)
+    if now is None or not same_value(now, s.from_value):
         return {
             "possible": False,
-            "reason": f"The setting is {setting['value']} now, not {s.from_value}",
+            "reason": f"The setting is {now or setting['value']} now, not {s.from_value}",
         }
     refused = _write_refusal(s.setting_key, s.from_value, s.to_value, ctx)
     return {"possible": False, "reason": refused} if refused else {"possible": True}
