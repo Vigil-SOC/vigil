@@ -10,6 +10,8 @@ Endpoints (registered under /api/ai):
   GET    /model-comparisons                — kept candidate results, newest first
   GET    /model-comparisons/{id}           — one comparison and its candidates
   POST   /model-comparisons/{id}/stop      — end a running comparison
+  GET    /model-comparisons/schedule       — the scheduled window and its last outcome
+  PUT    /model-comparisons/schedule       — set or clear the window (#6078)
   GET    /model-record           — each model's evidence per function (#6060)
 """
 
@@ -19,11 +21,13 @@ import logging
 from typing import Any, Dict, List, Optional
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from core.agents.custom_agent_service import request_via
 from core.auth.permissions import permission_gate
 from core.deps import provide_agent_http
+from core.intent import COMPARE_STORE, window_text
 from core.llm.providers.registry import (
     COMPONENTS,
     ModelInfo,
@@ -38,6 +42,7 @@ from core.model_assignment import (
     judge_on_commit,
     write_assignment,
 )
+from core.reporting import scheduled_comparison
 from core.reporting.investigation_replay import (
     Candidate,
     InvestigationReplayResponse,
@@ -50,6 +55,7 @@ from core.reporting.investigation_replay import (
     stop,
 )
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
+from core.storage.config_service import get_config_service
 from core.storage.models import AIModelConfig, User
 from core.supervisory import model_record
 from core.supervisory.model_record import ModelRecord
@@ -226,6 +232,59 @@ def list_model_comparison_results(
     limit: int = Query(default=50, ge=1, le=200),
 ):
     return {"results": read_results(db, model_id, status, limit)}
+
+
+class LastWindow(BaseModel):
+    opened: Optional[str] = None
+    at: Optional[str] = None
+    # started, nothing_old or running
+    outcome: Optional[str] = None
+    comparison_id: Optional[str] = None
+
+
+class ComparisonSchedule(BaseModel):
+    # "HH:MM-HH:MM" UTC; "" is no window (off).
+    window: str = ""
+    last_started_at: Optional[str] = None
+    last_comparison_id: Optional[str] = None
+    last_window: Optional[LastWindow] = None
+
+
+class ComparisonScheduleUpdate(BaseModel):
+    window: str = Field(default="", max_length=32)
+
+
+# Declared before /{comparison_id} so "schedule" is not read as an id.
+@router.get("/model-comparisons/schedule", response_model=ComparisonSchedule)
+def get_comparison_schedule():
+    return scheduled_comparison.status()
+
+
+@router.put(
+    "/model-comparisons/schedule",
+    response_model=ComparisonSchedule,
+    dependencies=_SETTINGS_WRITE,
+)
+def set_comparison_schedule(
+    payload: ComparisonScheduleUpdate,
+    request: Request,
+    current_user: User = Depends(get_current_active_user),
+):
+    """Neither tighter nor looser: wider, narrower and none are the admin's choice."""
+    try:
+        window = window_text(payload.window)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if not get_config_service(str(current_user.user_id)).set_system_config(
+        key=COMPARE_STORE,
+        value={"window": window},
+        description="Scheduled model comparisons' daily UTC window",
+        config_type="model_comparison",
+        change_reason=f"compare.window={window or 'none'}",
+        via=request_via(request),
+    ):
+        raise HTTPException(status_code=500, detail="the window was not saved")
+    return scheduled_comparison.status()
 
 
 # Declared before /{comparison_id} so "side-by-side" is not read as an id.

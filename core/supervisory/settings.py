@@ -99,7 +99,12 @@ def settings(
     loaded = try_read_stored_ceiling()
     ceiling = None if loaded is None else loaded[0]
     managed = _managed_keys(applied_intent(fresh=True) if applied is None else applied)
-    rows = [_intent_row(f, config, locked, ceiling, managed) for f in INTENT_FIELDS]
+    # The comparison window changes no result, so the supervisory model leaves it.
+    rows = [
+        _intent_row(f, config, locked, ceiling, managed)
+        for f in INTENT_FIELDS
+        if not f.key.startswith("compare.")
+    ]
     for key, attr, setting, note in _ORCHESTRATOR_LIMITS:
         path = f"orchestrator.{attr}"
         source = config.sources.get(path) or (

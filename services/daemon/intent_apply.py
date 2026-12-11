@@ -9,7 +9,7 @@ their content hash changes it applies the revision:
   are considered, each labeled against the current effective value;
   ``tighten``/``same`` are written, ``loosen`` is recorded as pending;
 - ``act.*``, ``confidence.*`` and ``workflows.<id>`` go to ``autonomy.ceiling``, ``investigate.*`` to
-  ``orchestrator.settings``, the rest to the ``intent.applied`` row, which
+  ``orchestrator.settings``, ``compare.window`` to ``model_comparison.schedule``, the rest to the ``intent.applied`` row, which
   also records revision, per-key file/line, pending keys and state;
 - a ``workflows.<id>`` this install lacks, or that is not investigate-kind,
   is listed in ``skipped`` and kept out of ``keys``; the rest applies;
@@ -48,6 +48,7 @@ from core.integrations.declared import (
     parse_integrations,
 )
 from core.intent import (
+    COMPARE_STORE,
     FIELDS_BY_KEY,
     INTENT_FILE_NAME,
     RETIRED_KEYS,
@@ -289,6 +290,22 @@ def _apply_investigate(
         raise StoreWriteFailed(ORCHESTRATOR_KEY)
 
 
+def _apply_compare(window: str, revision: str) -> None:
+    """The comparison window, written where the console writes it. Neither
+    tighter nor looser, so it never waits for a person."""
+    service = get_config_service(ACTOR)
+    if (service.read_system_config(COMPARE_STORE) or {}).get("window") == window:
+        return
+    if not service.set_system_config(
+        key=COMPARE_STORE,
+        value={"window": window},
+        description="Scheduled model comparisons' daily UTC window",
+        config_type="model_comparison",
+        change_reason=f"INTENT.md revision {revision}: compare.window={window or 'none'}",
+    ):
+        raise StoreWriteFailed(COMPARE_STORE)
+
+
 def _tool_name(key: str) -> str:
     return catalogue_name(*tool_of_key(key))
 
@@ -484,6 +501,7 @@ def apply_once(directory: Path) -> None:
     effective = _effective()
     act: Dict[str, Any] = {}
     investigate: Dict[str, Any] = {}
+    compare: Dict[str, Any] = {}
     flow_wants: Dict[str, Any] = {}
     tool_wants: Dict[str, Any] = {}
     for key, want in changed.items():
@@ -505,6 +523,8 @@ def apply_once(directory: Path) -> None:
         pending.discard(key)
         if group == "investigate":
             investigate[key] = want
+        elif group == "compare":
+            compare[key] = want
         else:
             values[key] = want
 
@@ -512,6 +532,8 @@ def apply_once(directory: Path) -> None:
         _apply_act(act, revision, pending)
     if investigate:
         _apply_investigate(investigate, revision, effective, pending)
+    for want in compare.values():
+        _apply_compare(want, revision)
     if flow_wants:
         _apply_workflows(flow_wants, revision, pending)
     if tool_wants:

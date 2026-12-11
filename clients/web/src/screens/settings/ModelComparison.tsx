@@ -8,6 +8,7 @@ import {
   aiConfigApi,
   type AIModelInfo,
   type ComparisonCandidate,
+  type ComparisonSchedule,
   type InvestigationReplayResponse,
   type SideBySide,
   type SharedFigures,
@@ -17,7 +18,7 @@ import {
 import { agreementText, falseCloseText } from '../../shared/autonomy'
 import { fmtCost } from '../../shared/cost'
 import { NotMeasured } from '../../shared/NotMeasured'
-import { Select } from '../../shared/ui'
+import { Select, TextInput } from '../../shared/ui'
 import { RESIDENCY_LABEL, type ResidencyClass } from '../../shared/residency'
 import { utcDayClock } from '../../shared/utc'
 import { heldWord, outcomeOf, scenarioCost, took, written } from '../../shared/useCase'
@@ -218,7 +219,7 @@ function Status({ r, onStop, stopping }: { r: Result; onStop: () => void; stoppi
     case 'stopped':
       return (
         <p className="aim-replay-line">
-          Stopped after {r.replayed + r.skipped} of {r.total} cases and {r.scenarios.length} {r.scenarios.length === 1 ? 'scenario' : 'scenarios'}. The finished ones are kept.
+          Stopped after {r.replayed + r.skipped} of {r.total} cases and {r.scenarios.length} {r.scenarios.length === 1 ? 'scenario' : 'scenarios'}{r.reason ? `: ${r.reason}` : ''}. The finished ones are kept.
         </p>
       )
     case 'succeeded':
@@ -484,6 +485,88 @@ function Pair({ pair, byId }: { pair: SideBySide['pairs'][number]; byId: Map<num
   )
 }
 
+/* ---------------- scheduled comparisons (#6078) ---------------- */
+
+const OUTCOME_TEXT: Record<string, string> = {
+  nothing_old: 'no model\'s evidence was missing or old',
+  running: 'a comparison was already running',
+}
+
+/** The site's daily window, off by default, and what the last one did. Wider,
+    narrower and none are the admin's choice; each save is audited. */
+function Schedule() {
+  const [sched, setSched] = useState<ComparisonSchedule | null>(null)
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [note, setNote] = useState<string | null>(null)
+
+  const take = (s: ComparisonSchedule) => {
+    setSched(s)
+    const [a = '', b = ''] = s.window ? s.window.split('-') : []
+    setFrom(a)
+    setTo(b)
+  }
+  useEffect(() => {
+    aiConfigApi
+      .getComparisonSchedule()
+      .then((res) => take(res.data))
+      .catch((e: unknown) => setNote(apiDetail(e, 'Could not load the scheduled window.')))
+  }, [])
+
+  const save = async (window: string) => {
+    setSaving(true)
+    try {
+      take((await aiConfigApi.setComparisonSchedule(window)).data)
+      setNote(null)
+    } catch (e: unknown) {
+      setNote(apiDetail(e, 'Could not save the window.'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const typed = from || to ? `${from}-${to}` : ''
+  const last = sched?.last_window
+  return (
+    <div className="aim-cmp-sched">
+      <p className="aim-cmp-title">Scheduled comparisons</p>
+      <div className="aim-replay-top">
+        {/* each time stays beside its words when the row wraps */}
+        <span className="aim-cmp-when">
+          <span className="aim-replay-line">Each day from</span>
+          <TextInput className="aim-cmp-time" aria-label="Window start (UTC)" placeholder="02:00" maxLength={5} value={from} disabled={saving} onChange={(e) => setFrom(e.target.value)} />
+        </span>
+        <span className="aim-cmp-when">
+          <span className="aim-replay-line">to</span>
+          <TextInput className="aim-cmp-time" aria-label="Window end (UTC)" placeholder="05:00" maxLength={5} value={to} disabled={saving} onChange={(e) => setTo(e.target.value)} />
+          <span className="aim-replay-line">UTC</span>
+        </span>
+        <button type="button" className="btn ghost" disabled={saving || !sched || typed === sched.window || !from || !to} onClick={() => void save(typed)}>
+          Save
+        </button>
+        {sched?.window && (
+          <button type="button" className="btn ghost" disabled={saving} onClick={() => void save('')}>
+            Clear
+          </button>
+        )}
+      </div>
+      <p className="aim-replay-line">
+        {sched?.window
+          ? `In the window Vigil starts one comparison: the assigned model as the baseline and up to 3 models of its class or nearer whose evidence is missing or old. It stops at the window's end.`
+          : 'Off: no window is set, so Vigil starts no comparison itself.'}
+      </p>
+      {sched && (
+        <p className="aim-replay-line">
+          {sched.last_started_at ? `Last scheduled comparison started ${utcDayClock(sched.last_started_at)}.` : 'Vigil has not started a scheduled comparison.'}
+          {last && last.outcome !== 'started' && last.opened && ` The window that opened ${utcDayClock(last.opened)} started nothing: ${OUTCOME_TEXT[last.outcome ?? ''] ?? last.outcome}.`}
+        </p>
+      )}
+      {note && <p className="aim-replay-reason">{note}</p>}
+    </div>
+  )
+}
+
 /* ---------------- the panel ---------------- */
 
 export function ModelComparison({ assignment, models, classOf, providerName }: {
@@ -628,6 +711,7 @@ export function ModelComparison({ assignment, models, classOf, providerName }: {
 
   return (
     <div className="aim-replay aim-cmp">
+      <Schedule />
       <p className="aim-cmp-title">Compare models on replayed cases and use case scenarios</p>
       <Picker picks={picks} setPicks={setPicks} models={models} classOf={classOf} providerName={providerName} disabled={running || starting} />
       <div className="aim-replay-top">

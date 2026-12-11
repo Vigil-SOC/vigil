@@ -436,6 +436,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ai/model-comparisons/schedule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Comparison Schedule */
+        get: operations["get_api_ai_model-comparisons_schedule"];
+        /**
+         * Set Comparison Schedule
+         * @description Neither tighter nor looser: wider, narrower and none are the admin's choice.
+         */
+        put: operations["put_api_ai_model-comparisons_schedule"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ai/model-comparisons/side-by-side": {
         parameters: {
             query?: never;
@@ -14873,6 +14894,27 @@ export interface components {
             /** Provider Id */
             provider_id: string;
         };
+        /** ComparisonSchedule */
+        ComparisonSchedule: {
+            /** Last Comparison Id */
+            last_comparison_id?: string | null;
+            /** Last Started At */
+            last_started_at?: string | null;
+            last_window?: components["schemas"]["LastWindow"] | null;
+            /**
+             * Window
+             * @default
+             */
+            window: string;
+        };
+        /** ComparisonScheduleUpdate */
+        ComparisonScheduleUpdate: {
+            /**
+             * Window
+             * @default
+             */
+            window: string;
+        };
         /** ComparisonStart */
         ComparisonStart: {
             /** Candidates */
@@ -17790,6 +17832,17 @@ export interface components {
             statements?: {
                 [key: string]: string;
             } | null;
+        };
+        /** LastWindow */
+        LastWindow: {
+            /** At */
+            at?: string | null;
+            /** Comparison Id */
+            comparison_id?: string | null;
+            /** Opened */
+            opened?: string | null;
+            /** Outcome */
+            outcome?: string | null;
         };
         /** LayerCounts */
         LayerCounts: {
@@ -23822,6 +23875,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModelComparisonResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_ai_model-comparisons_schedule": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComparisonSchedule"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_ai_model-comparisons_schedule": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ComparisonScheduleUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComparisonSchedule"];
                 };
             };
             /** @description Validation Error */
