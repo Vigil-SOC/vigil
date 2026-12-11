@@ -1122,6 +1122,10 @@ export type InvestigationReplayResponse = Schema<'InvestigationReplayResponse'>
 export type WorkflowReplayTally = Schema<'WorkflowReplayTally'>
 export type ModelComparisonResponse = Schema<'ModelComparisonResponse'>
 export type ComparisonCandidate = Schema<'ComparisonCandidate'>
+export type SideBySide = Schema<'SideBySideResponse'>
+export type SharedFigures = Schema<'SharedFigures'>
+export type SharedPart = Schema<'SharedPart'>
+export type StatedDifference = Schema<'StatedDifference'>
 
 export const aiConfigApi = {
   getConfig: () => api.get<AIConfigResponse>('/ai/config'),
@@ -1141,6 +1145,9 @@ export const aiConfigApi = {
     api.post<ModelComparisonResponse>('/ai/model-comparisons', { component: 'investigation', candidates }),
   stopComparison: (comparisonId: string) =>
     api.post<ModelComparisonResponse>(`/ai/model-comparisons/${encodeURIComponent(comparisonId)}/stop`),
+  // Kept results side by side on the cases both replayed (#6059); computed on read.
+  compareResults: (ids: number[]) =>
+    api.get<SideBySide>('/ai/model-comparisons/side-by-side', { params: { ids }, paramsSerializer: { indexes: null } }),
 }
 
 export interface IngestionJob {

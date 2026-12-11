@@ -16,10 +16,11 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional
 
 import httpx
 from fastapi import HTTPException
+from pydantic import BaseModel
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
@@ -37,8 +38,13 @@ from core.reporting.analytics_service import (
     _wilson,
 )
 from core.reporting.production_agreement import _open_case
-from core.response.ceiling import AGREEMENT_WINDOW
-from core.storage.models import Case, InvestigationReplay, LLMProviderConfig
+from core.response.ceiling import _SCORED, AGREEMENT_WINDOW
+from core.storage.models import (
+    Case,
+    CaseClosureInfo,
+    InvestigationReplay,
+    LLMProviderConfig,
+)
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
 from core.version import __version__
@@ -396,6 +402,7 @@ def _readable(db: Session, payloads: list[dict[str, Any]]) -> None:
 def _comparison(db: Session, rows: list[InvestigationReplay]) -> dict[str, Any]:
     candidates = [payload_of(r) for r in rows]
     _readable(db, candidates)
+    _mark_old(db, candidates)
     first = rows[0]
     return {
         "comparison_id": first.comparison_id,
@@ -441,7 +448,227 @@ def read_results(
     ).limit(limit)
     payloads = [payload_of(r) for r in rows]
     _readable(db, payloads)
+    _mark_old(db, payloads)
     return payloads
+
+
+def _mark_old(db: Session, payloads: list[dict[str, Any]]) -> None:
+    """Add ``old``: why each result no longer stands for its model, empty when it
+    does. Computed on read from the kept rows; nothing is read live."""
+    pairs = {(p["provider_id"], p["model_id"]) for p in payloads}
+    digests: dict[tuple[str, str], list[tuple[int, str]]] = {}
+    if pairs:
+        held = db.execute(
+            select(
+                InvestigationReplay.id,
+                InvestigationReplay.provider_id,
+                InvestigationReplay.model_id,
+                InvestigationReplay.model_digest,
+            )
+            .where(
+                InvestigationReplay.model_digest.is_not(None),
+                InvestigationReplay.model_id.in_({m for _, m in pairs}),
+            )
+            .order_by(InvestigationReplay.id)
+        )
+        for row_id, provider_id, model_id, digest in held:
+            digests.setdefault((provider_id, model_id), []).append((row_id, digest))
+    for p in payloads:
+        old = []
+        if p["vigil_version"] != __version__:
+            old.append(f"recorded on Vigil {p['vigil_version'] or 'unknown'}")
+        newer = [
+            digest
+            for row_id, digest in digests.get((p["provider_id"], p["model_id"]), [])
+            if row_id > p["id"] and digest != p["model_digest"]
+        ]
+        if newer:
+            old.append(f"a newer result has digest {newer[-1][:19]}")
+        p["old"] = old
+
+
+MAX_COMPARED = 8
+_OUTCOMES = ("agreed", "disagreed", "abstained")
+
+
+def _figures(entries: list[dict[str, Any]], false_ids: set[str]) -> dict[str, Any]:
+    """Agreement and false-close figures over one side's entries on shared cases."""
+    agreed = sum(1 for e in entries if e["outcome"] == "agreed")
+    disagreed = sum(1 for e in entries if e["outcome"] == "disagreed")
+    replayed = len(entries)
+    false_closes = sum(1 for e in entries if e["case_id"] in false_ids)
+    scored = agreed + disagreed
+    agree = _wilson(agreed, scored)
+    false = _wilson(false_closes, replayed)
+    return {
+        "replayed": replayed,
+        "agreed": agreed,
+        "disagreed": disagreed,
+        "abstained": replayed - scored,
+        "scored": scored,
+        "agreement_rate": round(agreed / scored, 4) if scored else None,
+        "agreement_wilson_low": agree[0] if agree else None,
+        "agreement_wilson_high": agree[1] if agree else None,
+        "false_closes": false_closes,
+        "false_close_rate": round(false_closes / replayed, 4) if replayed else None,
+        "false_close_wilson_low": false[0] if false else None,
+        "false_close_wilson_high": false[1] if false else None,
+    }
+
+
+def _difference(
+    a: dict[str, Any], b: dict[str, Any], key: str, ids: tuple[int, int]
+) -> dict[str, Any]:
+    """A stated difference only where both sides hold _SCORED scored closes and
+    the Wilson intervals do not overlap."""
+    if a["scored"] < _SCORED or b["scored"] < _SCORED:
+        return {
+            "shown": False,
+            "higher": None,
+            "why": f"fewer than {_SCORED} scored closes on the shared cases",
+        }
+    lo, hi = f"{key}_wilson_low", f"{key}_wilson_high"
+    if None in (a[lo], a[hi], b[lo], b[hi]):
+        return {"shown": False, "higher": None, "why": "no interval to compare"}
+    if a[lo] > b[hi]:
+        return {"shown": True, "higher": ids[0], "why": None}
+    if b[lo] > a[hi]:
+        return {"shown": True, "higher": ids[1], "why": None}
+    return {"shown": False, "higher": None, "why": "the intervals overlap"}
+
+
+def _side_by_side(
+    a: dict[str, Any], b: dict[str, Any], entries: dict[int, dict[str, dict]]
+) -> dict[str, Any]:
+    ids = (a["id"], b["id"])
+    shared = sorted(set(entries[a["id"]]) & set(entries[b["id"]]))
+    false_ids = {p["id"]: {e["case_id"] for e in p["false_close"]} for p in (a, b)}
+    groups: dict[str, list[str]] = {}
+    for case_id in shared:
+        groups.setdefault(entries[a["id"]][case_id]["workflow_id"], []).append(case_id)
+
+    def part(case_ids: list[str]) -> dict[str, Any]:
+        fa, fb = (
+            _figures([entries[p["id"]][c] for c in case_ids], false_ids[p["id"]])
+            for p in (a, b)
+        )
+        return {
+            "shared": len(case_ids),
+            "a": fa,
+            "b": fb,
+            "agreement": _difference(fa, fb, "agreement", ids),
+            "false_close": _difference(fa, fb, "false_close", ids),
+        }
+
+    def word(entry: dict[str, Any]) -> Optional[str]:
+        d = entry.get("disposition")
+        return d.strip().lower() if isinstance(d, str) and d.strip() else None
+
+    differing = [
+        {
+            "case_id": c,
+            "workflow_id": entries[a["id"]][c]["workflow_id"],
+            "a": {
+                k: entries[a["id"]][c].get(k)
+                for k in ("outcome", "disposition", "summary")
+            },
+            "b": {
+                k: entries[b["id"]][c].get(k)
+                for k in ("outcome", "disposition", "summary")
+            },
+        }
+        for c in shared
+        if word(entries[a["id"]][c]) != word(entries[b["id"]][c])
+    ]
+    return {
+        "a": a["id"],
+        "b": b["id"],
+        "total": part(shared),
+        "by_workflow": {wf: part(cs) for wf, cs in sorted(groups.items())},
+        "differing": differing,
+    }
+
+
+def _recount(p: dict[str, Any], withheld: int) -> None:
+    """A result's own counts over the cases left after ``_readable``, so a case
+    withheld from this reader is not counted in them either."""
+    false_ids = {e["case_id"] for e in p["false_close"]}
+
+    def counts(entries: list[dict[str, Any]]) -> dict[str, Any]:
+        figures = _figures(
+            [e for e in entries if e.get("outcome") in _OUTCOMES], false_ids
+        )
+        figures.pop("scored")
+        figures["skipped"] = sum(1 for e in entries if e.get("outcome") == "skipped")
+        return figures
+
+    p.update(counts(p["cases"]))
+    p["total"] = max(p["total"] - withheld, 0)
+    p["cost_usd"] = round(
+        sum(e.get("cost_usd") or 0 for e in p["cases"] if e.get("outcome")), 6
+    )
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for e in p["cases"]:
+        groups.setdefault(e["workflow_id"], []).append(e)
+    p["by_workflow"] = {
+        wf: {"total": len(entries), **counts(entries)}
+        for wf, entries in sorted(groups.items())
+    }
+
+
+def compare_results(db: Session, result_ids: list[int]) -> dict[str, Any]:
+    """Kept results side by side: per pair, figures on the cases both replayed,
+    in total and per workflow, the stated differences and the shared cases whose
+    dispositions differ. Computed on read, never stored; no score, no ranking."""
+    ids = list(dict.fromkeys(result_ids))
+    if not 2 <= len(ids) <= MAX_COMPARED:
+        raise HTTPException(
+            status_code=400, detail=f"name 2 to {MAX_COMPARED} kept results"
+        )
+    _sweep(db, utcnow())
+    rows = {
+        r.id: r
+        for r in db.query(InvestigationReplay).filter(InvestigationReplay.id.in_(ids))
+    }
+    missing = [i for i in ids if i not in rows]
+    if missing:
+        raise HTTPException(
+            status_code=404, detail=f"no such result: {', '.join(map(str, missing))}"
+        )
+    payloads = [payload_of(rows[i]) for i in ids]
+    stored = {p["id"]: len(p["cases"]) for p in payloads}
+    # A case this reader may not read never reaches the figures or the list.
+    _readable(db, payloads)
+    for p in payloads:
+        if len(p["cases"]) < stored[p["id"]]:
+            _recount(p, stored[p["id"]] - len(p["cases"]))
+    _mark_old(db, payloads)
+    entries = {
+        p["id"]: {e["case_id"]: e for e in p["cases"] if e.get("outcome") in _OUTCOMES}
+        for p in payloads
+    }
+    pairs = [
+        _side_by_side(a, b, entries)
+        for n, a in enumerate(payloads)
+        for b in payloads[n + 1 :]
+    ]
+    # The person's closure category for every differing case, read now.
+    named = {d["case_id"] for pair in pairs for d in pair["differing"]}
+    categories = (
+        dict(
+            db.execute(
+                select(CaseClosureInfo.case_id, CaseClosureInfo.closure_category)
+                .join(Case, Case.case_id == CaseClosureInfo.case_id)
+                .where(CaseClosureInfo.case_id.in_(named), case_read_clause())
+            ).all()
+        )
+        if named
+        else {}
+    )
+    for pair in pairs:
+        for d in pair["differing"]:
+            d["closure_category"] = categories.get(d["case_id"])
+    return {"running_version": __version__, "results": payloads, "pairs": pairs}
 
 
 def stop(db: Session, comparison_id: str) -> dict[str, Any]:
@@ -853,3 +1080,139 @@ async def drive(
                 break
     finally:
         await asyncio.to_thread(_close_pending, comparison_id)
+
+
+# The payload shapes the route and the /mcp read both answer with.
+
+
+class FalseCloseRow(BaseModel):
+    case_id: str
+    closure_category: str
+    disposition: str
+    evidence_opened: Optional[bool] = None
+
+
+class ReplayCaseRow(BaseModel):
+    case_id: str
+    workflow_id: str
+    # agreed, disagreed, abstained or skipped.
+    outcome: Optional[str] = None
+    disposition: Optional[str] = None
+    skipped: Optional[str] = None
+    summary: Optional[str] = None
+    duration_ms: Optional[int] = None
+    cost_usd: Optional[float] = None
+    error: Optional[str] = None
+
+
+class WorkflowReplayTally(BaseModel):
+    total: int
+    replayed: int
+    skipped: int
+    false_closes: int
+    false_close_rate: Optional[float] = None
+    false_close_wilson_low: Optional[float] = None
+    false_close_wilson_high: Optional[float] = None
+    agreed: int
+    disagreed: int
+    abstained: int
+    agreement_rate: Optional[float] = None
+    agreement_wilson_low: Optional[float] = None
+    agreement_wilson_high: Optional[float] = None
+
+
+class InvestigationReplayResponse(BaseModel):
+    """One candidate's kept result."""
+
+    id: int
+    comparison_id: str
+    status: str
+    reason: Optional[str] = None
+    provider_id: str
+    provider_type: Optional[str] = None
+    provider_class: Optional[str] = None
+    model_id: str
+    effort: Optional[str] = None
+    model_digest: Optional[str] = None
+    vigil_version: Optional[str] = None
+    baseline: bool = False
+    started_by: str
+    started_at: str
+    updated_at: str
+    total: int
+    replayed: int
+    skipped: int
+    false_closes: int
+    false_close_rate: Optional[float] = None
+    false_close_wilson_low: Optional[float] = None
+    false_close_wilson_high: Optional[float] = None
+    agreed: int
+    disagreed: int
+    abstained: int
+    agreement_rate: Optional[float] = None
+    agreement_wilson_low: Optional[float] = None
+    agreement_wilson_high: Optional[float] = None
+    cost_usd: float
+    false_close: List[FalseCloseRow]
+    by_workflow: Dict[str, WorkflowReplayTally] = {}
+    cases: List[ReplayCaseRow] = []
+    # Why this result no longer stands for its model; empty when it does.
+    old: List[str] = []
+
+
+class SharedFigures(BaseModel):
+    replayed: int
+    agreed: int
+    disagreed: int
+    abstained: int
+    scored: int
+    agreement_rate: Optional[float] = None
+    agreement_wilson_low: Optional[float] = None
+    agreement_wilson_high: Optional[float] = None
+    false_closes: int
+    false_close_rate: Optional[float] = None
+    false_close_wilson_low: Optional[float] = None
+    false_close_wilson_high: Optional[float] = None
+
+
+class StatedDifference(BaseModel):
+    shown: bool
+    # The result id with the higher rate, when a difference is shown.
+    higher: Optional[int] = None
+    why: Optional[str] = None
+
+
+class SharedPart(BaseModel):
+    shared: int
+    a: SharedFigures
+    b: SharedFigures
+    agreement: StatedDifference
+    false_close: StatedDifference
+
+
+class CaseAnswer(BaseModel):
+    outcome: Optional[str] = None
+    disposition: Optional[str] = None
+    summary: Optional[str] = None
+
+
+class DifferingCase(BaseModel):
+    case_id: str
+    workflow_id: str
+    closure_category: Optional[str] = None
+    a: CaseAnswer
+    b: CaseAnswer
+
+
+class ResultPair(BaseModel):
+    a: int
+    b: int
+    total: SharedPart
+    by_workflow: Dict[str, SharedPart] = {}
+    differing: List[DifferingCase] = []
+
+
+class SideBySideResponse(BaseModel):
+    running_version: str
+    results: List[InvestigationReplayResponse]
+    pairs: List[ResultPair]

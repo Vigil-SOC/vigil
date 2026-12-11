@@ -3293,6 +3293,40 @@ async def get_emulate_next() -> str:
     return await _acall(get_security_detection_tools().emulate_next)
 
 
+@tool("Compare kept model results", reads=True)
+@requires("platform.read")
+def compare_model_results(
+    result_ids: Annotated[list[int], Field(min_length=2, max_length=8)],
+) -> str:
+    """Kept Investigation Replay results side by side, as GET
+    /api/ai/model-comparisons/side-by-side does. For each pair: agreement and
+    false-close figures with Wilson bounds over the cases both replayed, in
+    total and per workflow; a difference only where both sides have 20 scored
+    closes there and the intervals do not overlap, otherwise ``shown`` false
+    ("no difference shown by this sample"); and the shared cases whose
+    dispositions differ, with both answers and the person's closure category.
+    Each result's ``old`` says why it no longer stands for its model. Cases you
+    may not read are left out. Read only: no score, no ranking, and no start or
+    stop (the console starts comparisons)."""
+    from fastapi import HTTPException
+
+    from core.reporting.investigation_replay import (
+        SideBySideResponse,
+        compare_results,
+    )
+
+    def read() -> dict:
+        try:
+            with service_session() as session:
+                payload = compare_results(session, result_ids)
+        except HTTPException as exc:
+            return {"error": exc.detail}
+        # The route's model, so the fields match the console's read.
+        return SideBySideResponse.model_validate(payload).model_dump(mode="json")
+
+    return _call(read)
+
+
 @tool("Day 1 Report", reads=True)
 @requires("platform.read")
 def get_day1_report(record_id: Optional[str] = None) -> str:

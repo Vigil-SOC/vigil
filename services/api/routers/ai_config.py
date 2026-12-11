@@ -34,7 +34,10 @@ from core.llm.providers.registry import (
 from core.llm.target import blank_model
 from core.reporting.investigation_replay import (
     Candidate,
+    InvestigationReplayResponse,
+    SideBySideResponse,
     begin,
+    compare_results,
     drive,
     read_comparison,
     read_results,
@@ -305,79 +308,6 @@ class ComparisonStart(BaseModel):
     candidates: List[ComparisonCandidate] = Field(min_length=1)
 
 
-class FalseCloseRow(BaseModel):
-    case_id: str
-    closure_category: str
-    disposition: str
-    evidence_opened: Optional[bool] = None
-
-
-class ReplayCaseRow(BaseModel):
-    case_id: str
-    workflow_id: str
-    # agreed, disagreed, abstained or skipped.
-    outcome: Optional[str] = None
-    disposition: Optional[str] = None
-    skipped: Optional[str] = None
-    summary: Optional[str] = None
-    duration_ms: Optional[int] = None
-    cost_usd: Optional[float] = None
-    error: Optional[str] = None
-
-
-class WorkflowReplayTally(BaseModel):
-    total: int
-    replayed: int
-    skipped: int
-    false_closes: int
-    false_close_rate: Optional[float] = None
-    false_close_wilson_low: Optional[float] = None
-    false_close_wilson_high: Optional[float] = None
-    agreed: int
-    disagreed: int
-    abstained: int
-    agreement_rate: Optional[float] = None
-    agreement_wilson_low: Optional[float] = None
-    agreement_wilson_high: Optional[float] = None
-
-
-class InvestigationReplayResponse(BaseModel):
-    """One candidate's kept result."""
-
-    id: int
-    comparison_id: str
-    status: str
-    reason: Optional[str] = None
-    provider_id: str
-    provider_type: Optional[str] = None
-    provider_class: Optional[str] = None
-    model_id: str
-    effort: Optional[str] = None
-    model_digest: Optional[str] = None
-    vigil_version: Optional[str] = None
-    baseline: bool = False
-    started_by: str
-    started_at: str
-    updated_at: str
-    total: int
-    replayed: int
-    skipped: int
-    false_closes: int
-    false_close_rate: Optional[float] = None
-    false_close_wilson_low: Optional[float] = None
-    false_close_wilson_high: Optional[float] = None
-    agreed: int
-    disagreed: int
-    abstained: int
-    agreement_rate: Optional[float] = None
-    agreement_wilson_low: Optional[float] = None
-    agreement_wilson_high: Optional[float] = None
-    cost_usd: float
-    false_close: List[FalseCloseRow]
-    by_workflow: Dict[str, WorkflowReplayTally] = {}
-    cases: List[ReplayCaseRow] = []
-
-
 class ModelComparisonResponse(BaseModel):
     comparison_id: str
     started_by: str
@@ -416,6 +346,15 @@ def list_model_comparison_results(
     limit: int = Query(default=50, ge=1, le=200),
 ):
     return {"results": read_results(db, model_id, status, limit)}
+
+
+# Declared before /{comparison_id} so "side-by-side" is not read as an id.
+@router.get("/model-comparisons/side-by-side", response_model=SideBySideResponse)
+def compare_model_results(
+    db: UnitOfWorkSession,
+    ids: List[int] = Query(..., description="Two or more kept result ids"),
+):
+    return compare_results(db, ids)
 
 
 @router.get(
