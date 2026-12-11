@@ -580,13 +580,36 @@ export function NumberInput({ className = '', ...props }: InputHTMLAttributes<HT
   return <input type="number" className={`field-input ${className}`.trim()} {...props} />
 }
 
-export function PasswordInput({ className = '', ...props }: InputHTMLAttributes<HTMLInputElement>) {
+/**
+ * Attributes that tell browser and extension password managers a field holds no
+ * saved login: 1Password, LastPass, Bitwarden and Dashlane each honour their own
+ * opt-out. Chrome, Edge and Safari ignore these and autocomplete="off", so a
+ * field that must stay out of their reach also needs a form of its own.
+ */
+export const NOT_A_LOGIN = {
+  'data-1p-ignore': true,
+  'data-lpignore': 'true',
+  'data-bwignore': true,
+  'data-form-type': 'other',
+} as const
+
+/**
+ * A masked secret. By default it is a Settings secret (an API key, a webhook
+ * secret), not a sign-in, so password managers are told to leave it alone; a
+ * dialog that asks for the person's own password passes `login`.
+ */
+export function PasswordInput({
+  className = '',
+  login = false,
+  ...props
+}: InputHTMLAttributes<HTMLInputElement> & { login?: boolean }) {
   const [show, setShow] = useState(false)
   return (
     <span className="field-input-wrap">
       <input
         type={show ? 'text' : 'password'}
         className={`field-input has-affix ${className}`.trim()}
+        {...(login ? {} : { autoComplete: 'off', ...NOT_A_LOGIN })}
         {...props}
       />
       <button
