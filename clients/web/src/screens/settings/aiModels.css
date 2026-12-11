@@ -155,6 +155,7 @@ button.aim-model-chip:hover { border-color: var(--ac); color: var(--tx0); }
 .aim-cmp-add { max-width: 420px; }
 .aim-cmp-sched { display: flex; flex-direction: column; gap: 6px; padding-bottom: 8px; border-bottom: 1px solid var(--ln0); }
 .aim-cmp-time { width: 72px; font-family: var(--mono); }
+.aim-cmp-when { display: inline-flex; align-items: center; gap: 8px; }
 .aim-cmp-old {
   display: inline-flex; align-items: center; height: 18px; padding: 0 6px; margin-left: 6px; border-radius: 999px;
   background: var(--bg3); color: var(--fair); font-size: 11px; font-weight: 700;

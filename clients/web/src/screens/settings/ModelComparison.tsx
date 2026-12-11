@@ -215,7 +215,11 @@ function Status({ r, onStop, stopping }: { r: Result; onStop: () => void; stoppi
     case 'not_run':
       return <p className="aim-replay-line">Not run: {r.reason || 'the comparison ended first'}.</p>
     case 'stopped':
-      return <p className="aim-replay-line">Stopped after {r.replayed + r.skipped} of {r.total} cases. The finished cases are kept.</p>
+      return (
+        <p className="aim-replay-line">
+          Stopped after {r.replayed + r.skipped} of {r.total} cases{r.reason ? `: ${r.reason}` : ''}. The finished cases are kept.
+        </p>
+      )
     case 'succeeded':
       return <p className="aim-replay-line">{r.total === 0 ? 'Succeeded · there were no qualifying cases' : 'Succeeded'}</p>
     default:
@@ -444,11 +448,16 @@ function Schedule() {
     <div className="aim-cmp-sched">
       <p className="aim-cmp-title">Scheduled comparisons</p>
       <div className="aim-replay-top">
-        <span className="aim-replay-line">Each day from</span>
-        <TextInput className="aim-cmp-time" aria-label="Window start (UTC)" placeholder="02:00" maxLength={5} value={from} disabled={saving} onChange={(e) => setFrom(e.target.value)} />
-        <span className="aim-replay-line">to</span>
-        <TextInput className="aim-cmp-time" aria-label="Window end (UTC)" placeholder="05:00" maxLength={5} value={to} disabled={saving} onChange={(e) => setTo(e.target.value)} />
-        <span className="aim-replay-line">UTC</span>
+        {/* each time stays beside its words when the row wraps */}
+        <span className="aim-cmp-when">
+          <span className="aim-replay-line">Each day from</span>
+          <TextInput className="aim-cmp-time" aria-label="Window start (UTC)" placeholder="02:00" maxLength={5} value={from} disabled={saving} onChange={(e) => setFrom(e.target.value)} />
+        </span>
+        <span className="aim-cmp-when">
+          <span className="aim-replay-line">to</span>
+          <TextInput className="aim-cmp-time" aria-label="Window end (UTC)" placeholder="05:00" maxLength={5} value={to} disabled={saving} onChange={(e) => setTo(e.target.value)} />
+          <span className="aim-replay-line">UTC</span>
+        </span>
         <button type="button" className="btn ghost" disabled={saving || !sched || typed === sched.window || !from || !to} onClick={() => void save(typed)}>
           Save
         </button>

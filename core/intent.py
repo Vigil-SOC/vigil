@@ -200,7 +200,7 @@ INTEGER_KEYS = frozenset({"investigate.max_runtime_per_investigation"})
 WINDOW_KEYS = frozenset({"compare.window"})
 # The store the console and the applier both write the window to.
 COMPARE_STORE = "model_comparison.schedule"
-_WINDOW = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$")
+_WINDOW = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)-([01]?\d|2[0-3]):([0-5]\d)$")
 
 
 def parse_window(value: Any) -> Optional[Tuple[int, int]]:
