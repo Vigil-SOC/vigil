@@ -1196,7 +1196,7 @@ class CaseAnswer(BaseModel):
     summary: Optional[str] = None
 
 
-class DifferingCase(BaseModel):
+class ComparedCase(BaseModel):
     case_id: str
     workflow_id: str
     closure_category: Optional[str] = None
@@ -1209,7 +1209,7 @@ class ResultPair(BaseModel):
     b: int
     total: SharedPart
     by_workflow: Dict[str, SharedPart] = {}
-    differing: List[DifferingCase] = []
+    differing: List[ComparedCase] = []
 
 
 class SideBySideResponse(BaseModel):

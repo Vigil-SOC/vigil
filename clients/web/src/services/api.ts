@@ -1120,6 +1120,10 @@ export interface AIConfigResponse {
 
 export type InvestigationReplayResponse = Schema<'InvestigationReplayResponse'>
 export type WorkflowReplayTally = Schema<'WorkflowReplayTally'>
+export type ModelRecord = Schema<'ModelRecord'>
+export type ModelRecordFunction = Schema<'FunctionRecord'>
+export type ModelRecordRow = Schema<'ModelRow'>
+export type ModelRecordRate = Schema<'Rate'>
 export type ModelComparisonResponse = Schema<'ModelComparisonResponse'>
 export type ComparisonCandidate = Schema<'ComparisonCandidate'>
 export type SideBySide = Schema<'SideBySideResponse'>
@@ -1148,6 +1152,8 @@ export const aiConfigApi = {
   // Kept results side by side on the cases both replayed (#6059); computed on read.
   compareResults: (ids: number[]) =>
     api.get<SideBySide>('/ai/model-comparisons/side-by-side', { params: { ids }, paramsSerializer: { indexes: null } }),
+  // Each model's evidence for investigation and triage (#6060).
+  getModelRecord: () => api.get<ModelRecord>('/ai/model-record'),
 }
 
 export interface IngestionJob {

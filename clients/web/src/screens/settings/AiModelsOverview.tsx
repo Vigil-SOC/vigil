@@ -20,6 +20,7 @@ import {
   type ModelChangePreview,
   type ComponentAssignment,
   type LLMProvider,
+  type ModelRecord,
   type StatementView,
 } from '../../services/api'
 import type { BifrostProvider, BifrostRoutability } from '../../services/bifrostApi'
@@ -39,6 +40,7 @@ import { useInvestigateWorkflows, useModelAssignment } from './useSettings'
 import { dropWhy } from '../../shared/autonomy'
 import { COMPONENT_LABELS, CHAT_DEFAULT_KEY, FALLBACK_KEY } from '../../config/aiComponents'
 import { ModelComparison } from './ModelComparison'
+import { ModelRecordTable } from './ModelRecord'
 import { PICK_AGENT_MODEL } from './modelPrompt'
 import type { SectionProps } from './types'
 import './aiModels.css'
@@ -535,6 +537,21 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
   const editingRef = useRef<string | null>(null)
   editingRef.current = editing
   const [pending, setPending] = useState<{ component: string; next: RowState } | null>(null)
+  // Each model's evidence for investigation and triage; read again after a save.
+  const [record, setRecord] = useState<ModelRecord | null | 'error'>(null)
+  useEffect(() => {
+    if (phase !== 'ready') return
+    let live = true // a slower earlier read must not overwrite a newer one
+    aiConfigApi.getModelRecord().then((r) => live && setRecord(r.data), () => live && setRecord('error'))
+    return () => {
+      live = false
+    }
+  }, [phase, assignments])
+  const recordOf = (c: string) => {
+    if (record === 'error') return <p className="aim-note">The model record couldn’t be read.</p>
+    const fn = record?.functions.find((f) => f.function === c)
+    return fn ? <ModelRecordTable record={fn} days={record!.days} /> : null
+  }
 
   const modelsByProvider = useMemo(() => {
     const grouped: Record<string, AIModelInfo[]> = {}
@@ -952,6 +969,14 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
                             classOf={classOf}
                             providerName={providerName}
                           />
+                          <div className="aim-replay aim-record-block">{recordOf(c)}</div>
+                        </td>
+                      </tr>
+                    )}
+                    {c === 'triage' && (
+                      <tr className="aim-replay-row">
+                        <td colSpan={6}>
+                          <div className="aim-replay">{recordOf(c)}</div>
                         </td>
                       </tr>
                     )}

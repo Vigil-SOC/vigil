@@ -69,6 +69,8 @@
 .spv-fact > b.spv-pass { color: var(--good); font-weight: 600; }
 .spv-fact > b.spv-broke { color: var(--poor); font-weight: 600; }
 .spv-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* a model card's values name provider and model, so its Apply label can outrun a narrow card */
+.spv-actions > .btn { max-width: 100%; height: auto; min-height: 34px; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .spv-toggle {
   margin-left: auto; display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px;
   border: 0; background: transparent; color: var(--ac); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
@@ -107,7 +109,7 @@
 .spv-tbl td.spv-attack, .spv-tbl td .spv-attack { color: var(--sev-high); font-weight: 600; }
 .spv-tbl .spv-link { font-size: 12.5px; white-space: nowrap; }
 .spv-replay-row {
-  display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 9px 12px;
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 10px; padding: 9px 12px;
   background: var(--bg2); border: 1px solid var(--ln0); border-radius: 10px; font-size: 13px; color: var(--tx1);
 }
 .spv-replay-row .spv-mono { white-space: nowrap; color: var(--tx3); }
