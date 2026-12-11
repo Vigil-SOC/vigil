@@ -22,7 +22,7 @@ on:
     # 06:17, 07:41; Mon 06:00, Mon 08:00, Sun 10:00 UTC), with hours to spare.
     - cron: '0 23 * * *'
   workflow_dispatch:
-  push:  # TEMPORARY: measurement on the branch
+  push:  # TEMPORARY: real runs from the branch; removed before review
     branches: [factory/6054-use-case-check-nightly-run-the-bbac712f]
 
 permissions:
@@ -32,7 +32,7 @@ permissions:
 env:
   # Apache-2.0 weights, tool calls on the wire the agent sends (local_model.sh).
   # The largest size whose scenarios finish inside their budgets on ubuntu-latest.
-  MODEL: qwen2.5:7b
+  MODEL: qwen2.5:3b
   WORK: /tmp/use-case-check
   API: http://127.0.0.1:6987
   # One scenario's wall is 30 min and the check runs two at a time; past this the
@@ -45,12 +45,6 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.repository == 'Vigil-SOC/vigil'
     runs-on: ubuntu-latest
     timeout-minutes: 240
-    strategy:  # TEMPORARY: size measurement
-      fail-fast: false
-      matrix:
-        model: ['qwen2.5:1.5b', 'qwen2.5:3b', 'qwen2.5:7b', 'qwen2.5:14b']
-    env:
-      MODEL: ${{ matrix.model }}
     steps:
       - uses: actions/checkout@v7
 
@@ -299,7 +293,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: use-case-check-history-${{ strategy.job-index }}
+          name: use-case-check-history
           path: ${{ env.WORK }}/out
           retention-days: 90
 
@@ -317,6 +311,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: use-case-check-logs-${{ strategy.job-index }}
+          name: use-case-check-logs
           path: ${{ env.WORK }}/logs
           if-no-files-found: warn
