@@ -79,6 +79,7 @@ from core.intent import declared_dir
 from core.intent_report import intent_body
 from core.llm.security import MAX_SYSTEM_PROMPT_BYTES
 from core.llm.system_prompt import OPERATOR_INSTRUCTIONS_KEY, validate_system_prompt
+from core.orchestrator_settings import OrchestratorSettingsConfig
 from core.platform.process_health import ProcessHealth
 from core.reporting import deployment_score, deployment_survey
 from core.reporting.enablement import disabled_module_ids
@@ -2322,38 +2323,6 @@ def set_ai_operations_config(
     except Exception as exc:  # noqa: BLE001
         logger.debug(f"runtime_config cache clear skipped: {exc}")
     return {"success": True, "message": "AI operations config updated"}
-
-
-class OrchestratorSettingsConfig(BaseModel):
-    """Orchestrator configuration for autonomous investigations.
-
-    The ``ge``/``le`` bounds are the one source: POST enforces them and GET
-    serves them (with ``step``) as ``bounds``. 0 is not "unlimited" to the
-    daemon (``_running() >= max_concurrent_agents``), it is the tightest cap.
-    """
-
-    # Opt-in; also feeds ORCHESTRATOR_DEFAULTS. Matches GET /api/orchestrator/status,
-    # which already defaults False.
-    enabled: bool = False
-    dry_run: bool = False
-    max_concurrent_agents: int = Field(3, ge=1, le=10, json_schema_extra={"step": 1})
-    max_iterations_per_agent: int = Field(
-        50, ge=1, le=500, json_schema_extra={"step": 1}
-    )
-    max_runtime_per_investigation: int = Field(
-        3600, ge=60, le=86400, json_schema_extra={"step": 60}
-    )
-    max_cost_per_investigation: float = Field(
-        5.0, ge=0.5, le=100, json_schema_extra={"step": 0.5}
-    )
-    max_total_hourly_cost: float = Field(
-        20.0, ge=1, le=500, json_schema_extra={"step": 1}
-    )
-    loop_interval: int = Field(60, ge=10, le=600, json_schema_extra={"step": 10})
-    stale_threshold: int = Field(300, ge=60, le=86400, json_schema_extra={"step": 60})
-    # Findings of one detection per UTC hour that launch alone; 0 turns storms off.
-    storm_threshold: int = Field(20, ge=0, le=1000, json_schema_extra={"step": 1})
-    workdir_base: str = Field("data/investigations", min_length=1)
 
 
 ORCHESTRATOR_DEFAULTS = OrchestratorSettingsConfig().model_dump()

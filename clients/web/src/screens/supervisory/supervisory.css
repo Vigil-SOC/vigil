@@ -142,12 +142,20 @@
 .spv-setting { font-size: 12px; }
 .spv-setting code { color: var(--tx0); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spv-setting > span { white-space: nowrap; flex: none; }
+/* a model row's value names provider and model: too long to share the line, it wraps below its key */
+.spv-setting.wide { flex-wrap: wrap; row-gap: 2px; }
+.spv-setting.wide > span { margin-left: auto; max-width: 100%; white-space: normal; text-align: right; overflow-wrap: anywhere; }
 
 /* apply: why it can't */
 .spv-why-not { flex: 1 1 100%; margin: 0; font-size: 12px; line-height: 1.5; color: var(--tx2); }
 .spv-why-not.failed { color: var(--poor); }
 .spv-link:disabled { color: var(--tx3); cursor: default; text-decoration: none; }
-.spv-applied { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--tx1); }
+/* wraps: a model change's value names provider and model */
+.spv-applied { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; font-size: 13px; color: var(--tx1); overflow-wrap: anywhere; }
 .spv-applied > svg { color: var(--good); }
 .spv-applied code { font-family: var(--font-mono); font-size: 12.5px; color: var(--tx0); }
 .spv-applied .spv-failed { color: var(--poor); }
+
+/* a model change's undo: what going back does to Act workflows, before the undo */
+.spv-undo-preview { display: block; margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--tx2); overflow-wrap: anywhere; }
+.spv-undo-preview.drops { color: var(--fair); }

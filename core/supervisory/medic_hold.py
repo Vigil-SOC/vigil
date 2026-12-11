@@ -30,10 +30,14 @@ reads as held, and is counted as held. Medic is read through its own API,
 as the incident notices read it: nothing here imports Medic or writes to it. A
 read that does not come back changes nothing, so a held suggestion stays held
 until Medic says the incident closed.
+
+:func:`incidents_opened` is the follow-up's read: incidents of one family opened
+in a window, resolved ones included, for judging a model change after the fact.
 """
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -123,6 +127,67 @@ def _incident(raw: Any) -> dict[str, Any] | None:
         "firing_since": since,
         "holds": holds,
     }
+
+
+def incidents_opened(
+    family: str,
+    start: datetime,
+    end: datetime,
+    settings: Settings | None = None,
+) -> list[dict[str, Any]] | None:
+    """Medic's incidents of rule ``family`` (``llm``) opened in ``(start, end)``,
+    in any state, resolved ones too, oldest first. Each is ``{id, title, opened_at}``.
+
+    Empty while Medic is off. None when Medic is on but could not be read.
+    """
+    settings = settings or get_settings()
+    if not medic_enabled(settings):
+        return []
+    url, key = settings.vigil_medic_api_url, medic_last_seen.read_key(settings)
+    if not url or key is None:
+        return None
+    query = f"state=all&opened_after={_stamp(start)}&opened_before={_stamp(end)}"
+    timeout = httpx.Timeout(medic_last_seen.REQUEST_TIMEOUT_S)
+    with httpx.Client(
+        timeout=timeout, follow_redirects=False, trust_env=False
+    ) as client:
+        raw = _pages(client, url, key, query)
+    if raw is None:
+        return None
+    by_id: dict[str, dict[str, Any]] = {}
+    for row in raw:
+        if not isinstance(row, dict) or row.get("subject") != "vigil":
+            continue
+        iid, rule, opened = (
+            row.get("incident_id"),
+            row.get("rule"),
+            row.get("opened_at"),
+        )
+        rule_id = rule.get("id") if isinstance(rule, dict) else None
+        if not (
+            isinstance(iid, str)
+            and _INCIDENT.fullmatch(iid)
+            and isinstance(rule_id, str)
+            and rule_id.partition(".")[0] == family
+            and _when(opened) is not None
+        ):
+            continue
+        title = _clip(row.get("title"), _TITLE_LIMIT, one_line=True)
+        by_id.setdefault(
+            iid,
+            {
+                "id": iid,
+                "title": title or _clip(rule_id, _TITLE_LIMIT, one_line=True),
+                "opened_at": opened,
+            },
+        )
+    return sorted(by_id.values(), key=lambda i: (_when(i["opened_at"]), i["id"]))
+
+
+def _stamp(at: datetime) -> str:
+    """A time as Medic's query takes it: UTC, to the microsecond, with a Z."""
+    at = at.astimezone(UTC) if at.tzinfo else at
+    return at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def incident_for(

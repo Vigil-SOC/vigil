@@ -53,6 +53,12 @@ only by ``COUNT_MARGIN`` or more of those. Cost and time differ by
 ``SHARE_MARGIN`` of the before value. No difference reads not improved, with the
 note saying no clear change.
 
+A model change (``model.*``) is also judged on Medic: an ``llm``-family
+incident opened inside the after window, resolved or not, makes it not
+improved, whatever the measures say, and the note names it. Medic is read
+through its API; with Medic off this changes nothing, and a read that fails
+fails the follow-up, to be tried again, rather than reading as no incidents.
+
 An apply is unjudged while its ``improved`` is null and its note empty: the
 apply path writes no note, so the note this module writes, "not enough to tell"
 included, marks it done.
@@ -77,6 +83,7 @@ from core.storage.models.case_entities import CaseClosureInfo
 from core.storage.models.supervisory import SupervisoryHistory, SupervisorySuggestion
 from core.storage.models.workflow import ApprovalAction, Investigation, WorkflowRun
 from core.storage.unit_of_work import unit_of_work
+from core.supervisory import medic_hold
 from core.supervisory.feedback import _DECIDED, _NOT_REAL_DATA, FLOOR
 from core.supervisory.store import _lock
 
@@ -109,6 +116,8 @@ _DISMISSAL_WORDS = ("benign", "false_positive")
 # from above.
 # The agent-run kinds that investigate; adjudicate, a second look, is not one.
 _KINDS = ("investigate", "hunt", "root_cause", "compose")
+# Incidents a model change's note names; the rest are counted.
+_NAMED = 3
 _ISO = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$"
 
 
@@ -140,6 +149,8 @@ def follow_up(now: datetime | None = None) -> dict[str, int]:
                 before = measure(session, at - WINDOW, at, at + LABEL_LAG)
                 after = measure(session, at, at + WINDOW, at + WINDOW + LABEL_LAG)
             improved, note = judge(before, after)
+            if key.startswith("model."):
+                improved, note = _with_incidents(at, improved, note)
             written = _write(history_id, key, improved, note)
         except Exception:  # noqa: BLE001 - one apply must not hold up the rest
             logger.exception("could not follow up apply %s", history_id)
@@ -208,6 +219,22 @@ def _write(history_id: int, key: str, improved: bool | None, note: str) -> bool:
             return False
         row.improved, row.note = improved, note
         return True
+
+
+def _with_incidents(
+    at: datetime, improved: bool | None, note: str
+) -> tuple[bool | None, str]:
+    """The verdict on a model change with Medic's ``llm`` incidents opened in its
+    after window: any makes it not improved, named first in the note."""
+    found = medic_hold.incidents_opened("llm", at, at + WINDOW)
+    if found is None:
+        raise RuntimeError("Medic could not be read for model incidents")
+    if not found:
+        return improved, note
+    titles = "; ".join(i["title"] for i in found[:_NAMED])
+    more = f" and {len(found) - _NAMED} more" if len(found) > _NAMED else ""
+    word = "incident" if len(found) == 1 else "incidents"
+    return False, f"Medic model {word} after the change: {titles}{more}. {note}"
 
 
 def judge(before: Measure, after: Measure) -> tuple[bool | None, str]:
