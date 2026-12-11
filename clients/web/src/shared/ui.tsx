@@ -580,13 +580,25 @@ export function NumberInput({ className = '', ...props }: InputHTMLAttributes<HT
   return <input type="number" className={`field-input ${className}`.trim()} {...props} />
 }
 
-export function PasswordInput({ className = '', ...props }: InputHTMLAttributes<HTMLInputElement>) {
+// Settings and setup secrets are not logins: without these hints, browser and extension
+// managers treat them as passwords and offer saved credentials (#6087).
+const NOT_A_LOGIN = {
+  autoComplete: 'off',
+  'data-1p-ignore': true,
+  'data-lpignore': 'true',
+  'data-bwignore': true,
+  'data-form-type': 'other',
+}
+
+/** A masked secret. `login` marks a real sign-in field that password managers may fill. */
+export function PasswordInput({ className = '', login = false, ...props }: InputHTMLAttributes<HTMLInputElement> & { login?: boolean }) {
   const [show, setShow] = useState(false)
   return (
     <span className="field-input-wrap">
       <input
         type={show ? 'text' : 'password'}
         className={`field-input has-affix ${className}`.trim()}
+        {...(login ? null : NOT_A_LOGIN)}
         {...props}
       />
       <button
