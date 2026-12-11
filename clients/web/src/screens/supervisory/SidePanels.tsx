@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Icon } from '../../shared/icons'
 import { NotMeasured } from '../../shared/NotMeasured'
 import type { CurrentSetting, FailureReason, HistoryEntry, LearnsFrom } from './supervisoryTypes'
+import { useModelUndo } from './modelUndo'
 import { ago } from './words'
 
 const HISTORY_SHOWN = 3
@@ -37,6 +38,7 @@ function outcomeLine(h: HistoryEntry): { text: string; tone: string } {
 function UndoButton({ entry, onUndo }: { entry: HistoryEntry; onUndo: (h: HistoryEntry) => Promise<void> }) {
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
+  const back = useModelUndo(entry)
   const run = () => {
     setBusy(true)
     setFailed(false)
@@ -45,8 +47,12 @@ function UndoButton({ entry, onUndo }: { entry: HistoryEntry; onUndo: (h: Histor
   return (
     <>
       {' · '}
-      <button type="button" className="spv-link" disabled={busy} onClick={run}>{busy ? 'Undoing…' : 'Undo'}</button>
+      <button type="button" className="spv-link" disabled={busy || back.asking} onClick={() => back.ask(run)}>
+        {busy ? 'Undoing…' : back.asking ? 'Checking…' : back.preview ? 'Undo anyway' : 'Undo'}
+      </button>
+      {back.preview && !busy && <>{' · '}<button type="button" className="spv-link" onClick={back.cancel}>Cancel</button></>}
       {failed && <span className="spv-outcome poor" role="alert"> · couldn't undo</span>}
+      {back.preview && <span className={`spv-undo-preview${back.preview.drops ? ' drops' : ''}`} role="status">{back.preview.text}</span>}
     </>
   )
 }
@@ -87,7 +93,7 @@ export function SettingsPanel({ items }: { items: CurrentSetting[] | null }) {
       {!items && <NotMeasured align="end" tip="The settings it watches, and where each value comes from, aren't reported here yet." />}
       {items?.length === 0 && <p className="spv-quiet">No settings it watches are set on this install.</p>}
       {items?.map((s) => (
-        <div key={s.key} className="spv-row spv-setting">
+        <div key={s.key} className={`spv-row spv-setting${s.key.startsWith('model.') ? ' wide' : ''}`}>
           <code title={s.key}>{s.key}</code>
           <span>{s.value} <span className="spv-quiet">{s.source}</span></span>
         </div>

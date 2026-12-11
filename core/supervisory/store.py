@@ -33,9 +33,12 @@ RESUGGEST_AFTER = timedelta(days=30)
 LIVE = ("open", "held")
 HISTORY_LIMIT = 100
 
-# Settings one click can change: the autonomy ceiling and the orchestrator settings.
+# Settings one click can change: the autonomy ceiling, the orchestrator settings,
+# and the investigation and triage models (which also need platform.write).
 APPLICABLE = frozenset(
     {
+        "model.investigation",
+        "model.triage",
         "act.reversible",
         "act.irreversible",
         "act.four_eyes",
