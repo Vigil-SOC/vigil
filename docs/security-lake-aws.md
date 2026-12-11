@@ -15,7 +15,8 @@ runner's root process but usually not by that uid. So the runner reads the file
 as root and writes a private copy, as the server's uid and mode 0600, into the
 server's own 0700 HOME (`/var/lib/vigil/mcp/amazon-security-lake/.aws-vigil/`).
 It then points the variable at the copy, and re-reads the source every 60 s, so
-a rotated token or an edited config carries through. Only paths set in the
+a rotated token or an edited config carries through. The server rebuilds its AWS session when
+the config or credentials copy changes, so it stops using the keys it held before. Only paths set in the
 runner's own environment are copied, and only regular files up to 1 MiB.
 Paths written *inside* a config file (`web_identity_token_file`,
 `credential_process`) are not copied. Set `AWS_WEB_IDENTITY_TOKEN_FILE` for
