@@ -143,3 +143,15 @@ button.aim-model-chip:hover { border-color: var(--ac); color: var(--tx0); }
   cursor: pointer;
 }
 .aim-replay-more:hover { color: var(--tx0); }
+
+/* The model record under investigation and triage (#6060). Its table scrolls inside
+   the sticky block when the card is narrower than it. */
+.aim-record { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-top: 6px; }
+.aim-replay + .aim-replay.aim-record-block { margin-top: 16px; }
+.aim-record-table thead th { position: static; }
+.aim-record-table :is(th, td) { padding: 6px 10px; font-size: 12px; vertical-align: top; }
+.aim-record-table td:first-child { min-width: 160px; }
+.aim-record-table td:nth-child(2) { min-width: 120px; }
+.aim-record-id { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.aim-record-table td.aim-record-num { font-family: var(--font-mono); white-space: nowrap; }
+.aim-record-table td.aim-record-flags { white-space: normal; min-width: 160px; }

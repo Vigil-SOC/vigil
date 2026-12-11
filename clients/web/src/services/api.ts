@@ -1120,6 +1120,10 @@ export interface AIConfigResponse {
 
 export type InvestigationReplayResponse = Schema<'InvestigationReplayResponse'>
 export type WorkflowReplayTally = Schema<'WorkflowReplayTally'>
+export type ModelRecord = Schema<'ModelRecord'>
+export type ModelRecordFunction = Schema<'FunctionRecord'>
+export type ModelRecordRow = Schema<'ModelRow'>
+export type ModelRecordRate = Schema<'Rate'>
 export type ModelComparisonResponse = Schema<'ModelComparisonResponse'>
 export type ComparisonCandidate = Schema<'ComparisonCandidate'>
 
@@ -1141,6 +1145,8 @@ export const aiConfigApi = {
     api.post<ModelComparisonResponse>('/ai/model-comparisons', { component: 'investigation', candidates }),
   stopComparison: (comparisonId: string) =>
     api.post<ModelComparisonResponse>(`/ai/model-comparisons/${encodeURIComponent(comparisonId)}/stop`),
+  // Each model's evidence for investigation and triage (#6060).
+  getModelRecord: () => api.get<ModelRecord>('/ai/model-record'),
 }
 
 export interface IngestionJob {
