@@ -5,7 +5,7 @@ import { InfoTip } from '../../shared/InfoTip'
 import { LevelBadge } from '../../shared/LevelBadge'
 import { EmptyState, Select, TextInput, Toggle } from '../../shared/ui'
 import type { FederationSourceView, IntegrationHealthSource } from '../../services/api'
-import { healthId, healthLevel, healthPhrase, windowCounts } from './integrationHealth'
+import { healthId, healthLevel, healthPhrase, loglmRefused, loglmSeen, windowCounts } from './integrationHealth'
 import { useIntegrationsState } from './IntegrationsState'
 import { useFederation } from './useSettings'
 import type { SectionProps } from './types'
@@ -147,7 +147,8 @@ function LastPoll({
 export default function FederationSection({ notify }: SectionProps) {
   const { sources, globalEnabled, phase, error, reload, setGlobal, patchSource, pollNow } =
     useFederation()
-  const { health } = useIntegrationsState()
+  const { health, int, loglm, setLoglm } = useIntegrationsState()
+  const [loglmBusy, setLoglmBusy] = useState(false)
   const healthById = useMemo(() => {
     const byId = new Map<string, IntegrationHealthSource>()
     for (const source of health.sources ?? []) byId.set(source.source_id, source)
@@ -199,6 +200,20 @@ export default function FederationSection({ notify }: SectionProps) {
       notify('err', `Failed to trigger poll for ${nameOf(id)}.`)
     }
   }
+
+  // the same switch as LogLM's Integrations row
+  const onLoglm = async (want: boolean) => {
+    setLoglmBusy(true)
+    try {
+      const res = await setLoglm(want)
+      if (res.ok) notify('ok', `LogLM findings ${want ? 'accepted again' : 'refused until you switch it on'}.`)
+      else notify('err', `LogLM intake is ${want ? 'on' : 'off'}, but its agent tools could not be switched.`)
+    } catch {
+      notify('err', `Could not switch LogLM ${want ? 'on' : 'off'}.`)
+    }
+    setLoglmBusy(false)
+  }
+  const ls = loglmSeen(loglm.status) ? loglm.status : null
 
   return (
     <>
@@ -325,6 +340,66 @@ export default function FederationSection({ notify }: SectionProps) {
           </div>
         </div>
       </section>
+
+      {ls && (
+        <section className="card card-sq settings-card wide" aria-label="Pushed to Vigil">
+          <div className="card-b">
+            <div className="fed-wrap">
+              <table className="tbl fed-table">
+                <thead>
+                  <tr>
+                    <th style={{ minWidth: 'var(--col-main-min)' }}>Pushed to Vigil</th>
+                    <th>On</th>
+                    <th>Last received</th>
+                    <th>This hour</th>
+                    <th>
+                      <span>
+                        Refused while off{' '}
+                        <InfoTip
+                          label="About refused while off"
+                          align="end"
+                          source="The daemon's count of LogLM pushes it answered 503 because LogLM was off, since the daemon started."
+                          limit="A refused push is not lost: the sender keeps its place and retries, so one batch can be counted more than once. Shows — when the daemon could not be read."
+                        />
+                      </span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>
+                      <div className="flex flex-col">
+                        <span className="font-semibold">LogLM</span>
+                        <span className="text-xs text-tx-3">
+                          {ls.intake_enabled ? 'Pushes findings to the daemon; Vigil does not poll it' : loglmRefused(ls)}
+                        </span>
+                      </div>
+                    </td>
+                    <td>
+                      <Toggle checked={ls.intake_enabled} disabled={loglmBusy || int.phase !== 'ready'} label="Accept LogLM findings" onChange={onLoglm} />
+                    </td>
+                    <td>
+                      {ls.receiving.last_at ? (
+                        <time dateTime={ls.receiving.last_at} title={ls.receiving.last_at}>{formatRelative(ls.receiving.last_at)}</time>
+                      ) : (
+                        <span className="muted">never</span>
+                      )}
+                    </td>
+                    <td>{ls.receiving.hour_count}</td>
+                    <td>
+                      {ls.rejected_while_off ? (
+                        <span style={{ color: 'var(--fair)' }}>{ls.rejected_while_off}</span>
+                      ) : (
+                        <span className="muted">{ls.rejected_while_off ?? '—'}</span>
+                      )}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* mb-36: room under the last row for its ⓘ popover, so it opens without scrolling the pane */}
       <p className="text-xs text-tx-3 m-0 mb-36">

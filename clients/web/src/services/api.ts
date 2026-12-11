@@ -827,6 +827,23 @@ export interface OperatorInstructions {
   max_bytes: number
 }
 
+/** GET /config/integrations/loglm/status. Intake is the `loglm` row's `enabled`; no row is on. */
+export interface LoglmStatus {
+  /** a `loglm` integration row exists, on or off */
+  saved: boolean
+  intake_enabled: boolean
+  receiving: { last_at: string | null; hour_count: number }
+  /** pushes the daemon refused while LogLM was off, since it started; null when the daemon could not be read */
+  rejected_while_off: number | null
+  connector: {
+    url_set: boolean
+    secrets_set: Record<string, boolean>
+    last_test: { at: string; success: boolean | null; error: string | null } | null
+  }
+  mcp: { configured: boolean }
+  extension: { allowlisted: boolean }
+}
+
 export const configApi = {
   
   getS3: () => api.get('/config/s3'),
@@ -862,6 +879,8 @@ export const configApi = {
   // Probes the stored config, so save first. 400 when nothing is saved.
   testIntegration: (id: string) =>
     api.post<IntegrationTestResult>(`/config/integrations/${encodeURIComponent(id)}/test`),
+  // LogLM's one status (#6089): intake on/off, findings received, pushes refused while off
+  getLoglmStatus: () => api.get<LoglmStatus>('/config/integrations/loglm/status'),
   
   getGeneral: () => api.get('/config/general'),
   setGeneral: (data: {

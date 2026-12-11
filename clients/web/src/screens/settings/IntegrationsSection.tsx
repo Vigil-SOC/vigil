@@ -21,7 +21,7 @@ import {
   tabFromQuery,
   type IntegrationsTab,
 } from './integrationsData'
-import { factsPhrase, rowPhrase, type ServerRow } from './integrationHealth'
+import { factsPhrase, loglmReceiving, rowPhrase, type ServerRow } from './integrationHealth'
 import { useIntegrationsState } from './IntegrationsState'
 import AddIntegrationTab from './AddIntegrationTab'
 import AuditFeedCard from './AuditFeedCard'
@@ -57,7 +57,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   const [searchParams] = useSearchParams()
   const requested = tabFromQuery(searchParams.get('tab'))
   const [tab, setTab] = useState<IntegrationsTab>(requested)
-  const { mcp, int, health, phase, rows, attention } = useIntegrationsState()
+  const { mcp, int, health, phase, rows, attention, setLoglm } = useIntegrationsState()
   const { reload: reloadExtensions } = useExtensions()
   const [busy, setBusy] = useState<string | null>(null)
   const [reloadingServers, setReloadingServers] = useState(false)
@@ -238,6 +238,20 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     else notify('err', `Could not start ${displayName(name)}${res.error ? `: ${res.error.replace(/\.$/, '')}` : ''}.`)
   }
 
+  // LogLM's one switch (#6089): finding intake, then agent tools when set up
+  const onToggleLoglm = async (want: boolean) => {
+    setBusy('loglm')
+    try {
+      const res = await setLoglm(want)
+      reloadExtensions()
+      if (res.ok) notify('ok', want ? 'LogLM switched on: its findings are accepted again.' : 'LogLM switched off: its findings are refused and held by the sender until you switch it on.')
+      else notify('err', `LogLM intake is ${want ? 'on' : 'off'}, but its agent tools could not be switched${res.error ? `: ${res.error.replace(/\.$/, '')}` : ''}.`)
+    } catch {
+      notify('err', `Could not switch LogLM ${want ? 'on' : 'off'}.`)
+    }
+    setBusy(null)
+  }
+
   // the row the drawer belongs to: a connected one first (Splunk has two servers)
   const wizardRow = wizardFor
     ? (rows.find((r) => r.integration?.id === wizardFor.id && r.connected) ?? rows.find((r) => r.integration?.id === wizardFor.id))
@@ -385,6 +399,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
                       </span>
                       <span className="int-sub">{categoryOf(base(r.name))}</span>
                       {facts && <span className="int-sub int-facts"><Clamp text={facts} /></span>}
+                      {r.loglm && <LoglmLines row={r} />}
                       {decl && (
                         <span className="int-sub">
                           Managed by <span className="mono">{decl.file}</span>
@@ -410,7 +425,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
                 </td>
                 <td className="col-low"><Clamp text={SERVER_DESCRIPTIONS.get(base(r.name)) || r.integration?.description || (r.judgement?.kind === 'mcp_source' ? 'Remote MCP source: see its card below.' : 'Custom MCP integration.')} /></td>
                 <td className={r.level === 'poor' ? 'int-note poor' : 'int-note'}><Clamp text={r.note} /></td>
-                <td><RowToggle row={r} busy={busy} onMcp={onToggleMcp} onMaster={onToggleMaster} onIntegration={onToggleIntegration} /></td>
+                <td><RowToggle row={r} busy={busy} onMcp={onToggleMcp} onMaster={onToggleMaster} onIntegration={onToggleIntegration} onLoglm={onToggleLoglm} /></td>
                 <td className="col-act">
                   {r.setupAction === FETCH_RULES ? (
                     <button className="btn primary int-act" disabled={busy === r.name} onClick={() => void onFetchRules(r.name)}>
@@ -557,6 +572,22 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   )
 }
 
+/** What LogLM's one switch covers, each part's state on its own line. */
+function LoglmLines({ row }: { row: ServerRow }) {
+  const s = row.loglm!
+  const panel = !s.connector.url_set ? 'not set up' : row.configured ? 'on' : 'off'
+  const tools = !s.mcp.configured ? 'not set up' : row.isEnabled ? 'on' : 'off'
+  return (
+    <>
+      <span className="int-sub">
+        Finding intake: {s.intake_enabled ? `on · ${loglmReceiving(s)}` : `off · ${s.rejected_while_off ?? '—'} refused`}
+      </span>
+      <span className="int-sub">Agent tools: {tools}</span>
+      <span className="int-sub">Admin panel: {panel}</span>
+    </>
+  )
+}
+
 /** Prose in a table cell: wraps, stops at two lines, full text on hover and while the row holds keyboard focus. */
 function Clamp({ text }: { text: string }) {
   return text ? <span className="int-clamp" title={text}>{text}</span> : null
@@ -565,14 +596,19 @@ function Clamp({ text }: { text: string }) {
 /** On/off. A connector-backed integration is one master switch over two gates:
  * the extension (gate D) and the MCP server / agent tools (gate M). A built-in alert
  * source's switch is the same over its collection and its agent tools. */
-function RowToggle({ row, busy, onMcp, onMaster, onIntegration }: {
+function RowToggle({ row, busy, onMcp, onMaster, onIntegration, onLoglm }: {
   row: ServerRow
   busy: string | null
   onMcp: (name: string, want: boolean) => void
   onMaster: (name: string, id: string, want: boolean, collects?: boolean, saved?: boolean) => void
   onIntegration: (name: string, id: string, want: boolean) => void
+  onLoglm: (want: boolean) => void
 }) {
   const { name, integration, isEnabled, masterOn, masterMixed, extConfigured, collects, saved } = row
+  // LogLM's switch is its finding intake, so it works with no connector saved
+  if (row.loglm) {
+    return <Toggle checked={masterOn} label="Toggle LogLM" disabled={busy === name} onChange={onLoglm} />
+  }
   if (row.serverless && integration) {
     return <Toggle checked={masterOn} label={`Toggle ${name}`} disabled={busy === name} onChange={(v) => onIntegration(name, integration.id, v)} />
   }
