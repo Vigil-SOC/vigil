@@ -39,7 +39,7 @@ import { ROUTABILITY_CHANGED } from './routabilityChanged'
 import { useInvestigateWorkflows, useModelAssignment } from './useSettings'
 import { dropWhy } from '../../shared/autonomy'
 import { COMPONENT_LABELS, CHAT_DEFAULT_KEY, FALLBACK_KEY } from '../../config/aiComponents'
-import { InvestigationReplay } from './InvestigationReplay'
+import { ModelComparison } from './ModelComparison'
 import { ModelRecordTable } from './ModelRecord'
 import { PICK_AGENT_MODEL } from './modelPrompt'
 import type { SectionProps } from './types'
@@ -136,6 +136,12 @@ export default function AiModelsOverview({ notify }: SectionProps) {
     return () => window.removeEventListener(ROUTABILITY_CHANGED, both)
   }, [reload, reloadRows])
   const names = bf.shown.map((p) => p.name)
+  // A model's provider class for the comparison picker: the server's class of its own provider row.
+  const providerRows = pr.rows
+  const classOf = useCallback(
+    (m: AIModelInfo) => residencyOf(providerRows?.find((r) => r.provider_id === m.provider_id)?.residency).class,
+    [providerRows],
+  )
   const defaultName = defaultProviderName(ma.assignments[CHAT_DEFAULT_KEY], ma.models, names)
   // ?tab=statements&provider=<type> (the Day 1 Report's link) opens that provider's statements.
   const [params, setParams] = useSearchParams()
@@ -200,7 +206,7 @@ export default function AiModelsOverview({ notify }: SectionProps) {
           }}
         />
       )}
-      <AgentModelTable ma={ma} notify={notify} />
+      <AgentModelTable ma={ma} notify={notify} classOf={classOf} />
     </>
   )
 }
@@ -523,7 +529,7 @@ function DropList({ preview, label }: { preview: ModelChangePreview; label: stri
   )
 }
 
-function AgentModelTable({ ma, notify }: { ma: ReturnType<typeof useModelAssignment> } & SectionProps) {
+function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useModelAssignment>; classOf: (m: AIModelInfo) => ResidencyClass } & SectionProps) {
   const { components, assignments, models, phase, error, reload, assign, clearAssign } = ma
   const { notifyUndoable, pending: fusing, settled } = useToast()
   const [rows, setRows] = useState<Record<string, RowState>>({})
@@ -617,7 +623,7 @@ function AgentModelTable({ ma, notify }: { ma: ReturnType<typeof useModelAssignm
   // A change that moves the investigation model asks the server's judgement first; one that drops
   // no Act workflow (or can't be previewed) saves as before, with no extra step.
   const [drops, setDrops] = useState<{ component: string; next: RowState; preview: ModelChangePreview } | null>(null)
-  // The candidate the replay row runs while it is replayed first, unsaved; null is the assigned model.
+  // A candidate replayed first, unsaved: the comparison panel lists its result; null when none.
   const [replayFor, setReplayFor] = useState<{ providerId: string; modelId: string; effort: Effort } | null>(null)
   const [replayKey, setReplayKey] = useState(0)
   const dropsRef = useRef<HTMLDivElement>(null)
@@ -788,12 +794,11 @@ function AgentModelTable({ ma, notify }: { ma: ReturnType<typeof useModelAssignm
 
   // The model this row is showing: its own, or Chat's while it inherits (including a pending reset).
   const replayOf = ownOf('investigation') ?? assignments[CHAT_DEFAULT_KEY]
-  // The assigned model replays as the comparison's baseline, at its saved effort.
-  const replayIds =
-    replayFor ??
-    (replayOf?.provider_id && replayOf.model_id
+  // The assigned model is the comparison's preselected baseline, at its saved effort.
+  const baselineOf =
+    replayOf?.provider_id && replayOf.model_id
       ? { providerId: replayOf.provider_id, modelId: replayOf.model_id, effort: savedEffort(replayOf) }
-      : { providerId: '', modelId: '', effort: '' as Effort })
+      : null
 
   // An inheriting row runs on chat_default's row, so it shows that fallback
   const fallbackOf = (c: string) =>
@@ -950,19 +955,19 @@ function AgentModelTable({ ma, notify }: { ma: ReturnType<typeof useModelAssignm
                           {replayFor && (
                             <div className="aim-replay">
                               <p className="aim-replay-line">
-                                Replaying {replayFor.modelId}, not saved: the assignment is unchanged.{' '}
+                                Replaying {replayFor.modelId}, not saved: the assignment is unchanged. Its result is listed below.{' '}
                                 <button type="button" className="aim-replay-more" onClick={() => setReplayFor(null)}>
-                                  Back to the assigned model
+                                  Dismiss
                                 </button>
                               </p>
                             </div>
                           )}
-                          <InvestigationReplay
-                            key={`${replayKey}:${replayIds.modelId}`}
-                            providerId={replayIds.providerId}
-                            modelId={replayIds.modelId}
-                            effort={replayIds.effort}
-                            baseline={!replayFor}
+                          <ModelComparison
+                            key={`${replayKey}:${baselineOf?.providerId}:${baselineOf?.modelId}:${baselineOf?.effort}`}
+                            assignment={baselineOf}
+                            models={models}
+                            classOf={classOf}
+                            providerName={providerName}
                           />
                           <div className="aim-replay aim-record-block">{recordOf(c)}</div>
                         </td>

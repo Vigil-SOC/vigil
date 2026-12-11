@@ -436,6 +436,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ai/model-comparisons/side-by-side": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Compare Model Results */
+        get: operations["get_api_ai_model-comparisons_side-by-side"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ai/model-comparisons/{comparison_id}": {
         parameters: {
             query?: never;
@@ -13161,6 +13178,15 @@ export interface components {
             /** Title */
             title?: string | null;
         };
+        /** CaseAnswer */
+        CaseAnswer: {
+            /** Disposition */
+            disposition?: string | null;
+            /** Outcome */
+            outcome?: string | null;
+            /** Summary */
+            summary?: string | null;
+        };
         /** CaseCloseResponse */
         CaseCloseResponse: {
             closure: components["schemas"]["CaseClosureInfoSchema"];
@@ -14821,6 +14847,17 @@ export interface components {
         CommentUpdate: {
             /** Content */
             content: string;
+        };
+        /** ComparedCase */
+        ComparedCase: {
+            a: components["schemas"]["CaseAnswer"];
+            b: components["schemas"]["CaseAnswer"];
+            /** Case Id */
+            case_id: string;
+            /** Closure Category */
+            closure_category?: string | null;
+            /** Workflow Id */
+            workflow_id: string;
         };
         /** ComparisonCandidate */
         ComparisonCandidate: {
@@ -17231,6 +17268,11 @@ export interface components {
             model_digest?: string | null;
             /** Model Id */
             model_id: string;
+            /**
+             * Old
+             * @default []
+             */
+            old: string[];
             /** Provider Class */
             provider_class?: string | null;
             /** Provider Id */
@@ -19603,6 +19645,26 @@ export interface components {
             /** Playbook */
             playbook: string;
         };
+        /** ResultPair */
+        ResultPair: {
+            /** A */
+            a: number;
+            /** B */
+            b: number;
+            /**
+             * By Workflow
+             * @default {}
+             */
+            by_workflow: {
+                [key: string]: components["schemas"]["SharedPart"];
+            };
+            /**
+             * Differing
+             * @default []
+             */
+            differing: components["schemas"]["ComparedCase"][];
+            total: components["schemas"]["SharedPart"];
+        };
         /**
          * RolloutLimitsBody
          * @description A partial edit of the rollout limits. Omitted fields stay as they are.
@@ -20277,6 +20339,51 @@ export interface components {
             deployment_survey?: components["schemas"]["SurveyHelp"] | null;
             /** Steps */
             steps: components["schemas"]["SetupStep"][];
+        };
+        /** SharedFigures */
+        SharedFigures: {
+            /** Abstained */
+            abstained: number;
+            /** Agreed */
+            agreed: number;
+            /** Agreement Rate */
+            agreement_rate?: number | null;
+            /** Agreement Wilson High */
+            agreement_wilson_high?: number | null;
+            /** Agreement Wilson Low */
+            agreement_wilson_low?: number | null;
+            /** Disagreed */
+            disagreed: number;
+            /** False Close Rate */
+            false_close_rate?: number | null;
+            /** False Close Wilson High */
+            false_close_wilson_high?: number | null;
+            /** False Close Wilson Low */
+            false_close_wilson_low?: number | null;
+            /** False Closes */
+            false_closes: number;
+            /** Replayed */
+            replayed: number;
+            /** Scored */
+            scored: number;
+        };
+        /** SharedPart */
+        SharedPart: {
+            a: components["schemas"]["SharedFigures"];
+            agreement: components["schemas"]["StatedDifference"];
+            b: components["schemas"]["SharedFigures"];
+            false_close: components["schemas"]["StatedDifference"];
+            /** Shared */
+            shared: number;
+        };
+        /** SideBySideResponse */
+        SideBySideResponse: {
+            /** Pairs */
+            pairs: components["schemas"]["ResultPair"][];
+            /** Results */
+            results: components["schemas"]["InvestigationReplayResponse"][];
+            /** Running Version */
+            running_version: string;
         };
         /**
          * SignInEntry
@@ -21409,6 +21516,15 @@ export interface components {
             job_id: string;
             /** Run Id */
             run_id: string;
+        };
+        /** StatedDifference */
+        StatedDifference: {
+            /** Higher */
+            higher?: number | null;
+            /** Shown */
+            shown: boolean;
+            /** Why */
+            why?: string | null;
         };
         /** StatementView */
         StatementView: {
@@ -23635,6 +23751,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModelComparisonResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_ai_model-comparisons_side-by-side": {
+        parameters: {
+            query: {
+                /** @description Two or more kept result ids */
+                ids: number[];
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SideBySideResponse"];
                 };
             };
             /** @description Validation Error */

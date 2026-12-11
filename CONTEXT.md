@@ -782,7 +782,12 @@ Ollama, the tag's digest. Rows are never replaced or deleted. One comparison run
 time; it waits before each case while live runs wait in the run queue or a Medic
 incident holds investigation, and a stop keeps finished cases and marks candidates
 that never started `not_run`. The model-change judgement reads the candidate's newest
-succeeded row. It changes no assignment and no autonomy.
+succeeded row. It changes no assignment and no autonomy. Kept results are read side by
+side on request (`compare_results`): per pair, figures on the case ids both replayed, in
+total and per workflow, a difference only where both sides have 20 scored closes there
+and the Wilson intervals do not overlap, and the shared cases answered differently. A
+result is old when its Vigil version is not the running one, or a newer result for the
+same provider and model has another digest. Nothing of this is stored; there is no score.
 _Avoid_: Replay alone (`GET /runs/<id>/replay` rebuilds what a decision was shown)
 
 ### Console (web client)
