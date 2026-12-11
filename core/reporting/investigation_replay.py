@@ -671,14 +671,17 @@ def compare_results(db: Session, result_ids: list[int]) -> dict[str, Any]:
     return {"running_version": __version__, "results": payloads, "pairs": pairs}
 
 
-def stop(db: Session, comparison_id: str) -> dict[str, Any]:
+def stop(
+    db: Session, comparison_id: str, reason: str = "stopped by a person"
+) -> dict[str, Any]:
     """End a comparison. The driver sees its row leave running and ends; finished
-    cases stay, and candidates that never started are not_run."""
+    cases stay, and candidates that never started are not_run. ``reason`` goes
+    on the running row."""
     rows = _rows(db, comparison_id, lock=True)
     now = utcnow()
     for row in rows:
         if row.status == "running":
-            row.status, row.reason = "stopped", "stopped by a person"
+            row.status, row.reason = "stopped", reason
         elif row.status == "pending":
             row.status, row.reason = "not_run", "the comparison was stopped"
         else:

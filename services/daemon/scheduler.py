@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 DETECTION_RULES_SYNC_INTERVAL = 3600
 DETECTION_GAPS_INTERVAL = 86400
 SITE_REFRESH_INTERVAL = 86400
+# Often enough that a comparison stops within a minute of its window's end.
+SCHEDULED_COMPARISON_INTERVAL = 60
 
 
 def _sandbox_poll_enabled() -> bool:
@@ -190,6 +192,17 @@ class TaskScheduler:
                 name="detection_rules_sync",
                 func=self._run_detection_rules_sync,
                 interval=DETECTION_RULES_SYNC_INTERVAL,
+            )
+        )
+
+        # Always registered (#6078): the model record and the model-change
+        # judgement read comparisons with the supervisory model off. Each tick
+        # reads the window; with none set it does nothing.
+        self._tasks.append(
+            ScheduledTask(
+                name="scheduled_comparison",
+                func=self._run_scheduled_comparison,
+                interval=SCHEDULED_COMPARISON_INTERVAL,
             )
         )
 
@@ -464,6 +477,14 @@ class TaskScheduler:
         done = await asyncio.to_thread(worker.tick)
         if done is not None:
             logger.info("Supervisory check: %s", done)
+
+    async def _run_scheduled_comparison(self):
+        """Start or stop a scheduled model comparison (``core.reporting.scheduled_comparison``)."""
+        from core.reporting import scheduled_comparison
+
+        done = await scheduled_comparison.tick()
+        if done is not None:
+            logger.info("Scheduled model comparison: %s", done)
 
     async def _run_mfa_coverage(self):
         """Today's count of people who can sign in without MFA, on the trail."""

@@ -17,6 +17,7 @@ by ``services/daemon/intent_apply.py``; ``VIGIL_INTENT_PATH`` stays observe-only
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -39,6 +40,9 @@ HIGHER_TIGHTER = (
     "higher_tighter"  # thresholds, four_eyes, hold_crown_jewels, confidence.*
 )
 LOWER_TIGHTER = "lower_tighter"  # budgets, auto_* / enabled booleans
+# Neither tighter nor looser (the scheduled comparison window): a differing
+# value is labeled ``differs``, never ``tighten`` or ``loosen``.
+NEUTRAL = "neutral"
 
 
 @dataclass(frozen=True)
@@ -156,6 +160,9 @@ INTENT_FIELDS: Tuple[IntentField, ...] = (
         "orchestrator_max_runtime",
         LOWER_TIGHTER,
     ),
+    # Scheduled model comparisons (#6078): a daily UTC window "HH:MM-HH:MM",
+    # "" for none. Not autonomy; stored in ``model_comparison.schedule``.
+    IntentField("compare.window", "scheduler.compare_window", None, NEUTRAL),
 )
 
 FIELDS_BY_KEY: Dict[str, IntentField] = {f.key: f for f in INTENT_FIELDS}
@@ -189,6 +196,39 @@ NUMERIC_BOUNDS: Dict[str, Tuple[float, float]] = {
     "investigate.max_runtime_per_investigation": (60.0, 86400.0),
 }
 INTEGER_KEYS = frozenset({"investigate.max_runtime_per_investigation"})
+# Keys whose value is a window "HH:MM-HH:MM" (UTC), or "" for none.
+WINDOW_KEYS = frozenset({"compare.window"})
+# The store the console and the applier both write the window to.
+COMPARE_STORE = "model_comparison.schedule"
+_WINDOW = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$")
+
+
+def parse_window(value: Any) -> Optional[Tuple[int, int]]:
+    """``(start, end)`` minutes past midnight UTC, None for no window.
+
+    "" and false (YAML reads a bare ``off`` as false) are no window. Raises
+    ``ValueError`` on anything else that is not "HH:MM-HH:MM" with two
+    different times; an end before the start crosses midnight.
+    """
+    if value is None or value is False or value == "":
+        return None
+    match = _WINDOW.match(value.strip()) if isinstance(value, str) else None
+    if match is None:
+        raise ValueError(f"{value!r} is not a window HH:MM-HH:MM")
+    h1, m1, h2, m2 = (int(g) for g in match.groups())
+    start, end = h1 * 60 + m1, h2 * 60 + m2
+    if start == end:
+        raise ValueError(f"{value!r} starts and ends at the same time")
+    return start, end
+
+
+def window_text(value: Any) -> str:
+    """The canonical form: "HH:MM-HH:MM", or "" for none. Raises as parse_window."""
+    parsed = parse_window(value)
+    if parsed is None:
+        return ""
+    return "-".join(f"{t // 60:02d}:{t % 60:02d}" for t in parsed)
+
 
 # Per-workflow autonomy (#5272): ``workflows: {<id>: {tier, floor, bar,
 # max_priority}}``, one managed key ``workflows.<id>`` per entry whose value is the whole entry.
@@ -293,6 +333,12 @@ def read_intent(path: Optional[Path] = None) -> Optional[Dict[str, Any]]:
     for key in sorted(set(declared) - set(FIELDS_BY_KEY)):
         logger.warning("INTENT.md key %r has no reader in the daemon; ignored", key)
         declared.pop(key)
+    for key in WINDOW_KEYS & set(declared):
+        try:
+            declared[key] = window_text(declared[key])
+        except ValueError as exc:
+            logger.warning("INTENT.md key %r: %s; ignored", key, exc)
+            declared.pop(key)
     if not declared:
         logger.warning("INTENT.md declares no known key (%s)", path)
         return None
@@ -352,6 +398,12 @@ def parse_intent_strict(
         value = declared[key]
         if key not in FIELDS_BY_KEY:
             raise IntentRejected(name, lines.get(key), f"unknown key {key!r}")
+        if key in WINDOW_KEYS:
+            try:
+                declared[key] = window_text(value)
+            except ValueError as exc:
+                raise IntentRejected(name, lines.get(key), f"{key}: {exc}") from None
+            continue
         norm = _normalize(value)
         want = float if key in NUMERIC_KEYS else bool
         if norm is None or type(norm) is not want:
@@ -471,7 +523,7 @@ def effective_values(config: Any) -> Dict[str, Any]:
 
 
 def _normalize(value: Any) -> Any:
-    """Comparable form: numbers as floats.
+    """Comparable form: numbers as floats, a string as itself (window keys).
 
     Returns ``None`` for a value of the wrong shape (a quoted number, ``1`` for
     a boolean): YAML is loose and a typo must not become a crash or a silent
@@ -481,6 +533,8 @@ def _normalize(value: Any) -> Any:
         return value
     if isinstance(value, (int, float)):
         return float(value)
+    if isinstance(value, str):
+        return value
     return None
 
 
@@ -488,6 +542,8 @@ def label(rule: str, declared: Any, effective: Any) -> str:
     declared, effective = _normalize(declared), _normalize(effective)
     if declared == effective:
         return "same"
+    if rule == NEUTRAL:
+        return "differs"
     if rule == HIGHER_TIGHTER:
         return "tighten" if declared > effective else "loosen"
     if rule == LOWER_TIGHTER:

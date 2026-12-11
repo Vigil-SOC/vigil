@@ -10,7 +10,7 @@ from typing import Dict, List
 
 from core.config import get_settings
 from core.ingestion.kafka_config import KafkaConfig, apply_kafka_settings
-from core.intent import INTENT_FIELDS, NUMERIC_KEYS
+from core.intent import COMPARE_STORE, INTENT_FIELDS, NUMERIC_KEYS, window_text
 from core.response.config import (  # ResponseConfig re-exported for DaemonConfig
     ResponseConfig,
     applied_intent,
@@ -62,6 +62,9 @@ class SchedulerConfig:
     cleanup_interval: int = 86400  # Daily
     cleanup_retention_days: int = 90
     approval_expiry_days: int = 7
+    # Scheduled model comparisons' daily UTC window (#6078); "" is none. The
+    # task reads the store each tick; this copy is the intent report's.
+    compare_window: str = ""
 
 
 @dataclass
@@ -263,6 +266,16 @@ class DaemonConfig:
             logger.debug(
                 f"Could not load Kafka config from DB (using env/defaults): {e}"
             )
+
+        try:
+            from core.storage.config_service import get_config_service
+
+            stored = get_config_service().get_system_config(COMPARE_STORE)
+            if isinstance(stored, dict) and "window" in stored:
+                config.scheduler.compare_window = window_text(stored["window"])
+                config.sources["scheduler.compare_window"] = "db"
+        except Exception as e:  # noqa: BLE001 -- a bad row reads as no window
+            logger.debug(f"Could not load the comparison window from DB: {e}")
 
         _overlay_applied_intent(config)
         return config

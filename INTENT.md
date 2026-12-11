@@ -59,6 +59,14 @@ investigate:
   max_total_hourly_cost: 20.0       # USD (ORCHESTRATOR_MAX_HOURLY_COST)
   max_runtime_per_investigation: 3600  # seconds (ORCHESTRATOR_MAX_RUNTIME)
 
+compare:
+  # A daily UTC window "HH:MM-HH:MM" in which Vigil compares models whose
+  # replay evidence is missing or old; an end before the start crosses
+  # midnight. "" is no window (off). Neither tighter nor looser: a changed
+  # value is written on the next poll. (Settings › AI models, which writes the
+  # model_comparison.schedule store)
+  window: ""
+
 # Which factors a dismissal's or containment's step score counts
 # (core/response/step_confidence.py). On is tighter; a declared false waits for
 # a person's accept. No env setting moves them. (autonomy.ceiling)

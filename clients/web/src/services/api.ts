@@ -1130,6 +1130,7 @@ export type SideBySide = Schema<'SideBySideResponse'>
 export type SharedFigures = Schema<'SharedFigures'>
 export type SharedPart = Schema<'SharedPart'>
 export type StatedDifference = Schema<'StatedDifference'>
+export type ComparisonSchedule = Schema<'ComparisonSchedule'>
 
 export const aiConfigApi = {
   getConfig: () => api.get<AIConfigResponse>('/ai/config'),
@@ -1152,6 +1153,9 @@ export const aiConfigApi = {
   // Kept results side by side on the cases both replayed (#6059); computed on read.
   compareResults: (ids: number[]) =>
     api.get<SideBySide>('/ai/model-comparisons/side-by-side', { params: { ids }, paramsSerializer: { indexes: null } }),
+  // Scheduled comparisons' daily UTC window, "" for none, and the last window's outcome (#6078).
+  getComparisonSchedule: () => api.get<ComparisonSchedule>('/ai/model-comparisons/schedule'),
+  setComparisonSchedule: (window: string) => api.put<ComparisonSchedule>('/ai/model-comparisons/schedule', { window }),
   // Each model's evidence for investigation and triage (#6060).
   getModelRecord: () => api.get<ModelRecord>('/ai/model-record'),
 }
