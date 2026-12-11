@@ -22,8 +22,6 @@ on:
     # 06:17, 07:41; Mon 06:00, Mon 08:00, Sun 10:00 UTC), with hours to spare.
     - cron: '0 23 * * *'
   workflow_dispatch:
-  push:  # TEMPORARY: real runs from the branch; removed before review
-    branches: [factory/6054-use-case-check-nightly-run-the-bbac712f]
 
 permissions:
   actions: read    # the previous run's history artifact
