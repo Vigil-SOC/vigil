@@ -180,6 +180,10 @@ button.aim-model-chip:hover { border-color: var(--ac); color: var(--tx0); }
   text-align: left; cursor: pointer; overflow-wrap: anywhere;
 }
 .aim-cmp-case:hover { color: var(--tx0); }
+.aim-cmp-expect { margin-top: 4px; }
+/* an unheld must, in the use case check page's colour */
+.aim-replay-cases li.aim-cmp-unheld { color: var(--poor); }
+.aim-cmp-table .state-pill { margin-bottom: 4px; }
 .aim-cmp-answers { display: flex; flex-direction: column; gap: 2px; margin: 4px 0 6px 12px; }
 /* The model record under investigation and triage (#6060). Its table scrolls inside
    the sticky block when the card is narrower than it. */

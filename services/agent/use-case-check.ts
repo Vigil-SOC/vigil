@@ -14,7 +14,7 @@ import type { RunJob } from "./contracts/job.js";
 import { checkCase, containsAll, responseFor, resultOf, type EvalCase } from "./core/estate.js";
 import { isReference } from "./core/playbooks.js";
 import { SKILL_TOOL } from "./core/record.js";
-import { DEFAULT_BUDGETS, SpecError, type RunSpec, type ToolSpec } from "./core/spec.js";
+import { DEFAULT_BUDGETS, EFFORTS, SpecError, type Effort, type RunSpec, type ToolSpec } from "./core/spec.js";
 import type { PhasePayload } from "./plugins/compose/vocabulary.js";
 import { fold, type HuntEvent, type Projection } from "./plugins/hunt/ledger.js";
 import { OPERATOR_HYPOTHESIS_PROVENANCE } from "./plugins/hunt/opening.js";
@@ -223,6 +223,8 @@ export function loadScenarios(dir: string = SCENARIOS): Scenario[] {
 export interface ScenarioRequest {
   provider: string;
   model: string;
+  // Absent means no effort is set, as on a replay (replay-investigation.ts).
+  effort?: Effort;
 }
 
 export function scenarioRequest(value: unknown): ScenarioRequest {
@@ -233,7 +235,11 @@ export function scenarioRequest(value: unknown): ScenarioRequest {
     if (typeof held !== "string" || held === "") throw new SpecError(`${key} must be a string`);
     return held;
   };
-  return { provider: text("provider"), model: text("model") };
+  const effort = fields["effort"];
+  if (effort !== undefined && effort !== null && !(EFFORTS as readonly unknown[]).includes(effort)) {
+    throw new SpecError(`effort must be one of ${EFFORTS.join(", ")}`);
+  }
+  return { provider: text("provider"), model: text("model"), ...(typeof effort === "string" ? { effort: effort as Effort } : {}) };
 }
 
 // The declared tools a compose phase holds: those answering a need of its agent, by
@@ -272,7 +278,17 @@ async function specFor(scenario: Scenario, request: ScenarioRequest): Promise<Ru
     throw new ScenarioError(`${scenario.id}: ${scenario.workflow} is not a hunt workflow, but the scenario runs as hunt`);
   }
   const budgets = scenario.run_kind === "investigate" ? { ...DEFAULT_BUDGETS } : resolved.budgets;
-  const base = { ...resolved, model: request.model, provider: request.provider, budgets, tools: scenario.declares, approvals: [] };
+  // The resolved effort never rides along: the request's, or none.
+  const { effort: _resolved, ...rest } = resolved;
+  const base: RunSpec = {
+    ...rest,
+    ...(request.effort === undefined ? {} : { effort: request.effort }),
+    model: request.model,
+    provider: request.provider,
+    budgets,
+    tools: scenario.declares,
+    approvals: [],
+  };
   if (scenario.run_kind !== "compose") return base;
   // Only the resolver writes phases; investigate and hunt have none.
   if (resolved.phases.length === 0) throw new ScenarioError(`${scenario.id}: ${scenario.workflow} has no phases, but the scenario runs as compose`);

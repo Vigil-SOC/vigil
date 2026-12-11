@@ -788,6 +788,11 @@ total and per workflow, a difference only where both sides have 20 scored closes
 and the Wilson intervals do not overlap, and the shared cases answered differently. A
 result is old when its Vigil version is not the running one, or a newer result for the
 same provider and model has another digest. Nothing of this is stored; there is no score.
+After its cases, in the same turn, each candidate also runs every shipped use case
+scenario through the agent at its own effort (none when none was chosen), under the same
+pause and stop; each scenario's outcome and expectations are kept on the candidate's row
+(`scenarios`), count toward its cost and time, and are a pass/fail list only: no score,
+no bounds, no difference. With no closed cases a comparison runs on scenarios alone.
 _Avoid_: Replay alone (`GET /runs/<id>/replay` rebuilds what a decision was shown)
 
 ### Console (web client)
