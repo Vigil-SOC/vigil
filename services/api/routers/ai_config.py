@@ -212,34 +212,28 @@ def get_ai_config(db: UnitOfWorkSession):
     return AIConfigResponse(components=list(COMPONENTS), assignments=assignments)
 
 
-@router.put(
-    "/config/{component}",
-    response_model=ComponentAssignmentResponse,
-    dependencies=_SETTINGS_WRITE,
-)
-def set_component_assignment(
-    component: str,
-    payload: ComponentAssignmentUpdate,
-    db: UnitOfWorkSession,
-    current_user: User = Depends(get_current_active_user),
-):
-    if not is_valid_component(component):
-        raise HTTPException(status_code=400, detail=f"unknown component: {component}")
+class AssignmentRefused(Exception):
+    """A write the assignment refuses on its own terms: an unknown component, or
+    a provider that is missing or inactive."""
 
+
+def write_assignment(
+    db: Any, component: str, payload: ComponentAssignmentUpdate, user: User
+) -> AIModelConfig:
+    """Save ``component`` as ``payload`` on ``db``: the one write AI models and
+    the supervisory page share. Schedules the Act judgement for after the
+    commit, writes the audit entry with the row, and leaves the commit to the
+    caller. Raises ``AssignmentRefused``."""
+    if not is_valid_component(component):
+        raise AssignmentRefused(f"unknown component: {component}")
     provider = db.get(LLMProviderConfig, payload.provider_id)
     if provider is None:
-        raise HTTPException(
-            status_code=400,
-            detail=f"provider not found: {payload.provider_id}",
-        )
+        raise AssignmentRefused(f"provider not found: {payload.provider_id}")
     if not provider.is_active:
-        raise HTTPException(
-            status_code=400,
-            detail=f"provider {payload.provider_id} is not active",
-        )
+        raise AssignmentRefused(f"provider {payload.provider_id} is not active")
 
     _judge_on_commit(db, component)
-    actor = str(current_user.user_id)
+    actor = str(user.user_id)
     row = db.get(AIModelConfig, component)
     before = _pair(row)
     settings = _settings_with_fallback(payload, row)
@@ -261,10 +255,27 @@ def set_component_assignment(
     if before != after:
         _audit(db, component, "update" if before else "create", before, after, actor)
     # Flush so server-side defaults (updated_at) land before we read them back;
-    # the request's unit of work owns the commit.
+    # the caller's unit of work owns the commit.
     db.flush()
     db.refresh(row)
+    return row
 
+
+@router.put(
+    "/config/{component}",
+    response_model=ComponentAssignmentResponse,
+    dependencies=_SETTINGS_WRITE,
+)
+def set_component_assignment(
+    component: str,
+    payload: ComponentAssignmentUpdate,
+    db: UnitOfWorkSession,
+    current_user: User = Depends(get_current_active_user),
+):
+    try:
+        row = write_assignment(db, component, payload, current_user)
+    except AssignmentRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     return ComponentAssignmentResponse(
         component=row.component,
         provider_id=row.provider_id,

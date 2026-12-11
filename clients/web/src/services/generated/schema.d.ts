@@ -9013,7 +9013,8 @@ export interface paths {
         /**
          * Get Supervisory
          * @description What Proposed calibrations has to learn from, its suggestions, the
-         *     settings it watches, and why agent runs stopped early.
+         *     settings it watches, and why agent runs stopped early. Also the /mcp tool
+         *     ``get_supervisory``.
          *
          *     The state and the check times come from the daemon's scheduled check
          *     (``core.supervisory.worker``).

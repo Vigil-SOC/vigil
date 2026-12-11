@@ -771,12 +771,14 @@ def plan_incident_notices(
     return plan
 
 
-def _pages(client: httpx.Client, url: str, key: str) -> Optional[list]:
+def _pages(
+    client: httpx.Client, url: str, key: str, query: str = "state=open"
+) -> Optional[list]:
     items: list = []
     cursor: Optional[str] = None
     seen: set[str] = set()
     for _ in range(_PAGES):
-        path = "/v1/incidents?state=open&limit=200"
+        path = f"/v1/incidents?{query}&limit=200"
         if cursor:
             path += "&cursor=" + quote(cursor, safe="")
         status, body = _one(client, url, key, path)

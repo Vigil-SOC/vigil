@@ -3425,6 +3425,19 @@ async def get_model_record() -> str:
     return await _acall(model_record.public)
 
 
+@tool("Supervisory model", reads=True)
+@requires("ai_autonomy.read")
+def get_supervisory() -> str:
+    """The Supervisory model page, as GET /api/supervisory returns it: its
+    status, each function's feedback, open and held suggestions with their
+    evidence and whether the caller can apply them, why runs failed, the
+    history of applies, undos and dismissals with each follow-up verdict and
+    note, and the settings it watches. Read only."""
+    from core.supervisory.page import page
+
+    return _call(page, may_change_models=permission_refusal("platform.write") is None)
+
+
 @tool("Use case check", reads=True)
 @requires("platform.read")
 def get_use_case_check(record_id: Optional[str] = None) -> str:

@@ -22,8 +22,9 @@ Per function (``investigation``, ``triage``), at most one proposal a tick:
   Act workflow is passed over unless the current model fails the floor on that
   workflow too. The card says what the preview found.
 
-The card names provider and model as ``<provider_id>/<model_id>``. It cannot be
-applied from the page: changing a model needs platform.write, in AI models.
+The card names provider and model as ``<provider_id>/<model_id>``. Applying it
+from the page writes the assignment as AI models does, so it needs
+platform.write as well as ai_autonomy.write.
 """
 
 from __future__ import annotations
@@ -448,8 +449,9 @@ def _proposal(fn, cur, cand, beats, reasons, spend, preview, days) -> dict[str, 
         f"{cur['model']} on any measure both have enough cases for. Clearly worse "
         "means the Wilson bounds do not overlap, or for run flags the run judge's "
         "gap. The check prefers a nearer provider class, then lower cost, then less "
-        "time, and asks for a 10% margin on cost or time. Changing a model needs "
-        "platform.write: change it in AI models if you agree."
+        "time, and asks for a 10% margin on cost or time. Applying it needs "
+        "platform.write; the follow-up counts any model incident Medic opens "
+        "after it against the change."
     )
     return {
         "fn": fn,

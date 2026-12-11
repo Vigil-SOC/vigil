@@ -44,6 +44,7 @@ _RESTART = "Saved at once; the daemon reads it when it starts"
 ACT_LOCKED = "The environment forces it off"
 _ACT_LOCKED = ACT_LOCKED
 _MODEL = "Changed in AI model settings, which needs platform.write"
+MODEL_NEEDS = "Changing a model needs platform.write"
 
 # Intent keys Vigil can write: the orchestrator settings and the autonomy ceiling.
 _WRITABLE = {
@@ -80,12 +81,16 @@ _EFFORTS = ("low", "medium", "high")
 
 
 def settings(
-    applied: dict[str, Any] | None = None, config: DaemonConfig | None = None
+    applied: dict[str, Any] | None = None,
+    config: DaemonConfig | None = None,
+    may_change_models: bool = False,
 ) -> list[dict[str, Any]]:
     """Every watched setting with its effective value, source and change state.
 
     ``applied`` is the applied INTENT.md row; read here when not given, so a
     caller that checks writes against it can read it once and pass it.
+    ``may_change_models``: the reader holds platform.write, which a model row's
+    change needs.
     """
     config = effective_daemon_config(config or DaemonConfig.from_env())
     env_set = get_settings().model_fields_set
@@ -119,7 +124,7 @@ def settings(
             " definition can set its own",
         )
     )
-    rows.extend(_model_rows())
+    rows.extend(_model_rows(may_change_models))
     return rows
 
 
@@ -157,34 +162,39 @@ def _managed_keys(applied: dict[str, Any]) -> set[str]:
     return set(applied.get("keys") or {})
 
 
-def _model_rows() -> list[dict[str, Any]]:
+def _model_rows(may_change: bool) -> list[dict[str, Any]]:
     """Model and effort per component: its own assignment, else chat_default's,
-    else the default provider's model. One read; a failed read drops the rows."""
+    else the default provider's model. A model row's value is
+    ``<provider_id>/<model_id>``, as the model check names it. A failed read
+    drops the rows."""
     try:
         from core.llm.providers.registry import get_registry
-        from core.llm.router.router import get_default_provider_spec
+        from core.llm.target import resolve_dispatch
 
         assignments = get_registry().get_all_assignments()
-        spec = None
-        needs_default = not all(c in assignments for c in _COMPONENTS)
-        if needs_default and "chat_default" not in assignments:
-            spec = get_default_provider_spec()
+        resolved = {c: resolve_dispatch(c, assignments) for c in _COMPONENTS}
     except Exception as exc:  # noqa: BLE001
         logger.warning("model assignments not read: %s", exc)
         return []
     rows = []
     for component in _COMPONENTS:
         row = assignments.get(component) or assignments.get("chat_default")
-        if row is not None:
-            model, model_source = row.model_id, "db"
-        else:
-            model, model_source = (spec.default_model if spec else None), "default"
+        found = resolved[component]
+        model = f"{found[0].provider_id}/{found[1]}" if found else None
         effort = (row.settings or {}).get("effort") if row is not None else None
         # Only a level the agent layer accepts reaches the model.
         if effort not in _EFFORTS:
             effort = None
         effort_source = "db" if effort else "default"
-        rows.append(_row(f"model.{component}", model, model_source, True, _MODEL))
+        rows.append(
+            _row(
+                f"model.{component}",
+                model,
+                "db" if row is not None else "default",
+                may_change,
+                None if may_change else MODEL_NEEDS,
+            )
+        )
         rows.append(_row(f"effort.{component}", effort, effort_source, True, _MODEL))
     return rows
 
