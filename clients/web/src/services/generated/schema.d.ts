@@ -18354,6 +18354,15 @@ export interface components {
                 [key: string]: unknown;
             }[];
         };
+        /** MustCounts */
+        MustCounts: {
+            /** Counted */
+            counted: number;
+            /** Held */
+            held: number;
+            /** Scenarios */
+            scenarios: number;
+        };
         /** NeedsYouHypothesis */
         NeedsYouHypothesis: {
             /**
@@ -19598,6 +19607,7 @@ export interface components {
             /** False Close Cases */
             false_close_cases: components["schemas"]["DifferingCase"][];
             false_closes?: components["schemas"]["Rate"] | null;
+            musts?: components["schemas"]["MustCounts"] | null;
             /** Old */
             old: string[];
             /** Result Id */

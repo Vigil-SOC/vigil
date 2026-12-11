@@ -9,7 +9,9 @@ with evidence in the last ``WINDOW_DAYS``. It combines reads that exist:
   model time per run from the spend events (``_RUN_CALLS``), and each
   provider and model's newest succeeded comparison result in the agreement
   window, at any effort, with its effort and ``old`` reasons (the comparison's
-  own marking: another Vigil version, or a newer result with another digest). Every agent-run kind that
+  own marking: another Vigil version, or a newer result with another digest),
+  and its use case scenario must expectations held of counted over the
+  scenarios that ran to passed or failed. Every agent-run kind that
   investigates takes its model from this one function, so their flags and
   spend all count here.
 - triage: missed and false alarm on person-judged findings, counted by the
@@ -63,6 +65,9 @@ CLASS_ORDER = (
     residency.HOSTED,
     residency.UNKNOWN,
 )
+# A use case scenario outcome that got the model's answer; stopped and
+# not_configured did not.
+RAN = ("passed", "failed")
 
 # Per investigating run: its one model and provider type (or how many), its
 # cost when every answered call was priced, and its summed request time. A run's
@@ -245,6 +250,22 @@ def _replays(session) -> list[dict[str, Any]]:
     return out
 
 
+def must_counts(scenarios: Optional[list]) -> Optional[dict[str, int]]:
+    """A result's must expectations held of counted, over its scenarios that ran
+    to an outcome; None when none did."""
+    ran = [s for s in scenarios or () if s.get("outcome") in RAN]
+    if not ran:
+        return None
+    musts = [
+        e for s in ran for e in s.get("expectations") or () if e.get("mark") == "must"
+    ]
+    return {
+        "held": sum(1 for e in musts if e.get("held")),
+        "counted": len(musts),
+        "scenarios": len(ran),
+    }
+
+
 def _rate(count: int, of: int) -> Optional[dict[str, Any]]:
     if not of:
         return None
@@ -414,6 +435,9 @@ def _investigation(owner, tallies, replays, spend, flags, end) -> dict[str, Any]
                 "agreement": _rate(agreed, scored),
                 "false_closes": _rate(closes, answered),
                 "workflows": workflows,
+                # The model check compares these lists; the record shows the counts.
+                "scenarios": replay["scenarios"],
+                "musts": must_counts(replay["scenarios"]),
                 "false_close_cases": [
                     {
                         "case_id": str(e.get("case_id")),
@@ -580,6 +604,13 @@ class DifferingCase(BaseModel):
     disposition: Optional[str] = None
 
 
+class MustCounts(BaseModel):
+    held: int
+    counted: int
+    # Scenarios that ran to an outcome (passed or failed).
+    scenarios: int
+
+
 class ReplayEvidence(BaseModel):
     result_id: int
     effort: Optional[str] = None
@@ -592,6 +623,8 @@ class ReplayEvidence(BaseModel):
     false_closes: Optional[Rate] = None
     workflows: list[WorkflowRates]
     false_close_cases: list[DifferingCase]
+    # Use case scenario must expectations; None when no scenario ran to an outcome.
+    musts: Optional[MustCounts] = None
 
 
 class ModelRow(BaseModel):

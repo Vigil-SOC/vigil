@@ -4,6 +4,7 @@
 import { type ModelRecordFunction, type ModelRecordRate, type ModelRecordRow } from '../../services/api'
 import { RESIDENCY_LABEL } from '../../shared/residency'
 import { fmtCost } from '../../shared/cost'
+import { mustsHeld } from '../../shared/useCase'
 
 // The sample the model check asks for (core/supervisory/model_record.py FLOOR).
 const FLOOR = 20
@@ -47,6 +48,8 @@ function Evidence({ row, unit }: { row: ModelRecordRow; unit: string }) {
         {short ? ` · not sufficient, ${FLOOR} needed` : ''}
       </div>
       {replay && replay.old.length > 0 && <div className="aim-note">Old: {replay.old.join('; ')}.</div>}
+      {/* The model check compares these with the newest kept result, live rows too. */}
+      {row.replay?.musts && <div className="aim-note">{`Use case scenarios: ${mustsHeld(row.replay.musts)}`}</div>}
     </>
   )
 }
