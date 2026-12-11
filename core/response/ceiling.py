@@ -1264,14 +1264,22 @@ class ModelJudgeError(Exception):
 _SCORED = 20  # the sample the false-close rule and the run judge use
 
 
-def _latest_replay(session) -> Optional[dict]:
-    """The stored replay when it succeeded within the agreement window, else None."""
+def _latest_replay(session, candidate: str) -> Optional[dict]:
+    """The candidate model's newest succeeded comparison result within the
+    agreement window, at any effort, else None."""
     from core.storage.models import InvestigationReplay
 
-    row = session.get(InvestigationReplay, 1)
-    if row is None or row.status != "succeeded":
-        return None
-    if row.started_at < utcnow() - AGREEMENT_WINDOW:
+    row = (
+        session.query(InvestigationReplay)
+        .filter(
+            InvestigationReplay.model_id == candidate,
+            InvestigationReplay.status == "succeeded",
+            InvestigationReplay.started_at >= utcnow() - AGREEMENT_WINDOW,
+        )
+        .order_by(InvestigationReplay.started_at.desc(), InvestigationReplay.id.desc())
+        .first()
+    )
+    if row is None:
         return None
     return {
         "model": row.model_id,
@@ -1483,7 +1491,7 @@ def judge_model_change(
         try:
             with unit_of_work() as session:
                 tallies, window_end = agreement_by_workflow(session)
-                replay = _latest_replay(session)
+                replay = _latest_replay(session, candidate)
         except Exception as exc:  # noqa: BLE001
             raise ModelJudgeError("Could not read the agreement record") from exc
     workflows, results, _ = _judge(
