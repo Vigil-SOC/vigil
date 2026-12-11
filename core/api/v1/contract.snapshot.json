@@ -3684,6 +3684,17 @@
             ],
             "title": "Act Reversible"
           },
+          "auto_model_changes": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Model Changes"
+          },
           "confidence_blind_spots": {
             "anyOf": [
               {
@@ -3808,6 +3819,10 @@
           },
           "act_reversible": {
             "title": "Act Reversible",
+            "type": "boolean"
+          },
+          "auto_model_changes": {
+            "title": "Auto Model Changes",
             "type": "boolean"
           },
           "confidence_blind_spots": {
@@ -3943,7 +3958,8 @@
           "confidence_detector_score",
           "confidence_seen_before",
           "confidence_rule_guide",
-          "released_per_hour"
+          "released_per_hour",
+          "auto_model_changes"
         ],
         "title": "CeilingResponse",
         "type": "object"

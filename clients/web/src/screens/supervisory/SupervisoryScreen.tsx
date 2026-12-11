@@ -35,6 +35,7 @@ const PART_WORD: Record<string, string> = {
   model_check: 'model check',
   medic_hold: 'Medic read',
   follow_up: 'follow-up',
+  auto_model: 'automatic model changes',
 }
 
 /** "Failed: Medic read and model judge check" */

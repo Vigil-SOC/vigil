@@ -118,6 +118,8 @@ _DISMISSAL_WORDS = ("benign", "false_positive")
 _KINDS = ("investigate", "hunt", "root_cause", "compose")
 # Incidents a model change's note names; the rest are counted.
 _NAMED = 3
+# How a verdict of no difference begins: not improved, but not worse either.
+NO_CLEAR_CHANGE = "No clear change"
 _ISO = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$"
 
 
@@ -266,7 +268,7 @@ def judge(before: Measure, after: Measure) -> tuple[bool | None, str]:
                 f"{_amount(b, unit)} → {_amount(a, unit)}"
             )
     return False, (
-        f"No clear change: missed attacks {before.missed} of {before.labelled} → "
+        f"{NO_CLEAR_CHANGE}: missed attacks {before.missed} of {before.labelled} → "
         f"{after.missed} of {after.labelled}, false alarms {before.false_alarms} → "
         f"{after.false_alarms}"
     )

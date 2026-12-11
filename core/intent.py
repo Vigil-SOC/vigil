@@ -116,6 +116,14 @@ INTENT_FIELDS: Tuple[IntentField, ...] = (
         None,
         HIGHER_TIGHTER,
     ),
+    # Vigil applies a model card itself (#6062): off is tighter, no env setting,
+    # and exempt from the environment locks, which are about outside actions.
+    IntentField(
+        "act.auto_model_changes",
+        "ceiling.auto_model_changes",
+        None,
+        LOWER_TIGHTER,
+    ),
     # Step-score factors in force (#5277): on is tighter, no env setting, and
     # exempt from the environment locks, as the crown-jewel hold is.
     *(

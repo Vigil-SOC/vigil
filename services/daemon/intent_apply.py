@@ -119,10 +119,16 @@ _CEILING_ATTR = {
     "act.irreversible": "act_irreversible",
     "act.four_eyes": "four_eyes",
     "act.hold_crown_jewels": "hold_crown_jewels",
+    "act.auto_model_changes": "auto_model_changes",
     **{key: attr for attr, key in CONFIDENCE_SWITCHES.items()},
 }
-# On is tighter for these; the environment lock does not force them off.
-_UNLOCKED = ("four_eyes", "hold_crown_jewels", *CONFIDENCE_SWITCHES)
+# The environment lock does not force these off: it is about outside actions.
+_UNLOCKED = (
+    "four_eyes",
+    "hold_crown_jewels",
+    "auto_model_changes",
+    *CONFIDENCE_SWITCHES,
+)
 
 
 class StoreWriteFailed(Exception):

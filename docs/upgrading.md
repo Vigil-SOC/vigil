@@ -528,6 +528,10 @@ From this release `confidence` on an approval, in `/api/v1` and in `/mcp`, carri
 
 This release adds three `confidence.*` switches beside `precedent`, `blind_spots` and `run_quality` (#5387): `proven_detection`, `detector_score` and `seen_before`. Each ships off, and a stored ceiling from before the upgrade, which has no key for them, reads them off, so a step score is unchanged until someone turns one on. Turn one on in Settings › Limits & autonomy, with `PUT /api/v1/autonomy`, or in a declared `INTENT.md`. The usual rule applies: on needs only `ai_autonomy.stop`; off is a loosening and needs `ai_autonomy.write` and a person.
 
+## Automatic model changes, off
+
+This release adds `act.auto_model_changes` (#6062). With it on, the supervisory tick applies a model card itself when the candidate is the same provider class or nearer, drops no Act workflow, isn't set in the environment or INTENT.md, still passes the model processing check, and nothing changed that function automatically in the last 21 days; it undoes its own change when the follow-up reads worse. It ships off, and a stored ceiling without the key reads it off, so nothing changes until someone turns it on. Turning it on is a loosening: refused while stopped, and a declared `false` in a managed INTENT.md waits for a person's accept.
+
 ## A rule-guide step-score factor, off
 
 This release adds `confidence.rule_guide` (#5782). On a dismissal or blocked attempt whose case has a finding carrying a rule investigation guide, it scores the share of the guide's questions the run answered with a result it holds. It ships off, and a stored ceiling without the key reads it off, so a step score is unchanged until someone turns it on; turning it on follows the same rule as the three above. Every score now records `rule_version` 4 and stores the factor's counts (`guide_present`, `questions`, `answered`) whether it is on or not.

@@ -25,21 +25,16 @@ from core.routing import Auth, RouterMeta
 from core.storage.models import User
 from core.storage.unit_of_work import unit_of_work
 from core.supervisory import store
+from core.supervisory.model_change import ModelChangeRefused, change_model
 from core.supervisory.page import (
     first_error,
     flag,
     orchestrator_fields,
     page,
-    split_model,
     validator,
 )
 from core.supervisory.settings import settings
 from services.api.middleware.auth import get_current_active_user
-from services.api.routers.ai_config import (
-    AssignmentRefused,
-    ComponentAssignmentUpdate,
-    write_assignment,
-)
 from services.api.routers.config import save_orchestrator_config
 
 logger = logging.getLogger(__name__)
@@ -71,6 +66,8 @@ class HistoryEntryResponse(BaseModel):
     note: str
     improved: bool | None = None
     undoable: bool | None = None
+    by_vigil: bool | None = None
+    why: str | None = None
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -229,7 +226,13 @@ def _change(key: str, expected: str, value: str, session, user: User) -> dict:
     if key not in store.APPLICABLE:
         raise HTTPException(status_code=409, detail=f"Vigil can't change {key}")
     if key.startswith("model."):
+        # The one model write the tick's automatic changes use too.
         deny_unless(user.user_id, _MODEL_WRITE)
+        try:
+            change_model(session, key, expected, value, str(user.user_id))
+        except ModelChangeRefused as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        return {}
     now = next((r for r in settings() if r["key"] == key), None)
     if now is None or not store.same_value(now["value"], expected):
         shown = now["value"] if now else "unknown"
@@ -237,9 +240,6 @@ def _change(key: str, expected: str, value: str, session, user: User) -> dict:
             status_code=409,
             detail=f"{key} is {shown} now, not {expected}: it changed since",
         )
-    if key.startswith("model."):
-        _assign(key.removeprefix("model."), value, session, user)
-        return {}
     if key in _CEILING_FIELDS:
         flag_ = _flag(value)
         write_ceiling(
@@ -251,37 +251,6 @@ def _change(key: str, expected: str, value: str, session, user: User) -> dict:
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=first_error(exc)) from None
     return save_orchestrator_config(body, user, session)
-
-
-def _assign(component: str, value: str, session, user: User) -> None:
-    """Set ``component`` to ``value`` (``<provider_id>/<model_id>``) through AI
-    models' own write. Effort and the fallback stay as they would on a save
-    that changes only the model."""
-    from core.llm.providers.registry import FALLBACK_KEY
-    from core.storage.models import AIModelConfig
-
-    provider_id, model_id = split_model(value)
-    if not provider_id or not model_id:
-        raise HTTPException(
-            status_code=409, detail=f"{value} does not name a provider and a model"
-        )
-    # Its own row, else the one it inherits, read on the write's own session;
-    # an inherited fallback would cross over.
-    source = session.get(AIModelConfig, component) or session.get(
-        AIModelConfig, "chat_default"
-    )
-    kept = {
-        k: v
-        for k, v in ((source.settings if source else None) or {}).items()
-        if k != FALLBACK_KEY
-    }
-    payload = ComponentAssignmentUpdate(
-        provider_id=provider_id, model_id=model_id, settings=kept
-    )
-    try:
-        write_assignment(session, component, payload, user)
-    except AssignmentRefused as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
 def _orchestrator_body(key: str, value: str) -> OrchestratorSettingsConfig:

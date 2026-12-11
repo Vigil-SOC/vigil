@@ -322,6 +322,8 @@ const SCORE_FACTORS = [
   },
 ] as const
 const ON_TIGHTER_KEYS: string[] = ['act.hold_crown_jewels', ...SCORE_FACTORS.map((f) => f.key)]
+// Vigil applying model cards itself (#6062): off is tighter, the other way round.
+const AUTO_MODEL_KEY = 'act.auto_model_changes'
 type HeldRow = Ceiling['held'][number]
 const CAP_MAX = 1000
 
@@ -854,7 +856,7 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
   const [overlayOnly, setOverlayOnly] = useState<OverlayOnlyRule[]>([])
   const [deploying, setDeploying] = useState<number[] | 'all' | null>(null)
   const stopping = pending?.kind === 'stop'
-  // The declared directory's on-is-tighter keys it manages (the crown-jewel hold, the score factors), by key: the API refuses a turn-off below a declared on.
+  // The declared directory's switches it manages (the crown-jewel hold, the score factors, automatic model changes), by key: the API refuses a loosening past the declared value.
   const [onManaged, setOnManaged] = useState<Record<string, ManagedSwitch>>({})
   // Workflows the declared directory manages, by id: the API refuses a raise past the declared entry.
   const [flowManaged, setFlowManaged] = useState<Record<string, ManagedFlow>>({})
@@ -864,7 +866,7 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
       .getIntent()
       .then((r) => {
         const switches: Record<string, ManagedSwitch> = {}
-        for (const x of r.data.rows ?? []) if (x.managed && ON_TIGHTER_KEYS.includes(x.key)) switches[x.key] = x
+        for (const x of r.data.rows ?? []) if (x.managed && (ON_TIGHTER_KEYS.includes(x.key) || x.key === AUTO_MODEL_KEY)) switches[x.key] = x
         const flows: Record<string, ManagedFlow> = {}
         for (const x of r.data.rows ?? []) {
           if (x.managed && x.key.startsWith('workflows.'))
@@ -1028,6 +1030,15 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
     const m = onManaged[key]
     if (m?.declared === true)
       return `Managed by ${m.file ?? 'INTENT.md'}:${m.line ?? 1}, declared on. Change it in the declared directory.`
+    return stopped ? STOPPED_LOOSEN : null
+  }
+
+  // Why switching automatic model changes on would be refused, said before anyone tries.
+  const onRefusal = (on: boolean, stopped: boolean): string | null => {
+    if (on) return null
+    const m = onManaged[AUTO_MODEL_KEY]
+    if (m?.declared === false)
+      return `Managed by ${m.file ?? 'INTENT.md'}:${m.line ?? 1}, declared off. Change it in the declared directory.`
     return stopped ? STOPPED_LOOSEN : null
   }
 
@@ -2113,6 +2124,42 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
                     />
                   ) : canLower && !on ? (
                     <Toggle label="Hold crown jewels" checked={false} onChange={() => saveCeiling({ hold_crown_jewels: true })} />
+                  ) : (
+                    <span className="text-sm text-tx-2">{on ? 'On' : 'Off'}</span>
+                  )}
+                </div>
+              )
+            })()}
+            {(() => {
+              const on = ceil.auto_model_changes
+              const managedOff = onManaged[AUTO_MODEL_KEY]?.declared === false
+              const refusal = onRefusal(on, ceil.stopped)
+              const label = 'Automatic model changes'
+              return (
+                <div className="lim-switch">
+                  <div className="toggle-row-text">
+                    <span className="toggle-row-label">{label}</span>
+                    <span className="toggle-row-hint">
+                      Vigil applies a model card from Proposed calibrations itself, when the model is the same provider
+                      class or nearer, no Act workflow drops, and it changed nothing for that function in the last 21 days.
+                      It undoes the change if the follow-up reads worse. Nothing while stopped.
+                    </span>
+                    {refusal && canRaise && (
+                      <span className="lim-class-note">
+                        <Icon name={managedOff ? 'lock' : 'alert'} size={13} className="shrink-0" /> {refusal}
+                      </span>
+                    )}
+                  </div>
+                  {canRaise ? (
+                    <Toggle
+                      label={label}
+                      checked={on}
+                      disabled={refusal != null}
+                      title={refusal ?? undefined}
+                      onChange={(v) => saveCeiling({ auto_model_changes: v })}
+                    />
+                  ) : canLower && on ? (
+                    <Toggle label={label} checked onChange={() => saveCeiling({ auto_model_changes: false })} />
                   ) : (
                     <span className="text-sm text-tx-2">{on ? 'On' : 'Off'}</span>
                   )}
