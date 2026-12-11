@@ -308,6 +308,7 @@ export default function TwoStepDialog({
   const passwordField = !viaSso ? (
     <Field label="Password">
       <PasswordInput
+        login
         autoComplete="current-password"
         value={password}
         disabled={busy}

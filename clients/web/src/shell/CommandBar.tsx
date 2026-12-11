@@ -69,7 +69,7 @@ export default function CommandBar({
   const { user, hasPermission } = useAuth()
   const { notify } = useToast()
   const userId = user?.user_id
-  const slotRef = useRef<HTMLDivElement>(null)
+  const slotRef = useRef<HTMLFormElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(false)
@@ -253,8 +253,8 @@ export default function CommandBar({
   const attachBlocked = attachBlockedBy(query)
 
   // Only a dragged file is taken, anywhere on the bar or its menu.
-  const carriesFile = (event: DragEvent<HTMLDivElement>) => !attachBlocked && event.dataTransfer.types.includes('Files')
-  const onDropFile = (event: DragEvent<HTMLDivElement>) => {
+  const carriesFile = (event: DragEvent<HTMLFormElement>) => !attachBlocked && event.dataTransfer.types.includes('Files')
+  const onDropFile = (event: DragEvent<HTMLFormElement>) => {
     if (!carriesFile(event)) return
     event.preventDefault()
     setDragging(false)
@@ -404,10 +404,16 @@ export default function CommandBar({
   const hiddenNote = casesHidden > 0 ? ` · ${casesHidden.toLocaleString()} hidden` : ''
 
   return (
-    <div
+    // Its own search form, so browser password managers stop grouping the bar with formless
+    // secret fields elsewhere on the page (#6087). It never submits: Enter is handled on the input.
+    <form
+      role="search"
+      autoComplete="off"
+      noValidate
       className={`vg-command-slot${placement === 'hero' ? ' is-hero' : ''}`}
       data-command-slot=""
       ref={slotRef}
+      onSubmit={(event) => event.preventDefault()}
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
           event.stopPropagation()
@@ -618,6 +624,6 @@ export default function CommandBar({
           </div>
         </div>
       )}
-    </div>
+    </form>
   )
 }
