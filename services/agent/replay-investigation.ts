@@ -18,6 +18,8 @@ import { DEFAULT_BUDGETS, DEFAULT_RUNTIME, EFFORTS, SpecError, type Effort, type
 import { InProcessState } from "./core/state.js";
 import { harnessFor } from "./harness.js";
 import type { Harness } from "./core/loop.js";
+import type { ComposeKinds } from "./plugins/compose/vocabulary.js";
+import { runCompose } from "./plugins/compose/workflow.js";
 import { InProcessDirectiveQueue } from "./plugins/hunt/directives.js";
 import type { HuntKinds } from "./plugins/hunt/ledger.js";
 import { runHunt } from "./plugins/hunt/workflow.js";
@@ -139,17 +141,18 @@ async function callsOf(state: InProcessState<AgentKinds>, runId: string, events:
 }
 
 // The run kinds runInMemory drives.
-export const IN_MEMORY_KINDS = ["investigate", "hunt"] as const;
+export const IN_MEMORY_KINDS = ["investigate", "hunt", "compose"] as const;
 export type InMemoryKind = (typeof IN_MEMORY_KINDS)[number];
 
-// One investigate or hunt run in memory: a fresh InProcessState, no memory, the spec's
+// One investigate, hunt or compose run in memory: a fresh InProcessState, no memory, the spec's
 // tools answered by whatever dispatch the caller wraps around the harness's own. Nothing
 // is journaled to the live ledger. Investigation Replay and the use case check both run here.
 export interface InMemoryRun {
   spec: RunSpec;
-  // investigate when absent. A hunt runs its own plugin on a directive queue nobody else holds.
+  // investigate when absent. A hunt runs its own plugin on a directive queue nobody else holds;
+  // compose walks the spec's phases with no mirror, so nothing is told and no gate can be answered.
   run_kind?: InMemoryKind;
-  // The opening task the investigate plugin's brief returns. A hunt briefs from its spec.
+  // The opening task the investigate plugin's brief returns. A hunt or compose briefs from its spec.
   task: string;
   dispatch: (inner: ToolDispatch) => ToolDispatch;
   started_by: string;
@@ -181,7 +184,7 @@ export async function runInMemory(run: InMemoryRun): Promise<InMemoryResult> {
   const signal = AbortSignal.timeout(run.spec.budgets.max_wall_ms);
   // Loaded before the run, as it always was: a plugin that will not load is not a stopped run.
   // An operator manifest the spec carries runs as itself, as the worker runs it.
-  const plugin = run.run_kind === "hunt" ? null : pluginOf(run.spec, "investigate");
+  const plugin = run.run_kind === "hunt" || run.run_kind === "compose" ? null : pluginOf(run.spec, "investigate");
   let threw = false;
   let parked: string | null = null;
   try {
@@ -198,19 +201,21 @@ export async function runInMemory(run: InMemoryRun): Promise<InMemoryResult> {
             announce: noAnnounce,
             signal,
           })
-        : await runAgent(harness, {
-            run_id: runId,
-            run_kind: "investigate",
-            spec: run.spec,
-            plugin: plugin!.manifest,
-            hooks: { ...plugin!.hooks, brief: async () => run.task },
-            tools: toolsFrom(run.spec.tools),
-            started_by: run.started_by,
-            answers: noAnswers,
-            announce: noAnnounce,
-            stop: async () => null,
-            signal,
-          });
+        : run.run_kind === "compose"
+          ? await runCompose(harness as unknown as Harness<ComposeKinds>, { run_id: runId, spec: run.spec, started_by: run.started_by, signal })
+          : await runAgent(harness, {
+              run_id: runId,
+              run_kind: "investigate",
+              spec: run.spec,
+              plugin: plugin!.manifest,
+              hooks: { ...plugin!.hooks, brief: async () => run.task },
+              tools: toolsFrom(run.spec.tools),
+              started_by: run.started_by,
+              answers: noAnswers,
+              announce: noAnnounce,
+              stop: async () => null,
+              signal,
+            });
     if (report.status === "waiting_approval") parked = report.reason;
   } catch {
     threw = true;
