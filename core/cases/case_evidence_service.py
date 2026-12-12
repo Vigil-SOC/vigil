@@ -8,7 +8,7 @@ import hashlib
 import logging
 import os
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 
 from sqlalchemy.orm import Session
 
@@ -16,11 +16,29 @@ from core.cases import case_trail
 from core.cases.case_records_service import readable_case
 from core.config import vigil_path
 from core.exceptions import NotFoundError
-from core.storage.models import CaseAuditLog, CaseEvidence
+from core.storage.models import CaseAuditLog, CaseEvidence, CaseRelationship
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
 
 logger = logging.getLogger(__name__)
+
+
+def case_dirs(session: Session, case_id: str) -> Set[str]:
+    """The cases whose evidence directories hold this case's files: its own,
+    and every case merged into it (a merge moves the rows, not the files)."""
+    owned, frontier = {case_id}, [case_id]
+    while frontier:
+        rows = (
+            session.query(CaseRelationship.case_id)
+            .filter(
+                CaseRelationship.related_case_id.in_(frontier),
+                CaseRelationship.relationship_type == "merged_into",
+            )
+            .all()
+        )
+        frontier = [r for (r,) in rows if r not in owned]
+        owned.update(frontier)
+    return owned
 
 
 class CaseEvidenceService:
@@ -81,6 +99,20 @@ class CaseEvidenceService:
             )
         return Path(full_path)
 
+    def resolve_case_file(self, file_path: str, owners: Set[str]) -> Path:
+        """``resolve_stored_file``, held to the directories of ``owners``.
+
+        Raises:
+            ValueError: if the path is outside the store or another case's directory
+        """
+        path = self.resolve_stored_file(file_path)
+        owner = os.path.relpath(path, os.path.realpath(self.storage_path))
+        if owner.split(os.sep, 1)[0] not in owners:
+            raise ValueError(
+                f"file_path is not a stored file of this case: {file_path!r}"
+            )
+        return path
+
     def add_evidence(
         self,
         case_id: str,
@@ -113,7 +145,8 @@ class CaseEvidenceService:
             Created CaseEvidence or None
 
         Raises:
-            ValueError: if file_path points outside the evidence store
+            ValueError: if file_path points outside the evidence store, or
+                at a stored file of a case other than this one
 
         One ``case.evidence`` trail entry in the same transaction. A failed
         append fails the write: an owned session returns None, a joined one
@@ -129,7 +162,12 @@ class CaseEvidenceService:
                 file_hash_sha256 = None
                 file_size = None
 
-                if full_path is not None:
+                # A path naming no stored file stays a reference (a URL, a
+                # share); one that does must be this case's own.
+                if full_path is not None and full_path.exists():
+                    full_path = self.resolve_case_file(
+                        file_path, case_dirs(session, case_id)
+                    )
                     if full_path.is_file():
                         hashes = self.calculate_file_hashes(full_path)
                         file_hash_md5 = hashes["md5"]
@@ -182,7 +220,9 @@ class CaseEvidenceService:
                 return evidence
 
         except Exception as exc:
-            if isinstance(exc, NotFoundError) or case_trail.propagates(exc, joined):
+            if isinstance(exc, (NotFoundError, ValueError)) or case_trail.propagates(
+                exc, joined
+            ):
                 raise
             logger.error("Error adding evidence: %s", exc)
             return None
