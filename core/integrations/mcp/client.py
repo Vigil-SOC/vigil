@@ -918,6 +918,7 @@ class MCPClient:
         tool_name: str,
         arguments: Dict[str, Any],
         timeout: float = 30.0,
+        skip_enabled_check: bool = False,
     ) -> Dict[str, Any]:
         """
         Call a tool on an MCP server using persistent connection with timeout.
@@ -927,6 +928,8 @@ class MCPClient:
             tool_name: Name of the tool to call
             arguments: Tool arguments
             timeout: Timeout in seconds (default: 30)
+            skip_enabled_check: For a probe of a disabled server, as in
+                ``connect_to_server``
 
         Returns:
             Tool result dictionary
@@ -944,6 +947,16 @@ class MCPClient:
             return {
                 "error": f"Unknown server: {server_name}",
                 "content": [{"type": "text", "text": f"Unknown server: {server_name}"}],
+            }
+
+        # Read from the shared file on every call: a switch-off saved by another
+        # worker must stop this worker's open session too, not only new connects.
+        if not skip_enabled_check and not self.mcp_service.is_server_enabled(
+            server_name
+        ):
+            return {
+                "error": True,
+                "content": [{"type": "text", "text": f"{server_name} is disabled"}],
             }
 
         # OTEL span for transport-level MCP call

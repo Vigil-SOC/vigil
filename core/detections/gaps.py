@@ -548,6 +548,7 @@ def _unreadable_runs(session: Any, verdicts: List[Dict[str, Any]]) -> set:
     """The (kind, id) of Verdicts on a restricted Case the caller may not read: a
     Case Verdict on it, or a hunt or emulation run on it (trigger_context.case_id)."""
     from core.auth.permissions import case_read_clause
+    from core.workflows.workflow_run_service import _unreadable as _run_unreadable
 
     ids = {
         kind: {
@@ -556,6 +557,8 @@ def _unreadable_runs(session: Any, verdicts: List[Dict[str, Any]]) -> set:
         for kind in LEDGER_KINDS + (EMULATION,)
     }
     unreadable = ~case_read_clause()
+    # A run's own rule, which also hides a run whose case was deleted.
+    run_unreadable = _run_unreadable()
     hidden = set()
     if ids["case"]:
         hidden |= {
@@ -572,19 +575,18 @@ def _unreadable_runs(session: Any, verdicts: List[Dict[str, Any]]) -> set:
                 WorkflowRun,
                 WorkflowRun.run_id == cast(EpisodicDistilMarker.origin_run_id, String),
             )
-            .join(Case, Case.case_id == WorkflowRun.trigger_context["case_id"].astext)
             .filter(
                 EpisodicDistilMarker.investigation_kind == "hunt",
                 EpisodicDistilMarker.investigation_id.in_(ids["hunt"]),
-                unreadable,
+                run_unreadable,
             )
         }
     if ids[EMULATION]:
         hidden |= {
             (EMULATION, run_id)
-            for (run_id,) in session.query(WorkflowRun.run_id)
-            .join(Case, Case.case_id == WorkflowRun.trigger_context["case_id"].astext)
-            .filter(WorkflowRun.run_id.in_(ids[EMULATION]), unreadable)
+            for (run_id,) in session.query(WorkflowRun.run_id).filter(
+                WorkflowRun.run_id.in_(ids[EMULATION]), run_unreadable
+            )
         }
     return hidden
 
