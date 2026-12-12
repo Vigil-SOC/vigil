@@ -41,6 +41,7 @@ from core.deps import (
 )
 from core.detections.detection_rules_service import DetectionRulesService
 from core.integrations import health as source_health
+from core.integrations import loglm_status
 from core.integrations._base.descriptor import iter_descriptors
 from core.integrations.credential_check import NotChecked, check_credentials, has_check
 from core.integrations.darktrace.darktrace_webhook_router import darktrace_enabled
@@ -1651,6 +1652,24 @@ def set_integrations_config(
             created, registry, current_user, no_copy
         )
     return result
+
+
+@router.get("/integrations/loglm/status", dependencies=_INTEGRATIONS_READ)
+async def get_loglm_status() -> Dict[str, Any]:
+    """LogLM's one status (#6089): intake on/off (the ``loglm`` row's
+    ``enabled``), findings received, pushes refused while off, and the
+    connector, agent-tools and admin-panel facts."""
+    refused = await loglm_status.rejected_while_off()
+
+    def read() -> Dict[str, Any]:
+        last_test = _last_tests({"loglm": {}}).get("loglm")
+        return loglm_status.read(refused, last_test)
+
+    try:
+        return await run_in_threadpool(read)
+    except Exception:
+        logger.exception("LogLM status read failed")
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from None
 
 
 @router.get("/integrations/declared", dependencies=_INTEGRATIONS_READ)

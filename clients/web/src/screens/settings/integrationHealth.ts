@@ -1,6 +1,6 @@
 import type { Level } from '../../shared/LevelBadge'
 import type { IntegrationMetadata } from '../../config/integrationSchema'
-import type { IntegrationHealthSource, IntegrationHealthState, SourceFacts } from '../../services/api'
+import type { IntegrationHealthSource, IntegrationHealthState, LoglmStatus, SourceFacts } from '../../services/api'
 import { getIntegrationForServer, isServerless, type Instances } from './integrationsData'
 
 /** `last_test` of GET /config/integrations: the result POST .../test stored. The wizard still shows it. */
@@ -41,6 +41,8 @@ export interface ServerRow {
   judgement: IntegrationHealthSource | null
   /** the one action that sets the server up, while it waits on one */
   setupAction?: string
+  /** LogLM's row: its switch is finding intake, and its sub-lines read this status (#6089) */
+  loglm?: LoglmStatus
 }
 
 interface HealthInput {
@@ -224,6 +226,49 @@ export function buildRows(i: HealthInput): ServerRow[] {
 export function keepConnected(rows: ServerRow[], kept: Set<string>): ServerRow[] {
   for (const r of rows) if (r.connected) kept.add(r.name)
   return rows.map((r) => (!r.connected && kept.has(r.name) ? { ...r, connected: true, word: 'Off' } : r))
+}
+
+const DAY_MS = 86_400_000
+
+/** LogLM is shown once anything about it is set up or seen: a saved row (on or
+ *  off), its agent tools, or a LogLM finding in the last 30 days. */
+export function loglmSeen(s: LoglmStatus | null, now = Date.now()): boolean {
+  if (!s) return false
+  const last = s.receiving.last_at ? Date.parse(s.receiving.last_at) : NaN
+  return s.saved || s.mcp.configured || now - last < 30 * DAY_MS
+}
+
+/** "LogLM findings are being refused (3 so far)"; no count when the daemon could not be read. */
+export function loglmRefused(s: LoglmStatus): string {
+  const n = s.rejected_while_off
+  return `LogLM findings are being refused${n === null ? '' : ` (${n} so far)`}`
+}
+
+/** "last received 5 min ago · 12 this hour", or "nothing received yet". */
+export function loglmReceiving(s: LoglmStatus, now = Date.now()): string {
+  const { last_at, hour_count } = s.receiving
+  return last_at ? `last received ${relativeTime(last_at, now)} · ${hour_count} this hour` : 'nothing received yet'
+}
+
+/** The loglm server's row reads LogLM's status: Connected once seen, and its switch is intake. */
+export function withLoglm(rows: ServerRow[], s: LoglmStatus | null): ServerRow[] {
+  if (!s) return rows
+  return rows.map((r) => {
+    if (r.name !== 'loglm') return r
+    const off = !s.intake_enabled
+    return {
+      ...r,
+      loglm: s,
+      connected: r.connected || loglmSeen(s),
+      masterOn: !off,
+      masterMixed: false,
+      // no Remove: the server has no loglm descriptor to remove it by, and removing would switch intake on unseen
+      saved: false,
+      word: off ? 'Off' : s.receiving.hour_count ? 'Receiving' : '',
+      // the agent-tools fault only matters once they are set up; a Poor row keeps its reason
+      note: off ? `${loglmRefused(s)}.` : s.mcp.configured || r.level === 'poor' ? r.note : '',
+    }
+  })
 }
 
 /** The one definition of "Need attention": Poor. */
