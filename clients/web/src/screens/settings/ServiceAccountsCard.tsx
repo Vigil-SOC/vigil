@@ -2,6 +2,9 @@ import { useCallback, useEffect, useState } from 'react'
 import { Icon } from '../../shared/icons'
 import { EmptyState, Field, Popup, Select, SettingsCard, TextInput } from '../../shared/ui'
 import api from '../../services/api'
+import { useAuth } from '../../contexts/AuthContext'
+import AccountActDialog, { type AccountAct } from './AccountActDialog'
+import RowMenu, { type RowItem } from './RowMenu'
 import TokensCard from './TokensCard'
 import type { Role, User } from './useSettings'
 import type { SectionProps } from './types'
@@ -22,12 +25,21 @@ const EMPTY = { name: '', purpose: '', role_id: '', accountable: '' }
 /**
  * Token-only accounts for integrations: no password, no sign-in. Each answers to
  * an accountable person. Medic's is listed but managed by Medic. Deactivate,
- * change the role or delete one under Team & access.
+ * reactivate or delete one here; change its role, or restore a deleted one, under Team & access.
  */
-export default function ServiceAccountsCard({ notify, canWrite }: SectionProps & { canWrite: boolean }) {
+export default function ServiceAccountsCard({
+  notify,
+  canWrite,
+  canDelete,
+  stamp,
+  onChanged,
+}: SectionProps & { canWrite: boolean; canDelete: boolean; stamp: number; onChanged: () => void }) {
+  const { hasPermission } = useAuth()
   const [accounts, setAccounts] = useState<User[] | null>(null)
   const [people, setPeople] = useState<User[]>([])
   const [roles, setRoles] = useState<Role[]>([])
+  const [known, setKnown] = useState<Set<string>>(new Set())
+  const [act, setAct] = useState<{ user: User; act: AccountAct } | null>(null)
   const [failed, setFailed] = useState(false)
   const [form, setForm] = useState(EMPTY)
   const [creating, setCreating] = useState(false)
@@ -47,15 +59,22 @@ export default function ServiceAccountsCard({ notify, canWrite }: SectionProps &
         setAccounts(a.data.users)
         setPeople(p.data.users)
         setRoles(r.data.roles)
+        setKnown(new Set(r.data.permissions ?? []))
         setFailed(false)
       })
       .catch(() => setFailed(true))
   }, [])
-  useEffect(load, [load])
+  // also reloads when an act here or in the accounts table changes an account
+  useEffect(load, [load, stamp])
 
   const roleName = (id: string) => {
     const r = roles.find((x) => x.role_id === id)
     return r ? roleLabel(r) : id
+  }
+  // the server refuses an act on an account whose role grants what the viewer lacks; don't offer it
+  const covers = (roleId: string) => {
+    const r = roles.find((x) => x.role_id === roleId)
+    return !r || Object.keys(r.permissions).every((k) => !r.permissions[k] || !known.has(k) || hasPermission(k))
   }
   const assignable = roles.filter((r) => !r.reserved)
   const roleOptions = assignable.map((r) => ({ value: r.role_id, label: roleLabel(r) }))
@@ -82,7 +101,7 @@ export default function ServiceAccountsCard({ notify, canWrite }: SectionProps &
       await api.post('/users/service-accounts', { ...form, purpose: form.purpose.trim() })
       notify('ok', `Created ${form.name}. Mint it a token to put it to work.`)
       setCreating(false)
-      load()
+      onChanged()
     } catch (e) {
       setError(errText(e, 'Could not create the service account'))
     } finally {
@@ -98,7 +117,7 @@ export default function ServiceAccountsCard({ notify, canWrite }: SectionProps &
       await api.put(`/users/service-accounts/${encodeURIComponent(reassign.user_id)}/accountable`, { accountable: person })
       notify('ok', `${reassign.username} is now the responsibility of the person you chose.`)
       setReassign(null)
-      load()
+      onChanged()
     } catch (e) {
       setError(errText(e, 'Could not reassign'))
     } finally {
@@ -186,21 +205,40 @@ export default function ServiceAccountsCard({ notify, canWrite }: SectionProps &
                       </span>
                     </td>
                     <td className="col-act" style={{ textAlign: 'right' }}>
-                      {!a.managed_by_medic && canWrite && a.status === 'active' && (
+                      {!a.managed_by_medic && (
                         <div className="inline-flex gap-1.5">
-                          <button className="btn ghost" onClick={() => setTokensOf(tokensOf?.user_id === a.user_id ? null : a)}>
-                            <Icon name="link" size={14} /> Tokens
-                          </button>
-                          <button
-                            className="btn ghost"
-                            onClick={() => {
-                              setPerson('')
-                              setError('')
-                              setReassign(a)
-                            }}
-                          >
-                            <Icon name="edit" size={14} /> Reassign
-                          </button>
+                          {canWrite && a.status === 'active' && (
+                            <>
+                              <button className="btn ghost" onClick={() => setTokensOf(tokensOf?.user_id === a.user_id ? null : a)}>
+                                <Icon name="link" size={14} /> Tokens
+                              </button>
+                              <button
+                                className="btn ghost"
+                                onClick={() => {
+                                  setPerson('')
+                                  setError('')
+                                  setReassign(a)
+                                }}
+                              >
+                                <Icon name="edit" size={14} /> Reassign
+                              </button>
+                            </>
+                          )}
+                          {(() => {
+                            // the lifecycle acts share one ⋯ menu, as in the accounts table, so the table fits its card
+                            const ok = covers(a.role_id)
+                            const items: RowItem[] = []
+                            if (canWrite && ok && (a.status === 'active' || a.status === 'locked')) {
+                              items.push({ label: 'Deactivate', icon: 'pause', onSelect: () => setAct({ user: a, act: 'deactivate' }) })
+                            }
+                            if (canWrite && ok && a.status === 'deactivated') {
+                              items.push({ label: 'Reactivate', icon: 'play', onSelect: () => setAct({ user: a, act: 'reactivate' }) })
+                            }
+                            if (canDelete && ok && ['active', 'locked', 'deactivated'].includes(a.status)) {
+                              items.push({ label: 'Delete', icon: 'trash', onSelect: () => setAct({ user: a, act: 'delete' }) })
+                            }
+                            return items.length > 0 && <RowMenu label={`More actions for ${a.username}`} items={items} />
+                          })()}
                         </div>
                       )}
                     </td>
@@ -276,6 +314,16 @@ export default function ServiceAccountsCard({ notify, canWrite }: SectionProps &
             </div>
           </div>
         </Popup>
+        <AccountActDialog
+          target={act}
+          notify={notify}
+          onClose={() => setAct(null)}
+          onDone={() => {
+            // a deactivated or deleted account's tokens are gone: close its open tokens list
+            if (act && tokensOf?.user_id === act.user.user_id) setTokensOf(null)
+            onChanged()
+          }}
+        />
       </SettingsCard>
 
       {tokensOf && <TokensCard key={tokensOf.user_id} notify={notify} canManage account={{ user_id: tokensOf.user_id, username: tokensOf.username }} />}

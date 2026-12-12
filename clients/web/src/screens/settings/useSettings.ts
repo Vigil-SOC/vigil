@@ -500,20 +500,6 @@ export function useUsers({ search, status, skip, limit }: UsersQuery) {
     (userId: string, patch: Partial<UserPayload>) => api.put(`/users/${userId}`, patch).then(() => reload()),
     [reload],
   )
-  const deleteUser = useCallback(
-    (userId: string) => api.delete(`/users/${userId}`).then(() => reload()),
-    [reload],
-  )
-  // deactivate, reactivate and restore: each its own act on the server
-  const changeStatus = useCallback(
-    (userId: string, act: 'deactivate' | 'reactivate' | 'restore') =>
-      api.post<User & { new_tokens_required?: boolean }>(`/users/${encodeURIComponent(userId)}/${act}`).then((res) => {
-        reload()
-        return res.data
-      }),
-    [reload],
-  )
-
   const createRole = useCallback(
     (payload: RolePayload) => api.post('/users/roles', payload).then(() => reload()),
     [reload],
@@ -538,8 +524,6 @@ export function useUsers({ search, status, skip, limit }: UsersQuery) {
     error,
     reload,
     updateUser,
-    deleteUser,
-    changeStatus,
     createRole,
     updateRole,
     deleteRole,
