@@ -93,7 +93,9 @@ async def check(probe: Probe, client, request) -> None:
     absent = sorted(set(probe.tools or (probe.tool,)) - listed)
     assert not absent, f"{probe.server} no longer lists {absent}"
 
-    result = await client.call_tool(probe.server, probe.tool, probe.args, timeout=probe.timeout)
+    result = await client.call_tool(
+        probe.server, probe.tool, probe.args, timeout=probe.timeout, skip_enabled_check=True
+    )
     payload = _payload(result)
     assert not result.get("error"), f"{probe.tool} returned an error: {str(payload)[:300]}"
     evidence = probe.expect(payload)
