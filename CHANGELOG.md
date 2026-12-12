@@ -334,15 +334,15 @@
 ## What's Changed
 * fix(helm): always render Bifrost's NetworkPolicy and admit only its callers by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5989
 * fix(agent): honour POSTGRES_SSL_MODE for the agent layer's database connection by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5990
-* Day 1 Report: say where Vigil's dormancy and phishing-resistant MFA defaults fall short of stricter cited values by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5984
-* Compliance agent and two workflows stop promising framework mapping and audit-ready output by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5987
-* SECURITY.md: replace the pre-1.0 support table with one support rule by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5993
+* Day 1 Report: say where Vigil's dormancy and phishing-resistant MFA defaults fall short of stricter cited values — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5984
+* Compliance agent and two workflows stop promising framework mapping and audit-ready output — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5987
+* SECURITY.md: replace the pre-1.0 support table with one support rule — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5993
 * fix(audit): a retention period set while another waits withdraws the earlier one by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5996
 * fix(backend,infra): redact Parquet and token logs, fix binary LogLM scores, add request tracing and Compose hardening (review fixes for #6006) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6009
 * feat(medic): detect container OOM kills and add core-container health rules for backend, postgres, redis, and bifrost by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6008
-* Each release publishes a signed SPDX SBOM for every Vigil image, found from its digest by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5994
-* Coverage: a live Vigil overlay copy counts, and a check for an active rule that names a CVE by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6003
-* Day 1 Report KEV section: a ranked list of the hosts where the next incident is likeliest by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6004
+* Each release publishes a signed SPDX SBOM for every Vigil image, found from its digest — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5994
+* Coverage: a live Vigil overlay copy counts, and a check for an active rule that names a CVE — requested by @craig-dt (epic #5997) in https://github.com/Vigil-SOC/vigil/pull/6003
+* Day 1 Report KEV section: a ranked list of the hosts where the next incident is likeliest — requested by @craig-dt (epic #5997) in https://github.com/Vigil-SOC/vigil/pull/6004
 * feat(auth): persist console tour seen flag on user account by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6018
 * fix(ingestion): invert LogLM binary benign confidence into anomaly score by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6015
 * fix(findings): exclude non-evidence sources from arrival counts, overview, and triage (review fixes for #6017) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6020
@@ -351,36 +351,36 @@
 * fix(agents): bound PostgreSQL read tools with transaction-local statement_timeout (review fixes for #6019) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6024
 * fix(web): page findings API during CSV export past 1,000 rows by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6026
 * fix(mcp): clarify Security Lake query guidance (review fixes for #6027) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6028
-* fix(integrations): accept Lucene query strings in elastic/opensearch search_logs by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6031
-* fix(elastic): explain a 403 search on an unreadable index name in Vigil's words by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6032
-* refactor(agents): short tool descriptions, full reference read on request by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6041
-* feat(claude-code): ai-agents and leads skills by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6042
+* fix(integrations): accept Lucene query strings in elastic/opensearch search_logs — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6031
+* fix(elastic): explain a 403 search on an unreadable index name in Vigil's words — requested by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6032
+* refactor(agents): short tool descriptions, full reference read on request — requested by @epowell101 in https://github.com/Vigil-SOC/vigil/pull/6041
+* feat(claude-code): ai-agents and leads skills — requested by @epowell101 (epic #6034) in https://github.com/Vigil-SOC/vigil/pull/6042
 * fix(security-lake): refuse SQL reading any table but the region's sources or its own CTEs by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6045
-* feat(memory): offer peer history (same declared role and zone) beside an entity's own by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6046
-* fix(llm): refuse a run with no model instead of falling back to Claude by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6055
-* feat(claude-code): posture skill, Production Start and Proof Report reads on /mcp by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6043
+* feat(memory): offer peer history (same declared role and zone) beside an entity's own — requested by @epowell101 (epic #6033) in https://github.com/Vigil-SOC/vigil/pull/6046
+* fix(llm): refuse a run with no model instead of falling back to Claude — requested by @epowell101 in https://github.com/Vigil-SOC/vigil/pull/6055
+* feat(claude-code): posture skill, Production Start and Proof Report reads on /mcp — requested by @epowell101 (epic #6034) in https://github.com/Vigil-SOC/vigil/pull/6043
 * fix(agents): require integrations.read for a person's outside tool call by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6063
-* feat(agent): run a use case scenario in memory on a named model by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6064
-* feat(claude-code): detections and validate skills, import-held rule filter by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6044
-* feat(agent): use case check scenarios for containment, AI agent defense and a custom agent by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6065
-* feat(agent): threat hunting and insider threat use case check scenarios by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6066
-* feat(reports): use case check on an install, kept as a Report Record, read on /report and /mcp by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6067
+* feat(agent): run a use case scenario in memory on a named model — requested by @epowell101 (epic #6047) in https://github.com/Vigil-SOC/vigil/pull/6064
+* feat(claude-code): detections and validate skills, import-held rule filter — requested by @epowell101 (epic #6034) in https://github.com/Vigil-SOC/vigil/pull/6044
+* feat(agent): use case check scenarios for containment, AI agent defense and a custom agent — requested by @epowell101 (epic #6047) in https://github.com/Vigil-SOC/vigil/pull/6065
+* feat(agent): threat hunting and insider threat use case check scenarios — requested by @epowell101 (epic #6047) in https://github.com/Vigil-SOC/vigil/pull/6066
+* feat(reports): use case check on an install, kept as a Report Record, read on /report and /mcp — requested by @epowell101 (epic #6047) in https://github.com/Vigil-SOC/vigil/pull/6067
 * fix(mcp): apply saved integration settings to live server sessions (Security Lake region revocation) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6068
-* Model comparison: Investigation Replay compares one or more candidates and keeps every result by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6069
-* feat(agent): red team validation, detection coverage and posture analysis use case check scenarios by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6072
-* feat(ci): use case check nightly on a local model, with rolling history by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6073
-* Model record per function, and a rules-only model check replacing the run judge's card by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6070
-* Model cards: apply and undo on the suggestions page, follow up a model change, and read the page over /mcp by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6075
-* Automatic model changes: Vigil applies a model card itself, inside fixed limits, and undoes it when the follow-up is worse (off by default) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6076
-* Model comparison: compare kept results side by side on AI models and over /mcp by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6074
-* Model comparison: each candidate also runs the shipped use case scenarios, at its own effort by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6079
-* Model check: mark old comparison evidence, keep automatic changes off it, and suggest effort from kept comparisons by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6080
-* Scheduled model comparisons: in a window the site sets (off by default), Vigil compares models whose evidence is missing or old by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6081
-* Model check: judge candidates on use case scenario must expectations from kept comparisons by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6083
+* Model comparison: Investigation Replay compares one or more candidates and keeps every result — requested by @epowell101 (epic #6056) in https://github.com/Vigil-SOC/vigil/pull/6069
+* feat(agent): red team validation, detection coverage and posture analysis use case check scenarios — requested by @epowell101 (epic #6047) in https://github.com/Vigil-SOC/vigil/pull/6072
+* feat(ci): use case check nightly on a local model, with rolling history — requested by @epowell101 (epic #6047) in https://github.com/Vigil-SOC/vigil/pull/6073
+* Model record per function, and a rules-only model check replacing the run judge's card — requested by @epowell101 (epic #6057) in https://github.com/Vigil-SOC/vigil/pull/6070
+* Model cards: apply and undo on the suggestions page, follow up a model change, and read the page over /mcp — requested by @epowell101 (epic #6057) in https://github.com/Vigil-SOC/vigil/pull/6075
+* Automatic model changes: Vigil applies a model card itself, inside fixed limits, and undoes it when the follow-up is worse (off by default) — requested by @epowell101 (epic #6057) in https://github.com/Vigil-SOC/vigil/pull/6076
+* Model comparison: compare kept results side by side on AI models and over /mcp — requested by @epowell101 (epic #6056) in https://github.com/Vigil-SOC/vigil/pull/6074
+* Model comparison: each candidate also runs the shipped use case scenarios, at its own effort — requested by @epowell101 (epic #6056) in https://github.com/Vigil-SOC/vigil/pull/6079
+* Model check: mark old comparison evidence, keep automatic changes off it, and suggest effort from kept comparisons — requested by @epowell101 (epic #6057) in https://github.com/Vigil-SOC/vigil/pull/6080
+* Scheduled model comparisons: in a window the site sets (off by default), Vigil compares models whose evidence is missing or old — requested by @epowell101 (epic #6057) in https://github.com/Vigil-SOC/vigil/pull/6081
+* Model check: judge candidates on use case scenario must expectations from kept comparisons — requested by @epowell101 (epic #6057) in https://github.com/Vigil-SOC/vigil/pull/6083
 * Security Lake: drop a replaced AWS identity when the mounted profile changes by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6085
-* Console agent builder: a full page with a horizontal stepper, in place of the side drawer by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6086
-* Ask Vigil bar: its own search form, and PasswordInput secrets opt out of password managers by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6090
-* LogLM gets one visible on/off: Connected row, pushed source in Alert collection, one switch over finding intake by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6091
+* Console agent builder: a full page with a horizontal stepper, in place of the side drawer — requested by @krmayankb in https://github.com/Vigil-SOC/vigil/pull/6086
+* Ask Vigil bar: its own search form, and PasswordInput secrets opt out of password managers — requested by @johnvanlowe in https://github.com/Vigil-SOC/vigil/pull/6090
+* LogLM gets one visible on/off: Connected row, pushed source in Alert collection, one switch over finding intake — requested by @johnvanlowe in https://github.com/Vigil-SOC/vigil/pull/6091
 * fix(opensearch): restore collection from the default findings index (review fixes for #6092) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6093
 * fix(security): keep deleted cases' runs hidden, and refuse calls to a disabled MCP server by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6094
 * fix(agents): hold a re-decision's Security Lake end to the close as the lake reads it by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6095
