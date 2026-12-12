@@ -17,7 +17,7 @@ from core.agents.manager import AGENT_COMPONENT
 from core.agents.projections import agent_route
 from core.agents.prompts import _skills_section
 from core.auth import tool_principal
-from core.auth.permissions import deny_unless, permission_gate
+from core.auth.permissions import RUN_CONTENT_READ, deny_unless, permission_gate
 from core.auth.principals import CHAT_PLUGIN_ID, agent_principal_id
 from core.cases.case_access import READ, WITHHELD, case_access
 from core.cases.case_brief import RULES, case_brief
@@ -360,6 +360,11 @@ async def chat_stream(
         # reading the case directly needs.
         if case_id:
             deny_unless(user_id, "cases.read")
+        # A parent run's recalled notes are run content: reading them takes
+        # what reading the run directly takes.
+        if request.parent_run_id:
+            for permission in RUN_CONTENT_READ:
+                deny_unless(user_id, permission)
         # Before the agent lookup, which swallows errors.
         if request.agent_id and request.agent_id in disabled_agent_ids():
             raise HTTPException(

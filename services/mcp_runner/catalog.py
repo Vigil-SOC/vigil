@@ -34,6 +34,16 @@ from core.integrations.mcp.service import MCPService
 
 UID_BASE = 10001
 UID_MAP = "uids.json"
+# An instance (#5353) runs as a uid of its own, reserved on first start and
+# kept in INSTANCE_UID_MAP, with its HOME under INSTANCE_DIR. That dir is
+# root:INSTANCE_GID 1731: only the mkdir that makes an instance's HOME holds
+# the group, so may create there; any uid may pass through to its own HOME
+# (0700), none may list, and the sticky bit keeps each HOME its owner's.
+INSTANCE_DIR = ".instances"
+INSTANCE_UID_MAP = "instance-uids.json"
+INSTANCE_GID = 19999
+INSTANCE_UID_BASE = 20000
+INSTANCE_UID_SLOTS = 40000
 # Each server's TMPDIR, inside its HOME: a shared /tmp lets servers plant
 # files for each other.
 TMP_DIR = "tmp"
@@ -139,7 +149,8 @@ def load_uids(state_dir: Path) -> Dict[str, int]:
 
 
 def provision(state_dir: Path, names: List[str]) -> Dict[str, int]:
-    """One 0700 HOME per server, owned by its uid, and the map beside them."""
+    """One 0700 HOME per server, owned by its uid, the map beside them, and
+    the dir instances' HOMEs are made in."""
     state_dir = Path(state_dir)
     state_dir.mkdir(parents=True, exist_ok=True)
     state_dir.chmod(0o755)
@@ -150,6 +161,10 @@ def provision(state_dir: Path, names: List[str]) -> Dict[str, int]:
             path.mkdir(exist_ok=True)
             os.chown(path, uid, uid)
             path.chmod(0o700)
+    instances = state_dir / INSTANCE_DIR
+    instances.mkdir(exist_ok=True)
+    os.chown(instances, 0, INSTANCE_GID)
+    instances.chmod(0o1731)
     (state_dir / UID_MAP).write_text(json.dumps(uids, indent=2, sort_keys=True))
     return uids
 
