@@ -33,8 +33,8 @@ WINDOW_DAYS = 30
 # is a standing state, not a count of sightings: it is raised once whatever it
 # starves, and ranked by that.
 GAP_FLOOR = 2
-# Rule gaps (all but blind spots) one run is handed, biggest first: about five tool
-# calls each in the analyst's 24-turn run. The rest wait for a later batch, unraised.
+# Rule gaps (all but blind spots) one run is handed, in order: about five tool calls
+# each in the analyst's 24-turn run. The rest wait for a later batch, unraised.
 MAX_RULE_GAPS = 5
 
 # Recent threat intel read each run: the newest-updated intrusion sets and
@@ -45,15 +45,16 @@ INTEL_RELATED = 500
 # Seconds the run waits for OpenCTI: to connect, then for all its reads.
 INTEL_TIMEOUT = 30
 
-MISSED, PAPER, INTEL, BLIND = "missed", "paper", "intel", "blind"
+MISSED, PAPER, INTEL, KEV, BLIND = "missed", "paper", "intel", "kev", "blind"
 _LABEL = {
     MISSED: "runs no rule caught",
     PAPER: "covered on paper only",
     INTEL: "named in recent threat intel, no proven rule",
+    KEV: "known exploited (CISA KEV)",
     BLIND: "blind spot (data source)",
 }
 _UNIT = {MISSED: ("run", "runs"), PAPER: ("alert", "alerts")}
-_KIND_ORDER = {MISSED: 0, PAPER: 1, INTEL: 2, BLIND: 3}
+_KIND_ORDER = {MISSED: 0, PAPER: 1, INTEL: 2, KEV: 2, BLIND: 3}
 
 
 @dataclass(frozen=True)
@@ -67,6 +68,9 @@ class Raised:
     blind_spots: FrozenSet[str] = frozenset()
     # Intel technique gaps raised, each with when.
     intel: Mapping[str, str] = field(default_factory=dict)
+    # KEV gaps raised, each with when: "T1190|CVE-2024-1234" for an exploitation
+    # technique (one per CVE), the bare technique for any other.
+    kev: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -81,8 +85,15 @@ class Gap:
     evidence: Tuple[str, ...] = ()
     # The intrusion sets and reports that name an intel gap's technique.
     sources: Tuple[str, ...] = ()
+    # A KEV gap: its CVE, whether its technique is that CVE's exploitation technique,
+    # and its place among the KEV gaps. The place is worked out here and never recorded.
+    cve: str = ""
+    exploitation: bool = False
+    rank: Tuple[Any, ...] = ()
 
     def line(self) -> str:
+        if self.kind == KEV:
+            return f"{self.subject} {_LABEL[KEV]}: {self.cve}"
         if self.kind == BLIND:
             n = f"{self.count} rule{'' if self.count == 1 else 's'} starved"
         elif self.kind == INTEL:
@@ -103,6 +114,7 @@ def read_raised() -> Raised:
         dict(value.get("alerts") or {}),
         frozenset(value.get("blind_spots") or ()),
         dict(value.get("intel") or {}),
+        dict(value.get("kev") or {}),
     )
 
 
@@ -113,6 +125,7 @@ def write_raised(raised: Raised) -> None:
         "alerts": dict(raised.alerts),
         "blind_spots": sorted(raised.blind_spots),
         "intel": dict(raised.intel),
+        "kev": dict(raised.kev),
     }
     with get_db_manager().session_scope() as session:
         row = session.get(SystemConfig, RAISED_KEY)
@@ -211,6 +224,127 @@ async def recent_intel() -> Dict[str, List[str]]:
         await service.close()
 
 
+@dataclass(frozen=True)
+class Served:
+    """A KEV entry on at least one served host. ``hosts`` only orders; it is never
+    recorded or shown."""
+
+    cve: str
+    ransomware: bool
+    hosts: int
+
+
+def served_kev() -> List[Served]:
+    """The KEV entries the Day 1 Report's KEV section serves on a host (current copy,
+    complete read within 7 days: ``kev_hosts.ranked_pairs``), in KEV gap order:
+    CISA's ransomware flag Known first, then distinct hosts served, then CVE id."""
+    from core import kev
+    from core.reporting import kev_hosts
+    from core.storage.unit_of_work import unit_of_work
+
+    with unit_of_work() as session:
+        pairs = kev_hosts.ranked_pairs(session)
+        known = {
+            v["cveID"]
+            for v in kev.effective(session)["vulnerabilities"]
+            if v["knownRansomwareCampaignUse"] == "Known"
+        }
+    hosts: Dict[str, Set[str]] = {}
+    for pair in pairs:
+        hosts.setdefault(pair["cve"], set()).add(pair["host"])
+    return sorted(
+        (Served(c, c in known, len(h)) for c, h in hosts.items()),
+        key=lambda e: (not e.ransomware, -e.hosts, e.cve),
+    )
+
+
+def covered_cves(cves: Iterable[str]) -> Set[str]:
+    """The CVEs an active, passing rule names (``catalog.cve_covered``), asked once each."""
+    from core.detections.inventory import catalog
+
+    return {c for c in cves if catalog.cve_covered(c)}
+
+
+def kev_gaps(
+    served: Iterable[Served],
+    report: Dict[str, Any],
+    covered: Set[str],
+    siem_rules: Mapping[str, Set[int]],
+) -> Tuple[List[Gap], List[str]]:
+    """(a KEV gap for each uncovered technique CTID ties to a served entry; what was
+    not drafted and why, as words). ``report`` is identify_gaps' over the served
+    techniques: a plain technique is a gap when its ``techniques_checked`` calls it
+    one, an exploitation technique when no rule names its CVE (``covered``), whatever
+    other rules declare it. A technique in no ATT&CK release is reported, not drafted;
+    one every SIEM rule of which fails Sees on a data source is a blind spot and takes
+    no place; an entry CTID doesn't map is not drafted (a proven hunt leads there)."""
+    from core import kev_ctid
+
+    checked = report.get("techniques_checked") or {}
+    valid = {row["technique"] for row in checked.get("rows") or ()}
+    unknown = {u["technique"]: u["reason"] for u in checked.get("unknown") or ()}
+    open_ = set(checked.get("gaps") or ())
+    starved = {
+        rule["rule_id"]: spot["data_source"]
+        for spot in report.get("blind_spots") or ()
+        for rule in spot.get("rules") or ()
+    }
+    gaps: List[Gap] = []
+    unmapped: List[str] = []
+    notes: List[str] = []
+    for place, entry in enumerate(served):
+        found = kev_ctid.mapped(entry.cve)
+        if found is None:
+            unmapped.append(entry.cve)
+            continue
+        techniques = [(t, True) for t in found.exploitation] + [
+            (t, False) for t in found.other
+        ]
+        for technique, exploitation in sorted(
+            techniques, key=lambda x: (not x[1], x[0])
+        ):
+            if technique in unknown:
+                notes.append(
+                    f"{entry.cve} {technique}: technique not in Vigil's ATT&CK "
+                    f"release ({unknown[technique]})"
+                )
+            elif technique not in valid:
+                continue
+            elif exploitation and entry.cve in covered:
+                continue
+            elif not exploitation and technique not in open_:
+                continue
+            else:
+                rules = siem_rules.get(technique) or set()
+                if rules and rules <= starved.keys():
+                    sources = sorted({starved[r] for r in rules})
+                    notes.append(
+                        f"{entry.cve} {technique}: not drafted: blind spot "
+                        + ", ".join(sources)
+                    )
+                    continue
+                key = raised_key(technique, entry.cve) if exploitation else technique
+                gaps.append(
+                    Gap(
+                        KEV,
+                        technique,
+                        0,
+                        evidence=(key,),
+                        cve=entry.cve,
+                        exploitation=exploitation,
+                        rank=(place, not exploitation, technique),
+                    )
+                )
+    if unmapped:
+        notes.append(
+            f"{len(unmapped)} served entries {kev_ctid.unmapped_text()}: "
+            + ", ".join(unmapped)
+        )
+    for note in notes:
+        logger.info("KEV gaps: %s", note)
+    return gaps, notes
+
+
 def _run_key(run: Mapping[str, Any]) -> str:
     return f"{run['investigation_kind']}:{run['investigation_id']}"
 
@@ -277,31 +411,73 @@ def to_raise(
     covered: Set[str],
     floor: int = GAP_FLOOR,
     window_start: Optional[datetime] = None,
+    covered_cves: Set[str] = frozenset(),
 ) -> Tuple[List[Gap], List[Gap]]:
-    """(the gaps to raise, biggest first; the technique gaps held back). Every blind
-    spot, and at most MAX_RULE_GAPS rule gaps: the rest are in neither list, so
-    nothing of theirs is stamped and a later batch raises them.
+    """(the gaps to raise, in order; the technique gaps held back). Every blind spot,
+    and at most MAX_RULE_GAPS rule gaps: the rest are in neither list, so nothing of
+    theirs is stamped and a later batch raises them.
+
+    The rule gaps go in classes: evidence-backed (count, then kind, then technique),
+    then KEV (``Gap.rank``), then intel (as evidence-backed). A technique raised in
+    more than one class is one gap in the highest, except a KEV exploitation
+    technique, which is per CVE and stands beside any other gap on its technique.
+    The run takes the first MAX_RULE_GAPS; when a KEV gap is raised and none is among
+    them, the last place goes to the first KEV gap.
+
     ``covered`` is the techniques a rule is already proposed or in shadow for
-    (proposals.worked_techniques): a gap on one is held back, its evidence kept.
+    (proposals.worked), ``covered_cves`` the CVEs it is for: a gap on one is held
+    back, its evidence kept (a KEV exploitation gap is held by its CVE alone).
     A technique is raised at or above the floor of new evidence (or one new
     confirmed run); a blind spot when no run raised it while it stayed open."""
-    # An intel gap raised before the window is raised again while intel names it.
+    # An intel or KEV gap raised before the window is raised again while it stays.
     since = window_start.isoformat() if window_start else ""
-    to, held = [], []
+
+    def recent(stamps: Mapping[str, str], key: str) -> bool:
+        return key in stamps and stamps[key] >= since
+
+    blind, evidence, kev, intel, held = [], [], [], [], []
     for gap in gaps:
         if gap.kind == BLIND:
             if gap.subject not in raised.blind_spots:
-                to.append(gap)
-        elif gap.kind == INTEL and raised.intel.get(gap.subject, "") >= since:
+                blind.append(gap)
+        elif gap.kind == INTEL and recent(raised.intel, gap.subject):
             continue  # raised within the window
-        elif gap.subject.upper() in covered:
+        elif gap.kind == KEV and recent(raised.kev, gap.evidence[0]):
+            continue
+        elif (
+            gap.cve in covered_cves
+            if gap.kind == KEV and gap.exploitation
+            else gap.subject.upper() in covered
+        ):
             if gap.evidence:
                 held.append(gap)
-        elif gap.kind == INTEL or gap.count >= floor or gap.confirmed:
-            to.append(gap)
-    to.sort(key=lambda g: (-g.count, _KIND_ORDER[g.kind], g.subject))
-    rules = [g for g in to if g.kind != BLIND][MAX_RULE_GAPS:]
-    return [g for g in to if g not in rules], held
+        elif gap.kind == KEV:
+            kev.append(gap)
+        elif gap.kind == INTEL:
+            intel.append(gap)
+        elif gap.count >= floor or gap.confirmed:
+            evidence.append(gap)
+    by_count = lambda g: (-g.count, _KIND_ORDER[g.kind], g.subject)  # noqa: E731
+    evidence.sort(key=by_count)
+    # One gap per technique in its highest class; a shared KEV technique goes to the
+    # highest-ranked entry.
+    seen = {g.subject for g in evidence}
+    kev.sort(key=lambda g: g.rank)
+    ranked = []
+    for gap in kev:
+        if not gap.exploitation:
+            if gap.subject in seen:
+                continue
+            seen.add(gap.subject)
+        ranked.append(gap)
+    seen |= {g.subject for g in ranked if not g.exploitation}
+    intel = sorted((g for g in intel if g.subject not in seen), key=by_count)
+    rules = evidence + ranked + intel
+    taken = rules[:MAX_RULE_GAPS]
+    if ranked and not any(g.kind == KEV for g in taken):
+        taken = rules[: MAX_RULE_GAPS - 1] + [ranked[0]]
+    blind.sort(key=by_count)
+    return taken + blind, held
 
 
 def after_run(
@@ -321,9 +497,12 @@ def after_run(
     runs = {k: v for k, v in raised.runs.items() if v >= start}
     alerts = {k: v for k, v in raised.alerts.items() if v >= start}
     intel = {k: v for k, v in raised.intel.items() if v >= start}
+    kev = {k: v for k, v in raised.kev.items() if v >= start}
     for gap in list(to) + list(held):
         if gap.kind == INTEL:
             intel.update({e: at for e in gap.evidence})
+        elif gap.kind == KEV:
+            kev.update({e: at for e in gap.evidence})
         elif gap.kind in (MISSED, PAPER):
             bucket = runs if gap.kind == MISSED else alerts
             bucket.update({raised_key(gap.subject, e): at for e in gap.evidence})
@@ -331,7 +510,7 @@ def after_run(
     blind = (
         raised.blind_spots | {g.subject for g in to if g.kind == BLIND}
     ) & still_open
-    return Raised(runs, alerts, frozenset(blind), intel)
+    return Raised(runs, alerts, frozenset(blind), intel, kev)
 
 
 def rule_gaps(raised: Iterable[Gap]) -> List[Gap]:

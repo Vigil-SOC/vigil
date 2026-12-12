@@ -29,6 +29,7 @@ const KIND: Record<ProposalGap['kind'], { word: string; tone: string }> = {
   missed: { word: 'Missed', tone: 'poor' },
   paper: { word: 'Paper only', tone: 'fair' },
   intel: { word: 'Intel', tone: '' },
+  kev: { word: 'Known exploited', tone: 'fair' },
   blind: { word: 'Blind spot', tone: 'fair' },
 }
 
@@ -85,6 +86,7 @@ function gapLine(g: ProposalGap): string {
   if (g.kind === 'missed') return `${plural(g.count, 'run', 'runs')} no rule caught${g.confirmed ? `, ${g.confirmed} confirmed` : ''}`
   if (g.kind === 'paper') return `${plural(g.count, 'alert', 'alerts')} on a technique only rules on paper cover`
   if (g.kind === 'intel') return `Named in recent threat intel${g.sources.length ? ` by ${g.sources.join(', ')}` : ''}, with no proven rule`
+  if (g.kind === 'kev') return `${g.cve ?? 'A CVE'} is known exploited (CISA KEV); no working rule covers ${g.exploitation ? 'its exploitation technique' : 'this technique'}`
   return `${plural(g.count, 'rule', 'rules')} starved of data`
 }
 
@@ -445,7 +447,7 @@ function WhyChain({ proposal, gap, main, stage, langs, bare, attachAt, attachBy 
           })}
           {alerts.length > 0 && <>{runs.length > 0 && ' · '}{plural(alerts.length, 'alert', 'alerts')}: <span className="mono">{alerts.join(', ')}</span></>}
           {sources.length > 0 && <>{runs.length + alerts.length > 0 && ' · '}Named by {sources.join(', ')}</>}
-          {!evidence && !withheld && 'None recorded'}
+          {!evidence && !withheld && (gap?.kind === 'kev' ? `${gap.cve} in CISA’s KEV catalog` : 'None recorded')}
         </span>
         {withheld && (
           <span className="de-rollout-target">
