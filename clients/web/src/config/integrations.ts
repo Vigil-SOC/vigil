@@ -684,7 +684,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'text',
         required: false,
         default: '.alerts-security.alerts-default',
-        helpText: 'Elasticsearch index pattern for security alerts. For a Wazuh indexer use wazuh-alerts-4.x-* and leave Kibana URL blank.',
+        helpText: 'Dot-prefixed Elastic alert indices must start with .alerts-, .internal.alerts-, or .siem-signals-. For a Wazuh indexer use wazuh-alerts-4.x-* and leave Kibana URL blank.',
       },
       {
         name: 'min_rule_level',
@@ -811,7 +811,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'text',
         required: false,
         default: '.opensearch-sap-*-findings-*',
-        helpText: 'OpenSearch index pattern the Security Analytics findings are read from.',
+        helpText: 'For hidden Security Analytics findings indices, use .opensearch-sap-<log-type>-findings-<suffix>. Use * for all log types or all suffixes.',
       },
       {
         name: 'verify_ssl',
