@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Icon } from '../../shared/icons'
-import { EmptyState, Field, Popup, Select, SettingsCard, TextInput } from '../../shared/ui'
+import { ConfirmDialog, EmptyState, Field, Popup, Select, SettingsCard, TextInput } from '../../shared/ui'
 import api from '../../services/api'
+import { useAuth } from '../../contexts/AuthContext'
+import RowMenu, { type RowItem } from './RowMenu'
 import TokensCard from './TokensCard'
 import type { Role, User } from './useSettings'
 import type { SectionProps } from './types'
@@ -19,15 +21,32 @@ const roleLabel = (r: Role) => (r.kind === 'legacy' ? `${r.name} (legacy)` : r.n
 
 const EMPTY = { name: '', purpose: '', role_id: '', accountable: '' }
 
+type Act = 'deactivate' | 'reactivate' | 'delete'
+
+const ACT_LABEL: Record<Act, string> = { deactivate: 'Deactivate', reactivate: 'Reactivate', delete: 'Delete' }
+
+const ACT_BODY: Record<Act, string> = {
+  deactivate: 'Every token it holds is revoked at once, so the integration using it stops working. Reactivating it later does not bring the tokens back: mint new ones.',
+  reactivate: 'It can act again, but its old tokens stay revoked: mint it a new token to put it back to work.',
+  delete: 'Every token it holds is revoked and it leaves this list. The account is kept for the record, so its name stays taken and old activity still shows who did it. Someone with permission to delete accounts can restore it, deactivated, from the accounts list above.',
+}
+
 /**
  * Token-only accounts for integrations: no password, no sign-in. Each answers to
- * an accountable person. Medic's is listed but managed by Medic. Deactivate,
- * change the role or delete one under Team & access.
+ * an accountable person. Medic's is listed but managed by Medic. Change the role
+ * under Team & access. ``refresh`` reloads the list when the accounts table above
+ * changes; ``onChanged`` tells that table when this card changes an account.
  */
-export default function ServiceAccountsCard({ notify, canWrite }: SectionProps & { canWrite: boolean }) {
+export default function ServiceAccountsCard({
+  notify,
+  canWrite,
+  refresh,
+  onChanged,
+}: SectionProps & { canWrite: boolean; refresh: number; onChanged: () => void }) {
   const [accounts, setAccounts] = useState<User[] | null>(null)
   const [people, setPeople] = useState<User[]>([])
   const [roles, setRoles] = useState<Role[]>([])
+  const [known, setKnown] = useState<Set<string>>(new Set())
   const [failed, setFailed] = useState(false)
   const [form, setForm] = useState(EMPTY)
   const [creating, setCreating] = useState(false)
@@ -36,6 +55,10 @@ export default function ServiceAccountsCard({ notify, canWrite }: SectionProps &
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [tokensOf, setTokensOf] = useState<User | null>(null)
+  const [act, setAct] = useState<{ account: User; act: Act } | null>(null)
+  const [acting, setActing] = useState(false)
+  const { hasPermission } = useAuth()
+  const canDelete = hasPermission('users.delete')
 
   const load = useCallback(() => {
     Promise.all([
@@ -47,11 +70,19 @@ export default function ServiceAccountsCard({ notify, canWrite }: SectionProps &
         setAccounts(a.data.users)
         setPeople(p.data.users)
         setRoles(r.data.roles)
+        setKnown(new Set(r.data.permissions ?? []))
         setFailed(false)
       })
       .catch(() => setFailed(true))
   }, [])
-  useEffect(load, [load])
+  useEffect(load, [load, refresh])
+
+  // An account whose role grants nothing the caller lacks. The server checks the
+  // same rule on deactivate, reactivate and delete; this keeps refused buttons off.
+  const covers = (roleId: string) => {
+    const r = roles.find((x) => x.role_id === roleId)
+    return !r || Object.keys(r.permissions).every((k) => !r.permissions[k] || !known.has(k) || hasPermission(k))
+  }
 
   const roleName = (id: string) => {
     const r = roles.find((x) => x.role_id === id)
@@ -83,6 +114,7 @@ export default function ServiceAccountsCard({ notify, canWrite }: SectionProps &
       notify('ok', `Created ${form.name}. Mint it a token to put it to work.`)
       setCreating(false)
       load()
+      onChanged()
     } catch (e) {
       setError(errText(e, 'Could not create the service account'))
     } finally {
@@ -103,6 +135,33 @@ export default function ServiceAccountsCard({ notify, canWrite }: SectionProps &
       setError(errText(e, 'Could not reassign'))
     } finally {
       setSaving(false)
+    }
+  }
+
+  const doAct = async () => {
+    if (!act) return
+    const { account: a, act: what } = act
+    setActing(true)
+    try {
+      const id = encodeURIComponent(a.user_id)
+      if (what === 'delete') await api.delete(`/users/${id}`)
+      else await api.post(`/users/${id}/${what}`)
+      notify(
+        'ok',
+        what === 'deactivate'
+          ? `Deactivated ${a.username}. Its tokens were revoked.`
+          : what === 'reactivate'
+            ? `Reactivated ${a.username}. Mint it a new token to put it back to work.`
+            : `Deleted ${a.username}. Its tokens were revoked.`,
+      )
+      if (tokensOf?.user_id === a.user_id) setTokensOf(null)
+      setAct(null)
+      load()
+      onChanged()
+    } catch (e) {
+      notify('err', errText(e, `Could not ${what} ${a.username}`))
+    } finally {
+      setActing(false)
     }
   }
 
@@ -186,23 +245,42 @@ export default function ServiceAccountsCard({ notify, canWrite }: SectionProps &
                       </span>
                     </td>
                     <td className="col-act" style={{ textAlign: 'right' }}>
-                      {!a.managed_by_medic && canWrite && a.status === 'active' && (
-                        <div className="inline-flex gap-1.5">
-                          <button className="btn ghost" onClick={() => setTokensOf(tokensOf?.user_id === a.user_id ? null : a)}>
-                            <Icon name="link" size={14} /> Tokens
-                          </button>
-                          <button
-                            className="btn ghost"
-                            onClick={() => {
+                      {(() => {
+                        if (a.managed_by_medic) return null
+                        // Tokens stays on the row; the rest share one ⋯ menu, as in the accounts table, so the table fits its card
+                        const active = canWrite && a.status === 'active'
+                        const items: RowItem[] = []
+                        if (active) {
+                          items.push({
+                            label: 'Reassign',
+                            icon: 'edit',
+                            onSelect: () => {
                               setPerson('')
                               setError('')
                               setReassign(a)
-                            }}
-                          >
-                            <Icon name="edit" size={14} /> Reassign
-                          </button>
-                        </div>
-                      )}
+                            },
+                          })
+                        }
+                        if (canWrite && covers(a.role_id) && (a.status === 'active' || a.status === 'locked')) {
+                          items.push({ label: 'Deactivate', icon: 'pause', onSelect: () => setAct({ account: a, act: 'deactivate' }) })
+                        }
+                        if (canWrite && covers(a.role_id) && a.status === 'deactivated') {
+                          items.push({ label: 'Reactivate', icon: 'play', onSelect: () => setAct({ account: a, act: 'reactivate' }) })
+                        }
+                        if (canDelete && covers(a.role_id) && (a.status === 'active' || a.status === 'locked' || a.status === 'deactivated')) {
+                          items.push({ label: 'Delete', icon: 'trash', onSelect: () => setAct({ account: a, act: 'delete' }) })
+                        }
+                        return (
+                          <div className="inline-flex gap-1.5">
+                            {active && (
+                              <button className="btn ghost" onClick={() => setTokensOf(tokensOf?.user_id === a.user_id ? null : a)}>
+                                <Icon name="link" size={14} /> Tokens
+                              </button>
+                            )}
+                            {items.length > 0 && <RowMenu label={`More actions for service account ${a.username}`} items={items} />}
+                          </div>
+                        )
+                      })()}
                     </td>
                   </tr>
                 ))}
@@ -276,6 +354,16 @@ export default function ServiceAccountsCard({ notify, canWrite }: SectionProps &
             </div>
           </div>
         </Popup>
+        <ConfirmDialog
+          open={!!act}
+          title={act ? `${ACT_LABEL[act.act]} ${act.account.username}?` : ''}
+          danger={act?.act !== 'reactivate'}
+          body={act && ACT_BODY[act.act]}
+          confirmLabel={act ? ACT_LABEL[act.act] : ''}
+          busy={acting}
+          onConfirm={doAct}
+          onClose={() => !acting && setAct(null)}
+        />
       </SettingsCard>
 
       {tokensOf && <TokensCard key={tokensOf.user_id} notify={notify} canManage account={{ user_id: tokensOf.user_id, username: tokensOf.username }} />}
