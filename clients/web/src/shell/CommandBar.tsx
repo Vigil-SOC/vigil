@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type Dra
 import { useAuth } from '../contexts/AuthContext'
 import { searchApi, workflowApi } from '../services/api'
 import { Icon } from '../shared/icons'
-import { NOT_A_LOGIN } from '../shared/ui'
 import { useToast } from './toast'
 import type { ConsoleScreenGoOptions, SeedDocument } from '../shared/types'
 import {
@@ -436,20 +435,7 @@ export default function CommandBar({
       }}
       onDrop={onDropFile}
     >
-      {/*
-        Its own form, so Chrome, Edge and Safari don't group this input with a
-        password field elsewhere on the page (Settings secrets, setup keys) and
-        offer it a saved username: they ignore autocomplete="off" and the
-        extension opt-outs below, and treat every formless field as one form.
-        Enter is handled on the input, so the form never submits.
-      */}
-      <form
-        role="search"
-        autoComplete="off"
-        noValidate
-        className={`vg-command-bar${open ? ' is-open' : ''}${dragging ? ' dragging' : ''}`}
-        onSubmit={(event) => event.preventDefault()}
-      >
+      <div className={`vg-command-bar${open ? ' is-open' : ''}${dragging ? ' dragging' : ''}`}>
         <input
           ref={fileRef}
           type="file"
@@ -482,7 +468,10 @@ export default function CommandBar({
           role="combobox"
           name="vigil-command"
           autoComplete="off"
-          {...NOT_A_LOGIN}
+          data-1p-ignore
+          data-lpignore="true"
+          data-bwignore
+          data-form-type="other"
           aria-label="Find a case, ask Vigil, or run a command"
           aria-expanded={open}
           aria-controls="vg-command-results"
@@ -526,7 +515,7 @@ export default function CommandBar({
           <Icon name="sparkle" size={placement === 'hero' ? 15 : 13} />
           Ask Vigil
         </button>
-      </form>
+      </div>
       {open && (
         <div className="vg-command-menu">
           {attachment && (
