@@ -145,13 +145,16 @@ def _inline_latest_after(query: str, close: datetime) -> bool:
     return False
 
 
-def _cap_end(value: Any, close: datetime) -> Any:
-    if value is None or (isinstance(value, str) and not value.strip()):
-        return value
-    moment = _absolute(str(value), datetime.now(timezone.utc))
-    if moment is None or moment > close:
+def _cap_end(value: Any, close: datetime) -> str:
+    # Read the end with the lake's own parser and forward the canonical form,
+    # so the value compared to the close is the value the query runs with.
+    from core.integrations.amazon_security_lake.lake import LakeError, parse_time
+
+    try:
+        moment = parse_time(value, "end")
+    except LakeError:
         return _iso(close)
-    return value
+    return _iso(min(moment, close))
 
 
 def cap_search_args(tool: str, args: Dict[str, Any], close: datetime) -> Dict[str, Any]:
