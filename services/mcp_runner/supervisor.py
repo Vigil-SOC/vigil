@@ -10,6 +10,7 @@ manager up; they never enter it.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import stat
@@ -35,7 +36,15 @@ from core.integrations.mcp.child_env import (
 )
 from core.integrations.mcp.client import PersistentServerSession
 from services.mcp_runner import egress
-from services.mcp_runner.catalog import TMP_DIR, Catalog
+from services.mcp_runner.catalog import (
+    INSTANCE_DIR,
+    INSTANCE_GID,
+    INSTANCE_UID_BASE,
+    INSTANCE_UID_MAP,
+    INSTANCE_UID_SLOTS,
+    TMP_DIR,
+    Catalog,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +156,7 @@ class Child:
     name: str
     env: Dict[str, str]
     uid: int
-    # An instance's base entry (#5353): launched from it, as its uid.
+    # An instance's base entry (#5353): launched from it, as its own uid.
     of: Optional[str] = None
     stop: anyio.Event = field(default_factory=anyio.Event)
     ready: anyio.Event = field(default_factory=anyio.Event)
@@ -188,6 +197,10 @@ class Supervisor:
         self._locks: Dict[str, anyio.Lock] = {}
         self._tg: Optional[anyio.abc.TaskGroup] = None
         self._closing = False
+        path = self.state_dir / INSTANCE_UID_MAP
+        self.instance_uids: Dict[str, int] = (
+            json.loads(path.read_text()) if path.exists() else {}
+        )
         if not switch_uid:
             logger.warning(
                 "MCP runner is not root: servers run as this process's uid, without setpriv"
@@ -247,16 +260,20 @@ class Supervisor:
                 return "unchanged", current
             action = "restarted" if current is not None else "started"
             await self._stop(name)
-            if self.switch_uid and entry not in self.uids:
+            uid: Optional[int] = self.uids.get(entry, os.getuid())
+            if self.switch_uid and of is not None and entry in self.uids:
+                uid = self._instance_uid(name)
+            if self.switch_uid and (entry not in self.uids or uid is None):
                 child = Child(
                     name, env, -1, of, state="failed", error="no uid provisioned"
                 )
                 self.children[name] = child
                 return "failed", child
+            assert uid is not None
             # Re-resolve the egress allow list: a profile service started
             # after the runner (elasticsearch) has an address now.
             await anyio.to_thread.run_sync(egress.refresh)
-            child = Child(name, dict(env), self.uids.get(entry, os.getuid()), of)
+            child = Child(name, dict(env), uid, of)
             self.children[name] = child
             assert self._tg is not None
             self._tg.start_soon(self._serve, child)
@@ -269,6 +286,33 @@ class Supervisor:
                 sorted(env),
             )
             return (action if child.state == "running" else "failed"), child
+
+    def _instance_uid(self, name: str) -> Optional[int]:
+        """The uid reserved for instance ``name``, reserving the next free one
+        on its first start; None once every slot is taken. No await between
+        the read and the write, so two starts can't take the same one."""
+        if name in self.instance_uids:
+            return self.instance_uids[name]
+        taken = set(self.instance_uids.values())
+        uid = next(
+            (
+                u
+                for u in range(
+                    INSTANCE_UID_BASE, INSTANCE_UID_BASE + INSTANCE_UID_SLOTS
+                )
+                if u not in taken
+            ),
+            None,
+        )
+        if uid is None:
+            logger.warning("MCP server %s: every instance uid is taken", name)
+            return None
+        self.instance_uids[name] = uid
+        path = self.state_dir / INSTANCE_UID_MAP
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.instance_uids, indent=2, sort_keys=True))
+        tmp.replace(path)
+        return uid
 
     async def delete(self, name: str) -> None:
         async with self._lock(name):
@@ -286,33 +330,36 @@ class Supervisor:
             await child.done.wait()
 
     def _home(self, child: Child) -> Path:
-        """The child's HOME. An instance's sits inside its base's, made as the
-        base's uid: that HOME is 0700 and the runner cannot chown."""
+        """The child's HOME. An instance's is made by its own uid (the runner
+        cannot chown) in INSTANCE_DIR, outside its base's HOME."""
         if child.of is None:
             home = self.state_dir / child.name
             if not self.switch_uid:  # as root, provisioned at image build
                 (home / TMP_DIR).mkdir(parents=True, exist_ok=True)
             return home
-        # The label: <integration-id>-<label>, and a label has no hyphen. The
-        # integration id need not be ``of`` (elastic-siem-eu runs elastic).
-        home = self.state_dir / child.of / child.name.rpartition("-")[2]
+        # The name is <integration-id>-<label>, checked by the caller.
+        home = self.state_dir / INSTANCE_DIR / child.name
         if not self.switch_uid:
             (home / TMP_DIR).mkdir(parents=True, exist_ok=True)
             return home
         self._as_child(
             child,
             ["/bin/mkdir", "-p", "-m", "0700", str(home), str(home / TMP_DIR)],
+            gid=INSTANCE_GID,
         )
         return home
 
-    def _as_child(self, child: Child, argv: list, data: bytes = b"") -> None:
-        """Run ``argv`` as the child's uid (this process's when not switching);
-        OSError with its stderr when it fails."""
+    def _as_child(
+        self, child: Child, argv: list, data: bytes = b"", gid: Optional[int] = None
+    ) -> None:
+        """Run ``argv`` as the child's uid (this process's when not switching),
+        and as ``gid`` if given, else the uid's; OSError with its stderr when it
+        fails."""
         if self.switch_uid:
             argv = [
                 SETPRIV,
                 f"--reuid={child.uid}",
-                f"--regid={child.uid}",
+                f"--regid={child.uid if gid is None else gid}",
                 "--clear-groups",
                 "--inh-caps=-all",
                 "--",
@@ -378,27 +425,40 @@ class Supervisor:
             command=command, args=args, cwd=launch.cwd, env=launch.env
         )
 
-    def _sync_copies(self, child: Child) -> None:
-        """Rewrite each copy whose source changed (a rotated token, an edited config)."""
+    def _sync_copies(self, child: Child, strict: bool = False) -> None:
+        """Rewrite each copy whose source changed (a rotated token, an edited
+        config), and remove each whose source is gone or unreadable: a copy
+        must not outlive what it copies. ``strict`` (before a spawn) raises when
+        a copy can be neither written nor removed; a refresh retries instead."""
         for entry in child.copies.values():
             src, dst, last = entry
             try:
                 data = _read_regular(src)
             except (OSError, ValueError) as exc:
                 logger.warning(
-                    "MCP server %s: cannot read %s (%s)", child.name, src, exc
+                    "MCP server %s: cannot read %s (%s); withdrawing its copy",
+                    child.name,
+                    src,
+                    exc,
                 )
-                continue
-            digest = hashlib.sha256(data).digest()
-            if digest == last:
-                continue
+                argv, data, digest = ["/bin/rm", "-f", dst], b"", None
+            else:
+                digest = hashlib.sha256(data).digest()
+                if digest == last:
+                    continue
+                argv = ["/bin/sh", "-c", _WRITE_COPY, "sh", dst]
             try:
-                self._as_child(child, ["/bin/sh", "-c", _WRITE_COPY, "sh", dst], data)
+                self._as_child(child, argv, data)
             except (OSError, subprocess.SubprocessError) as exc:
                 error = str(exc) if type(exc) is OSError else type(exc).__name__
                 logger.warning(
-                    "MCP server %s: copying %s failed: %s", child.name, src, error
+                    "MCP server %s: syncing the copy of %s failed: %s",
+                    child.name,
+                    src,
+                    error,
                 )
+                if strict:
+                    raise
             else:
                 entry[2] = digest
 
@@ -443,7 +503,7 @@ class Supervisor:
                     params = await anyio.to_thread.run_sync(self._params, child)
                     if child.copies:
                         # Off the loop: a slow mount must not stall other servers.
-                        await anyio.to_thread.run_sync(self._sync_copies, child)
+                        await anyio.to_thread.run_sync(self._sync_copies, child, True)
                         tg.start_soon(self._refresh_copies, child)
                     session = _ChildSession(
                         child.name, params, write_fd, self.start_timeout
