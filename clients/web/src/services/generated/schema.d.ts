@@ -6778,6 +6778,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/kev-hunts/panel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Panel
+         * @description The Day 1 Report's hunt panel: the setting, who set it and when, the
+         *     per-investigation limits and the worst day, the last pass's block, and the
+         *     pairs due now in offer order.
+         */
+        get: operations["get_api_kev-hunts_panel"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/kev-hunts/per-day": {
         parameters: {
             query?: never;
@@ -17671,6 +17693,32 @@ export interface components {
             /** Source */
             source: string;
         };
+        /**
+         * KevHuntsPanel
+         * @description The setting and what bears on it. ``pairs`` carries CVE and host names, so it
+         *     is null unless the reader holds ``findings.read``.
+         */
+        KevHuntsPanel: {
+            last_pass?: components["schemas"]["PanelPass"] | null;
+            /** Launched Last Day */
+            launched_last_day: number;
+            limits: components["schemas"]["PanelLimits"];
+            pairs?: components["schemas"]["PanelPairs"] | null;
+            /** Per Day */
+            per_day: number;
+            /** Per Day Text */
+            per_day_text: string;
+            /** Pricing */
+            pricing?: string | null;
+            /** Set At */
+            set_at?: string | null;
+            /** Set By */
+            set_by?: string | null;
+            /** Unavailable */
+            unavailable?: string | null;
+            /** Worst Case Dollars */
+            worst_case_dollars: string;
+        };
         /** KevHuntsPerDay */
         KevHuntsPerDay: {
             /** Per Day */
@@ -18792,6 +18840,55 @@ export interface components {
              * @default data/investigations
              */
             workdir_base: string;
+        };
+        /** PanelCve */
+        PanelCve: {
+            /** Cve */
+            cve: string;
+            /** Host Count */
+            host_count: number;
+            /** Hosts */
+            hosts: components["schemas"]["PanelHost"][];
+            /** Place */
+            place: number;
+        };
+        /** PanelHost */
+        PanelHost: {
+            /** Host */
+            host: string;
+            /** Sources */
+            sources: string[];
+        };
+        /** PanelLimits */
+        PanelLimits: {
+            /** Dollars */
+            dollars: number;
+            /** Iterations */
+            iterations: number;
+            /** Seconds */
+            seconds: number;
+        };
+        /** PanelPairs */
+        PanelPairs: {
+            /** Covered */
+            covered: number;
+            /** Cves */
+            cves: components["schemas"]["PanelCve"][];
+            /** More */
+            more: number;
+            /** None */
+            none?: string | null;
+            /** Total */
+            total: number;
+        };
+        /** PanelPass */
+        PanelPass: {
+            /** At */
+            at: string;
+            /** Block */
+            block?: string | null;
+            /** Offered */
+            offered: number;
         };
         /** ParallelRun */
         ParallelRun: {
@@ -35275,6 +35372,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KevStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_kev-hunts_panel": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KevHuntsPanel"];
                 };
             };
             /** @description Validation Error */

@@ -9,12 +9,12 @@ by" on every row the pass queues.
 from __future__ import annotations
 
 import json
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from sqlalchemy import text
 
 from core.storage.config_service import get_config_service
-from core.storage.models import SystemConfig
+from core.storage.models import SystemConfig, User
 from core.storage.unit_of_work import unit_of_work
 
 PER_DAY_KEY = "kev.hunts.per_day"
@@ -39,6 +39,27 @@ def enabled_by() -> Optional[str]:
     with unit_of_work() as session:
         row = session.get(SystemConfig, PER_DAY_KEY)
         return row.updated_by if row is not None else None
+
+
+def saved() -> Dict[str, Any]:
+    """The setting's row for the console: who saved it (a user name where the id
+    resolves) and when, and the last offer pass. Empty fields when never written."""
+    with unit_of_work() as session:
+        row = session.get(SystemConfig, PER_DAY_KEY)
+        by = row.updated_by if row is not None else None
+        name = (
+            session.query(User.username).filter(User.user_id == by).scalar()
+            if by
+            else None
+        )
+        at = row.updated_at if row is not None else None
+        last = session.get(SystemConfig, PASS_KEY)
+        return {
+            "by": name or by,
+            # Stored naive, as UTC.
+            "at": at.isoformat() + "Z" if at is not None else None,
+            "last_pass": last.value if last is not None else None,
+        }
 
 
 def set_per_day(count: int, user_id: str) -> bool:
