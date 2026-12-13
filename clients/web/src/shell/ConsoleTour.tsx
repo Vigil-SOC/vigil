@@ -14,7 +14,7 @@ const COPY: Record<TourStopId, { title: string; body: string; selector: string }
   },
   attention: {
     title: 'Decisions wait here',
-    body: 'Needs your attention lists what Vigil stopped to ask you, oldest first. Approve or reject here, or open the case.',
+    body: 'Needs your attention lists what Vigil stopped to ask you, oldest first. Approve or reject a proposed action here; a hunt stopped at a limit is answered on its case.',
     selector: 'section[aria-label="Needs your attention"]',
   },
   ask: {
