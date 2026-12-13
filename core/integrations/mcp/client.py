@@ -696,11 +696,15 @@ class MCPClient:
                             await session.initialize()
                             tools_result = await session.list_tools()
                 finally:
-                    # A probe of a disabled server leaves nothing running.
+                    # A probe of a disabled server, or a lazy learn of its tools
+                    # with no session here, leaves nothing running it started.
                     if (
                         runner is not None
                         and runner.last_action in ("started", "restarted")
-                        and not self.mcp_service.is_server_enabled(server_name)
+                        and (
+                            not self.mcp_service.is_server_enabled(server_name)
+                            or server_name not in self.persistent_sessions
+                        )
                     ):
                         await runner.stop()
 

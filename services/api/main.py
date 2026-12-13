@@ -419,9 +419,13 @@ async def _connect_external_services(mcp_client, registry):
         )
         # On demand still needs the registry: it is what makes a capability bindable,
         # and call_tool reconnects itself.
-        from core.integrations.mcp.registry import populate_from_cache
+        from core.integrations.mcp.registry import populate_from_cache, start_learning
 
         populate_from_cache(registry)
+        # And learn, in the background, what an enabled server nobody dialled
+        # answers, so its capabilities bind before its first use (#6110).
+        if mcp_client:
+            start_learning(mcp_client)
         return
 
     logger.info("Initializing MCP client with persistent connections...")
