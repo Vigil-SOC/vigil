@@ -125,6 +125,7 @@ def _alert_fields(finding: Dict[str, Any]) -> Dict[str, str]:
     users = entity_context.get("usernames") or entity_context.get("users") or []
     if not users and entity_context.get("user"):
         users = [entity_context["user"]]
+
     def listed(values: Any) -> str:
         # Not str(list): its [ ] read as a citation when a model copies the line.
         if not isinstance(values, (list, tuple, set)):
