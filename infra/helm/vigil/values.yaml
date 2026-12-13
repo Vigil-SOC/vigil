@@ -119,6 +119,13 @@ daemon:
 llmWorker:
   enabled: true
   replicaCount: 2
+  # In-flight model calls = LLM_MAX_CONCURRENT (default 5) x replicas (up to
+  # maxReplicas, 20 by default, under HPA/KEDA), plus agent-worker calls. For
+  # Ollama keep that within OLLAMA_NUM_PARALLEL: a request past it waits inside
+  # Ollama and counts against LLM_JOB_TIMEOUT (default 180 s, the limit on a
+  # started call), so triage times out. Set LLM_JOB_TIMEOUT through extraEnv
+  # on both llmWorker and daemon.
+  # DAEMON_TRIAGE_TIMEOUT is the separate wait for a worker to start a call.
   # Shares the backend image — command is overridden to run services.worker.
   image:
     repository: ""   # inherits backend.image.repository when empty

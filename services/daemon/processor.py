@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from redis.exceptions import RedisError
 
-from core.config import is_integration_enabled
+from core.config import get_settings, is_integration_enabled
 from core.daemon_config import OrchestratorConfig, ProcessingConfig, ResponseConfig
 from core.findings import triage_citations as citations
 from core.findings.exclusions import cached_active_ips, excluded_ips_of
@@ -21,7 +21,7 @@ from core.integrations._base.config import resolve
 from core.integrations.entity_facts import FactRead as EntityFactRead
 from core.integrations.shodan.descriptor import SHODAN
 from core.integrations.virustotal.descriptor import VIRUSTOTAL
-from core.llm.gateway.gateway import JOB_TIMEOUT
+from core.llm.gateway.gateway import LLMJobTimeout
 from core.llm.outage import report_outage, report_recovered
 from core.llm.security import alert_text, redact_credentials
 from core.redis_client import open_async_redis, redact_logged_text
@@ -1097,11 +1097,11 @@ class FindingProcessor:
             prompt = self._build_triage_prompt(finding, facts)
 
             # The gateway gives up at triage_timeout only if no worker has
-            # started the call; a started one is still answering. This bound
-            # is for a stuck Redis connection.
+            # started the call; a started one gets LLM_JOB_TIMEOUT more. This
+            # bound is for a stuck Redis connection.
             response, error = await asyncio.wait_for(
                 self._get_ai_triage(prompt, finding.get("finding_id")),
-                timeout=self.config.triage_timeout + JOB_TIMEOUT,
+                timeout=self.config.triage_timeout + get_settings().llm_job_timeout,
             )
 
             if response:
@@ -1124,13 +1124,17 @@ class FindingProcessor:
             else:
                 finding["ai_triage_error"] = error or "empty LLM response"
 
-        except asyncio.TimeoutError:
+        except asyncio.TimeoutError as exc:
             seconds = round(time.monotonic() - started)
+            if isinstance(exc, LLMJobTimeout):
+                limit, what = "LLM_JOB_TIMEOUT", "call started but ran past"
+            else:
+                limit, what = "DAEMON_TRIAGE_TIMEOUT", "no LLM worker started it within"
             logger.warning(
                 f"AI triage timed out after {seconds}s for "
-                f"{finding.get('finding_id')} (DAEMON_TRIAGE_TIMEOUT)"
+                f"{finding.get('finding_id')} ({limit})"
             )
-            finding["ai_triage_error"] = f"timed out after {seconds}s"
+            finding["ai_triage_error"] = f"timed out after {seconds}s: {what} {limit}"
         except Exception as e:
             logger.error(f"AI triage error: {e}")
             finding["ai_triage_error"] = f"{type(e).__name__}: {e}"
@@ -1158,7 +1162,7 @@ class FindingProcessor:
         try:
             again, _ = await asyncio.wait_for(
                 self._get_ai_triage(retry, finding_id),
-                timeout=self.config.triage_timeout + JOB_TIMEOUT,
+                timeout=self.config.triage_timeout + get_settings().llm_job_timeout,
             )
         except asyncio.TimeoutError:
             again = None
@@ -1291,7 +1295,7 @@ REASONING: one sentence summing up the verdict
                 served=f"finding:{finding_id}" if finding_id else None,
             )
         except asyncio.TimeoutError:
-            raise  # _triage_finding reports it against DAEMON_TRIAGE_TIMEOUT
+            raise  # _triage_finding names the limit: LLMJobTimeout is LLM_JOB_TIMEOUT, a plain one DAEMON_TRIAGE_TIMEOUT
         except RedisError as e:
             # Class name only: Redis error text can carry connection details.
             report_outage(

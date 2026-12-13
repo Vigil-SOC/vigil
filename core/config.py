@@ -226,6 +226,8 @@ class Settings(BaseSettings):
     # not turn auth on. No default. SecretStr so repr does not spell the value.
     redis_password: Optional[SecretStr] = None
     llm_max_concurrent: int = 5
+    # Seconds the llm-worker lets one model call run once it has started it.
+    llm_job_timeout: int = 180
 
     # HTTP security
     vigil_cors_origins: Optional[str] = None
