@@ -10,6 +10,7 @@ import { useToast } from '../../shell/toast'
 import { stepUpDetailOf } from '../../services/stepUp'
 import { HistorySections } from './HistorySections'
 import { KevListSection } from './KevList'
+import { KevHuntPanel } from './KevHuntPanel'
 import { CoverageLayers, comparisonLine, layerNamer, layersBody, measureLines, nameMasker } from './CoverageLayers'
 import { ProductionFigures } from './ProductionFigures'
 import { DeliverySection } from './DeliverySection'
@@ -2249,6 +2250,7 @@ function ReportBody() {
             ) : (
               <p className="d1-quiet">Nothing to report in this section.</p>
             )}
+            {day1 && <KevHuntPanel />}
             {day1 && <KevListSection list={day1.kev_list} />}
           </section>
         )}

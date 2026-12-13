@@ -259,17 +259,24 @@ def quota_allows(limit: Optional[float] = None) -> bool:
     )
 
 
-def pricing_refusal() -> Optional[str]:
+def investigation_pricing() -> Optional[str]:
+    """The investigation model's pricing source, or None when no model is assigned."""
     resolved = get_registry().resolve_model_for_component("investigation")
     if resolved is None:
-        return "No investigation model is assigned."
+        return None
     provider_id, model_id = resolved
     with unit_of_work() as session:
         row = session.get(LLMProviderConfig, provider_id)
         provider_type = row.provider_type if row is not None else None
     if not provider_type:
+        return None
+    return get_registry().get_pricing_source(model_id, provider_type)
+
+
+def pricing_refusal() -> Optional[str]:
+    source = investigation_pricing()
+    if source is None:
         return "No investigation model is assigned."
-    source = get_registry().get_pricing_source(model_id, provider_type)
     if source not in ("zero", "exact"):
         return "The investigation model's price is unknown."
     return None

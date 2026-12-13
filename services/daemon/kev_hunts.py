@@ -27,7 +27,11 @@ from core.detections.inventory.catalog import cve_covered
 from core.memory.entity_keys import entity_key
 from core.memory.hunt_coverage import RETRY, due_at
 from core.reporting import kev_hosts
-from core.reporting.capped_recheck import pricing_refusal, quota_allows
+from core.reporting.capped_recheck import (
+    investigation_pricing,
+    pricing_refusal,
+    quota_allows,
+)
 from core.reporting.checks import KEV
 from core.reporting.enablement import disabled_module_ids
 from core.reporting.kev_hunts import (
@@ -35,6 +39,7 @@ from core.reporting.kev_hunts import (
     enabled_by,
     per_day,
     record_pass,
+    saved,
 )
 from core.storage.connection import get_db_manager
 from core.storage.intake_queue import insert_intake_trigger
@@ -126,32 +131,56 @@ def _offer() -> int:
         launched = _launched_since(session, now - DAY)
         if launched >= limit:
             raise _Stop(f"{launched} KEV hunts launched in the last day, the limit")
-        invs, cases = _hunts(session, rows)
-        coverage = _coverage(session, rows)
-        by_cve: Dict[str, List[dict]] = {}
-        for pair in pairs:
-            by_cve.setdefault(pair["cve"], []).append(pair)
-        newest: Dict[Tuple[str, str], _Row] = {}
-        for row in rows:  # newest first: the first row naming a pair speaks for it
-            for key in row.keys:
-                newest.setdefault((row.cve, key), row)
-
-        covered = 0
-        for cve, group in by_cve.items():
-            if cve_covered(cve):
-                covered += 1
-                continue
-            due: Dict[str, List[str]] = {}
-            for pair in group:
-                key = entity_key("host", pair["host"])
-                if key and not _held(cve, key, newest, invs, cases, coverage, now):
-                    due.setdefault(pair["host"], []).append(pair["source"])
-            if due:
-                hosts = dict(list(due.items())[:MAX_HOSTS])
-                return _queue(cve, hosts, _open_case(rows, invs, cases, cve))
-        if covered == len(by_cve):
+        due = due_cves(session, pairs, rows, now)
+        if due.cves:
+            cve, hosts = due.cves[0]
+            return _queue(
+                cve,
+                {h: hosts[h] for h in list(hosts)[:MAX_HOSTS]},
+                _open_case(rows, due.invs, due.cases, cve),
+            )
+        if due.covered == due.total:
             raise _Stop("a rule covers every CVE with a served host")
         raise _Stop("nothing is due: each served pair is covered by a hunt or held")
+
+
+class Due(NamedTuple):
+    """The CVEs a pass could offer, in offer order, each with its due hosts (and
+    the sources that saw them). ``covered`` of ``total`` CVEs have a rule."""
+
+    cves: List[Tuple[str, Dict[str, List[str]]]]
+    covered: int
+    total: int
+    invs: Dict[str, tuple]
+    cases: Dict[str, str]
+
+
+def due_cves(session, pairs: List[Dict[str, str]], rows: List[_Row], now) -> Due:
+    """Read-only: the one place due-ness is decided, for the pass and the console panel."""
+    invs, cases = _hunts(session, rows)
+    coverage = _coverage(session, rows)
+    by_cve: Dict[str, List[dict]] = {}
+    for pair in pairs:
+        by_cve.setdefault(pair["cve"], []).append(pair)
+    newest: Dict[Tuple[str, str], _Row] = {}
+    for row in rows:  # newest first: the first row naming a pair speaks for it
+        for key in row.keys:
+            newest.setdefault((row.cve, key), row)
+
+    out: List[Tuple[str, Dict[str, List[str]]]] = []
+    covered = 0
+    for cve, group in by_cve.items():
+        if cve_covered(cve):
+            covered += 1
+            continue
+        due: Dict[str, List[str]] = {}
+        for pair in group:
+            key = entity_key("host", pair["host"])
+            if key and not _held(cve, key, newest, invs, cases, coverage, now):
+                due.setdefault(pair["host"], []).append(pair["source"])
+        if due:
+            out.append((cve, due))
+    return Due(out, covered, len(by_cve), invs, cases)
 
 
 def _orchestrator_on() -> bool:
@@ -163,12 +192,19 @@ def _orchestrator_on() -> bool:
     return get_settings().orchestrator_enabled
 
 
-def _max_cost() -> float:
-    """The dollar limit a launched run carries (``Orchestrator._max_cost``)."""
+def _limit(name: str, cast, default):
+    """One per-investigation limit as saved in ``orchestrator.settings``, else startup config."""
     with unit_of_work() as session:
         row = session.get(SystemConfig, "orchestrator.settings")
-        saved = row.value.get("max_cost_per_investigation") if row else None
-    return float(saved) if saved is not None else get_settings().orchestrator_max_cost
+        saved = row.value.get(name) if row and isinstance(row.value, dict) else None
+    return cast(saved) if saved is not None else default
+
+
+def _max_cost() -> float:
+    """The dollar limit a launched run carries (``Orchestrator._max_cost``)."""
+    return _limit(
+        "max_cost_per_investigation", float, get_settings().orchestrator_max_cost
+    )
 
 
 def _ranked() -> List[Dict[str, str]]:
@@ -360,3 +396,77 @@ def _document(cve: str, hosts: Dict[str, List[str]]) -> str:
         for host, sources in hosts.items()
     ]
     return "\n".join(lines)
+
+
+# Due CVEs the panel lists; the rest are counted.
+PANEL_CVES = 25
+
+
+def panel(with_pairs: bool) -> Dict[str, Any]:
+    """The console panel's facts. CVE and host names only when ``with_pairs``."""
+    from decimal import Decimal, localcontext
+
+    count = per_day()
+    cfg = get_settings()
+    cost = _max_cost()
+    pricing = investigation_pricing()
+    now = utcnow()
+    row = saved()
+    pairs: Optional[Dict[str, Any]] = None
+    with unit_of_work() as session:
+        launched = _launched_since(session, now - DAY)
+    if with_pairs:
+        ranked = _ranked()
+        pairs = {"covered": 0, "total": 0, "cves": [], "more": 0, "none": None}
+        if not ranked:
+            pairs["none"] = _why_no_pairs()
+        else:
+            with unit_of_work() as session:
+                due = due_cves(session, ranked, _rows(session), now)
+            pairs.update(
+                covered=due.covered,
+                total=due.total,
+                more=max(len(due.cves) - PANEL_CVES, 0),
+                cves=[
+                    {
+                        "place": place,
+                        "cve": cve,
+                        "host_count": len(hosts),
+                        "hosts": [
+                            {
+                                "host": h,
+                                "sources": [kev_hosts.SOURCES[s] for s in sources],
+                            }
+                            for h, sources in list(hosts.items())[:MAX_HOSTS]
+                        ],
+                    }
+                    for place, (cve, hosts) in enumerate(due.cves[:PANEL_CVES], 1)
+                ],
+            )
+    with localcontext() as ctx:
+        ctx.prec = len(str(count)) + 12  # exact for any whole number
+        worst = format(
+            (Decimal(count) * Decimal(str(cost))).quantize(Decimal("0.01")), "f"
+        )
+    return {
+        # Text beside the number: a browser reads a JSON number above 2^53 inexactly.
+        "per_day": count,
+        "per_day_text": str(count),
+        "set_by": row["by"],
+        "set_at": row["at"],
+        "limits": {
+            "iterations": _limit(
+                "max_iterations_per_agent", int, cfg.orchestrator_max_iterations
+            ),
+            "dollars": cost,
+            "seconds": _limit(
+                "max_runtime_per_investigation", int, cfg.orchestrator_max_runtime
+            ),
+        },
+        # "exact", "zero" or "unknown"; None when no investigation model is assigned.
+        "pricing": pricing,
+        "worst_case_dollars": worst,
+        "launched_last_day": launched,
+        "last_pass": row["last_pass"],
+        "pairs": pairs,
+    }

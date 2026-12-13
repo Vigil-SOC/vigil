@@ -1058,6 +1058,12 @@ export const cappedRecheckApi = {
   start: () => api.post<Schema<'Projection'>>('/day1-report/capped-recheck'),
 }
 
+// KEV hunts per day: the hunt panel's facts, and the setting (#6002).
+export const kevHuntsApi = {
+  panel: () => api.get<Schema<'KevHuntsPanel'>>('/kev-hunts/panel'),
+  setPerDay: (perDay: number) => api.put<Schema<'KevHuntsPerDay'>>('/kev-hunts/per-day', { per_day: perDay }),
+}
+
 export interface PlatformDatabaseProxyConfig {
   proxy_type: string
   proxy_host: string
