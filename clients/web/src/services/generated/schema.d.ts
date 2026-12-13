@@ -2350,8 +2350,11 @@ export interface paths {
          *     live states) that do not need you, ``closed_by=agent|person|draw`` keeps
          *     closed cases by who closed them (``draw`` is a sampled dismissal still on
          *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
-         *     alert created that UTC day, in the last 24 hours, or ever. The strip follows
-         *     ``alerts_from`` and ``team``, and ignores the other filters. ``team`` is
+         *     alert created that UTC day, in the last 24 hours, or ever.
+         *     ``alerts_or_new_from`` (same ranges) keeps those and also the cases opened in
+         *     the range that hold no alert and were not merged away: the cases the Overview
+         *     counts. ``alerts_from`` alone returns what it always did. The strip follows
+         *     ``alerts_from``, ``alerts_or_new_from`` and ``team``, and ignores the other filters. ``team`` is
          *     the owning team's id, repeated for several; omitting it returns every
          *     readable case. ``assignee`` is an exact stored owner; ``unassigned=true``
          *     adds cases with no owner (NULL or "").
@@ -10735,8 +10738,11 @@ export interface paths {
          *     live states) that do not need you, ``closed_by=agent|person|draw`` keeps
          *     closed cases by who closed them (``draw`` is a sampled dismissal still on
          *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
-         *     alert created that UTC day, in the last 24 hours, or ever. The strip follows
-         *     ``alerts_from`` and ``team``, and ignores the other filters. ``team`` is
+         *     alert created that UTC day, in the last 24 hours, or ever.
+         *     ``alerts_or_new_from`` (same ranges) keeps those and also the cases opened in
+         *     the range that hold no alert and were not merged away: the cases the Overview
+         *     counts. ``alerts_from`` alone returns what it always did. The strip follows
+         *     ``alerts_from``, ``alerts_or_new_from`` and ``team``, and ignores the other filters. ``team`` is
          *     the owning team's id, repeated for several; omitting it returns every
          *     readable case. ``assignee`` is an exact stored owner; ``unassigned=true``
          *     adds cases with no owner (NULL or "").
@@ -27242,6 +27248,7 @@ export interface operations {
                 working?: boolean;
                 closed_by?: ("agent" | "person" | "draw") | null;
                 alerts_from?: ("today" | "24h" | "all") | null;
+                alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
                 limit?: number;
                 offset?: number;
@@ -42498,6 +42505,7 @@ export interface operations {
                 working?: boolean;
                 closed_by?: ("agent" | "person" | "draw") | null;
                 alerts_from?: ("today" | "24h" | "all") | null;
+                alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
                 limit?: number;
                 offset?: number;

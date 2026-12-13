@@ -21,6 +21,7 @@ from core.cases.case_records_service import run_liveness
 from core.cases.closure import closed_by_person
 from core.findings.arrival_counts import Window, is_evidence_finding
 from core.response.approval_service import needs_you_case_ids
+from core.storage.case_repository import alertless_opened_exists
 from core.storage.connection import get_db_manager
 from core.storage.ip_exclusion_repository import exclusion_view_filter
 from core.storage.models import (
@@ -28,6 +29,7 @@ from core.storage.models import (
     CaseClosureInfo,
     Finding,
     IntakeTrigger,
+    Investigation,
     case_findings,
 )
 
@@ -313,3 +315,101 @@ def terminal_state_counts_today(
         for finding_id, source in on_case
     ]
     return counts, rows, expired
+
+
+# A case no run started: what its ``case.create`` entry's principal says opened it.
+_PRINCIPAL_ORIGIN = {
+    "person": "opened_by_person",
+    "service_account": "opened_by_service_account",
+    "agent": "opened_by_agent",
+    "system": "opened_by_system",
+}
+NOT_RECORDED = "not_recorded"
+
+
+def _created_by(session, case_ids: list[str]) -> dict[str, str]:
+    """``{case_id: origin}`` from the principal kind in each case's ``case.create`` entry; absent when none."""
+    from core.audit import trail
+
+    if not case_ids or not trail.in_use(session):
+        return {}
+    origins: dict[str, str] = {}
+    for case_id in case_ids:
+        for entry in trail.read(
+            session, trail.make_query(object_ref=case_id, area="case"), limit=5
+        ):
+            if entry["payload"].get(trail.ACTION) != "case.create":
+                continue
+            actor = entry["actor"]
+            kind = actor["kind"] if actor else None
+            if entry["payload"].get(trail.ACTOR) == trail.SYSTEM:
+                kind = "system"
+            origins[case_id] = _PRINCIPAL_ORIGIN.get(kind, NOT_RECORDED)
+            break
+    return origins
+
+
+def alertless_cases(window: Window) -> list[dict]:
+    """Cases the reader may read that hold no alert, opened in ``window`` (ever when None).
+
+    One row per case: its id, the Overview state ``_state`` gives it, and its
+    origin: the first run's ``trigger_type``, else the kind of principal that
+    created it (``opened_by_person``, ``..._service_account``, ``..._agent``, ``..._system``), else
+    ``not_recorded``. A merge source is left out (``alertless_opened_exists``).
+    """
+    needs_you_ids = needs_you_case_ids()
+    with get_db_manager().session_scope() as session:
+        found = session.execute(
+            select(
+                Case.case_id,
+                Case.status,
+                Case.updated_at,
+                CaseClosureInfo.close_channel,
+            )
+            .outerjoin(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
+            .where(case_read_clause(), alertless_opened_exists(window or (None, None)))
+        ).all()
+        ids = [row.case_id for row in found]
+        runs_live: dict[str, bool] = {}
+        first_trigger: dict[str, str] = {}
+        for at in range(0, len(ids), _ID_CHUNK):
+            chunk = ids[at : at + _ID_CHUNK]
+            runs_live.update(run_liveness(session, chunk))
+            # The earliest investigation on the case is its first run.
+            for case_id, trigger in session.execute(
+                select(Investigation.case_id, Investigation.trigger_type)
+                .where(Investigation.case_id.in_(chunk))
+                .order_by(
+                    Investigation.created_at.desc(),
+                    Investigation.investigation_id.desc(),
+                )
+            ):
+                first_trigger[case_id] = trigger
+        created_by = _created_by(session, [i for i in ids if i not in first_trigger])
+    return [
+        {
+            "case_id": row.case_id,
+            "terminal_state": _state(
+                "on_case",
+                _LinkedCase(row.case_id, row.status, row.updated_at, row.close_channel),
+                needs_you_ids,
+                runs_live,
+            ),
+            "origin": first_trigger.get(row.case_id)
+            or created_by.get(row.case_id, NOT_RECORDED),
+        }
+        for row in found
+    ]
+
+
+def alertless_case_exists() -> bool:
+    """Whether the reader can read any case that holds no alert and was not merged away, opened ever."""
+    with get_db_manager().session_scope() as session:
+        return (
+            session.execute(
+                select(Case.case_id)
+                .where(case_read_clause(), alertless_opened_exists((None, None)))
+                .limit(1)
+            ).first()
+            is not None
+        )

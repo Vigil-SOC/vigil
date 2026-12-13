@@ -11,6 +11,8 @@ from sqlalchemy.orm import noload
 
 from core.findings.alert_outcomes import (
     TERMINAL_LABELS,
+    alertless_case_exists,
+    alertless_cases,
     finding_states,
     terminal_state_counts_today,
     unreadable_cases,
@@ -54,6 +56,27 @@ ARRIVAL_SOURCE = {
     "24h": "Findings created in the last 24 hours with this data source.",
     "all": "Findings ever created with this data source.",
 }
+CASE_ARRIVAL_INFO = (
+    "Cases opened in this range that hold no alerts, by what started them. A case a "
+    "run started is labelled by its first run's trigger; one no run started, by who "
+    "opened it. Cases merged into another case are not counted. These are cases, not "
+    "alerts: they are in no alert count above."
+)
+# What started a case, in words; a trigger with no entry here is shown as stored.
+ORIGIN_LABELS = {
+    "manual": "A person's ask",
+    "scheduled": "A schedule",
+    "intel": "Threat intel",
+    "opened_by_person": "Opened by a person",
+    "opened_by_service_account": "Opened by a service account",
+    "opened_by_agent": "Opened by an agent",
+    "opened_by_system": "Opened by Vigil",
+    "not_recorded": "Origin not recorded",
+}
+CASE_NODE_INFO = (
+    "The main number counts alerts. The case count is the cases those alerts are in, "
+    "plus cases with no alerts that are in this state."
+)
 RUNNING_SOURCE = "Runs still in history whose status is running or paused."
 STEP_SOURCE = "The open phase on the newest live run, or that run's status when it has no phase row."
 UNMEASURED_TEXT = "Not measured yet"
@@ -113,10 +136,28 @@ _CASE_STATES = frozenset(
 )
 
 
+def _case_arrivals(rows: list[dict]) -> dict:
+    """The line beside the alert arrivals: cases with no alerts, by what started them."""
+    tally = Counter(row["origin"] for row in rows)
+    origins = [
+        {"origin": origin, "label": ORIGIN_LABELS.get(origin, origin), "count": count}
+        for origin, count in tally.items()
+    ]
+    origins.sort(key=lambda o: (-o["count"], o["label"]))
+    return {"count": len(rows), "origins": origins, "info": CASE_ARRIVAL_INFO}
+
+
 def _outcome_nodes(
-    states: list[dict], expired: int = 0, counted: Optional[dict[str, int]] = None
+    states: list[dict],
+    expired: int = 0,
+    counted: Optional[dict[str, int]] = None,
+    alertless: Optional[list[dict]] = None,
 ) -> list[dict]:
-    """``states`` is one row per finding; ``counted`` adds findings already counted by state."""
+    """``states`` is one row per finding; ``counted`` adds findings already counted by state.
+
+    ``alertless`` is one row per case holding no alerts: it adds to a node's case
+    count, never to its alert count.
+    """
     counts = Counter(row["terminal_state"] for row in states)
     counts.update(counted or {})
     # Restricted cases the reader may not read are not counted as cases (#4356);
@@ -130,6 +171,7 @@ def _outcome_nodes(
             and row.get("case_id")
             and row["case_id"] not in hidden
         }
+        | {row["case_id"] for row in alertless or [] if row["terminal_state"] == state}
         for state in _CASE_STATES
     }
     nodes = []
@@ -142,7 +184,11 @@ def _outcome_nodes(
                 "count": counts.get(state, 0),
                 "case_count": len(cases[state]) if state in _CASE_STATES else None,
                 "expired_count": expired if shows_expired else None,
-                "info": EXPIRED_INFO if shows_expired else None,
+                "info": (
+                    EXPIRED_INFO
+                    if shows_expired
+                    else CASE_NODE_INFO if state in _CASE_STATES else None
+                ),
                 "unmeasured_text": None,
             }
         )
@@ -401,7 +447,8 @@ def overview_payload(
                 {**row, "source_text": ARRIVAL_SOURCE[range]}
                 for row in parts["arrivals"]
             ],
-            "outcomes": _outcome_nodes(parts["states"]),
+            "case_arrivals": _case_arrivals(parts["alertless"]),
+            "outcomes": _outcome_nodes(parts["states"], alertless=parts["alertless"]),
             "running_source": RUNNING_SOURCE,
             "step_source": STEP_SOURCE,
             "rate_info": RATE_INFO,
@@ -417,6 +464,7 @@ def overview_payload(
     ]
     counted, on_case, expired = terminal_state_counts_today(window)
     arrival_total = sum(row["count"] for row in arrivals)
+    alertless = alertless_cases(window)
     db = get_db_manager()
     with db.session_scope() as session:
         enabled_count = (
@@ -440,9 +488,12 @@ def overview_payload(
         "day": day.isoformat(),
         "range": range,
         **window_fields(range, window),
-        "empty": enabled_count == 0 and not any_finding,
+        "empty": enabled_count == 0
+        and not any_finding
+        and not (alertless or alertless_case_exists()),
         "arrivals": arrivals,
-        "outcomes": _outcome_nodes(on_case, expired, counted),
+        "case_arrivals": _case_arrivals(alertless),
+        "outcomes": _outcome_nodes(on_case, expired, counted, alertless),
         "running_source": RUNNING_SOURCE,
         "step_source": STEP_SOURCE,
         "rate_info": RATE_INFO,
