@@ -205,42 +205,43 @@ export default function ServiceAccountsCard({
                       </span>
                     </td>
                     <td className="col-act" style={{ textAlign: 'right' }}>
-                      {!a.managed_by_medic && (
-                        <div className="inline-flex gap-1.5">
-                          {canWrite && a.status === 'active' && (
-                            <>
+                      {(() => {
+                        if (a.managed_by_medic) return null
+                        // Tokens stays on the row; the rest share one ⋯ menu, as in the accounts table, so the table fits its card
+                        const active = canWrite && a.status === 'active'
+                        const ok = covers(a.role_id)
+                        const items: RowItem[] = []
+                        if (active) {
+                          items.push({
+                            label: 'Reassign',
+                            icon: 'edit',
+                            onSelect: () => {
+                              setPerson('')
+                              setError('')
+                              setReassign(a)
+                            },
+                          })
+                        }
+                        if (canWrite && ok && (a.status === 'active' || a.status === 'locked')) {
+                          items.push({ label: 'Deactivate', icon: 'pause', onSelect: () => setAct({ user: a, act: 'deactivate' }) })
+                        }
+                        if (canWrite && ok && a.status === 'deactivated') {
+                          items.push({ label: 'Reactivate', icon: 'play', onSelect: () => setAct({ user: a, act: 'reactivate' }) })
+                        }
+                        if (canDelete && ok && ['active', 'locked', 'deactivated'].includes(a.status)) {
+                          items.push({ label: 'Delete', icon: 'trash', onSelect: () => setAct({ user: a, act: 'delete' }) })
+                        }
+                        return (
+                          <div className="inline-flex gap-1.5">
+                            {active && (
                               <button className="btn ghost" onClick={() => setTokensOf(tokensOf?.user_id === a.user_id ? null : a)}>
                                 <Icon name="link" size={14} /> Tokens
                               </button>
-                              <button
-                                className="btn ghost"
-                                onClick={() => {
-                                  setPerson('')
-                                  setError('')
-                                  setReassign(a)
-                                }}
-                              >
-                                <Icon name="edit" size={14} /> Reassign
-                              </button>
-                            </>
-                          )}
-                          {(() => {
-                            // the lifecycle acts share one ⋯ menu, as in the accounts table, so the table fits its card
-                            const ok = covers(a.role_id)
-                            const items: RowItem[] = []
-                            if (canWrite && ok && (a.status === 'active' || a.status === 'locked')) {
-                              items.push({ label: 'Deactivate', icon: 'pause', onSelect: () => setAct({ user: a, act: 'deactivate' }) })
-                            }
-                            if (canWrite && ok && a.status === 'deactivated') {
-                              items.push({ label: 'Reactivate', icon: 'play', onSelect: () => setAct({ user: a, act: 'reactivate' }) })
-                            }
-                            if (canDelete && ok && ['active', 'locked', 'deactivated'].includes(a.status)) {
-                              items.push({ label: 'Delete', icon: 'trash', onSelect: () => setAct({ user: a, act: 'delete' }) })
-                            }
-                            return items.length > 0 && <RowMenu label={`More actions for ${a.username}`} items={items} />
-                          })()}
-                        </div>
-                      )}
+                            )}
+                            {items.length > 0 && <RowMenu label={`More actions for service account ${a.username}`} items={items} />}
+                          </div>
+                        )
+                      })()}
                     </td>
                   </tr>
                 ))}
