@@ -4,7 +4,7 @@ import { useAutoOpsOff } from '../../shared/useAutoOpsOff'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import type { ConsoleScreenProps } from '../../shared/types'
-import { approvalsApi, configApi, day1Api, ingestionApi, parallelRunApi, productionReportApi, productionStartApi, triageApi, type NeedsYouItem } from '../../services/api'
+import { approvalsApi, configApi, day1Api, ingestionApi, parallelRunApi, productionReportApi, productionStartApi, triageApi, type CountRange, type NeedsYouItem } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { CallArgs } from '../../shared/CallArgs'
 import { visibleText } from '../../shared/visibleText'
@@ -33,6 +33,8 @@ import { CloseCaseDialog } from '../cases/ClosureFields'
 import { closesOnCase } from '../../shared/closesOnCase'
 import './home.css'
 import { caseLabel } from '../../shared/caseLabel'
+import { rangeWhen } from '../../shared/countRange'
+import { fmtPercent } from '../../shared/percent'
 
 const POLL_MS = 20_000
 const VISIBLE = 4
@@ -289,7 +291,7 @@ function answersOnCase(item: NeedsYouItem): boolean {
   return item.kind === 'parked' || item.kind === 'open_case'
 }
 
-type Pickup = { share: number; launched: number; today: number }
+type Pickup = { share: number; launched: number; today: number; range: CountRange }
 
 const READINESS_TIP = {
   source: 'Background service, model routability and integration health',
@@ -528,10 +530,10 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
       (res) => ({ ok: true as const, data: res.data }),
       (err: unknown) => ({ ok: false as const, err }),
     )
-    const shareRead = triageApi.get().then(
+    const shareRead = triageApi.get({ range: 'today' }).then(
       (res) => {
         const { share: value, launched_or_merged: launched, created_today: today } = res.data.strip.picked_up
-        return typeof value === 'number' ? { share: value, launched, today } : null
+        return typeof value === 'number' ? { share: value, launched, today, range: res.data.range } : null
       },
       () => null,
     )
@@ -874,12 +876,12 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                         ·
                       </span>
                     )}
-                    {Math.round(share.share * 100)}% of alerts picked up automatically today
+                    {fmtPercent(share.share)} of alerts picked up automatically {rangeWhen(share.range)}
                     <InfoTip
                       label="How the pickup share is calculated"
                       align="start"
-                      source="Intake triggers"
-                      calculation={`Launched or merged ÷ arrived today (UTC), ${share.launched} of ${share.today}`}
+                      source="The Triage queue's strip: alerts in range plus schedule, ask and review rows; alerts triage did not offer are left out"
+                      calculation={`Launched or merged ÷ those items, ${rangeWhen(share.range)}: ${share.launched} of ${share.today}`}
                       limit="None"
                     />
                   </p>
