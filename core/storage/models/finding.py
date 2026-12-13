@@ -116,6 +116,11 @@ class Finding(Base):
     # Which kind of fix the dismissal is (FalsePositiveCause), or null when
     # none was chosen. Cleared with the mark.
     noise_cause: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # A rescue is the noise mark's opposite: a person's word that triage's
+    # verdict was wrong and the alert is real. Each clears the other.
+    rescued_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    rescued_by: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    rescue_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     # AI-generated enrichment (cached analysis)
     ai_enrichment: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)

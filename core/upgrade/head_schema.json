@@ -3201,6 +3201,21 @@
   "nullable": true,
   "type": "text"
  },
+ "column findings.rescue_reason": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column findings.rescued_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
+ "column findings.rescued_by": {
+  "default": null,
+  "nullable": true,
+  "type": "character varying(50)"
+ },
  "column findings.severity": {
   "default": null,
   "nullable": true,

@@ -6322,6 +6322,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/findings/{finding_id}/rescue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rescue Finding
+         * @description Say triage's verdict was wrong: the alert is real. Clears any noise mark,
+         *     records who and why, and queues the finding for investigation, in one transaction.
+         */
+        post: operations["post_api_findings_finding_id_rescue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -19692,6 +19713,27 @@ export interface components {
             unpriced: boolean;
             /** Use Case */
             use_case?: string | null;
+        };
+        /** RescueRequest */
+        RescueRequest: {
+            /** Reason */
+            reason: string;
+        };
+        /** RescueResponse */
+        RescueResponse: {
+            /** Finding Id */
+            finding_id: string;
+            /** Queued */
+            queued: boolean;
+            /** Rescue Reason */
+            rescue_reason: string;
+            /**
+             * Rescued At
+             * Format: date-time
+             */
+            rescued_at: string;
+            /** Rescued By */
+            rescued_by: string;
         };
         /** ResendRequest */
         ResendRequest: {
@@ -34392,6 +34434,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NoiseMarkResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_findings_finding_id_rescue: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                finding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RescueRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RescueResponse"];
                 };
             };
             /** @description Validation Error */

@@ -7692,6 +7692,35 @@
       color: var(--tx-2);
    }
 
+   .tq-rescue {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-width: var(--text-max);
+   }
+
+   .tq-rescue-open {
+      align-self: flex-start;
+   }
+
+   /* a person's word on the alert: human contribution takes vio */
+   .tq-rescue-reason {
+      border-left: 2px solid var(--vio);
+      padding-left: 8px;
+   }
+
+   .tq-rescue-note {
+      margin: 0;
+      font-size: 12px;
+      color: var(--tx-2);
+   }
+
+   .tq-rescue-error {
+      margin: 0;
+      font-size: 12px;
+      color: var(--poor);
+   }
+
    .tq-actions {
       display: flex;
       align-items: center;

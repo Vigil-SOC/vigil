@@ -14,7 +14,7 @@ import { fmtPercent } from '../../shared/percent'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { parseSourceEvidence } from '../../data/sourceEvidence'
 import { SourceEvidenceSection } from '../dashboard/SourceEvidenceSection'
-import { triageApi, type TriagePayload, type TriageQuery, type TriageRow, type TriageRaisedBy, type TriageSource, type TriageVerdict, type ThreatIntelCheck, type DismissPrecedent } from '../../services/api'
+import { findingsApi, triageApi, type TriagePayload, type TriageQuery, type TriageRow, type TriageRaisedBy, type TriageSource, type TriageVerdict, type ThreatIntelCheck, type DismissPrecedent } from '../../services/api'
 import { SeverityMark } from '../../shared/SeverityMark'
 import FindingDetails from '../../shared/FindingDetails'
 import { IntakeBanners } from '../../shared/AutoOpsOffBanner'
@@ -23,6 +23,7 @@ import { RangeToggle } from '../../shared/RangeToggle'
 import { ModelLine, modelRow } from '../workflows/runSteps'
 import type { RecordedCall } from '../workflows/runRead'
 import { errorText } from '../../shared/errorText'
+import { useAuth } from '../../contexts/AuthContext'
 import { rangeWhen, useCountRange } from '../../shared/countRange'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 
@@ -341,7 +342,7 @@ function VerdictPanel({ verdict, findingId }: { verdict: TriageVerdict; findingI
       <span className="tq-h">What triage decided</span>
       {verdict.state === 'done' && (
         <>
-          <BreakdownRow label="Severity">{verdict.severity ?? BLANK}</BreakdownRow>
+          <BreakdownRow label="Triage’s severity">{verdict.severity ?? BLANK}</BreakdownRow>
           <BreakdownRow label="Category">{verdict.category ?? BLANK}</BreakdownRow>
           <BreakdownRow label="Confidence">{verdict.confidence === null ? BLANK : `${Math.round(verdict.confidence * 100)}%`}</BreakdownRow>
           <BreakdownRow label="Triaged at"><UtcTime at={verdict.triaged_at} fallback={BLANK} utc /></BreakdownRow>
@@ -443,17 +444,81 @@ function precedentText(p: DismissPrecedent): string {
   return `Triage said dismiss; ${people ? 'not enough' : 'no'} precedent for ${kindText(p.kind)} (${counts} < ${threshold})`
 }
 
-function Expanded({ row, data, openCase }: { row: TriageRow; data: TriagePayload; openCase: (id: string) => void }) {
+// a person may say triage was wrong only where triage kept the alert from investigation
+const RESCUABLE = new Set(['not_picked_up', 'expired', 'dismissed'])
+
+function RescueMark({ rescue }: { rescue: NonNullable<TriageRow['rescue']> }) {
+  return (
+    <>
+      <span className="tq-h">A person said this alert is real</span>
+      <BreakdownRow label="By">{rescue.by ?? BLANK}</BreakdownRow>
+      <BreakdownRow label="At"><UtcTime at={rescue.at} fallback={BLANK} utc /></BreakdownRow>
+      {rescue.reason && <p className="tq-reasoning tq-rescue-reason">{rescue.reason}</p>}
+    </>
+  )
+}
+
+/** Says triage's verdict was wrong: the alert is recorded as real and sent to investigation. */
+function RescueForm({ findingId, onDone }: { findingId: string; onDone: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  if (!open) {
+    return (
+      <button type="button" className="btn ghost tq-rescue-open" onClick={() => setOpen(true)}>
+        Triage was wrong
+      </button>
+    )
+  }
+  const submit = () => {
+    setBusy(true)
+    setError(null)
+    findingsApi
+      .rescue(findingId, reason.trim())
+      .then(onDone)
+      .catch((e) => setError(errorText(e, 'The alert was not sent to investigation.')))
+      .finally(() => setBusy(false))
+  }
+  return (
+    <form
+      className="tq-rescue"
+      onSubmit={(event) => {
+        event.preventDefault()
+        submit()
+      }}
+    >
+      <label className="field">
+        <span className="field-label">Why is this alert real?</span>
+        <textarea className="field-input" rows={2} value={reason} autoFocus onChange={(e) => setReason(e.target.value)} />
+      </label>
+      <p className="tq-rescue-note">This records that the alert is real, clears any noise mark, and sends it to investigation.</p>
+      {error && <p className="tq-rescue-error" role="alert">{error}</p>}
+      <div className="tq-actions">
+        <button type="submit" className="btn primary" disabled={busy || !reason.trim()}>
+          {busy ? 'Sending…' : 'Mark real and investigate'}
+        </button>
+        <button type="button" className="btn ghost" disabled={busy} onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+    </form>
+  )
+}
+
+function Expanded({ row, data, openCase, onRescued }: { row: TriageRow; data: TriagePayload; openCase: (id: string) => void; onRescued: (findingId: string) => void }) {
   const tips = data.breakdown_info
+  const { hasPermission } = useAuth()
+  const findingId = row.finding_id
+  const canRescue = row.kind === 'detection' && findingId !== null && RESCUABLE.has(row.state) && hasPermission('findings.write')
   return (
     <div className="tq-panel" aria-label="Expanded row">
       {row.reason && <BreakdownRow label="Why it was not picked up">{row.reason}</BreakdownRow>}
       {row.payload?.dismiss_precedent && <BreakdownRow label="Triage dismissal">{precedentText(row.payload.dismiss_precedent)}</BreakdownRow>}
       <WorkDone row={row} openCase={openCase} />
       {row.triage && <VerdictPanel verdict={row.triage} findingId={row.finding_id} />}
+      {row.rescue && <RescueMark rescue={row.rescue} />}
       {row.kind === 'detection' && <BreakdownRow label="Threat-intel check">{threatIntelText(row.threat_intel_check)}</BreakdownRow>}
       <span className="tq-h">How the ranking was worked out</span>
-      <BreakdownRow label="Severity band">{row.severity_band}</BreakdownRow>
+      <BreakdownRow label={row.kind === 'detection' ? 'Source’s severity band' : 'Severity band'}>{row.severity_band}</BreakdownRow>
       {row.kind === 'detection' && <BreakdownRow label="Raised in its band">{raisedText(row.raised_by)}</BreakdownRow>}
       <BreakdownRow label="Age">{spanText(row.age_seconds)}</BreakdownRow>
       <BreakdownRow label="Time to live">{spanText(row.ttl_seconds)}</BreakdownRow>
@@ -462,14 +527,12 @@ function Expanded({ row, data, openCase }: { row: TriageRow; data: TriagePayload
       <BreakdownRow label="Weight"><NotMeasured align="end" tip={tips.weight} /></BreakdownRow>
       <BreakdownRow label="Score against a floor"><NotMeasured align="end" tip={tips.score} /></BreakdownRow>
       {row.kind === 'detection' && <div className="tq-evidence"><EvidenceBody row={row} />{row.finding_id && <FindingDetails findingId={row.finding_id} />}</div>}
-      <div className="tq-actions">
-        {row.source_link && (
+      {row.source_link && (
+        <div className="tq-actions">
           <a href={row.source_link} target="_blank" rel="noopener noreferrer">Open in source</a>
-        )}
-        <span title="Coming in a later release">
-          <button type="button" className="btn ghost" disabled>Rescue</button>
-        </span>
-      </div>
+        </div>
+      )}
+      {canRescue && <RescueForm key={findingId} findingId={findingId} onDone={() => onRescued(findingId)} />}
     </div>
   )
 }
@@ -489,6 +552,8 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
     ...data.rows.slice(0, 60).map((r) => [r.created_at ?? '-', r.kind_label, r.source || '-', r.title || r.description || r.document || '-', r.severity_band, verdictText(r.triage), r.state_label, r.pickup_seconds ?? '-', r.case_door || r.reason || r.workflow_id || '-', r.finding_id ?? '-'].join(' | ')),
   ].join('\n') : '')
   const [openId, setOpenId] = useState<number | null>(null)
+  // a rescued alert's row comes back under its new intake row's id; reopen it there
+  const reopenFinding = useRef<string | null>(null)
   const loadTicket = useRef(0)
   const loadedFilter = useRef('')
 
@@ -522,6 +587,12 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
       .get(params)
       .then((res) => {
         if (ticket !== loadTicket.current) return
+        const reopen = reopenFinding.current
+        if (reopen) {
+          reopenFinding.current = null
+          const found = res.data.rows.find((r) => r.finding_id === reopen)
+          if (found) setOpenId(found.id)
+        }
         setData(res.data)
         setPhase('ready')
       })
@@ -662,7 +733,17 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
               rowKey={(row) => String(row.id)}
               onRowClick={(row) => toggle(row.id)}
               expandedKey={openId === null ? null : String(openId)}
-              renderExpanded={(row) => <Expanded row={row} data={data} openCase={openCase} />}
+              renderExpanded={(row) => (
+                <Expanded
+                  row={row}
+                  data={data}
+                  openCase={openCase}
+                  onRescued={(findingId) => {
+                    reopenFinding.current = findingId
+                    load()
+                  }}
+                />
+              )}
               emptyMessage={filtered ? 'Nothing in the queue matches these filters.' : 'Nothing in intake.'}
             />
           </div>

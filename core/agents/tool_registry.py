@@ -379,6 +379,9 @@ _NOISE_FIELDS = (
     "noise_marked_by_kind",
     "noise_reason",
     "noise_cause",
+    "rescued_at",
+    "rescued_by",
+    "rescue_reason",
 )
 
 
