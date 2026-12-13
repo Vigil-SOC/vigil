@@ -939,7 +939,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                         <h3>
                           {step.title}
                           {step.done && <span className="sr-only"> (done)</span>}
-                          {stepTag(step) && <span className="home-step-tag">{stepTag(step)}</span>}
+                          {stepTag(step) && <> <span className="home-step-tag">{stepTag(step)}</span></>}
                         </h3>
                         <p>{step.state_line}</p>
                         {step.id === 'deployment_survey' && setup?.deployment_survey && (
@@ -1267,7 +1267,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                     <h3>
                       {step.title}
                       {step.done && <span className="sr-only"> (done)</span>}
-                      {stepTag(step) && <span className="home-step-tag">{stepTag(step)}</span>}
+                      {stepTag(step) && <> <span className="home-step-tag">{stepTag(step)}</span></>}
                     </h3>
                     <p title={step.state_line}>{step.state_line}</p>
                     {step.id === 'deployment_survey' && setup?.deployment_survey && (
