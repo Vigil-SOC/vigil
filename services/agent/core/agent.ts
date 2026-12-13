@@ -37,7 +37,7 @@ import { unboundCapabilities, type RunSpec, type ToolSpec } from "./spec.js";
 import { conform, hardStop, persistAsk, streamTurn, type StreamEvent } from "./stream.js";
 import { childRunId, Framer } from "./frames.js";
 import { bridgeHeaders } from "./principal.js";
-import { citedBy, claimCount, classify, recordBoard, classOf, servedBy, declaredGaps, grounded, guideItems, kernelRecord, RECORD_GUIDANCE, recordTools, optionalTools, SKILL_TOOL, starved, type RecordBackend } from "./record.js";
+import { citedBy, claimCount, classify, LINK_TOOL, recordBoard, classOf, servedBy, declaredGaps, grounded, guideItems, kernelRecord, RECORD_GUIDANCE, recordTools, optionalTools, SKILL_TOOL, starved, type RecordBackend } from "./record.js";
 import { CONFIDENCES, type RunEventKind, type StopCause } from "../contracts/events.js";
 
 // The kernel: streamTurn's loop driven by a plugin, adding what every plugin needs: calls
@@ -442,11 +442,17 @@ function concludeToolFor(ctx: PluginContext): RegisteredTool[] {
               return { ok: false, failure: { kind: "refused", detail: persistAsk(typeof said === "string" ? said : "", looked, null, CONCLUDE_TOOL) } };
             }
           }
-          const limit = (await ctx.options.hooks?.turns?.(ctx)) ?? plugin.max_turns ?? ctx.options.spec.runtime.max_turns;
-          const alternatives = alternativesAsk(guardFor(plugin, args), await ctx.harness.state.read(ctx.options.run_id), limit - ctx.turn());
+          const left = (await turnLimit(ctx)) - ctx.turn();
+          const alternatives = alternativesAsk(guardFor(plugin, args), await ctx.harness.state.read(ctx.options.run_id), left);
           if (alternatives !== null) return { ok: false, failure: { kind: "refused", detail: alternatives } };
-          const failed = failedAsk(structured.citations_field === undefined ? [] : citedRefs(args[structured.citations_field]), callsIn(await ctx.harness.state.read(ctx.options.run_id)));
+          const held = await ctx.harness.state.read(ctx.options.run_id);
+          const cited = structured.citations_field === undefined ? [] : citedRefs(args[structured.citations_field]);
+          const failed = failedAsk(cited, callsIn(held));
           if (failed !== null) return { ok: false, failure: { kind: "refused", detail: failed } };
+          // Last, so what it lists never repeats the failed-citation ask.
+          const guard = guardFor(plugin, args);
+          const dismissal = guard === undefined ? null : dismissalAsk(ctx, guard, cited, held, left);
+          if (dismissal?.kind === "ask") return { ok: false, failure: { kind: "refused", detail: dismissal.text } };
           return { ok: true, rows: [{ concluded: true }], rowCount: 1, capped: false, sourceSystem: "kernel" };
         },
       },
@@ -479,6 +485,72 @@ function failedAsk(cited: readonly string[], calls: readonly CallPayload[]): str
     (hints.length === 0 ? "" : ` ${[...new Set(hints)].join(", ")} came from the same tool and succeeded.`) +
     " Conclude again with the refs of calls that returned what the answer rests on."
   );
+}
+
+const turnLimit = async (ctx: PluginContext): Promise<number> => (await ctx.options.hooks?.turns?.(ctx)) ?? ctx.options.plugin.max_turns ?? ctx.options.spec.runtime.max_turns;
+
+// Said once at conclude to a dismissal the review will hold for its mechanical checks: the
+// counted capabilities it lacks and the link its record lacks, while there are turns to act.
+const DISMISSAL_ASK = "count sources by capability";
+
+// Turns needed after the conclude to meet each gap: search, link, conclude for sources;
+// link, conclude for links alone. One more while the failed-citation ask can still refuse.
+const TURNS_FOR_SOURCES = 3;
+const TURNS_FOR_LINKS = 2;
+
+type DismissalAsk =
+  | { kind: "ask"; text: string }
+  | { kind: "asked" | "skipped_turns" | "skipped_sources_unavailable" };
+
+// The capabilities with a tool bound in this run, outside the guard's uncounted: the ones that can count.
+function availableSources(ctx: PluginContext, guard: GuardSpec): string[] {
+  const { options, harness } = ctx;
+  const granted = new Set(pluginGrants(options.plugin, options.spec.tools)[AGENT_ROLE]);
+  const bound = new Set((options.tools === undefined ? harness.registry.granted(AGENT_ROLE) : options.tools.filter((tool) => granted.has(tool.id))).map((tool) => tool.id));
+  const uncounted = new Set(guard.uncounted ?? []);
+  const kinds = options.spec.tools
+    .filter((tool) => bound.has(tool.id))
+    .map((tool) => ({ id: tool.id, kind: typeof tool["provides"] === "string" ? (tool["provides"] as string) : tool.id }))
+    .filter((one) => !uncounted.has(one.kind) && !uncounted.has(one.id))
+    .map((one) => one.kind);
+  return [...new Set(kinds)].sort();
+}
+
+// What a dismissal still lacks for the review's mechanical checks, judged by the review's own
+// functions (sourcesOf, grounded), as of a conclude with `left` turns after it. Null when it
+// lacks nothing or the guard is not the dismissal guard. The review calls this again over the
+// calls before the conclude that stood, to say why a held answer was not asked.
+function dismissalAsk(ctx: PluginContext, guard: GuardSpec, cited: readonly string[], events: readonly { kind: string; payload: unknown }[], left: number): DismissalAsk | null {
+  const { plugin, spec } = ctx.options;
+  if (guard !== plugin.guard) return null;
+  const calls = callsIn(events);
+  const { served } = citedBy(calls, cited);
+  const required = guard.min_sources;
+  const counted = required === undefined ? [] : sourcesOf(guard, spec.tools, calls, served);
+  const short = required !== undefined && counted.length < required;
+  const linked = recordModeOf(plugin) !== "required" || grounded(events, calls, served);
+  if (!short && linked) return null;
+  const said = (phrase: string): boolean => calls.some((call) => call.tool === CONCLUDE_TOOL && call.result.includes(phrase));
+  if (said(DISMISSAL_ASK)) return { kind: "asked" };
+  const available = availableSources(ctx, guard);
+  if (short && available.length < required) return { kind: "skipped_sources_unavailable" };
+  if (left < (short ? TURNS_FOR_SOURCES : TURNS_FOR_LINKS) + (said(FAILED_ASK) ? 0 : 1)) return { kind: "skipped_turns" };
+  const parts: string[] = [];
+  if (short) {
+    const idle = sourceReasons(guard, spec.tools, calls, cited).filter((one) => one.why !== null);
+    parts.push(
+      `Not yet: ${DISMISSAL_ASK}, so several results from one capability count once. Your answer cites ${counted.length} (${counted.join(", ") || "none"}); an answer of ${guard.guarded.join(" or ")} needs ${required}.`,
+      ...(idle.length === 0 ? [] : [`Cited, but adding no counted capability: ${idle.map((one) => `${one.ref} (${one.why})`).join("; ")}.`]),
+      `Capabilities that count as sources here: ${available.join(", ")}.`,
+    );
+  }
+  if (!linked) {
+    parts.push(
+      `${short ? "Also, no" : "Not yet: no"} result you cite is linked on the record. Link at least one cited result, with ${LINK_TOOL}, to an explanation it supports or weakens.`,
+    );
+  }
+  parts.push(`You have ${left} turn${left === 1 ? "" : "s"} left: gather and link what is missing, then conclude again. ${short ? "A search that found nothing counts for nothing." : ""}`.trim());
+  return { kind: "ask", text: parts.join(" ") };
 }
 
 // `left` is the turns after this one. Meeting the ask takes two: the other readings proposed
@@ -1361,6 +1433,8 @@ export async function reviewOf(ctx: PluginContext, conclusion: ConclusionPayload
   const held = required ? await ctx.harness.state.read(ctx.options.run_id) : [];
   const isGrounded = required ? grounded(held, calls, real) : undefined;
   const sources = guard.min_sources === undefined ? undefined : { counted: sourcesOf(guard, ctx.options.spec.tools, calls, real), required: guard.min_sources };
+  const short = sources !== undefined && sources.counted.length < sources.required;
+  const ask = short || isGrounded === false ? await askBefore(ctx, guard, cited) : undefined;
   const reviewed = await askReviewer(ctx, guard, conclusion, calls, real);
   const stands =
     reviewed.stance === "uphold" && real.length > 0 && isGrounded !== false && (sources === undefined || sources.counted.length >= sources.required);
@@ -1372,24 +1446,53 @@ export async function reviewOf(ctx: PluginContext, conclusion: ConclusionPayload
     guarded: { field: guard.field, asked, final: stands ? asked : guard.fallback },
     ...(isGrounded === undefined ? {} : { grounded: isGrounded }),
     ...(sources === undefined ? {} : { sources }),
+    ...(ask === undefined ? {} : { dismissal_ask: ask }),
   };
+}
+
+// For an answer short of the mechanical checks, whether its conclude was asked, and if not,
+// why: the same dismissalAsk, over the run as it stood when the conclude that stood was made.
+async function askBefore(ctx: PluginContext, guard: GuardSpec, cited: readonly string[]): Promise<ReviewPayload["dismissal_ask"]> {
+  const events = await ctx.harness.state.read(ctx.options.run_id);
+  const at = events.findLastIndex((one) => one.kind === "call" && (one.payload as CallPayload).tool === CONCLUDE_TOOL && (one.payload as CallPayload).ok);
+  const stood = at < 0 ? undefined : (events[at]?.payload as CallPayload);
+  if (stood === undefined) return undefined;
+  const earlier = events.slice(0, at);
+  const refused = callsIn(earlier).some((call) => call.tool === CONCLUDE_TOOL && call.result.includes(DISMISSAL_ASK));
+  if (refused) return "asked";
+  const result = dismissalAsk(ctx, guard, cited, earlier, (await turnLimit(ctx)) - stood.turn);
+  return result === null || result.kind === "ask" || result.kind === "asked" ? undefined : result.kind;
+}
+
+// Why each cited ref adds a counted capability or does not, by the one rule the review
+// applies: it needs a call, served, non-empty, from a tool the deployment declares and the
+// guard does not leave uncounted, whose capability no earlier ref already counted.
+export function sourceReasons(guard: GuardSpec, tools: readonly ToolSpec[], calls: readonly CallPayload[], cited: readonly string[]): { ref: string; kind?: string; why: string | null }[] {
+  const provides = new Map(tools.map((tool) => [tool.id, typeof tool["provides"] === "string" ? (tool["provides"] as string) : tool.id]));
+  const uncounted = new Set(guard.uncounted ?? []);
+  const byRef = new Map(calls.map((call) => [call.ref, call]));
+  const counted = new Map<string, string>();
+  return [...new Set(cited)].map((ref) => {
+    const call = byRef.get(ref);
+    if (call === undefined) return { ref, why: "no call in this run holds that ref" };
+    if (classOf(call) !== "served") return { ref, why: "the call failed" };
+    if (isEmptyResult(call.result)) return { ref, why: "the result was empty" };
+    // A tool the deployment does not declare (a skill, a record write) is no source.
+    const kind = provides.get(call.tool);
+    if (kind === undefined) return { ref, why: `${call.tool} is not a tool this deployment declares as a source` };
+    if (uncounted.has(kind) || uncounted.has(call.tool)) return { ref, kind, why: `${uncounted.has(kind) ? kind : call.tool} is one of this guard's uncounted capabilities (${[...uncounted].join(", ")})` };
+    const by = counted.get(kind);
+    if (by !== undefined) return { ref, kind, why: `${kind} is already counted by ${by}` };
+    counted.set(kind, ref);
+    return { ref, kind, why: null };
+  });
 }
 
 // The independent sources a guarded answer cites, by capability: each cited result
 // that was served and found something, from a tool outside the guard's uncounted ones.
 // The reviewer is told the same rule; this is the part a record's text cannot argue with.
 export function sourcesOf(guard: GuardSpec, tools: readonly ToolSpec[], calls: readonly CallPayload[], real: readonly string[]): string[] {
-  const provides = new Map(tools.map((tool) => [tool.id, typeof tool["provides"] === "string" ? (tool["provides"] as string) : tool.id]));
-  const uncounted = new Set(guard.uncounted ?? []);
-  const wanted = new Set(real);
-  const kinds = new Set<string>();
-  for (const call of calls) {
-    if (!wanted.has(call.ref) || classOf(call) !== "served" || isEmptyResult(call.result)) continue;
-    // A tool the deployment does not declare (a skill, a record write) is no source.
-    const kind = provides.get(call.tool);
-    if (kind !== undefined && !uncounted.has(kind) && !uncounted.has(call.tool)) kinds.add(kind);
-  }
-  return [...kinds].sort();
+  return sourceReasons(guard, tools, calls, real).flatMap((one) => (one.why === null && one.kind !== undefined ? [one.kind] : [])).sort();
 }
 
 async function askReviewer(

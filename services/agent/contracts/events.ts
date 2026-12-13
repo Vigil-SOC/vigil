@@ -352,6 +352,9 @@ export interface ReviewPayload {
   // Set when the guard counts sources: the distinct capabilities among the cited,
   // served, non-empty results. Fewer than the guard asks and the answer does not stand.
   sources?: { counted: string[]; required: number };
+  // Set on a dismissal that fell short of the checks above: whether its conclude was told what
+  // it lacked, or why it was not (too few turns left, or too few counted capabilities bound).
+  dismissal_ask?: "asked" | "skipped_turns" | "skipped_sources_unavailable";
   // The child run the reviewer ran as.
   child_run_id?: string;
 }
