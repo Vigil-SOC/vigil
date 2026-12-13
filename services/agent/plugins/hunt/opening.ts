@@ -80,21 +80,21 @@ export function overBy(cost: number, ceiling: number | null | undefined): string
 }
 
 // Both numbers either way, because the one with room is the answer to "then why
-// did it stop" and is the first thing an operator looks for.
-export function boundReason(hunt: HuntState): string {
+// did it stop" and is the first thing an operator looks for. A run whose calls were
+// all unbilled has no dollar figure worth reading, so only its turns are named.
+export function boundReason(hunt: HuntState, unbilled = false): string {
   const spend = `$${hunt.cost_usd.toFixed(4)} of $${hunt.budgets.max_cost_usd.toFixed(2)}${overBy(hunt.cost_usd, hunt.budgets.max_cost_usd)}`;
   const turns = `iteration ${hunt.iteration} of ${hunt.budgets.max_iterations}`;
   if (boundBy(hunt) === "cost") return `spent its allowance: ${spend}, at ${turns}`;
-  return `ran out of turns: ${turns}, having spent ${spend}`;
+  return unbilled ? `ran out of turns: ${turns}` : `ran out of turns: ${turns}, having spent ${spend}`;
 }
 
 // Where the hunt stood, claiming nothing about why it stopped — unlike boundReason,
 // which is only ever asked when a ceiling bound.
-export function standingOf(hunt: HuntState): string {
-  return (
-    `iteration ${hunt.iteration} of ${hunt.budgets.max_iterations}, ` +
-    `having spent $${hunt.cost_usd.toFixed(4)} of $${hunt.budgets.max_cost_usd.toFixed(2)}${overBy(hunt.cost_usd, hunt.budgets.max_cost_usd)}`
-  );
+export function standingOf(hunt: HuntState, unbilled = false): string {
+  const turns = `iteration ${hunt.iteration} of ${hunt.budgets.max_iterations}`;
+  if (unbilled) return turns;
+  return `${turns}, having spent $${hunt.cost_usd.toFixed(4)} of $${hunt.budgets.max_cost_usd.toFixed(2)}${overBy(hunt.cost_usd, hunt.budgets.max_cost_usd)}`;
 }
 
 // A declared Site Blind Spot (#5212): a place the operator states Vigil cannot see.
