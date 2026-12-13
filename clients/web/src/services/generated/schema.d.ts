@@ -2346,7 +2346,8 @@ export interface paths {
          *     ``needs_you=true`` keeps just those cases, and ``kind`` keeps cases whose
          *     latest investigation ran a workflow of that ``run_kind`` (none when no
          *     workflow has it); both compose with the other filters. ``working=true``
-         *     keeps open cases that do not need you, ``closed_by=agent|person|draw`` keeps
+         *     keeps open cases with an assigned or executing run (the Status column's
+         *     live states) that do not need you, ``closed_by=agent|person|draw`` keeps
          *     closed cases by who closed them (``draw`` is a sampled dismissal still on
          *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever. The strip follows
@@ -10685,7 +10686,8 @@ export interface paths {
          *     ``needs_you=true`` keeps just those cases, and ``kind`` keeps cases whose
          *     latest investigation ran a workflow of that ``run_kind`` (none when no
          *     workflow has it); both compose with the other filters. ``working=true``
-         *     keeps open cases that do not need you, ``closed_by=agent|person|draw`` keeps
+         *     keeps open cases with an assigned or executing run (the Status column's
+         *     live states) that do not need you, ``closed_by=agent|person|draw`` keeps
          *     closed cases by who closed them (``draw`` is a sampled dismissal still on
          *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever. The strip follows
@@ -13962,6 +13964,11 @@ export interface components {
             sla_at_risk: number;
             /** Waiting */
             waiting: number;
+            /**
+             * Working
+             * @default 0
+             */
+            working: number;
         };
         /**
          * CaseReadersChange

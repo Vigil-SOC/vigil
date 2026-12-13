@@ -48,8 +48,9 @@ const OUTCOME_COLOR: Record<string, string> = {
 const OUTCOME_LINK: Record<string, [string, string]> = {
   resolved_auto: ['/cases?state=closed&closed_by=agent', 'Opens the cases closed without a person'],
   resolved_person: ['/cases?state=closed&closed_by=person', 'Opens the cases a person closed'],
-  working: ['/cases?working=1', 'Opens the open cases that do not need you'],
-  case_idle: ['/cases?working=1', 'Opens the open cases that do not need you'],
+  working: ['/cases?working=1', 'Opens the cases with a run assigned or executing'],
+  // no filter keeps just Idle cases: open the open list, where they read Idle in the Status column
+  case_idle: ['/cases', 'Opens the open cases, the idle ones among them'],
   needs_you: ['/cases?needs_you=1', 'Opens the cases that need you'],
   dismissed: ['/triage?state=dismissed', 'Opens the Triage queue at alerts dismissed as noise'],
   excluded: ['/triage?state=excluded', 'Opens the Triage queue at alerts naming an excluded IP'],
@@ -180,7 +181,7 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
   const all = data.range === 'all'
   const when = rangeWhen(data.range)
   // Cases always gets alerts_from, Last 24h included: without it Cases means any day. Triage keeps withRange.
-  const linkTo = (href: string) => (href.startsWith('/cases') ? `${href}&alerts_from=${range}` : withRange(href, range))
+  const linkTo = (href: string) => (href.startsWith('/cases') ? `${href}${href.includes('?') ? '&' : '?'}alerts_from=${range}` : withRange(href, range))
   const linkTitle = (href: string, text: string) =>
     href.startsWith('/cases') ? `${text}, holding alerts from ${all ? 'any day' : data.range === 'today' ? 'today (UTC)' : 'the last 24 hours'}.` : `${text}.`
 

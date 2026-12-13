@@ -82,22 +82,22 @@ const TIME_LEFT_TIP = {
 // what the status cards count (strip in core/storage/case_repository.py, read by get_cases in cases_router.py)
 const NEEDS_YOU_TIP = {
   source: 'Pending approvals and stopped hunts that wait on a person, matched to their cases.',
-  calculation: 'Open cases holding at least one of them.',
+  calculation: 'Open cases holding at least one of them. A case whose run awaits approval or is paused is also counted under Waiting.',
   limit: 'Counts cases on the teams in the team filter. Only the alerts-from filter narrows it further.',
 }
 const WAITING_TIP = {
   source: 'Open cases and the newest live run on each.',
-  calculation: 'Unowned cases with no assigned or executing run, plus cases whose live run is waiting for approval or paused.',
+  calculation: 'Unowned cases with no assigned or executing run, plus cases whose live run is waiting for approval or paused. Those last can also count under Needs you, so the cards need not add up to the open count.',
   limit: 'Closed cases are not counted. The team filter and the alerts-from filter narrow it.',
 }
 const WORKING_TIP = {
-  source: 'Open cases, by their state.',
-  calculation: 'Every open case minus the ones that need you.',
+  source: 'Open cases and the newest live run on each.',
+  calculation: 'Cases whose run is assigned or executing, as the Status column shows them, less the ones that need you.',
   limit: 'Counts cases on the teams in the team filter. Only the alerts-from filter narrows it further.',
 }
 const NEAR_SLA_TIP = {
   source: 'The latest SLA attached to each open case.',
-  calculation: 'Open cases past a due time, or with 75% or more of the response or resolution window used.',
+  calculation: 'Open cases past a due time, or with 75% or more of the response or resolution window used. These cases also count under the other cards.',
   limit: 'A paused SLA, or a case with no SLA, is not counted. The team filter and the alerts-from filter narrow it.',
 }
 const CLOSED_TODAY_TIP = {
@@ -123,6 +123,8 @@ const NEEDS_YOU = ':needs-you'
 const WORKING = ':working'
 const MINE = ':mine'
 const NEAR_SLA = ':near-sla'
+// at-risk and overdue cases both count
+const SLA_LABEL = 'Near or past SLA'
 const OTHER = ':other'
 const UNASSIGNED = ':unassigned'
 const OWNERS_FAILED = ':owners-failed'
@@ -425,7 +427,7 @@ function CasesTable({
   const stateOptions = [
     { value: '', label: 'All open', count: openCount },
     { value: NEEDS_YOU, label: 'Needs you', count: strip.needs_you, dot: TONE_DOT.needs },
-    { value: WORKING, label: 'Still working', count: Math.max(0, openCount - strip.needs_you), dot: 'var(--ac)' },
+    { value: WORKING, label: 'Still working', count: strip.working ?? 0, dot: 'var(--ac)' },
     ...stateKeys.map((key) => ({
       value: key,
       label: STATE_WORDS.find((o) => o.value === key)?.label ?? cap(key.replace(/_/g, ' ')),
@@ -440,8 +442,8 @@ function CasesTable({
   const ownerSel = ownerValue(owner, me)
   const assignedValue = filters.sla === 'risk' ? (ownerSel ? OTHER : NEAR_SLA) : ownerSel
   const assignedOptions = [
-    ...ownerOptions(owners, me, filters.assignee, [{ value: NEAR_SLA, label: 'Near SLA', count: strip.sla_at_risk }]),
-    ...(filters.sla === 'risk' && ownerSel ? [{ value: OTHER, label: `${ownerSel === MINE ? 'Assigned to me' : ownerLabel(owner)} · Near SLA` }] : []),
+    ...ownerOptions(owners, me, filters.assignee, [{ value: NEAR_SLA, label: SLA_LABEL, count: strip.sla_at_risk }]),
+    ...(filters.sla === 'risk' && ownerSel ? [{ value: OTHER, label: `${ownerSel === MINE ? 'Assigned to me' : ownerLabel(owner)} · ${SLA_LABEL}` }] : []),
   ]
   const noOwner = { assignee: '', unassigned: false }
   const pickAssigned = (v: string) => {
@@ -524,13 +526,13 @@ function CasesTable({
           <StatCard
             label="Still working"
             info={<InfoTip label="How still working is counted" {...WORKING_TIP} />}
-            value={Math.max(0, openCount - strip.needs_you).toLocaleString()}
+            value={(strip.working ?? 0).toLocaleString()}
             onClick={() => pickState(filters.working ? '' : WORKING)}
             pressed={filters.working}
           />
           <StatCard
-            label="Near SLA"
-            info={<InfoTip label="How near SLA is counted" {...NEAR_SLA_TIP} />}
+            label={SLA_LABEL}
+            info={<InfoTip label="How near or past SLA is counted" {...NEAR_SLA_TIP} />}
             value={strip.sla_at_risk.toLocaleString()}
             onClick={() => setFilters({ sla: filters.sla === 'risk' ? '' : 'risk', ...noOwner })}
             pressed={filters.sla === 'risk'}
