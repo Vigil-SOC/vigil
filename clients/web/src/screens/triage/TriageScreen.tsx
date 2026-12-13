@@ -9,6 +9,7 @@ import { useSourceBadge } from '../../shared/useSourceBadge'
 import { EmptyState, Select } from '../../shared/ui'
 import { StatCard, StatCards } from '../../shared/StatCard'
 import { utcClock } from '../../shared/utc'
+import { fmtPercent } from '../../shared/percent'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { parseSourceEvidence } from '../../data/sourceEvidence'
 import { SourceEvidenceSection } from '../dashboard/SourceEvidenceSection'
@@ -75,7 +76,23 @@ function fmtDuration(seconds: number): string {
 
 function fmtShare(share: number | null): string {
   if (share === null) return BLANK
-  return `${Math.round(share * 100)}%`
+  return fmtPercent(share)
+}
+
+// "987 of 988 in the last 24 hours", then what the 988 is: alerts, hunt or ask rows, and not-offered alerts left out
+function pickedSub(picked: TriagePayload['strip']['picked_up'], when: string): ReactNode {
+  if (picked.created_today === 0) return null
+  const other = picked.created_today - picked.alerts
+  const parts = [
+    other > 0 && `${picked.alerts.toLocaleString()} alerts + ${other.toLocaleString()} hunt or ask`,
+    picked.not_offered > 0 && `${picked.not_offered.toLocaleString()} not offered, left out`,
+  ].filter(Boolean)
+  return (
+    <>
+      {picked.launched_or_merged.toLocaleString()} of {picked.created_today.toLocaleString()}{other > 0 ? '' : ' alerts'}{when}
+      {parts.length > 0 && <span className="tq-pick-parts">{parts.join(' · ')}</span>}
+    </>
+  )
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -137,7 +154,7 @@ function Cards({ data, waitingOn, toggleWaiting }: { data: TriagePayload; waitin
         label="Picked up automatically"
         info={<InfoTip label="How picked up automatically is worked out" {...info.picked_up} />}
         value={<span className={picked.share === null ? 'unmeasured' : undefined}>{fmtShare(picked.share)}</span>}
-        sub={picked.created_today > 0 && `${picked.launched_or_merged.toLocaleString()} of ${picked.created_today.toLocaleString()}${when}`}
+        sub={pickedSub(picked, when)}
       />
       <StatCard
         label={data.range === 'today' ? 'Cases created today' : data.range === '24h' ? 'Cases created, last 24h' : 'Cases created'}
@@ -209,7 +226,11 @@ function Filters({
           <button type="button" onClick={clear}>Clear</button>
         </span>
       ) : data.matched > ROW_CAP ? (
-        <span className="filter-row-summary">Showing {ROW_CAP} of {data.matched.toLocaleString()}</span>
+        // the alert count apart, to read against Overview's alerts in; the rest are hunt or ask rows
+        <span className="filter-row-summary">
+          Showing {ROW_CAP} of {data.matched.toLocaleString()} ({(counts.kind.detection ?? 0).toLocaleString()} alerts
+          {data.matched > (counts.kind.detection ?? 0) && `, ${(data.matched - (counts.kind.detection ?? 0)).toLocaleString()} hunt or ask`})
+        </span>
       ) : null}
     </div>
   )

@@ -7528,6 +7528,11 @@
       font-weight: 650;
    }
 
+   .tq-pick-parts {
+      display: block;
+      color: var(--tx3);
+   }
+
    .tq-alert {
       display: -webkit-box;
       -webkit-line-clamp: 2;

@@ -96,6 +96,15 @@ def _waiting(live):
     return or_(and_(unowned, not_working), parked)
 
 
+def _working(live, needs_you_ids: Optional[set[str]]):
+    """Open cases an agent is working: the combined state (the Status column)
+    is assigned or executing, and the case does not need you."""
+    clauses = [Case.status != "closed", _combined_sql(live).in_(_AGENT_WORKING)]
+    if needs_you_ids:
+        clauses.append(Case.case_id.notin_(sorted(needs_you_ids)))
+    return and_(*clauses)
+
+
 def _assignee_clause(assignee: Filterable, unassigned: bool):
     """Exact owners, plus no owner (NULL or "") when ``unassigned``; None is no filter."""
     clauses = []
@@ -444,6 +453,7 @@ class CaseQueueStrip:
     agent_closure_share: float
     needs_you: int = 0
     waiting: int = 0
+    working: int = 0
 
 
 class CaseRepository:
@@ -766,7 +776,8 @@ class CaseRepository:
         set then returns no rows. ``workflow_ids`` keeps cases whose latest
         investigation ran one of those workflows (an empty set returns none).
 
-        ``working`` keeps open cases outside ``needs_you_ids``. ``closed_by``
+        ``working`` keeps open cases whose combined state is assigned or
+        executing, outside ``needs_you_ids``. ``closed_by``
         keeps closed cases: ``person`` is a person channel, ``agent`` is any
         other close, and ``draw`` is a sampled dismissal still on a channel
         that is not a person's. ``person_channels`` are the close channels
@@ -869,9 +880,7 @@ class CaseRepository:
             only_ids=(needs_you_ids or set()) if needs_you_only else None,
         )
         if working:
-            stmt = stmt.where(Case.status != "closed")
-            if needs_you_ids:
-                stmt = stmt.where(Case.case_id.notin_(sorted(needs_you_ids)))
+            stmt = stmt.where(_working(live, needs_you_ids))
         if closed_by:
             person = _closed_by_person_exists(person_channels)
             if closed_by == "person":
@@ -958,6 +967,7 @@ class CaseRepository:
         ``needs_you`` counts the open (not closed) cases in ``needs_you_ids``.
         ``waiting`` counts unowned open cases with no assigned or executing
         live run, plus open cases whose live run is waiting on a person.
+        ``working`` counts what the ``working`` queue filter keeps.
         ``alerts_span`` and ``team_ids``, when set, narrow every count here;
         ``None`` counts every case. The other queue filters are ignored.
 
@@ -1011,6 +1021,13 @@ class CaseRepository:
             .where(Case.status != "closed", _waiting(live), *narrowed)
         ).scalar_one()
 
+        working = self.session.execute(
+            select(func.count())
+            .select_from(Case)
+            .outerjoin(live, live.c.live_case_id == Case.case_id)
+            .where(_working(live, needs_you_ids), *narrowed)
+        ).scalar_one()
+
         start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         end = start + timedelta(days=1)
         today = (
@@ -1037,4 +1054,5 @@ class CaseRepository:
             agent_closure_share=share,
             needs_you=int(needs),
             waiting=int(waiting),
+            working=int(working),
         )

@@ -3174,6 +3174,10 @@ export interface TriagePayload {
       launched_or_merged: number
       created_today: number
       share: number | null
+      /** the denominator's alerts; the rest are schedule, ask and review rows */
+      alerts: number
+      /** alerts in range left out because triage did not offer them */
+      not_offered: number
     }
     /** alerts only, as Overview counts them */
     waiting: number
