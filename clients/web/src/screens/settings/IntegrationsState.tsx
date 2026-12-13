@@ -58,7 +58,8 @@ export function IntegrationsStateProvider({ children }: { children: ReactNode })
       }), loglm.status), kept.current),
     [phase, servers, statuses, enabled, errors, missingCredentials, setups, config, health.failed, health.sources, loglm.status],
   )
-  const attention = useMemo(() => rows.filter(needsAttention), [rows])
+  // only Connected rows, so the Need attention tile is one of the tiles Connected adds up from
+  const attention = useMemo(() => rows.filter((r) => r.connected && needsAttention(r)), [rows])
   const setLoglm = async (want: boolean): Promise<ToggleResult> => {
     // the save re-posts every saved row: never from a config not yet (or not) read
     if (int.phase !== 'ready') throw new Error('integration settings are not loaded')

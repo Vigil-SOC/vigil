@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { getAllIntegrations } from '../../config/integrations'
 import { CATALOG_TO_SOURCE } from '../../config/sourceBadges'
 import { InfoTip } from '../../shared/InfoTip'
@@ -144,6 +145,8 @@ function LastPoll({
   )
 }
 
+const INTEGRATIONS_TO = '/settings?section=integrations'
+
 export default function FederationSection({ notify }: SectionProps) {
   const { sources, globalEnabled, phase, error, reload, setGlobal, patchSource, pollNow } =
     useFederation()
@@ -278,13 +281,17 @@ export default function FederationSection({ notify }: SectionProps) {
                 )}
                 {sources.map((s) => {
                   const name = nameOf(s.source_id)
+                  // saved but its own switch is off: Integrations' word, not "never added"
+                  const off = !s.is_configured && Boolean(int.config.integrations[healthId(s.source_id)])
                   return (
                     <tr key={s.source_id}>
                       <td>
                         <div className="flex flex-col">
                           <span className="font-semibold">{name}</span>
                           <span className="text-xs text-tx-3">
-                            {s.is_configured ? s.source_id : 'Not configured: add the integration first'}
+                            {s.is_configured ? s.source_id : off ? (
+                              <>Switched off: <Link to={INTEGRATIONS_TO}>switch it on in Integrations</Link></>
+                            ) : 'Not configured: add the integration first'}
                           </span>
                         </div>
                       </td>
@@ -327,7 +334,7 @@ export default function FederationSection({ notify }: SectionProps) {
                           className="btn ghost"
                           disabled={!s.is_configured}
                           onClick={() => onPollNow(s.source_id)}
-                          title={s.is_configured ? 'Trigger an immediate poll' : 'Configure the integration first'}
+                          title={s.is_configured ? 'Trigger an immediate poll' : off ? 'Switched off: switch it on in Integrations first' : 'Configure the integration first'}
                         >
                           Poll now
                         </button>

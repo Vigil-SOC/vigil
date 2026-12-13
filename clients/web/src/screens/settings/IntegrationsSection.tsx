@@ -21,7 +21,7 @@ import {
   tabFromQuery,
   type IntegrationsTab,
 } from './integrationsData'
-import { factsPhrase, loglmReceiving, rowPhrase, type ServerRow } from './integrationHealth'
+import { attentionNote, factsPhrase, needsAttention, loglmReceiving, rowPhrase, tileState, type ServerRow, type TileState } from './integrationHealth'
 import { useIntegrationsState } from './IntegrationsState'
 import AddIntegrationTab from './AddIntegrationTab'
 import AuditFeedCard from './AuditFeedCard'
@@ -161,7 +161,12 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   const entries = useMemo(() => buildCatalog(catalog, rows, connectedIds), [catalog, rows, connectedIds])
   // a saved custom integration with no server is not available to add
   const available = entries.filter((e) => !e.connected && !e.notRunning).length
-  const healthy = connected.filter((r) => r.level === 'good').length
+  // each connected row counts in exactly one tile
+  const byState = useMemo(() => {
+    const n: Record<TileState, number> = { attention: 0, healthy: 0, off: 0, unconfirmed: 0 }
+    for (const r of connected) n[tileState(r)]++
+    return n
+  }, [connected])
 
   // gate M: MCP server on/off (agent tools)
   const onToggleMcp = async (name: string, want: boolean) => {
@@ -266,8 +271,10 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   const first = attention[0]
   const tiles: [string, number, string][] = [
     ['Connected', connected.length, 'var(--tx0)'],
-    ['Healthy', healthy, 'var(--good)'],
+    ['Healthy', byState.healthy, 'var(--good)'],
     ['Need attention', attention.length, attention.length ? 'var(--fair)' : 'var(--tx0)'],
+    ['Switched off', byState.off, 'var(--tx0)'],
+    ['Not yet confirmed', byState.unconfirmed, 'var(--tx0)'],
     ['Available to add', available, 'var(--tx0)'],
   ]
 
@@ -290,7 +297,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
             <div className="int-banner" role="status">
               <Icon name="alert" size={17} />
               <span className="int-banner-text">
-                <b>{displayName(first.name)} needs a fix.</b> {first.note}
+                <b>{displayName(first.name)} needs a fix.</b> {attentionNote(first)}
                 {attention.length > 1 && <span className="int-banner-more">{attention.length - 1} more need attention.</span>}
               </span>
               {canConfigure(first) && (
@@ -388,6 +395,8 @@ export default function IntegrationsSection({ notify }: SectionProps) {
               const phrase = rowPhrase(r)
               const facts = r.judgement?.state === 'switched_off' ? '' : factsPhrase(r.judgement?.record?.facts)
               const decl = managedBy.get(r.name)
+              // a refused fact Vigil needs is a fault on a Good row too
+              const fix = needsAttention(r)
               return (
               <tr key={r.name}>
                 <td>
@@ -424,7 +433,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
                   )}
                 </td>
                 <td className="col-low"><Clamp text={SERVER_DESCRIPTIONS.get(base(r.name)) || r.integration?.description || (r.judgement?.kind === 'mcp_source' ? 'Remote MCP source: see its card below.' : 'Custom MCP integration.')} /></td>
-                <td className={r.level === 'poor' ? 'int-note poor' : 'int-note'}><Clamp text={r.note} /></td>
+                <td className={fix ? 'int-note poor' : 'int-note'}><Clamp text={attentionNote(r)} /></td>
                 <td><RowToggle row={r} busy={busy} onMcp={onToggleMcp} onMaster={onToggleMaster} onIntegration={onToggleIntegration} onLoglm={onToggleLoglm} /></td>
                 <td className="col-act">
                   {r.setupAction === FETCH_RULES ? (
@@ -434,8 +443,8 @@ export default function IntegrationsSection({ notify }: SectionProps) {
                   ) : (
                     <div className="int-acts">
                       {canConfigure(r) && (
-                        <button className={`btn int-act${r.level === 'poor' ? ' primary' : ''}`} onClick={() => openWizard(r.integration!)}>
-                          {r.level === 'poor' ? 'Fix' : 'Configure'}
+                        <button className={`btn int-act${fix ? ' primary' : ''}`} onClick={() => openWizard(r.integration!)}>
+                          {fix ? 'Fix' : 'Configure'}
                         </button>
                       )}
                       {/* an instance, or a built-in with saved settings */}
