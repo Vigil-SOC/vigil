@@ -7,7 +7,7 @@ import { actsByDefault, agreementText, falseCloseText, uncheckedText, workflowTi
 import { AUTONOMY_CHANGED, notifyAutonomyChanged } from '../settings/useSettings'
 import { FilterChip } from '../../shared/FilterChip'
 import { InfoTip } from '../../shared/InfoTip'
-import { IN_FLIGHT, extendRun, useRunDetail, type Grant } from '../workflows/runRead'
+import { IN_FLIGHT, extendRun, useRunDetail, type Grant, type WfRunDetail } from '../workflows/runRead'
 import { KeepGoing, provenanceTag } from '../workflows/huntParts'
 import { LevelBadge, slaLevel, type Level } from '../../shared/LevelBadge'
 import { NotMeasured } from '../../shared/NotMeasured'
@@ -632,6 +632,13 @@ function ParkedFacts({ fold, onTab }: { fold: RunFold | null; onTab: (tab: Tab) 
 function KeepGoingRow({ runId }: { runId: string }) {
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null)
+  // Read once off the run: a run whose calls are not billed gets no dollar grant.
+  const [unbilled, setUnbilled] = useState(false)
+  useEffect(() => {
+    let live = true
+    workflowApi.getRun(runId).then((res) => live && setUnbilled((res.data as WfRunDetail)?.hunt?.unbilled === true)).catch(() => {})
+    return () => { live = false }
+  }, [runId])
   const [stopping, setStopping] = useState(false)
   const [reason, setReason] = useState('')
   const grant = (amount: Grant, label: string) => {
@@ -656,7 +663,7 @@ function KeepGoingRow({ runId }: { runId: string }) {
   return (
     <>
       <div className="needs-actions needs-keep-going">
-        <KeepGoing busy={busy} className="btn neutral" onGrant={grant} />
+        <KeepGoing busy={busy} unbilled={unbilled} className="btn neutral" onGrant={grant} />
         <button type="button" className="btn neutral" aria-expanded={stopping} disabled={busy} onClick={() => setStopping((open) => !open)}>
           Stop here
         </button>

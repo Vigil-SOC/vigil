@@ -5,7 +5,7 @@ import { Icon } from '../../shared/icons'
 import { TextInput } from '../../shared/ui'
 import { workflowApi } from '../../services/api'
 import { explanationColor, explanationWord, wordDisplay } from '../cases/caseFold'
-import { GRANTS, errMsg, type Grant, type HuntEvidence, type HuntGap, type HuntView } from './runRead'
+import { errMsg, grantsFor, type Grant, type HuntEvidence, type HuntGap, type HuntView } from './runRead'
 
 /** A gap the projection reports live. query_intent belongs to the dispatch, which
  *  the finalized report joins in and a live read cannot, so the summary carries it. */
@@ -133,11 +133,11 @@ export function OpenCheckpoint({ hunt }: { hunt: HuntView }) {
 
 /** Keep going, by a stated amount. The amount is the whole of the directive — an extend
  *  that grants nothing is refused now, so there is no press that quietly does nothing. */
-export function KeepGoing({ busy, onGrant, className = 'btn ghost' }: { busy: boolean; onGrant: (grant: Grant, label: string) => void; className?: string }) {
+export function KeepGoing({ busy, onGrant, unbilled = false, className = 'btn ghost' }: { busy: boolean; onGrant: (grant: Grant, label: string) => void; unbilled?: boolean; className?: string }) {
   return (
     <div className="flex gap-2 items-center flex-wrap" role="group" aria-label="Keep going">
       <span className="text-[11.5px] text-tx-3">Keep going:</span>
-      {GRANTS.map(([label, grant]) => (
+      {grantsFor(unbilled).map(([label, grant]) => (
         <button
           key={label}
           type="button"

@@ -128,7 +128,7 @@ function RunBody({ d, kind, live, caseId, reload }: { d: WfRunDetail; kind: RunK
       {d.status === 'paused' && !d.hunt?.open_checkpoint && <PendingApprovals runId={d.run_id} caseId={caseId} />}
       {!live && <Verdict d={d} />}
       {kind === 'hunt' && d.hunt && <Detections runId={d.run_id} hunt={d.hunt} concluded={!live} />}
-      {live && <div className="chat-run-steer"><Steer runId={d.run_id} hunt={kind === 'hunt'} onSteered={reload} /></div>}
+      {live && <div className="chat-run-steer"><Steer runId={d.run_id} hunt={kind === 'hunt'} unbilled={d.hunt?.unbilled === true} onSteered={reload} /></div>}
     </>
   )
 }
