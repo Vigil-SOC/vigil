@@ -237,9 +237,10 @@ def agent_ready() -> bool:
     return response.status_code == 200
 
 
-def quota_allows() -> bool:
+def quota_allows(limit: Optional[float] = None) -> bool:
     """No stored key means no reserve. A failed read, or a remainder under one
-    investigation, does not start a run."""
+    investigation, does not start a run. ``limit`` is the dollar figure the run
+    will carry when it is not the shipped investigation budget."""
     try:
         vk = read_vk()
     except Exception:
@@ -253,7 +254,9 @@ def quota_allows() -> bool:
     remainder = _remainder(quota)
     if remainder is None:
         return True
-    return remainder >= float(INVESTIGATE_BUDGETS["max_cost_usd"])
+    return remainder >= float(
+        INVESTIGATE_BUDGETS["max_cost_usd"] if limit is None else limit
+    )
 
 
 def pricing_refusal() -> Optional[str]:

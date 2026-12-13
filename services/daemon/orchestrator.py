@@ -98,6 +98,7 @@ from core.agents.projections import (
 from core.agents.queue import RUN_KINDS, build_start_job, enqueue_run
 from core.findings.exclusions import cached_active_ips, excluded_ips_of
 from core.memory.entity_keys import finding_entity_keys, normalise_keys, well_formed
+from core.reporting.kev_hunts import TRIGGER as KEV_TRIGGER
 from core.response.checkpoints import raise_for_checkpoint
 from core.storage.connection import get_db_manager
 from core.storage.models import (
@@ -541,7 +542,7 @@ def _start_principal(
         person_id = principal_id_for_username(username)
     if person_id or username:
         origin = "person"
-    elif trigger_type in ("schedule", "scheduled", "rollout"):
+    elif trigger_type in ("schedule", "scheduled", "rollout", KEV_TRIGGER):
         origin = "schedule"
     else:
         origin = "alert"
