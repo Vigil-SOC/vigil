@@ -1963,7 +1963,7 @@ export function RunDetail({ d, onSteered }: { d: WfRunDetail; onSteered: () => v
       {hunt ? <HuntTabs d={d} hunt={hunt} onReload={onSteered} /> : (
         <RunWithoutHunt d={d} inFlight={IN_FLIGHT.includes(d.status)} />
       )}
-      {IN_FLIGHT.includes(d.status) && <Steer runId={d.run_id} hunt={hunt !== null} onSteered={onSteered} />}
+      {IN_FLIGHT.includes(d.status) && <Steer runId={d.run_id} hunt={hunt !== null} unbilled={hunt?.unbilled === true} onSteered={onSteered} />}
     </div>
   )
 }
@@ -3664,7 +3664,7 @@ function ReportBody({ md }: { md: string }) {
 
 /** queued for the worker holding the ledger, so nothing here is instant — the
  *  panel re-reads rather than claiming the run obeyed */
-export function Steer({ runId, hunt, onSteered }: { runId: string; hunt: boolean; onSteered: () => void }) {
+export function Steer({ runId, hunt, unbilled = false, onSteered }: { runId: string; hunt: boolean; unbilled?: boolean; onSteered: () => void }) {
   const [note, setNote] = useState('')
   const [entity, setEntity] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
@@ -3683,7 +3683,7 @@ export function Steer({ runId, hunt, onSteered }: { runId: string; hunt: boolean
   return (
     <div className="modal-section">
       <h4>Steer</h4>
-      {hunt && <SteerExtend busy={busy !== null} note={note} send={send} />}
+      {hunt && <SteerExtend busy={busy !== null} unbilled={unbilled} note={note} send={send} />}
       <div className="flex gap-2 items-center flex-wrap">
         {hunt && (
           <button className="btn ghost" disabled={busy !== null} onClick={() => send('conclude', note.trim())}>
@@ -3708,15 +3708,16 @@ export function Steer({ runId, hunt, onSteered }: { runId: string; hunt: boolean
 
 /** Keep going on the run page: the shared control, sending the shared directive with the note typed below. */
 function SteerExtend({
-  busy, note, send,
+  busy, unbilled, note, send,
 }: {
   busy: boolean
+  unbilled: boolean
   note: string
   send: (kind: string, text: string, fields?: Record<string, unknown>) => void
 }) {
   return (
     <div className="mb-2">
-      <KeepGoing busy={busy} onGrant={(grant) => send('extend', note.trim(), { grant })} />
+      <KeepGoing busy={busy} unbilled={unbilled} onGrant={(grant) => send('extend', note.trim(), { grant })} />
     </div>
   )
 }

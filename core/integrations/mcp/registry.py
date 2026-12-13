@@ -5,7 +5,9 @@ Provides dynamic tool discovery so Claude can automatically use
 whatever MCP servers are currently active, without hardcoding.
 """
 
+import asyncio
 import logging
+import time
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -320,6 +322,110 @@ def deactivate(registry: MCPRegistry, server_name: str) -> None:
         logger.warning("Could not deactivate MCP server %s: %s", server_name, exc)
 
 
+# Lazy connect (#6110): a server connects on first use, but nothing uses a
+# capability that reads unbound, so an enabled source would never bind. Its tools
+# are learnt instead over a temporary connection that holds no session, so it
+# still starts on first use. All of it runs on the API's loop, where the client's
+# sessions live; a failure lands on last_errors as any connect's does and is
+# retried after LEARN_RETRY_S, not on every read.
+LEARN_TIMEOUT_S = 30.0
+LEARN_RETRY_S = 300.0
+LEARN_WAIT_S = 10.0  # how long a reader off the loop waits for the answer
+_learn_loop: Optional[asyncio.AbstractEventLoop] = None
+_learn_tried: Dict[str, float] = {}
+_learning: set = set()
+_learn_tasks: set = set()
+
+
+def _learnable(mcp_client) -> List[str]:
+    try:
+        enabled = mcp_client.mcp_service.get_all_enabled_states()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not read MCP enabled states: %s", exc)
+        return []
+    now = time.monotonic()
+    names = []
+    for name, on in enabled.items():
+        if (
+            not on
+            or name in _learning
+            or name in mcp_client.tools_cache
+            or name in mcp_client.persistent_sessions
+        ):
+            continue
+        tried = _learn_tried.get(name)
+        if tried is None and mcp_client.was_dialled(name):
+            _learn_tried[name] = tried = now  # another connect failed: back off
+        if tried is not None and now - tried < LEARN_RETRY_S:
+            continue
+        names.append(name)
+    return names
+
+
+async def learn_undialled(mcp_client) -> List[str]:
+    """Learn the tools of enabled servers nothing has dialled; their names."""
+    names = _learnable(mcp_client)
+    now = time.monotonic()
+    for name in names:
+        _learn_tried[name] = now
+        _learning.add(name)
+
+    async def learn(name: str) -> None:
+        try:
+            await asyncio.wait_for(
+                mcp_client.connect_to_server(name, persistent=False), LEARN_TIMEOUT_S
+            )
+        except asyncio.TimeoutError:
+            mcp_client.last_errors[name] = (
+                f"No answer listing tools within {LEARN_TIMEOUT_S:.0f}s"
+            )
+        except Exception as exc:  # noqa: BLE001 — connect records its own
+            logger.warning("Could not learn the tools of %s: %s", name, exc)
+        finally:
+            _learning.discard(name)
+
+    if names:
+        logger.info("Learning the tools of MCP server(s) not dialled: %s", names)
+        await asyncio.gather(*(learn(n) for n in names))
+    return names
+
+
+def _spawn(loop: asyncio.AbstractEventLoop, mcp_client) -> None:
+    task = loop.create_task(learn_undialled(mcp_client))
+    _learn_tasks.add(task)
+    task.add_done_callback(_learn_tasks.discard)
+
+
+def start_learning(mcp_client) -> None:
+    """At a lazy boot, on the API's loop: learn in the background, so startup
+    waits on no server and the first read already finds what binds."""
+    global _learn_loop
+    _learn_loop = asyncio.get_running_loop()
+    _spawn(_learn_loop, mcp_client)
+
+
+def kick_learning(mcp_client) -> None:
+    """Learn what is pending from a sync reader. On the loop it cannot wait, so
+    the next read binds; off it, it waits up to LEARN_WAIT_S."""
+    loop = _learn_loop
+    if loop is None or loop.is_closed() or eager_connect_enabled():
+        return
+    if not _learnable(mcp_client):
+        return
+    try:
+        running = asyncio.get_running_loop()
+    except RuntimeError:
+        running = None
+    if running is loop:
+        _spawn(loop, mcp_client)
+        return
+    future = asyncio.run_coroutine_threadsafe(learn_undialled(mcp_client), loop)
+    try:
+        future.result(LEARN_WAIT_S)
+    except Exception as exc:  # noqa: BLE001 — still learning; it binds next read
+        logger.debug("MCP tools not learnt in time: %s", exc)
+
+
 def refresh_from_client(registry: MCPRegistry) -> int:
     """Add servers that connected after startup from the client's ``tools_cache``.
 
@@ -327,8 +433,9 @@ def refresh_from_client(registry: MCPRegistry) -> int:
     tool cache), this reads the running client's ``tools_cache`` and current
     connection status so a server connected *after* startup — e.g. a reload
     or ``call_tool`` created a session — becomes usable on
-    the next turn without a restart. Cheap and idempotent; call it wherever a
-    turn assembles its tool list.
+    the next turn without a restart. With eager connect off it first learns the
+    tools of enabled servers nothing has dialled (``learn_undialled``). Cheap and
+    idempotent after that; call it wherever a turn assembles its tool list.
 
     Does not deactivate. Removal follows disable via ``deactivate``, not
     liveness: ``is_connected`` goes False on any failed call and stays there
@@ -341,12 +448,23 @@ def refresh_from_client(registry: MCPRegistry) -> int:
     if mcp_client is None:
         # No vendor client, but Vigil's own tools do not depend on one.
         return 1 if in_process.register(registry) else 0
-    tools_dict = getattr(mcp_client, "tools_cache", None) or {}
     try:
         connected = mcp_client.get_connection_status() or {}
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not read MCP connection status: %s", exc)
         connected = {}
+
+    # Lazy mode: an enabled server nothing dialled yet still binds what it answers.
+    kick_learning(mcp_client)
+    tools_dict = getattr(mcp_client, "tools_cache", None) or {}
+    lazy = not eager_connect_enabled()
+    try:
+        enabled: Optional[Dict[str, bool]] = (
+            mcp_client.mcp_service.get_all_enabled_states()
+        )
+    except Exception as exc:  # noqa: BLE001 — unknown: only live sessions bind
+        logger.warning("Could not read MCP enabled states: %s", exc)
+        enabled = None
 
     added = 0
 
@@ -359,7 +477,12 @@ def refresh_from_client(registry: MCPRegistry) -> int:
         added += 1
 
     for name, tools in tools_dict.items():
-        if connected and not connected.get(name, False):
+        # Disabled stays unbound; a server learnt but never dialled (no session
+        # to be down) binds, as one whose session is live does.
+        learnt = lazy and enabled is not None and not mcp_client.was_dialled(name)
+        if enabled is not None and not enabled.get(name, False):
+            continue
+        if connected and not connected.get(name, False) and not learnt:
             continue
         _register(registry, name, tools)
         added += 1

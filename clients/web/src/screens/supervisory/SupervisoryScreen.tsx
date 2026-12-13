@@ -7,7 +7,7 @@ import { LevelBadge } from '../../shared/LevelBadge'
 import { MeterBar } from '../../shared/MeterBar'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { EmptyState } from '../../shared/ui'
-import { utcClock } from '../../shared/utc'
+import { UtcTime } from '../../shared/UtcTime'
 import { FailuresPanel, HistoryPanel, LearnsPanel, SettingsPanel } from './SidePanels'
 import { HeldCard, SuggestionCard } from './SuggestionCard'
 import type { FunctionEvidence, HistoryEntry, Suggestion, SupervisorStatus } from './supervisoryTypes'
@@ -68,8 +68,8 @@ function StatusCard({ status, openMedic, refreshFailed, retry }: {
       </div>
       {status.last_check_at ? (
         <p>
-          Last check {utcClock(status.last_check_at)} ({ago(status.last_check_at)})
-          {status.next_check_at && <> · next {utcClock(status.next_check_at)}</>}
+          Last check <UtcTime at={status.last_check_at} utc /> ({ago(status.last_check_at)})
+          {status.next_check_at && <> · next <UtcTime at={status.next_check_at} utc /></>}
           {failed.length > 0 && <span className="spv-status-warn">{failedWords(failed)}</span>}
           {refreshFailed && <RefreshFailed retry={retry} />}
         </p>

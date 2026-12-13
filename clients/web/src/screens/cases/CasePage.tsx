@@ -1,5 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { utcClock, utcDay, utcDayClock } from '../../shared/utc'
+import { parseUtc, utcDay, utcDayClock, utcWhen } from '../../shared/utc'
+import { UtcTime } from '../../shared/UtcTime'
+import { spanText } from '../../shared/duration'
 import { Link } from 'react-router-dom'
 import { CopyButton } from '../../shared/CopyButton'
 import { analyticsApi, approvalsApi, auditApi, autonomyApi, casesApi, workflowApi, type CaseRecordRow, type Ceiling, type NeedsYouItem, type WorkflowAgreement } from '../../services/api'
@@ -7,7 +9,7 @@ import { actsByDefault, agreementText, falseCloseText, uncheckedText, workflowTi
 import { AUTONOMY_CHANGED, notifyAutonomyChanged } from '../settings/useSettings'
 import { FilterChip } from '../../shared/FilterChip'
 import { InfoTip } from '../../shared/InfoTip'
-import { IN_FLIGHT, extendRun, useRunDetail, type Grant } from '../workflows/runRead'
+import { IN_FLIGHT, extendRun, useRunDetail, type Grant, type WfRunDetail } from '../workflows/runRead'
 import { KeepGoing, provenanceTag } from '../workflows/huntParts'
 import { LevelBadge, slaLevel, type Level } from '../../shared/LevelBadge'
 import { NotMeasured } from '../../shared/NotMeasured'
@@ -162,18 +164,12 @@ function TrustStrip({ row, ceiling, workflowId }: { row: WorkflowAgreement | und
   )
 }
 
-function clock(value: string | null | undefined): string {
-  return utcClock(value) ?? '—'
-}
-
 const decisionFailText = (error: unknown) => errorDetail(error, 'Could not update that decision')
 
-/** How long a decision has waited: "4 min", "7 h", "3 d". Empty when the stamp doesn't parse. */
+/** How long a decision has waited: "4 min 12 s", "7 h 5 min", "3 d 2 h". Empty when the stamp doesn't parse. */
 function waiting(since: string): string {
-  const ms = Date.now() - new Date(since).getTime()
-  if (Number.isNaN(ms)) return ''
-  const min = Math.max(0, Math.round(ms / 60_000))
-  return min < 60 ? `${min} min` : min < 48 * 60 ? `${Math.round(min / 60)} h` : `${Math.round(min / 1440)} d`
+  const t = parseUtc(since)
+  return t ? spanText(Math.round((Date.now() - t.getTime()) / 1000)) : ''
 }
 
 /** The rows a note cites, in words while the row is shut and as chips that open them once it is opened (#2459). */
@@ -632,6 +628,13 @@ function ParkedFacts({ fold, onTab }: { fold: RunFold | null; onTab: (tab: Tab) 
 function KeepGoingRow({ runId }: { runId: string }) {
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null)
+  // Read once off the run: a run whose calls are not billed gets no dollar grant.
+  const [unbilled, setUnbilled] = useState(false)
+  useEffect(() => {
+    let live = true
+    workflowApi.getRun(runId).then((res) => live && setUnbilled((res.data as WfRunDetail)?.hunt?.unbilled === true)).catch(() => {})
+    return () => { live = false }
+  }, [runId])
   const [stopping, setStopping] = useState(false)
   const [reason, setReason] = useState('')
   const grant = (amount: Grant, label: string) => {
@@ -656,7 +659,7 @@ function KeepGoingRow({ runId }: { runId: string }) {
   return (
     <>
       <div className="needs-actions needs-keep-going">
-        <KeepGoing busy={busy} className="btn neutral" onGrant={grant} />
+        <KeepGoing busy={busy} unbilled={unbilled} className="btn neutral" onGrant={grant} />
         <button type="button" className="btn neutral" aria-expanded={stopping} disabled={busy} onClick={() => setStopping((open) => !open)}>
           Stop here
         </button>
@@ -1042,7 +1045,7 @@ function WatchLink({ runId }: { runId: string | null }) {
 /** Now · step N: the latest move, who has it, with which tool, since when. */
 function NowCard({ fold, phase, watch }: { fold: RunFold | null; phase: Phase; watch: ReactNode }) {
   const move = fold?.moves[0]
-  const meta = fold ? [fold.worker, moveTool(fold, move), `since ${clock(move?.at)}`].filter(Boolean).join(' · ') : ''
+  const meta = fold ? [fold.worker, moveTool(fold, move), `since ${utcWhen(move?.at)?.concat(' UTC') ?? '—'}`].filter(Boolean).join(' · ') : ''
   return (
     <section className="case-now" aria-label="Now">
       <div className="now-head">
@@ -1171,7 +1174,7 @@ function AgentsTable({ fold, row, phase }: { fold: RunFold | null; row: RunMeta 
   const rows = inFlight ? agentRows(fold) : []
   return (
     <section className="case-agents" aria-label="Agents on this case">
-      <h3>Agents on this case, right now</h3>
+      <h3>Agents on this case, right now <span className="case-utc">· times in UTC</span></h3>
       {phase === 'loading' && <p className="muted">Loading the run…</p>}
       {phase === 'error' && <p className="muted">The run could not be read.</p>}
       {phase === 'ready' && rows.length === 0 && <p className="muted">{inFlight ? 'No agent has acted yet.' : 'No live investigation.'}</p>}
@@ -1182,7 +1185,7 @@ function AgentsTable({ fold, row, phase }: { fold: RunFold | null; row: RunMeta 
               <span className="agent-who" role="cell" title={row.who}>{row.who}</span>
               <span className="agent-doing" role="cell" title={row.doing}>{row.doing || '—'}</span>
               <span className="agent-tool" role="cell" title={row.tool}>{row.tool || '—'}</span>
-              <span className="agent-since" role="cell">{clock(row.at)}</span>
+              <span className="agent-since" role="cell"><UtcTime at={row.at} /></span>
               {/* The agent holding the latest move is working; the others are between moves. */}
               <span className={`agent-state${i === 0 ? ' live' : ''}`} role="cell"><span className="state-dot" aria-hidden="true" />{i === 0 ? 'Working' : 'Idle'}</span>
             </div>
@@ -2274,6 +2277,7 @@ export function CasePage({
                   />
                 </div>
                 <div className="rec-actions">
+                  <span className="case-utc">Times in UTC</span>
                   <span className="rec-status" role="status" aria-live="polite">
                     {recStatus && (
                       <>
@@ -2324,7 +2328,7 @@ export function CasePage({
                     const runLabel = row.run_id ? runLabels[row.run_id] || row.run_id.slice(0, 8) : null
                     return (
                       <div key={row.id} className="rec-row">
-                        <span className="rec-time" title={when(row.at)}>{clock(row.at)}</span>
+                        <UtcTime className="rec-time" at={row.at} />
                         <span className={`rec-type ${type}`}>{type[0].toUpperCase() + type.slice(1)}</span>
                         <span className="rec-text" title={row.text}>
                           {runLabel && <span className="rec-run">{runLabel}</span>}

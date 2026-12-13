@@ -24,7 +24,7 @@ The console's design system: vocabulary, the visual system, layout rules and the
 | Ask Vigil | Chat, Copilot, Assistant | The composer. On a case: Ask / Tell / Do. Off a case: private to the user. |
 | Agents & workflows | Automations, Playbooks | Nav label. |
 
-Time is UTC, 24-hour, "14:22". Durations "4 min 12 s", "7 h left". Money "$0.42". Percentages "96%".
+Time is UTC, 24-hour, "14:22", labelled "UTC" once per column or list (in its heading, or after the time in a sentence), with the date when it is not today ("12 Dec 22:56"); hover gives the local time (`shared/UtcTime`). Durations "4 min 12 s", "7 h left" below 48 h, and "6 d 0 h" from 48 h (`shared/duration.ts` `spanText`). Money "$0.42". Percentages "96%".
 
 ## 6. Visual system
 

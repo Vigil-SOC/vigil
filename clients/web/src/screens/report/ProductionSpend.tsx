@@ -1,5 +1,6 @@
 import { InfoTip } from '../../shared/InfoTip'
 import { reportStamp } from './stamp'
+import { spanText } from '../../shared/duration'
 
 type Kind = 'investigation' | 'hunt' | 'chat'
 type RateKind = 'measured' | 'estimated'
@@ -104,15 +105,6 @@ function kindWord(kind: RateKind): string {
   }
 }
 
-function duration(ms: number): string {
-  const total = Math.max(0, Math.round(ms / 1000))
-  const hours = Math.floor(total / 3600)
-  const minutes = Math.floor((total % 3600) / 60)
-  const seconds = total % 60
-  if (hours > 0) return `${hours} h ${minutes} min`
-  if (minutes > 0) return seconds > 0 ? `${minutes} min ${seconds} s` : `${minutes} min`
-  return `${seconds} s`
-}
 
 function windowText(start: string, end: string, length: string): string {
   if (!start || !end) return 'window not recorded'
@@ -152,7 +144,7 @@ function tokens(run: SpendRun): string {
 
 function wallLine(kind: Kind, wall: number | null): string {
   if (kind === 'chat' || wall == null) return 'Wall time not recorded.'
-  return `Wall time ${duration(wall)}.`
+  return `Wall time ${spanText(wall / 1000)}.`
 }
 
 function kindOf(value: unknown): Kind | null {
@@ -331,7 +323,7 @@ function Figures({ body }: { body: Record<string, unknown> }) {
       )}
       {priced.length > 0 && (
         <p>
-          Wall time: {wallMs == null || wallRecorded === 0 ? 'not recorded' : `${duration(wallMs)} on ${noun(wallRecorded ?? 0, 'run', 'runs')}`}.
+          Wall time: {wallMs == null || wallRecorded === 0 ? 'not recorded' : `${spanText(wallMs / 1000)} on ${noun(wallRecorded ?? 0, 'run', 'runs')}`}.
           {wallMs != null && wallMissing != null && wallMissing > 0 ? ` ${noun(wallMissing, 'run', 'runs')} not recorded.` : ''} Measured. {definition(body, 'wall', 'wall time on wholly priced runs')}. Window {window}.
         </p>
       )}

@@ -1,6 +1,6 @@
 import type { Schema } from '../../services/apiTypes'
 import { InfoTip } from '../../shared/InfoTip'
-import { reportStamp } from './stamp'
+import { reportStamp, windowLength } from './stamp'
 
 type ProductionReport = Schema<'ProductionReport'>
 type Kind = 'measured' | 'estimated'
@@ -63,17 +63,6 @@ export function share(figure: Figure): string {
 function windowOf(start: string, end: string): string {
   if (!start || !end) return 'window not recorded'
   return `${reportStamp(start)} to ${reportStamp(end)}`
-}
-
-function windowLength(start: string, end: string): string {
-  const ms = Date.parse(end) - Date.parse(start)
-  if (!Number.isFinite(ms) || ms < 0) return 'window'
-  const totalMinutes = Math.round(ms / 60000)
-  const hours = Math.floor(totalMinutes / 60)
-  const minutes = totalMinutes % 60
-  if (hours > 0 && minutes === 0) return hours === 1 ? '1 hour' : `${hours} hours`
-  if (hours > 0) return `${hours} h ${minutes} min`
-  return minutes === 1 ? '1 min' : `${minutes} min`
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
