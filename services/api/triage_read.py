@@ -51,6 +51,7 @@ from core.storage.models import (
     Finding,
     IntakeTrigger,
     Investigation,
+    User,
     WorkflowRun,
 )
 from core.storage.shared_ioc_repository import CaseMatch
@@ -544,7 +545,21 @@ def _load(
                 "description": finding.description,
                 "ai_enrichment": finding.ai_enrichment,
                 "created_at": finding.created_at,
+                "rescued_at": finding.rescued_at,
+                "rescued_by": finding.rescued_by,
+                "rescue_reason": finding.rescue_reason,
             }
+    # A rescue names who by username, as the audit trail does.
+    rescuers = {f["rescued_by"] for f in findings.values() if f["rescued_by"]}
+    if rescuers:
+        names = dict(
+            session.query(User.user_id, User.username).filter(
+                User.user_id.in_(rescuers)
+            )
+        )
+        for f in findings.values():
+            if f["rescued_by"]:
+                f["rescued_by"] = names.get(f["rescued_by"], f["rescued_by"])
     # The case Overview counts an on-case alert under, for a row with no door of its own.
     linked = {
         finding_id: case.case_id
@@ -783,6 +798,17 @@ def _triage(finding: Optional[dict]) -> dict:
 _TI_OUTCOMES = ("hit", "no_hit", "nothing_to_check", "could_not_check")
 
 
+def _rescue(finding: Optional[dict]) -> Optional[dict]:
+    """A person's word that triage was wrong and the alert is real, or None."""
+    if not finding or not finding.get("rescued_at"):
+        return None
+    return {
+        "by": finding.get("rescued_by"),
+        "at": _iso(finding["rescued_at"]),
+        "reason": finding.get("rescue_reason"),
+    }
+
+
 def _threat_intel_check(finding: Optional[dict]) -> Optional[dict]:
     """The daemon's threat-intel outcome as stored; None when none was recorded."""
     enrichment = ((finding or {}).get("ai_enrichment") or {}).get("enrichment")
@@ -855,6 +881,7 @@ def _present(
         "title": finding.get("title") if finding else None,
         "description": finding.get("description") if finding else None,
         "triage": _triage(finding) if kind == "detection" else None,
+        "rescue": _rescue(finding) if kind == "detection" else None,
         "threat_intel_check": (
             _threat_intel_check(finding) if kind == "detection" else None
         ),

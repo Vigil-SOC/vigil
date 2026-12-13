@@ -224,6 +224,13 @@ export const findingsApi = {
   clearNoise: (id: string) =>
     api.delete(`/findings/${encodeURIComponent(id)}/noise`),
 
+  /** Triage's verdict was wrong: the alert is real. Clears any noise mark and queues it for investigation. */
+  rescue: (id: string, reason: string) =>
+    api.post<operations['post_api_findings_finding_id_rescue']['responses'][200]['content']['application/json']>(
+      `/findings/${encodeURIComponent(id)}/rescue`,
+      { reason },
+    ),
+
   launchIntake: (id: string) =>
     api.post<{ queued: boolean; already_queued: boolean; trigger_id?: number | null }>(
       `/findings/${encodeURIComponent(id)}/intake`,
@@ -3120,6 +3127,8 @@ export interface TriageRow {
   triage: TriageVerdict | null
   /** What the threat-intel feed said at enrichment; null when no outcome was recorded. */
   threat_intel_check: ThreatIntelCheck | null
+  /** A person's word that triage was wrong and the alert is real; null when none stands. */
+  rescue: { by: string | null; at: string; reason: string | null } | null
   finding_id: string | null
   created_at: string | null
   decided_at: string | null

@@ -960,6 +960,7 @@ _USERNAME_COLUMNS = (
     ("ip_exclusions", "created_by"),
     ("ip_exclusions", "removed_by"),
     ("findings", "noise_marked_by"),
+    ("findings", "rescued_by"),
     ("detection_proposals", "created_by"),
     ("detection_proposal_events", "actor"),
     ("detection_rules", "linked_by"),

@@ -241,6 +241,10 @@ def _noise_clear(p: Mapping[str, Any]) -> str:
     return f"Cleared the noise mark on {p.get('finding_id') or 'an alert'}"
 
 
+def _rescue(p: Mapping[str, Any]) -> str:
+    return f"Marked {p.get('finding_id') or 'an alert'} as real and sent it to investigation"
+
+
 def _import(verb: str) -> Callable[[Mapping[str, Any]], str]:
     return lambda p: (
         f"{verb} history {p['import_id']}" if p.get("import_id") else f"{verb} history"
@@ -676,6 +680,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     + (f" of {_word(p['action_type'])}" if p.get("action_type") else ""),
     trail.ACTION_FINDING_NOISE_MARK: _noise_mark,
     trail.ACTION_FINDING_NOISE_CLEAR: _noise_clear,
+    trail.ACTION_FINDING_RESCUE: _rescue,
     # The site proposal (core/site_proposal.py)
     "site.proposal.save": "Saved a site proposal",
     "site.proposal.discard": "Discarded a site proposal",

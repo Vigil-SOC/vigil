@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints
 
 from core.audit import trail
 from core.auth.permissions import permission_gate
@@ -49,6 +49,20 @@ class NoiseMarkResponse(BaseModel):
     noise_marked_by_kind: Optional[str] = None
     noise_reason: Optional[str] = None
     noise_cause: Optional[str] = None
+
+
+class RescueRequest(BaseModel):
+    # Required: a rescue says why triage's verdict was wrong.
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class RescueResponse(BaseModel):
+    finding_id: str
+    rescued_at: datetime
+    rescued_by: str
+    rescue_reason: str
+    # False when the finding already had a queued intake row.
+    queued: bool
 
 
 class IntakeLaunchResponse(BaseModel):
@@ -112,6 +126,10 @@ def mark_finding_noise(
     finding.noise_marked_by_kind = ClosedByKind.ANALYST.value
     finding.noise_reason = reason or None
     finding.noise_cause = body.noise_cause.value if body and body.noise_cause else None
+    # A person's later word replaces an earlier rescue.
+    finding.rescued_at = None
+    finding.rescued_by = None
+    finding.rescue_reason = None
     case_trail.append_or_legacy(
         session,
         action=trail.ACTION_FINDING_NOISE_MARK,
@@ -157,6 +175,61 @@ def clear_finding_noise(
     finding.noise_reason = None
     finding.noise_cause = None
     return NoiseMarkResponse(finding_id=finding.finding_id)
+
+
+@router.post(
+    "/{finding_id}/rescue",
+    response_model=RescueResponse,
+    dependencies=_FINDINGS_WRITE,
+)
+def rescue_finding(
+    finding_id: str,
+    body: RescueRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    session: UnitOfWorkSession,
+):
+    """Say triage's verdict was wrong: the alert is real. Clears any noise mark,
+    records who and why, and queues the finding for investigation, in one transaction.
+    """
+    finding = _finding_or_404(session, finding_id)
+    if finding.noise_marked_at is not None:
+        case_trail.append_or_legacy(
+            session,
+            action=trail.ACTION_FINDING_NOISE_CLEAR,
+            signed_in=current_user.username,
+            case_id=None,
+            ids=lambda: {"finding_id": finding_id},
+        )
+    finding.noise_marked_at = None
+    finding.noise_marked_by = None
+    finding.noise_marked_by_kind = None
+    finding.noise_reason = None
+    finding.noise_cause = None
+    finding.rescued_at = utcnow()
+    finding.rescued_by = current_user.user_id
+    finding.rescue_reason = body.reason
+    case_trail.append_or_legacy(
+        session,
+        action=trail.ACTION_FINDING_RESCUE,
+        signed_in=current_user.username,
+        case_id=None,
+        operator_text=body.reason,
+        ids=lambda: {"finding_id": finding_id},
+    )
+    # None means a queued row already exists; the mark still stands.
+    trigger_id = insert_intake_trigger(
+        kind="detection",
+        finding_id=finding.finding_id,
+        priority=intake_severity_band("detection", finding_severity=finding.severity),
+        session=session,
+    )
+    return RescueResponse(
+        finding_id=finding.finding_id,
+        rescued_at=finding.rescued_at,
+        rescued_by=finding.rescued_by,
+        rescue_reason=finding.rescue_reason,
+        queued=trigger_id is not None,
+    )
 
 
 @router.post(
