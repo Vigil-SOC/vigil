@@ -271,8 +271,34 @@ export function withLoglm(rows: ServerRow[], s: LoglmStatus | null): ServerRow[]
   })
 }
 
-/** The one definition of "Need attention": Poor. */
-export const needsAttention = (r: ServerRow) => r.level === 'poor'
+/** Facts a source refused that Vigil reads: OpenCTI's newest intelligence and backlog. Its version is not needed. */
+const NEEDED_FACTS = new Set(['newest_intel', 'backlog'])
+
+/** Reasons for refused facts Vigil needs; none while the row is switched off (its facts are not shown then). */
+export function missingNeeded(r: ServerRow): string[] {
+  if (r.judgement?.state === 'switched_off') return []
+  return (r.judgement?.record?.facts?.missing ?? []).filter((m) => NEEDED_FACTS.has(m.fact)).map((m) => m.reason)
+}
+
+/** The one definition of "Need attention": Poor, or a refused fact Vigil needs. */
+export const needsAttention = (r: ServerRow) => r.level === 'poor' || missingNeeded(r).length > 0
+
+/** A row's note, with the reasons of refused facts Vigil needs: the banner's and the Note cell's text. */
+export function attentionNote(r: ServerRow): string {
+  const why = missingNeeded(r).map((m) => m.charAt(0).toUpperCase() + m.slice(1))
+  // a Poor row leads with its fault; otherwise the refused facts are what put it in Need attention
+  return (r.level === 'poor' ? [r.note, ...why] : [...why, r.note]).filter(Boolean).join(' — ')
+}
+
+export type TileState = 'attention' | 'healthy' | 'off' | 'unconfirmed'
+
+/** The one tile a connected row counts in, so the tiles add up to Connected. */
+export function tileState(r: ServerRow): TileState {
+  if (needsAttention(r)) return 'attention'
+  if (r.level === 'good') return 'healthy'
+  if (r.judgement?.state === 'switched_off' || r.word === 'Off') return 'off'
+  return 'unconfirmed'
+}
 
 /** The federation poll counts of the current hour, e.g. "40 returned · 10 stored · …"; null when none are current.
  * Each count keeps its label on one line, so the text wraps only between counts. */

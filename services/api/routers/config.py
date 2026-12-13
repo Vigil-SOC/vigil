@@ -865,7 +865,9 @@ def build_setup_steps(
         _step(
             "connect_tools",
             "Connect more tools",
-            f"{connected} of {descriptor_count} integrations connected",
+            # saved configs, not Settings' Connected (which also counts tool servers and LogLM): say so
+            f"{connected} of {descriptor_count} integrations "
+            f"{'has' if connected == 1 else 'have'} saved settings",
             tools_done,
             integrations_href,
         ),
