@@ -339,6 +339,8 @@ export interface HuntView {
   /** Capped by the projection; evidence_count stays the untruncated total. */
   evidence?: HuntEvidence[]
   cost_usd?: number
+  /** Every model call so far was not billed (pricing source "zero"); absent on older agents. */
+  unbilled?: boolean
   /** What this run was granted, extensions included — not the shipped default. */
   budgets?: HuntBudgets
   /** Wall time used against max_wall_ms as the agent counts it, waits on a person left out.
@@ -622,6 +624,9 @@ export const GRANTS: [string, Grant][] = [
   ['+$5', { iterations: 0, cost_usd: 5, wall_ms: 0 }],
   ['+30 min', { iterations: 0, cost_usd: 0, wall_ms: 30 * 60_000 }],
 ]
+
+/** The grants worth offering: a run whose calls are not billed is never stopped by dollars. */
+export const grantsFor = (unbilled: boolean) => (unbilled ? GRANTS.filter(([, grant]) => grant.cost_usd === 0) : GRANTS)
 
 /** The one extend directive a parked hunt takes, from the run page or its case. */
 export const extendRun = (runId: string, note: string, grant: Grant) => workflowApi.steer(runId, 'extend', note, { grant })

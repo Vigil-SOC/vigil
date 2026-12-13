@@ -121,8 +121,9 @@ def _tool_catalogue(registry: Optional["MCPRegistry"]) -> Dict[str, Dict[str, An
     # reports it as a blind spot rather than holding a tool that always fails.
     if shell_address() == (None, None):
         catalogue.pop("read_case_shell", None)
-    # The integrations this deployment carries, as tools with the same shape. A
-    # server that is not connected reports nothing, so it binds nothing.
+    # The integrations this deployment carries, as tools with the same shape. An
+    # enabled server binds once its tools are known (live, or learnt on first read
+    # under lazy connect); a disabled one binds nothing.
     for tool in _mcp_catalogue(registry):
         catalogue.setdefault(tool["name"], tool)
     return catalogue

@@ -86,6 +86,14 @@ export function costOf(events: readonly { kind: string; seq?: number; payload: u
   }, 0);
 }
 
+// True when the run made model calls and every one was "zero": a self-hosted provider
+// or a zero pricing override, so no dollar figure or dollar grant means anything for it.
+// "unknown" (not priced) is not unbilled, and a run with no calls yet is not either.
+export function unbilledOf(events: readonly { kind: string; payload: unknown }[]): boolean {
+  const spends = events.filter((event) => event.kind === "spend");
+  return spends.length > 0 && spends.every((event) => (event.payload as SpendPayload | null)?.pricing_source === "zero");
+}
+
 // One run's spend events, for every run kind. Null when the run journaled none:
 // that is not a priced zero. A call nobody could price is counted and adds nothing.
 // Token totals sum each event's TokenCounts. A missing field is zero.

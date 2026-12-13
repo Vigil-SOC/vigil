@@ -948,9 +948,9 @@
 
 /* Fixed tracks plus their gaps and padding; the action column keeps --col-main-min. */
 .case-page .agent-row {
-  --agent-tracks: 526px;
+  --agent-tracks: 554px;
   display: grid;
-  grid-template-columns: 140px minmax(0, 1fr) 150px 64px 100px;
+  grid-template-columns: 140px minmax(0, 1fr) 150px 92px 100px;
   min-width: calc(var(--agent-tracks) + var(--col-main-min, 200px));
   gap: 12px;
   align-items: center;
@@ -1279,6 +1279,9 @@
 
 .case-page .rec-status:empty { display: none; }
 
+/* Says once that the clock times below are UTC (DESIGN §2). */
+.case-page .case-utc { color: var(--tx3); font-size: 12px; font-weight: 400; white-space: nowrap; }
+
 .case-page .rec-btn {
   display: inline-flex;
   align-items: center;
@@ -1310,7 +1313,7 @@
 
 .case-page .rec-row {
   display: grid;
-  grid-template-columns: 48px 72px minmax(0, 1fr) auto;
+  grid-template-columns: 92px 72px minmax(0, 1fr) auto;
   gap: 12px;
   align-items: center;
   padding: 9px 12px;
@@ -2174,6 +2177,9 @@
   .case-page .detail-head { padding: 14px 16px 0; }
   .case-page .case-stage { flex-direction: column; overflow-y: auto; }
   .case-side { flex: none; width: auto; border-left: 0; border-top: 1px solid var(--ln0); overflow: visible; padding: 16px; }
+  /* Record rows: time, type and Why? on one line, the text under them */
+  .case-page .rec-text { grid-column: 1 / -1; grid-row: 2; }
+  .case-page .rec-why { grid-column: 4; grid-row: 1; }
 }
 
 /* Task rows: the assignee picker, compact, beside the due date. */

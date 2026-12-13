@@ -18,6 +18,7 @@ import {
 import type { IconName } from '../shared/icons'
 import { techniqueTactic } from './mitre'
 import type { TerminalState } from '../shared/findingState'
+import { spanText } from '../shared/duration'
 
 const DASH = '—'
 
@@ -138,7 +139,7 @@ function formatSpan(seconds?: number | null): string {
   const sign = seconds < 0 ? '-' : ''
   const sec = Math.abs(seconds)
   if (sec < 3600) return `${sign}${Math.round(sec / 60)}m`
-  if (sec < 86400) return `${sign}${Math.round(sec / 3600)}h`
+  if (sec < 48 * 3600) return `${sign}${Math.round(sec / 3600)}h`
   return `${sign}${Math.round(sec / 86400)}d`
 }
 
@@ -159,10 +160,7 @@ function slaText(seconds?: number | null, health?: string | null): string {
 function timeLeftText(seconds?: number | null, paused?: boolean | null): string {
   if (paused) return 'Timer paused'
   if (seconds == null || Number.isNaN(seconds)) return DASH
-  const mins = Math.round(Math.abs(seconds) / 60)
-  const h = Math.floor(mins / 60)
-  const m = mins % 60
-  const span = h ? (m ? `${h} h ${m} min` : `${h} h`) : `${m} min`
+  const span = spanText(Math.abs(seconds))
   return seconds < 0 ? `${span} overdue` : `${span} left`
 }
 

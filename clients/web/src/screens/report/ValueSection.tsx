@@ -2,6 +2,7 @@ import { InfoTip } from '../../shared/InfoTip'
 import { figureOf, share, type Figure } from './ProductionFigures'
 import { PoolRow, poolOf, sinceLine, sinceOf, type Pool } from './PairingSection'
 import { reportStamp } from './stamp'
+import { spanText } from '../../shared/duration'
 
 type LeftOut = { key: string; label: string; count: number; definition: string }
 type TakenOff = {
@@ -85,15 +86,6 @@ function money(value: number): string {
   return `$${value.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')}`
 }
 
-function duration(ms: number): string {
-  const total = Math.max(0, Math.round(ms / 1000))
-  const hours = Math.floor(total / 3600)
-  const minutes = Math.floor((total % 3600) / 60)
-  const seconds = total % 60
-  if (hours > 0) return `${hours} h ${minutes} min`
-  if (minutes > 0) return seconds > 0 ? `${minutes} min ${seconds} s` : `${minutes} min`
-  return `${seconds} s`
-}
 
 function takenOffOf(value: unknown): TakenOff | null {
   if (!isRecord(value)) return null
@@ -291,7 +283,7 @@ function CostBlock({ body }: { body: Cost }) {
           <div className="d1-row">
             <p>
               Per alert: {perAlert(body.runs, body.alerts)} runs, {perAlert(body.calls, body.alerts)} calls
-              {body.wallMs != null ? `, ${duration(body.wallMs / body.alerts)} of run time` : ', run time not recorded'}.
+              {body.wallMs != null ? `, ${spanText(body.wallMs / body.alerts / 1000)} of run time` : ', run time not recorded'}.
               Measured.
             </p>
             <p>Money: {dollars}. Measured.</p>

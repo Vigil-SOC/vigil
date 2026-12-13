@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import { stopCauseOf } from '../../shared/stopCause'
 import { StopLine } from '../../shared/StopLine'
-import { utcClock as hhmm } from '../../shared/utc'
+import { utcWhen } from '../../shared/utc'
 import {
   IN_FLIGHT, moveWord, useInvestigateReplay,
   type HuntView, type InvestigateDecisionView, type RootCauseBudgets, type RootCauseEntry, type WfRunDetail,
@@ -159,7 +159,8 @@ function Replay({ runId, steps, total, live, halt, note, panels, unit = 'Step' }
     setPlaying(true)
   }
   const step = steps[at]
-  const time = hhmm(step.at)
+  const stepAt = utcWhen(step.at)
+  const time = stepAt && `${stepAt} UTC`
   const finished = at >= last && !playing
   const stopped = halt !== null && at === last
   const clock = stopped ? HALT_CLOCK[halt.kind] : live && at === last ? 'in progress' : 'replayed from the record'

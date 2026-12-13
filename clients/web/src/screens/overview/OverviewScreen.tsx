@@ -4,7 +4,7 @@ import { Icon } from '../../shared/icons'
 import { usePageSnapshot } from '../../shell/pageSnapshot'
 import AgentCards from './AgentCards'
 import AlertRail, { SevMark } from './AlertRail'
-import { clock } from './clock'
+import { UtcTime } from '../../shared/UtcTime'
 import FlowDiagram from './FlowDiagram'
 import { IntakeBanners } from '../../shared/AutoOpsOffBanner'
 import { useAutoOpsOff } from '../../shared/useAutoOpsOff'
@@ -58,7 +58,7 @@ function PopupTitle({ item }: { item: OverviewFeedItem }) {
     <span className="ov-pop-t">
       <span className="ov-pop-m">
         <SevMark severity={item.severity} />
-        <span>{item.finding_id} · {clock(item.created_at)}</span>
+        <span>{item.finding_id} · <UtcTime at={item.created_at} utc /></span>
       </span>
       <span className="ov-pop-d">{item.title || item.description || item.finding_id}</span>
     </span>
