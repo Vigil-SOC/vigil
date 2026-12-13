@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { auditFeedApi, type AuditFeed } from '../../services/api'
 import { ToggleRow } from '../../shared/ui'
-import { UtcTime } from '../../shared/UtcTime'
 import type { SectionProps } from './types'
 
 function detail(e: unknown): string {
@@ -10,8 +9,8 @@ function detail(e: unknown): string {
   return typeof body === 'string' ? body : err.message || 'request failed'
 }
 
-/** Syslog feed on Settings › Integrations. Hidden when the caller may not forward. */
-export default function AuditFeedCard({ notify }: SectionProps) {
+/** Syslog feed settings on Settings › Audit; its health is the Feed health box. Hidden when the caller may not forward. */
+export default function AuditFeedCard({ notify, onSaved }: Pick<SectionProps, 'notify'> & { onSaved?: () => void }) {
   const [feed, setFeed] = useState<AuditFeed | null>(null)
   const [hidden, setHidden] = useState(false)
   const [host, setHost] = useState('')
@@ -44,9 +43,6 @@ export default function AuditFeedCard({ notify }: SectionProps) {
 
   if (hidden || !feed) return null
 
-  const behind =
-    feed.behind === 0 ? 'Caught up' : `${feed.behind} ${feed.behind === 1 ? 'entry' : 'entries'} behind`
-
   const save = async () => {
     const parsed = port.trim() === '' ? null : Number(port)
     if (parsed !== null && (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535)) {
@@ -68,6 +64,7 @@ export default function AuditFeedCard({ notify }: SectionProps) {
       setCert('')
       setKeyPem('')
       setClearClient(false)
+      onSaved?.()
       notify('ok', enabled ? 'Audit feed saved and on.' : 'Audit feed saved. It stays off until you turn it on.')
     } catch (e) {
       notify('err', `Could not save the audit feed: ${detail(e)}.`)
@@ -104,45 +101,47 @@ export default function AuditFeedCard({ notify }: SectionProps) {
           <input className="field-input" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value)} />
         </label>
       </div>
-      <label className="field">
-        <span className="field-label">CA certificate</span>
-        <textarea
-          className="field-input"
-          rows={3}
-          value={ca}
-          spellCheck={false}
-          placeholder={feed.ca_set ? 'A certificate is saved. Paste a new one to replace it.' : 'PEM'}
-          onChange={(e) => setCa(e.target.value)}
-        />
-      </label>
-      <label className="field">
-        <span className="field-label">Client certificate</span>
-        <textarea
-          className="field-input"
-          rows={3}
-          value={cert}
-          spellCheck={false}
-          placeholder={feed.client_cert_set && !clearClient ? 'A certificate is saved. Paste a new one to replace it.' : 'Optional PEM'}
-          onChange={(e) => {
-            setCert(e.target.value)
-            setClearClient(false)
-          }}
-        />
-      </label>
-      <label className="field">
-        <span className="field-label">Client key</span>
-        <textarea
-          className="field-input"
-          rows={3}
-          value={keyPem}
-          spellCheck={false}
-          placeholder={feed.client_cert_set && !clearClient ? 'A key is saved. Paste a new one to replace it.' : 'Optional PEM'}
-          onChange={(e) => {
-            setKeyPem(e.target.value)
-            setClearClient(false)
-          }}
-        />
-      </label>
+      <div className="audit-feed-pems">
+        <label className="field">
+          <span className="field-label">CA certificate</span>
+          <textarea
+            className="field-input"
+            rows={3}
+            value={ca}
+            spellCheck={false}
+            placeholder={feed.ca_set ? 'A certificate is saved. Paste a new one to replace it.' : 'PEM'}
+            onChange={(e) => setCa(e.target.value)}
+          />
+        </label>
+        <label className="field">
+          <span className="field-label">Client certificate</span>
+          <textarea
+            className="field-input"
+            rows={3}
+            value={cert}
+            spellCheck={false}
+            placeholder={feed.client_cert_set && !clearClient ? 'A certificate is saved. Paste a new one to replace it.' : 'Optional PEM'}
+            onChange={(e) => {
+              setCert(e.target.value)
+              setClearClient(false)
+            }}
+          />
+        </label>
+        <label className="field">
+          <span className="field-label">Client key</span>
+          <textarea
+            className="field-input"
+            rows={3}
+            value={keyPem}
+            spellCheck={false}
+            placeholder={feed.client_cert_set && !clearClient ? 'A key is saved. Paste a new one to replace it.' : 'Optional PEM'}
+            onChange={(e) => {
+              setKeyPem(e.target.value)
+              setClearClient(false)
+            }}
+          />
+        </label>
+      </div>
       {feed.client_cert_set && (
         <button type="button" className="btn ghost" onClick={() => setClearClient((v) => !v)}>
           {clearClient ? 'Keep client certificate' : 'Remove client certificate'}
@@ -163,11 +162,6 @@ export default function AuditFeedCard({ notify }: SectionProps) {
           {busy === 'test' ? 'Sending…' : 'Send test'}
         </button>
       </div>
-      <p className="audit-feed-health">
-        <span>Last delivered <b>{feed.last_delivered_at ? <UtcTime at={feed.last_delivered_at} utc /> : <span title="Not delivered yet">—</span>}</b></span>
-        <span><b>{behind}</b></span>
-      </p>
-      {feed.last_error && <p className="audit-feed-error" title={feed.last_error}>{feed.last_error}</p>}
     </section>
   )
 }

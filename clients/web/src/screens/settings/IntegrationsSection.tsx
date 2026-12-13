@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import { InfoTip } from '../../shared/InfoTip'
 import { PageHead } from '../../shared/PageHead'
@@ -24,7 +24,6 @@ import {
 import { factsPhrase, loglmReceiving, rowPhrase, type ServerRow } from './integrationHealth'
 import { useIntegrationsState } from './IntegrationsState'
 import AddIntegrationTab from './AddIntegrationTab'
-import AuditFeedCard from './AuditFeedCard'
 import { buildCatalog, savedCustomWithoutServer } from './integrationCatalog'
 import CustomIntegrationBuilder from './CustomIntegrationBuilder'
 import DeclaredIntegrationsCard from './DeclaredIntegrationsCard'
@@ -57,6 +56,18 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   const [searchParams] = useSearchParams()
   const requested = tabFromQuery(searchParams.get('tab'))
   const [tab, setTab] = useState<IntegrationsTab>(requested)
+  // a head or empty-state button brings its tab's content into view; a tab click does not
+  const panelRef = useRef<HTMLDivElement>(null)
+  const [reveal, setReveal] = useState(0)
+  const openTab = (t: IntegrationsTab) => {
+    setTab(t)
+    setReveal((n) => n + 1)
+  }
+  useEffect(() => {
+    if (!reveal) return
+    panelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    panelRef.current?.focus({ preventScroll: true })
+  }, [reveal])
   const { mcp, int, health, phase, rows, attention, setLoglm } = useIntegrationsState()
   const { reload: reloadExtensions } = useExtensions()
   const [busy, setBusy] = useState<string | null>(null)
@@ -278,8 +289,8 @@ export default function IntegrationsSection({ notify }: SectionProps) {
       description={INTEGRATIONS_DESC}
       actions={
         <>
-          <button className="btn ghost" onClick={() => setTab('custom')}><Icon name="sparkle" /> Build custom</button>
-          <button className="btn primary" onClick={() => setTab('add')}><Icon name="plus" /> Add integration</button>
+          <button className="btn ghost" onClick={() => openTab('custom')}><Icon name="sparkle" /> Build custom</button>
+          <button className="btn primary" onClick={() => openTab('add')}><Icon name="plus" /> Add integration</button>
         </>
       }
     />
@@ -309,9 +320,11 @@ export default function IntegrationsSection({ notify }: SectionProps) {
         </>
       )}
 
-      <AuditFeedCard notify={notify} />
+      <p className="int-pointer">
+        The audit feed to a SIEM is in <Link to="/settings?section=audit">Settings › Audit</Link>.
+      </p>
 
-      <div className="wf-tabs" role="tablist" aria-label="Integrations views">
+      <div className="wf-tabs int-tabs" role="tablist" aria-label="Integrations views">
         {tabs.map(([k, label, n]) => (
           <button
             key={k}
@@ -327,6 +340,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
         ))}
       </div>
 
+      <div ref={panelRef} tabIndex={-1} role="tabpanel" aria-label={tabs.find(([k]) => k === tab)?.[1]} className="int-panel flex flex-col gap-4">
       {(tab === 'connected' || tab === 'add') && phase === 'loading' && <EmptyState loading icon="link" title="Loading integrations…" />}
       {(tab === 'connected' || tab === 'add') && phase === 'error' && (
         <EmptyState error icon="alert" title="Couldn’t load MCP servers" body={error} primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} />
@@ -338,7 +352,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
           icon="link"
           title="Nothing is connected yet"
           body="Connect a tool so agents can read from it and act through it."
-          primary={{ label: 'Add integration', onClick: () => setTab('add'), icon: 'plus' }}
+          primary={{ label: 'Add integration', onClick: () => openTab('add'), icon: 'plus' }}
         />
       )}
       {tab === 'connected' && ready && connected.length > 0 && (
@@ -493,6 +507,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
       </div>
 
       {tab === 'surface' && <McpSurfacePanel notify={notify} />}
+      </div>
 
       <ConfirmDialog
         open={!!removing}
