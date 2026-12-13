@@ -37,7 +37,7 @@ import { SETTINGS as RAISE_IN_SETTINGS, TrackRecordSection } from './TrackRecord
 import { ValueSection } from './ValueSection'
 import { UseCaseCheckPage } from './UseCaseCheck'
 import { TuningProgressSection } from './TuningProgressSection'
-import { reportStamp } from './stamp'
+import { reportStamp, windowLength } from './stamp'
 import { residencyLabel, type ResidencyClass } from '../../shared/residency'
 import './report.css'
 
@@ -348,17 +348,6 @@ function comparisonWord(
       return never
     }
   }
-}
-
-function windowLength(start: string, end: string): string {
-  const ms = Date.parse(end) - Date.parse(start)
-  if (!Number.isFinite(ms) || ms < 0) return 'window'
-  const totalMinutes = Math.round(ms / 60000)
-  const hours = Math.floor(totalMinutes / 60)
-  const minutes = totalMinutes % 60
-  if (hours > 0 && minutes === 0) return hours === 1 ? '1 hour' : `${hours} hours`
-  if (hours > 0) return `${hours} h ${minutes} min`
-  return minutes === 1 ? '1 min' : `${minutes} min`
 }
 
 function productionWindow(report: ProductionReport): { start: string; end: string } | null {

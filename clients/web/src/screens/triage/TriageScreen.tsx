@@ -8,7 +8,8 @@ import { NotMeasured } from '../../shared/NotMeasured'
 import { useSourceBadge } from '../../shared/useSourceBadge'
 import { EmptyState, Select } from '../../shared/ui'
 import { StatCard, StatCards } from '../../shared/StatCard'
-import { utcClock } from '../../shared/utc'
+import { spanText } from '../../shared/duration'
+import { UtcTime } from '../../shared/UtcTime'
 import { fmtPercent } from '../../shared/percent'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { parseSourceEvidence } from '../../data/sourceEvidence'
@@ -59,21 +60,6 @@ const STATES = [
 ]
 const QUEUED_OFF = 'AutoOps is off'
 
-// DESIGN §2: "1.2 s", "42 s", "4 min 12 s", "7 h 5 min"
-function fmtDuration(seconds: number): string {
-  const total = Math.max(0, seconds)
-  if (total < 10) return `${total.toFixed(1)} s`
-  const whole = Math.round(total)
-  if (whole < 60) return `${whole} s`
-  if (whole < 3600) {
-    const rem = whole % 60
-    return rem ? `${Math.floor(whole / 60)} min ${rem} s` : `${whole / 60} min`
-  }
-  const minutes = Math.floor((whole % 3600) / 60)
-  const hours = Math.floor(whole / 3600)
-  return minutes ? `${hours} h ${minutes} min` : `${hours} h`
-}
-
 function fmtShare(share: number | null): string {
   if (share === null) return BLANK
   return fmtPercent(share)
@@ -95,18 +81,6 @@ function pickedSub(picked: TriagePayload['strip']['picked_up'], when: string): R
   )
 }
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-
-// created_at is naive UTC from the API; UTC 24-hour, with the date only before today
-function fmtArrived(createdAt: string | null): string {
-  if (!createdAt) return BLANK
-  const date = new Date(`${createdAt}Z`)
-  const time = utcClock(`${createdAt}Z`)
-  if (!time) return BLANK
-  if (date.toISOString().slice(0, 10) === new Date().toISOString().slice(0, 10)) return time
-  return `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]} ${time}`
-}
-
 // Detections show the source's alert name, else its description, else the finding id
 function alertText(row: TriageRow): string {
   const text = row.kind === 'human_ask' || row.kind === 'schedule' ? row.document : row.title || row.description || row.finding_id
@@ -115,7 +89,7 @@ function alertText(row: TriageRow): string {
 
 function lagNote(source: TriageSource): string {
   if (source.quiet) return 'Quiet'
-  return source.lag_seconds === null ? '' : `lag ${fmtDuration(source.lag_seconds)}`
+  return source.lag_seconds === null ? '' : `lag ${spanText(source.lag_seconds)}`
 }
 
 // "Grouped into, and why": the door (when there is one) is drawn as a link, this follows it
@@ -352,7 +326,7 @@ function TriageCalls({ findingId, verdict }: { findingId: string | null; verdict
     <ul className="tq-calls" aria-label="Model calls">
       {[...calls].reverse().map((c) => (
         <li key={c.key}>
-          <span className="tq-call-at">{utcClock(c.at)}</span>
+          <UtcTime className="tq-call-at" at={c.at} utc />
           <ModelLine model={modelRow(c)} />
           <CallInput call={c} days={days} />
         </li>
@@ -370,7 +344,7 @@ function VerdictPanel({ verdict, findingId }: { verdict: TriageVerdict; findingI
           <BreakdownRow label="Severity">{verdict.severity ?? BLANK}</BreakdownRow>
           <BreakdownRow label="Category">{verdict.category ?? BLANK}</BreakdownRow>
           <BreakdownRow label="Confidence">{verdict.confidence === null ? BLANK : `${Math.round(verdict.confidence * 100)}%`}</BreakdownRow>
-          <BreakdownRow label="Triaged at">{fmtArrived(verdict.triaged_at)}</BreakdownRow>
+          <BreakdownRow label="Triaged at"><UtcTime at={verdict.triaged_at} fallback={BLANK} utc /></BreakdownRow>
           {verdict.reasoning && <p className="tq-reasoning">{verdict.reasoning}</p>}
         </>
       )}
@@ -481,8 +455,8 @@ function Expanded({ row, data, openCase }: { row: TriageRow; data: TriagePayload
       <span className="tq-h">How the ranking was worked out</span>
       <BreakdownRow label="Severity band">{row.severity_band}</BreakdownRow>
       {row.kind === 'detection' && <BreakdownRow label="Raised in its band">{raisedText(row.raised_by)}</BreakdownRow>}
-      <BreakdownRow label="Age">{fmtDuration(row.age_seconds)}</BreakdownRow>
-      <BreakdownRow label="Time to live">{fmtDuration(row.ttl_seconds)}</BreakdownRow>
+      <BreakdownRow label="Age">{spanText(row.age_seconds)}</BreakdownRow>
+      <BreakdownRow label="Time to live">{spanText(row.ttl_seconds)}</BreakdownRow>
       <BreakdownRow label="In the last quarter of its wait">{row.last_quarter ? 'Yes' : 'No'}</BreakdownRow>
       <BreakdownRow label="Source trust"><NotMeasured align="end" tip={tips.trust} /></BreakdownRow>
       <BreakdownRow label="Weight"><NotMeasured align="end" tip={tips.weight} /></BreakdownRow>
@@ -611,12 +585,12 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
         </button>
       ),
     },
-    { key: 'arrived', label: 'Arrived', className: 'col-low', render: (row) => <span className="tq-time">{fmtArrived(row.created_at)}</span> },
+    { key: 'arrived', label: 'Arrived (UTC)', className: 'col-low', render: (row) => <UtcTime className="tq-time" at={row.created_at} fallback={BLANK} /> },
     {
       key: 'pickup',
       label: 'Picked up in',
       className: 'col-low',
-      render: (row) => <span className="tq-time">{row.pickup_seconds === null ? BLANK : fmtDuration(row.pickup_seconds)}</span>,
+      render: (row) => <span className="tq-time">{row.pickup_seconds === null ? BLANK : spanText(row.pickup_seconds)}</span>,
     },
     {
       key: 'state',

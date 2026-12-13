@@ -1,16 +1,8 @@
 import { useEffect, useState } from 'react'
 import { auditFeedApi, type AuditFeed } from '../../services/api'
 import { ToggleRow } from '../../shared/ui'
+import { UtcTime } from '../../shared/UtcTime'
 import type { SectionProps } from './types'
-
-function utcClock(iso: string | null): string {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return '—'
-  const hh = String(d.getUTCHours()).padStart(2, '0')
-  const mm = String(d.getUTCMinutes()).padStart(2, '0')
-  return `${hh}:${mm} UTC`
-}
 
 function detail(e: unknown): string {
   const err = e as { response?: { data?: { detail?: unknown } }; message?: string }
@@ -172,7 +164,7 @@ export default function AuditFeedCard({ notify }: SectionProps) {
         </button>
       </div>
       <p className="audit-feed-health">
-        <span>Last delivered <b title={feed.last_delivered_at ?? 'Not delivered yet'}>{utcClock(feed.last_delivered_at)}</b></span>
+        <span>Last delivered <b>{feed.last_delivered_at ? <UtcTime at={feed.last_delivered_at} utc /> : <span title="Not delivered yet">—</span>}</b></span>
         <span><b>{behind}</b></span>
       </p>
       {feed.last_error && <p className="audit-feed-error" title={feed.last_error}>{feed.last_error}</p>}

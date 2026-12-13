@@ -6,6 +6,7 @@ import { InfoTip } from '../../shared/InfoTip'
 import { EmptyState } from '../../shared/ui'
 import { Icon } from '../../shared/icons'
 import type { DecisionRecord, FeedbackBody, Incident, IncidentOpened, StatusRead } from './medicTypes'
+import { UtcTime } from '../../shared/UtcTime'
 import { safeText, safeTitle } from './safeText'
 import { postFeedback, postFix, problemCode, problemReason, useIncidentDetail } from './useMedic'
 import { durationWord, evidenceOf, feedbackWord, fixClickError, fixFailureCount, hasRunbook, ratingWord, stamp, stateTone, stateWord, timeline, wouldHave } from './words'
@@ -227,11 +228,11 @@ export function IncidentPane({ id, status, onBack, onOpen }: {
 
       <div className="mdc-cols">
         <section className="mdc-card" aria-label="Timeline">
-          <h3>Timeline</h3>
+          <h3>Timeline (UTC)</h3>
           <ol className="mdc-timeline">
             {view.rows.map((r) => (
               <li key={r.key}>
-                <span className="mdc-mono mdc-at" title={safeTitle(r.at)}>{stamp(r.at, s.opened_at)}</span>
+                <UtcTime className="mdc-mono mdc-at" at={r.at} refAt={s.opened_at} />
                 <span className="mdc-what-line">
                   {safeText(r.text)}
                   {r.link && <> <button type="button" className="mdc-link mdc-mono" onClick={() => onOpen(r.link!)}>{safeText(r.link)}</button></>}
