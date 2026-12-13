@@ -3965,6 +3965,8 @@
    .int-pointer a { color: var(--accent-2); text-decoration: underline; }
    /* a head button scrolls here: keep the tablist above it in view */
    .int-panel { scroll-margin-top: 56px; outline: none; }
+   /* four tabs overflow a narrow-tier column before the 699px wrap rule applies */
+   .int-tabs { flex-wrap: wrap; row-gap: 0; }
 
    .int-tiles {
       display: grid;
@@ -4178,8 +4180,8 @@
    .int-time { white-space: nowrap; }
    .int-note.poor { color: var(--poor); }
 
-   /* Audit feed connector. Radius 14 and --ln0 match the integrations table
-      on this screen (the board). Labels use token tx2; the shared .field-label
+   /* Audit feed connector on Settings › Audit. Radius 14 and --ln0 match the
+      audit boxes above it. Labels use token tx2; the shared .field-label
       is --tx-2, which aliases tx1. */
    .audit-feed {
       display: flex;
@@ -4210,7 +4212,17 @@
       display: grid;
       grid-template-columns: minmax(0, 1fr) 8rem;
       gap: 12px;
+      max-width: 640px;
    }
+
+   /* the three PEM fields side by side when the row has room */
+   .audit-feed-pems {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+      gap: 12px;
+   }
+
+   .audit-feed > .btn { align-self: flex-start; }
 
    .audit-feed textarea.field-input {
       min-height: 64px;

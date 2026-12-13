@@ -324,7 +324,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
         The audit feed to a SIEM is in <Link to="/settings?section=audit">Settings › Audit</Link>.
       </p>
 
-      <div className="wf-tabs" role="tablist" aria-label="Integrations views">
+      <div className="wf-tabs int-tabs" role="tablist" aria-label="Integrations views">
         {tabs.map(([k, label, n]) => (
           <button
             key={k}

@@ -101,45 +101,47 @@ export default function AuditFeedCard({ notify, onSaved }: Pick<SectionProps, 'n
           <input className="field-input" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value)} />
         </label>
       </div>
-      <label className="field">
-        <span className="field-label">CA certificate</span>
-        <textarea
-          className="field-input"
-          rows={3}
-          value={ca}
-          spellCheck={false}
-          placeholder={feed.ca_set ? 'A certificate is saved. Paste a new one to replace it.' : 'PEM'}
-          onChange={(e) => setCa(e.target.value)}
-        />
-      </label>
-      <label className="field">
-        <span className="field-label">Client certificate</span>
-        <textarea
-          className="field-input"
-          rows={3}
-          value={cert}
-          spellCheck={false}
-          placeholder={feed.client_cert_set && !clearClient ? 'A certificate is saved. Paste a new one to replace it.' : 'Optional PEM'}
-          onChange={(e) => {
-            setCert(e.target.value)
-            setClearClient(false)
-          }}
-        />
-      </label>
-      <label className="field">
-        <span className="field-label">Client key</span>
-        <textarea
-          className="field-input"
-          rows={3}
-          value={keyPem}
-          spellCheck={false}
-          placeholder={feed.client_cert_set && !clearClient ? 'A key is saved. Paste a new one to replace it.' : 'Optional PEM'}
-          onChange={(e) => {
-            setKeyPem(e.target.value)
-            setClearClient(false)
-          }}
-        />
-      </label>
+      <div className="audit-feed-pems">
+        <label className="field">
+          <span className="field-label">CA certificate</span>
+          <textarea
+            className="field-input"
+            rows={3}
+            value={ca}
+            spellCheck={false}
+            placeholder={feed.ca_set ? 'A certificate is saved. Paste a new one to replace it.' : 'PEM'}
+            onChange={(e) => setCa(e.target.value)}
+          />
+        </label>
+        <label className="field">
+          <span className="field-label">Client certificate</span>
+          <textarea
+            className="field-input"
+            rows={3}
+            value={cert}
+            spellCheck={false}
+            placeholder={feed.client_cert_set && !clearClient ? 'A certificate is saved. Paste a new one to replace it.' : 'Optional PEM'}
+            onChange={(e) => {
+              setCert(e.target.value)
+              setClearClient(false)
+            }}
+          />
+        </label>
+        <label className="field">
+          <span className="field-label">Client key</span>
+          <textarea
+            className="field-input"
+            rows={3}
+            value={keyPem}
+            spellCheck={false}
+            placeholder={feed.client_cert_set && !clearClient ? 'A key is saved. Paste a new one to replace it.' : 'Optional PEM'}
+            onChange={(e) => {
+              setKeyPem(e.target.value)
+              setClearClient(false)
+            }}
+          />
+        </label>
+      </div>
       {feed.client_cert_set && (
         <button type="button" className="btn ghost" onClick={() => setClearClient((v) => !v)}>
           {clearClient ? 'Keep client certificate' : 'Remove client certificate'}

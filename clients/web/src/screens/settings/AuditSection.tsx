@@ -191,9 +191,9 @@ export default function AuditSection({ notify }: SectionProps) {
         <VerifyCard tip={tip} />
         <RetentionCard notify={notify} />
         <FeedHealth feed={feed} />
-        {/* a save re-reads the trail, which carries the feed's health */}
-        <AuditFeedCard notify={notify} onSaved={() => setReload((k) => k + 1)} />
       </div>
+      {/* its own row, so the boxes above keep their height; a save re-reads the trail, which carries Feed health */}
+      <AuditFeedCard notify={notify} onSaved={() => setReload((k) => k + 1)} />
 
       <div className="audit-chips">
         <div className="chip-group" role="group" aria-label="Outcome">
