@@ -11,7 +11,6 @@ from core.config import get_settings
 from core.llm.bifrost.admin import refresh_gateway_rates, run_gateway_rates_refresher
 from core.llm.cost.budget import BudgetExceeded
 from core.llm.gateway.gateway import (
-    JOB_TIMEOUT,
     QUEUE_NAME,
     job_deserializer,
     job_serializer,
@@ -27,6 +26,7 @@ logger = logging.getLogger(__name__)
 _BUDGET_TIERS = ("virtual_key", "team", "customer")
 
 MAX_CONCURRENT_LLM_CALLS = get_settings().llm_max_concurrent
+LLM_JOB_TIMEOUT = get_settings().llm_job_timeout
 
 
 async def llm_call(
@@ -224,7 +224,7 @@ class WorkerSettings:
     job_serializer = staticmethod(job_serializer)
     job_deserializer = staticmethod(job_deserializer)
     max_jobs = MAX_CONCURRENT_LLM_CALLS
-    job_timeout = JOB_TIMEOUT
+    job_timeout = LLM_JOB_TIMEOUT
     retry_jobs = True
     max_tries = 3
     on_startup = on_startup

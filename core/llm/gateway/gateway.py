@@ -3,7 +3,9 @@
 The daemon's triage and the AI-insights refresh call through here; the
 llm-worker drains the queue under a shared cap on calls in flight, with ARQ's
 job persistence and retries. A job no worker has started within its timeout is
-dropped by the worker, not run late: ``submit`` sets the job's expiry to it.
+dropped by the worker, not run late: ``submit`` sets the job's expiry to it. A
+job a worker has started is waited for up to ``LLM_JOB_TIMEOUT`` (the worker's
+own limit on one call); ``LLMJobTimeout`` says that limit was the one hit.
 """
 
 import asyncio
@@ -16,14 +18,21 @@ from arq.connections import ArqRedis, RedisSettings
 from arq.jobs import DeserializationError, JobStatus
 from arq.worker import JobExecutionFailed
 
+from core.config import get_settings
 from core.llm.security import redact_credentials
 from core.redis_client import arq_redis_settings
 
 logger = logging.getLogger(__name__)
 
 QUEUE_NAME = "arq:llm"
-# The llm-worker's limit on one call once it has started it.
-JOB_TIMEOUT = 180
+
+
+class LLMJobTimeout(asyncio.TimeoutError):
+    """A worker started the call and it did not finish within LLM_JOB_TIMEOUT.
+
+    A plain ``asyncio.TimeoutError`` from ``submit`` means no worker started
+    the job within ``timeout``.
+    """
 
 
 # Jobs and results on the queue are JSON, so ``redis-cli GET arq:result:<id> | jq``
@@ -150,8 +159,10 @@ class LLMGateway:
         later skips it without a model call, so a caller that gave up leaves
         no stale work behind. A job a worker has already started runs to the
         end whether anyone waits or not, so its result is waited for, up to
-        ``JOB_TIMEOUT``, instead of being thrown away. A local model can spend
-        most of ``timeout`` loading before it answers.
+        ``llm_job_timeout`` (LLM_JOB_TIMEOUT, also the worker's limit on one
+        call), instead of being thrown away; running past it raises
+        ``LLMJobTimeout``. A local model can spend most of ``timeout`` loading
+        before it answers.
 
         Sign-in values in ``prompt`` are masked first, so the Redis job, its
         retries and every path the worker takes hold only masked text.
@@ -174,12 +185,18 @@ class LLMGateway:
             try:
                 return await job.result(timeout=timeout)
             except asyncio.TimeoutError:
+                # Either the first wait ran out, or the worker's own timeout came
+                # back as the stored result; both mean the call had started.
                 if await job.status() not in (
                     JobStatus.in_progress,
                     JobStatus.complete,
                 ):
                     raise
-                return await job.result(timeout=JOB_TIMEOUT)
+                limit = get_settings().llm_job_timeout
+                try:
+                    return await job.result(timeout=limit)
+                except asyncio.TimeoutError as exc:
+                    raise LLMJobTimeout(f"call exceeded {limit}s") from exc
         except DeserializationError as exc:
             logger.error(
                 "arq job result deserialization failed (unreadable or old-format "
