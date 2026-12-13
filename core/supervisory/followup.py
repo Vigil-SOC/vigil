@@ -333,7 +333,11 @@ def triage_judged(
         said_at < _naive(end),
         Finding.data_source.notin_(_NOT_REAL_DATA),
         said.in_(_SAID_REAL + _SAID_NOT_REAL + ("undetermined",)),
-        or_(Finding.noise_marked_at.isnot(None), _in_person_closed_case()),
+        or_(
+            Finding.noise_marked_at.isnot(None),
+            Finding.rescued_at.isnot(None),
+            _in_person_closed_case(),
+        ),
     )
     closes = _closes(session, *where, sources=None)
     rows = session.execute(
