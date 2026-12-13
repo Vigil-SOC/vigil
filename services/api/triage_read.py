@@ -83,8 +83,8 @@ _TRUST_FLOOR_INFO = {
 # The ⓘ copy for each strip figure, worded from what _strip counts, per range.
 STRIP_INFO = {
     "picked_up": {
-        "source": "Intake rows, all kinds, created today (UTC day). Alerts triage did not offer are left out.",
-        "calculation": "Rows that launched a workflow or merged into a case, divided by rows created today.",
+        "source": "Alerts that arrived today (UTC day), as Overview counts them, plus schedule, ask and review rows created today. Alerts triage did not offer are left out.",
+        "calculation": "Items that launched a workflow or merged into a case, divided by those items. Matches the table's rows less not-offered alerts.",
     },
     "waiting": {
         "source": "Alerts that arrived today (UTC day) and are waiting for triage.",
@@ -98,8 +98,8 @@ STRIP_INFO = {
 }
 STRIP_INFO_24H = {
     "picked_up": {
-        "source": "Intake rows, all kinds, created in the last 24 hours. Alerts triage did not offer are left out.",
-        "calculation": "Rows that launched a workflow or merged into a case, divided by rows created in the last 24 hours.",
+        "source": "Alerts that arrived in the last 24 hours, as Overview counts them, plus schedule, ask and review rows created in the last 24 hours. Alerts triage did not offer are left out.",
+        "calculation": "Items that launched a workflow or merged into a case, divided by those items. Matches the table's rows less not-offered alerts.",
     },
     "waiting": {
         "source": "Alerts that arrived in the last 24 hours and are waiting for triage.",
@@ -113,8 +113,8 @@ STRIP_INFO_24H = {
 }
 STRIP_INFO_ALL = {
     "picked_up": {
-        "source": "Intake rows, all kinds, from any day. Alerts triage did not offer are left out.",
-        "calculation": "Rows that launched a workflow or merged into a case, divided by all rows.",
+        "source": "Alerts from any day, as Overview counts them, plus every schedule, ask and review row. Alerts triage did not offer are left out.",
+        "calculation": "Items that launched a workflow or merged into a case, divided by those items. Matches the table's rows less not-offered alerts.",
     },
     "waiting": {
         "source": "Alerts waiting for triage, from any day.",
@@ -349,6 +349,8 @@ def _rows(session, window: Window):
                 "order_at"
             ),
             alert.c.arrived_at.label("arrived_at"),
+            # the strip leaves out an alert whose latest intake row was never offered
+            IntakeTrigger.state.label("intake_state"),
         )
         .select_from(alert)
         .outerjoin(
@@ -373,6 +375,7 @@ def _rows(session, window: Window):
         IntakeTrigger.created_at,
         IntakeTrigger.decided_at,
         IntakeTrigger.created_at,
+        IntakeTrigger.state,
     ).filter(IntakeTrigger.kind != "detection")
     if window is not None:
         others = others.filter(
@@ -395,8 +398,9 @@ def _filtered(
 
 # (intake_id, finding_id, state): an alert may have no intake row, and its state is the shared rule's.
 RowKey = tuple[Optional[int], Optional[str], str]
-# (kind, state, source, rows): one group of the triage rows.
-Group = tuple[str, str, str, int]
+# (kind, state, source, offered, rows): one group of the triage rows; ``offered`` is
+# False for an alert whose latest intake row is not_offered.
+Group = tuple[str, str, str, bool, int]
 
 
 def _page_keys(
@@ -414,7 +418,7 @@ def _page_keys(
     # already hold how many rows match; counting again would read every row.
     matching = [
         (row_state, n)
-        for row_kind, row_state, row_source, n in groups
+        for row_kind, row_state, row_source, _offered, n in groups
         if (not kind or row_kind == kind)
         and (not state or row_state == state)
         and (not source or row_source == source)
@@ -861,12 +865,13 @@ def _present(
 
 
 def _groups(session, rows) -> list[Group]:
-    """Row counts by kind, state, and source: the one read every count comes from."""
+    """Row counts by kind, state, source and offered: the one read every count comes from."""
+    offered = rows.c.intake_state.is_distinct_from("not_offered")
     return [
-        (kind, state, name, n)
-        for kind, state, name, n in session.query(
-            rows.c.kind, rows.c.state, rows.c.source, func.count()
-        ).group_by(rows.c.kind, rows.c.state, rows.c.source)
+        (kind, state, name, bool(was_offered), n)
+        for kind, state, name, was_offered, n in session.query(
+            rows.c.kind, rows.c.state, rows.c.source, offered, func.count()
+        ).group_by(rows.c.kind, rows.c.state, rows.c.source, offered)
     ]
 
 
@@ -876,7 +881,7 @@ def _counts(groups: list[Group]) -> dict:
     sources: dict[str, int] = {}
     states: dict[str, int] = {}
     total = 0
-    for kind, state, name, n in groups:
+    for kind, state, name, _offered, n in groups:
         total += n
         kinds[kind] = kinds.get(kind, 0) + n
         states[state] = states.get(state, 0) + n
@@ -885,12 +890,17 @@ def _counts(groups: list[Group]) -> dict:
 
 
 def _strip(session, groups: list[Group], counts: dict, window: Window) -> dict:
-    """The strip for ``window``, or every row when it is None."""
-    # A row the gate wrote down and never offered is not an offer it could pick up.
-    picked = session.query(
-        func.count(IntakeTrigger.id),
-        func.count(IntakeTrigger.id).filter(IntakeTrigger.state.in_(_PICKUP_STATES)),
-    ).filter(IntakeTrigger.state != "not_offered")
+    """The strip for ``window``, or every row when it is None.
+
+    Picked up reads the table's rows: one per alert in range plus each schedule, ask
+    and review row. An alert triage never offered is not an offer it could pick up.
+    """
+    denominator = sum(n for _, _, _, offered, n in groups if offered)
+    numerator = sum(
+        n
+        for _, state, _, offered, n in groups
+        if offered and state in _PICKUP_STATES
+    )
     cases = session.query(func.count(distinct(IntakeTrigger.case_id))).filter(
         IntakeTrigger.state == "launched",
         IntakeTrigger.case_id.isnot(None),
@@ -898,23 +908,25 @@ def _strip(session, groups: list[Group], counts: dict, window: Window) -> dict:
     )
     if window is not None:
         start, end = window
-        picked = picked.filter(
-            IntakeTrigger.created_at >= start, IntakeTrigger.created_at < end
-        )
         cases = cases.filter(
             IntakeTrigger.decided_at >= start, IntakeTrigger.decided_at < end
         )
-    denominator, numerator = picked.one()
     cases = cases.scalar()
+    alerts = sum(n for kind, _, _, offered, n in groups if kind == "detection" and offered)
     # Alerts only, as Overview counts them; queued schedule and ask rows go in the sub-line.
     waiting = sum(
-        n for kind, state, _, n in groups if kind == "detection" and state == "queued"
+        n
+        for kind, state, _, _offered, n in groups
+        if kind == "detection" and state == "queued"
     )
     return {
         "picked_up": {
             "launched_or_merged": numerator,
             "created_today": denominator,
             "share": None if denominator == 0 else numerator / denominator,
+            # the denominator's alerts; the rest are schedule, ask and review rows
+            "alerts": alerts,
+            "not_offered": counts["kind"].get("detection", 0) - alerts,
         },
         "waiting": waiting,
         "waiting_other": counts["state"].get("queued", 0) - waiting,
@@ -1024,8 +1036,10 @@ def _demo_triage(
         value = row.get(field)
         return value if isinstance(value, datetime) else None
 
-    # rows are already in range; a case also counts only when opened in the window
-    launched_today = sum(1 for row in built if row["state"] in _PICKUP_STATES)
+    # rows are already in range; the live strip's rule: a not-offered alert is left out
+    offered = [row for row in built if row.get("intake_state") != "not_offered"]
+    launched_today = sum(1 for row in offered if row["state"] in _PICKUP_STATES)
+    # a case also counts only when opened in the window
     cases_today = {
         row["case_id"]
         for row in built
@@ -1067,7 +1081,7 @@ def _demo_triage(
         _present(row, row["_finding"], "", case_ids, now, config, link_configs)
         for row in shown
     ]
-    denominator = len(built)
+    denominator = len(offered)
     return {
         "rows": presented,
         "matched": len(selected),
@@ -1076,6 +1090,8 @@ def _demo_triage(
                 "launched_or_merged": launched_today,
                 "created_today": denominator,
                 "share": None if denominator == 0 else launched_today / denominator,
+                "alerts": denominator,
+                "not_offered": len(built) - denominator,
             },
             "waiting": 0,
             "waiting_other": 0,
