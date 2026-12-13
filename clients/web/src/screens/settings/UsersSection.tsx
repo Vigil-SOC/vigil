@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import '../../shared/kit.css'
 import {
@@ -12,11 +12,12 @@ import {
 } from '../../shared/ui'
 import { useAuth } from '../../contexts/AuthContext'
 import { directoryPushesApi, signInsApi } from '../../services/api'
+import AccountActDialog, { type AccountAct } from './AccountActDialog'
+import RowMenu, { type RowItem } from './RowMenu'
 import DirectoryPushesCard from './DirectoryPushesCard'
 import InvitesCard from './InvitesCard'
 import TeamsCard from './TeamsCard'
 import { CONFIRMED_BY, CompromiseBox, ResetLinkDialog } from './RecoveryDialogs'
-import RowMenu, { type RowItem } from './RowMenu'
 import ServiceAccountsCard from './ServiceAccountsCard'
 import SsoCard from './SsoCard'
 import TokensCard from './TokensCard'
@@ -97,21 +98,20 @@ function errText(e: unknown, fallback: string): string {
 // Everyone manages their own tokens, so they do not wait on, or hide behind, the user list.
 export default function UsersSection({ notify }: SectionProps) {
   const { hasPermission } = useAuth()
-  // the accounts table and the service accounts card list some of the same accounts: an act in one reloads the other
-  const [peopleKey, setPeopleKey] = useState(0)
-  const [serviceKey, setServiceKey] = useState(0)
-  const peopleChanged = useCallback(() => setServiceKey((k) => k + 1), [])
-  const serviceChanged = useCallback(() => setPeopleKey((k) => k + 1), [])
+  // bumped by an account act in either place, so the table and the Service accounts card never disagree
+  const [stamp, setStamp] = useState(0)
+  const changed = () => setStamp((n) => n + 1)
   return (
     <>
       {hasPermission('roles.manage') && <SsoCard notify={notify} />}
-      <PeopleAndRoles notify={notify} refresh={peopleKey} onChanged={peopleChanged} />
+      <PeopleAndRoles notify={notify} stamp={stamp} onChanged={changed} />
       {hasPermission('users.read') && (
         <ServiceAccountsCard
           notify={notify}
           canWrite={hasPermission('users.write')}
-          refresh={serviceKey}
-          onChanged={serviceChanged}
+          canDelete={hasPermission('users.delete')}
+          stamp={stamp}
+          onChanged={changed}
         />
       )}
       <TokensCard notify={notify} canManage={hasPermission('users.write')} />
@@ -119,7 +119,7 @@ export default function UsersSection({ notify }: SectionProps) {
   )
 }
 
-function PeopleAndRoles({ notify, refresh, onChanged }: SectionProps & { refresh: number; onChanged: () => void }) {
+function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: number; onChanged: () => void }) {
   const { user: me, hasPermission, logout } = useAuth()
   const navigate = useNavigate()
   const [search, setSearch] = useState('')
@@ -144,15 +144,15 @@ function PeopleAndRoles({ notify, refresh, onChanged }: SectionProps & { refresh
     error,
     reload,
     updateUser,
-    deleteUser,
-    changeStatus,
     createRole,
     updateRole,
     deleteRole,
   } = useUsers({ search, status: statusFilter, skip: page * PAGE, limit: PAGE })
+  // the first stamp is the initial load, which useUsers already makes
+  const firstStamp = useRef(stamp)
   useEffect(() => {
-    if (refresh) reload()
-  }, [refresh, reload])
+    if (stamp !== firstStamp.current) reload()
+  }, [stamp, reload])
   // an act can empty the last page: step back to the last one with rows
   useEffect(() => {
     if (phase === 'ready' && page > 0 && page * PAGE >= total) setPage(Math.max(0, Math.ceil(total / PAGE) - 1))
@@ -163,7 +163,6 @@ function PeopleAndRoles({ notify, refresh, onChanged }: SectionProps & { refresh
   const [form, setForm] = useState<UserPayload>(EMPTY_FORM)
   const [dialogError, setDialogError] = useState('')
   const [saving, setSaving] = useState(false)
-  const [confirmDelete, setConfirmDelete] = useState<User | null>(null)
   const [removeOf, setRemoveOf] = useState<User | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [signInsOf, setSignInsOf] = useState<User | null>(null)
@@ -177,8 +176,7 @@ function PeopleAndRoles({ notify, refresh, onChanged }: SectionProps & { refresh
   const [unlocking, setUnlocking] = useState(false)
   const [unlockCompromise, setUnlockCompromise] = useState(false)
   const [resetOf, setResetOf] = useState<User | null>(null)
-  const [statusAct, setStatusAct] = useState<{ user: User; act: StatusAct } | null>(null)
-  const [acting, setActing] = useState(false)
+  const [accountAct, setAccountAct] = useState<{ user: User; act: AccountAct } | null>(null)
 
   const canWrite = hasPermission('users.write')
   const canDelete = hasPermission('users.delete')
@@ -257,7 +255,6 @@ function PeopleAndRoles({ notify, refresh, onChanged }: SectionProps & { refresh
       setConfirmedBy('')
       setUnlockReason('')
       setUnlockCompromise(false)
-      reload()
       onChanged()
     } catch (e) {
       notify('err', errText(e, 'Failed to unlock'))
@@ -305,49 +302,10 @@ function PeopleAndRoles({ notify, refresh, onChanged }: SectionProps & { refresh
       })
       notify('ok', `Updated ${form.username || editing.username}.`)
       setDialogOpen(false)
-      onChanged()
     } catch (e) {
       setDialogError(errText(e, 'Failed to save user'))
     } finally {
       setSaving(false)
-    }
-  }
-
-  const handleStatusAct = async () => {
-    if (!statusAct) return
-    const { user: u, act } = statusAct
-    setActing(true)
-    try {
-      const data = await changeStatus(u.user_id, act)
-      notify(
-        'ok',
-        act === 'deactivate'
-          ? `Deactivated ${u.username}. Their sign-ins ended and their tokens were revoked.`
-          : act === 'reactivate'
-            ? `Reactivated ${u.username}.${data.new_tokens_required ? ' New tokens must be minted.' : ''}`
-            : `Restored ${u.username}. The account is deactivated until you reactivate it.`,
-      )
-      setStatusAct(null)
-      onChanged()
-    } catch (e) {
-      notify('err', errText(e, `Failed to ${act} ${u.username}`))
-    } finally {
-      setActing(false)
-    }
-  }
-
-  const handleDelete = async () => {
-    if (!confirmDelete) return
-    setDeleting(true)
-    try {
-      await deleteUser(confirmDelete.user_id)
-      notify('ok', `Deleted ${confirmDelete.username}.`)
-      setConfirmDelete(null)
-      onChanged()
-    } catch (e) {
-      notify('err', errText(e, 'Failed to delete user'))
-    } finally {
-      setDeleting(false)
     }
   }
 
@@ -358,7 +316,7 @@ function PeopleAndRoles({ notify, refresh, onChanged }: SectionProps & { refresh
       await directoryPushesApi.removeUnused(removeOf.user_id)
       notify('ok', `Removed ${removeOf.username}. Its username and email are free for the next push.`)
       setRemoveOf(null)
-      reload()
+      onChanged()
     } catch (e) {
       notify('err', errText(e, 'Failed to remove'))
     } finally {
@@ -514,14 +472,14 @@ function PeopleAndRoles({ notify, refresh, onChanged }: SectionProps & { refresh
                       if (other && u.status === 'active' && u.principal_kind !== 'service_account') {
                         items.push({ label: 'Reset password', icon: 'key', onSelect: () => setResetOf(u) })
                       }
-                      if (other && live(u)) items.push({ label: 'Deactivate', icon: 'pause', onSelect: () => setStatusAct({ user: u, act: 'deactivate' }) })
+                      if (other && live(u)) items.push({ label: 'Deactivate', icon: 'pause', onSelect: () => setAccountAct({ user: u, act: 'deactivate' }) })
                       if (canWrite && u.status === 'deactivated' && covers(u.role_id)) {
-                        items.push({ label: 'Reactivate', icon: 'play', onSelect: () => setStatusAct({ user: u, act: 'reactivate' }) })
+                        items.push({ label: 'Reactivate', icon: 'play', onSelect: () => setAccountAct({ user: u, act: 'reactivate' }) })
                       }
                       if (canDelete && u.status === 'deleted' && covers(u.role_id)) {
-                        items.push({ label: 'Restore', icon: 'refresh', onSelect: () => setStatusAct({ user: u, act: 'restore' }) })
+                        items.push({ label: 'Restore', icon: 'refresh', onSelect: () => setAccountAct({ user: u, act: 'restore' }) })
                       }
-                      if (canDelete && (live(u) || u.status === 'deactivated')) items.push({ label: 'Delete', icon: 'trash', onSelect: () => setConfirmDelete(u) })
+                      if (canDelete && (live(u) || u.status === 'deactivated')) items.push({ label: 'Delete', icon: 'trash', onSelect: () => setAccountAct({ user: u, act: 'delete' }) })
                       // a pushed account nobody used: its names go back to the provider
                       if (canDelete && u.unused_sync && covers(u.role_id) && (live(u) || u.status === 'deactivated')) {
                         items.push({ label: 'Remove unused account', icon: 'close', onSelect: () => setRemoveOf(u) })
@@ -707,43 +665,7 @@ function PeopleAndRoles({ notify, refresh, onChanged }: SectionProps & { refresh
           }}
         />
 
-        <ConfirmDialog
-          open={!!statusAct}
-          title={statusAct ? `${ACT_LABEL[statusAct.act]} ${statusAct.user.username}?` : ''}
-          danger={statusAct?.act === 'deactivate'}
-          body={
-            statusAct && (
-              <div className="flex flex-col gap-2.5">
-                <span>{ACT_BODY[statusAct.act]}</span>
-                {statusAct.act === 'deactivate' && <OpenCases user={statusAct.user} />}
-              </div>
-            )
-          }
-          confirmLabel={statusAct ? ACT_LABEL[statusAct.act] : ''}
-          busy={acting}
-          onConfirm={handleStatusAct}
-          onClose={() => !acting && setStatusAct(null)}
-        />
-
-        <ConfirmDialog
-          open={!!confirmDelete}
-          title="Delete user?"
-          body={
-            confirmDelete && (
-              <div className="flex flex-col gap-2.5">
-                <span>
-                  Delete {confirmDelete.username}? Their sign-ins end and their tokens are revoked. The account is kept
-                  for the record, and someone with permission to delete accounts can restore it, deactivated.
-                </span>
-                <OpenCases user={confirmDelete} />
-              </div>
-            )
-          }
-          confirmLabel="Delete"
-          busy={deleting}
-          onConfirm={handleDelete}
-          onClose={() => setConfirmDelete(null)}
-        />
+        <AccountActDialog target={accountAct} notify={notify} onClose={() => setAccountAct(null)} onDone={onChanged} />
 
         <ConfirmDialog
           open={!!removeOf}
@@ -791,20 +713,6 @@ function PeopleAndRoles({ notify, refresh, onChanged }: SectionProps & { refresh
 
 const PAGE = 50
 
-type StatusAct = 'deactivate' | 'reactivate' | 'restore'
-
-const ACT_LABEL: Record<StatusAct, string> = {
-  deactivate: 'Deactivate',
-  reactivate: 'Reactivate',
-  restore: 'Restore',
-}
-
-const ACT_BODY: Record<StatusAct, string> = {
-  deactivate: 'Their sign-ins end and every token they hold is revoked. Reactivating later keeps their password and two-step sign-in, but not the tokens.',
-  reactivate: 'They can sign in again with their password and two-step sign-in, and are told. Their old tokens stay revoked: new tokens must be minted.',
-  restore: 'The account comes back deactivated, with its password and two-step sign-in, and they are told. Its tokens stay revoked. Reactivate it to let them sign in.',
-}
-
 const STATUS_LABEL: Record<AccountStatus, string> = {
   active: 'Active',
   locked: 'Locked',
@@ -834,29 +742,6 @@ const STATUS_FILTERS = [
 
 // can sign in, or could but for a lock
 const live = (u: User) => u.status === 'active' || u.status === 'locked'
-
-/** What the account owns that someone has to pick up, linked to Cases filtered to it. */
-function OpenCases({ user }: { user: User }) {
-  const hidden = user.open_cases_hidden ?? 0
-  // restricted cases the viewer can't read: counted, never linked
-  const hiddenNote = hidden > 0 && ` ${hidden} more restricted ${hidden === 1 ? 'case is' : 'cases are'} hidden.`
-  if (!user.open_cases) {
-    return hidden > 0
-      ? <span>They own no open cases you can see.{hiddenNote}</span>
-      : <span className="text-tx-3">They own no open cases.</span>
-  }
-  const n = user.open_cases
-  return (
-    <span>
-      They own{' '}
-      <Link className="underline" to={`/cases?owner=${encodeURIComponent(user.username)}`}>
-        {n} open case{n === 1 ? '' : 's'}
-      </Link>
-      . Reassign {n === 1 ? 'it' : 'them'}.{hiddenNote}
-    </span>
-  )
-}
-
 
 /** a lock lasts minutes or hours: the time alone today, else the day too, so Status stays narrow */
 function lockEnd(iso: string): string {

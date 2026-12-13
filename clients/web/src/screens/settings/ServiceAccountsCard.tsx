@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Icon } from '../../shared/icons'
-import { ConfirmDialog, EmptyState, Field, Popup, Select, SettingsCard, TextInput } from '../../shared/ui'
+import { EmptyState, Field, Popup, Select, SettingsCard, TextInput } from '../../shared/ui'
 import api from '../../services/api'
 import { useAuth } from '../../contexts/AuthContext'
+import AccountActDialog, { type AccountAct } from './AccountActDialog'
 import RowMenu, { type RowItem } from './RowMenu'
 import TokensCard from './TokensCard'
 import type { Role, User } from './useSettings'
@@ -21,32 +22,24 @@ const roleLabel = (r: Role) => (r.kind === 'legacy' ? `${r.name} (legacy)` : r.n
 
 const EMPTY = { name: '', purpose: '', role_id: '', accountable: '' }
 
-type Act = 'deactivate' | 'reactivate' | 'delete'
-
-const ACT_LABEL: Record<Act, string> = { deactivate: 'Deactivate', reactivate: 'Reactivate', delete: 'Delete' }
-
-const ACT_BODY: Record<Act, string> = {
-  deactivate: 'Every token it holds is revoked at once, so the integration using it stops working. Reactivating it later does not bring the tokens back: mint new ones.',
-  reactivate: 'It can act again, but its old tokens stay revoked: mint it a new token to put it back to work.',
-  delete: 'Every token it holds is revoked and it leaves this list. The account is kept for the record, so its name stays taken and old activity still shows who did it. Someone with permission to delete accounts can restore it, deactivated, from the accounts list above.',
-}
-
 /**
  * Token-only accounts for integrations: no password, no sign-in. Each answers to
- * an accountable person. Medic's is listed but managed by Medic. Change the role
- * under Team & access. ``refresh`` reloads the list when the accounts table above
- * changes; ``onChanged`` tells that table when this card changes an account.
+ * an accountable person. Medic's is listed but managed by Medic. Deactivate,
+ * reactivate or delete one here; change its role, or restore a deleted one, under Team & access.
  */
 export default function ServiceAccountsCard({
   notify,
   canWrite,
-  refresh,
+  canDelete,
+  stamp,
   onChanged,
-}: SectionProps & { canWrite: boolean; refresh: number; onChanged: () => void }) {
+}: SectionProps & { canWrite: boolean; canDelete: boolean; stamp: number; onChanged: () => void }) {
+  const { hasPermission } = useAuth()
   const [accounts, setAccounts] = useState<User[] | null>(null)
   const [people, setPeople] = useState<User[]>([])
   const [roles, setRoles] = useState<Role[]>([])
   const [known, setKnown] = useState<Set<string>>(new Set())
+  const [act, setAct] = useState<{ user: User; act: AccountAct } | null>(null)
   const [failed, setFailed] = useState(false)
   const [form, setForm] = useState(EMPTY)
   const [creating, setCreating] = useState(false)
@@ -55,10 +48,6 @@ export default function ServiceAccountsCard({
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [tokensOf, setTokensOf] = useState<User | null>(null)
-  const [act, setAct] = useState<{ account: User; act: Act } | null>(null)
-  const [acting, setActing] = useState(false)
-  const { hasPermission } = useAuth()
-  const canDelete = hasPermission('users.delete')
 
   const load = useCallback(() => {
     Promise.all([
@@ -75,18 +64,17 @@ export default function ServiceAccountsCard({
       })
       .catch(() => setFailed(true))
   }, [])
-  useEffect(load, [load, refresh])
-
-  // An account whose role grants nothing the caller lacks. The server checks the
-  // same rule on deactivate, reactivate and delete; this keeps refused buttons off.
-  const covers = (roleId: string) => {
-    const r = roles.find((x) => x.role_id === roleId)
-    return !r || Object.keys(r.permissions).every((k) => !r.permissions[k] || !known.has(k) || hasPermission(k))
-  }
+  // also reloads when an act here or in the accounts table changes an account
+  useEffect(load, [load, stamp])
 
   const roleName = (id: string) => {
     const r = roles.find((x) => x.role_id === id)
     return r ? roleLabel(r) : id
+  }
+  // the server refuses an act on an account whose role grants what the viewer lacks; don't offer it
+  const covers = (roleId: string) => {
+    const r = roles.find((x) => x.role_id === roleId)
+    return !r || Object.keys(r.permissions).every((k) => !r.permissions[k] || !known.has(k) || hasPermission(k))
   }
   const assignable = roles.filter((r) => !r.reserved)
   const roleOptions = assignable.map((r) => ({ value: r.role_id, label: roleLabel(r) }))
@@ -113,7 +101,6 @@ export default function ServiceAccountsCard({
       await api.post('/users/service-accounts', { ...form, purpose: form.purpose.trim() })
       notify('ok', `Created ${form.name}. Mint it a token to put it to work.`)
       setCreating(false)
-      load()
       onChanged()
     } catch (e) {
       setError(errText(e, 'Could not create the service account'))
@@ -130,38 +117,11 @@ export default function ServiceAccountsCard({
       await api.put(`/users/service-accounts/${encodeURIComponent(reassign.user_id)}/accountable`, { accountable: person })
       notify('ok', `${reassign.username} is now the responsibility of the person you chose.`)
       setReassign(null)
-      load()
+      onChanged()
     } catch (e) {
       setError(errText(e, 'Could not reassign'))
     } finally {
       setSaving(false)
-    }
-  }
-
-  const doAct = async () => {
-    if (!act) return
-    const { account: a, act: what } = act
-    setActing(true)
-    try {
-      const id = encodeURIComponent(a.user_id)
-      if (what === 'delete') await api.delete(`/users/${id}`)
-      else await api.post(`/users/${id}/${what}`)
-      notify(
-        'ok',
-        what === 'deactivate'
-          ? `Deactivated ${a.username}. Its tokens were revoked.`
-          : what === 'reactivate'
-            ? `Reactivated ${a.username}. Mint it a new token to put it back to work.`
-            : `Deleted ${a.username}. Its tokens were revoked.`,
-      )
-      if (tokensOf?.user_id === a.user_id) setTokensOf(null)
-      setAct(null)
-      load()
-      onChanged()
-    } catch (e) {
-      notify('err', errText(e, `Could not ${what} ${a.username}`))
-    } finally {
-      setActing(false)
     }
   }
 
@@ -249,6 +209,7 @@ export default function ServiceAccountsCard({
                         if (a.managed_by_medic) return null
                         // Tokens stays on the row; the rest share one ⋯ menu, as in the accounts table, so the table fits its card
                         const active = canWrite && a.status === 'active'
+                        const ok = covers(a.role_id)
                         const items: RowItem[] = []
                         if (active) {
                           items.push({
@@ -261,14 +222,14 @@ export default function ServiceAccountsCard({
                             },
                           })
                         }
-                        if (canWrite && covers(a.role_id) && (a.status === 'active' || a.status === 'locked')) {
-                          items.push({ label: 'Deactivate', icon: 'pause', onSelect: () => setAct({ account: a, act: 'deactivate' }) })
+                        if (canWrite && ok && (a.status === 'active' || a.status === 'locked')) {
+                          items.push({ label: 'Deactivate', icon: 'pause', onSelect: () => setAct({ user: a, act: 'deactivate' }) })
                         }
-                        if (canWrite && covers(a.role_id) && a.status === 'deactivated') {
-                          items.push({ label: 'Reactivate', icon: 'play', onSelect: () => setAct({ account: a, act: 'reactivate' }) })
+                        if (canWrite && ok && a.status === 'deactivated') {
+                          items.push({ label: 'Reactivate', icon: 'play', onSelect: () => setAct({ user: a, act: 'reactivate' }) })
                         }
-                        if (canDelete && covers(a.role_id) && (a.status === 'active' || a.status === 'locked' || a.status === 'deactivated')) {
-                          items.push({ label: 'Delete', icon: 'trash', onSelect: () => setAct({ account: a, act: 'delete' }) })
+                        if (canDelete && ok && ['active', 'locked', 'deactivated'].includes(a.status)) {
+                          items.push({ label: 'Delete', icon: 'trash', onSelect: () => setAct({ user: a, act: 'delete' }) })
                         }
                         return (
                           <div className="inline-flex gap-1.5">
@@ -354,15 +315,15 @@ export default function ServiceAccountsCard({
             </div>
           </div>
         </Popup>
-        <ConfirmDialog
-          open={!!act}
-          title={act ? `${ACT_LABEL[act.act]} ${act.account.username}?` : ''}
-          danger={act?.act !== 'reactivate'}
-          body={act && ACT_BODY[act.act]}
-          confirmLabel={act ? ACT_LABEL[act.act] : ''}
-          busy={acting}
-          onConfirm={doAct}
-          onClose={() => !acting && setAct(null)}
+        <AccountActDialog
+          target={act}
+          notify={notify}
+          onClose={() => setAct(null)}
+          onDone={() => {
+            // a deactivated or deleted account's tokens are gone: close its open tokens list
+            if (act && tokensOf?.user_id === act.user.user_id) setTokensOf(null)
+            onChanged()
+          }}
         />
       </SettingsCard>
 
