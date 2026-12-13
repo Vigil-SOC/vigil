@@ -83,16 +83,17 @@ export function overBy(cost: number, ceiling: number | null | undefined): string
 // did it stop" and is the first thing an operator looks for.
 export function boundReason(hunt: HuntState): string {
   const spend = `$${hunt.cost_usd.toFixed(4)} of $${hunt.budgets.max_cost_usd.toFixed(2)}${overBy(hunt.cost_usd, hunt.budgets.max_cost_usd)}`;
-  const turns = `iteration ${hunt.iteration} of ${hunt.budgets.max_iterations}`;
-  if (boundBy(hunt) === "cost") return `spent its allowance: ${spend}, at ${turns}`;
-  return `ran out of turns: ${turns}, having spent ${spend}`;
+  const turns = `${hunt.iteration} of ${hunt.budgets.max_iterations}`;
+  // "spent its allowance" leads verbatim: core/supervisory/checks/limits.py matches on it.
+  if (boundBy(hunt) === "cost") return `spent its allowance: ${spend}, at turn ${turns}`;
+  return `reached its turn limit: ${turns}, having spent ${spend}`;
 }
 
 // Where the hunt stood, claiming nothing about why it stopped — unlike boundReason,
 // which is only ever asked when a ceiling bound.
 export function standingOf(hunt: HuntState): string {
   return (
-    `iteration ${hunt.iteration} of ${hunt.budgets.max_iterations}, ` +
+    `turn ${hunt.iteration} of ${hunt.budgets.max_iterations}, ` +
     `having spent $${hunt.cost_usd.toFixed(4)} of $${hunt.budgets.max_cost_usd.toFixed(2)}${overBy(hunt.cost_usd, hunt.budgets.max_cost_usd)}`
   );
 }

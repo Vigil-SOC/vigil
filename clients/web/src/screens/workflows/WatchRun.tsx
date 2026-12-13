@@ -116,7 +116,8 @@ function Segments({ n, cursor, playing, ended, onJump, labels }: { n: number; cu
 }
 
 /** The player and the three columns. Owns the one selected step the panels read. */
-function Replay({ runId, steps, total, live, halt, note, panels }: { runId: string; steps: Step[]; total?: number; live: boolean; halt: Halt | null; note: string | null; panels: (at: number) => ReactNode }) {
+// `unit` names what a step counts: a hunt's are its turns, as its limit says.
+function Replay({ runId, steps, total, live, halt, note, panels, unit = 'Step' }: { runId: string; steps: Step[]; total?: number; live: boolean; halt: Halt | null; note: string | null; panels: (at: number) => ReactNode; unit?: string }) {
   const last = steps.length - 1
   const numberOf = (i: number) => steps[i]?.number ?? i + 1
   const of = Math.max(total ?? steps.length, numberOf(last))
@@ -173,10 +174,10 @@ function Replay({ runId, steps, total, live, halt, note, panels }: { runId: stri
         >
           <Icon name={playing ? 'pause' : 'play'} size={15} style={playing ? undefined : { fill: 'currentColor' }} />
         </button>
-        <Segments n={steps.length} cursor={at} playing={playing} ended={!live} onJump={jump} labels={steps.map((s, i) => `Step ${numberOf(i)}: ${moveWord(s.action)}`)} />
+        <Segments n={steps.length} cursor={at} playing={playing} ended={!live} onJump={jump} labels={steps.map((s, i) => `${unit} ${numberOf(i)}: ${moveWord(s.action)}`)} />
         {stopped
           ? <span className="min-w-0 max-w-[45%] truncate text-[12px] font-semibold text-[var(--tx1)]" title={haltCaption(halt)}>{haltCaption(halt)}</span>
-          : <span className="min-w-0 truncate text-[12px] font-semibold text-[var(--tx1)]">{`Step ${numberOf(at)} of ${of} · ${moveWord(step.action)}`}</span>}
+          : <span className="min-w-0 truncate text-[12px] font-semibold text-[var(--tx1)]">{`${unit} ${numberOf(at)} of ${of} · ${moveWord(step.action)}`}</span>}
         {/* truncated, not pushed out of the card, on a narrow screen */}
         <span className="min-w-0 truncate text-[12px] text-[var(--tx2)]" title={time ? `${time} · ${clock}` : clock}>{time ? `${time} · ${clock}` : clock}</span>
       </div>
@@ -222,7 +223,7 @@ function HuntReplay({ d, hunt, live, halt }: { d: WfRunDetail; hunt: HuntView | 
   const panels = (at: number) => (
     <HuntPanels runId={d.run_id} hunt={hunt} iteration={steps[at].iteration} at={steps[at].at} decisionId={steps[at].key} last={at === steps.length - 1} />
   )
-  return <Replay key={d.run_id} runId={d.run_id} steps={steps} total={hunt.iteration} live={live} halt={halt} note={cut ? `Showing the last ${steps.length} steps` : null} panels={panels} />
+  return <Replay key={d.run_id} runId={d.run_id} steps={steps} total={hunt.iteration} unit="Turn" live={live} halt={halt} note={cut ? `Showing the last ${steps.length} steps` : null} panels={panels} />
 }
 
 function InvestigateReplay({ d, live, halt }: { d: WfRunDetail; live: boolean; halt: Halt | null }) {

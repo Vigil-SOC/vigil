@@ -681,7 +681,7 @@ function StartedPreview({ detail }: { detail: WfRunDetail | null }) {
       </div>
       {open === null && (
         <div className="text-[12px] text-tx-3 leading-[1.5] mt-1.5">
-          {hunt ? `Iteration ${hunt.iteration} · ${hunt.evidence_count} piece(s) of evidence` : 'No checkpoint raised.'}
+          {hunt ? `Turn ${hunt.iteration} · ${hunt.evidence_count} piece(s) of evidence` : 'No checkpoint raised.'}
         </div>
       )}
       {hunt !== null && <OpenCheckpoint hunt={hunt} />}
@@ -1358,7 +1358,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
         )}
         {isHuntLike && (
           <Field
-            label="Iterations"
+            label="Turns"
             value={iterations}
             onChange={setIterations}
             placeholder={String(limits?.budgets?.max_iterations ?? 8)}
@@ -1993,7 +1993,7 @@ function RunBar({ d, hunt, trace, onSteered }: { d: WfRunDetail; hunt: HuntView 
         <span className="mono text-[11.5px] text-tx-3">{d.run_id.slice(0, 13)}</span>
         <span className="flex-1" />
         <div className="meta">
-          {hunt && <span>Iteration <b>{hunt.iteration}</b>{budgets && ` of ${budgets.max_iterations}`}</span>}
+          {hunt && <span>Turn <b>{hunt.iteration}</b>{budgets && ` of ${budgets.max_iterations}`}</span>}
           <span><b><Cost usd={cost} /></b>{typeof cost === 'number' && ceiling !== undefined && ` of $${ceiling.toFixed(2)}${fmtOver(cost, ceiling)}`}</span>
           {spent !== null && (
             <div className="budget-track" title={over ? `Over the cost ceiling${over}` : `${spent.toFixed(0)}% of the cost ceiling`}>
@@ -4071,7 +4071,7 @@ function HuntGaps({ gaps }: { gaps: HuntGap[] }) {
       <div className="muted text-[11.5px] mb-2">Each is a blind spot, not a finding.</div>
       <div className="table-wrap">
         <table className="tbl">
-          <thead><tr><th>Iteration</th><th>Bears on</th><th>What went unanswered</th></tr></thead>
+          <thead><tr><th>Turn</th><th>Bears on</th><th>What went unanswered</th></tr></thead>
           <tbody>
             {asked.map((g) => (
               <tr key={g.key}>

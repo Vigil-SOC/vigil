@@ -1036,7 +1036,7 @@ export function runSentence(fold: RunFold | null): string {
   if (!fold) return ''
   if (fold.kind === 'lead') return `Step ${fold.iterations} · ${plural(fold.findings.length, 'finding')} so far`
   if (fold.kind === 'head') return ''
-  return `Step ${fold.iteration} · ${plural(fold.hypotheses.length, 'explanation')} · ${plural(fold.evidenceCount, 'evidence row')} so far`
+  return `Turn ${fold.iteration} · ${plural(fold.hypotheses.length, 'explanation')} · ${plural(fold.evidenceCount, 'evidence row')} so far`
 }
 
 export function recallEntityCalls(fold: RunFold | null): CallRow[] {

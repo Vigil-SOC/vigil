@@ -27,10 +27,10 @@ export function directiveActor(): string {
 
 export class InvalidDirective extends Error {}
 
-// What an extension buys, read out of the operator's own words: "+5 iterations",
-// "$10 more", "5 iterations and $2.50", "30 more minutes". Parsed once at queue time so the ledger
+// What an extension buys, read out of the operator's own words: "+5 turns" (or the older
+// "+5 iterations"), "$10 more", "5 turns and $2.50", "30 more minutes". Parsed once at queue time so the ledger
 export function parseGrant(text: string): BudgetGrant {
-  const iterations = /(\d+(?:\.\d+)?)\s*(?:more\s+)?iterations?/i.exec(text);
+  const iterations = /(\d+(?:\.\d+)?)\s*(?:more\s+)?(?:iterations?|turns?)\b/i.exec(text);
   const dollars = /\$\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:usd|dollars?)/i.exec(text);
   const cost = dollars?.[1] ?? dollars?.[2];
   const minutes = /(\d+(?:\.\d+)?)\s*(?:more\s+)?(?:minutes?|mins?)/i.exec(text);

@@ -148,11 +148,12 @@ function usd(n: number): string {
   return `$${Number.isInteger(n) ? n : n.toFixed(2)}`
 }
 
-/** The budget and step limit as sentences; a limit the payload lacks is not mentioned. */
+/** The budget and limits as sentences; a limit the payload lacks is not mentioned. A hunt's
+ *  max_iterations and root cause's max_turns both read "turn limit": only one is ever sent. */
 function limitSentences(b: Budgets): string[] {
   const parts = [
     b.max_cost_usd != null && `budget (${usd(b.max_cost_usd)})`,
-    b.max_iterations != null && `step limit (${b.max_iterations})`,
+    b.max_iterations != null && `turn limit (${b.max_iterations})`,
     b.max_turns != null && `turn limit (${b.max_turns})`,
     b.max_calls != null && `call limit (${b.max_calls})`,
   ].filter(Boolean)
