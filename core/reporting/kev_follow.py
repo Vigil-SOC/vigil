@@ -6,7 +6,7 @@ disagree with the run: the techniques from CTID (``kev_ctid``), their standing f
 gaps run's own judge (``gap_run.KevJudge``) over cheap catalog reads (not
 ``identify_gaps``, which also reads alerts and the ledger), a draft's stage from its
 proposal and its copy's rollout facts, and a host's hunt from the offer pass's own hold
-(``services.daemon.kev_hunts.hunt_states``). The draft side needs ``detections.read``.
+(``kev_hunts.hunt_states``). The draft side needs ``detections.read``.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from core.detections.engineering import proposals
 from core.detections.gaps import technique_check
 from core.detections.inventory import catalog
 from core.integrations.readiness import DESKTOP_LINE
+from core.reporting.kev_hunts import hunt_states
 from core.storage.models import DetectionProposal
 from core.storage.models.detection_proposal import ProposalState
 from core.time import utcnow
@@ -56,8 +57,6 @@ class Follow:
         self._read([e["cve"] for e in entries])
         hunts: Dict[Tuple[str, str], Optional[str]] = {}
         if not self.desktop:
-            from services.daemon.kev_hunts import hunt_states
-
             hunts = hunt_states(
                 self.session,
                 [(e["cve"], h["host"]) for e in entries for h in e["hosts"]],
