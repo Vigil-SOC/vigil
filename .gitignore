@@ -249,6 +249,8 @@ temp/
 data/*.json
 # The shipped KEV catalog copy (#5914) is source, not runtime data.
 !data/kev.json
+# CTID's KEV-to-ATT&CK mapping, reduced (#5999).
+!data/kev_ctid.json
 data/investigations/
 
 # Test data

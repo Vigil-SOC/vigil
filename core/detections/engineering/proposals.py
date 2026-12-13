@@ -86,7 +86,7 @@ COPY_LANGUAGES = ("splunk", "elastic", "wazuh")
 GAPS_RUN = "gaps run"
 AUTOMATIC_ROLLOUT = "automatic"
 # The gaps a rule can answer. A blind spot is a missing data source: no rule is drafted.
-_DRAFTABLE_GAPS = (gap_run.MISSED, gap_run.PAPER, gap_run.INTEL)
+_DRAFTABLE_GAPS = (gap_run.MISSED, gap_run.PAPER, gap_run.INTEL, gap_run.KEV)
 
 
 class NotFound(LookupError):
@@ -935,6 +935,13 @@ def _gap_record(gap: gap_run.Gap, technique: str) -> Dict[str, Any]:
         "runs": list(gap.evidence) if gap.kind == gap_run.MISSED else [],
         "alerts": list(gap.evidence) if gap.kind == gap_run.PAPER else [],
         "sources": list(gap.sources),
+        # A KEV gap carries its CVE and nothing of the hosts that led to it: its
+        # count is none, and its order is worked out outside the record.
+        **(
+            {"cve": gap.cve, "exploitation": gap.exploitation}
+            if gap.kind == gap_run.KEV
+            else {}
+        ),
     }
 
 
@@ -963,7 +970,8 @@ def for_gaps(gaps: Iterable[gap_run.Gap]) -> List[str]:
                     "source": f"raised by the {GAPS_RUN}",
                     "gap": {
                         k: record[k]
-                        for k in ("kind", "technique", "count", "confirmed")
+                        for k in ("kind", "technique", "count", "confirmed", "cve")
+                        if k in record
                     },
                 },
                 technique=technique,
@@ -1320,9 +1328,9 @@ def unfinished_gap_run() -> Optional[Tuple[int, Optional[str]]]:
     return None if row is None else (row[0], row[1])
 
 
-def worked_techniques() -> Set[str]:
-    """The techniques a rule is already proposed or in shadow for, which the gaps run
-    does not raise again:
+def worked() -> Tuple[Set[str], Set[str]]:
+    """(the techniques, the CVEs) a rule is already proposed or in shadow for, which
+    the gaps run does not raise again:
 
     - a gaps-run proposal not rejected (or withdrawn) whose run is still working;
     - a copy in shadow, whatever drafted it: the techniques it names, and for a copy
@@ -1331,12 +1339,16 @@ def worked_techniques() -> Set[str]:
 
     So a run that ended (or parked) without saving a rule frees the technique, and so
     does switching off or removing every copy in shadow. A live copy holds nothing: a
-    gap that still shows once its rule is live is that rule missing it."""
+    gap that still shows once its rule is live is that rule missing it.
+
+    A KEV exploitation gap is per CVE: it holds the CVE of its proposal, and the CVEs
+    a shadow copy names, and no technique. The copies attached to such a proposal add
+    no technique either, so an evidence-backed or intel gap on that technique is not
+    held back."""
+    from core.detections.inventory.catalog import _declared_cves, _latest_join
+
     with unit_of_work() as session:
         shadow = _shadow_copies(session)
-        worked = {
-            t.strip().upper() for techniques in shadow.values() for t in techniques if t
-        }
         rows = session.scalars(
             select(DetectionProposal).where(
                 DetectionProposal.origin["source"].astext == GAPS_RUN,
@@ -1345,13 +1357,41 @@ def worked_techniques() -> Set[str]:
         ).all()
         steps = _link_steps(session, [p.proposal_id for p in rows])
         unfinished = _unfinished_gap_runs(session)
+        techniques: Set[str] = set()
+        cves: Set[str] = set()
+        kev_copies: Set[int] = set()
         for p in rows:
+            gap = (p.origin or {}).get("gap") or {}
+            exploitation = gap.get("kind") == gap_run.KEV and gap.get("exploitation")
             attached = _links(p, steps.get(p.proposal_id, ()))["rule_ids"]
+            if exploitation:
+                kev_copies.update(attached)
             if any(r in shadow for r in attached) or (
                 p.proposal_id in unfinished and p.state != ProposalState.REJECTED
             ):
-                worked.add((p.technique or "").strip().upper())
-        return worked
+                if exploitation:
+                    cves.add(str(gap.get("cve") or "").upper())
+                else:
+                    techniques.add((p.technique or "").strip().upper())
+        techniques |= {
+            t.strip().upper()
+            for rule_id, names in shadow.items()
+            if rule_id not in kev_copies
+            for t in names
+            if t
+        }
+        if shadow:
+            for name, content in session.execute(
+                select(DetectionRule.name, DetectionRuleVersion.content)
+                .join(DetectionRuleVersion, _latest_join())
+                .where(DetectionRule.id.in_(list(shadow)))
+            ):
+                cves |= _declared_cves(name, content)
+        return techniques, cves
+
+
+def worked_techniques() -> Set[str]:
+    return worked()[0]
 
 
 # --- Hunts, and the proposals and rules they led to (#4698) -----------------

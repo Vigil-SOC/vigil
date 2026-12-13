@@ -15,9 +15,11 @@ from typing import Any, Dict, Iterator, List, Optional
 
 from sqlalchemy import func, select
 
+from core import kev_ctid
 from core.agents.enablement import disabled_agent_ids
 from core.detections import gap_run
 from core.detections.engineering import proposals
+from core.detections.inventory import catalog
 from core.detections.tools import get_security_detection_tools
 from core.storage.connection import get_db_manager
 from core.workflows.enablement import is_enabled
@@ -52,6 +54,11 @@ _HYPOTHESIS = (
     "shows whether the rule fired on the attack the gap's hunts proved: if "
     "not, revise and save again."
 )
+# A rule counts as covering a CVE only when it names it in a field Vigil reads.
+_KEV_HINT = (
+    " A known exploited (CISA KEV) gap names its CVE: put it in the rule's "
+    "tags (cve.<year>-<number>) so the rule is known to cover it."
+)
 
 
 @dataclass
@@ -65,6 +72,9 @@ class GapsRunOutcome:
     intake_id: Optional[int] = None
     floor: Optional[int] = None
     blind_spots: List[str] = field(default_factory=list)
+    # Served KEV entries this run did not draft for, and why: not mapped by CTID, a
+    # blind spot, or a technique not in Vigil's ATT&CK release.
+    kev_notes: List[str] = field(default_factory=list)
 
     def as_dict(self) -> Dict[str, Any]:
         return {k: v for k, v in asdict(self).items() if v not in (None, [])}
@@ -93,10 +103,13 @@ async def start_gaps_run(person: Optional[Dict[str, str]] = None) -> GapsRunOutc
     """Queue a mitre_analyst run on the gaps identify_gaps lists over the last
     WINDOW_DAYS, counting only evidence no earlier run raised, at or above the
     floor and not on a technique a rule is already proposed or in shadow for
-    (proposals.worked_techniques), biggest first; none when there are none.
+    (proposals.worked), in order; none when there are none. The order is
+    evidence-backed gaps, then KEV gaps, then intel gaps, and the run takes five.
     With OpenCTI configured, the techniques its newest intrusion sets and
     reports name are checked here too, in code, and each one with no proven rule
-    is a gap raised once.
+    is a gap raised once. So are the techniques CTID ties to each KEV entry the
+    Day 1 Report serves on a host: each with no working rule is a KEV gap, and an
+    entry's exploitation technique counts only when a rule names its CVE.
 
     The run opens no Case: each raised gap a rule can answer is a detection
     proposal holding the gap and its evidence ids, the run carries their ids in
@@ -144,18 +157,37 @@ async def _raise_and_queue(person: Optional[Dict[str, str]]) -> GapsRunOutcome:
     before = gap_run.read_raised()
     intel = await gap_run.recent_intel()
     # Off the loop: the report reads the ledger and Findings synchronously.
+    served = await asyncio.to_thread(gap_run.served_kev)
+    mapped = {e.cve: m for e in served if (m := kev_ctid.mapped(e.cve))}
     report = await asyncio.to_thread(
         asyncio.run,
         get_security_detection_tools().identify_gaps(
             since_days=gap_run.WINDOW_DAYS,
             since=window_start,
-            techniques=sorted(intel) or None,
+            techniques=sorted(
+                intel.keys()
+                | {t for m in mapped.values() for t in m.exploitation + m.other}
+            )
+            or None,
         ),
     )
     alerts = await asyncio.to_thread(gap_run.alert_ids, window_start)
     gaps = gap_run.gaps_in(report, alerts, before, intel)
-    worked = await asyncio.to_thread(proposals.worked_techniques)
-    raised, held = gap_run.to_raise(gaps, before, worked, window_start=window_start)
+    # Each CVE asked once, and only those with an exploitation technique to judge.
+    named = await asyncio.to_thread(
+        gap_run.covered_cves, [c for c, m in mapped.items() if m.exploitation]
+    )
+    kev_found, kev_notes = gap_run.kev_gaps(
+        served, report, named, await asyncio.to_thread(catalog.siem_rules_by_technique)
+    )
+    worked_techniques, worked_cves = await asyncio.to_thread(proposals.worked)
+    raised, held = gap_run.to_raise(
+        gaps + kev_found,
+        before,
+        worked_techniques,
+        window_start=window_start,
+        covered_cves=worked_cves,
+    )
     after = gap_run.after_run(before, started, window_start, gaps, raised, held)
     to_draft = gap_run.rule_gaps(raised)
     blind = [g.line() for g in raised if g.kind == gap_run.BLIND]
@@ -167,17 +199,20 @@ async def _raise_and_queue(person: Optional[Dict[str, str]]) -> GapsRunOutcome:
                 "Only new blind spots, which no rule answers; nothing queued.",
                 floor=gap_run.GAP_FLOOR,
                 blind_spots=blind,
+                kev_notes=kev_notes,
             )
         return GapsRunOutcome(
             NOTHING_TO_RAISE,
             f"No new gaps a rule can answer at or above {gap_run.GAP_FLOOR}; "
             "nothing queued.",
             floor=gap_run.GAP_FLOOR,
+            kev_notes=kev_notes,
         )
 
     hypothesis = (
         _HYPOTHESIS
-        + " New gaps, biggest first: "
+        + (_KEV_HINT if any(g.kind == gap_run.KEV for g in to_draft) else "")
+        + " New gaps, in order: "
         + "; ".join(g.line() for g in to_draft)
     )
     # Each gap a rule can answer, with its evidence, as a proposal the run's saves
@@ -225,4 +260,5 @@ async def _raise_and_queue(person: Optional[Dict[str, str]]) -> GapsRunOutcome:
         intake_id=queued,
         floor=gap_run.GAP_FLOOR,
         blind_spots=blind,
+        kev_notes=kev_notes,
     )
