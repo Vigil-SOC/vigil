@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import type { Schema } from "../../services/apiTypes";
 import { reportStamp } from "./stamp";
 
@@ -5,6 +6,8 @@ type KevList = Schema<"KevList">;
 type Source = Schema<"KevSourceList">;
 type Entry = Schema<"KevEntry">;
 type Ranked = Schema<"KevRankedHost">;
+type Follow = Schema<"KevFollow">;
+type Technique = Schema<"KevTechnique">;
 
 function hosts(n: number): string {
   return `${n} ${n === 1 ? "host" : "hosts"}`;
@@ -21,6 +24,53 @@ function openEntry(event: React.MouseEvent, id: string) {
   el.scrollIntoView({ block: "center" });
 }
 
+function TechniqueLine({ t }: { t: Technique }) {
+  const d = t.draft;
+  return (
+    <li>
+      <span className="d1-kev-id">{t.technique}</span>
+      {t.exploitation ? " (exploitation)" : ""} ·{" "}
+      {t.release ?? `${t.covered ? "covered" : "not covered"}: ${t.coverage}`}
+      {d && (
+        <>
+          {" "}
+          · draft: {d.link ? <Link to={d.link}>{d.state}</Link> : d.state}
+          {d.cve && !t.exploitation ? ` (raised for ${d.cve})` : ""}
+        </>
+      )}
+    </li>
+  );
+}
+
+/** What became of an entry, read live; the same on each source's row for the CVE. */
+function FollowThrough({
+  follow,
+  hunt,
+}: {
+  follow: Follow;
+  hunt?: string | null;
+}) {
+  return (
+    <>
+      {follow.unmapped ? (
+        <p className="d1-facts">{follow.unmapped}</p>
+      ) : (
+        <ul className="d1-kev-hosts">
+          {(follow.techniques ?? []).map((t) => (
+            <TechniqueLine key={t.technique} t={t} />
+          ))}
+        </ul>
+      )}
+      {follow.draft_needs && !follow.unmapped && (
+        <p className="d1-facts">
+          Draft stage and link: needs {follow.draft_needs}.
+        </p>
+      )}
+      {hunt && <p className="d1-facts">Hunt: {hunt}</p>}
+    </>
+  );
+}
+
 function EntryRow({ entry, source }: { entry: Entry; source?: string }) {
   const count = entry.hosts.length;
   return (
@@ -35,6 +85,9 @@ function EntryRow({ entry, source }: { entry: Entry; source?: string }) {
           : ""} · {hosts(count)}
         {entry.state !== "detected" ? ` · ${entry.state}` : ""}
       </p>
+      {entry.follow && (
+        <FollowThrough follow={entry.follow} hunt={entry.hunt} />
+      )}
       <details className="d1-facts d1-kev-more">
         <summary>
           Show {count === 1 ? "the host" : `the ${count} hosts`}
@@ -44,6 +97,7 @@ function EntryRow({ entry, source }: { entry: Entry; source?: string }) {
             <li key={host.host}>
               <span className="d1-kev-id">{host.host}</span> · short name{" "}
               {host.short_name} · {host.source}
+              {host.hunt ? ` · hunt: ${host.hunt}` : ""}
             </li>
           ))}
         </ul>
@@ -164,6 +218,14 @@ function SourceList({ source }: { source: Source }) {
               : `${hosts(source.uncovered)} not covered by ${source.label}'s sensor.`}
           </p>
           <RankedHosts source={source} />
+          <p className="d1-facts">
+            Frozen with the report: the KEV check's counts, when the read was
+            taken and the KEV release. Read live each time you open it: the
+            techniques, coverage, drafts and hunts below, and the hosts above.
+          </p>
+          {source.follow_not_read && (
+            <p className="d1-facts">{source.follow_not_read}.</p>
+          )}
           {entries.length > 0 ? (
             <div className="d1-rows">
               {entries.map((entry) => (

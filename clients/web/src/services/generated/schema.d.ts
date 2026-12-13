@@ -17660,12 +17660,24 @@ export interface components {
             /** Enabled */
             enabled: boolean;
         };
+        /** KevDraft */
+        KevDraft: {
+            /** Cve */
+            cve?: string | null;
+            /** Link */
+            link?: string | null;
+            /** State */
+            state: string;
+        };
         /** KevEntry */
         KevEntry: {
             /** Cve */
             cve: string;
+            follow?: components["schemas"]["KevFollow"] | null;
             /** Hosts */
             hosts: components["schemas"]["KevHost"][];
+            /** Hunt */
+            hunt?: string | null;
             /** Ransomware */
             ransomware: boolean;
             /** State */
@@ -17684,10 +17696,24 @@ export interface components {
             /** Medium */
             medium: number;
         };
+        /**
+         * KevFollow
+         * @description What became of an entry, read live; repeated on each source's row for the CVE.
+         */
+        KevFollow: {
+            /** Draft Needs */
+            draft_needs?: string | null;
+            /** Techniques */
+            techniques?: components["schemas"]["KevTechnique"][];
+            /** Unmapped */
+            unmapped?: string | null;
+        };
         /** KevHost */
         KevHost: {
             /** Host */
             host: string;
+            /** Hunt */
+            hunt?: string | null;
             /** Short Name */
             short_name: string;
             /** Source */
@@ -17778,6 +17804,8 @@ export interface components {
             findings_days?: number | null;
             /** Findings Since */
             findings_since?: string | null;
+            /** Follow Not Read */
+            follow_not_read?: string | null;
             /** Hosts */
             hosts?: components["schemas"]["KevRankedHost"][];
             /**
@@ -17829,6 +17857,20 @@ export interface components {
             stale: boolean;
             /** Stale Text */
             stale_text?: string | null;
+        };
+        /** KevTechnique */
+        KevTechnique: {
+            /** Coverage */
+            coverage?: string | null;
+            /** Covered */
+            covered?: boolean | null;
+            draft?: components["schemas"]["KevDraft"] | null;
+            /** Exploitation */
+            exploitation: boolean;
+            /** Release */
+            release?: string | null;
+            /** Technique */
+            technique: string;
         };
         /**
          * KeyVerdict

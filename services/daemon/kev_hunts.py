@@ -45,6 +45,7 @@ from core.storage.connection import get_db_manager
 from core.storage.intake_queue import insert_intake_trigger
 from core.storage.models import (
     IN_FLIGHT_INVESTIGATION_STATUSES,
+    PARKED_INVESTIGATION_STATUSES,
     Case,
     IntakeTrigger,
     Investigation,
@@ -155,17 +156,23 @@ class Due(NamedTuple):
     cases: Dict[str, str]
 
 
-def due_cves(session, pairs: List[Dict[str, str]], rows: List[_Row], now) -> Due:
-    """Read-only: the one place due-ness is decided, for the pass and the console panel."""
+def _context(session, rows: List[_Row]):
+    """What ``hold`` reads: the launched hunts and their Cases, the hunts' coverage
+    entries, and the newest KEV row naming each (CVE, host key)."""
     invs, cases = _hunts(session, rows)
-    coverage = _coverage(session, rows)
-    by_cve: Dict[str, List[dict]] = {}
-    for pair in pairs:
-        by_cve.setdefault(pair["cve"], []).append(pair)
     newest: Dict[Tuple[str, str], _Row] = {}
     for row in rows:  # newest first: the first row naming a pair speaks for it
         for key in row.keys:
             newest.setdefault((row.cve, key), row)
+    return invs, cases, _coverage(session, rows), newest
+
+
+def due_cves(session, pairs: List[Dict[str, str]], rows: List[_Row], now) -> Due:
+    """Read-only: the one place due-ness is decided, for the pass and the console panel."""
+    invs, cases, coverage, newest = _context(session, rows)
+    by_cve: Dict[str, List[dict]] = {}
+    for pair in pairs:
+        by_cve.setdefault(pair["cve"], []).append(pair)
 
     out: List[Tuple[str, Dict[str, List[str]]]] = []
     covered = 0
@@ -176,11 +183,33 @@ def due_cves(session, pairs: List[Dict[str, str]], rows: List[_Row], now) -> Due
         due: Dict[str, List[str]] = {}
         for pair in group:
             key = entity_key("host", pair["host"])
-            if key and not _held(cve, key, newest, invs, cases, coverage, now):
+            if key and not hold(cve, key, newest, invs, cases, coverage, now):
                 due.setdefault(pair["host"], []).append(pair["source"])
         if due:
             out.append((cve, due))
     return Due(out, covered, len(by_cve), invs, cases)
+
+
+def hunt_states(
+    session, pairs: List[Tuple[str, str]], now, named=cve_covered
+) -> Dict[Tuple[str, str], Optional[str]]:
+    """Read-only, for the Day 1 Report's list: each (CVE, host)'s hold in the pass's
+    own words (``hold``); None is due, a pair the pass would offer. A CVE a rule
+    names (``named``) is not hunted at all."""
+    invs, cases, coverage, newest = _context(session, _rows(session))
+    out: Dict[Tuple[str, str], Optional[str]] = {}
+    for cve, host in pairs:
+        key = entity_key("host", host)
+        out[cve, host] = (
+            "not hunted: an active rule names this CVE"
+            if named(cve)
+            else (
+                "not hunted: no usable host name"
+                if not key
+                else hold(cve, key, newest, invs, cases, coverage, now)
+            )
+        )
+    return out
 
 
 def _orchestrator_on() -> bool:
@@ -311,30 +340,36 @@ def _coverage(
     return out
 
 
-def _held(cve, key, newest, invs, cases, coverage, now) -> bool:
-    """Whether a pair is not due: its newest KEV hunt is queued or running, waits on
-    a person, ended without concluding, is inside ``RETRY`` of its launch, or its
-    coverage entries (``due_at``) still stand. No KEV hunt names it: due."""
+def hold(cve, key, newest, invs, cases, coverage, now) -> Optional[str]:
+    """Why a pair is not due, or None when it is: its newest KEV hunt is queued or
+    running, waits on a person, ended without concluding, is inside ``RETRY`` of its
+    launch, or its coverage entries (``due_at``) still stand. No KEV hunt names it:
+    due."""
     row = newest.get((cve, key))
     if row is None:
-        return False
+        return None
     if row.state == "queued":
-        return True
+        return "hunt queued"
     status, case_id = invs.get(row.investigation_id, (None, None))
-    if status in _LIVE or status in _ENDED:
-        return True
+    if status in PARKED_INVESTIGATION_STATUSES:
+        return f"hunt {status.replace('_', ' ')}: waiting for a person"
+    if status in _LIVE:
+        return "hunt running"
+    if status in _ENDED:
+        return f"hunt {status} without a conclusion"
     if row.decided_at is not None and row.decided_at >= now - RETRY:
-        return True
+        return f"hunted in the last {RETRY.days} days"
     entries = coverage.get((cve, key), [])
     if not entries:
-        return False
+        return None
     # Proven or handed off waits on a person while the hunt's Case is open.
     if entries[0].outcome in ("proven", "handed_off") and cases.get(case_id) not in (
         None,
         "closed",
     ):
-        return True
-    return due_at(key, entries) is not None
+        return f"hunt {entries[0].outcome.replace('_', ' ')}: waiting for a person on its Case"
+    again = due_at(key, entries)
+    return None if again is None else f"hunted: covered until {again:%Y-%m-%d}"
 
 
 def _open_case(rows, invs, cases, cve) -> Optional[str]:

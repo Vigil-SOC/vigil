@@ -43,6 +43,7 @@ from core.integrations.wazuh import vulnerabilities as wazuh_vulns
 from core.reporting.analytics_service import _EVIDENCE_ONLY, rank_entities
 from core.reporting.checks import KEV
 from core.reporting.enablement import disabled_module_ids
+from core.reporting.kev_follow import Follow
 from core.storage.connection import get_db_manager
 from core.storage.models import Finding
 from core.storage.unit_of_work import unit_of_work
@@ -504,6 +505,7 @@ def present(
     if missing_permission(user_id, NEEDS, session) is not None:
         return {"needs": NEEDS, "sources": []}
     out = []
+    follow = Follow(session, user_id)
     for source, label in SOURCES.items():
         try:
             # A savepoint: a failed read here leaves the rest of the view's session usable.
@@ -511,7 +513,7 @@ def present(
                 state = states(session).get(source)
                 if state is None or not _set_up(source):
                     continue
-                out.append(_present_source(session, source, label, state))
+                out.append(_present_source(session, source, label, state, follow))
         except Exception as exc:  # noqa: BLE001 - the report still shows
             logger.error("KEV list of %s not read: %s", source, type(exc).__name__)
             out.append(
@@ -549,7 +551,9 @@ def _unserved(
     return None
 
 
-def _present_source(session: Session, source: str, label: str, state: dict) -> dict:
+def _present_source(
+    session: Session, source: str, label: str, state: dict, follow: Follow
+) -> dict:
     copy = kev.effective(session)
     done: Optional[str] = state.get("complete_at")
     now = datetime.fromisoformat(_now(session))
@@ -584,13 +588,23 @@ def _present_source(session: Session, source: str, label: str, state: dict) -> d
     ]
     # Ransomware-Known first, then by host count.
     entries.sort(key=lambda e: (not e["ransomware"], -len(e["hosts"]), e["cve"]))
+    detected = [e for e in entries if e["state"] == DETECTED]
+    try:
+        # Read live, on the detected entries only: a set-aside one gains nothing.
+        with session.begin_nested():
+            follow.attach(detected)
+    except Exception as exc:  # noqa: BLE001 - the list still shows without it
+        logger.error(
+            "KEV follow-through of %s not read: %s", source, type(exc).__name__
+        )
+        body["follow_not_read"] = "follow-through could not be read"
     body.update(
         refreshed_at=_z(done),
         release=copy["dateReleased"],
         copy_notes=notes,
         covered=state.get("covered") or 0,
         uncovered=state.get("uncovered"),
-        entries=[e for e in entries if e["state"] == DETECTED],
+        entries=detected,
         other=[e for e in entries if e["state"] != DETECTED],
     )
     ranked = _rank(session, copy, rows)
