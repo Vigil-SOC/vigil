@@ -265,6 +265,57 @@ def covered_cves(cves: Iterable[str]) -> Set[str]:
     return {c for c in cves if catalog.cve_covered(c)}
 
 
+class KevJudge:
+    """How one KEV technique stands, from ``identify_gaps``' report over the served
+    techniques: the gaps run and the Day 1 Report's per-entry list both ask it, so the
+    list cannot disagree with the run. ``covered`` is the CVEs a rule names
+    (``covered_cves``); ``siem_rules`` is ``catalog.siem_rules_by_technique``."""
+
+    def __init__(
+        self,
+        report: Dict[str, Any],
+        covered: Set[str],
+        siem_rules: Mapping[str, Set[int]],
+    ) -> None:
+        checked = report.get("techniques_checked") or {}
+        self.valid = {row["technique"] for row in checked.get("rows") or ()}
+        self.unknown = {
+            u["technique"]: u["reason"] for u in checked.get("unknown") or ()
+        }
+        self.open = set(checked.get("gaps") or ())
+        self.starved = {
+            rule["rule_id"]: spot["data_source"]
+            for spot in report.get("blind_spots") or ()
+            for rule in spot.get("rules") or ()
+        }
+        self.covered = covered
+        self.siem_rules = siem_rules
+
+    def verdict(self, technique: str, exploitation: bool, cve: str) -> Tuple[str, str]:
+        """(``unknown``, why) when no ATT&CK release has it, ``skip`` for an id that
+        is not one, ``covered``, (``blind``, its data sources) or ``gap``."""
+        if technique in self.unknown:
+            return "unknown", self.unknown[technique]
+        if technique not in self.valid:
+            return "skip", ""
+        if exploitation and cve in self.covered:
+            return "covered", ""
+        if not exploitation and technique not in self.open:
+            return "covered", ""
+        rules = self.siem_rules.get(technique) or set()
+        if rules and rules <= self.starved.keys():
+            return "blind", ", ".join(sorted({self.starved[r] for r in rules}))
+        return "gap", ""
+
+
+def kev_techniques(found: Any) -> List[Tuple[str, bool]]:
+    """A mapped entry's (technique, is its exploitation technique), exploitation first."""
+    techniques = [(t, True) for t in found.exploitation] + [
+        (t, False) for t in found.other
+    ]
+    return sorted(techniques, key=lambda x: (not x[1], x[0]))
+
+
 def kev_gaps(
     served: Iterable[Served],
     report: Dict[str, Any],
@@ -280,15 +331,7 @@ def kev_gaps(
     no place; an entry CTID doesn't map is not drafted (a proven hunt leads there)."""
     from core import kev_ctid
 
-    checked = report.get("techniques_checked") or {}
-    valid = {row["technique"] for row in checked.get("rows") or ()}
-    unknown = {u["technique"]: u["reason"] for u in checked.get("unknown") or ()}
-    open_ = set(checked.get("gaps") or ())
-    starved = {
-        rule["rule_id"]: spot["data_source"]
-        for spot in report.get("blind_spots") or ()
-        for rule in spot.get("rules") or ()
-    }
+    judge = KevJudge(report, covered, siem_rules)
     gaps: List[Gap] = []
     unmapped: List[str] = []
     notes: List[str] = []
@@ -297,32 +340,18 @@ def kev_gaps(
         if found is None:
             unmapped.append(entry.cve)
             continue
-        techniques = [(t, True) for t in found.exploitation] + [
-            (t, False) for t in found.other
-        ]
-        for technique, exploitation in sorted(
-            techniques, key=lambda x: (not x[1], x[0])
-        ):
-            if technique in unknown:
+        for technique, exploitation in kev_techniques(found):
+            kind, detail = judge.verdict(technique, exploitation, entry.cve)
+            if kind == "unknown":
                 notes.append(
                     f"{entry.cve} {technique}: technique not in Vigil's ATT&CK "
-                    f"release ({unknown[technique]})"
+                    f"release ({detail})"
                 )
-            elif technique not in valid:
-                continue
-            elif exploitation and entry.cve in covered:
-                continue
-            elif not exploitation and technique not in open_:
-                continue
-            else:
-                rules = siem_rules.get(technique) or set()
-                if rules and rules <= starved.keys():
-                    sources = sorted({starved[r] for r in rules})
-                    notes.append(
-                        f"{entry.cve} {technique}: not drafted: blind spot "
-                        + ", ".join(sources)
-                    )
-                    continue
+            elif kind == "blind":
+                notes.append(
+                    f"{entry.cve} {technique}: not drafted: blind spot {detail}"
+                )
+            elif kind == "gap":
                 key = raised_key(technique, entry.cve) if exploitation else technique
                 gaps.append(
                     Gap(

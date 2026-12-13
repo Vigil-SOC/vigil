@@ -416,6 +416,39 @@ class KevHost(BaseModel):
     host: str
     short_name: str
     source: str
+    # Whether the offer pass would hunt it ("due") or what holds it, read live. Set
+    # only on a detected entry's host.
+    hunt: Optional[str] = None
+
+
+class KevDraft(BaseModel):
+    # The draft's stage in words, or why there is none.
+    state: str
+    # The Detections link and the CVE the draft was raised for, when a proposal exists.
+    link: Optional[str] = None
+    cve: Optional[str] = None
+
+
+class KevTechnique(BaseModel):
+    technique: str
+    # The technique the flaw is exploited through, rather than an impact technique.
+    exploitation: bool
+    # None when no ATT&CK release has the technique (``release`` says so).
+    covered: Optional[bool] = None
+    coverage: Optional[str] = None
+    release: Optional[str] = None
+    # None without ``detections.read`` (the entry's ``draft_needs``) or when none is due.
+    draft: Optional[KevDraft] = None
+
+
+class KevFollow(BaseModel):
+    """What became of an entry, read live; repeated on each source's row for the CVE."""
+
+    # "not mapped (CTID, <date>)" when CTID doesn't map the entry.
+    unmapped: Optional[str] = None
+    techniques: List[KevTechnique] = Field(default_factory=list)
+    # The permission the draft side needs, when the reader lacks it.
+    draft_needs: Optional[str] = None
 
 
 class KevEntry(BaseModel):
@@ -425,6 +458,9 @@ class KevEntry(BaseModel):
     # ("under evaluation in Wazuh", "suppressed in CrowdStrike").
     state: str
     hosts: List[KevHost]
+    # Only a detected entry has them; a set-aside one gains none.
+    follow: Optional[KevFollow] = None
+    hunt: Optional[str] = None
 
 
 class KevRankedEntry(BaseModel):
@@ -482,6 +518,8 @@ class KevSourceList(BaseModel):
     findings_since: Optional[str] = None
     # The inputs that are not read, as one line.
     not_read: Optional[str] = None
+    # Set when the entries' follow-through could not be read.
+    follow_not_read: Optional[str] = None
 
 
 class KevList(BaseModel):
