@@ -485,7 +485,7 @@ export class HuntBook {
       if (this.ended()) break;
       switch (directive.kind) {
         case "abort":
-          this.terminate("aborted", "an operator halted the hunt");
+          this.stopBy(directive);
           return true;
         case "conclude":
           conclude = true;
@@ -526,6 +526,14 @@ export class HuntBook {
       return true;
     }
     return this.expireParked();
+  }
+
+  // An operator's stop, journaled with who stopped it and why so the case Record carries the answer.
+  stopBy(directive: Pick<Directive, "actor" | "text">): void {
+    const why = directive.text.trim();
+    const line = why ? `${directive.actor} stopped the hunt: ${why}` : `${directive.actor} stopped the hunt`;
+    journalNote(this.ledger, /[.!?]$/.test(line) ? line : `${line}.`);
+    this.terminate("aborted", line);
   }
 
   private answerDirective(directive: Directive): void {
@@ -602,6 +610,13 @@ export class HuntBook {
     };
     this.ledger.patch("hunt", hunt.hunt_id, { budgets });
     this.pool?.raise(budgets);
+    // Every grant names who gave it, so the Record shows how a person answered a parked hunt.
+    const granted = [
+      grant.iterations > 0 ? `+${grant.iterations} turns` : "",
+      grant.cost_usd > 0 ? `+$${grant.cost_usd.toFixed(2)}` : "",
+      grant.wall_ms > 0 ? `+${Math.round(grant.wall_ms / 60_000)} minutes` : "",
+    ].filter(Boolean);
+    journalNote(this.ledger, `${directive.actor} granted the hunt ${granted.join(", ")} to keep going.`);
     const asked = {
       iterations: hunt.budgets.max_iterations + grant.iterations,
       cost_usd: Number((hunt.budgets.max_cost_usd + grant.cost_usd).toFixed(6)),

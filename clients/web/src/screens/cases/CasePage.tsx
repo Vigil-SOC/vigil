@@ -75,6 +75,7 @@ import {
   entityShown,
   visibilityGaps,
   wordDisplay,
+  type CallRow,
   type CaseVerdict,
   type EndedRun,
   type HypothesisRow,
@@ -333,6 +334,8 @@ function CaseNeeds({
   board,
   onApprove,
   onReject,
+  foldOf,
+  onTab,
 }: {
   items: NeedsYouItem[]
   busy: boolean
@@ -341,6 +344,8 @@ function CaseNeeds({
   board: HypothesisRow[]
   onApprove: (item: NeedsYouItem, candidate?: string) => void
   onReject: (item: NeedsYouItem, reason: string) => void
+  foldOf: (runId: string) => RunFold | null
+  onTab: (tab: Tab) => void
 }) {
   const [showAll, setShowAll] = useState(false)
   if (items.length === 0) return null
@@ -355,7 +360,7 @@ function CaseNeeds({
     <section className="case-needs" aria-label="Needs you">
       {error && <p role="alert">{error}</p>}
       {ordered.slice(0, full).map((item) => (
-        <CaseNeed key={item.source_id} item={item} busy={busy} board={board} onApprove={onApprove} onReject={onReject} />
+        <CaseNeed key={item.source_id} item={item} busy={busy} board={board} onApprove={onApprove} onReject={onReject} foldOf={foldOf} onTab={onTab} />
       ))}
       {rows.length > 0 && (
         <div className="needs-more">
@@ -417,6 +422,9 @@ type NeedProps = {
   /** An isolation or account disable sends the resolved candidate it acts on. */
   onApprove: (item: NeedsYouItem, candidate?: string) => void
   onReject: (item: NeedsYouItem, reason: string) => void
+  /** A parked hunt's fold, for what its last turns did and what it could not see. */
+  foldOf?: (runId: string) => RunFold | null
+  onTab?: (tab: Tab) => void
 }
 
 /** Approve, sending the picked containment candidate; not shown when nothing resolved, waiting while several await a pick. */
@@ -471,7 +479,7 @@ function CaseNeed(props: NeedProps) {
   const approving = approvedRows(item, board)
   const containment = containmentOf(item.containment)
 
-  if (item.kind === 'parked') return <ParkedNeed item={item} waited={waited} />
+  if (item.kind === 'parked') return <ParkedNeed item={item} waited={waited} fold={props.foldOf?.(item.run_id || item.source_id) ?? null} onTab={props.onTab ?? (() => {})} />
   return (
     <article>
       <span className="needs-head">
@@ -555,10 +563,77 @@ function DismissalScore({ score }: { score: Record<string, unknown> }) {
   )
 }
 
-/** Keep going on a hunt stopped at a limit: the run page's control, sending the run page's directive. */
+/** Turns the parked card sums up, and what counts as a repeat: same tool, same query text (#6105). */
+const LAST_TURNS = 5
+const queryKey = (call: CallRow) => `${call.tool}|${(call.query ?? '').trim().replace(/\s+/g, ' ')}`
+
+/** How many of the run's last turns' queries asked something it had already asked; null when no call carries a query. */
+function repeatsOf(fold: RunFold | null): { repeated: number; queries: number; turns: number } | null {
+  const calls = [...(fold?.calls ?? [])].sort((a, b) => (a.iteration ?? 0) - (b.iteration ?? 0))
+  const turns = [...new Set(calls.map((call) => call.iteration ?? 0))].slice(-LAST_TURNS)
+  const last = new Set(turns)
+  const seen = new Set<string>()
+  let repeated = 0
+  let queries = 0
+  for (const call of calls) {
+    if (!call.query?.trim()) continue
+    const key = queryKey(call)
+    if (last.has(call.iteration ?? 0)) {
+      queries++
+      if (seen.has(key)) repeated++
+    }
+    seen.add(key)
+  }
+  return queries ? { repeated, queries, turns: turns.length } : null
+}
+
+/** What a parked hunt did with its last turns and what it could not see, each linked to where it is read or fixed. */
+function ParkedFacts({ fold, onTab }: { fold: RunFold | null; onTab: (tab: Tab) => void }) {
+  const repeats = repeatsOf(fold)
+  const { groups, unconnected } = blindSpotsOf(fold)
+  const last = repeats && (repeats.turns === 1 ? 'the last turn’s' : `the last ${repeats.turns} turns’`)
+  return (
+    <>
+      {repeats && (
+        <>
+          <dt>Last turns</dt>
+          <dd>
+            {repeats.repeated} of {last} {plural(repeats.queries, 'query', 'queries')} repeated an earlier one ·{' '}
+            <button type="button" className="parked-link" onClick={() => onTab('Checked')}>Checked</button>
+          </dd>
+        </>
+      )}
+      {(groups.length > 0 || unconnected.length > 0) && (
+        <>
+          <dt>Could not see</dt>
+          <dd>
+            <ul className="parked-gaps">
+              {unconnected.map((text, i) => (
+                <li key={i}>
+                  {text} · <Link className="parked-link" to="/settings?section=integrations">Integrations</Link>
+                </li>
+              ))}
+              {groups.map((group) => (
+                <li key={group.key}>
+                  {group.source} {group.why}
+                  {group.calls.length > 0 && ` (${plural(group.calls.length, 'query', 'queries')})`} ·{' '}
+                  <button type="button" className="parked-link" onClick={() => onTab('Memory and blind spots')}>Memory and blind spots</button>
+                </li>
+              ))}
+            </ul>
+          </dd>
+        </>
+      )}
+    </>
+  )
+}
+
+/** Keep going on a hunt stopped at a limit, or Stop here with a reason: the run page's grants, and the run's own cancel. */
 function KeepGoingRow({ runId }: { runId: string }) {
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null)
+  const [stopping, setStopping] = useState(false)
+  const [reason, setReason] = useState('')
   const grant = (amount: Grant, label: string) => {
     setBusy(true)
     setSaid(null)
@@ -567,17 +642,55 @@ function KeepGoingRow({ runId }: { runId: string }) {
       .catch((e) => setSaid({ ok: false, text: errorDetail(e, 'Could not send Keep going') }))
       .finally(() => setBusy(false))
   }
+  // Ends the run only; the case stays open for a person to close.
+  const stop = (text: string) => {
+    setBusy(true)
+    setSaid(null)
+    workflowApi
+      .cancelRun(runId, text)
+      .then(() => setSaid({ ok: true, text: 'Stop sent. The hunt is stopping and keeps what it found; the case stays open.' }))
+      .catch((e) => setSaid({ ok: false, text: errorDetail(e, 'Could not stop the hunt') }))
+      .finally(() => setBusy(false))
+  }
   if (said?.ok) return <p className="needs-sent" role="status">{said.text}</p>
   return (
-    <div className="needs-actions needs-keep-going">
-      <KeepGoing busy={busy} className="btn neutral" onGrant={grant} />
-      {said && <span role="alert" className="needs-error">{said.text}</span>}
-    </div>
+    <>
+      <div className="needs-actions needs-keep-going">
+        <KeepGoing busy={busy} className="btn neutral" onGrant={grant} />
+        <button type="button" className="btn neutral" aria-expanded={stopping} disabled={busy} onClick={() => setStopping((open) => !open)}>
+          Stop here
+        </button>
+        {said && <span role="alert" className="needs-error">{said.text}</span>}
+      </div>
+      {stopping && (
+        <form
+          className="needs-reject"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (reason.trim()) stop(reason.trim())
+          }}
+        >
+          <label htmlFor={`stop-${runId}`}>Why stop here? The reason goes into the case Record.</label>
+          <textarea
+            id={`stop-${runId}`}
+            className="feedback-box"
+            aria-label="Stop reason"
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            placeholder="Why is more time not worth it?"
+            autoFocus
+          />
+          <button type="submit" className="btn neutral" disabled={busy || !reason.trim()}>
+            Confirm stop
+          </button>
+        </form>
+      )}
+    </>
   )
 }
 
-/** A hunt stopped at its turn, time or budget limit: it keeps what it found and waits for Keep going. */
-function ParkedNeed({ item, waited }: { item: NeedsYouItem; waited: string }) {
+/** A hunt stopped at its turn, time or budget limit: it keeps what it found and waits for Keep going or Stop here. */
+function ParkedNeed({ item, waited, fold, onTab }: { item: NeedsYouItem; waited: string; fold: RunFold | null; onTab: (tab: Tab) => void }) {
   return (
     <article>
       <span className="needs-head">
@@ -588,6 +701,7 @@ function ParkedNeed({ item, waited }: { item: NeedsYouItem; waited: string }) {
       <dl className="needs-facts">
         <dt>Why it stopped</dt>
         <dd>{item.reason || 'It reached one of its own limits.'}</dd>
+        <ParkedFacts fold={fold} onTab={onTab} />
         <dt>If you do nothing</dt>
         <dd>It keeps everything it found and waits here.</dd>
       </dl>
@@ -948,7 +1062,7 @@ function NowCard({ fold, phase, watch }: { fold: RunFold | null; phase: Phase; w
 
 /** A run that is not going on: paused or stopped, with the one-line why and the raw text behind the ⓘ.
  *  A hunt stopped at a limit takes Keep going here too, before the queue has listed it. */
-function StoppedCard({ stopped, runId, watch, onRunAgain }: { stopped: StoppedRun; runId: string | null; watch: ReactNode; onRunAgain?: () => void }) {
+function StoppedCard({ stopped, runId, fold, watch, onRunAgain, onTab }: { stopped: StoppedRun; runId: string | null; fold: RunFold | null; watch: ReactNode; onRunAgain?: () => void; onTab: (tab: Tab) => void }) {
   // A run that ended (not one parked or paused, which can still wake) can be started afresh from its own inputs.
   const again = stopped.state === 'stopped' && !stopped.atLimit && onRunAgain
   return (
@@ -959,6 +1073,11 @@ function StoppedCard({ stopped, runId, watch, onRunAgain }: { stopped: StoppedRu
         {stopped.raw && <InfoTip label="What the run reported" text={stopped.raw} align="start" />}
         {watch}
       </div>
+      {stopped.atLimit && (
+        <dl className="needs-facts">
+          <ParkedFacts fold={fold} onTab={onTab} />
+        </dl>
+      )}
       {stopped.atLimit && runId && <KeepGoingRow runId={runId} />}
       {((stopped.cause && !stopped.atLimit) || again) && (
         <div className="needs-actions needs-keep-going">
@@ -1879,6 +1998,8 @@ export function CasePage({
       board={hypotheses}
       onApprove={approve}
       onReject={reject}
+      foldOf={(run) => reads[run]?.fold ?? null}
+      onTab={chooseTab}
     />
   )
   // What was approved on this case and where it stands: Release, Enable or Run again (#5060).
@@ -2054,7 +2175,7 @@ export function CasePage({
                 {startedCard}
                 {running && <NowCard fold={fold} phase={foldPhase} watch={watch} />}
                 {answeredHere && needsShown === 0 && <AnsweredCard answer={answer} watch={watch} />}
-                {stopped && <StoppedCard stopped={stopped} runId={runId} watch={watch} onRunAgain={canRunAgain ? () => setRerun(true) : undefined} />}
+                {stopped && <StoppedCard stopped={stopped} runId={runId} fold={fold} watch={watch} onRunAgain={canRunAgain ? () => setRerun(true) : undefined} onTab={chooseTab} />}
                 {rerun && rerunWf && (
                   <RunModal
                     wf={rerunWf}

@@ -334,9 +334,9 @@ export function huntHooks(ports: HuntPorts): PluginHooks {
         return { ...(await ending(ctx, book)), outcome: "budget_exhausted" as const, reason };
       }),
 
-    stopped: async (ctx) =>
+    stopped: async (ctx, directive) =>
       withBook(ctx, ports, async (book) => {
-        book.terminate("aborted", "an operator halted the hunt");
+        book.stopBy(directive);
         await book.ledger.flush();
         return (await ending(ctx, book)).summary ?? undefined;
       }),
