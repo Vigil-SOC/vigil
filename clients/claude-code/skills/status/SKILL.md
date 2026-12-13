@@ -16,4 +16,5 @@ A refusal or an error is the answer, not something to work around. Report it as 
 - the `vigil` server is missing from `/mcp`: the plugin's Vigil address or credential is unset (`/plugin` → vigil-soc → configure);
 - 404: the operator has not opened the MCP surface;
 - 401: the credential is wrong, expired or revoked; mint a new one;
-- a permission refusal: the credential's person lacks that role.
+- a permission refusal: the credential's person lacks that role;
+- a tool a skill names is missing from `vigil`: the plugin is newer than this Vigil; reinstall the plugin at the Vigil's release tag (README → Install).

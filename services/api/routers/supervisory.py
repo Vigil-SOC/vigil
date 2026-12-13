@@ -1,9 +1,10 @@
 """The Supervisory model page: its read, and a person applying, undoing or dismissing a suggestion.
 
 Apply and undo write through the same code Settings uses (the autonomy
-ceiling, the orchestrator settings), so every check those make still holds:
-the permission for the direction, the environment lock, a stop, INTENT.md
-managed keys, and the bounds. The setting and its history entry are one
+ceiling, the orchestrator settings, a model assignment), so every check those
+make still holds: the permission for the direction, the environment lock, a
+stop, INTENT.md managed keys, the bounds, and for a model platform.write, an
+active provider and the Act judgement. The setting and its history entry are one
 transaction: both land, or neither does.
 """
 
@@ -16,21 +17,25 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from core.api.v1.autonomy_router import CeilingBody, write_ceiling
 from core.auth.current_user import get_current_user
-from core.auth.permissions import permission_gate
+from core.auth.permissions import deny_unless, missing_permission, permission_gate
 from core.daemon_config import DaemonConfig
+from core.orchestrator_settings import OrchestratorSettingsConfig
 from core.response.config import applied_intent, settle_pending
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
 from core.storage.unit_of_work import unit_of_work
-from core.supervisory import medic_hold, store, worker
-from core.supervisory.failures import failures
-from core.supervisory.feedback import feedback
+from core.supervisory import store
+from core.supervisory.model_change import ModelChangeRefused, change_model
+from core.supervisory.page import (
+    first_error,
+    flag,
+    orchestrator_fields,
+    page,
+    validator,
+)
 from core.supervisory.settings import settings
 from services.api.middleware.auth import get_current_active_user
-from services.api.routers.config import (
-    OrchestratorSettingsConfig,
-    save_orchestrator_config,
-)
+from services.api.routers.config import save_orchestrator_config
 
 logger = logging.getLogger(__name__)
 
@@ -61,47 +66,28 @@ class HistoryEntryResponse(BaseModel):
     note: str
     improved: bool | None = None
     undoable: bool | None = None
+    by_vigil: bool | None = None
+    why: str | None = None
 
     model_config = ConfigDict(populate_by_name=True)
 
 
 # Plain def: the read is synchronous, so FastAPI runs it in its threadpool.
 @router.get("/supervisory")
-def get_supervisory():
+def get_supervisory(current_user: Annotated[User, Depends(get_current_user)]):
     """What Proposed calibrations has to learn from, its suggestions, the
-    settings it watches, and why agent runs stopped early.
+    settings it watches, and why agent runs stopped early. Also the /mcp tool
+    ``get_supervisory``.
 
     The state and the check times come from the daemon's scheduled check
     (``core.supervisory.worker``).
     """
-    read = feedback()
-    # One INTENT.md read for the settings list and every card and undo checked against it.
-    applied = applied_intent(fresh=True)
-    config = DaemonConfig.from_env()
-    watched = settings(applied, config)
-    stored = store.read(
-        {row["key"]: row for row in watched},
-        applied,
-        _orchestrator_validator(config.orchestrator),
-    )
-    held_by = medic_hold.open_related()
-    return JSONResponse(
-        {
-            "status": {
-                **worker.status(held_by),
-                "history_days": read["history_days"],
-                "functions_watched": len(read["functions"]),
-                "medic_open_related": held_by,
-            },
-            "functions": read["functions"],
-            "suggestions": stored["suggestions"],
-            "held": stored["held"],
-            "failures": failures(),
-            "history": stored["history"],
-            "settings": watched,
-            "learns_from": {"days": read["history_days"], "items": read["learns_from"]},
-        }
-    )
+    return JSONResponse(page(_may_change_models(current_user)))
+
+
+def _may_change_models(user: User) -> bool:
+    """Whether ``user`` holds platform.write, which a model change needs."""
+    return missing_permission(user.user_id, _MODEL_WRITE) is None
 
 
 @router.post(
@@ -157,7 +143,7 @@ def apply_suggestion(
         )
         entry = _record(locked, row, "applied", current_user)
     settle_pending(written, str(current_user.user_id))
-    entry["undoable"] = _undo_possible(entry)
+    entry["undoable"] = _undo_possible(entry, current_user)
     # Shaped after the commit, so nothing here can roll back a recorded change.
     return HistoryEntryResponse.model_validate(entry)
 
@@ -190,19 +176,20 @@ def undo_apply(
     return HistoryEntryResponse.model_validate(entry)
 
 
-def _undo_possible(entry: dict) -> bool:
+def _undo_possible(entry: dict, user: User) -> bool:
     """Whether the apply just recorded can be put back, read fresh after it landed."""
     try:
         applied = applied_intent(fresh=True)
         config = DaemonConfig.from_env()
-        current = {r["key"]: r for r in settings(applied, config)}
+        rows = settings(applied, config, _may_change_models(user))
+        current = {r["key"]: r for r in rows}
         return store.can_undo(
             entry["key"],
             entry["to"],
             entry["from"],
             current,
             applied,
-            _orchestrator_validator(config.orchestrator),
+            validator(config.orchestrator),
         )
     except Exception:  # noqa: BLE001
         # The apply is recorded; the page's next read says whether it can be undone.
@@ -229,6 +216,8 @@ _CEILING_FIELDS = {
     "act.irreversible": "act_irreversible",
     "act.four_eyes": "four_eyes",
 }
+# Which model a component calls is a platform setting, as in AI models.
+_MODEL_WRITE = "platform.write"
 
 
 def _change(key: str, expected: str, value: str, session, user: User) -> dict:
@@ -236,6 +225,14 @@ def _change(key: str, expected: str, value: str, session, user: User) -> dict:
     it is ``expected`` now. Returns what to settle in INTENT.md once committed."""
     if key not in store.APPLICABLE:
         raise HTTPException(status_code=409, detail=f"Vigil can't change {key}")
+    if key.startswith("model."):
+        # The one model write the tick's automatic changes use too.
+        deny_unless(user.user_id, _MODEL_WRITE)
+        try:
+            change_model(session, key, expected, value, str(user.user_id))
+        except ModelChangeRefused as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        return {}
     now = next((r for r in settings() if r["key"] == key), None)
     if now is None or not store.same_value(now["value"], expected):
         shown = now["value"] if now else "unknown"
@@ -244,15 +241,15 @@ def _change(key: str, expected: str, value: str, session, user: User) -> dict:
             detail=f"{key} is {shown} now, not {expected}: it changed since",
         )
     if key in _CEILING_FIELDS:
-        flag = _flag(value)
+        flag_ = _flag(value)
         write_ceiling(
-            CeilingBody(**{_CEILING_FIELDS[key]: flag}), session, user, joined=True
+            CeilingBody(**{_CEILING_FIELDS[key]: flag_}), session, user, joined=True
         )
-        return {key: flag}
+        return {key: flag_}
     try:
         body = _orchestrator_body(key, value)
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=_first_error(exc)) from None
+        raise HTTPException(status_code=422, detail=first_error(exc)) from None
     return save_orchestrator_config(body, user, session)
 
 
@@ -261,58 +258,14 @@ def _orchestrator_body(key: str, value: str) -> OrchestratorSettingsConfig:
     effective values, so the write changes only ``key``; ValueError when the
     model refuses it."""
     field = key.removeprefix("investigate.")
-    effective = DaemonConfig.from_env().orchestrator
     # A saved row overrides env, and model defaults would overwrite env-set values.
-    data = {
-        name: getattr(effective, name)
-        for name in OrchestratorSettingsConfig.model_fields
-        if hasattr(effective, name)
-    }
+    data = orchestrator_fields(DaemonConfig.from_env().orchestrator)
     data[field] = _flag(value) if field == "enabled" else value
     return OrchestratorSettingsConfig(**data)
 
 
-def _orchestrator_validator(effective=None):
-    """A check, for this page read, of whether the orchestrator model would take
-    a value: its bounds and types, with every other field as it is now."""
-    effective = effective or DaemonConfig.from_env().orchestrator
-    base = {
-        name: getattr(effective, name)
-        for name in OrchestratorSettingsConfig.model_fields
-        if hasattr(effective, name)
-    }
-
-    def validate(key: str, value: str) -> str | None:
-        if not key.startswith("investigate."):
-            return None
-        field = key.removeprefix("investigate.")
-        data = dict(base)
-        try:
-            data[field] = _flag(value) if field == "enabled" else value
-            OrchestratorSettingsConfig(**data)
-        except HTTPException as exc:
-            return str(exc.detail)
-        except ValueError as exc:
-            return _first_error(exc)
-        return None
-
-    return validate
-
-
-def _first_error(exc: ValueError) -> str:
-    errors = getattr(exc, "errors", None)
-    if callable(errors):
-        first = (errors() or [{}])[0]
-        where = ".".join(str(p) for p in first.get("loc", ()))
-        return (
-            f"{where}: {first.get('msg', exc)}" if where else str(first.get("msg", exc))
-        )
-    return str(exc)
-
-
 def _flag(value: str) -> bool:
-    if value in ("on", "true"):
-        return True
-    if value in ("off", "false"):
-        return False
-    raise HTTPException(status_code=422, detail=f"{value} is not on or off")
+    try:
+        return flag(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None

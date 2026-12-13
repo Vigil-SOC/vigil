@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { isCancel } from 'axios'
 import { Icon } from '../../shared/icons'
 import { Pie, Hbars } from '../../shared/charts'
 import { useFindings, useDashboardKpis } from './useFindings'
@@ -11,12 +12,12 @@ import { DataTable, useTableSort, searchRows, sortRows, ColumnPicker } from '../
 import { baseFindingColumns, extraFindingColumns } from './findingsColumns'
 import FindingPopup from './FindingPopup'
 import ExclusionsSection from './ExclusionsSection'
-import type { ExclusionView } from '../../services/api'
+import { consoleApi, type ExclusionView } from '../../services/api'
 import AttackTechniqueFindings from './AttackTechniqueFindings'
 import { SEV_COLOR, TL_MONTHS, type TimelineEvent } from './attackData'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { useToast } from '../../shell/toast'
-import { downloadFindingsCsv } from './findingsExport'
+import { downloadFindingsCsv, fetchAllFindingsForExport } from './findingsExport'
 import {
   isFindingsSeverityFilter,
   loadFindingsViewPreferences,
@@ -152,12 +153,67 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
 
   const sorted = useMemo(() => sortRows(filtered, allColumns, sort), [filtered, allColumns, sort])
 
-  const exportFindings = () => {
+  const [exporting, setExporting] = useState(false)
+  const exportControllerRef = useRef<AbortController | null>(null)
+  useEffect(() => () => { exportControllerRef.current?.abort() }, [])
+
+  const exportFindings = async () => {
+    if (exporting) return
+    const controller = new AbortController()
+    exportControllerRef.current = controller
+    setExporting(true)
     try {
-      downloadFindingsCsv(sorted)
-      notify('ok', `Exported ${sorted.length} finding${sorted.length === 1 ? '' : 's'} as CSV.`)
+      const health = await consoleApi.getHealth(controller.signal)
+      if (controller.signal.aborted) return
+      const demoFlag = health.data?.demo_mode ?? health.data?.storage?.demo_mode
+      if (typeof demoFlag !== 'boolean') {
+        throw new Error('Could not determine storage mode for export. Try again.')
+      }
+      const trimmedQuery = query.trim()
+      const exported = demoFlag
+        ? sorted
+        : sortRows(
+            await fetchAllFindingsForExport({
+              severity: sev !== 'any' ? sev : undefined,
+              dataSource: src !== 'any' ? src : undefined,
+              exclusions: exView,
+              signal: controller.signal,
+              matchesRow: trimmedQuery
+                ? (finding) =>
+                    searchRows(
+                      [finding],
+                      [...allColumns, ...extraFindingColumns([finding])],
+                      trimmedQuery,
+                    ).length > 0
+                : undefined,
+            }),
+            allColumns,
+            sort,
+          )
+      if (controller.signal.aborted) return
+      if (exported.length === 0) {
+        notify('info', 'No matching findings to export.')
+        return
+      }
+      downloadFindingsCsv(exported)
+      notify(
+        'ok',
+        `Exported ${exported.length} finding${exported.length === 1 ? '' : 's'} as CSV.`,
+      )
     } catch (error) {
+      if (
+        controller.signal.aborted
+        || isCancel(error)
+        || (error as { name?: string })?.name === 'AbortError'
+      ) {
+        return
+      }
       notify('err', (error as { message?: string })?.message || 'Failed to export findings.')
+    } finally {
+      if (exportControllerRef.current === controller) {
+        exportControllerRef.current = null
+      }
+      setExporting(false)
     }
   }
 
@@ -251,10 +307,10 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
         <button className="btn ghost icon" title="Refresh" onClick={refresh}><Icon name="refresh" /></button>
         <button
           className="btn primary"
-          disabled={sorted.length === 0}
+          disabled={exporting || (sorted.length === 0 && rows.length < 1000)}
           title="Export filtered findings as CSV"
-          onClick={exportFindings}
-        ><Icon name="download" /> Export</button>
+          onClick={() => void exportFindings()}
+        ><Icon name="download" /> {exporting ? 'Exporting…' : 'Export'}</button>
       </div>
 
       {exView !== 'hide' && (

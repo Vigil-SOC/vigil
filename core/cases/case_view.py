@@ -19,7 +19,7 @@ import tarfile
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from core.memory import parallel_hold
 
@@ -174,9 +174,15 @@ def _extract(path: Any) -> str:
 
 
 async def evidence_text(
-    evidence_id: int, file_path: Optional[str], description: Optional[str]
+    evidence_id: int,
+    file_path: Optional[str],
+    description: Optional[str],
+    owners: Set[str],
 ) -> str:
-    """One item's text: its file's, extracted, or its description when it has none."""
+    """One item's text: its file's, extracted, or its description when it has none.
+
+    The file is read only from the evidence directory of a case in ``owners``.
+    """
     from core.cases.case_evidence_service import CaseEvidenceService
     from core.documents.extract import DocumentRefused
 
@@ -185,7 +191,7 @@ async def evidence_text(
             raise EvidenceUnreadable(f"evidence {evidence_id} has no file and no text")
         return description or ""
     try:
-        path = CaseEvidenceService().resolve_stored_file(file_path)
+        path = CaseEvidenceService().resolve_case_file(file_path, owners)
         if not path.is_file():
             raise FileNotFoundError(f"no file on disk at {file_path}")
         return await asyncio.to_thread(_extract, path)
@@ -210,17 +216,20 @@ def _json(value: Any) -> str:
     return json.dumps(value, indent=2, default=str, ensure_ascii=False) + "\n"
 
 
-def _records(case_id: str) -> Tuple[Optional[Args], Args, List[Args], List[Any]]:
-    """The case, its side records, its findings in full, its evidence rows."""
+def _records(
+    case_id: str,
+) -> Tuple[Optional[Args], Args, List[Args], List[Any], Set[str]]:
+    """The case, its side records, its findings in full, its evidence rows, and
+    the cases whose evidence directories it may read."""
     from core.cases.assignee import with_owner_state
-    from core.cases.case_evidence_service import CaseEvidenceService
+    from core.cases.case_evidence_service import CaseEvidenceService, case_dirs
     from core.storage.database_data_service import get_database_data_service
     from core.storage.schemas import FindingSchema
     from core.storage.unit_of_work import unit_of_work
 
     case = get_database_data_service().get_case(case_id)
     if not case:
-        return None, {}, [], []
+        return None, {}, [], [], set()
     with unit_of_work() as session:
         on_case = findings_on_case(session, case_id)
         findings = FindingSchema.dump_many(newest_first(on_case).all())
@@ -232,7 +241,8 @@ def _records(case_id: str) -> Tuple[Optional[Args], Args, List[Args], List[Any]]
             (evidence_summary(row), row.file_path)
             for row in CaseEvidenceService().get_case_evidence(case_id, session=session)
         ]
-    return case, records, findings, evidence
+        owners = case_dirs(session, case_id)
+    return case, records, findings, evidence, owners
 
 
 def _history(case_id: str, findings: List[Args]) -> Tuple[List[str], Optional[Args]]:
@@ -252,12 +262,14 @@ def _history(case_id: str, findings: List[Args]) -> Tuple[List[str], Optional[Ar
         return [], {"unavailable": f"entity history could not be read: {exc}"}
 
 
-async def _evidence_files(evidence: List[Any]) -> Tuple[List[Args], Dict[str, str]]:
+async def _evidence_files(
+    evidence: List[Any], owners: Set[str]
+) -> Tuple[List[Args], Dict[str, str]]:
     async def one(summary: Args, file_path: Optional[str]) -> Tuple[Args, str, str]:
         name = f"evidence/{summary['evidence_id']}-{_safe(summary['name'])}.txt"
         try:
             text = await evidence_text(
-                summary["evidence_id"], file_path, summary["description"]
+                summary["evidence_id"], file_path, summary["description"], owners
             )
         except EvidenceUnreadable as exc:
             return {**summary, "file": None, "unavailable": str(exc)}, "", ""
@@ -359,11 +371,13 @@ async def render_case_view(case_id: str) -> Optional[bytes]:
         # Taken before the render, so a write during it re-renders next time.
         stamp = await asyncio.to_thread(_stamp, case_id)
 
-    case, records, findings, evidence = await asyncio.to_thread(_records, case_id)
+    case, records, findings, evidence, owners = await asyncio.to_thread(
+        _records, case_id
+    )
     if case is None:
         return None
     keys, history = await asyncio.to_thread(_history, case_id, findings)
-    index, texts = await _evidence_files(evidence)
+    index, texts = await _evidence_files(evidence, owners)
 
     files: Dict[str, str] = {"README.txt": README, "case.json": _json(case)}
     files["findings/index.tsv"] = "".join(

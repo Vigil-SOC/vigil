@@ -88,15 +88,13 @@ def get_playbook(
 ) -> ResolvedPlaybook:
     authorise(authorization, "playbook resolution")
 
-    # Not the config layer's DEFAULT_MODEL floor, which is a Claude id whatever
-    # the provider. ``investigation`` is the row the console files hunts under.
+    # ``investigation`` is the row the console files hunts under. With nothing
+    # resolved the run is refused, never handed a model nobody chose.
     resolved = target.resolve_component("investigation")
     if resolved is None:
-        logger.info(
-            "%s: no model assignment resolved; the config layer's default stands",
-            workflow_id,
-        )
-    provider, model = resolved or (None, None)
+        logger.info("%s: run refused, no model assignment resolved", workflow_id)
+        raise HTTPException(status_code=503, detail=target.NO_PROVIDER_DETAIL)
+    provider, model = resolved
     _judge_handoff(workflows, workflow_id, model)
 
     # The definition says which loop drives it, and the two loops read different

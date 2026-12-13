@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import api from '../../services/api'
+import { pollWhileVisible } from '../../shared/pollWhileVisible'
 import type { DecisionRecord, FeedbackBody, FixLevel, FixLevelName, IncidentDetail, IncidentPage, PackState, SensorList, StatusRead } from './medicTypes'
 
 export type Phase = 'loading' | 'ready' | 'error'
@@ -31,13 +32,7 @@ function useVisiblePoll(fn: () => void, on: boolean) {
   latest.current = fn
   useEffect(() => {
     if (!on) return
-    const tick = () => document.visibilityState === 'visible' && latest.current()
-    const timer = window.setInterval(tick, POLL_MS)
-    document.addEventListener('visibilitychange', tick)
-    return () => {
-      window.clearInterval(timer)
-      document.removeEventListener('visibilitychange', tick)
-    }
+    return pollWhileVisible(() => latest.current(), POLL_MS)
   }, [on])
 }
 

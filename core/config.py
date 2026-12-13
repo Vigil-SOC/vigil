@@ -294,7 +294,8 @@ class Settings(BaseSettings):
     # the queue: a chat turn, which is synchronous, and a run's projection.
     agent_url: str = "http://localhost:6989"
     ollama_url: str = "http://localhost:11434"
-    default_model: str = "claude-sonnet-4-6"
+    # Empty: a missing model choice is refused, never sent to one vendor.
+    default_model: str = ""
     ollama_extra_tool_models: str = ""
     model_catalog_refresh_interval_s: int = 300
     prompt_injection_block: bool = False

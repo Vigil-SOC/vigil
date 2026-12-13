@@ -2299,6 +2299,44 @@ def _judge_type(
     return PASS, []
 
 
+def provider_processing(provider_type: str, read: tuple) -> Optional[str]:
+    """Why ``provider_type`` does not pass ``settings.model_processing`` for the
+    held selection; None when it passes. The judgement :func:`_model_check` makes
+    for each type, read for one type: every active row of it, by the same rules.
+    A row whose address is not known, or a selection that cannot be read, does
+    not pass. ``read`` is :func:`read_gateway`'s."""
+
+    view, problem = _read_selection()
+    if view is None or problem:
+        return problem or "the selection could not be read"
+    rules = [
+        str(value.bound)
+        for value in applicable(_MODEL_ID, list(view.jurisdictions), list(view.kinds))
+    ]
+    with unit_of_work() as session:
+        rows = [
+            SimpleNamespace(
+                provider_id=r.provider_id,
+                provider_type=r.provider_type,
+                base_url=r.base_url,
+                config=dict(r.config or {}),
+            )
+            for r in statements.rows_of_type(session, provider_type)
+        ]
+    if not rows:
+        return "no active provider of this type"
+    gateway, vertex = read
+    res = {r.provider_id: residency.row_residency(r, gateway) for r in rows}
+    why = statements.unknown(res.values())
+    if why:
+        return why
+    if not rules:
+        return None
+    region = {"vertex": vertex}.get(provider_type)
+    outcome, lines = _judge_type(rows, res, region, rules)
+    return None if outcome == PASS else "; ".join(lines) or outcome
+
+
 def _model_check(view: SelectionView, read: tuple) -> dict[str, Any]:
     """Every provider the model components reach, against every held value.
 

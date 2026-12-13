@@ -7,7 +7,7 @@ provider claims it first, so the pair has to travel together.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Dict, Optional, Set, Tuple
 
 if TYPE_CHECKING:
     from core.llm.router.router import ProviderSpec
@@ -29,6 +29,17 @@ def blank_model(value: object) -> Optional[str]:
         return None
     text = str(value).strip()
     return text or None
+
+
+# What every caller says when nothing resolves a model: chat, skills, and runs.
+NO_PROVIDER_DETAIL: Dict[str, str] = {
+    "code": "no_llm_provider_configured",
+    "message": (
+        "No LLM provider is configured. "
+        "Add one in Settings › AI models, then try again."
+    ),
+    "settings_path": "/settings#llm-providers",
+}
 
 
 def provider_for(provider_id: Optional[str]):

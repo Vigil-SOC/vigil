@@ -1268,12 +1268,19 @@
    .hbar .hb-top {
       display: flex;
       justify-content: space-between;
+      gap: 10px;
       font-size: 12.5px;
       margin-bottom: 6px;
       color: var(--tx-2);
    }
 
+   .hbar .hb-top>span:first-child {
+      min-width: 0;
+      overflow-wrap: anywhere;
+   }
+
    .hbar .hb-top .v {
+      text-align: right;
       font-family: var(--mono);
       color: var(--tx);
    }
@@ -3953,9 +3960,17 @@
 
    .int-banner-more { margin-left: 8px; color: var(--tx2); }
 
+   /* one line where the audit feed form was; it moved to Settings › Audit */
+   .int-pointer { margin: 0; font-size: 12px; line-height: 1.4; color: var(--tx2); }
+   .int-pointer a { color: var(--accent-2); text-decoration: underline; }
+   /* a head button scrolls here: keep the tablist above it in view */
+   .int-panel { scroll-margin-top: 56px; outline: none; }
+   /* four tabs overflow a narrow-tier column before the 699px wrap rule applies */
+   .int-tabs { flex-wrap: wrap; row-gap: 0; }
+
    .int-tiles {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
       gap: 12px;
    }
 
@@ -4165,8 +4180,8 @@
    .int-time { white-space: nowrap; }
    .int-note.poor { color: var(--poor); }
 
-   /* Audit feed connector. Radius 14 and --ln0 match the integrations table
-      on this screen (the board). Labels use token tx2; the shared .field-label
+   /* Audit feed connector on Settings › Audit. Radius 14 and --ln0 match the
+      audit boxes above it. Labels use token tx2; the shared .field-label
       is --tx-2, which aliases tx1. */
    .audit-feed {
       display: flex;
@@ -4197,7 +4212,17 @@
       display: grid;
       grid-template-columns: minmax(0, 1fr) 8rem;
       gap: 12px;
+      max-width: 640px;
    }
+
+   /* the three PEM fields side by side when the row has room */
+   .audit-feed-pems {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+      gap: 12px;
+   }
+
+   .audit-feed > .btn { align-self: flex-start; }
 
    .audit-feed textarea.field-input {
       min-height: 64px;
@@ -7521,6 +7546,11 @@
       font-weight: 650;
    }
 
+   .tq-pick-parts {
+      display: block;
+      color: var(--tx3);
+   }
+
    .tq-alert {
       display: -webkit-box;
       -webkit-line-clamp: 2;
@@ -7660,6 +7690,35 @@
    .tq-evidence {
       font-size: 12px;
       color: var(--tx-2);
+   }
+
+   .tq-rescue {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-width: var(--text-max);
+   }
+
+   .tq-rescue-open {
+      align-self: flex-start;
+   }
+
+   /* a person's word on the alert: human contribution takes vio */
+   .tq-rescue-reason {
+      border-left: 2px solid var(--vio);
+      padding-left: 8px;
+   }
+
+   .tq-rescue-note {
+      margin: 0;
+      font-size: 12px;
+      color: var(--tx-2);
+   }
+
+   .tq-rescue-error {
+      margin: 0;
+      font-size: 12px;
+      color: var(--poor);
    }
 
    .tq-actions {
@@ -8961,4 +9020,27 @@
    display: grid;
    grid-template-columns: 1fr 1fr;
    gap: 10px;
+}
+
+/* Metrics › Findings, reflow tier (.main under 700px): the chart grids stack in one
+   column and the headline numbers take two (!important: the columns are utilities
+   or inline). Unlayered, so it wins over the layered utilities. */
+@container main (max-width: 699px) {
+   .fm-stack {
+      grid-template-columns: minmax(0, 1fr) !important;
+   }
+
+   .fm-kpis {
+      grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+   }
+}
+
+/* a heatmap cell in keyboard focus (Heatmap is an ARIA grid) */
+.heat-cell {
+   outline: none;
+}
+
+.heat-cell:focus-visible {
+   outline: 2px solid var(--tx);
+   outline-offset: 1px;
 }

@@ -5,7 +5,7 @@ import { workflowApi } from '../../services/api'
 import { Cost } from '../../shared/cost'
 import { Icon } from '../../shared/icons'
 import { STOP_CAUSES, stopCauseOf } from '../../shared/stopCause'
-import { utcClock as hhmm } from '../../shared/utc'
+import { UtcTime } from '../../shared/UtcTime'
 import {
   callFailure, callLine, exitCodeOf, fmtDuration, moveWord, shownStatus,
   type CallFailure, type FrameInput, type HuntView, type InvestigateDecisionView, type ModelAttempt, type ModelRow, type RecordedCall, type RootCauseEntry, type WfRunDetail,
@@ -358,7 +358,7 @@ export const CALLER_LABEL: Record<string, string> = {
   triage: 'Triage', ai_insights: 'AI insights', condense: 'Condense', hunt_claim: 'Hunt claims',
   skill_test: 'Skill tests', detection_drafting: 'Detection drafting', agent_generator: 'Agent generator',
   workflow_generator: 'Workflow generator', skill_generator: 'Skill generator', integration_generator: 'Integration generator',
-  replay: 'Investigation replay', not_recorded: 'Not recorded',
+  replay: 'Investigation replay', use_case_check: 'Use case check', not_recorded: 'Not recorded',
 }
 export const callerLabel = (c: string) => CALLER_LABEL[c] ?? c
 
@@ -462,7 +462,6 @@ export function StepCard({ step, i, mark, error, selected, open, onPick, onToggl
   step: Step; i: number; mark: Mark; error: string | null; selected: boolean; open: boolean
   onPick: () => void; onToggle: () => void; cardRef: (el: HTMLDivElement | null) => void; cost?: boolean; runId?: string
 }) {
-  const time = hhmm(step.at)
   const shown = mark !== 'pending'
   return (
     <div
@@ -481,7 +480,7 @@ export function StepCard({ step, i, mark, error, selected, open, onPick, onToggl
           {step.worker && <span className="font-mono text-[11px] text-[var(--tx2)] truncate min-w-0">{step.worker}</span>}
           <span className="ml-auto flex items-baseline gap-2 shrink-0 text-[11px] text-[var(--tx3)]">
             {cost && step.cost !== null && <Cost usd={step.cost} digits={3} />}
-            {time && <span className="font-mono">{time}</span>}
+            {step.at && <UtcTime className="font-mono" at={step.at} fallback="" utc />}
           </span>
         </button>
         {shown && step.entry && <EntryBody entry={step.entry} call={step.calls?.[0]} />}

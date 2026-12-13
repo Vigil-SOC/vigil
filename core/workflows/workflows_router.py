@@ -45,6 +45,7 @@ from core.deps import (
 )
 from core.documents.condense import condense
 from core.documents.extract import MAX_DOCUMENT_CHARS, DocumentRefused, extract_upload
+from core.llm.target import NO_PROVIDER_DETAIL
 from core.memory.source_tier import (
     InvestigationKind,
     SourceTier,
@@ -574,6 +575,8 @@ async def execute_workflow(
         raise HTTPException(status_code=refused.status, detail=refused.detail) from None
     if not result.get("success"):
         error = result.get("error", "Unknown error during workflow execution")
+        if result.get("no_provider"):
+            raise HTTPException(status_code=503, detail=NO_PROVIDER_DETAIL)
         if result.get("disabled"):
             status = 409
         elif result.get("refused"):

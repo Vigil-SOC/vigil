@@ -122,6 +122,7 @@ interface CaseStrip {
   agent_closure_share: number
   needs_you: number
   waiting: number
+  working: number
 }
 
 export const EMPTY_STRIP: CaseStrip = {
@@ -131,6 +132,7 @@ export const EMPTY_STRIP: CaseStrip = {
   agent_closure_share: 0,
   needs_you: 0,
   waiting: 0,
+  working: 0,
 }
 
 function toParams(f: CaseFilters, teamIds: string[]) {

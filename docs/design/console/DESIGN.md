@@ -23,8 +23,9 @@ The console's design system: vocabulary, the visual system, layout rules and the
 | Good / Fair / Poor | OK / Warning / Critical, green / amber / red | Usage vs limit: Good < 75%, Fair 75–90%, Poor > 90%. Rates: Good ≥ 95%, Fair 85–95%, Poor < 85%. |
 | Ask Vigil | Chat, Copilot, Assistant | The composer. On a case: Ask / Tell / Do. Off a case: private to the user. |
 | Agents & workflows | Automations, Playbooks | Nav label. |
+| Turn | Iteration, Step (for a hunt) | What a hunt's turn limit counts: one lead decision, the workers it dispatches and the pass that argues against them. Set on the start form, extended by Keep going. "Steps per case" in Settings is an investigation's call budget, not a hunt's limit. Root cause's "turn limit" counts model tool turns; a run shows one or the other, never both. |
 
-Time is UTC, 24-hour, "14:22". Durations "4 min 12 s", "7 h left". Money "$0.42". Percentages "96%".
+Time is UTC, 24-hour, "14:22", labelled "UTC" once per column or list (in its heading, or after the time in a sentence), with the date when it is not today ("12 Dec 22:56"); hover gives the local time (`shared/UtcTime`). Durations "4 min 12 s", "7 h left" below 48 h, and "6 d 0 h" from 48 h (`shared/duration.ts` `spanText`). Money "$0.42". Percentages "96%".
 
 ## 6. Visual system
 

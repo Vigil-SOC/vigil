@@ -234,7 +234,7 @@ export function huntRows(hunt: HuntView, iteration: number, last: boolean, recor
   const digest = recorded === undefined || recorded === 'failed' ? null : recorded.budget_remaining
   // the newest step reads what the run has spent; an earlier one, what the lead was shown it had left
   const spent = last ? hunt.cost_usd : grant && digest ? grant.max_cost_usd - digest.cost_usd : undefined
-  // Steps are turns, as the player counts them: an earlier step is that turn; the newest is how far the
+  // A hunt's limit counts turns, as the player does: an earlier step is that turn; the newest is how far the
   // run has got, or the step on screen when the run stopped mid-way through counting it.
   const used = last ? Math.max(hunt.iteration, iteration) : iteration
   const unread = recorded === undefined ? '…' : 'Not recorded for this step.'
@@ -250,8 +250,8 @@ export function huntRows(hunt: HuntView, iteration: number, last: boolean, recor
     : spent !== undefined ? { label: 'Budget', value: <><Cost usd={spent} /> spent</> }
     : digest ? { label: 'Budget', value: <><Cost usd={digest.cost_usd} /> left</> } : { label: 'Budget', value: unread }
   const steps: LimitRow = grant
-    ? { label: 'Steps', value: `${used} of ${grant.max_iterations}`, pct: share(used, grant.max_iterations) }
-    : { label: 'Steps', value: `${used} so far` }
+    ? { label: 'Turns', value: `${used} of ${grant.max_iterations}`, pct: share(used, grant.max_iterations) }
+    : { label: 'Turns', value: `${used} so far` }
   // The agent's figure, which is now's: only the newest step has one.
   const limitMs = grant?.max_wall_ms
   const wall: LimitRow | null = limitMs === undefined ? null

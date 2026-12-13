@@ -76,7 +76,12 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         "--skill", help="run only this skill (default: every skill under --root)"
     )
     parser.add_argument("--provider", required=True, help="Bifrost provider type")
-    parser.add_argument("--model", help="model id (default: Settings.default_model)")
+    parser.add_argument(
+        "--model",
+        default=get_settings().default_model or None,
+        required=not get_settings().default_model,
+        help="model id (default: DEFAULT_MODEL when set)",
+    )
     parser.add_argument(
         "--agent",
         default=DEFAULT_AGENT,
@@ -117,7 +122,7 @@ async def main(argv: Sequence[str]) -> int:
         provider_type=args.provider,
         base_url=None,
         api_key_ref=None,
-        default_model=args.model or get_settings().default_model,
+        default_model=args.model,
         config={},
     )
     router = LLMRouter()

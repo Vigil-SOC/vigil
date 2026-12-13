@@ -1,5 +1,106 @@
 import type { Finding } from '../../data/data'
+import { mapApiFinding, type ApiFinding } from '../../data/mappers'
+import { findingsApi, type ExclusionView } from '../../services/api'
 import { stateWord } from '../../shared/findingState'
+
+const EXPORT_PAGE_SIZE = 1000
+
+export interface FindingsExportQuery {
+  severity?: string
+  dataSource?: string
+  exclusions: ExclusionView
+  signal?: AbortSignal
+  matchesRow?: (finding: Finding) => boolean
+}
+
+class ExportDriftError extends Error {}
+
+async function fetchPagesOnce(query: FindingsExportQuery): Promise<Finding[]> {
+  const seen = new Set<string>()
+  const collected: Finding[] = []
+  let offset = 0
+  let expectedTotal: number | null = null
+  let prevLastId: string | null = null
+  let rawCount = 0
+  const severityFilter = query.severity?.toLowerCase()
+
+  while (true) {
+    if (query.signal?.aborted) {
+      throw new DOMException('Export cancelled', 'AbortError')
+    }
+    const overlap = prevLastId !== null
+    const res = await findingsApi.getAll(
+      {
+        limit: EXPORT_PAGE_SIZE,
+        offset,
+        exclusions: query.exclusions,
+        sort_by: 'timestamp',
+        sort_order: 'desc',
+        ...(query.dataSource ? { data_source: query.dataSource } : {}),
+      },
+      query.signal,
+    )
+    const total = typeof res.data?.total === 'number' ? res.data.total : null
+    if (expectedTotal === null) {
+      expectedTotal = total
+    } else if (total !== null && total !== expectedTotal) {
+      throw new ExportDriftError('Findings changed during export. Try again.')
+    }
+    const batch = (res.data?.findings || []) as ApiFinding[]
+    const hasMore = Boolean(res.data?.has_more)
+    if (hasMore && batch.length < EXPORT_PAGE_SIZE) {
+      throw new ExportDriftError('Findings changed during export. Try again.')
+    }
+    if (overlap) {
+      // Verify the 1-row boundary overlap so a delete+insert behind the offset
+      // (which leaves `total` unchanged) cannot silently skip a boundary row.
+      if (batch.length === 0 || batch[0].finding_id !== prevLastId) {
+        throw new ExportDriftError('Findings changed during export. Try again.')
+      }
+    }
+    const fresh = overlap ? batch.slice(1) : batch
+    for (const raw of fresh) {
+      const id = raw.finding_id
+      if (id && seen.has(id)) {
+        throw new ExportDriftError('Findings changed during export. Try again.')
+      }
+      if (id) seen.add(id)
+      const mapped = mapApiFinding(raw)
+      if (severityFilter && mapped.sev.toLowerCase() !== severityFilter) continue
+      if (query.matchesRow && !query.matchesRow(mapped)) continue
+      collected.push(mapped)
+    }
+    rawCount += fresh.length
+    if (!hasMore || fresh.length === 0) {
+      if (expectedTotal !== null && rawCount !== expectedTotal) {
+        throw new ExportDriftError('Findings changed during export. Try again.')
+      }
+      break
+    }
+    const lastId = batch[batch.length - 1]?.finding_id
+    if (!lastId) {
+      throw new ExportDriftError('Findings changed during export. Try again.')
+    }
+    prevLastId = lastId
+    offset += batch.length - 1
+  }
+
+  return collected
+}
+
+/** Pages through GET /api/v1/findings so CSV export is not capped at the 1,000
+ *  rows held by the table hook. Retries once from offset 0 if rows shift while
+ *  paging, then fails rather than silently skipping rows. */
+export async function fetchAllFindingsForExport(query: FindingsExportQuery): Promise<Finding[]> {
+  try {
+    return await fetchPagesOnce(query)
+  } catch (error) {
+    if (error instanceof ExportDriftError && !query.signal?.aborted) {
+      return await fetchPagesOnce(query)
+    }
+    throw error
+  }
+}
 
 const FIXED_HEADERS = [
   'finding_id',

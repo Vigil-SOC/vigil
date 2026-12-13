@@ -14,6 +14,7 @@ _TIME_RANGE = re.compile(r"^[0-9]{1,6}[smhdwMy]$")
 # .kibana, ...), readable by a superuser account. Only the alert indices a SOC reads
 # are allowed; a plain wildcard does not expand to hidden indices.
 _DOT_INDEX_ALLOWED = (".alerts-", ".internal.alerts-", ".siem-signals-")
+_OPENSEARCH_FINDINGS = re.compile(r"\.opensearch-sap-.+-findings-.+")
 
 
 def validate_index(index: str) -> str:
@@ -32,7 +33,11 @@ def validate_index(index: str) -> str:
             raise ValueError(f"Invalid index name: {index!r}")
         # remote:index and index::selector name the same index
         name = entry.split("::")[0].rsplit(":", 1)[-1]
-        if name.startswith(".") and not name.startswith(_DOT_INDEX_ALLOWED):
+        if (
+            name.startswith(".")
+            and not name.startswith(_DOT_INDEX_ALLOWED)
+            and not _OPENSEARCH_FINDINGS.fullmatch(name)
+        ):
             raise ValueError(f"System index not searchable: {entry!r}")
     return index
 

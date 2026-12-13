@@ -11,7 +11,7 @@ from core.memory.recall_contract import RECALL_PARAMETERS, RECALL_TOOL
 from core.skills.skill_library import READ_SKILL_TOOL
 
 # Customer-specific exceptions per copy (#3794): kept apart from the rule body.
-# The same citation instruction as detection_rule_exception and the lint strings.
+# The same citation instruction as the lint strings (core/detections/lint.py).
 _CITE = (
     "Cite finding_ids of this copy's judged-false alerts when it has any "
     "(one that matches is enough, and every cited id must be this copy's, "
@@ -53,7 +53,18 @@ _EXCEPTIONS_SCHEMA = {
 SECURITY_DETECTION_TOOLS = [
     {
         "name": "analyze_coverage",
-        "description": "Analyze detection coverage for MITRE ATT&CK techniques, or report per-technique layer verdicts for a sanctioned run. Pass techniques for catalog counts (Sigma / Splunk / Elastic / KQL), with by_tool: active rules per tool ('repo' and 'overlay' with lint_failing: their rules keyed to one environment, which count as no coverage anywhere, and held: new repo rules or versions the import check holds from coverage until their data is found in a SIEM Vigil reads or a person approves them; or a SIEM: 'elastic' for Kibana, 'splunk' for Splunk saved searches, 'wazuh') and, for a SIEM, its Runs, Sees, Quiet, Accurate, Noisy, Silent and Caught pass / fail / unknown / unchecked counts (Sees: is the data the rule reads arriving; Quiet: does the rule stay under its SIEM's alerts-per-day threshold; Accurate: are at least 10% of its 20+ judged alerts real; Noisy: did today's alerts jump far above the rule's own daily mean; Silent: did a rule that fired regularly stop firing; Caught: did this version alert on a real attack step from a compose run (scored within the hour of the run, the step's hostname recorded) or a proven incident in 30 days, on a technique it declares; fail when a later emulated step of the same technique on the same host, whose runner exited 0, missed, and pass again on a later catch; its unchecked count is the untested rules), and never_firing: its rules with no alert in 30 days; repo_deployed: per SIEM, the repo rules' linked copies counted by state (pass / fail / unknown / unchecked / disabled) and the repo rules with no copy there ('not deployed'); detections: the first five rules, each with its checks and stage (an overlay rule's current rollout stage: shadow, live or off; null for any other rule); loglm: LogLM findings stored in the last 30 days predicted on the technique ({days, count, newest: up to five finding ids, newest first, leaving out any on a Case you can't read}); earlier_hunts: up to ten concluded hunts that tested the technique, newest first ({origin_run_id, concluded_at, outcomes: [{hypothesis, outcome}]}), leaving out runs you can't read. Kibana, Wazuh and Splunk rules get Sees (a Wazuh rule's data source is its decoder, read from the Wazuh indexer behind elastic-siem; a Splunk saved search's is its index/sourcetype or data model). Kibana, Wazuh and Splunk rules get Quiet (a Wazuh rule's alerts counted on wazuh-alerts-* on the Wazuh indexer behind elastic-siem; a Splunk saved search's are its notables under Enterprise Security, else its triggered alerts, else its scheduled runs that fired an action other than Splunk's data-output ones (summary index, lookup, telemetry), so an untracked alert counts too); Kibana, Wazuh and Splunk rules also get Accurate and Caught (a Splunk notable is traced to its saved search by search_name and the app and owner in its orig_sid). Kibana, Wazuh and Splunk rules get Noisy, Silent and never_firing (a Wazuh rule below level 3 with no alerts, or a Splunk scheduled report (not tracked, not a correlation search, no action but data-output ones such as outputtelemetry or summary_index), cannot alert, so it passes both and is not counted as never-firing; a Wazuh rule below level 3 that has alerts is judged on them). Pass run_id or an action-trace steps list for the run report: reconstruct on read, group by technique_id, verdicts rule | loglm | both | missed | unknown. Each step reads rule (caught; its rules names each version a cited rule-origin Finding resolves to: rule_id, version, name), loglm (flagged by LogLM only, which never counts as caught), missed, or unknown with its reason: a step no rule caught is unknown, never missed, when its runner reported an error or a null or non-zero exit, or when it ended under 30 minutes ago (alerts may still be arriving). A technique whose steps are all unknown reads unknown. Do not mix the two. Pass by_layer (with scope, or techniques) for the map by detection layer instead: rows are layers (each SIEM with rules, each alert source that labels techniques, loglm when LogLM findings are in the window) and a combined row; each technique's cell per layer is validated, partial, present (not validated), no_detection or not_checked (with its reason), with marks tested_missed, not_observable, shadow and tactic_level (some credited step rests only on a cited alert or LogLM finding naming one of the technique's tactics, not the technique) and its evidence (declaring rules and their checks, each rule's caught, caught_at and stale: a pass older than caught_max_days, judged against the age in force when read, kept records too; the newest emulation run: hosts and steps caught of steps run). Evidence is the compose emulation runs finished in the last 30 days plus your own run as it stands though unfinished (in_progress; a step that ended under 30 minutes ago reads unknown). Each technique row's unknown gives the steps scored unknown in the newest run that tried it, each with its host and reason; an unknown step counts toward nothing and is not a miss. emulation.set_aside gives, per run, what its emulators reported that was never scored and why, and handles still unfinished. emulation.paths gives each run's path, whatever the scope: steps in order of start with the layers crediting each (unknown steps in place), depth (scored steps before the first credited one), first_layers, seconds_to_first (first step's start to the earliest crediting finding) and the uncredited steps; seen false when no layer credited any. Measures: validated per layer and combined; lift, per layer, the techniques the combined row validates that it would not with that layer left out, and validated_only_by naming them; validated_on_tactic_labels (per row, the validated techniques marked tactic_level); loglm_lift (equals lift's loglm) and loglm_lift_on_tactic_labels (how many of those rest on tactic labels alone); validated by one layer; present never validated; not observable. Each layer row carries judged_real (its findings in the window, judged, real, not_real; unknown under 20 judged); unlabelled lists sources with findings and no labels. A run on a Case you can't read counts, its id withheld. The rules of credit are in the answer's source. Kept results are Day 1 records (ids from the Day 1 Report); compare_to, record_id and history each imply by_layer. record_id reads that record's kept map (scope all plus the techniques emulated in its window; narrow with techniques) instead of the live one. compare_to, an older record id, adds comparison: each cell against the newer side (the live map, or record_id), moves named improved, regressed, newly_scored (the older side lacked it or could not check it) or no_longer_scored, with counts and unchanged / not_compared. history adds each technique's state per layer in the 10 newest records with a by-layer map, lists lined up with records (newest first, each with record_id and recorded_at; null where a record lacks the cell). Nothing about a comparison is stored. The by-layer evidence also holds each red team engagement that ended in the window, read from its stored verdicts and named by engagement_id (never a run id); its paths are one per campaign, and a step with no technique counts toward depth but credits nothing (cited, not credited: no technique). Pass engagement_id for one engagement's result instead: the engagement, its steps counted by verdict with a page of them, unknown_by_reason, what was set aside and why, what each layer raised in its window, by_layer (the map over that engagement's techniques alone) and paths (one per campaign: depth, first_layers, seconds_to_first, uncredited); with compare_to another engagement id it adds comparison: the cells against that engagement's, scopes_equal with a line saying whether the scope selectors match, and both engagements' path figures side by side.",
+        "description": (
+            "Analyze detection coverage for MITRE ATT&CK techniques. Four "
+            "paths, do not mix them: techniques alone gives catalog counts per "
+            "technique (by_tool active rules, SIEM check counts, held and "
+            "lint-failing rules, never_firing, earlier_hunts, loglm); run_id or"
+            " steps gives a run report (per-step verdict rule | loglm | both | "
+            "missed | unknown); by_layer with scope or techniques gives the map"
+            " by detection layer (compare_to, record_id, history imply it); "
+            "engagement_id gives one red team engagement's result. Full "
+            'reference: read_skill("detection-evaluation", '
+            'file="references/analyze_coverage.md").'
+        ),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -101,7 +112,19 @@ SECURITY_DETECTION_TOOLS = [
     },
     {
         "name": "search_detections",
-        "description": "Search the detection rules of every configured repo (Sigma, Splunk, Elastic, KQL), Vigil's own overlay of drafted rules, and the rules Kibana's detection engine, Splunk's scheduled and correlation saved searches and the Wazuh manager run, using keywords. Each hit carries its tool ('overlay', 'repo', 'elastic', 'splunk' or 'wazuh'), its status ('active', or 'disabled' for a Kibana rule or Splunk saved search switched off or a Wazuh rule excluded in ossec.conf) and checks.runs: whether the SIEM runs it ({result: pass|fail|unknown, reason, checked_at}; reason holds the SIEM's own error), and checks.sees: whether the data it reads is arriving ({result, reason, data_source, checked_at}; for Kibana, fail names the index with no events in 7d or the required fields missing from its mapping, unknown for ES|QL, ML or an unreadable source; for Wazuh, data_source is the rule's decoder ('wazuh decoder sshd'), fail means the Wazuh archive is on and no event was decoded as it in 7d, unknown when only alerts are kept and none came from it or when the indexer is not read; for Splunk, data_source is 'index=X sourcetype=Y' or 'datamodel DM.Dataset' read from the search's first clause after macro expansion, fail means no events there in 7d, unknown for a lookup, | rest, subsearch, eventtype, real-time search, undefined macro or a data model not accelerated), and checks.quiet: whether its alert volume stays under the SIEM's quiet_max_alerts_per_day ({result, reason, count, days, checked_at}; count is its alerts over the last days, from its version's first sight and at most 30; fail when count / days is over the threshold, e.g. 'fail: 4,210 alerts in 30 d (140/day), over 50/day'; unknown 'version too new' under 24 h, 'not counted this sync', or the search error), checks.accurate: the share of the alerts of this version judged real ({result, reason, real, judged, analyst, agent, expected, too_broad, data, other, not_given, false_person, false_agent, case_close, checked_at}; each alert's latest analyst verdict wins over the agent's, from noise marks and closed Cases; fewer than 20 judged is unknown, under 10% real is fail; reason e.g. 'fail: 3 of 42 real (analyst 9, agent 33)'; expected, too_broad, data, other and not_given count only the judged-false alerts and add up to judged minus real; false_person and false_agent split those by who gave them; case_close is how many a case close won), checks.noisy ({result, reason, checked_at}; fail when today's alerts (UTC day so far) reach noisy_min_alerts and noisy_multiple times the rule's daily mean over the 29 days before) and checks.silent ({result, reason, days_fired, checked_at}; fail when the rule had no alert in the last silent_days after firing on at least silent_min_active_days of the days before in 30; a rule that rarely fires is never silent; days_fired 0 means it never fired in 30 days); noisy and silent are unknown when the rule has been in the inventory under 7 d, was not counted, or the search failed; and checks.caught: whether this version alerted on a real attack step ({result: pass, reason, checked_at}; a cited Kibana, Wazuh or Splunk alert of this version correlated with a finished compose run's step or a proven hunt or Case Verdict in the last 30 days, on a technique the rule declares, compared at parent level; reason e.g. 'pass: caught in Case 412 (proven, analyst), T1059.001, 2026-10-30'). A pass from a compose run also carries technique, hostname, run_id and at, and its reason reads e.g. 'pass: caught in emulation <run id> (compose run on <host>), T1059.001, 2026-11-24'; an emulation's pass is scored within the hour of the run. Caught fails only when a later emulated step of the same technique (parent level) on the same host, whose runner exited 0, missed ('fail: missed in emulation <run id> (...)'): the change row keeps the earlier pass, so it opens a flag, and a later catch passes again. No checks.caught means untested, not failed. Each hit also carries caught_at (checks.caught's at) and stale: true when that result is a pass older than the rollout limits' caught_max_days (Settings → Limits & autonomy), so it no longer counts as fresh proof; stale is shown beside the pass, not a filter or a failed check. Filter tool='elastic', 'splunk' or 'wazuh' with runs='fail' to answer which of that SIEM's rules don't run and why, sees='fail' for which are starved of data, accurate='fail' for which mostly fire on nothing, caught='untested' for which no attack run or proven incident has shown alerting, or quiet='fail' for which would flood analysts (a Splunk search's alerts are its notables under Enterprise Security, else its triggered alerts, else its scheduled runs that fired an action other than Splunk's data-output ones). A loaded Wazuh rule's Runs is pass ('loaded by the manager'); Kibana, Wazuh and Splunk rules get Noisy and Silent (a Wazuh rule below level 3 with no alerts passes both, as it cannot alert, and one with alerts is judged on them; a Splunk scheduled report (not tracked, not a correlation search, no action but data-output ones such as outputtelemetry or summary_index) reads both pass, 'a scheduled report; it does not alert'). A Kibana or Splunk copy linked to a repo rule also carries checks.drift ({result, reason, checked_at}): fail when the copy was disabled, removed or edited in the SIEM while its repo rule stayed the same (the reason names the versions and when each was first seen), pass when it matches, the repo is ahead, or the repo rule is not active. A repo or overlay hit carries deployed: per SIEM, the copies linked to it (each with its state: pass / fail / unknown / unchecked / disabled, its runs, its quiet check or null, its accurate and its caught) or 'not deployed'. A SIEM hit carries origin: its link to a repo or overlay rule (origin_rule_id, kind same_id | known_name | agent | declined, by, reason, at) or null. An overlay hit also carries stage (its current rollout stage: shadow, live or off; null for a Sigma copy) and stages (every stage row, oldest first: version, stage, proof, actor, reason, at). Each hit has flagged: true when its latest Runs, Sees, Quiet, Accurate, Noisy, Silent, drift or Caught change went pass -> fail (it broke or drifted and has not recovered); filter flagged=true for those. When exactly one rule matches, its hit carries recent_changes: its last 10 recorded check changes (check runs|sees|quiet|accurate|noisy|silent|caught|drift|status, old -> new, changed_at, version, reason), newest first. Pass rule_id to return that one rule plus judged_false, a page of its judged-false determinations (offset, limit at most 25, total, returned, has_more, next_offset). Each entry is finding_id, text (a noise mark's noise_reason, or a false-positive close's false_positive_reason when set, otherwise closure_notes), person (true when a person gave it) and cause (expected, too_broad, data, other, or null). Without rule_id the result stays a list and that page is not built. A new repo or local rule, or a new version of one, carries checks.import ({result, reason, checked_at}): pending until the daemon's next sync judges it, passed (a SIEM Vigil reads holds every field a Sigma rule reads, an Elastic rule's index and required fields are mapped, or Vigil reads that Splunk or Wazuh), flagged (absent_fields names, per SIEM, the fields it lacks; a KQL rule, a Sigma correlation, an Elastic machine learning rule or a rule failing lint is flagged too), failed (a SIEM read errored; judged again next sync), approved (by, at, reason: a person said it counts) or unchecked (the check is switched off). Its hit says held: true while it is pending, flagged or failed: listed, but no coverage anywhere. Filter held=true for those; a person approves one through /mcp approve_detection_rule.",
+        "description": (
+            "Search detection rules by keyword across configured repos (Sigma, "
+            "Splunk, Elastic, KQL), Vigil's overlay and the rules Kibana, "
+            "Splunk and Wazuh run. Each hit carries tool, status and checks "
+            "(runs, sees, quiet, accurate, noisy, silent, caught, drift, "
+            "import), each a result and reason. Filter by tool, source_type or "
+            "a check: tool='elastic' with runs='fail' for rules that do not "
+            "run, flagged=true for broken ones, held=true for those held from "
+            "coverage. rule_id returns one rule and its judged-false page. "
+            "Full reference: "
+            'read_skill("detection-evaluation", '
+            'file="references/search_detections.md").'
+        ),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -177,7 +200,15 @@ SECURITY_DETECTION_TOOLS = [
     },
     {
         "name": "link_detection_rule",
-        "description": "Record which repo rule a SIEM rule (a copy in Kibana or Splunk) came from. The inventory sync links a copy by itself only when certain: same_id (a Kibana rule with a repo Elastic rule's rule_id) or known_name (a Splunk search named 'ESCU - <name> - Rule' and the one repo Splunk rule named <name>); use this for the rest, after finding the candidates with search_detections. action 'link' sets the copy's origin; 'decline' records that the copy is not from that repo rule, so the sync never links it; 'unlink' clears a link or decline, handing the copy back to the sync. Every call is written to the audit log with you as the actor and your reason. Rule ids are search_detections' rule_id.",
+        "description": (
+            "Record which repo rule a SIEM copy (Kibana or Splunk) came from, "
+            "for copies the inventory sync could not link itself; find "
+            "candidates with search_detections first. action 'link' sets the "
+            "copy's origin, 'decline' records it is not from that rule so the "
+            "sync never links it, 'unlink' clears either. Pass copy_rule_id, "
+            "origin_rule_id (to link or decline) and reason; ids are "
+            "search_detections' rule_id. Audited with you as actor."
+        ),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -203,7 +234,18 @@ SECURITY_DETECTION_TOOLS = [
     },
     {
         "name": "identify_gaps",
-        "description": "Compare the ATT&CK techniques seen on stored alerts with the detection rules actually loaded, and list techniques no rule declares. covered_on_paper_only lists techniques whose SIEM rules (Kibana, Splunk and Wazuh) each fail Runs or Sees (each technique row has siem_runs and siem_sees). blind_spots lists each data source (Kibana index patterns, a Wazuh decoder, or a Splunk 'index=X sourcetype=Y' / 'datamodel DM.Dataset') with no events in 7d or missing fields, and the active SIEM rules it starves, each with its reason. Reads stored data only and writes nothing. Read answer and unknown first: alerts that name a tactic and no technique cannot prove a gap, and answer is unknown when the data cannot say. Kibana, Wazuh and Splunk rules get a Sees check. runs_rules_missed lists proven hunts and closed Cases (Verdicts from the last since_days) whose hosts, IPs and users drew no rule alert in their window (LogLM-only counts as missed), grouped by technique. Each group has its runs, how many a person confirmed, the active rules declaring the technique, and ruled_out: disproven / false_positive runs on it that a draft rule must not catch. It also lists emulations: a compose run whose emulated step on the technique no rule caught (its runner exited 0; LogLM-only counts as missed) is a run with investigation_kind 'emulation' and its run id, and counts as confirmed, since the step is known to have run. Only groups with 2+ runs or 1+ confirmed are listed; the rest are counted. A run with no host, IP or user, or whose Findings read was cut off, is in its unknown, never missed, as is an emulated technique whose steps are all unknown (runner error, a null or non-zero exit, or ended under 30 minutes ago), with the reason. rule_health lists the open flags: SIEM rules (and Vigil's Elastic and Splunk overlay copies, whose Runs is Vigil's own run of the query and whose Sees covers a copy at stage shadow or live that no SIEM copy has taken over) whose latest Runs, Sees, Quiet, Accurate, Noisy, Silent, drift or Caught change went pass -> fail (a check that never passed is no flag; Quiet fails when the rule goes over its alerts-per-day threshold; Accurate when under 10% of its 20+ judged alerts are real; Noisy (Kibana, Wazuh and Splunk rules) when today's alerts jump far above its own daily mean; Silent (likewise) when a rule that fired regularly has had no alert for a week; drift fails when a linked Kibana or Splunk copy was disabled, removed or edited in the SIEM while its repo rule stayed the same, and stays flagged on a removed copy; Caught fails when a later emulation of the technique a version caught, on the same host, missed), each with rule_id, name, tool, status, check, old, new, since, version and reason; a flag clears when that check passes again. opened and cleared count flags opened and cleared in the last 7 days. rule_health is not scoped by context.",
+        "description": (
+            "Find detection gaps: ATT&CK techniques seen on stored alerts that "
+            "no loaded rule declares. Pass techniques (e.g. from threat intel) "
+            "to bucket each as proven, siem_unproven, repo_only or none, or "
+            "context (a case id or ATT&CK label). Also returns "
+            "covered_on_paper_only, blind_spots (data sources starving rules), "
+            "runs_rules_missed (proven hunts, Cases and emulations no rule "
+            "alerted on, over since_days) and rule_health (open pass -> fail "
+            "flags). Read answer and unknown first. Read-only. Full reference: "
+            'read_skill("detection-evaluation", '
+            'file="references/identify_gaps.md").'
+        ),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -227,7 +269,16 @@ SECURITY_DETECTION_TOOLS = [
     },
     {
         "name": "emulate_next",
-        "description": "List the ATT&CK techniques on the coverage map in the order to emulate next: no_rule (no active rule declares it), then unproven (an active rule declares it, no SIEM copy passes Runs and Sees), then proven techniques no rule has caught, then caught techniques whose every caught rule's pass is older than caught_max_days (the rollout limit, in the answer), then the rest; most stored alerts first within each. Each row has technique, name, tactic, state, rules (active rules declaring it, counted once across copies), caught (active rules whose latest version alerted on a real attack step), caught_stale (true when every caught rule's pass is past caught_max_days; still caught, not a state) and caught_at (the newest pass). summary counts each state, the techniques with any caught rule and those caught_stale. It makes no claim about which tests the Atomic Red Team runner holds: check that before planning an emulation. Reads stored data only and writes nothing.",
+        "description": (
+            "List ATT&CK techniques in the order to emulate next: no_rule, then"
+            " unproven (no SIEM copy passes Runs and Sees), then proven but "
+            "never caught, then caught only by stale passes, then the rest; "
+            "most stored alerts first within each. Rows carry technique, name, "
+            "tactic, state, rules, caught, caught_stale and caught_at; summary "
+            "counts each state. It does not know which tests the Atomic Red "
+            "Team runner holds: check that before planning. Read-only, no "
+            "arguments."
+        ),
         "input_schema": {"type": "object", "properties": {}, "required": []},
     },
     {
@@ -246,7 +297,17 @@ SECURITY_DETECTION_TOOLS = [
     },
     {
         "name": "detection_metrics",
-        "description": "Report the rollout's success metrics from what Vigil already stores; nothing is searched. gap_to_shadow: per technique an analyst-proven hunt or Case no rule alerted on (last 90 days), hours until the first overlay rule declaring it (parent level), whose Sigma form passed replay against proven events, entered shadow (target under 24 h; time waiting for a person is included). shadow_to_live: per overlay copy and version, hours from its first shadow row to its first live row, who promoted it (system is Vigil on the exit criteria) and why, plus the copies still in shadow. live_health: rules running in a SIEM or as a live overlay copy Vigil runs, counted once across their copies; passing when every copy passes Runs and Sees (target 90%), per tool, and the Blind spots (data sources an active rule fails Sees on). first_week: rules found silent, with no data or never firing in the 7 days after Vigil first read a SIEM rule, and the day each kind was first found (Silent waits until a rule is 7 days old). search_budget: each SIEM integration's searches in the last hour against max_searches_per_hour, and throttle errors Vigil's own searches met in 30 days (target zero). Each section carries source (where its numbers come from) and unknown (what the stored data cannot say).",
+        "description": (
+            "Report the detection rollout's success metrics from stored data, "
+            "no arguments: gap_to_shadow (hours from a proven miss to a shadow "
+            "rule), shadow_to_live (hours to promotion, by whom), live_health "
+            "(share of live rules passing Runs and Sees, blind spots), "
+            "first_week (rules found silent, starved or never firing in the 7 "
+            "days after Vigil first read a SIEM rule) and search_budget (SIEM "
+            "searches per hour, throttle errors). Each section carries source "
+            'and unknown. Full reference: read_skill("detection-evaluation", '
+            'file="references/detection_metrics.md").'
+        ),
         "input_schema": {"type": "object", "properties": {}},
     },
     {
@@ -279,7 +340,15 @@ SECURITY_DETECTION_TOOLS = [
     },
     {
         "name": "check_detection_candidate",
-        "description": "Lint a candidate Sigma rule and replay its single-event detection against events the caller already has: named selections, conditions with and/or/not, brackets, 1 of/all of, null and keyword selections, the modifiers contains, startswith, endswith, all and re, case-insensitive with * and ? wildcards. Aggregations (| count()), correlation rules and unknown modifiers return replay.evaluated false with the reason. Pass ruled_out_events too: the draft must stay quiet on them. Returns lint, replay, and candidate; candidate is set only when lint passed, a proven event matched and no ruled-out event matched. Does not query Findings or a SIEM and does not write a rule.",
+        "description": (
+            "Lint a candidate Sigma rule and replay its single-event detection "
+            "on events you pass: events (proven events for the missed step, "
+            "which it must match) and ruled_out_events (which it must not). "
+            "Aggregations, correlation rules and unknown modifiers return "
+            "replay.evaluated false. Returns lint, replay and candidate, set "
+            "only when lint passed, a proven event matched and no ruled-out "
+            "event did. Queries nothing and writes no rule."
+        ),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -326,7 +395,18 @@ SECURITY_DETECTION_TOOLS = [
     },
     {
         "name": "save_detection_rule",
-        "description": "Save one drafted or changed detection rule into Vigil's overlay (a local rule source Vigil owns), then sync it into the rule inventory. Pass a Splunk copy (ESCU-style YAML with search), an Elastic copy (detection-rules TOML with a [rule] table), a Wazuh copy (one <rule> in Wazuh XML), or any of them together, plus an optional Sigma form. Each copy is written as its own file. Mark the technique on every copy so it reads back: an ATT&CK id as mitre_attack_id (Splunk), [[rule.threat]] technique id (Elastic) and attack.tNNNN (Sigma); an ATLAS id such as AML.T0051 as mitre_attack_id: [AML.T0051] (Splunk), a [[rule.threat]] technique id = \"AML.T0051\" or the tag \"Mitre Atlas: AML.T0051\" (Elastic), and atlas.aml.t0051 with no attack. tag (Sigma). A copy that does not parse, or that fails lint, refuses the whole save and writes nothing: the Sigma form and each Splunk search and Elastic query are linted for a literal IP, CIDR, environment host (.corp, .local, .internal, .lan), single host named on a host field (host=dc01, host.name == \"WS-FIN-07\") or named person account, even under not (a whole private range such as 10.0.0.0/8 is not one environment and passes). One bare host only left out (host.name != \"WS-FIN-07\", NOT host=dc01, a Sigma not-filter on a host field) passes with a warning: move it to an exception. Pass proven_events (and ruled_out_events) to have the Sigma form replayed on them first: the save is refused, with the replay in the error, unless the Sigma form is given, can be replayed, matches a proven event and matches no ruled-out event. The result is stored as checks.replay on the Sigma copy's version (result not_run when no events are passed). Events you pass prove nothing to the rollout: to prove the rule, pass proven_event_ids, the attack events' ids exactly as your SIEM search returned them. Vigil reads those events from the SIEM itself and refuses the save unless the Sigma form matches one of them (what else it matches in the window that no Case claims, less what a sigma exception matches, is recorded with samples, not refused: shadow's hit ceiling judges noise), and unless each Splunk and Elastic copy, run in its SIEM as shadow runs it, returns one of them. Each copy's result is its checks.replay (source siem). A Splunk or Elastic copy goes live from shadow only once it passed this (or, as a live version, alerted on a proven attack); without it, it stays in shadow until it is saved again with proven_event_ids. A Wazuh copy's values (<field>, <match>, <regex>, <srcip>, <hostname>, <user>...) are linted the same way, its techniques are read from <mitre>, and its id must be in Wazuh's custom range 100000-120000 and not one the Wazuh manager already loaded (omit it and the lowest free one is set); it enters shadow, where Vigil searches wazuh-archives-* for it (a rule it cannot translate faithfully, or an archive that is off, reads \"can't validate\" and never promotes itself), and takes no exceptions. A copy keeps the id it carries (ESCU id, Elastic rule_id, Sigma id, Wazuh rule id): pass an existing rule's id to change that rule (a logic change is a new version); omit it for a new rule. Returns each saved copy's rule_id, id, version and stage: a new Splunk or Elastic rule or version enters shadow (nobody sees its alerts); a Sigma copy has no stage. Vigil runs the Elastic copy itself, so its [rule] language must be eql, esql or lucene (kuery is refused) and an eql or lucene copy needs an index. Pass exceptions to keep an expected host, address or account out of the rule body. When a save answers a gap the daily gaps run handed your run, Vigil then lints the Sigma form and replays it on the attack events of the hunts and Cases behind that gap, and returns each result in gap_replays (hits out of attack_rows, false_positives, unproven_because): if it missed the attack, revise the rule and save it again. Writes no SIEM.",
+        "description": (
+            "Save a new or changed rule into Vigil's overlay. Needs a SIEM copy"
+            " (splunk_yaml, elastic_toml or wazuh_xml); sigma_yaml is optional."
+            " Mark the technique on each copy. Lint refuses the save for a "
+            "literal IP, environment host, single host or named account: write "
+            "it on behaviour; an expected host only left out goes in "
+            "exceptions. A Splunk or Elastic copy stays in shadow until proven "
+            "by proven_event_ids (needs sigma_yaml). Keep a copy's id to change"
+            " that rule. Returns each copy's rule_id, version, stage. Full "
+            'reference: read_skill("detection-evaluation", '
+            'file="references/save_detection_rule.md").'
+        ),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -379,8 +459,17 @@ SECURITY_DETECTION_TOOLS = [
     },
     {
         "name": "detection_rule_exception",
-        "description": "Add a customer-specific exception to one of Vigil's overlay copies (search_detections tool 'overlay'), or remove one. An exception keeps an expected host, address or account out of the rule's query: Vigil's runner drops the hits whose fields equal every pair of match (a CIDR value matches an address inside it; a /0 such as 0.0.0.0/0 is refused, as it would match every event) before they are counted or become findings, and counts its matches per day in the version's checks.exceptions; checks.exceptions_seen records what they dropped together from the last run that fetched rows (rows, matched): matched equal to rows means the copy raised nothing that run. Field names are the copy's own: ECS paths for the Elastic copy, Splunk field names for the Splunk copy, Sigma fields for the Sigma form. Each exception covers one copy. Adding or removing one makes no new rule version and does not restart shadow. Exceptions are listed in the deploy pull request's description and stop applying once the SIEM's own copy runs the rule. Every addition and removal is recorded with you as the actor; a removed exception is kept with who removed it, when and why. "
-        + _CITE,
+        "description": (
+            "Add or remove a customer-specific exception on one Vigil overlay "
+            "copy (search_detections tool 'overlay'), to keep an expected host,"
+            " address or account out of the rule's query. To add, pass rule_id,"
+            " match ({field: value} in the copy's own field names; a CIDR "
+            "matches inside it), note, and finding_ids of the copy's "
+            "judged-false alerts it matches when it has any. To remove, pass "
+            "exception_id and reason. Makes no new version. Full reference: "
+            'read_skill("detection-evaluation", '
+            'file="references/detection_rule_exception.md").'
+        ),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -490,7 +579,16 @@ DEEPTEMPO_FINDING_TOOLS = [
     },
     {
         "name": "search_findings",
-        "description": 'Search findings by text query across finding IDs, descriptions, and entity context. Returns counts over every match (total, by_severity, by_data_source, by_state as open/dismissed/resolved, and the top 10 by_source_ip / by_destination_ip, with *_omitted giving how many more addresses were left out), then one page of compact summaries, each naming the hosts, users and indicators the finding carries. Answer count questions ("how many findings involve X, by severity?") from those counts in one call with a low limit; do not page through results to count them. Use get_finding for the triage and a sample of the source records behind a specific result. Findings on an analyst-excluded IP are left out of the counts and results; excluded_ip_findings, when present, says how many were left out.',
+        "description": (
+            "Search findings by text across ids, descriptions and entity "
+            "context. Returns counts over every match (total, by_severity, "
+            "by_data_source, by_state, top source and destination IPs) and one "
+            "page of compact summaries. Answer count questions from the counts "
+            "in one call with a low limit; do not page to count. Use "
+            "get_finding for one finding's triage and source records. Findings "
+            "on an analyst-excluded IP are left out; excluded_ip_findings says "
+            "how many."
+        ),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -541,7 +639,16 @@ DEEPTEMPO_FINDING_TOOLS = [
     },
     {
         "name": "get_finding",
-        "description": "Get detailed information about a specific finding by ID. Returns the finding's title, severity, data source, scores and predicted techniques first, then the daemon's stored triage under triage (severity, confidence, category, recommended_action, reasoning) when there is one, then entity_context with every entity it names. The raw source record under entity_context.source_evidence is a page of up to 5 of its records; records_shown says which records these are, of how many, and when more remain the next_offset to pass as records_offset to read the next page. Page on until it says none remain when the deciding record may be among those not shown. For a NetFlow finding entity_context.netflow_digest counts every flow by host pair. A null confidence in mitre_predictions means the source named the technique and gave no confidence: it is unknown, not 0. detection_rule names the inventory rule and version that fired it (rule_id, name, version, query, first_seen, checks such as runs), or resolved false with the reason it is unknown; only Kibana rules resolve today.",
+        "description": (
+            "Get one finding by finding_id: title, severity, scores, predicted "
+            "techniques (a null confidence means unknown, not 0), stored "
+            "triage, entity_context with its entities, and detection_rule (the "
+            "rule and version that fired it). entity_context.source_evidence is"
+            " a page of up to 5 raw records; records_shown gives the "
+            "next_offset to pass as records_offset, so page on when the "
+            "deciding record may be unseen. NetFlow findings carry "
+            "netflow_digest."
+        ),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -610,20 +717,13 @@ DEEPTEMPO_FINDING_TOOLS = [
     {
         "name": "read_case_shell",
         "description": (
-            "Run one bash command over a case's files, read-only, and get its "
-            "exit code, stdout and stderr. The working directory holds the case "
-            "record (case.json), every finding on it in full (findings/<id>.json, "
-            "findings/index.tsv), tasks.json, escalations.json, flows.json, each "
-            "evidence item as extracted text with evidence/index.json (a "
-            "document condensed before a hunt read it is here as the original), "
-            "and the history of the entities its findings name "
-            "(entities/history.json). README.txt lists it. Use ls, cat, head, "
-            "sed -n, grep -n, wc, sort, awk and jq; pipe within one command. "
-            "Only scratch/ is writable and nothing outlives the call; there is "
-            "no network. stdout is cut at 8,000 bytes and stderr at 2,000; "
-            "truncated is true when either was cut, and stdout_bytes is the "
-            "full length stdout had. Narrow the command and run it again, or "
-            "read another part with tail -c +N, head -c N or sed -n 'A,Bp'."
+            "Run one read-only bash command over a case's files and get exit "
+            "code, stdout and stderr. The directory holds case.json, "
+            "findings/<id>.json and findings/index.tsv, tasks.json, evidence/ "
+            "as text, entities/history.json; README.txt lists it. Use ls, cat, "
+            "grep, sed, awk, jq, pipes. Only scratch/ is writable, no network. "
+            "stdout is cut at 8,000 bytes (truncated, stdout_bytes): narrow the"
+            " command or read on with tail -c +N or sed -n 'A,Bp'."
         ),
         "input_schema": {
             "type": "object",
@@ -1116,36 +1216,26 @@ MEMORY_TOOLS = [
     {
         "name": RECALL_TOOL,
         "description": (
-            "Recall what past investigations saw and concluded about an entity. "
-            "Returns the Sightings (what was observed, per investigation and "
-            "source), the Verdicts (what was concluded, with the stance of each "
-            "corroborating source) and the Declared Gaps (questions nobody "
-            "gathered evidence for) for each Entity Key given as `type:value`. "
-            "An entity nobody has investigated returns empty lists, which is an "
-            "answer and not an error. Results are capped per key and overall; "
-            "`dropped` says what was left out and `ranking` says on what basis. "
-            "Pass your own role in `caller_kind` and `caller_id`: every read is "
-            "logged for audit, and one that does not say who asked is logged as "
-            "`unknown`."
+            "Recall what past investigations saw and concluded about entities "
+            "given as Entity Keys (`type:value`): Sightings, Verdicts and "
+            "Declared Gaps for each. An empty result means nobody investigated "
+            "it, an answer, not an error. Results are capped; `dropped` and "
+            "`ranking` explain what was left out. Pass your role in "
+            "`caller_kind` and `caller_id`: every read is audited."
         ),
         "input_schema": RECALL_PARAMETERS,
     },
     {
         "name": "check_hunt_coverage",
         "description": (
-            "Before proposing a hunt from a threat report, ask whether one already "
-            "covers it. Pass the report text (STIX bundle or plain text) and/or "
-            "already-extracted Entity Keys (`type:value`) and ATT&CK technique ids. "
-            "Answers `running` (a hunt is on it now; extend that run via "
-            "POST /api/agent-runs/{run_id}/directives kind `extend`), `uncovered` "
-            "(at least one key or technique is due for a hunt) or `concluded` "
-            "(every one is covered by a recent hunt or Case). `coverage` lists, "
-            "per key, its entries (outcome, method, trust, concluded_by, "
-            "concluded_at, investigation and run ids) and `due_at`, null when due "
-            "now. The last two statuses include a `proposal` body for "
-            "POST /api/workflows/threat-hunt/execute. Matched (covered) and "
-            "unmatched (due) keys and techniques are listed. Read-only: this "
-            "never starts a hunt."
+            "Before proposing a hunt from a threat report, ask whether one "
+            "already covers it. Pass report (STIX or text) and/or entity_keys "
+            "(`type:value`) and techniques. Answers running (extend that run), "
+            "uncovered (something is due) or concluded (all recently covered), "
+            "with per-key coverage, the matched and unmatched keys, and for the"
+            " last two a proposal body for POST "
+            "/api/workflows/threat-hunt/execute. Read-only: never starts a "
+            "hunt."
         ),
         "input_schema": {
             "type": "object",
@@ -1207,24 +1297,14 @@ SITE_TOOLS = [
     {
         "name": "save_site_proposal",
         "description": (
-            "Save a proposed site/ folder (zones, roles, crown_jewels, owners, "
-            "blind_spots in each file's YAML front matter, as get_site_context "
-            "shows the applied one) as the one open site proposal, replacing any "
-            "earlier one. A person downloads it and commits it; nothing is applied "
-            "here. Pass the full folder in files, every file, not only the changed "
-            "ones. Vigil parses it as it parses an applied revision and refuses a "
-            "file it would refuse, naming file and line. Every item the folder "
-            "adds, changes or removes against the applied revision needs one "
-            "provenance entry naming it by list (kind) and by its name (zones, "
-            "roles, crown_jewels), team (owners) or what (blind_spots): either "
-            "ref, the "
-            "ref of a successful tool call earlier in this conversation that shows "
-            "it, or answer, the person's own words in this conversation, quoted. "
-            "A zone or a role may rest on either; a crown jewel (its depends_on "
-            "and administered_by included), owner or blind spot only on a "
-            "person's answer, never on a call. An item unchanged from the open "
-            "proposal keeps the provenance it was saved with. Put anything only a "
-            "person can settle in questions."
+            "Save the full proposed site/ folder (zones, roles, crown_jewels, "
+            "owners, blind_spots in YAML front matter) as the one open site "
+            "proposal, replacing any earlier one; a person downloads and "
+            "commits it. Pass every file in files. Each item added, changed or "
+            "removed needs a provenance entry by kind and item, with ref (an "
+            "earlier successful call) or answer (the person's quoted words); "
+            "crown jewels, owners and blind spots need an answer. Open points "
+            "go in questions."
         ),
         "input_schema": {
             "type": "object",

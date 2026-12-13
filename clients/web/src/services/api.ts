@@ -200,6 +200,7 @@ export const findingsApi = {
     cluster_id?: number
     min_anomaly_score?: number
     search?: string
+    offset?: number
     limit?: number
     exclusions?: ExclusionView
     sort_by?: string
@@ -222,6 +223,13 @@ export const findingsApi = {
 
   clearNoise: (id: string) =>
     api.delete(`/findings/${encodeURIComponent(id)}/noise`),
+
+  /** Triage's verdict was wrong: the alert is real. Clears any noise mark and queues it for investigation. */
+  rescue: (id: string, reason: string) =>
+    api.post<operations['post_api_findings_finding_id_rescue']['responses'][200]['content']['application/json']>(
+      `/findings/${encodeURIComponent(id)}/rescue`,
+      { reason },
+    ),
 
   launchIntake: (id: string) =>
     api.post<{ queued: boolean; already_queued: boolean; trigger_id?: number | null }>(
@@ -805,7 +813,7 @@ export interface AgentSummary {
 
 /** Reads the shell folds itself. Health is public; processes and the provider map need a sign-in. */
 export const consoleApi = {
-  getHealth: () => api.get('/health'),
+  getHealth: (signal?: AbortSignal) => api.get('/health', { signal }),
   getProcesses: () => api.get<Schema<'ProcessStates'>>('/processes'),
   getRoutability: () => api.get<Schema<'LlmPathHealth'>>('/llm/health'),
 }
@@ -826,6 +834,23 @@ export interface OperatorInstructions {
   text: string
   /** the UTF-8 byte cap the server enforces */
   max_bytes: number
+}
+
+/** GET /config/integrations/loglm/status. Intake is the `loglm` row's `enabled`; no row is on. */
+export interface LoglmStatus {
+  /** a `loglm` integration row exists, on or off */
+  saved: boolean
+  intake_enabled: boolean
+  receiving: { last_at: string | null; hour_count: number }
+  /** pushes the daemon refused while LogLM was off, since it started; null when the daemon could not be read */
+  rejected_while_off: number | null
+  connector: {
+    url_set: boolean
+    secrets_set: Record<string, boolean>
+    last_test: { at: string; success: boolean | null; error: string | null } | null
+  }
+  mcp: { configured: boolean }
+  extension: { allowlisted: boolean }
 }
 
 export const configApi = {
@@ -863,6 +888,8 @@ export const configApi = {
   // Probes the stored config, so save first. 400 when nothing is saved.
   testIntegration: (id: string) =>
     api.post<IntegrationTestResult>(`/config/integrations/${encodeURIComponent(id)}/test`),
+  // LogLM's one status (#6089): intake on/off, findings received, pushes refused while off
+  getLoglmStatus: () => api.get<LoglmStatus>('/config/integrations/loglm/status'),
   
   getGeneral: () => api.get('/config/general'),
   setGeneral: (data: {
@@ -1000,6 +1027,14 @@ export const proofReportApi = {
   run: () => api.post<Schema<'ProofReport'>>('/proof-report'),
 }
 
+// Use case check (#6050): the start returns at once; the status line says when it is written.
+export const useCaseCheckApi = {
+  status: () => api.get<Schema<'UseCaseCheckStatus'>>('/use-case-check/status'),
+  get: (record?: string) =>
+    api.get<Schema<'UseCaseCheck'>>('/use-case-check', { params: record ? { record } : {} }),
+  start: () => api.post<Schema<'UseCaseCheckStarted'>>('/use-case-check'),
+}
+
 export const day1Api = {
   status: () => api.get<Schema<'Day1Status'>>('/day1-report/status'),
   get: (record?: string) =>
@@ -1113,6 +1148,17 @@ export interface AIConfigResponse {
 
 export type InvestigationReplayResponse = Schema<'InvestigationReplayResponse'>
 export type WorkflowReplayTally = Schema<'WorkflowReplayTally'>
+export type ModelRecord = Schema<'ModelRecord'>
+export type ModelRecordFunction = Schema<'FunctionRecord'>
+export type ModelRecordRow = Schema<'ModelRow'>
+export type ModelRecordRate = Schema<'Rate'>
+export type ModelComparisonResponse = Schema<'ModelComparisonResponse'>
+export type ComparisonCandidate = Schema<'ComparisonCandidate'>
+export type SideBySide = Schema<'SideBySideResponse'>
+export type SharedFigures = Schema<'SharedFigures'>
+export type SharedPart = Schema<'SharedPart'>
+export type StatedDifference = Schema<'StatedDifference'>
+export type ComparisonSchedule = Schema<'ComparisonSchedule'>
 
 export const aiConfigApi = {
   getConfig: () => api.get<AIConfigResponse>('/ai/config'),
@@ -1123,10 +1169,23 @@ export const aiConfigApi = {
   clearComponent: (component: string) =>
     api.delete<{ component: string; cleared: boolean }>(`/ai/config/${component}`),
   listModels: () => api.get<{ models: AIModelInfo[] }>('/ai/models'),
-  // The one investigation replay (#4389). A 404 is "no investigation replay".
-  getInvestigationReplay: () => api.get<InvestigationReplayResponse>('/ai/investigation-replay'),
-  startInvestigationReplay: (body: Schema<'InvestigationReplayStart'>) =>
-    api.post<InvestigationReplayResponse>('/ai/investigation-replay', body),
+  // Model comparison (#6058): every candidate result is kept, newest first.
+  listComparisonResults: (params: { model_id?: string; status?: string; limit?: number } = {}) =>
+    api.get<Schema<'ModelComparisonResults'>>('/ai/model-comparisons', { params }),
+  getComparison: (comparisonId: string) =>
+    api.get<ModelComparisonResponse>(`/ai/model-comparisons/${encodeURIComponent(comparisonId)}`),
+  startComparison: (candidates: ComparisonCandidate[]) =>
+    api.post<ModelComparisonResponse>('/ai/model-comparisons', { component: 'investigation', candidates }),
+  stopComparison: (comparisonId: string) =>
+    api.post<ModelComparisonResponse>(`/ai/model-comparisons/${encodeURIComponent(comparisonId)}/stop`),
+  // Kept results side by side on the cases both replayed (#6059); computed on read.
+  compareResults: (ids: number[]) =>
+    api.get<SideBySide>('/ai/model-comparisons/side-by-side', { params: { ids }, paramsSerializer: { indexes: null } }),
+  // Scheduled comparisons' daily UTC window, "" for none, and the last window's outcome (#6078).
+  getComparisonSchedule: () => api.get<ComparisonSchedule>('/ai/model-comparisons/schedule'),
+  setComparisonSchedule: (window: string) => api.put<ComparisonSchedule>('/ai/model-comparisons/schedule', { window }),
+  // Each model's evidence for investigation and triage (#6060).
+  getModelRecord: () => api.get<ModelRecord>('/ai/model-record'),
 }
 
 export interface IngestionJob {
@@ -1295,7 +1354,54 @@ export interface AgentAgreement {
   step_scores: Record<string, Record<string, StepScoreTally>>
 }
 
+export type AnalyticsRange = '24h' | '7d' | '30d' | 'all'
+
+/** GET /analytics (findings.read), typed here because the route returns an
+ *  untyped dict. Probes and other sources that observe Vigil itself are left
+ *  out of every block; sources and severities are case and space folded.
+ *  Without cases.read every case aggregate is null and `missing` names it. */
+export interface AnalyticsPayload {
+  metrics: {
+    totalFindings: number
+    /** percent against the window before */
+    findingsChange: number
+    totalCases: number | null
+    avgResponseTime: number | null
+    falsePositiveRate: number | null
+    casesChange: number | null
+    responseTimeChange: number | null
+    falsePositiveChange: number | null
+    restrictedNotCounted: number | null
+  }
+  /** naive UTC; a bucket runs from `timestamp` to `end` (the next one's start).
+   *  `alerts` counts the high and critical findings in the bucket */
+  timeSeriesData: { timestamp: string; end: string; findings: number; cases: number | null; alerts: number }[]
+  severityDistribution: { name: string; value: number; color: string }[]
+  /** the ten busiest sources */
+  topSources: { name: string; count: number }[]
+  /** every source that sent findings in the window, uncapped */
+  distinctSources: number
+  /** up to 15 of each type, riskiest first; `count` is findings naming it */
+  affectedEntities: {
+    entity: string
+    type: 'host' | 'ip' | 'user'
+    count: number
+    critical: number
+    high: number
+    medium: number
+    low: number
+    riskScore: number
+  }[]
+  /** 7 × 24 cells; dayNum 0 is Monday, hours UTC */
+  attackHeatmap: { day: string; dayNum: number; hour: number; count: number; critical: number; high: number }[]
+  mitreTechniques: { techniqueId: string; techniqueName: string; tactic: string; count: number }[]
+  /** the permissions whose blocks were left out (null) */
+  missing?: string[]
+}
+
 export const analyticsApi = {
+  getAnalytics: (timeRange: AnalyticsRange, signal?: AbortSignal) =>
+    api.get<AnalyticsPayload>('/analytics', { params: { time_range: timeRange }, signal }),
   /** GET /analytics/agreement; the route returns an untyped dict, so the block is typed here. */
   getAgreement: (timeRange: '24h' | '7d' | '30d' | 'all' = '30d') =>
     api
@@ -3031,6 +3137,8 @@ export interface TriageRow {
   triage: TriageVerdict | null
   /** What the threat-intel feed said at enrichment; null when no outcome was recorded. */
   threat_intel_check: ThreatIntelCheck | null
+  /** A person's word that triage was wrong and the alert is real; null when none stands. */
+  rescue: { by: string | null; at: string; reason: string | null } | null
   finding_id: string | null
   created_at: string | null
   decided_at: string | null
@@ -3085,6 +3193,10 @@ export interface TriagePayload {
       launched_or_merged: number
       created_today: number
       share: number | null
+      /** the denominator's alerts; the rest are schedule, ask and review rows */
+      alerts: number
+      /** alerts in range left out because triage did not offer them */
+      not_offered: number
     }
     /** alerts only, as Overview counts them */
     waiting: number

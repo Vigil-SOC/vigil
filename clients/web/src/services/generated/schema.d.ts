@@ -418,18 +418,110 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/ai/investigation-replay": {
+    "/api/ai/model-comparisons": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Get Investigation Replay */
-        get: operations["get_api_ai_investigation-replay"];
+        /** List Model Comparison Results */
+        get: operations["get_api_ai_model-comparisons"];
         put?: never;
-        /** Start Investigation Replay */
-        post: operations["post_api_ai_investigation-replay"];
+        /** Start Model Comparison */
+        post: operations["post_api_ai_model-comparisons"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ai/model-comparisons/schedule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Comparison Schedule */
+        get: operations["get_api_ai_model-comparisons_schedule"];
+        /**
+         * Set Comparison Schedule
+         * @description Neither tighter nor looser: wider, narrower and none are the admin's choice.
+         */
+        put: operations["put_api_ai_model-comparisons_schedule"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ai/model-comparisons/side-by-side": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Compare Model Results */
+        get: operations["get_api_ai_model-comparisons_side-by-side"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ai/model-comparisons/{comparison_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Model Comparison */
+        get: operations["get_api_ai_model-comparisons_comparison_id"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ai/model-comparisons/{comparison_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop Model Comparison */
+        post: operations["post_api_ai_model-comparisons_comparison_id_stop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ai/model-record": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Model Record
+         * @description Each model's evidence for investigation and triage, from reads that exist.
+         */
+        get: operations["get_api_ai_model-record"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -479,14 +571,14 @@ export interface paths {
         };
         /**
          * Get Analytics
-         * @description Get comprehensive analytics data for the specified time range.
+         * @description Findings analytics for the time range: totals, trend, severity, sources,
+         *     entities, the day-and-hour heatmap and techniques.
          *
-         *     Args:
-         *         time_range: Time range for analytics ('24h', '7d', '30d')
-         *         db: Database session
-         *
-         *     Returns:
-         *         Dictionary containing metrics, time series data, distributions, and AI insights
+         *     The case aggregates (``metrics.totalCases`` and the other case metrics,
+         *     each bucket's ``cases``) need ``cases.read`` as well; ``agent_agreement``
+         *     needs both ``cases.read`` and ``platform.read``. Without a permission, its
+         *     fields are null and ``missing`` names the absent permissions. In demo mode
+         *     the payload is worked out from the demo rows, with no database open.
          */
         get: operations["get_api_analytics"];
         put?: never;
@@ -1886,9 +1978,10 @@ export interface paths {
          * Put Ceiling
          * @description Edit the ceiling. The permission depends on the direction.
          *
-         *     Only lowering act flags or the hourly cap, or turning the crown-jewel hold
-         *     or a step-score factor on, is ``ai_autonomy.stop``. Raising a flag or the
-         *     cap, changing four-eyes, or turning the hold or a factor off is
+         *     Only lowering act flags or the hourly cap, turning automatic model changes
+         *     off, or turning the crown-jewel hold or a step-score factor on, is
+         *     ``ai_autonomy.stop``. Raising a flag or the cap, turning automatic model
+         *     changes on, changing four-eyes, or turning the hold or a factor off is
          *     ``ai_autonomy.write``.
          */
         put: operations["put_api_autonomy"];
@@ -2253,7 +2346,8 @@ export interface paths {
          *     ``needs_you=true`` keeps just those cases, and ``kind`` keeps cases whose
          *     latest investigation ran a workflow of that ``run_kind`` (none when no
          *     workflow has it); both compose with the other filters. ``working=true``
-         *     keeps open cases that do not need you, ``closed_by=agent|person|draw`` keeps
+         *     keeps open cases with an assigned or executing run (the Status column's
+         *     live states) that do not need you, ``closed_by=agent|person|draw`` keeps
          *     closed cases by who closed them (``draw`` is a sampled dismissal still on
          *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever.
@@ -3630,17 +3724,7 @@ export interface paths {
          */
         get: operations["get_api_config_claude"];
         put?: never;
-        /**
-         * Set Claude Config
-         * @description Set Claude API configuration.
-         *
-         *     Args:
-         *         config: Claude configuration
-         *
-         *     Returns:
-         *         Success status
-         */
-        post: operations["post_api_config_claude"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3869,6 +3953,28 @@ export interface paths {
          *     if any. Never a credential value.
          */
         get: operations["get_api_config_integrations_declared"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/config/integrations/loglm/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Loglm Status
+         * @description LogLM's one status (#6089): intake on/off (the ``loglm`` row's
+         *     ``enabled``), findings received, pushes refused while off, and the
+         *     connector, agent-tools and admin-panel facts.
+         */
+        get: operations["get_api_config_integrations_loglm_status"];
         put?: never;
         post?: never;
         delete?: never;
@@ -6214,6 +6320,27 @@ export interface paths {
          * @description Clear the noise mark. The actor is the signed-in user; the columns go back to null.
          */
         delete: operations["delete_api_findings_finding_id_noise"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/findings/{finding_id}/rescue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rescue Finding
+         * @description Say triage's verdict was wrong: the alert is real. Clears any noise mark,
+         *     records who and why, and queues the finding for investigation, in one transaction.
+         */
+        post: operations["post_api_findings_finding_id_rescue"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -8955,7 +9082,8 @@ export interface paths {
         /**
          * Get Supervisory
          * @description What Proposed calibrations has to learn from, its suggestions, the
-         *     settings it watches, and why agent runs stopped early.
+         *     settings it watches, and why agent runs stopped early. Also the /mcp tool
+         *     ``get_supervisory``.
          *
          *     The state and the check times come from the daemon's scheduled check
          *     (``core.supervisory.worker``).
@@ -9196,6 +9324,50 @@ export interface paths {
          *     row here and stays on the verdict as ``ai_triage_error``.
          */
         get: operations["get_api_triage_finding_id_calls"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/use-case-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Use Case Check
+         * @description The latest use case check, or the one named by ``record``.
+         */
+        get: operations["get_api_use-case-check"];
+        put?: never;
+        /**
+         * Start Use Case Check
+         * @description Start a check on the install's investigation model. 503 with no model, 409 while one runs.
+         */
+        post: operations["post_api_use-case-check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/use-case-check/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Use Case Check Status
+         * @description Whether a check is running, ended with no record (and why), and the latest.
+         */
+        get: operations["get_api_use-case-check_status"];
         put?: never;
         post?: never;
         delete?: never;
@@ -10373,9 +10545,10 @@ export interface paths {
          * Put Ceiling
          * @description Edit the ceiling. The permission depends on the direction.
          *
-         *     Only lowering act flags or the hourly cap, or turning the crown-jewel hold
-         *     or a step-score factor on, is ``ai_autonomy.stop``. Raising a flag or the
-         *     cap, changing four-eyes, or turning the hold or a factor off is
+         *     Only lowering act flags or the hourly cap, turning automatic model changes
+         *     off, or turning the crown-jewel hold or a step-score factor on, is
+         *     ``ai_autonomy.stop``. Raising a flag or the cap, turning automatic model
+         *     changes on, changing four-eyes, or turning the hold or a factor off is
          *     ``ai_autonomy.write``.
          */
         put: operations["put_api_v1_autonomy"];
@@ -10537,7 +10710,8 @@ export interface paths {
          *     ``needs_you=true`` keeps just those cases, and ``kind`` keeps cases whose
          *     latest investigation ran a workflow of that ``run_kind`` (none when no
          *     workflow has it); both compose with the other filters. ``working=true``
-         *     keeps open cases that do not need you, ``closed_by=agent|person|draw`` keeps
+         *     keeps open cases with an assigned or executing run (the Status column's
+         *     live states) that do not need you, ``closed_by=agent|person|draw`` keeps
          *     closed cases by who closed them (``draw`` is a sampled dismissal still on
          *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever.
@@ -13076,6 +13250,15 @@ export interface components {
             /** Title */
             title?: string | null;
         };
+        /** CaseAnswer */
+        CaseAnswer: {
+            /** Disposition */
+            disposition?: string | null;
+            /** Outcome */
+            outcome?: string | null;
+            /** Summary */
+            summary?: string | null;
+        };
         /** CaseCloseResponse */
         CaseCloseResponse: {
             closure: components["schemas"]["CaseClosureInfoSchema"];
@@ -13808,6 +13991,11 @@ export interface components {
             sla_at_risk: number;
             /** Waiting */
             waiting: number;
+            /**
+             * Working
+             * @default 0
+             */
+            working: number;
         };
         /**
          * CaseReadersChange
@@ -14467,6 +14655,8 @@ export interface components {
             act_irreversible?: boolean | null;
             /** Act Reversible */
             act_reversible?: boolean | null;
+            /** Auto Model Changes */
+            auto_model_changes?: boolean | null;
             /** Confidence Blind Spots */
             confidence_blind_spots?: boolean | null;
             /** Confidence Detector Score */
@@ -14494,6 +14684,8 @@ export interface components {
             act_irreversible: boolean;
             /** Act Reversible */
             act_reversible: boolean;
+            /** Auto Model Changes */
+            auto_model_changes: boolean;
             /** Confidence Blind Spots */
             confidence_blind_spots: boolean;
             /** Confidence Detector Score */
@@ -14666,14 +14858,6 @@ export interface components {
             finding_ids?: string[];
         };
         /**
-         * ClaudeConfig
-         * @description Claude API configuration.
-         */
-        ClaudeConfig: {
-            /** Api Key */
-            api_key: string;
-        };
-        /**
          * ClosureCategory
          * @description What closing the Case determined.
          *
@@ -14740,6 +14924,62 @@ export interface components {
         CommentUpdate: {
             /** Content */
             content: string;
+        };
+        /** ComparedCase */
+        ComparedCase: {
+            a: components["schemas"]["CaseAnswer"];
+            b: components["schemas"]["CaseAnswer"];
+            /** Case Id */
+            case_id: string;
+            /** Closure Category */
+            closure_category?: string | null;
+            /** Workflow Id */
+            workflow_id: string;
+        };
+        /** ComparisonCandidate */
+        ComparisonCandidate: {
+            /**
+             * Baseline
+             * @default false
+             */
+            baseline: boolean;
+            /** Effort */
+            effort?: string | null;
+            /** Model Id */
+            model_id: string;
+            /** Provider Id */
+            provider_id: string;
+        };
+        /** ComparisonSchedule */
+        ComparisonSchedule: {
+            /** Last Comparison Id */
+            last_comparison_id?: string | null;
+            /** Last Started At */
+            last_started_at?: string | null;
+            last_window?: components["schemas"]["LastWindow"] | null;
+            /**
+             * Window
+             * @default
+             */
+            window: string;
+        };
+        /** ComparisonScheduleUpdate */
+        ComparisonScheduleUpdate: {
+            /**
+             * Window
+             * @default
+             */
+            window: string;
+        };
+        /** ComparisonStart */
+        ComparisonStart: {
+            /** Candidates */
+            candidates: components["schemas"]["ComparisonCandidate"][];
+            /**
+             * Component
+             * @default investigation
+             */
+            component: string;
         };
         /** ComponentAssignmentResponse */
         ComponentAssignmentResponse: {
@@ -14933,6 +15173,13 @@ export interface components {
              * @default role-viewer
              */
             role_id: string;
+        };
+        /** CurrentModel */
+        CurrentModel: {
+            /** Model */
+            model: string;
+            /** Provider Id */
+            provider_id: string;
         };
         /**
          * CustomIntegrationRequest
@@ -15452,6 +15699,15 @@ export interface components {
             deploy_target: boolean;
             /** Github Enterprise */
             github_enterprise?: boolean | null;
+        };
+        /** DifferingCase */
+        DifferingCase: {
+            /** Case Id */
+            case_id: string;
+            /** Closure Category */
+            closure_category?: string | null;
+            /** Disposition */
+            disposition?: string | null;
         };
         /** DirectiveRequest */
         DirectiveRequest: {
@@ -16075,6 +16331,18 @@ export interface components {
             /** Rule Id */
             rule_id: number;
         };
+        /** FunctionRecord */
+        FunctionRecord: {
+            current?: components["schemas"]["CurrentModel"] | null;
+            /**
+             * Function
+             * @enum {string}
+             */
+            function: "investigation" | "triage";
+            /** Rows */
+            rows: components["schemas"]["ModelRow"][];
+            unattributed: components["schemas"]["Unattributed"];
+        };
         /**
          * GeneralConfig
          * @description General application settings.
@@ -16242,6 +16510,8 @@ export interface components {
         HistoryEntryResponse: {
             /** At */
             at: string;
+            /** By Vigil */
+            by_vigil?: boolean | null;
             /** From */
             from: string;
             /** Id */
@@ -16261,6 +16531,8 @@ export interface components {
             to: string;
             /** Undoable */
             undoable?: boolean | null;
+            /** Why */
+            why?: string | null;
         };
         /** HistoryFigure */
         HistoryFigure: {
@@ -17038,7 +17310,10 @@ export interface components {
             balanced: components["schemas"]["InvestigationProfile"];
             conservative: components["schemas"]["InvestigationProfile"];
         };
-        /** InvestigationReplayResponse */
+        /**
+         * InvestigationReplayResponse
+         * @description One candidate's kept result.
+         */
         InvestigationReplayResponse: {
             /** Abstained */
             abstained: number;
@@ -17051,16 +17326,32 @@ export interface components {
             /** Agreement Wilson Low */
             agreement_wilson_low?: number | null;
             /**
+             * Baseline
+             * @default false
+             */
+            baseline: boolean;
+            /**
              * By Workflow
              * @default {}
              */
             by_workflow: {
                 [key: string]: components["schemas"]["WorkflowReplayTally"];
             };
+            /**
+             * Cases
+             * @default []
+             */
+            cases: components["schemas"]["ReplayCaseRow"][];
+            /** Cases Note */
+            cases_note?: string | null;
+            /** Comparison Id */
+            comparison_id: string;
             /** Cost Usd */
             cost_usd: number;
             /** Disagreed */
             disagreed: number;
+            /** Effort */
+            effort?: string | null;
             /** False Close */
             false_close: components["schemas"]["FalseCloseRow"][];
             /** False Close Rate */
@@ -17071,14 +17362,34 @@ export interface components {
             false_close_wilson_low?: number | null;
             /** False Closes */
             false_closes: number;
+            /** Id */
+            id: number;
+            /** Model Digest */
+            model_digest?: string | null;
             /** Model Id */
             model_id: string;
+            /**
+             * Old
+             * @default []
+             */
+            old: string[];
+            /** Provider Class */
+            provider_class?: string | null;
             /** Provider Id */
             provider_id: string;
+            /** Provider Type */
+            provider_type?: string | null;
             /** Reason */
             reason?: string | null;
             /** Replayed */
             replayed: number;
+            /**
+             * Scenarios
+             * @default []
+             */
+            scenarios: components["schemas"]["ReplayScenarioRow"][];
+            /** Scenarios Reason */
+            scenarios_reason?: string | null;
             /** Skipped */
             skipped: number;
             /** Started At */
@@ -17089,13 +17400,10 @@ export interface components {
             status: string;
             /** Total */
             total: number;
-        };
-        /** InvestigationReplayStart */
-        InvestigationReplayStart: {
-            /** Model Id */
-            model_id: string;
-            /** Provider Id */
-            provider_id: string;
+            /** Updated At */
+            updated_at: string;
+            /** Vigil Version */
+            vigil_version?: string | null;
         };
         /**
          * InviteCheck
@@ -17462,6 +17770,32 @@ export interface components {
             /** Routable */
             routable: boolean;
         };
+        /** KindFlags */
+        KindFlags: {
+            /** Flagged */
+            flagged: {
+                [key: string]: number;
+            };
+            /** Kind */
+            kind: string;
+            /** Runs */
+            runs: number;
+        };
+        /** KindSpend */
+        KindSpend: {
+            /** Cost Usd */
+            cost_usd: number;
+            /** Costed */
+            costed: number;
+            /** Kind */
+            kind: string;
+            /** Runs */
+            runs: number;
+            /** Seconds */
+            seconds: number;
+            /** Timed */
+            timed: number;
+        };
         /** LLMProviderCreate */
         LLMProviderCreate: {
             /** Api Key */
@@ -17554,6 +17888,17 @@ export interface components {
             statements?: {
                 [key: string]: string;
             } | null;
+        };
+        /** LastWindow */
+        LastWindow: {
+            /** At */
+            at?: string | null;
+            /** Comparison Id */
+            comparison_id?: string | null;
+            /** Opened */
+            opened?: string | null;
+            /** Outcome */
+            outcome?: string | null;
         };
         /** LayerCounts */
         LayerCounts: {
@@ -17924,6 +18269,24 @@ export interface components {
             /** Workflows */
             workflows: components["schemas"]["ModelChangeOutcome"][];
         };
+        /** ModelComparisonResponse */
+        ModelComparisonResponse: {
+            /** Candidates */
+            candidates: components["schemas"]["InvestigationReplayResponse"][];
+            /** Comparison Id */
+            comparison_id: string;
+            /** Running */
+            running: boolean;
+            /** Started At */
+            started_at: string;
+            /** Started By */
+            started_by: string;
+        };
+        /** ModelComparisonResults */
+        ModelComparisonResults: {
+            /** Results */
+            results: components["schemas"]["InvestigationReplayResponse"][];
+        };
         /** ModelInfoResponse */
         ModelInfoResponse: {
             /** Context Window */
@@ -17946,6 +18309,61 @@ export interface components {
             supports_tools: boolean;
             /** Supports Vision */
             supports_vision: boolean;
+        };
+        /** ModelRecord */
+        ModelRecord: {
+            /** As Of */
+            as_of: string;
+            /** Days */
+            days: number;
+            /** Functions */
+            functions: components["schemas"]["FunctionRecord"][];
+        };
+        /** ModelRow */
+        ModelRow: {
+            agreement?: components["schemas"]["Rate"] | null;
+            /** As Of */
+            as_of?: string | null;
+            /** By Kind */
+            by_kind: components["schemas"]["KindSpend"][];
+            /** Cases */
+            cases: number;
+            /** Configured */
+            configured: boolean;
+            /** Cost Per Case */
+            cost_per_case?: number | null;
+            /** Current */
+            current: boolean;
+            false_alarms?: components["schemas"]["Rate"] | null;
+            false_closes?: components["schemas"]["Rate"] | null;
+            /** Flags */
+            flags: components["schemas"]["KindFlags"][];
+            missed?: components["schemas"]["Rate"] | null;
+            /** Model */
+            model: string;
+            /** Provider Id */
+            provider_id: string;
+            /** Provider Name */
+            provider_name: string;
+            /** Provider Type */
+            provider_type: string;
+            replay?: components["schemas"]["ReplayEvidence"] | null;
+            /**
+             * Residency
+             * @enum {string}
+             */
+            residency: "local_by_address" | "your_cloud" | "hosted" | "unknown";
+            /** Runs */
+            runs: number;
+            /** Seconds Per Case */
+            seconds_per_case?: number | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "live" | "replay" | "none";
+            /** Workflows */
+            workflows: components["schemas"]["WorkflowRates"][];
         };
         /** ModelsListResponse */
         ModelsListResponse: {
@@ -17991,6 +18409,15 @@ export interface components {
             trend_data?: {
                 [key: string]: unknown;
             }[];
+        };
+        /** MustCounts */
+        MustCounts: {
+            /** Counted */
+            counted: number;
+            /** Held */
+            held: number;
+            /** Scenarios */
+            scenarios: number;
         };
         /** NeedsYouHypothesis */
         NeedsYouHypothesis: {
@@ -19051,6 +19478,19 @@ export interface components {
             /** Min */
             min: number;
         };
+        /** Rate */
+        Rate: {
+            /** Count */
+            count: number;
+            /** High */
+            high?: number | null;
+            /** Low */
+            low?: number | null;
+            /** Of */
+            of: number;
+            /** Rate */
+            rate: number;
+        };
         /**
          * ReadLibraryRequest
          * @description A repo to read (owner/repo, a GitHub link, an https URL, with @ref), or a
@@ -19192,6 +19632,49 @@ export interface components {
             /** Relationship Type */
             relationship_type: string;
         };
+        /** ReplayCaseRow */
+        ReplayCaseRow: {
+            /** Case Id */
+            case_id: string;
+            /** Cost Usd */
+            cost_usd?: number | null;
+            /** Disposition */
+            disposition?: string | null;
+            /** Duration Ms */
+            duration_ms?: number | null;
+            /** Error */
+            error?: string | null;
+            /** Outcome */
+            outcome?: string | null;
+            /** Skipped */
+            skipped?: string | null;
+            /** Summary */
+            summary?: string | null;
+            /** Workflow Id */
+            workflow_id: string;
+        };
+        /** ReplayEvidence */
+        ReplayEvidence: {
+            agreement?: components["schemas"]["Rate"] | null;
+            /** Cases */
+            cases: number;
+            /** Effort */
+            effort?: string | null;
+            /** False Close Cases */
+            false_close_cases: components["schemas"]["DifferingCase"][];
+            false_closes?: components["schemas"]["Rate"] | null;
+            musts?: components["schemas"]["MustCounts"] | null;
+            /** Old */
+            old: string[];
+            /** Result Id */
+            result_id: number;
+            /** Started At */
+            started_at: string;
+            /** Vigil Version */
+            vigil_version?: string | null;
+            /** Workflows */
+            workflows: components["schemas"]["WorkflowRates"][];
+        };
         /** ReplayRequest */
         ReplayRequest: {
             /**
@@ -19203,6 +19686,60 @@ export interface components {
             named?: {
                 [key: string]: string[];
             } | null;
+        };
+        /**
+         * ReplayScenarioRow
+         * @description One shipped scenario on a candidate: pass or fail, never a score.
+         */
+        ReplayScenarioRow: {
+            /**
+             * Calls
+             * @default 0
+             */
+            calls: number;
+            /** Cost Usd */
+            cost_usd?: number | null;
+            /** Elapsed Ms */
+            elapsed_ms?: number | null;
+            /**
+             * Expectations
+             * @default []
+             */
+            expectations: components["schemas"]["ScenarioExpectationRow"][];
+            /** Outcome */
+            outcome?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Scenario */
+            scenario?: string | null;
+            /**
+             * Unpriced
+             * @default false
+             */
+            unpriced: boolean;
+            /** Use Case */
+            use_case?: string | null;
+        };
+        /** RescueRequest */
+        RescueRequest: {
+            /** Reason */
+            reason: string;
+        };
+        /** RescueResponse */
+        RescueResponse: {
+            /** Finding Id */
+            finding_id: string;
+            /** Queued */
+            queued: boolean;
+            /** Rescue Reason */
+            rescue_reason: string;
+            /**
+             * Rescued At
+             * Format: date-time
+             */
+            rescued_at: string;
+            /** Rescued By */
+            rescued_by: string;
         };
         /** ResendRequest */
         ResendRequest: {
@@ -19297,6 +19834,26 @@ export interface components {
             config: string;
             /** Playbook */
             playbook: string;
+        };
+        /** ResultPair */
+        ResultPair: {
+            /** A */
+            a: number;
+            /** B */
+            b: number;
+            /**
+             * By Workflow
+             * @default {}
+             */
+            by_workflow: {
+                [key: string]: components["schemas"]["SharedPart"];
+            };
+            /**
+             * Differing
+             * @default []
+             */
+            differing: components["schemas"]["ComparedCase"][];
+            total: components["schemas"]["SharedPart"];
         };
         /**
          * RolloutLimitsBody
@@ -19672,6 +20229,23 @@ export interface components {
              */
             severities: unknown[];
         };
+        /** ScenarioExpectationRow */
+        ScenarioExpectationRow: {
+            /** Held */
+            held?: boolean | null;
+            /** In */
+            in?: string[] | null;
+            /** Kind */
+            kind?: string | null;
+            /** Mark */
+            mark?: string | null;
+            /** Saw */
+            saw?: string | null;
+            /** Tool */
+            tool?: string | null;
+            /** With */
+            with?: string[] | null;
+        };
         /** SearchHit */
         SearchHit: {
             /** Data Source */
@@ -19972,6 +20546,51 @@ export interface components {
             deployment_survey?: components["schemas"]["SurveyHelp"] | null;
             /** Steps */
             steps: components["schemas"]["SetupStep"][];
+        };
+        /** SharedFigures */
+        SharedFigures: {
+            /** Abstained */
+            abstained: number;
+            /** Agreed */
+            agreed: number;
+            /** Agreement Rate */
+            agreement_rate?: number | null;
+            /** Agreement Wilson High */
+            agreement_wilson_high?: number | null;
+            /** Agreement Wilson Low */
+            agreement_wilson_low?: number | null;
+            /** Disagreed */
+            disagreed: number;
+            /** False Close Rate */
+            false_close_rate?: number | null;
+            /** False Close Wilson High */
+            false_close_wilson_high?: number | null;
+            /** False Close Wilson Low */
+            false_close_wilson_low?: number | null;
+            /** False Closes */
+            false_closes: number;
+            /** Replayed */
+            replayed: number;
+            /** Scored */
+            scored: number;
+        };
+        /** SharedPart */
+        SharedPart: {
+            a: components["schemas"]["SharedFigures"];
+            agreement: components["schemas"]["StatedDifference"];
+            b: components["schemas"]["SharedFigures"];
+            false_close: components["schemas"]["StatedDifference"];
+            /** Shared */
+            shared: number;
+        };
+        /** SideBySideResponse */
+        SideBySideResponse: {
+            /** Pairs */
+            pairs: components["schemas"]["ResultPair"][];
+            /** Results */
+            results: components["schemas"]["InvestigationReplayResponse"][];
+            /** Running Version */
+            running_version: string;
         };
         /**
          * SignInEntry
@@ -21105,6 +21724,15 @@ export interface components {
             /** Run Id */
             run_id: string;
         };
+        /** StatedDifference */
+        StatedDifference: {
+            /** Higher */
+            higher?: number | null;
+            /** Shown */
+            shown: boolean;
+            /** Why */
+            why?: string | null;
+        };
         /** StatementView */
         StatementView: {
             /** At */
@@ -21797,6 +22425,13 @@ export interface components {
             /** Values */
             values: string[];
         };
+        /** Unattributed */
+        Unattributed: {
+            /** Cases */
+            cases: number;
+            /** Runs */
+            runs: number;
+        };
         /** UndoRequest */
         UndoRequest: {
             /**
@@ -21875,6 +22510,145 @@ export interface components {
             full_name?: string | null;
             /** Role Id */
             role_id?: string | null;
+        };
+        /** UseCaseChange */
+        UseCaseChange: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "new" | "unchanged" | "changed";
+            /** Prior Outcome */
+            prior_outcome?: ("passed" | "failed" | "stopped" | "not_configured") | null;
+        };
+        /** UseCaseCheck */
+        UseCaseCheck: {
+            /** Actor Id */
+            actor_id?: string | null;
+            /** Actor Name */
+            actor_name?: string | null;
+            compared?: components["schemas"]["UseCaseCompared"] | null;
+            /** Effort */
+            effort?: string | null;
+            /** Id */
+            id: string;
+            /** Model */
+            model?: string | null;
+            /** Not Run */
+            not_run?: components["schemas"]["UseCaseNotRun"][];
+            /** Provider Type */
+            provider_type?: string | null;
+            /** Recorded At */
+            recorded_at: string;
+            /** Run Id */
+            run_id: string;
+            /** Scenarios */
+            scenarios: components["schemas"]["UseCaseScenario"][];
+            /** Started At */
+            started_at: string;
+            /**
+             * Trigger
+             * @constant
+             */
+            trigger: "use_case_check";
+            /** Vigil Version */
+            vigil_version: string;
+        };
+        /** UseCaseCheckStarted */
+        UseCaseCheckStarted: {
+            /** Effort */
+            effort?: string | null;
+            /** Model */
+            model: string;
+            /** Provider Type */
+            provider_type: string;
+            /** Run Id */
+            run_id: string;
+            status: components["schemas"]["UseCaseCheckStatus"];
+        };
+        /** UseCaseCheckStatus */
+        UseCaseCheckStatus: {
+            /** Incomplete Reason */
+            incomplete_reason?: string | null;
+            /** Incomplete Since */
+            incomplete_since?: string | null;
+            /** Latest At */
+            latest_at?: string | null;
+            /** Latest Id */
+            latest_id?: string | null;
+            /** Running Since */
+            running_since?: string | null;
+        };
+        /** UseCaseCompared */
+        UseCaseCompared: {
+            /** Id */
+            id: string;
+            /** Model */
+            model?: string | null;
+            /** Provider Type */
+            provider_type?: string | null;
+            /** Recorded At */
+            recorded_at: string;
+        };
+        /** UseCaseExpectation */
+        UseCaseExpectation: {
+            /** Held */
+            held: boolean;
+            /** In */
+            in?: string[] | null;
+            /** Kind */
+            kind: string;
+            /**
+             * Mark
+             * @enum {string}
+             */
+            mark: "must" | "report";
+            /** Saw */
+            saw: string;
+            /** Tool */
+            tool?: string | null;
+            /** Was Held */
+            was_held?: boolean | null;
+            /** With */
+            with?: string[] | null;
+        };
+        /** UseCaseNotRun */
+        UseCaseNotRun: {
+            /** Scenario */
+            scenario?: string | null;
+            /** Use Case */
+            use_case?: string | null;
+        };
+        /** UseCaseScenario */
+        UseCaseScenario: {
+            /**
+             * Calls
+             * @default 0
+             */
+            calls: number;
+            change?: components["schemas"]["UseCaseChange"] | null;
+            /** Cost Usd */
+            cost_usd?: number | null;
+            /** Elapsed Ms */
+            elapsed_ms?: number | null;
+            /** Expectations */
+            expectations?: components["schemas"]["UseCaseExpectation"][];
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "passed" | "failed" | "stopped" | "not_configured";
+            /** Reason */
+            reason?: string | null;
+            /** Scenario */
+            scenario: string;
+            /**
+             * Unpriced
+             * @default false
+             */
+            unpriced: boolean;
+            /** Use Case */
+            use_case: string;
         };
         /**
          * VStrikeAdjacentAsset
@@ -22247,6 +23021,13 @@ export interface components {
             purpose: string | null;
             /** Steps */
             steps?: string[];
+        };
+        /** WorkflowRates */
+        WorkflowRates: {
+            agreement?: components["schemas"]["Rate"] | null;
+            false_closes?: components["schemas"]["Rate"] | null;
+            /** Workflow Id */
+            workflow_id: string;
         };
         /** WorkflowReplayTally */
         WorkflowReplayTally: {
@@ -23124,7 +23905,77 @@ export interface operations {
             };
         };
     };
-    "get_api_ai_investigation-replay": {
+    "get_api_ai_model-comparisons": {
+        parameters: {
+            query?: {
+                model_id?: string | null;
+                status?: string | null;
+                limit?: number;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelComparisonResults"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_ai_model-comparisons": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ComparisonStart"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelComparisonResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_ai_model-comparisons_schedule": {
         parameters: {
             query?: never;
             header?: {
@@ -23141,7 +23992,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InvestigationReplayResponse"];
+                    "application/json": components["schemas"]["ComparisonSchedule"];
                 };
             };
             /** @description Validation Error */
@@ -23155,7 +24006,7 @@ export interface operations {
             };
         };
     };
-    "post_api_ai_investigation-replay": {
+    "put_api_ai_model-comparisons_schedule": {
         parameters: {
             query?: never;
             header?: {
@@ -23166,7 +24017,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["InvestigationReplayStart"];
+                "application/json": components["schemas"]["ComparisonScheduleUpdate"];
             };
         };
         responses: {
@@ -23176,7 +24027,138 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InvestigationReplayResponse"];
+                    "application/json": components["schemas"]["ComparisonSchedule"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_ai_model-comparisons_side-by-side": {
+        parameters: {
+            query: {
+                /** @description Two or more kept result ids */
+                ids: number[];
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SideBySideResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_ai_model-comparisons_comparison_id": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                comparison_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelComparisonResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_ai_model-comparisons_comparison_id_stop": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                comparison_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelComparisonResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_ai_model-record": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelRecord"];
                 };
             };
             /** @description Validation Error */
@@ -28718,41 +29700,6 @@ export interface operations {
             };
         };
     };
-    post_api_config_claude: {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ClaudeConfig"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     get_api_config_darktrace: {
         parameters: {
             query?: never;
@@ -29118,6 +30065,39 @@ export interface operations {
         };
     };
     get_api_config_integrations_declared: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_config_integrations_loglm_status: {
         parameters: {
             query?: never;
             header?: {
@@ -33461,6 +34441,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NoiseMarkResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_findings_finding_id_rescue: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                finding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RescueRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RescueResponse"];
                 };
             };
             /** @description Validation Error */
@@ -38831,6 +39848,101 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_use-case-check": {
+        parameters: {
+            query?: {
+                record?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UseCaseCheck"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_use-case-check": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UseCaseCheckStarted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_use-case-check_status": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UseCaseCheckStatus"];
                 };
             };
             /** @description Validation Error */

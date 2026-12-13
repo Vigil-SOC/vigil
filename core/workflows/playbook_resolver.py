@@ -14,7 +14,6 @@ from core.agents.enablement import disabled_agent_ids, disabled_message
 from core.agents.run_limits import MAX_COST_USD, MAX_ITERATIONS
 from core.config import get_settings
 from core.integrations import bindings
-from core.llm.defaults import DEFAULT_MODEL
 from core.response.ceiling import IRREVERSIBLE, REVERSIBLE, gated_tools, tool_classes
 from core.workflows.routing import DETECTION_GAPS_WORKFLOW
 
@@ -122,8 +121,9 @@ def _tool_catalogue(registry: Optional["MCPRegistry"]) -> Dict[str, Dict[str, An
     # reports it as a blind spot rather than holding a tool that always fails.
     if shell_address() == (None, None):
         catalogue.pop("read_case_shell", None)
-    # The integrations this deployment carries, as tools with the same shape. A
-    # server that is not connected reports nothing, so it binds nothing.
+    # The integrations this deployment carries, as tools with the same shape. An
+    # enabled server binds once its tools are known (live, or learnt on first read
+    # under lazy connect); a disabled one binds nothing.
     for tool in _mcp_catalogue(registry):
         catalogue.setdefault(tool["name"], tool)
     return catalogue
@@ -416,6 +416,11 @@ def _phases_of(
                 "instructions": _instructions_of(phase),
                 "approval_required": bool(phase.get("approval_required")),
                 "tools": tools,
+                # The needs behind tools, as capabilities: the use case check grants
+                # its own declared tools by these rather than by this catalogue's ids.
+                "needs": [
+                    NEED_ALIASES.get(n, n) for n in profile.recommended_tools or []
+                ],
                 "prompt": profile.system_prompt,
                 **({"unavailable": unavailable} if unavailable else {}),
             }
@@ -616,7 +621,7 @@ def resolve(
     investigate = definition.run_kind == "investigate"
     runtime = DEFAULT_RUNTIME if investigate else compose_runtime(definition.id)
     config = {
-        "model": model or DEFAULT_MODEL,
+        "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
         **_instructions(),
@@ -899,7 +904,7 @@ def resolve_hunt(
 
     hunt_budgets, hunt_thresholds = _hunt_config_limits()
     config = {
-        "model": model or DEFAULT_MODEL,
+        "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
         **_instructions(),
@@ -952,7 +957,7 @@ def resolve_root_cause(
     }
 
     config = {
-        "model": model or DEFAULT_MODEL,
+        "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
         **_instructions(),

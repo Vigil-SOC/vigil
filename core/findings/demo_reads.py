@@ -354,7 +354,8 @@ def _matches(
         return False
     # Demo closes have no closure row, so they all read as an agent close.
     # A sampled dismissal needs ``sampled_at``, which a demo case does not have.
-    if working and (status == _CLOSED or case_id in needs_you_ids):
+    # Demo cases have no live run, so no demo case is being worked.
+    if working:
         return False
     if closed_by == "person" or closed_by == "draw":
         return False
@@ -585,6 +586,7 @@ def case_queue(
             "agent_closure_share": 0.0,
             "needs_you": sum(by_state.values()),
             "waiting": waiting,
+            "working": 0,
         },
     }
 

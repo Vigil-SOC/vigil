@@ -7,13 +7,8 @@ can change them without code changes.
 
 from typing import Any, Dict, Optional
 
-# Fallback model ID used when no provider-specific model can be resolved
-# (e.g. fresh install, DB unavailable, no ai_model_configs row).
-# Operators on Ollama-only deployments should set this to their local model
-# (e.g. "llama3.2:1b") so the failsafe never tries to call an Anthropic model.
-from core.config import get_settings
-
-DEFAULT_MODEL: str = get_settings().default_model
+# No fallback model lives here: with no model assigned in Settings, callers
+# refuse (no_llm_provider_configured) rather than guess a vendor's id.
 
 # Anthropic models that reject the legacy extended-thinking shape
 # thinking={"type": "enabled", "budget_tokens": N} with a 400 and instead

@@ -46,19 +46,14 @@ playbook loader.
 A run's model is read by :mod:`core.supervisory.run_model`, the rule agent
 agreement reads too. root_cause spends under the name of each move and compose
 under each phase, so every role but the reader counts for them. A run that used
-more than one model, or recorded none, is counted under no model, and the card
-says how many such runs it left out.
+more than one model, or recorded none, is counted under no model.
 
-Models are compared only within one run kind. Triage records no model per
-finding and there is no response model setting, so neither is judged.
-
-Every kind takes its model from the ``investigation`` component, so
-:func:`check` can propose only ``model.investigation``. It proposes another model
-only when the one the component resolves to now is clearly worse on some kind
-and the other is clearly worse on none: clearly worse is, with ``FLOOR`` judged
-runs each in that kind, a gap of ``GAP`` in rate and ``GAP_RUNS`` more flagged
-runs than the other model's rate would give, on a flag that applies. Changing a
-model needs platform.write, so the card cannot be applied from here.
+Models are compared only within one run kind. Every kind takes its model from
+the ``investigation`` component. The model check
+(:mod:`core.supervisory.checks.model_check`) reads these rates through the model
+record as one of its measures: with ``FLOOR`` judged runs each in a kind, a
+model is clearly worse on a flag that applies by a gap of ``GAP`` in rate and
+``GAP_RUNS`` more flagged runs than the other model's rate would give.
 """
 
 from __future__ import annotations
@@ -84,8 +79,6 @@ WINDOW_DAYS = 30
 FLOOR = 20
 GAP = Fraction(1, 10)
 GAP_RUNS = 2
-KEY = "model.investigation"
-COMPONENT = "investigation"
 FLAGS = ("thin_evidence", "gave_up", "skipped_steps", "out_of_turns")
 LABELS = {
     "thin_evidence": "Answered on thin evidence",
@@ -339,46 +332,6 @@ def _not_real_data():
     return or_(in_case, started_by)
 
 
-def check() -> list[dict[str, Any]]:
-    """At most one proposal: a better model for the investigation component, or none."""
-    current = _current_model()
-    if current is None:
-        return []
-    measured = rates()
-    kinds = measured["kinds"]
-    others = {m for by_model in kinds.values() for m in by_model} - {current}
-    offers = []
-    for other in sorted(others):
-        better, worse = [], []
-        for kind, by_model in kinds.items():
-            a, b = by_model.get(current), by_model.get(other)
-            if a is None or b is None or min(a["runs"], b["runs"]) < FLOOR:
-                continue
-            if _clearly_worse(a, b, kind):
-                better.append(kind)
-            if _clearly_worse(b, a, kind):
-                worse.append(kind)
-        if better and not worse:
-            total = sum(_rate(kinds[k][other], f) for k in better for f in APPLIES[k])
-            offers.append((-len(better), total, other, better))
-    if not offers:
-        return []
-    _, _, other, better = min(offers)
-    return [
-        _proposal(
-            current, other, better, kinds, measured["days"], measured["unattributed"]
-        )
-    ]
-
-
-def _current_model() -> str | None:
-    """The model a run is handed now, as the run itself records it."""
-    from core.llm import target
-
-    resolved = target.resolve_component(COMPONENT)
-    return resolved[1] if resolved else None
-
-
 def _rate(stats: dict[str, int], flag: str) -> Fraction:
     """Exact, so a gap of exactly GAP counts: 6/20 - 4/20 is 0.1, not 0.0999…."""
     return Fraction(stats[flag], stats["runs"])
@@ -392,115 +345,3 @@ def _clearly_worse(a: dict[str, int], b: dict[str, int], kind: str) -> bool:
 def _gap(a: dict[str, int], b: dict[str, int], flag: str) -> bool:
     expected = _rate(b, flag) * a["runs"]
     return _rate(a, flag) - _rate(b, flag) >= GAP and a[flag] - expected >= GAP_RUNS
-
-
-def _pct(stats: dict[str, int], flag: str) -> str:
-    return f"{float(_rate(stats, flag)):.0%}"
-
-
-def _proposal(
-    current: str,
-    other: str,
-    better: list[str],
-    kinds: dict[str, dict[str, dict[str, int]]],
-    days: int,
-    unattributed: dict[str, int],
-) -> dict[str, Any]:
-    lead = better[0]
-    now, then = kinds[lead][current], kinds[lead][other]
-    flags = [f for f in APPLIES[lead] if _gap(now, then, f)]
-    worst = max(flags, key=lambda f: _rate(now, f) - _rate(then, f))
-    named = ", ".join(KIND_LABELS[k].lower() for k in better)
-    why = (
-        f"{KIND_LABELS[lead]}: {LABELS[worst].lower()} in {_pct(now, worst)} of "
-        f"{current}'s runs, {_pct(then, worst)} of {other}'s"
-    )
-    shown = [
-        k
-        for k in KINDS
-        if current in kinds[k]
-        and other in kinds[k]
-        and min(kinds[k][current]["runs"], kinds[k][other]["runs"]) >= FLOOR
-    ]
-    judged = sum(kinds[k][m]["runs"] for k in shown for m in (current, other))
-    left_out = sum(unattributed[k] for k in shown)
-    plain = (
-        f"Over the last {days} days {other} raised fewer of these flags than "
-        f"{current} on {named}, and clearly more on none of the kinds where both "
-        f"have {FLOOR} runs. Investigations, hunts, root-cause traces and workflows "
-        "all use this one setting. The flags are rules on what each run recorded, "
-        "not a judge of its verdict: change the model in AI settings if you agree."
-    )
-    if left_out:
-        plain += (
-            f" {left_out} runs of these kinds recorded no single model and are "
-            "left out."
-        )
-    return {
-        "fn": "investigation",
-        "key": KEY,
-        "verb": "Change",
-        "from_value": current,
-        "to_value": other,
-        "widens_autonomy": False,
-        "card": {
-            "why": why,
-            "evidence": f"{judged} agent runs · {days} days",
-            "replay": "; ".join(
-                f"{KIND_LABELS[k].lower()}: "
-                + ", ".join(
-                    f"{LABELS[f].lower()} {_pct(kinds[k][current], f)} → "
-                    f"{_pct(kinds[k][other], f)}"
-                    for f in APPLIES[k]
-                    if _gap(kinds[k][current], kinds[k][other], f)
-                )
-                for k in better
-            ),
-            "check": None,
-            "plain_words": plain,
-            "table": {
-                "title": "Agent runs flagged, by kind and model",
-                "columns": [
-                    {"label": "Kind · flag", "kind": "text"},
-                    {"label": current, "kind": "mono"},
-                    {"label": other, "kind": "mono"},
-                ],
-                "rows": [
-                    [
-                        {"text": f"{KIND_LABELS[k]} · {LABELS[f]}"},
-                        {"text": _of(kinds[k][current], f)},
-                        {"text": _of(kinds[k][other], f)},
-                    ]
-                    for k in shown
-                    for f in APPLIES[k]
-                ],
-                "foot": (
-                    f"All from the last {days} days; kinds are compared only where "
-                    f"both models have {FLOOR} runs"
-                ),
-            },
-            "replay_title": f"{KIND_LABELS[lead]}, last {days} days: "
-            f"{current} and {other}",
-            "replay_rows": [
-                {
-                    "label": LABELS[f],
-                    "now": _pct(now, f),
-                    "next": _pct(then, f),
-                    "effect": _effect(now, then, f),
-                }
-                for f in APPLIES[lead]
-            ],
-        },
-    }
-
-
-def _of(stats: dict[str, int], flag: str) -> str:
-    return f"{stats[flag]} of {stats['runs']}"
-
-
-def _effect(now: dict[str, int], then: dict[str, int], flag: str) -> str:
-    if _gap(now, then, flag):
-        return "better"
-    if _gap(then, now, flag):
-        return "worse"
-    return "same"

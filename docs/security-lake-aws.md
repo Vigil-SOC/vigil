@@ -15,7 +15,8 @@ runner's root process but usually not by that uid. So the runner reads the file
 as root and writes a private copy, as the server's uid and mode 0600, into the
 server's own 0700 HOME (`/var/lib/vigil/mcp/amazon-security-lake/.aws-vigil/`).
 It then points the variable at the copy, and re-reads the source every 60 s, so
-a rotated token or an edited config carries through. Only paths set in the
+a rotated token or an edited config carries through. The server rebuilds its AWS session when
+the config or credentials copy changes, so it stops using the keys it held before. Only paths set in the
 runner's own environment are copied, and only regular files up to 1 MiB.
 Paths written *inside* a config file (`web_identity_token_file`,
 `credential_process`) are not copied. Set `AWS_WEB_IDENTITY_TOKEN_FILE` for
@@ -78,3 +79,63 @@ group, so `0640 root:1000` gives no server access to the source file.
   `defaultMode: 0400` and set `AWS_CONFIG_FILE` in `mcpRunner.extraEnv`. The
   backend chart has no matching volume hook, so the Settings test does not see
   that config. Prefer IRSA or Pod Identity on Helm.
+
+## What agents are told
+
+The tool's description is the only guidance an agent has before it writes SQL.
+It is kept short: which region to name, three SQL rules, and what comes back.
+The server builds it from what discovery found when it started, so restart the
+server after a source is added or a table's columns change. The background
+behind each rule is here, not in the description.
+
+### Regions
+
+- The `region` argument chooses the region whose lake is queried. It is not a
+  filter on events. The description lists the readable regions and tells agents
+  to start with one of them. A region that was not readable when the server
+  started is read again when an agent names it.
+- With a rollup region, the lake holds other regions' events too. In AWS's
+  Security Lake layout the `region` column is the region AWS recorded the event
+  in, and `accountid` is its account. Each allowed region's line says which
+  sources have both columns. The description does not tell agents to select
+  them.
+- AWS records most global-service events (IAM, STS, CloudFront) under one
+  region, `us-east-1` in the commercial partition, and some under others. An
+  agent that filters IAM activity by the region it has in mind can miss
+  relevant events, so agents are told not to narrow a search for a global
+  service by event region.
+- A query for a region with no lake fails with an error that names the regions
+  that are readable.
+
+### The three SQL rules
+
+1. **The time window** goes in `start` and `end`, and stays out of the SQL. The
+   server limits every source to `[start, end)` by event time. For those bounds
+   it treats a `time` column as epoch milliseconds, and uses `time_dt` only when
+   there is no `time`.
+2. **Filters compare scalar fields.** Most OCSF columns are structs, and Athena
+   refuses to compare a whole struct with a string. When `cloud_trail_mgmt` has
+   an `api` column, the description quotes AWS's own example, `api.operation`.
+3. **Any other time comparison takes a literal of the column's type.** Athena
+   does not turn a string into a timestamp. When a source in an allowed region
+   has a `time_dt` column, the description shows a `TIMESTAMP` literal for it.
+
+Each example is worded as a condition, because the server has read the column's
+name and not its type.
+
+### What comes back
+
+- **A region that returns rows** answers with the region, the query id, the
+  range, the sources, `bytes_scanned`, `row_count`, and the rows under
+  `ocsf_events`.
+- **A region not allowed** still runs the query. The agent gets the query id,
+  the region, the range and the source names, and nothing else: no rows,
+  counts, outcome or failure reason.
+- **A call refused before Athena starts a query**, by validation or because the
+  region cannot be read, returns an error with the region and no query id.
+  Validation refuses any table that is not one of the region's sources by short
+  name or a CTE the query defined before it, so nothing outside the sources or
+  the time range is read.
+- **A query still running when the call ends** keeps running in Athena. The
+  agent collects it with the same region and the query id. Only queries this
+  server started can be collected.

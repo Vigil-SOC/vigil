@@ -13,7 +13,7 @@ export interface SupervisorStatus {
   functions_watched: number
   /** Medic incidents open that hold a suggestion; 0 when none */
   medic_open_related: number
-  /** Parts of the last check that failed: a check's name, `medic_hold` or `follow_up` */
+  /** Parts of the last check that failed: a check's name, `medic_hold`, `follow_up` or `auto_model` */
   failed: string[]
 }
 
@@ -107,6 +107,10 @@ export interface HistoryEntry {
   improved?: boolean | null
   /** applied here and can still be put back */
   undoable?: boolean
+  /** Vigil made this change itself (automatic model changes) */
+  by_vigil?: boolean
+  /** with by_vigil: the card's reason */
+  why?: string
 }
 
 export interface CurrentSetting {

@@ -1,5 +1,6 @@
 """Elastic Security / Elasticsearch API service for SIEM integration."""
 
+import difflib
 import logging
 from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import quote
@@ -596,22 +597,97 @@ class ElasticService:
         index = resp.json().get("index") or {}
         return [p for p in names if not (index.get(p) or {}).get("read", False)]
 
-    async def indices_matching(self, index: str) -> List[str]:
+    async def indices_matching(
+        self, index: str, expand_wildcards: Optional[str] = None
+    ) -> List[str]:
         """The concrete indices ``index`` (comma-joined patterns) resolves to.
 
         Uses ``_field_caps``, which needs only ``read`` (``_cat/indices`` needs
-        ``monitor``). Metadata, not a search.
+        ``monitor``). Metadata, not a search. ``expand_wildcards`` (e.g.
+        ``open,hidden``) overrides Elasticsearch's default of open, non-hidden.
         """
+        params = {
+            "fields": "@timestamp",
+            "ignore_unavailable": "true",
+            "allow_no_indices": "true",
+        }
+        if expand_wildcards:
+            params["expand_wildcards"] = expand_wildcards
         resp = await self.es_client.get(
-            f"/{validate_index(index)}/_field_caps",
-            params={
-                "fields": "@timestamp",
-                "ignore_unavailable": "true",
-                "allow_no_indices": "true",
-            },
+            f"/{validate_index(index)}/_field_caps", params=params
         )
         resp.raise_for_status()
         return list(resp.json().get("indices") or [])
+
+    async def readable_patterns(self) -> List[str]:
+        """The index patterns this user's roles grant ``read`` (or ``all``) on,
+        from ``_security/user/_privileges`` (any user may ask for itself)."""
+        resp = await self.es_client.get("/_security/user/_privileges")
+        resp.raise_for_status()
+        out: List[str] = []
+        for grant in resp.json().get("indices") or []:
+            if {"read", "all"} & set(grant.get("privileges") or []):
+                names = grant.get("names") or []
+                for n in [names] if isinstance(names, str) else names:
+                    if n not in out:
+                        out.append(n)
+        return out
+
+    async def forbidden_hint(
+        self, exc: Optional[BaseException], index: str
+    ) -> Optional[str]:
+        """Vigil's own wording for a search 403 on a name this user can't read.
+
+        Elasticsearch answers 403 for any name outside the user's grants
+        whether or not it exists, so its "unauthorized" text misleads on a
+        mistyped name. Returns None (keep Elasticsearch's text) when the error
+        is something else, the name is readable, or any metadata call fails.
+        """
+        if not (
+            isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 403
+        ):
+            return None
+        try:
+            err = exc.response.json().get("error") or {}
+            if not isinstance(err, dict) or err.get("type") != "security_exception":
+                return None
+            parts = [p.strip() for p in index.split(",") if p.strip()]
+            missing = await self.unreadable(parts)
+            if not missing:
+                return None  # some other privilege failure: keep ES's text
+            patterns = await self.readable_patterns()
+            # Hidden indices (alert backing indices) only resolve when asked for.
+            valid = []
+            for p in patterns:
+                try:
+                    valid.append(validate_index(p))
+                except ValueError:
+                    pass
+            names = (
+                await self.indices_matching(",".join(valid), "open,hidden")
+                if valid
+                else []
+            )
+            candidates = sorted(set(names) | {p for p in patterns if "*" not in p})
+            near: List[str] = []
+            for m in missing:
+                for c in difflib.get_close_matches(m, candidates, n=3, cutoff=0.6):
+                    if c not in near:
+                        near.append(c)
+        except Exception as e:
+            logger.debug(f"403 hint lookup failed, keeping Elasticsearch's text: {e}")
+            return None
+        msg = (
+            f"403: no index this user can read matches {', '.join(missing)}. "
+            "Elasticsearch answers 403 for any name outside the user's grants, "
+            "whether or not an index by that name exists, so the name is either "
+            "wrong or not covered by the user's role."
+        )
+        if near:
+            msg += f" Did you mean: {', '.join(near)}?"
+        if patterns:
+            msg += f" Readable index patterns: {', '.join(patterns)}."
+        return msg
 
     async def get_data_view(self, data_view_id: str) -> Dict[str, Any]:
         """A Kibana data view (its ``title`` holds the index patterns). Read-only."""

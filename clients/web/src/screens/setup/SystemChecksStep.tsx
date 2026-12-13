@@ -14,8 +14,8 @@ const NEEDS: { icon: IconName; title: string; sub: string }[] = [
   },
   {
     icon: 'bot',
-    title: 'An AI provider key, or a local model',
-    sub: 'Anthropic, OpenAI or your cloud; or an Ollama server for fully local use',
+    title: 'A local model, or an AI provider key',
+    sub: 'An Ollama server for fully local use; or Anthropic, OpenAI or your cloud',
   },
   { icon: 'clock', title: 'About 15 minutes', sub: 'Nothing runs on its own until you finish' },
 ]

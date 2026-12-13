@@ -1,5 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { utcClock, utcDay, utcDayClock } from '../../shared/utc'
+import { parseUtc, utcDay, utcDayClock, utcWhen } from '../../shared/utc'
+import { UtcTime } from '../../shared/UtcTime'
+import { spanText } from '../../shared/duration'
 import { Link } from 'react-router-dom'
 import { CopyButton } from '../../shared/CopyButton'
 import { analyticsApi, approvalsApi, auditApi, autonomyApi, casesApi, workflowApi, type CaseRecordRow, type Ceiling, type NeedsYouItem, type WorkflowAgreement } from '../../services/api'
@@ -7,7 +9,7 @@ import { actsByDefault, agreementText, falseCloseText, uncheckedText, workflowTi
 import { AUTONOMY_CHANGED, notifyAutonomyChanged } from '../settings/useSettings'
 import { FilterChip } from '../../shared/FilterChip'
 import { InfoTip } from '../../shared/InfoTip'
-import { IN_FLIGHT, extendRun, useRunDetail, type Grant } from '../workflows/runRead'
+import { IN_FLIGHT, extendRun, useRunDetail, type Grant, type WfRunDetail } from '../workflows/runRead'
 import { KeepGoing, provenanceTag } from '../workflows/huntParts'
 import { LevelBadge, slaLevel, type Level } from '../../shared/LevelBadge'
 import { NotMeasured } from '../../shared/NotMeasured'
@@ -75,6 +77,7 @@ import {
   entityShown,
   visibilityGaps,
   wordDisplay,
+  type CallRow,
   type CaseVerdict,
   type EndedRun,
   type HypothesisRow,
@@ -90,6 +93,7 @@ import {
 import './cases.css'
 import { CLOSURE_CATEGORIES, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
 import { caseLabel } from '../../shared/caseLabel'
+import { pollWhileVisible } from '../../shared/pollWhileVisible'
 
 const TABS = ['Summary', 'Explanations', 'Evidence', 'Checked', 'Memory and blind spots', 'Record'] as const
 type Tab = (typeof TABS)[number]
@@ -160,18 +164,12 @@ function TrustStrip({ row, ceiling, workflowId }: { row: WorkflowAgreement | und
   )
 }
 
-function clock(value: string | null | undefined): string {
-  return utcClock(value) ?? '—'
-}
-
 const decisionFailText = (error: unknown) => errorDetail(error, 'Could not update that decision')
 
-/** How long a decision has waited: "4 min", "7 h", "3 d". Empty when the stamp doesn't parse. */
+/** How long a decision has waited: "4 min 12 s", "7 h 5 min", "3 d 2 h". Empty when the stamp doesn't parse. */
 function waiting(since: string): string {
-  const ms = Date.now() - new Date(since).getTime()
-  if (Number.isNaN(ms)) return ''
-  const min = Math.max(0, Math.round(ms / 60_000))
-  return min < 60 ? `${min} min` : min < 48 * 60 ? `${Math.round(min / 60)} h` : `${Math.round(min / 1440)} d`
+  const t = parseUtc(since)
+  return t ? spanText(Math.round((Date.now() - t.getTime()) / 1000)) : ''
 }
 
 /** The rows a note cites, in words while the row is shut and as chips that open them once it is opened (#2459). */
@@ -332,6 +330,8 @@ function CaseNeeds({
   board,
   onApprove,
   onReject,
+  foldOf,
+  onTab,
 }: {
   items: NeedsYouItem[]
   busy: boolean
@@ -340,6 +340,8 @@ function CaseNeeds({
   board: HypothesisRow[]
   onApprove: (item: NeedsYouItem, candidate?: string) => void
   onReject: (item: NeedsYouItem, reason: string) => void
+  foldOf: (runId: string) => RunFold | null
+  onTab: (tab: Tab) => void
 }) {
   const [showAll, setShowAll] = useState(false)
   if (items.length === 0) return null
@@ -354,7 +356,7 @@ function CaseNeeds({
     <section className="case-needs" aria-label="Needs you">
       {error && <p role="alert">{error}</p>}
       {ordered.slice(0, full).map((item) => (
-        <CaseNeed key={item.source_id} item={item} busy={busy} board={board} onApprove={onApprove} onReject={onReject} />
+        <CaseNeed key={item.source_id} item={item} busy={busy} board={board} onApprove={onApprove} onReject={onReject} foldOf={foldOf} onTab={onTab} />
       ))}
       {rows.length > 0 && (
         <div className="needs-more">
@@ -416,6 +418,9 @@ type NeedProps = {
   /** An isolation or account disable sends the resolved candidate it acts on. */
   onApprove: (item: NeedsYouItem, candidate?: string) => void
   onReject: (item: NeedsYouItem, reason: string) => void
+  /** A parked hunt's fold, for what its last turns did and what it could not see. */
+  foldOf?: (runId: string) => RunFold | null
+  onTab?: (tab: Tab) => void
 }
 
 /** Approve, sending the picked containment candidate; not shown when nothing resolved, waiting while several await a pick. */
@@ -470,7 +475,7 @@ function CaseNeed(props: NeedProps) {
   const approving = approvedRows(item, board)
   const containment = containmentOf(item.containment)
 
-  if (item.kind === 'parked') return <ParkedNeed item={item} waited={waited} />
+  if (item.kind === 'parked') return <ParkedNeed item={item} waited={waited} fold={props.foldOf?.(item.run_id || item.source_id) ?? null} onTab={props.onTab ?? (() => {})} />
   return (
     <article>
       <span className="needs-head">
@@ -554,10 +559,84 @@ function DismissalScore({ score }: { score: Record<string, unknown> }) {
   )
 }
 
-/** Keep going on a hunt stopped at a limit: the run page's control, sending the run page's directive. */
+/** Turns the parked card sums up, and what counts as a repeat: same tool, same query text (#6105). */
+const LAST_TURNS = 5
+const queryKey = (call: CallRow) => `${call.tool}|${(call.query ?? '').trim().replace(/\s+/g, ' ')}`
+
+/** How many of the run's last turns' queries asked something it had already asked; null when no call carries a query. */
+function repeatsOf(fold: RunFold | null): { repeated: number; queries: number; turns: number } | null {
+  const calls = [...(fold?.calls ?? [])].sort((a, b) => (a.iteration ?? 0) - (b.iteration ?? 0))
+  const turns = [...new Set(calls.map((call) => call.iteration ?? 0))].slice(-LAST_TURNS)
+  const last = new Set(turns)
+  const seen = new Set<string>()
+  let repeated = 0
+  let queries = 0
+  for (const call of calls) {
+    if (!call.query?.trim()) continue
+    const key = queryKey(call)
+    if (last.has(call.iteration ?? 0)) {
+      queries++
+      if (seen.has(key)) repeated++
+    }
+    seen.add(key)
+  }
+  return queries ? { repeated, queries, turns: turns.length } : null
+}
+
+/** What a parked hunt did with its last turns and what it could not see, each linked to where it is read or fixed. */
+function ParkedFacts({ fold, onTab }: { fold: RunFold | null; onTab: (tab: Tab) => void }) {
+  const repeats = repeatsOf(fold)
+  const { groups, unconnected } = blindSpotsOf(fold)
+  const last = repeats && (repeats.turns === 1 ? 'the last turn’s' : `the last ${repeats.turns} turns’`)
+  return (
+    <>
+      {repeats && (
+        <>
+          <dt>Last turns</dt>
+          <dd>
+            {repeats.repeated} of {last} {plural(repeats.queries, 'query', 'queries')} repeated an earlier one ·{' '}
+            <button type="button" className="parked-link" onClick={() => onTab('Checked')}>Checked</button>
+          </dd>
+        </>
+      )}
+      {(groups.length > 0 || unconnected.length > 0) && (
+        <>
+          <dt>Could not see</dt>
+          <dd>
+            <ul className="parked-gaps">
+              {unconnected.map((text, i) => (
+                <li key={i}>
+                  {text} · <Link className="parked-link" to="/settings?section=integrations">Integrations</Link>
+                </li>
+              ))}
+              {groups.map((group) => (
+                <li key={group.key}>
+                  {group.source} {group.why}
+                  {group.calls.length > 0 && ` (${plural(group.calls.length, 'query', 'queries')})`} ·{' '}
+                  <button type="button" className="parked-link" onClick={() => onTab('Memory and blind spots')}>Memory and blind spots</button>
+                </li>
+              ))}
+            </ul>
+          </dd>
+        </>
+      )}
+    </>
+  )
+}
+
+/** Keep going on a hunt stopped at a limit, or Stop here with a reason: the run page's grants, and the run's own cancel. */
 function KeepGoingRow({ runId }: { runId: string }) {
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null)
+  // Read once off the run: a run whose calls are not billed gets no dollar grant.
+  const [unbilled, setUnbilled] = useState(false)
+  useEffect(() => {
+    let live = true
+    workflowApi.getRun(runId).then((res) => live && setUnbilled((res.data as WfRunDetail)?.hunt?.unbilled === true)).catch(() => {})
+    return () => { live = false }
+  }, [runId])
+  const [stopping, setStopping] = useState(false)
+  const [reason, setReason] = useState('')
   const grant = (amount: Grant, label: string) => {
     setBusy(true)
     setSaid(null)
@@ -566,17 +645,55 @@ function KeepGoingRow({ runId }: { runId: string }) {
       .catch((e) => setSaid({ ok: false, text: errorDetail(e, 'Could not send Keep going') }))
       .finally(() => setBusy(false))
   }
+  // Ends the run only; the case stays open for a person to close.
+  const stop = (text: string) => {
+    setBusy(true)
+    setSaid(null)
+    workflowApi
+      .cancelRun(runId, text)
+      .then(() => setSaid({ ok: true, text: 'Stop sent. The hunt is stopping and keeps what it found; the case stays open.' }))
+      .catch((e) => setSaid({ ok: false, text: errorDetail(e, 'Could not stop the hunt') }))
+      .finally(() => setBusy(false))
+  }
   if (said?.ok) return <p className="needs-sent" role="status">{said.text}</p>
   return (
-    <div className="needs-actions needs-keep-going">
-      <KeepGoing busy={busy} className="btn neutral" onGrant={grant} />
-      {said && <span role="alert" className="needs-error">{said.text}</span>}
-    </div>
+    <>
+      <div className="needs-actions needs-keep-going">
+        <KeepGoing busy={busy} unbilled={unbilled} className="btn neutral" onGrant={grant} />
+        <button type="button" className="btn neutral" aria-expanded={stopping} disabled={busy} onClick={() => setStopping((open) => !open)}>
+          Stop here
+        </button>
+        {said && <span role="alert" className="needs-error">{said.text}</span>}
+      </div>
+      {stopping && (
+        <form
+          className="needs-reject"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (reason.trim()) stop(reason.trim())
+          }}
+        >
+          <label htmlFor={`stop-${runId}`}>Why stop here? The reason goes into the case Record.</label>
+          <textarea
+            id={`stop-${runId}`}
+            className="feedback-box"
+            aria-label="Stop reason"
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            placeholder="Why is more time not worth it?"
+            autoFocus
+          />
+          <button type="submit" className="btn neutral" disabled={busy || !reason.trim()}>
+            Confirm stop
+          </button>
+        </form>
+      )}
+    </>
   )
 }
 
-/** A hunt stopped at its turn, time or budget limit: it keeps what it found and waits for Keep going. */
-function ParkedNeed({ item, waited }: { item: NeedsYouItem; waited: string }) {
+/** A hunt stopped at its turn, time or budget limit: it keeps what it found and waits for Keep going or Stop here. */
+function ParkedNeed({ item, waited, fold, onTab }: { item: NeedsYouItem; waited: string; fold: RunFold | null; onTab: (tab: Tab) => void }) {
   return (
     <article>
       <span className="needs-head">
@@ -587,6 +704,7 @@ function ParkedNeed({ item, waited }: { item: NeedsYouItem; waited: string }) {
       <dl className="needs-facts">
         <dt>Why it stopped</dt>
         <dd>{item.reason || 'It reached one of its own limits.'}</dd>
+        <ParkedFacts fold={fold} onTab={onTab} />
         <dt>If you do nothing</dt>
         <dd>It keeps everything it found and waits here.</dd>
       </dl>
@@ -924,15 +1042,15 @@ function WatchLink({ runId }: { runId: string | null }) {
   )
 }
 
-/** Now · step N: the latest move, who has it, with which tool, since when. */
+/** Now · step N (turn N for a hunt): the latest move, who has it, with which tool, since when. */
 function NowCard({ fold, phase, watch }: { fold: RunFold | null; phase: Phase; watch: ReactNode }) {
   const move = fold?.moves[0]
-  const meta = fold ? [fold.worker, moveTool(fold, move), `since ${clock(move?.at)}`].filter(Boolean).join(' · ') : ''
+  const meta = fold ? [fold.worker, moveTool(fold, move), `since ${utcWhen(move?.at)?.concat(' UTC') ?? '—'}`].filter(Boolean).join(' · ') : ''
   return (
     <section className="case-now" aria-label="Now">
       <div className="now-head">
         <span className="now-dot" aria-hidden="true" />
-        <b>{fold ? `Now · step ${Math.max(fold.kind === 'hunt' ? fold.iteration : fold.kind === 'lead' ? fold.iterations : 0, move?.iteration ?? 0)}` : 'Now'}</b>
+        <b>{fold ? `Now · ${fold.kind === 'hunt' ? 'turn' : 'step'} ${Math.max(fold.kind === 'hunt' ? fold.iteration : fold.kind === 'lead' ? fold.iterations : 0, move?.iteration ?? 0)}` : 'Now'}</b>
         {meta && <span className="now-meta">{meta}</span>}
       </div>
       <p className="clamp2" title={phase === 'ready' ? fold?.doing : undefined}>
@@ -947,7 +1065,7 @@ function NowCard({ fold, phase, watch }: { fold: RunFold | null; phase: Phase; w
 
 /** A run that is not going on: paused or stopped, with the one-line why and the raw text behind the ⓘ.
  *  A hunt stopped at a limit takes Keep going here too, before the queue has listed it. */
-function StoppedCard({ stopped, runId, watch, onRunAgain }: { stopped: StoppedRun; runId: string | null; watch: ReactNode; onRunAgain?: () => void }) {
+function StoppedCard({ stopped, runId, fold, watch, onRunAgain, onTab }: { stopped: StoppedRun; runId: string | null; fold: RunFold | null; watch: ReactNode; onRunAgain?: () => void; onTab: (tab: Tab) => void }) {
   // A run that ended (not one parked or paused, which can still wake) can be started afresh from its own inputs.
   const again = stopped.state === 'stopped' && !stopped.atLimit && onRunAgain
   return (
@@ -958,6 +1076,11 @@ function StoppedCard({ stopped, runId, watch, onRunAgain }: { stopped: StoppedRu
         {stopped.raw && <InfoTip label="What the run reported" text={stopped.raw} align="start" />}
         {watch}
       </div>
+      {stopped.atLimit && (
+        <dl className="needs-facts">
+          <ParkedFacts fold={fold} onTab={onTab} />
+        </dl>
+      )}
       {stopped.atLimit && runId && <KeepGoingRow runId={runId} />}
       {((stopped.cause && !stopped.atLimit) || again) && (
         <div className="needs-actions needs-keep-going">
@@ -1051,7 +1174,7 @@ function AgentsTable({ fold, row, phase }: { fold: RunFold | null; row: RunMeta 
   const rows = inFlight ? agentRows(fold) : []
   return (
     <section className="case-agents" aria-label="Agents on this case">
-      <h3>Agents on this case, right now</h3>
+      <h3>Agents on this case, right now <span className="case-utc">· times in UTC</span></h3>
       {phase === 'loading' && <p className="muted">Loading the run…</p>}
       {phase === 'error' && <p className="muted">The run could not be read.</p>}
       {phase === 'ready' && rows.length === 0 && <p className="muted">{inFlight ? 'No agent has acted yet.' : 'No live investigation.'}</p>}
@@ -1062,7 +1185,7 @@ function AgentsTable({ fold, row, phase }: { fold: RunFold | null; row: RunMeta 
               <span className="agent-who" role="cell" title={row.who}>{row.who}</span>
               <span className="agent-doing" role="cell" title={row.doing}>{row.doing || '—'}</span>
               <span className="agent-tool" role="cell" title={row.tool}>{row.tool || '—'}</span>
-              <span className="agent-since" role="cell">{clock(row.at)}</span>
+              <span className="agent-since" role="cell"><UtcTime at={row.at} /></span>
               {/* The agent holding the latest move is working; the others are between moves. */}
               <span className={`agent-state${i === 0 ? ' live' : ''}`} role="cell"><span className="state-dot" aria-hidden="true" />{i === 0 ? 'Working' : 'Idle'}</span>
             </div>
@@ -1306,10 +1429,7 @@ export function CasePage({
 
   useEffect(() => {
     void loadNeeds()
-    const timer = window.setInterval(() => {
-      void loadNeeds()
-    }, NEEDS_POLL_MS)
-    return () => window.clearInterval(timer)
+    return pollWhileVisible(() => void loadNeeds(), NEEDS_POLL_MS)
   }, [loadNeeds])
 
   useEffect(() => {
@@ -1881,6 +2001,8 @@ export function CasePage({
       board={hypotheses}
       onApprove={approve}
       onReject={reject}
+      foldOf={(run) => reads[run]?.fold ?? null}
+      onTab={chooseTab}
     />
   )
   // What was approved on this case and where it stands: Release, Enable or Run again (#5060).
@@ -2056,7 +2178,7 @@ export function CasePage({
                 {startedCard}
                 {running && <NowCard fold={fold} phase={foldPhase} watch={watch} />}
                 {answeredHere && needsShown === 0 && <AnsweredCard answer={answer} watch={watch} />}
-                {stopped && <StoppedCard stopped={stopped} runId={runId} watch={watch} onRunAgain={canRunAgain ? () => setRerun(true) : undefined} />}
+                {stopped && <StoppedCard stopped={stopped} runId={runId} fold={fold} watch={watch} onRunAgain={canRunAgain ? () => setRerun(true) : undefined} onTab={chooseTab} />}
                 {rerun && rerunWf && (
                   <RunModal
                     wf={rerunWf}
@@ -2155,6 +2277,7 @@ export function CasePage({
                   />
                 </div>
                 <div className="rec-actions">
+                  <span className="case-utc">Times in UTC</span>
                   <span className="rec-status" role="status" aria-live="polite">
                     {recStatus && (
                       <>
@@ -2205,7 +2328,7 @@ export function CasePage({
                     const runLabel = row.run_id ? runLabels[row.run_id] || row.run_id.slice(0, 8) : null
                     return (
                       <div key={row.id} className="rec-row">
-                        <span className="rec-time" title={when(row.at)}>{clock(row.at)}</span>
+                        <UtcTime className="rec-time" at={row.at} />
                         <span className={`rec-type ${type}`}>{type[0].toUpperCase() + type.slice(1)}</span>
                         <span className="rec-text" title={row.text}>
                           {runLabel && <span className="rec-run">{runLabel}</span>}

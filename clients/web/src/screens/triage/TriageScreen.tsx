@@ -8,11 +8,13 @@ import { NotMeasured } from '../../shared/NotMeasured'
 import { useSourceBadge } from '../../shared/useSourceBadge'
 import { EmptyState, Select } from '../../shared/ui'
 import { StatCard, StatCards } from '../../shared/StatCard'
-import { utcClock } from '../../shared/utc'
+import { spanText } from '../../shared/duration'
+import { UtcTime } from '../../shared/UtcTime'
+import { fmtPercent } from '../../shared/percent'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { parseSourceEvidence } from '../../data/sourceEvidence'
 import { SourceEvidenceSection } from '../dashboard/SourceEvidenceSection'
-import { triageApi, type TriagePayload, type TriageQuery, type TriageRow, type TriageRaisedBy, type TriageSource, type TriageVerdict, type ThreatIntelCheck, type DismissPrecedent } from '../../services/api'
+import { findingsApi, triageApi, type TriagePayload, type TriageQuery, type TriageRow, type TriageRaisedBy, type TriageSource, type TriageVerdict, type ThreatIntelCheck, type DismissPrecedent } from '../../services/api'
 import { SeverityMark } from '../../shared/SeverityMark'
 import FindingDetails from '../../shared/FindingDetails'
 import { IntakeBanners } from '../../shared/AutoOpsOffBanner'
@@ -21,7 +23,9 @@ import { RangeToggle } from '../../shared/RangeToggle'
 import { ModelLine, modelRow } from '../workflows/runSteps'
 import type { RecordedCall } from '../workflows/runRead'
 import { errorText } from '../../shared/errorText'
+import { useAuth } from '../../contexts/AuthContext'
 import { rangeWhen, useCountRange } from '../../shared/countRange'
+import { pollWhileVisible } from '../../shared/pollWhileVisible'
 
 const POLL_MS = 10_000
 const ROW_CAP = 200 // the server stops at this many rows
@@ -57,36 +61,25 @@ const STATES = [
 ]
 const QUEUED_OFF = 'AutoOps is off'
 
-// DESIGN §2: "1.2 s", "42 s", "4 min 12 s", "7 h 5 min"
-function fmtDuration(seconds: number): string {
-  const total = Math.max(0, seconds)
-  if (total < 10) return `${total.toFixed(1)} s`
-  const whole = Math.round(total)
-  if (whole < 60) return `${whole} s`
-  if (whole < 3600) {
-    const rem = whole % 60
-    return rem ? `${Math.floor(whole / 60)} min ${rem} s` : `${whole / 60} min`
-  }
-  const minutes = Math.floor((whole % 3600) / 60)
-  const hours = Math.floor(whole / 3600)
-  return minutes ? `${hours} h ${minutes} min` : `${hours} h`
-}
-
 function fmtShare(share: number | null): string {
   if (share === null) return BLANK
-  return `${Math.round(share * 100)}%`
+  return fmtPercent(share)
 }
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-
-// created_at is naive UTC from the API; UTC 24-hour, with the date only before today
-function fmtArrived(createdAt: string | null): string {
-  if (!createdAt) return BLANK
-  const date = new Date(`${createdAt}Z`)
-  const time = utcClock(`${createdAt}Z`)
-  if (!time) return BLANK
-  if (date.toISOString().slice(0, 10) === new Date().toISOString().slice(0, 10)) return time
-  return `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]} ${time}`
+// "987 of 988 in the last 24 hours", then what the 988 is: alerts, hunt or ask rows, and not-offered alerts left out
+function pickedSub(picked: TriagePayload['strip']['picked_up'], when: string): ReactNode {
+  if (picked.created_today === 0) return null
+  const other = picked.created_today - picked.alerts
+  const parts = [
+    other > 0 && `${picked.alerts.toLocaleString()} alerts + ${other.toLocaleString()} hunt or ask`,
+    picked.not_offered > 0 && `${picked.not_offered.toLocaleString()} not offered, left out`,
+  ].filter(Boolean)
+  return (
+    <>
+      {picked.launched_or_merged.toLocaleString()} of {picked.created_today.toLocaleString()}{other > 0 ? '' : ' alerts'}{when}
+      {parts.length > 0 && <span className="tq-pick-parts">{parts.join(' · ')}</span>}
+    </>
+  )
 }
 
 // Detections show the source's alert name, else its description, else the finding id
@@ -97,7 +90,7 @@ function alertText(row: TriageRow): string {
 
 function lagNote(source: TriageSource): string {
   if (source.quiet) return 'Quiet'
-  return source.lag_seconds === null ? '' : `lag ${fmtDuration(source.lag_seconds)}`
+  return source.lag_seconds === null ? '' : `lag ${spanText(source.lag_seconds)}`
 }
 
 // "Grouped into, and why": the door (when there is one) is drawn as a link, this follows it
@@ -136,7 +129,7 @@ function Cards({ data, waitingOn, toggleWaiting }: { data: TriagePayload; waitin
         label="Picked up automatically"
         info={<InfoTip label="How picked up automatically is worked out" {...info.picked_up} />}
         value={<span className={picked.share === null ? 'unmeasured' : undefined}>{fmtShare(picked.share)}</span>}
-        sub={picked.created_today > 0 && `${picked.launched_or_merged.toLocaleString()} of ${picked.created_today.toLocaleString()}${when}`}
+        sub={pickedSub(picked, when)}
       />
       <StatCard
         label={data.range === 'today' ? 'Cases created today' : data.range === '24h' ? 'Cases created, last 24h' : 'Cases created'}
@@ -208,7 +201,11 @@ function Filters({
           <button type="button" onClick={clear}>Clear</button>
         </span>
       ) : data.matched > ROW_CAP ? (
-        <span className="filter-row-summary">Showing {ROW_CAP} of {data.matched.toLocaleString()}</span>
+        // the alert count apart, to read against Overview's alerts in; the rest are hunt or ask rows
+        <span className="filter-row-summary">
+          Showing {ROW_CAP} of {data.matched.toLocaleString()} ({(counts.kind.detection ?? 0).toLocaleString()} alerts
+          {data.matched > (counts.kind.detection ?? 0) && `, ${(data.matched - (counts.kind.detection ?? 0)).toLocaleString()} hunt or ask`})
+        </span>
       ) : null}
     </div>
   )
@@ -330,7 +327,7 @@ function TriageCalls({ findingId, verdict }: { findingId: string | null; verdict
     <ul className="tq-calls" aria-label="Model calls">
       {[...calls].reverse().map((c) => (
         <li key={c.key}>
-          <span className="tq-call-at">{utcClock(c.at)}</span>
+          <UtcTime className="tq-call-at" at={c.at} utc />
           <ModelLine model={modelRow(c)} />
           <CallInput call={c} days={days} />
         </li>
@@ -345,10 +342,10 @@ function VerdictPanel({ verdict, findingId }: { verdict: TriageVerdict; findingI
       <span className="tq-h">What triage decided</span>
       {verdict.state === 'done' && (
         <>
-          <BreakdownRow label="Severity">{verdict.severity ?? BLANK}</BreakdownRow>
+          <BreakdownRow label="Triage’s severity">{verdict.severity ?? BLANK}</BreakdownRow>
           <BreakdownRow label="Category">{verdict.category ?? BLANK}</BreakdownRow>
           <BreakdownRow label="Confidence">{verdict.confidence === null ? BLANK : `${Math.round(verdict.confidence * 100)}%`}</BreakdownRow>
-          <BreakdownRow label="Triaged at">{fmtArrived(verdict.triaged_at)}</BreakdownRow>
+          <BreakdownRow label="Triaged at"><UtcTime at={verdict.triaged_at} fallback={BLANK} utc /></BreakdownRow>
           {verdict.reasoning && <p className="tq-reasoning">{verdict.reasoning}</p>}
         </>
       )}
@@ -447,33 +444,95 @@ function precedentText(p: DismissPrecedent): string {
   return `Triage said dismiss; ${people ? 'not enough' : 'no'} precedent for ${kindText(p.kind)} (${counts} < ${threshold})`
 }
 
-function Expanded({ row, data, openCase }: { row: TriageRow; data: TriagePayload; openCase: (id: string) => void }) {
+// a person may say triage was wrong only where triage kept the alert from investigation
+const RESCUABLE = new Set(['not_picked_up', 'expired', 'dismissed'])
+
+function RescueMark({ rescue }: { rescue: NonNullable<TriageRow['rescue']> }) {
+  return (
+    <>
+      <span className="tq-h">A person said this alert is real</span>
+      <BreakdownRow label="By">{rescue.by ?? BLANK}</BreakdownRow>
+      <BreakdownRow label="At"><UtcTime at={rescue.at} fallback={BLANK} utc /></BreakdownRow>
+      {rescue.reason && <p className="tq-reasoning tq-rescue-reason">{rescue.reason}</p>}
+    </>
+  )
+}
+
+/** Says triage's verdict was wrong: the alert is recorded as real and sent to investigation. */
+function RescueForm({ findingId, onDone }: { findingId: string; onDone: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  if (!open) {
+    return (
+      <button type="button" className="btn ghost tq-rescue-open" onClick={() => setOpen(true)}>
+        Triage was wrong
+      </button>
+    )
+  }
+  const submit = () => {
+    setBusy(true)
+    setError(null)
+    findingsApi
+      .rescue(findingId, reason.trim())
+      .then(onDone)
+      .catch((e) => setError(errorText(e, 'The alert was not sent to investigation.')))
+      .finally(() => setBusy(false))
+  }
+  return (
+    <form
+      className="tq-rescue"
+      onSubmit={(event) => {
+        event.preventDefault()
+        submit()
+      }}
+    >
+      <label className="field">
+        <span className="field-label">Why is this alert real?</span>
+        <textarea className="field-input" rows={2} value={reason} autoFocus onChange={(e) => setReason(e.target.value)} />
+      </label>
+      <p className="tq-rescue-note">This records that the alert is real, clears any noise mark, and sends it to investigation.</p>
+      {error && <p className="tq-rescue-error" role="alert">{error}</p>}
+      <div className="tq-actions">
+        <button type="submit" className="btn primary" disabled={busy || !reason.trim()}>
+          {busy ? 'Sending…' : 'Mark real and investigate'}
+        </button>
+        <button type="button" className="btn ghost" disabled={busy} onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+    </form>
+  )
+}
+
+function Expanded({ row, data, openCase, onRescued }: { row: TriageRow; data: TriagePayload; openCase: (id: string) => void; onRescued: (findingId: string) => void }) {
   const tips = data.breakdown_info
+  const { hasPermission } = useAuth()
+  const findingId = row.finding_id
+  const canRescue = row.kind === 'detection' && findingId !== null && RESCUABLE.has(row.state) && hasPermission('findings.write')
   return (
     <div className="tq-panel" aria-label="Expanded row">
       {row.reason && <BreakdownRow label="Why it was not picked up">{row.reason}</BreakdownRow>}
       {row.payload?.dismiss_precedent && <BreakdownRow label="Triage dismissal">{precedentText(row.payload.dismiss_precedent)}</BreakdownRow>}
       <WorkDone row={row} openCase={openCase} />
       {row.triage && <VerdictPanel verdict={row.triage} findingId={row.finding_id} />}
+      {row.rescue && <RescueMark rescue={row.rescue} />}
       {row.kind === 'detection' && <BreakdownRow label="Threat-intel check">{threatIntelText(row.threat_intel_check)}</BreakdownRow>}
       <span className="tq-h">How the ranking was worked out</span>
-      <BreakdownRow label="Severity band">{row.severity_band}</BreakdownRow>
+      <BreakdownRow label={row.kind === 'detection' ? 'Source’s severity band' : 'Severity band'}>{row.severity_band}</BreakdownRow>
       {row.kind === 'detection' && <BreakdownRow label="Raised in its band">{raisedText(row.raised_by)}</BreakdownRow>}
-      <BreakdownRow label="Age">{fmtDuration(row.age_seconds)}</BreakdownRow>
-      <BreakdownRow label="Time to live">{fmtDuration(row.ttl_seconds)}</BreakdownRow>
+      <BreakdownRow label="Age">{spanText(row.age_seconds)}</BreakdownRow>
+      <BreakdownRow label="Time to live">{spanText(row.ttl_seconds)}</BreakdownRow>
       <BreakdownRow label="In the last quarter of its wait">{row.last_quarter ? 'Yes' : 'No'}</BreakdownRow>
       <BreakdownRow label="Source trust"><NotMeasured align="end" tip={tips.trust} /></BreakdownRow>
       <BreakdownRow label="Weight"><NotMeasured align="end" tip={tips.weight} /></BreakdownRow>
       <BreakdownRow label="Score against a floor"><NotMeasured align="end" tip={tips.score} /></BreakdownRow>
       {row.kind === 'detection' && <div className="tq-evidence"><EvidenceBody row={row} />{row.finding_id && <FindingDetails findingId={row.finding_id} />}</div>}
-      <div className="tq-actions">
-        {row.source_link && (
+      {row.source_link && (
+        <div className="tq-actions">
           <a href={row.source_link} target="_blank" rel="noopener noreferrer">Open in source</a>
-        )}
-        <span title="Coming in a later release">
-          <button type="button" className="btn ghost" disabled>Rescue</button>
-        </span>
-      </div>
+        </div>
+      )}
+      {canRescue && <RescueForm key={findingId} findingId={findingId} onDone={() => onRescued(findingId)} />}
     </div>
   )
 }
@@ -493,6 +552,8 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
     ...data.rows.slice(0, 60).map((r) => [r.created_at ?? '-', r.kind_label, r.source || '-', r.title || r.description || r.document || '-', r.severity_band, verdictText(r.triage), r.state_label, r.pickup_seconds ?? '-', r.case_door || r.reason || r.workflow_id || '-', r.finding_id ?? '-'].join(' | ')),
   ].join('\n') : '')
   const [openId, setOpenId] = useState<number | null>(null)
+  // a rescued alert's row comes back under its new intake row's id; reopen it there
+  const reopenFinding = useRef<string | null>(null)
   const loadTicket = useRef(0)
   const loadedFilter = useRef('')
 
@@ -526,6 +587,12 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
       .get(params)
       .then((res) => {
         if (ticket !== loadTicket.current) return
+        const reopen = reopenFinding.current
+        if (reopen) {
+          reopenFinding.current = null
+          const found = res.data.rows.find((r) => r.finding_id === reopen)
+          if (found) setOpenId(found.id)
+        }
         setData(res.data)
         setPhase('ready')
       })
@@ -537,8 +604,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
 
   useEffect(() => {
     load()
-    const id = setInterval(load, POLL_MS)
-    return () => clearInterval(id)
+    return pollWhileVisible(load, POLL_MS)
   }, [load])
 
   // the queue fills the view and scrolls inside its card (as Cases, #2151)
@@ -590,12 +656,12 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
         </button>
       ),
     },
-    { key: 'arrived', label: 'Arrived', className: 'col-low', render: (row) => <span className="tq-time">{fmtArrived(row.created_at)}</span> },
+    { key: 'arrived', label: 'Arrived (UTC)', className: 'col-low', render: (row) => <UtcTime className="tq-time" at={row.created_at} fallback={BLANK} /> },
     {
       key: 'pickup',
       label: 'Picked up in',
       className: 'col-low',
-      render: (row) => <span className="tq-time">{row.pickup_seconds === null ? BLANK : fmtDuration(row.pickup_seconds)}</span>,
+      render: (row) => <span className="tq-time">{row.pickup_seconds === null ? BLANK : spanText(row.pickup_seconds)}</span>,
     },
     {
       key: 'state',
@@ -667,7 +733,17 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
               rowKey={(row) => String(row.id)}
               onRowClick={(row) => toggle(row.id)}
               expandedKey={openId === null ? null : String(openId)}
-              renderExpanded={(row) => <Expanded row={row} data={data} openCase={openCase} />}
+              renderExpanded={(row) => (
+                <Expanded
+                  row={row}
+                  data={data}
+                  openCase={openCase}
+                  onRescued={(findingId) => {
+                    reopenFinding.current = findingId
+                    load()
+                  }}
+                />
+              )}
               emptyMessage={filtered ? 'Nothing in the queue matches these filters.' : 'Nothing in intake.'}
             />
           </div>

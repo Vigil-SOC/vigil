@@ -6,7 +6,8 @@ import { EmptyState } from '../../shared/ui'
 import type { Sensor, StatusRead } from './medicTypes'
 import { safeText, safeTitle } from './safeText'
 import { useSensors } from './useMedic'
-import { spanWord, stamp } from './words'
+import { UtcTime } from '../../shared/UtcTime'
+import { msSpan, stamp } from './words'
 import './medic.css'
 
 // UX-24: the state and reason enums; anything else (and `unknown`) reads "Unknown", never a value that could pass for healthy
@@ -29,7 +30,6 @@ const REASON: Record<string, string> = {
 
 const Unknown = () => <span className="not-measured">Unknown</span>
 const own = (o: Record<string, unknown>, k: unknown) => (typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k) ? k : null)
-const time = (v: unknown, ref: string) => (typeof v === 'string' ? stamp(v, ref) : '—')
 /** Unreadable sensors first, then Off, then Reporting; the order read within each. */
 const rank = (s: Sensor) => (s.state === 'reporting' ? 2 : s.state === 'off' ? 1 : 0)
 
@@ -73,8 +73,8 @@ export function SensorsTab({ status, open }: { status: StatusRead; open: (id: st
         return <span className={`mdc-state ${tone}`}>{word}</span>
       },
     },
-    { key: 'since', label: 'Since', className: 'col-low', render: (s) => <span className="mdc-mono" title={safeTitle(s.since)}>{time(s.since, asOf)}</span> },
-    { key: 'good', label: 'Last good reading', className: 'col-low', render: (s) => <span className="mdc-mono" title={safeTitle(s.last_good_at)}>{time(s.last_good_at, asOf)}</span> },
+    { key: 'since', label: 'Since (UTC)', className: 'col-low', render: (s) => <UtcTime className="mdc-mono" at={typeof s.since === 'string' ? s.since : null} refAt={asOf} /> },
+    { key: 'good', label: 'Last good reading (UTC)', className: 'col-low', render: (s) => <UtcTime className="mdc-mono" at={typeof s.last_good_at === 'string' ? s.last_good_at : null} refAt={asOf} /> },
     {
       key: 'reason', label: 'Reason',
       render: (s) => {
@@ -102,7 +102,7 @@ export function SensorsTab({ status, open }: { status: StatusRead; open: (id: st
   const unknown = items.filter((s) => !own(STATE, s.state)).length
   const watching = status.medic?.sensors
   const emptyBody = watching && watching.cant_see > 0 ? `Medic says it can't see ${watching.cant_see} sensor${watching.cant_see === 1 ? '' : 's'}, but none were listed.` : undefined
-  const staleMin = failedSince && lastGood ? spanWord(now - lastGood) : null
+  const staleMin = failedSince && lastGood ? msSpan(now - lastGood) : null
 
   return (
     <div className="mdc-body">

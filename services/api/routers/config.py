@@ -41,6 +41,7 @@ from core.deps import (
 )
 from core.detections.detection_rules_service import DetectionRulesService
 from core.integrations import health as source_health
+from core.integrations import loglm_status
 from core.integrations._base.descriptor import iter_descriptors
 from core.integrations.credential_check import NotChecked, check_credentials, has_check
 from core.integrations.darktrace.darktrace_webhook_router import darktrace_enabled
@@ -77,9 +78,9 @@ from core.integrations.metrics_endpoint.descriptor import METRICS_ENDPOINT
 from core.integrations.readiness import evaluate, sources_settled
 from core.intent import declared_dir
 from core.intent_report import intent_body
-from core.llm.defaults import DEFAULT_MODEL
 from core.llm.security import MAX_SYSTEM_PROMPT_BYTES
 from core.llm.system_prompt import OPERATOR_INSTRUCTIONS_KEY, validate_system_prompt
+from core.orchestrator_settings import OrchestratorSettingsConfig
 from core.platform.process_health import ProcessHealth
 from core.reporting import deployment_score, deployment_survey
 from core.reporting.enablement import disabled_module_ids
@@ -191,12 +192,6 @@ def _mirror_to_file(filename: str, config_data: Dict[str, Any]) -> None:
             json.dump(config_data, f, indent=2)
     except OSError as e:
         logger.warning(f"Could not mirror {filename} to the State Directory: {e}")
-
-
-class ClaudeConfig(BaseModel):
-    """Claude API configuration."""
-
-    api_key: str
 
 
 class S3Config(BaseModel):
@@ -382,70 +377,6 @@ def get_claude_config():
     except Exception as e:
         logger.error(f"Error getting Claude config: {e}")
         return {"configured": False, "error": INTERNAL_ERROR_DETAIL}
-
-
-@router.post("/claude", dependencies=_PLATFORM_WRITE)
-def set_claude_config(
-    config: ClaudeConfig,
-    current_user: User = Depends(get_current_active_user),
-):
-    """
-    Set Claude API configuration.
-
-    Args:
-        config: Claude configuration
-
-    Returns:
-        Success status
-    """
-    # The key's value never reaches the entry, only that it changed.
-    with _audited(
-        current_user,
-        "llm_provider",
-        "CLAUDE_API_KEY",
-        {"configured": bool(get_secret("CLAUDE_API_KEY"))},
-        {"configured": True, "key_change": "set"},
-    ):
-        # Use standard environment variable name
-        if not set_secret("CLAUDE_API_KEY", config.api_key):
-            raise HTTPException(
-                status_code=500,
-                detail=secret_write_failure_detail("Failed to save API key"),
-            )
-
-    # GH #88: keep the new llm_provider_configs table in sync so the
-    # Settings "AI Config" tab and the legacy endpoint agree on the
-    # Anthropic default. Best-effort — a DB failure here (including the
-    # commit) must NOT block the secret write that already succeeded, so
-    # this runs in its own transaction rather than the request's.
-    try:
-        from core.storage.models import LLMProviderConfig
-        from core.storage.unit_of_work import unit_of_work
-
-        with unit_of_work() as session:
-            row = session.get(LLMProviderConfig, "anthropic-default")
-            if row is None:
-                row = LLMProviderConfig(
-                    provider_id="anthropic-default",
-                    provider_type="anthropic",
-                    name="Anthropic (default)",
-                    api_key_ref="CLAUDE_API_KEY",
-                    default_model=DEFAULT_MODEL,
-                    is_active=True,
-                    is_default=True,
-                    config={},
-                )
-                session.add(row)
-            else:
-                row.api_key_ref = "CLAUDE_API_KEY"
-                row.is_active = True
-    except Exception as sync_err:  # noqa: BLE001
-        logger.warning(
-            "Legacy /config/claude could not sync llm_provider_configs: %s",
-            sync_err,
-        )
-
-    return {"success": True, "message": "API key saved securely"}
 
 
 @router.get("/s3", dependencies=_PLATFORM_READ)
@@ -934,7 +865,9 @@ def build_setup_steps(
         _step(
             "connect_tools",
             "Connect more tools",
-            f"{connected} of {descriptor_count} integrations connected",
+            # saved configs, not Settings' Connected (which also counts tool servers and LogLM): say so
+            f"{connected} of {descriptor_count} integrations "
+            f"{'has' if connected == 1 else 'have'} saved settings",
             tools_done,
             integrations_href,
         ),
@@ -1723,6 +1656,24 @@ def set_integrations_config(
     return result
 
 
+@router.get("/integrations/loglm/status", dependencies=_INTEGRATIONS_READ)
+async def get_loglm_status() -> Dict[str, Any]:
+    """LogLM's one status (#6089): intake on/off (the ``loglm`` row's
+    ``enabled``), findings received, pushes refused while off, and the
+    connector, agent-tools and admin-panel facts."""
+    refused = await loglm_status.rejected_while_off()
+
+    def read() -> Dict[str, Any]:
+        last_test = _last_tests({"loglm": {}}).get("loglm")
+        return loglm_status.read(refused, last_test)
+
+    try:
+        return await run_in_threadpool(read)
+    except Exception:
+        logger.exception("LogLM status read failed")
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from None
+
+
 @router.get("/integrations/declared", dependencies=_INTEGRATIONS_READ)
 def get_declared_integrations() -> Dict[str, Any]:
     """Shipped integrations declared in integrations/ (#5812): each file's
@@ -2393,38 +2344,6 @@ def set_ai_operations_config(
     except Exception as exc:  # noqa: BLE001
         logger.debug(f"runtime_config cache clear skipped: {exc}")
     return {"success": True, "message": "AI operations config updated"}
-
-
-class OrchestratorSettingsConfig(BaseModel):
-    """Orchestrator configuration for autonomous investigations.
-
-    The ``ge``/``le`` bounds are the one source: POST enforces them and GET
-    serves them (with ``step``) as ``bounds``. 0 is not "unlimited" to the
-    daemon (``_running() >= max_concurrent_agents``), it is the tightest cap.
-    """
-
-    # Opt-in; also feeds ORCHESTRATOR_DEFAULTS. Matches GET /api/orchestrator/status,
-    # which already defaults False.
-    enabled: bool = False
-    dry_run: bool = False
-    max_concurrent_agents: int = Field(3, ge=1, le=10, json_schema_extra={"step": 1})
-    max_iterations_per_agent: int = Field(
-        50, ge=1, le=500, json_schema_extra={"step": 1}
-    )
-    max_runtime_per_investigation: int = Field(
-        3600, ge=60, le=86400, json_schema_extra={"step": 60}
-    )
-    max_cost_per_investigation: float = Field(
-        5.0, ge=0.5, le=100, json_schema_extra={"step": 0.5}
-    )
-    max_total_hourly_cost: float = Field(
-        20.0, ge=1, le=500, json_schema_extra={"step": 1}
-    )
-    loop_interval: int = Field(60, ge=10, le=600, json_schema_extra={"step": 10})
-    stale_threshold: int = Field(300, ge=60, le=86400, json_schema_extra={"step": 60})
-    # Findings of one detection per UTC hour that launch alone; 0 turns storms off.
-    storm_threshold: int = Field(20, ge=0, le=1000, json_schema_extra={"step": 1})
-    workdir_base: str = Field("data/investigations", min_length=1)
 
 
 ORCHESTRATOR_DEFAULTS = OrchestratorSettingsConfig().model_dump()

@@ -5,6 +5,7 @@ import { fmtCost } from './cost'
 import { useOrchestratorStatus } from './useOrchestratorStatus'
 import type { ConsoleScreenProps } from './types'
 import type { OrchestratorStatus } from '../services/api'
+import { spanText } from './duration'
 
 type GoSettings = ConsoleScreenProps['goSettings']
 
@@ -51,14 +52,6 @@ function HourlyPauseBanner({ cost, goSettings }: { cost: OrchestratorStatus['cos
   )
 }
 
-// DESIGN §2: "4 min", "7 h 5 min"
-function fmtAge(seconds: number): string {
-  const minutes = Math.max(0, Math.round(seconds / 60))
-  if (minutes < 60) return `${minutes} min`
-  const rest = minutes % 60
-  return rest ? `${Math.floor(minutes / 60)} h ${rest} min` : `${minutes / 60} h`
-}
-
 function ParkedBanner({ status }: { status: OrchestratorStatus }) {
   const { waiting_approval: approvals, paused, oldest_parked_age_seconds: age } = status
   const total = approvals + paused
@@ -68,14 +61,14 @@ function ParkedBanner({ status }: { status: OrchestratorStatus }) {
       <Icon name="clock" size={17} />
       <span>
         <b>{total} run{total === 1 ? '' : 's'} waiting on a person.</b> {parts}
-        {age !== null && `, the oldest for ${fmtAge(age)}`}.{' '}
+        {age !== null && `, the oldest for ${spanText(age)}`}.{' '}
         <InfoTip
           label="How runs waiting on a person are counted"
           source="Runs whose status is waiting approval or paused."
           calculation="A count of each, and the time since the oldest one's last activity."
         />
       </span>
-      <Link className="btn primary no-underline" to="/cases">Open cases →</Link>
+      <Link className="btn primary no-underline" to="/cases?needs_you=1">Open cases →</Link>
     </div>
   )
 }

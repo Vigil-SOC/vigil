@@ -2149,7 +2149,8 @@ def get_autonomy_ceiling() -> str:
     (confidence_precedent, confidence_blind_spots, confidence_run_quality,
     confidence_proven_detection, confidence_detector_score,
     confidence_seen_before, confidence_rule_guide: on counts the factor),
-    released_per_hour and each workflow's own tier. Read only.
+    released_per_hour, auto_model_changes (on: Vigil applies qualifying model
+    cards itself) and each workflow's own tier. Read only.
     """
     try:
         return jdump(ceiling_read())
@@ -2341,6 +2342,7 @@ def list_detection_rules(
     rule_ids: Annotated[Optional[list[int]], Field(max_length=1000)] = None,
     has_exceptions: bool = False,
     stage: Optional[Literal["shadow", "live", "off"]] = None,
+    import_held: bool = False,
 ) -> str:
     """Every listed rule copy's health, stage and data source, as GET
     /api/detection-rules/rules returns it: a page from ``offset``, narrowed by
@@ -2351,7 +2353,9 @@ def list_detection_rules(
     ``caught`` (its Caught check passed), ``caught_at`` (when that stored result
     was written) and ``stale`` (a pass older than the rollout limits'
     caught_max_days, read on each call): stale is shown beside a pass, not a
-    state or filter."""
+    state or filter. ``import_held`` keeps only copies the import check holds
+    from coverage (``import_result`` pending, flagged or failed; approve one
+    with approve_detection_rule), not a row's ``held``, a person's shadow hold."""
     from core.detections.inventory import catalog
 
     return jdump(
@@ -2365,6 +2369,7 @@ def list_detection_rules(
             rule_ids=rule_ids,
             has_exceptions=has_exceptions,
             stage=stage,
+            import_held=import_held,
         )
     )
 
@@ -3289,6 +3294,43 @@ async def get_emulate_next() -> str:
     return await _acall(get_security_detection_tools().emulate_next)
 
 
+@tool("Compare kept model results", reads=True)
+@requires("platform.read")
+def compare_model_results(
+    result_ids: Annotated[list[int], Field(min_length=2, max_length=8)],
+) -> str:
+    """Kept Investigation Replay results side by side, as GET
+    /api/ai/model-comparisons/side-by-side does. For each pair: agreement and
+    false-close figures with Wilson bounds over the cases both replayed, in
+    total and per workflow; a difference only where both sides have 20 scored
+    closes there and the intervals do not overlap, otherwise ``shown`` false
+    ("no difference shown by this sample"); and the shared cases whose
+    dispositions differ, with both answers and the person's closure category.
+    Each result's ``old`` says why it no longer stands for its model, and its
+    ``scenarios`` lists each shipped use case scenario it ran (outcome, each
+    expectation held or not, time, cost; pass/fail only, never scored), with
+    ``scenarios_reason`` when that part stopped short and ``cases_note`` when no
+    closed cases were available. Cases you may not read are left out. Read only: no score, no ranking, and no start or
+    stop (the console starts comparisons)."""
+    from fastapi import HTTPException
+
+    from core.reporting.investigation_replay import (
+        SideBySideResponse,
+        compare_results,
+    )
+
+    def read() -> dict:
+        try:
+            with service_session() as session:
+                payload = compare_results(session, result_ids)
+        except HTTPException as exc:
+            return {"error": exc.detail}
+        # The route's model, so the fields match the console's read.
+        return SideBySideResponse.model_validate(payload).model_dump(mode="json")
+
+    return _call(read)
+
+
 @tool("Day 1 Report", reads=True)
 @requires("platform.read")
 def get_day1_report(record_id: Optional[str] = None) -> str:
@@ -3310,6 +3352,139 @@ def get_day1_report(record_id: Optional[str] = None) -> str:
         return {"status": status(), "report": report}
 
     return _call(read)
+
+
+@tool("Production Start Report", reads=True)
+@requires("platform.read")
+def get_production_report(record_id: Optional[str] = None) -> str:
+    """The Production Start Report as the console shows it to you: the latest
+    record, or ``record_id``, with each section you may not read withheld.
+    ``start`` is the declared production start (both times null when unset).
+    ``status`` says whether a run is being written, did not complete, and which
+    record is the latest (``latest_id``)."""
+    from core.reporting import production
+    from core.reporting.production_report_router import ProductionReport
+
+    principal, _ = _person()
+    if principal is None:
+        return jdump({"error": "no person is bound to this call"})
+
+    def read() -> dict:
+        report = production.read_record(principal, record_id)
+        if report is None:
+            return {
+                "error": "No Production Start Report yet.",
+                "status": production.status(),
+            }
+        # The API's model, so the fields match GET /api/production-report.
+        return {
+            "status": production.status(),
+            "start": production.read(),
+            "report": ProductionReport.model_validate(report).model_dump(mode="json"),
+        }
+
+    return _call(read)
+
+
+@tool("Proof Report", reads=True)
+@requires("platform.read")
+def get_proof_report(record_id: Optional[str] = None) -> str:
+    """The Proof Report as the console shows it to you: the latest record, or
+    ``record_id``, with each section you may not read withheld and the pairing,
+    tuning and value sections cut to what you may read. ``status`` says whether
+    a run is being written, did not complete, and which record is the latest."""
+    from fastapi import HTTPException
+
+    from core.reporting import proof
+    from core.reporting.proof_report_router import _report
+
+    principal, _ = _person()
+    if principal is None:
+        return jdump({"error": "no person is bound to this call"})
+
+    def read() -> dict:
+        try:
+            report = _report(principal, record_id)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            return {"error": exc.detail, "status": proof.status()}
+        return {"status": proof.status(), "report": report.model_dump(mode="json")}
+
+    return _call(read)
+
+
+@tool("Model record", reads=True)
+@requires("platform.read")
+async def get_model_record() -> str:
+    """Each model's evidence for investigation and triage, as AI models shows it
+    and GET /api/ai/model-record returns it: per function, one row per configured
+    model or model with evidence in the last 30 days, with its provider and
+    provider class, the cases, agreement and false closes (investigation) or
+    missed attacks and false alarms (triage) with Wilson bounds, run flags, cost
+    and model time per case, the latest replay, whether the evidence is live or a
+    replay, and what could not be given to one provider and model."""
+    from core.supervisory import model_record
+
+    return await _acall(model_record.public)
+
+
+@tool("Supervisory model", reads=True)
+@requires("ai_autonomy.read")
+def get_supervisory() -> str:
+    """The Supervisory model page, as GET /api/supervisory returns it: its
+    status, each function's feedback, open and held suggestions with their
+    evidence and whether the caller can apply them, why runs failed, the
+    history of applies, undos and dismissals with each follow-up verdict and
+    note, and the settings it watches. Read only."""
+    from core.supervisory.page import page
+
+    return _call(page, may_change_models=permission_refusal("platform.write") is None)
+
+
+@tool("Use case check", reads=True)
+@requires("platform.read")
+def get_use_case_check(record_id: Optional[str] = None) -> str:
+    """The use case check as the console shows it: the latest record, or
+    ``record_id``. Each use case with its outcome (passed, failed, stopped,
+    not_configured), each expectation held or not, time and cost, the model it
+    ran on, and the change since the previous check. ``status`` says whether a
+    check is running (``running_since``), ended with no record and why
+    (``incomplete_reason``), and which record is the latest (``latest_id``)."""
+    from core.reporting.use_case_check import NO_CHECK, status
+    from core.reporting.use_case_check_router import presented
+
+    def read() -> dict:
+        report = presented(record_id)
+        if report is None:
+            return {"error": NO_CHECK, "status": status()}
+        return {"status": status(), "report": report}
+
+    return _call(read)
+
+
+@tool("Start a use case check")
+@requires("platform.write")
+async def start_use_case_check() -> str:
+    """Run every shipped use case scenario on the install's investigation model,
+    as you. Returns at once with ``run_id`` and the model: poll
+    ``get_use_case_check`` until ``status.latest_id`` changes and its
+    ``report.run_id`` is this ``run_id``, or ``status.incomplete_reason`` says
+    why it ended. Refused with no model assigned, or while a check runs."""
+    from fastapi import HTTPException
+
+    from core.auth import tool_principal
+    from core.reporting.use_case_check import start
+
+    if tool_principal.current_claims() is not None:
+        return jdump(_OUTSIDE_ONLY)
+    principal, _ = _person()
+    if principal is None:
+        return jdump({"error": "no person is bound to this call"})
+    try:
+        return jdump(await start(principal))
+    except HTTPException as exc:
+        return jdump({"error": exc.detail})
 
 
 # Building the report reads the API's process health, which tools/ cannot reach.

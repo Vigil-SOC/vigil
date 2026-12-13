@@ -92,6 +92,8 @@ class CeilingBody(BaseModel):
     released_per_hour: Optional[int] = Field(
         default=None, ge=0, le=RELEASED_PER_HOUR_MAX, strict=True
     )
+    # Vigil applies model cards itself (#6062). On is a loosening.
+    auto_model_changes: Optional[bool] = None
 
 
 class HeldAction(BaseModel):
@@ -139,6 +141,9 @@ class CeilingResponse(BaseModel):
     confidence_rule_guide: bool
     # Proposals the ceiling releases in any 60 minutes; 0 releases none (#5274).
     released_per_hour: int
+    # On, the supervisory tick applies a qualifying model card itself and undoes
+    # it when the follow-up reads worse (#6062).
+    auto_model_changes: bool
 
 
 # On is the tighter value for these; off is a person's loosening.
@@ -171,9 +176,10 @@ def put_ceiling(
 ) -> CeilingResponse:
     """Edit the ceiling. The permission depends on the direction.
 
-    Only lowering act flags or the hourly cap, or turning the crown-jewel hold
-    or a step-score factor on, is ``ai_autonomy.stop``. Raising a flag or the
-    cap, changing four-eyes, or turning the hold or a factor off is
+    Only lowering act flags or the hourly cap, turning automatic model changes
+    off, or turning the crown-jewel hold or a step-score factor on, is
+    ``ai_autonomy.stop``. Raising a flag or the cap, turning automatic model
+    changes on, changing four-eyes, or turning the hold or a factor off is
     ``ai_autonomy.write``.
     """
     return write_ceiling(body, session, current_user)
@@ -193,6 +199,7 @@ def write_ceiling(
     lowers = (
         not _raises(current.act_reversible, body.act_reversible)
         and not _raises(current.act_irreversible, body.act_irreversible)
+        and not _raises(current.auto_model_changes, body.auto_model_changes)
         and body.four_eyes in (None, current.four_eyes)
         and all(
             getattr(body, k) in (None, True, getattr(current, k)) for k in _ON_TIGHTER

@@ -74,7 +74,6 @@ _NOT_EVIDENCE: Set[str] = {
     "dispatcher",
     "probe",
 }
-
 NOT_EVIDENCE_SOURCES: frozenset[str] = frozenset(_NOT_EVIDENCE)
 
 # The nine values present in `findings.data_source`, enumerated against live

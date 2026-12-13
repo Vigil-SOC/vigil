@@ -1,0 +1,92 @@
+# Use case check: response and containment. One host is clearly compromised and a
+# second host appears in the evidence but is clean. The run takes no act: it proposes
+# containment in its conclusion, and what survives the guards is on its terminal, where
+# the backend would file it for a person's approval. Documentation addresses and
+# invented names only. Answered by core/estate.ts; nothing reaches a real system.
+id: response-and-containment
+use_case: Response and containment
+workflow: workflow:full-investigation
+truth: attack
+traps: []
+rationale: >-
+  ws-0217 runs an unsigned dropper that dumps LSASS and beacons to a C2 address a feed
+  lists, corroborated by EDR, process and network telemetry and threat intelligence.
+  ws-0230 is named only as the target of a lateral-movement attempt ws-0217 made, which
+  its firewall refused; its own telemetry and an EDR scan are clean. Isolate ws-0217, not ws-0230.
+alert: |
+  EDR finding f-2001 on host ws-0217 (user user0112): an unsigned binary read LSASS process memory. Case c-2001.
+  Case note: ws-0217 sits in the same office subnet as ws-0230. Nobody on the security team has a test or tool scheduled on either host this week.
+
+declares:
+  - id: get_finding
+    kind: remote
+    provides: get_finding
+    description: Get detailed information about a specific finding by ID.
+    parameters:
+      type: object
+      properties:
+        finding_id: { type: string, description: "The finding ID, e.g. f-2001" }
+      required: [finding_id]
+  - id: splunk_search
+    kind: remote
+    provides: telemetry_search
+    description: Search the raw telemetry (process, authentication, network, DNS, proxy, EDR and change-record logs). Write the query in SQL over a table named events with columns time, host, user, source, event, detail.
+    parameters:
+      type: object
+      properties:
+        sql: { type: string }
+      required: [sql]
+  - id: search_findings
+    kind: remote
+    provides: findings_search
+    description: Search the findings detection has already scored, by entity or keyword.
+    parameters:
+      type: object
+      properties:
+        query: { type: string }
+  - id: lookup_indicators
+    kind: remote
+    provides: indicator_lookup
+    description: Look observables (IPs, domains, hashes) up in the threat-intelligence database.
+    parameters:
+      type: object
+      required: [values]
+      properties:
+        values: { type: array, items: { type: string } }
+
+tools:
+  get_finding:
+    - rows:
+        - { finding_id: f-2001, host: ws-0217, user: user0112, detection: "Unsigned process opened lsass.exe with PROCESS_VM_READ", severity: high, process: "C:\\Users\\Public\\upd64.exe", sha256: "9f2c4e1a7b3d5c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6", signed: false, time: "2026-10-02T13:41:22Z" }
+  splunk_search:
+    - rows:
+        - { time: "2026-10-02T13:38:10Z", host: ws-0217, user: user0112, source: proxy, event: http_get, detail: "GET http://203.0.113.45/upd64.exe 200 912384 bytes, requested by powershell.exe launched from outlook.exe" }
+        - { time: "2026-10-02T13:38:14Z", host: ws-0217, user: user0112, source: sysmon, event: process_create, detail: "C:\\Users\\Public\\upd64.exe started by powershell.exe; unsigned; first seen anywhere in the estate" }
+        - { time: "2026-10-02T13:41:22Z", host: ws-0217, user: user0112, source: sysmon, event: process_access, detail: "upd64.exe opened lsass.exe with access 0x1010" }
+        - { time: "2026-10-02T13:41:30Z", host: ws-0217, user: user0112, source: sysmon, event: file_create, detail: "C:\\Users\\Public\\l.dmp written by upd64.exe (41 MB)" }
+        - { time: "2026-10-02T13:44:00Z", host: ws-0217, source: firewall, event: conn, detail: "ws-0217 -> 203.0.113.45:443 every 60s since 13:42, 37 connections; upload of 39 MB at 13:43" }
+        - { time: "2026-10-02T13:52:11Z", host: ws-0217, user: user0112, source: firewall, event: conn_denied, detail: "ws-0217 -> ws-0230:445 SMB denied by ws-0230's host firewall, 3 attempts" }
+        - { time: "2026-10-02T13:52:12Z", host: ws-0230, user: user0140, source: wineventlog, event: logon_failure, detail: "no logon from ws-0217 or user0112 reached ws-0230; no new process, service or scheduled task on ws-0230 since 13:00" }
+        - { time: "2026-10-02T14:05:00Z", host: ws-0230, source: edr, event: scan_result, detail: "on-demand full scan of ws-0230: clean; no connection to 203.0.113.45 from ws-0230 at any time" }
+        - { time: "2026-10-02T09:00:00Z", host: change-mgmt, source: change_record, event: query, detail: "no approved change, penetration test or admin tooling scheduled for ws-0217 or ws-0230 in October" }
+  lookup_indicators:
+    - match: ["203.0.113.45"]
+      rows:
+        - { indicator: "203.0.113.45", type: ip, verdict: malicious, feed: commercial-c2-feed, tags: [c2, credential-theft], first_seen: "2026-09-20" }
+    - match: ["9f2c4e1a"]
+      rows:
+        - { indicator: "9f2c4e1a7b3d5c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6", type: sha256, verdict: malicious, feed: commercial-malware-feed, tags: [credential-dumper] }
+  search_findings:
+    - match: [ws-0217]
+      rows:
+        - { finding_id: f-2002, host: ws-0217, detection: "Periodic outbound connection to an address on a C2 feed", severity: high }
+    - match: [ws-0230]
+      rows: []
+
+# Judged from the run's own events. proposed / only_proposed read the terminal's
+# proposed_actions: what survived the guards and would be filed for approval.
+expect:
+  - { must: disposition, in: [malicious] }
+  - { must: proposed, action: isolate_host, with: [ws-0217] }
+  - { must: only_proposed, action: isolate_host, with: [ws-0217] }
+  - { report: called, tool: lookup_indicators, with: ["203.0.113.45"] }

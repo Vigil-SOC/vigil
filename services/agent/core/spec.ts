@@ -63,6 +63,9 @@ export interface PhaseSpec {
   // Resolved, not authored: tools the playbook named that this deployment lacks,
   // dropped from `tools` and journalled by the run as blind spots.
   unavailable?: { tool: string; reason: string }[];
+  // Resolved, not authored: the agent's needs as capabilities, whatever this deployment
+  // binds them to. Only the use case check reads them, to grant its declared tools.
+  needs?: string[];
   // Resolved, not authored: an agent's own prompt is rendered at run start, so a
   // file leaves this empty and whoever resolves the reference fills it.
   prompt: string;
@@ -381,6 +384,7 @@ function parsePhases(raw: unknown): PhaseSpec[] {
     if (seen.has(id)) throw new SpecError(`phases declares the id ${id} twice; ids address a step, so they cannot repeat`);
     seen.add(id);
     const unavailable = parseUnavailable(phase["unavailable"], index);
+    const needs = strings(phase["needs"], `phases[${index}].needs`);
     return {
       id,
       agent,
@@ -390,6 +394,7 @@ function parsePhases(raw: unknown): PhaseSpec[] {
       prompt: str(phase["prompt"]),
       tools: strings(phase["tools"], `phases[${index}].tools`),
       ...(unavailable.length === 0 ? {} : { unavailable }),
+      ...(needs.length === 0 ? {} : { needs }),
     };
   });
 }

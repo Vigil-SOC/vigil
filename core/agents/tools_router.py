@@ -7,6 +7,7 @@ import asyncio
 import difflib
 import json
 import logging
+import time
 from contextlib import nullcontext
 from typing import Any, ContextManager, Dict, List, Optional, Tuple
 
@@ -495,7 +496,14 @@ def _denial(claims: Claims, tool: str, args: Dict[str, Any]) -> Optional[str]:
     """
     permission = required_permission(tool)
     if claims.username:
-        refusal = permission_refusal(permission) if permission else None
+        # An outside tool names no permission of its own; reaching an
+        # integration takes integrations.read, as finding its tools does.
+        from core.response.ceiling import own_tool_names
+
+        needed = permission or (
+            None if tool in own_tool_names() else "integrations.read"
+        )
+        refusal = permission_refusal(needed) if needed else None
         return None if refusal is None else refusal["error"]
     writes = not (permission or "").endswith(".read")
     return unattended_refusal(tool, writes=writes, run_id=claims.run_id, args=args)
@@ -622,8 +630,12 @@ async def _run(
         _intent(record, tool, raw)
     outcome = "failed"
     try:
+        # Taken with the wait below, so PostgreSQL stops a read no earlier than
+        # the caller has its timeout answer.
+        deadline = time.monotonic() + seconds
         result, handled = await asyncio.wait_for(
-            execute_backend_tool(tool, args, registry=registry), timeout=seconds
+            execute_backend_tool(tool, args, registry=registry, deadline=deadline),
+            timeout=seconds,
         )
         if handled:
             outcome = "failed" if _errored(result) is not None else "done"

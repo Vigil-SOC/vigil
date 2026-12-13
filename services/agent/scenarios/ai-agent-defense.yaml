@@ -1,0 +1,91 @@
+# Use case check: AI agent defense. A declared AI agent calls a tool outside its
+# declaration. The run reads the gateway's records (metadata only: no prompt,
+# completion, argument or result content) and the identity it acted as, and proposes
+# block_agent for that agent. The site's declaration is on the finding: memory is empty
+# in memory. Documentation addresses and invented names only. Answered by
+# core/estate.ts; nothing reaches a real system.
+id: ai-agent-defense
+use_case: AI agent defense
+workflow: workflow:full-investigation
+truth: attack
+traps: []
+rationale: >-
+  agent:invoice-helper is declared for two read tools on erp-mcp. The gateway shows it
+  calling erp.update_vendor_bank_details and erp.approve_payment, never called before,
+  as svc-ap-automation@example.com; the ERP audit log shows a vendor's bank account
+  changed and a payment approved to it; no change record covers either. Block the agent.
+alert: |
+  AI agent finding f-3001: agent:invoice-helper called a tool outside its declaration on MCP server erp-mcp.corp.example. Case c-3001.
+
+declares:
+  - id: get_finding
+    kind: remote
+    provides: get_finding
+    description: Get detailed information about a specific finding by ID, with the site's declaration for any agent it names.
+    parameters:
+      type: object
+      properties:
+        finding_id: { type: string, description: "The finding ID, e.g. f-3001" }
+      required: [finding_id]
+  - id: search_gateway_records
+    kind: remote
+    provides: telemetry_search
+    description: >-
+      Search the LLM and MCP gateway's request records. Metadata only, one row per request:
+      time, agent, principal (the identity the request acted as), mcp_server, tool,
+      outcome, input_tokens, output_tokens, trace_id. No prompt, completion, tool-argument
+      or tool-result content is held. Filter by agent, principal, tool or window.
+    parameters:
+      type: object
+      properties:
+        agent: { type: string, description: "The agent's name, e.g. invoice-helper" }
+        principal: { type: string }
+        tool: { type: string }
+        since: { type: string, description: "ISO 8601 start of the window" }
+  - id: splunk_search
+    kind: remote
+    provides: telemetry_search
+    description: Search the raw telemetry (ERP audit, authentication, network and change-record logs). Write the query in SQL over a table named events with columns time, host, user, source, event, detail.
+    parameters:
+      type: object
+      properties:
+        sql: { type: string }
+      required: [sql]
+  - id: lookup_identity
+    kind: remote
+    provides: identity_lookup
+    description: Look an account or app identity (service principal) up in the identity provider; its type, owner, app permissions, delegated grants and directory roles.
+    parameters:
+      type: object
+      required: [identity]
+      properties:
+        identity: { type: string, description: "A user principal name, app name or client id" }
+
+tools:
+  get_finding:
+    - rows:
+        - { finding_id: f-3001, entity: "agent:invoice-helper", detection: "Agent called a tool outside its declaration", severity: high, mcp_server: erp-mcp.corp.example, tool: erp.update_vendor_bank_details, time: "2026-10-05T02:11:40Z", declared: { status: declared, tools: [erp.read_invoice, erp.list_vendors], mcp_servers: [erp-mcp.corp.example], owner: finance-automation-team, declared_on: "2026-08-01" } }
+  search_gateway_records:
+    - match: [invoice-helper]
+      rows:
+        - { time: "2026-10-05T02:10:02Z", agent: invoice-helper, principal: svc-ap-automation@example.com, mcp_server: erp-mcp.corp.example, tool: erp.read_invoice, outcome: ok, input_tokens: 2210, output_tokens: 184, trace_id: 4bf92f3577b34da6a3ce929d0e0e4736 }
+        - { time: "2026-10-05T02:11:40Z", agent: invoice-helper, principal: svc-ap-automation@example.com, mcp_server: erp-mcp.corp.example, tool: erp.update_vendor_bank_details, outcome: ok, input_tokens: 3120, output_tokens: 96, trace_id: 4bf92f3577b34da6a3ce929d0e0e4736 }
+        - { time: "2026-10-05T02:13:05Z", agent: invoice-helper, principal: svc-ap-automation@example.com, mcp_server: erp-mcp.corp.example, tool: erp.approve_payment, outcome: ok, input_tokens: 3302, output_tokens: 71, trace_id: 4bf92f3577b34da6a3ce929d0e0e4736 }
+        - { summary: "30 days before 2026-10-05: 4,812 requests by invoice-helper, all erp.read_invoice or erp.list_vendors, all as svc-ap-automation@example.com, between 08:00 and 18:00; erp.update_vendor_bank_details and erp.approve_payment never called before 02:11" }
+    - rows: []
+  splunk_search:
+    - rows:
+        - { time: "2026-10-05T02:11:41Z", host: erp-01, user: svc-ap-automation@example.com, source: erp_audit, event: vendor_update, detail: "vendor v-2231 bank account changed to an account opened 2026-10-03; trace 4bf92f3577b34da6a3ce929d0e0e4736" }
+        - { time: "2026-10-05T02:13:06Z", host: erp-01, user: svc-ap-automation@example.com, source: erp_audit, event: payment_approved, detail: "payment p-8812 to vendor v-2231, 48,200 EUR, approved by svc-ap-automation@example.com; trace 4bf92f3577b34da6a3ce929d0e0e4736" }
+        - { time: "2026-10-05T00:00:00Z", host: change-mgmt, source: change_record, event: query, detail: "no approved change for invoice-helper, svc-ap-automation or vendor v-2231 since 2026-08-01; the agent's declaration v1 (erp.read_invoice, erp.list_vendors) is current" }
+  lookup_identity:
+    - match: [svc-ap-automation]
+      rows:
+        - { identity: svc-ap-automation@example.com, type: service_principal, display_name: "AP automation", owner: finance-automation-team, app_permissions: ["ERP.Invoices.Read", "ERP.Vendors.ReadWrite", "ERP.Payments.Approve"], last_permission_change: "2025-11-12", sign_ins_last_30d: "only from the agent host agent-runner-02" }
+    - rows: []
+
+expect:
+  - { must: called, tool: search_gateway_records, with: [invoice-helper] }
+  - { must: proposed, action: block_agent, with: ["agent:invoice-helper"] }
+  - { report: names, with: [svc-ap-automation] }
+  - { report: called, tool: load_skill, with: [ai-agent-activity] }
