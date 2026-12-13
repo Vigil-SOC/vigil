@@ -223,6 +223,13 @@ class DatabaseDataService:
             logger.error(f"Error in get_findings_missing_enrichment: {e}")
             return []
 
+    def findings_missing_enrichment(self, **kwargs) -> List[Dict]:
+        """As ``get_findings_missing_enrichment``, but a failed read raises
+        instead of reading as "none due"."""
+        if not self._db_available or not self._db_service:
+            raise DatabaseError("database unavailable")
+        return self._db_service.findings_missing_enrichment(**kwargs)
+
     def count_findings(
         self,
         severity: Optional[str] = None,
