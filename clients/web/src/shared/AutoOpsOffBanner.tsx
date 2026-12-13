@@ -75,7 +75,7 @@ function ParkedBanner({ status }: { status: OrchestratorStatus }) {
           calculation="A count of each, and the time since the oldest one's last activity."
         />
       </span>
-      <Link className="btn primary no-underline" to="/cases">Open cases →</Link>
+      <Link className="btn primary no-underline" to="/cases?needs_you=1">Open cases →</Link>
     </div>
   )
 }

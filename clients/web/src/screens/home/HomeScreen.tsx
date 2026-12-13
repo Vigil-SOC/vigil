@@ -727,11 +727,14 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   // Get more is a status board: every step not hidden with Not now, done ones included
   const boardSteps = (setup?.steps ?? []).filter((step) => !hidden.includes(step.id))
   const firstOpenId = boardSteps.find((step) => !step.done && !OPTIONAL_STEPS.includes(step.id))?.id
+  // optional steps carry no number, so the board's numbers are the steps the chip counts
+  const boardNo = new Map(boardSteps.filter((step) => !OPTIONAL_STEPS.includes(step.id)).map((step, i) => [step.id, i + 1]))
   const noAlerts = setup !== null && setup.alerts_exist === 0
-  // optional steps (the survey) are listed but never counted toward "N of M done"
-  const counted = (setup?.steps ?? []).filter((step) => !OPTIONAL_STEPS.includes(step.id))
-  const doneCount = counted.filter((step) => step.done).length
-  const stepCount = counted.length
+  // "N of M done" leaves out what the chip leaves out: optional steps and open steps hidden with Not now
+  const doneCount = (setup?.steps ?? []).filter((step) => step.done && !OPTIONAL_STEPS.includes(step.id)).length
+  const stepCount = doneCount + openSteps.length
+  const stepTag = (step: { id: string; done: boolean }) =>
+    OPTIONAL_STEPS.includes(step.id) ? 'Optional' : !step.done && hidden.includes(step.id) ? 'Not now' : null
   // open steps first, then done ones, each in served order; the first open step is "next"
   const checklist = [
     ...(setup?.steps ?? []).filter((step) => !step.done),
@@ -891,6 +894,154 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
           </div>
         )}
         {error && <p role="alert">{error}</p>}
+        <section aria-label="Needs your attention">
+          {sectionHead(
+            'Needs your attention',
+            noAlerts || shownCount === null
+              ? null
+              : `${shownCount} open · oldest first${moreWaiting > 0 ? ` · showing ${VISIBLE}` : ''}`,
+            <InfoTip label="How Needs your attention is calculated" align="start" {...NEEDS_TIP} />,
+            <Link to="/cases">Cases →</Link>,
+          )}
+          {noAlerts && setup && (
+            <>
+          {setupError && <p role="alert">{setupError}</p>}
+          <div className="home-first-grid">
+            <div className="home-ready" id={HOME_SETUP_ID}>
+              <div className="home-ready-head">
+                <div>
+                  <h2>Get Vigil ready</h2>
+                  <p>Tick steps off as you go.</p>
+                </div>
+                <div className="home-head-actions">
+                  {/* the checklist keeps rendering (ON-P2); hiding only drops the chip and menu count */}
+                  {anyHidden ? showHiddenButton : openSteps.length > 0 && hideSetupButton}
+                  <span className="home-ready-count" aria-live="polite">
+                    {doneCount} of {stepCount} done
+                  </span>
+                </div>
+              </div>
+              <div className="home-bar" aria-hidden="true">
+                <span
+                  className={doneCount === stepCount ? 'done' : undefined}
+                  style={{ width: `${stepCount ? (doneCount / stepCount) * 100 : 0}%` }}
+                />
+              </div>
+              <ul className="home-checks" aria-label="Setup steps">
+                {checklist.map((step) => {
+                  const next = step.id === nextStepId
+                  return (
+                    <li key={step.id} className={`home-check${step.done ? ' done' : ''}${next ? ' next' : ''}`}>
+                      <span className="home-tick" aria-hidden="true">
+                        {step.done && <Icon name="check" size={13} />}
+                      </span>
+                      <div>
+                        <h3>
+                          {step.title}
+                          {step.done && <span className="sr-only"> (done)</span>}
+                          {stepTag(step) && <span className="home-step-tag">{stepTag(step)}</span>}
+                        </h3>
+                        <p>{step.state_line}</p>
+                        {step.id === 'deployment_survey' && setup?.deployment_survey && (
+                          <SurveyCommands help={setup.deployment_survey} />
+                        )}
+                      </div>
+                      <Link className={next ? 'btn primary' : 'btn'} to={step.href}>
+                        {step.done ? 'Edit' : (STEP_ACTION[step.id] ?? 'Open')}
+                      </Link>
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+            <div className="home-first-side">
+              <div className="home-empty">
+                <span className="home-empty-icon" aria-hidden="true">
+                  <Icon name="link" size={20} />
+                </span>
+                <h3>No alerts yet</h3>
+                <p>
+                  Connect a SIEM, EDR or the LogLM pipeline and alerts start arriving within minutes. Decisions
+                  that need you will show up here.
+                </p>
+                <Link className="btn primary" to="/settings?section=data">
+                  <Icon name="plus" size={13} />
+                  Connect data
+                </Link>
+              </div>
+              <div className="home-notready">
+                <h3>Not ready to connect yet?</h3>
+                <p>
+                  Load a day of demo data from a sample estate, or send a few sample alerts and watch Vigil triage
+                  them. Both are labelled and can be cleared in one click.
+                </p>
+                <div className="home-notready-actions">
+                  {!setup.demo_enabled && (
+                    <button type="button" className="btn" disabled={demoBusy} onClick={() => void exploreDemo()}>
+                      <Icon name="play" size={13} />
+                      Explore with demo data
+                    </button>
+                  )}
+                  {!setup.demo_enabled && (
+                    <button type="button" className="btn" disabled={demoBusy} onClick={() => void sendSamples()}>
+                      <Icon name="plus" size={13} />
+                      Send sample alerts
+                    </button>
+                  )}
+                  {startTour && (
+                    <button type="button" className="btn ghost" onClick={startTour}>
+                      Take the tour
+                    </button>
+                  )}
+                </div>
+                {demoMessage && <p className="home-meta">{demoMessage}</p>}
+              </div>
+            </div>
+          </div>
+            </>
+          )}
+          {boardClear && (
+            <div className="home-clear">
+              <p>Nothing waits on you. The fleet runs inside its limits; anything irreversible waits for a person.</p>
+            </div>
+          )}
+          {visible.length > 0 && (
+            <div className="home-cards">
+              {visible.map((item) => (
+                <DecisionCard
+                  key={item.source_id}
+                  item={item}
+                  busy={busy !== null}
+                  onApprove={approve}
+                  onReject={fused.reject}
+                  onOpenCase={openCase}
+                  onCloseCase={canClose && closesOnCase(item, items) ? setClosing : undefined}
+                />
+              ))}
+              {moreWaiting > 0 && (
+                <aside className="home-more" aria-label="More waiting">
+                  <h3>+{moreWaiting} more waiting</h3>
+                  <ul>
+                    {(Object.keys(KIND_LABEL) as NeedsYouItem['kind'][]).map((kind) => {
+                      const n = rest.filter((it) => it.kind === kind).length
+                      return (
+                        n > 0 && (
+                          <li key={kind}>
+                            <span>{KIND_LABEL[kind]}</span>
+                            <b>{n}</b>
+                          </li>
+                        )
+                      )
+                    })}
+                  </ul>
+                  <button type="button" className="home-btn primary" onClick={() => setShowAll(true)}>
+                    Show all
+                  </button>
+                </aside>
+              )}
+            </div>
+          )}
+        </section>
         {(production !== null || productionError !== null) && (
           <section aria-label="Production start">
             {productionError && <p role="alert">{productionError}</p>}
@@ -1105,17 +1256,18 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
             {setupError && <p role="alert">{setupError}</p>}
             {boardSteps.length > 0 ? (
               <ul className="home-steps" style={{ '--steps': boardSteps.length } as CSSProperties}>
-                {boardSteps.map((step, index) => (
+                {boardSteps.map((step) => (
                   <li key={step.id} className="home-step">
                     <span
-                      className={`home-step-no${step.done ? ' done' : step.id === firstOpenId ? ' first' : ''}`}
+                      className={`home-step-no${step.done ? ' done' : step.id === firstOpenId ? ' first' : boardNo.has(step.id) ? '' : ' optional'}`}
                       aria-hidden="true"
                     >
-                      {step.done ? <Icon name="check" size={13} /> : index + 1}
+                      {step.done ? <Icon name="check" size={13} /> : boardNo.get(step.id)}
                     </span>
                     <h3>
                       {step.title}
                       {step.done && <span className="sr-only"> (done)</span>}
+                      {stepTag(step) && <span className="home-step-tag">{stepTag(step)}</span>}
                     </h3>
                     <p title={step.state_line}>{step.state_line}</p>
                     {step.id === 'deployment_survey' && setup?.deployment_survey && (
@@ -1142,153 +1294,6 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
             )}
           </section>
         )}
-        <section aria-label="Needs your attention">
-          {sectionHead(
-            'Needs your attention',
-            noAlerts || shownCount === null
-              ? null
-              : `${shownCount} open · oldest first${moreWaiting > 0 ? ` · showing ${VISIBLE}` : ''}`,
-            <InfoTip label="How Needs your attention is calculated" align="start" {...NEEDS_TIP} />,
-            <Link to="/cases">Cases →</Link>,
-          )}
-          {noAlerts && setup && (
-            <>
-          {setupError && <p role="alert">{setupError}</p>}
-          <div className="home-first-grid">
-            <div className="home-ready" id={HOME_SETUP_ID}>
-              <div className="home-ready-head">
-                <div>
-                  <h2>Get Vigil ready</h2>
-                  <p>Tick steps off as you go.</p>
-                </div>
-                <div className="home-head-actions">
-                  {/* the checklist keeps rendering (ON-P2); hiding only drops the chip and menu count */}
-                  {anyHidden ? showHiddenButton : openSteps.length > 0 && hideSetupButton}
-                  <span className="home-ready-count" aria-live="polite">
-                    {doneCount} of {stepCount} done
-                  </span>
-                </div>
-              </div>
-              <div className="home-bar" aria-hidden="true">
-                <span
-                  className={doneCount === stepCount ? 'done' : undefined}
-                  style={{ width: `${stepCount ? (doneCount / stepCount) * 100 : 0}%` }}
-                />
-              </div>
-              <ul className="home-checks" aria-label="Setup steps">
-                {checklist.map((step) => {
-                  const next = step.id === nextStepId
-                  return (
-                    <li key={step.id} className={`home-check${step.done ? ' done' : ''}${next ? ' next' : ''}`}>
-                      <span className="home-tick" aria-hidden="true">
-                        {step.done && <Icon name="check" size={13} />}
-                      </span>
-                      <div>
-                        <h3>
-                          {step.title}
-                          {step.done && <span className="sr-only"> (done)</span>}
-                        </h3>
-                        <p>{step.state_line}</p>
-                        {step.id === 'deployment_survey' && setup?.deployment_survey && (
-                          <SurveyCommands help={setup.deployment_survey} />
-                        )}
-                      </div>
-                      <Link className={next ? 'btn primary' : 'btn'} to={step.href}>
-                        {step.done ? 'Edit' : (STEP_ACTION[step.id] ?? 'Open')}
-                      </Link>
-                    </li>
-                  )
-                })}
-              </ul>
-            </div>
-            <div className="home-first-side">
-              <div className="home-empty">
-                <span className="home-empty-icon" aria-hidden="true">
-                  <Icon name="link" size={20} />
-                </span>
-                <h3>No alerts yet</h3>
-                <p>
-                  Connect a SIEM, EDR or the LogLM pipeline and alerts start arriving within minutes. Decisions
-                  that need you will show up here.
-                </p>
-                <Link className="btn primary" to="/settings?section=data">
-                  <Icon name="plus" size={13} />
-                  Connect data
-                </Link>
-              </div>
-              <div className="home-notready">
-                <h3>Not ready to connect yet?</h3>
-                <p>
-                  Load a day of demo data from a sample estate, or send a few sample alerts and watch Vigil triage
-                  them. Both are labelled and can be cleared in one click.
-                </p>
-                <div className="home-notready-actions">
-                  {!setup.demo_enabled && (
-                    <button type="button" className="btn" disabled={demoBusy} onClick={() => void exploreDemo()}>
-                      <Icon name="play" size={13} />
-                      Explore with demo data
-                    </button>
-                  )}
-                  {!setup.demo_enabled && (
-                    <button type="button" className="btn" disabled={demoBusy} onClick={() => void sendSamples()}>
-                      <Icon name="plus" size={13} />
-                      Send sample alerts
-                    </button>
-                  )}
-                  {startTour && (
-                    <button type="button" className="btn ghost" onClick={startTour}>
-                      Take the tour
-                    </button>
-                  )}
-                </div>
-                {demoMessage && <p className="home-meta">{demoMessage}</p>}
-              </div>
-            </div>
-          </div>
-            </>
-          )}
-          {boardClear && (
-            <div className="home-clear">
-              <p>Nothing waits on you. The fleet runs inside its limits; anything irreversible waits for a person.</p>
-            </div>
-          )}
-          {visible.length > 0 && (
-            <div className="home-cards">
-              {visible.map((item) => (
-                <DecisionCard
-                  key={item.source_id}
-                  item={item}
-                  busy={busy !== null}
-                  onApprove={approve}
-                  onReject={fused.reject}
-                  onOpenCase={openCase}
-                  onCloseCase={canClose && closesOnCase(item, items) ? setClosing : undefined}
-                />
-              ))}
-              {moreWaiting > 0 && (
-                <aside className="home-more" aria-label="More waiting">
-                  <h3>+{moreWaiting} more waiting</h3>
-                  <ul>
-                    {(Object.keys(KIND_LABEL) as NeedsYouItem['kind'][]).map((kind) => {
-                      const n = rest.filter((it) => it.kind === kind).length
-                      return (
-                        n > 0 && (
-                          <li key={kind}>
-                            <span>{KIND_LABEL[kind]}</span>
-                            <b>{n}</b>
-                          </li>
-                        )
-                      )
-                    })}
-                  </ul>
-                  <button type="button" className="home-btn primary" onClick={() => setShowAll(true)}>
-                    Show all
-                  </button>
-                </aside>
-              )}
-            </div>
-          )}
-        </section>
       </div>
       <CloseCaseDialog open={closing !== null} id={closing ?? ''} onClose={() => setClosing(null)} onClosed={() => void load()} />
     </div>
