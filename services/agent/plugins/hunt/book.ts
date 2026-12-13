@@ -595,7 +595,7 @@ export class HuntBook {
     const hunt = this.hunt;
     const grant = grantOf(directive);
     if (grant.iterations <= 0 && grant.cost_usd <= 0 && grant.wall_ms <= 0) {
-      journalNote(this.ledger, `extend "${directive.text}" granted nothing readable; say "+5 iterations", "+$10" or "+30 minutes".`);
+      journalNote(this.ledger, `extend "${directive.text}" granted nothing readable; say "+5 turns", "+$10" or "+30 minutes".`);
       return;
     }
     const { hard_max_iterations, hard_max_calls, hard_max_cost_usd, hard_max_wall_ms } = this.termination;

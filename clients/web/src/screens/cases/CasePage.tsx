@@ -1042,7 +1042,7 @@ function WatchLink({ runId }: { runId: string | null }) {
   )
 }
 
-/** Now · step N: the latest move, who has it, with which tool, since when. */
+/** Now · step N (turn N for a hunt): the latest move, who has it, with which tool, since when. */
 function NowCard({ fold, phase, watch }: { fold: RunFold | null; phase: Phase; watch: ReactNode }) {
   const move = fold?.moves[0]
   const meta = fold ? [fold.worker, moveTool(fold, move), `since ${utcWhen(move?.at)?.concat(' UTC') ?? '—'}`].filter(Boolean).join(' · ') : ''
@@ -1050,7 +1050,7 @@ function NowCard({ fold, phase, watch }: { fold: RunFold | null; phase: Phase; w
     <section className="case-now" aria-label="Now">
       <div className="now-head">
         <span className="now-dot" aria-hidden="true" />
-        <b>{fold ? `Now · step ${Math.max(fold.kind === 'hunt' ? fold.iteration : fold.kind === 'lead' ? fold.iterations : 0, move?.iteration ?? 0)}` : 'Now'}</b>
+        <b>{fold ? `Now · ${fold.kind === 'hunt' ? 'turn' : 'step'} ${Math.max(fold.kind === 'hunt' ? fold.iteration : fold.kind === 'lead' ? fold.iterations : 0, move?.iteration ?? 0)}` : 'Now'}</b>
         {meta && <span className="now-meta">{meta}</span>}
       </div>
       <p className="clamp2" title={phase === 'ready' ? fold?.doing : undefined}>
