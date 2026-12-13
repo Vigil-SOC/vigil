@@ -11,7 +11,8 @@ import { SensorsTab } from './SensorsTab'
 import type { StatusRead } from './medicTypes'
 import { safeText } from './safeText'
 import { useStatus } from './useMedic'
-import { spanWord, stamp, uptimeWord } from './words'
+import { spanText } from '../../shared/duration'
+import { msSpan, stamp } from './words'
 import './medic.css'
 
 // UX-6: the word and level of each state, worst first; Off has no level
@@ -77,12 +78,12 @@ export default function MedicScreen() {
           />
         </div>
         {seen !== null && (
-          <p>Last seen {stamp(status.last_seen_at)} ({spanWord(Date.now() - seen)} ago){m && <> · heartbeat {stamp(m.heartbeat_at)}</>}</p>
+          <p>Last seen {stamp(status.last_seen_at)} ({msSpan(Date.now() - seen)} ago){m && <> · heartbeat {stamp(m.heartbeat_at)}</>}</p>
         )}
         {m && (
           <>
             <p>
-              Up {uptimeWord(m.uptime_s)} · {m.restarts_24h} restart{m.restarts_24h === 1 ? '' : 's'} in 24 h
+              Up {spanText(m.uptime_s)} · {m.restarts_24h} restart{m.restarts_24h === 1 ? '' : 's'} in 24 h
               {m.last_exit && ` (exit: ${safeText(m.last_exit.reason)})`}
             </p>
             <p>Store: {m.store.states.map(safeText).join(', ')} · {mb(m.store.bytes_used)} of {mb(m.store.cap_bytes)}</p>

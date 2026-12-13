@@ -6,7 +6,8 @@ import { EmptyState } from '../../shared/ui'
 import type { Incident, StatusRead } from './medicTypes'
 import { safeText, safeTitle } from './safeText'
 import { useIncidents, type IncidentFilters } from './useMedic'
-import { durationWord, ratingWord, spanWord, stamp, stateTone, stateWord } from './words'
+import { UtcTime } from '../../shared/UtcTime'
+import { durationWord, msSpan, ratingWord, stamp, stateTone, stateWord } from './words'
 import { IncidentPane } from './IncidentPane'
 import './medic.css'
 
@@ -114,7 +115,7 @@ export function IncidentsTab({ status, incidentId, open }: {
         </div>
       ),
     },
-    { key: 'opened', label: 'Opened', render: ({ inc }) => <span className="mdc-mono" title={safeTitle(inc.opened_at)}>{stamp(inc.opened_at)}</span> },
+    { key: 'opened', label: 'Opened (UTC)', render: ({ inc }) => <UtcTime className="mdc-mono" at={inc.opened_at} /> },
     { key: 'duration', label: 'Duration', className: 'col-low', render: ({ inc }) => <span className="mdc-mono">{durationWord(inc, now)}</span> },
     {
       key: 'rating', label: 'Rating', className: 'col-low',
@@ -131,7 +132,7 @@ export function IncidentsTab({ status, incidentId, open }: {
   const emptyBody = running && !filtered && watching
     ? `Medic is watching ${sensors(watching.reporting)}.${watching.cant_see > 0 ? ` It can't see ${sensors(watching.cant_see)}.` : ''}`
     : undefined
-  const staleMin = list.failedSince && list.lastGood ? spanWord(now - list.lastGood) : null
+  const staleMin = list.failedSince && list.lastGood ? msSpan(now - list.lastGood) : null
 
   // Medic is not answering and no list was ever read: nothing to keep
   if (!running && !list.page) {

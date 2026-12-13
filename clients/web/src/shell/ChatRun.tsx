@@ -8,7 +8,7 @@ import { Icon } from '../shared/icons'
 import { StopLine } from '../shared/StopLine'
 import { stopCauseOf } from '../shared/stopCause'
 import { caseLabel } from '../shared/caseLabel'
-import { utcClock } from '../shared/utc'
+import { UtcTime } from '../shared/UtcTime'
 import { HuntDetections } from '../screens/workflows/HuntDetections'
 import { OpenCheckpoint } from '../screens/workflows/huntParts'
 import {
@@ -63,12 +63,12 @@ export function CaseRunBlock({ caseId, refresh }: { caseId: string; refresh: num
       <RunBlock key={newest.run_id} runId={newest.run_id} caseId={caseId} folded={folded} onFold={() => setFolded(!folded)} />
       {!folded && older.length > 0 && (
         <div className="flex flex-col gap-1 min-w-0">
-          <Heading>Earlier runs on this case</Heading>
+          <Heading>Earlier runs on this case (UTC)</Heading>
           {older.map((r) => (
             <Link key={r.run_id} to={runHref(r.run_id)} className="flex items-baseline gap-2 min-w-0 text-[12px] text-[var(--tx1)] hover:text-[var(--tx0)]">
               <span className="truncate min-w-0">{r.workflow_name || r.workflow_id}</span>
               <span className="shrink-0 text-[var(--tx2)]">{statusWord(r.status)}</span>
-              {r.created_at && <span className="ml-auto shrink-0 font-mono text-[11px] text-[var(--tx3)]">{utcClock(r.created_at)}</span>}
+              {r.created_at && <UtcTime className="ml-auto shrink-0 font-mono text-[11px] text-[var(--tx3)]" at={r.created_at} />}
             </Link>
           ))}
         </div>

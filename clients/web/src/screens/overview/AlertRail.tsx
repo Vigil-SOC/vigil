@@ -2,7 +2,7 @@ import { useState, type KeyboardEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { Icon, type IconName } from '../../shared/icons'
 import { InfoTip } from '../../shared/InfoTip'
-import { clock } from './clock'
+import { UtcTime } from '../../shared/UtcTime'
 import { stateWord } from '../../shared/findingState'
 import { useSourceBadge } from '../../shared/useSourceBadge'
 import type { CountRange, OverviewFeedItem, OverviewPayload } from '../../services/api'
@@ -83,7 +83,7 @@ function Row({ item, onOpen, openCase }: { item: OverviewFeedItem; onOpen: (id: 
         <SevMark severity={item.severity} />
         <span className="ov-row-r">
           <AgentMark item={item} />
-          <time className="ov-time" title={item.created_at ?? undefined}>{clock(item.created_at)}</time>
+          <UtcTime className="ov-time" at={item.created_at} />
         </span>
       </div>
       <div className="ov-row-t" title={full}>{text}</div>
@@ -156,7 +156,7 @@ export default function AlertRail({ data, range, paused, onTogglePause, onOpen, 
             </button>
           </span>
         </div>
-        <p>{empty ? 'Alerts show here as they arrive, newest first' : `${arrived} ${rangeWhen(data.range)} · newest first · status is what triage did`}</p>
+        <p>{empty ? 'Alerts show here as they arrive, newest first' : `${arrived} ${rangeWhen(data.range)} · newest first · times in UTC · status is what triage did`}</p>
         {!empty && (
           <div className="ov-tabs" role="tablist" aria-label="Severity">
             {TABS.map((t) => (
