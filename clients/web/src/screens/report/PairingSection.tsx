@@ -1,5 +1,6 @@
 import { InfoTip } from '../../shared/InfoTip'
 import { figureOf, share, type Figure } from './ProductionFigures'
+import { spanText } from '../../shared/duration'
 import { reportStamp } from './stamp'
 
 type Ticket = { ticketId: string; title: string; text: string }
@@ -300,12 +301,6 @@ export function sinceLine(s: Since): string {
   return `No Parallel Run froze since the last Proof Report. The latest is the run of ${reportStamp(s.runStart)} to ${reportStamp(s.runEnd)}${shown}; it is not paired again.`
 }
 
-export function seconds(total: number): string {
-  if (total >= 3600) return `${Math.floor(total / 3600)} h ${Math.floor((total % 3600) / 60)} min`
-  if (total >= 60) return `${Math.floor(total / 60)} min`
-  return `${total} s`
-}
-
 export function PoolRow({ pool }: { pool: Pool }) {
   const f = pool.figure
   return (
@@ -317,8 +312,8 @@ export function PoolRow({ pool }: { pool: Pool }) {
       ) : (
         <p>
           {pool.label}: Vigil closed first on {share(f)}. {f.kind === 'estimated' ? 'Estimated' : 'Measured'}. Median close: Vigil{' '}
-          {pool.vigilMedian != null ? seconds(pool.vigilMedian) : 'not recorded'}, analysts{' '}
-          {pool.analystsMedian != null ? seconds(pool.analystsMedian) : 'not recorded'}, over {noun(pool.pairs, 'pair', 'pairs')}.
+          {pool.vigilMedian != null ? spanText(pool.vigilMedian) : 'not recorded'}, analysts{' '}
+          {pool.analystsMedian != null ? spanText(pool.analystsMedian) : 'not recorded'}, over {noun(pool.pairs, 'pair', 'pairs')}.
           {pool.ratio != null && <> The analysts took {pool.ratio}× as long, the median of each alert's two closes.</>}
         </p>
       )}
@@ -337,7 +332,7 @@ function TimeBlock({ time }: { time: Time }) {
       <div className="d1-rows">
         <div className="d1-row">
           <p>
-            The analysts' time to close: {analysts.median != null ? `median ${seconds(analysts.median)}` : 'none with a known time'}{' '}
+            The analysts' time to close: {analysts.median != null ? `median ${spanText(analysts.median)}` : 'none with a known time'}{' '}
             over {noun(analysts.n, 'alert', 'alerts')}. Measured.
           </p>
           <p className="d1-facts">{analysts.definition}</p>
@@ -351,7 +346,7 @@ function TimeBlock({ time }: { time: Time }) {
           <div className="d1-row">
             <p>
               The analysts' time to close, approximate: median{' '}
-              {analysts.approximate.median != null ? seconds(analysts.approximate.median) : 'not recorded'} over{' '}
+              {analysts.approximate.median != null ? spanText(analysts.approximate.median) : 'not recorded'} over{' '}
               {noun(analysts.approximate.n, 'alert', 'alerts')}. Close time approximate; in no ratio.
             </p>
             <p className="d1-facts">{analysts.approximate.definition}</p>
@@ -359,7 +354,7 @@ function TimeBlock({ time }: { time: Time }) {
         )}
         <div className="d1-row">
           <p>
-            Vigil's time to first verdict: {vigil.median != null ? `median ${seconds(vigil.median)}` : 'none recorded'} over{' '}
+            Vigil's time to first verdict: {vigil.median != null ? `median ${spanText(vigil.median)}` : 'none recorded'} over{' '}
             {noun(vigil.n, 'alert', 'alerts')}. Measured.
           </p>
           <p className="d1-facts">{vigil.definition}</p>
@@ -471,7 +466,7 @@ function RunBlock({ run }: { run: Run }) {
         Vigil stored {noun(run.alerts, 'alert', 'alerts')} from its sources in the window
         {verdicts.length > 0 ? `: ${verdicts.join(', ')}` : ''}.
         {run.firstVerdict.medianSeconds != null && (
-          <> Median time to first verdict {seconds(run.firstVerdict.medianSeconds)} over {run.firstVerdict.n}.</>
+          <> Median time to first verdict {spanText(run.firstVerdict.medianSeconds)} over {run.firstVerdict.n}.</>
         )}
         {run.inProgress ? ` Vigil's side to date; the cut-off is ${reportStamp(run.cutoff)}.` : ''}
       </p>

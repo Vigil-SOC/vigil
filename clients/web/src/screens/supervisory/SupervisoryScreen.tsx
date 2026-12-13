@@ -7,7 +7,7 @@ import { LevelBadge } from '../../shared/LevelBadge'
 import { MeterBar } from '../../shared/MeterBar'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { EmptyState } from '../../shared/ui'
-import { utcClock } from '../../shared/utc'
+import { UtcTime } from '../../shared/UtcTime'
 import { FailuresPanel, HistoryPanel, LearnsPanel, SettingsPanel } from './SidePanels'
 import { HeldCard, SuggestionCard } from './SuggestionCard'
 import type { FunctionEvidence, HistoryEntry, Suggestion, SupervisorStatus } from './supervisoryTypes'
@@ -32,9 +32,10 @@ const STATE_WORD: Record<SupervisorStatus['state'], [string, 'good' | 'fair' | n
 const PART_WORD: Record<string, string> = {
   review_threshold: 'review threshold check',
   investigation_limits: 'investigation limits check',
-  run_judge: 'model judge check',
+  model_check: 'model check',
   medic_hold: 'Medic read',
   follow_up: 'follow-up',
+  auto_model: 'automatic model changes',
 }
 
 /** "Failed: Medic read and model judge check" */
@@ -67,8 +68,8 @@ function StatusCard({ status, openMedic, refreshFailed, retry }: {
       </div>
       {status.last_check_at ? (
         <p>
-          Last check {utcClock(status.last_check_at)} ({ago(status.last_check_at)})
-          {status.next_check_at && <> · next {utcClock(status.next_check_at)}</>}
+          Last check <UtcTime at={status.last_check_at} utc /> ({ago(status.last_check_at)})
+          {status.next_check_at && <> · next <UtcTime at={status.next_check_at} utc /></>}
           {failed.length > 0 && <span className="spv-status-warn">{failedWords(failed)}</span>}
           {refreshFailed && <RefreshFailed retry={retry} />}
         </p>

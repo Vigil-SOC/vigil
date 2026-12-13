@@ -171,6 +171,8 @@ RECALL_RESULT_KEYS: Tuple[str, ...] = (
     "notes",
     "dropped",
     "ranking",
+    # Verdicts on other entities sharing a declared role and zone; see PEER_FIELDS.
+    "peers",
 )
 
 # On every row, not the envelope: one read returns rows from many
@@ -248,6 +250,18 @@ NOTE_FIELDS: Tuple[str, ...] = _PROVENANCE + (
 )
 
 WINDOW_FIELDS: Tuple[str, ...] = ("first_seen", "last_seen")
+
+# Peer history (#6037): verdicts on *other* entities matching the same declared
+# role and the same declared zone as a queried key. Advisory only -- no score,
+# hold, close or precedent reads it. `site` is one of SITE_CONDITIONS; with no
+# readable declared site there are no groups and no rows.
+PEER_FIELDS: Tuple[str, ...] = ("site", "groups", "verdicts", "withheld")
+SITE_CONDITIONS: Tuple[str, ...] = ("declared", "none", "unreadable")
+# A peer verdict is a verdict row (no burst) plus these: the subject keys that
+# made it a peer, the group, and how many same-outcome peer verdicts it stands for.
+PEER_VERDICT_FIELDS: Tuple[str, ...] = tuple(
+    f for f in VERDICT_FIELDS if f != "burst"
+) + ("peer_keys", "role", "zone", "count")
 
 # Per kind, and per reason: the reasons mean different things to a caller.
 # A total is the sum and is not restated. Notes are capped per key only, so their
@@ -332,12 +346,25 @@ RECALL_COLLAPSE = (
 # are outside it: a person wrote each one, and one entity's notes are few.
 RECALL_OVERALL_CAP = 100
 
+# Peer verdicts older than this, measured from the read's as_of, are not offered.
+RECALL_PEER_MAX_AGE_DAYS = 90
+# Per (role, zone) group: the newest peer verdict of each outcome, carrying the
+# count of that outcome's peer verdicts in the group. Outside both caps above.
+RECALL_PEER_PER_GROUP = "verdicts: newest per (role, zone, outcome), with its count"
+
 # Copied into the result rather than referenced, because a RunSpec records the
 # arch by name and not by version. Selection only: the order the rows were
 # *presented* in is a fold, so the harness's ranking may change without
 # invalidating a historical Ledger. Named `ranking` because #729 and #732 both
 # call it that.
-RANKING_KEYS: Tuple[str, ...] = ("order", "per_key_cap", "overall_cap", "collapse")
+RANKING_KEYS: Tuple[str, ...] = (
+    "order",
+    "per_key_cap",
+    "overall_cap",
+    "collapse",
+    "peer_max_age_days",
+    "peer_per_group",
+)
 
 UNKNOWN_CALLER = "unknown"
 
@@ -349,6 +376,8 @@ def recall_ranking() -> Dict[str, object]:
         "per_key_cap": RECALL_PER_KEY_CAP,
         "overall_cap": RECALL_OVERALL_CAP,
         "collapse": RECALL_COLLAPSE,
+        "peer_max_age_days": RECALL_PEER_MAX_AGE_DAYS,
+        "peer_per_group": RECALL_PEER_PER_GROUP,
     }
 
 

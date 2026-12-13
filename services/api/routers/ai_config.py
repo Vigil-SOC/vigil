@@ -6,8 +6,13 @@ Endpoints (registered under /api/ai):
   DELETE /config/{component}     — clear one assignment (falls back to chat_default)
   GET    /models                 — aggregated model list across active providers
   GET    /models/{model_id}/info — capability + pricing detail for one model
-  POST   /investigation-replay  — replay recent person-determined cases
-  GET    /investigation-replay  — the latest replay
+  POST   /model-comparisons                — replay person-determined cases on candidates
+  GET    /model-comparisons                — kept candidate results, newest first
+  GET    /model-comparisons/{id}           — one comparison and its candidates
+  POST   /model-comparisons/{id}/stop      — end a running comparison
+  GET    /model-comparisons/schedule       — the scheduled window and its last outcome
+  PUT    /model-comparisons/schedule       — set or clear the window (#6078)
+  GET    /model-record           — each model's evidence per function (#6060)
 """
 
 from __future__ import annotations
@@ -16,25 +21,44 @@ import logging
 from typing import Any, Dict, List, Optional
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from core.agents.custom_agent_service import request_via
 from core.auth.permissions import permission_gate
 from core.deps import provide_agent_http
+from core.intent import COMPARE_STORE, window_text
 from core.llm.providers.registry import (
     COMPONENTS,
-    FALLBACK_KEY,
     ModelInfo,
-    catalogue_of,
     get_registry,
     is_valid_component,
 )
-from core.llm.target import blank_model
-from core.reporting.investigation_replay import begin, drive, read
-from core.response.ceiling import investigation_model, judge_after_commit
+from core.model_assignment import (
+    AssignmentRefused,
+    ComponentAssignmentUpdate,
+    audit,
+    audited,
+    judge_on_commit,
+    write_assignment,
+)
+from core.reporting import scheduled_comparison
+from core.reporting.investigation_replay import (
+    Candidate,
+    InvestigationReplayResponse,
+    SideBySideResponse,
+    begin,
+    compare_results,
+    drive,
+    read_comparison,
+    read_results,
+    stop,
+)
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
-from core.storage.config_service import write_config_audit
-from core.storage.models import AIModelConfig, LLMProviderConfig, User
+from core.storage.config_service import get_config_service
+from core.storage.models import AIModelConfig, User
+from core.supervisory import model_record
+from core.supervisory.model_record import ModelRecord
 from services.api.middleware.auth import get_current_active_user
 
 logger = logging.getLogger(__name__)
@@ -65,12 +89,6 @@ class ComponentAssignmentResponse(BaseModel):
     updated_at: Optional[str] = None
 
 
-class ComponentAssignmentUpdate(BaseModel):
-    provider_id: str
-    model_id: str
-    settings: Dict[str, Any] = Field(default_factory=dict)
-
-
 class AIConfigResponse(BaseModel):
     components: List[str]
     assignments: Dict[str, ComponentAssignmentResponse]
@@ -91,88 +109,6 @@ class ModelInfoResponse(BaseModel):
 
 class ModelsListResponse(BaseModel):
     models: List[ModelInfoResponse]
-
-
-def _pair(row: Optional[AIModelConfig]) -> Optional[Dict[str, str]]:
-    """What the audit diffs: provider and model, plus the fallback when set."""
-    if row is None:
-        return None
-    pair = {"provider_id": row.provider_id, "model_id": row.model_id}
-    fallback = blank_model((row.settings or {}).get(FALLBACK_KEY))
-    if fallback:
-        pair[FALLBACK_KEY] = fallback
-    return pair
-
-
-def _settings_with_fallback(
-    payload: ComponentAssignmentUpdate, row: Optional[AIModelConfig]
-) -> Dict[str, Any]:
-    """The settings to store. A payload that omits the fallback keeps the stored
-    one (so a model-only PUT can't wipe it) unless the provider changed, which
-    would make it cross-provider. An explicit null or blank clears it."""
-    settings = dict(payload.settings)
-    if FALLBACK_KEY in settings:
-        fallback = blank_model(settings[FALLBACK_KEY])
-    elif row is not None and row.provider_id == payload.provider_id:
-        fallback = blank_model((row.settings or {}).get(FALLBACK_KEY))
-    else:
-        fallback = None
-    # Never cross-provider, even when the payload carries one.
-    if row is not None and row.provider_id != payload.provider_id:
-        fallback = None
-    # A model change can land on the stored fallback; that's no fallback at all.
-    if fallback == payload.model_id and FALLBACK_KEY not in payload.settings:
-        fallback = None
-    settings.pop(FALLBACK_KEY, None)
-    if fallback:
-        if fallback == payload.model_id:
-            raise HTTPException(
-                status_code=400, detail="fallback must differ from the model"
-            )
-        known = catalogue_of(payload.provider_id)
-        if known and fallback not in known:
-            raise HTTPException(
-                status_code=400,
-                detail=f"provider {payload.provider_id} cannot serve {fallback}",
-            )
-        settings[FALLBACK_KEY] = fallback
-    return settings
-
-
-def _audit(
-    db: Any,
-    component: str,
-    action: str,
-    before: Optional[Dict[str, str]],
-    after: Optional[Dict[str, str]],
-    actor: str,
-) -> None:
-    """One audit entry on the request's session, so it commits or rolls back
-    with the change (ConfigService.record_audit opens its own session)."""
-    write_config_audit(
-        db,
-        config_type="ai_model",
-        config_key=component,
-        action=action,
-        old_value=before,
-        new_value=after,
-        changed_by=actor,
-    )
-
-
-# The rows the investigation model resolves through (it inherits chat_default).
-_INVESTIGATION_ROWS = ("investigation", "chat_default")
-
-
-def _judge_on_commit(db: Any, component: str) -> None:
-    """After the write commits, judge Act workflows if the investigation model
-    moved. Captures the model in force now; never fails the write."""
-    if component not in _INVESTIGATION_ROWS:
-        return
-    try:
-        judge_after_commit(db, investigation_model())
-    except Exception:  # noqa: BLE001
-        logger.exception("model change judgement not scheduled for %s", component)
 
 
 # ---------------------------------------------------------------------------
@@ -208,48 +144,10 @@ def set_component_assignment(
     db: UnitOfWorkSession,
     current_user: User = Depends(get_current_active_user),
 ):
-    if not is_valid_component(component):
-        raise HTTPException(status_code=400, detail=f"unknown component: {component}")
-
-    provider = db.get(LLMProviderConfig, payload.provider_id)
-    if provider is None:
-        raise HTTPException(
-            status_code=400,
-            detail=f"provider not found: {payload.provider_id}",
-        )
-    if not provider.is_active:
-        raise HTTPException(
-            status_code=400,
-            detail=f"provider {payload.provider_id} is not active",
-        )
-
-    _judge_on_commit(db, component)
-    actor = str(current_user.user_id)
-    row = db.get(AIModelConfig, component)
-    before = _pair(row)
-    settings = _settings_with_fallback(payload, row)
-    if row is None:
-        row = AIModelConfig(
-            component=component,
-            provider_id=payload.provider_id,
-            model_id=payload.model_id,
-            settings=settings,
-            updated_by=actor,
-        )
-        db.add(row)
-    else:
-        row.provider_id = payload.provider_id
-        row.model_id = payload.model_id
-        row.settings = settings
-        row.updated_by = actor
-    after = _pair(row)
-    if before != after:
-        _audit(db, component, "update" if before else "create", before, after, actor)
-    # Flush so server-side defaults (updated_at) land before we read them back;
-    # the request's unit of work owns the commit.
-    db.flush()
-    db.refresh(row)
-
+    try:
+        row = write_assignment(db, component, payload, str(current_user.user_id))
+    except AssignmentRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     return ComponentAssignmentResponse(
         component=row.component,
         provider_id=row.provider_id,
@@ -271,94 +169,158 @@ def clear_component_assignment(
     row = db.get(AIModelConfig, component)
     if row is None:
         return {"component": component, "cleared": False}
-    _judge_on_commit(db, component)
-    _audit(db, component, "delete", _pair(row), None, str(current_user.user_id))
+    judge_on_commit(db, component)
+    audit(db, component, "delete", audited(row), None, str(current_user.user_id))
     db.delete(row)
     return {"component": component, "cleared": True}
 
 
 # ---------------------------------------------------------------------------
-# Investigation replay (#4389). Does not change the assignment.
+# Model comparison (#4389, #6058). Changes no assignment and no autonomy.
 # ---------------------------------------------------------------------------
 
 
-class InvestigationReplayStart(BaseModel):
+class ComparisonCandidate(BaseModel):
     provider_id: str
     model_id: str
+    # Absent runs with no effort, never the recorded run's.
+    effort: Optional[str] = None
+    baseline: bool = False
 
 
-class FalseCloseRow(BaseModel):
-    case_id: str
-    closure_category: str
-    disposition: str
-    evidence_opened: Optional[bool] = None
+class ComparisonStart(BaseModel):
+    # Only investigation has person-determined ground truth to replay.
+    component: str = Field(default="investigation", pattern="^investigation$")
+    candidates: List[ComparisonCandidate] = Field(min_length=1)
 
 
-class WorkflowReplayTally(BaseModel):
-    total: int
-    replayed: int
-    skipped: int
-    false_closes: int
-    false_close_rate: Optional[float] = None
-    false_close_wilson_low: Optional[float] = None
-    false_close_wilson_high: Optional[float] = None
-    agreed: int
-    disagreed: int
-    abstained: int
-    agreement_rate: Optional[float] = None
-    agreement_wilson_low: Optional[float] = None
-    agreement_wilson_high: Optional[float] = None
-
-
-class InvestigationReplayResponse(BaseModel):
-    status: str
-    reason: Optional[str] = None
-    provider_id: str
-    model_id: str
+class ModelComparisonResponse(BaseModel):
+    comparison_id: str
     started_by: str
     started_at: str
-    total: int
-    replayed: int
-    skipped: int
-    false_closes: int
-    false_close_rate: Optional[float] = None
-    false_close_wilson_low: Optional[float] = None
-    false_close_wilson_high: Optional[float] = None
-    agreed: int
-    disagreed: int
-    abstained: int
-    agreement_rate: Optional[float] = None
-    agreement_wilson_low: Optional[float] = None
-    agreement_wilson_high: Optional[float] = None
-    cost_usd: float
-    false_close: List[FalseCloseRow]
-    by_workflow: Dict[str, WorkflowReplayTally] = {}
+    running: bool
+    candidates: List[InvestigationReplayResponse]
+
+
+class ModelComparisonResults(BaseModel):
+    results: List[InvestigationReplayResponse]
 
 
 @router.post(
-    "/investigation-replay",
-    response_model=InvestigationReplayResponse,
+    "/model-comparisons",
+    response_model=ModelComparisonResponse,
     dependencies=_SETTINGS_WRITE,
 )
-def start_investigation_replay(
-    payload: InvestigationReplayStart,
+def start_model_comparison(
+    payload: ComparisonStart,
     background: BackgroundTasks,
     db: UnitOfWorkSession,
     current_user: User = Depends(get_current_active_user),
     agent_http: httpx.AsyncClient = Depends(provide_agent_http),
 ):
-    public, cases, provider_type, started_at = begin(
-        db, payload.provider_id, payload.model_id, str(current_user.user_id)
-    )
-    background.add_task(
-        drive, agent_http, cases, provider_type, payload.model_id, started_at
-    )
+    candidates = [Candidate(**c.model_dump()) for c in payload.candidates]
+    public, cases, planned = begin(db, candidates, str(current_user.user_id))
+    background.add_task(drive, agent_http, public["comparison_id"], cases, planned)
     return public
 
 
-@router.get("/investigation-replay", response_model=InvestigationReplayResponse)
-def get_investigation_replay(db: UnitOfWorkSession):
-    return read(db)
+@router.get("/model-comparisons", response_model=ModelComparisonResults)
+def list_model_comparison_results(
+    db: UnitOfWorkSession,
+    model_id: Optional[str] = None,
+    status: Optional[str] = None,
+    limit: int = Query(default=50, ge=1, le=200),
+):
+    return {"results": read_results(db, model_id, status, limit)}
+
+
+class LastWindow(BaseModel):
+    opened: Optional[str] = None
+    at: Optional[str] = None
+    # started, nothing_old or running
+    outcome: Optional[str] = None
+    comparison_id: Optional[str] = None
+
+
+class ComparisonSchedule(BaseModel):
+    # "HH:MM-HH:MM" UTC; "" is no window (off).
+    window: str = ""
+    last_started_at: Optional[str] = None
+    last_comparison_id: Optional[str] = None
+    last_window: Optional[LastWindow] = None
+
+
+class ComparisonScheduleUpdate(BaseModel):
+    window: str = Field(default="", max_length=32)
+
+
+# Declared before /{comparison_id} so "schedule" is not read as an id.
+@router.get("/model-comparisons/schedule", response_model=ComparisonSchedule)
+def get_comparison_schedule():
+    return scheduled_comparison.status()
+
+
+@router.put(
+    "/model-comparisons/schedule",
+    response_model=ComparisonSchedule,
+    dependencies=_SETTINGS_WRITE,
+)
+def set_comparison_schedule(
+    payload: ComparisonScheduleUpdate,
+    request: Request,
+    current_user: User = Depends(get_current_active_user),
+):
+    """Neither tighter nor looser: wider, narrower and none are the admin's choice."""
+    try:
+        window = window_text(payload.window)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if not get_config_service(str(current_user.user_id)).set_system_config(
+        key=COMPARE_STORE,
+        value={"window": window},
+        description="Scheduled model comparisons' daily UTC window",
+        config_type="model_comparison",
+        change_reason=f"compare.window={window or 'none'}",
+        via=request_via(request),
+    ):
+        raise HTTPException(status_code=500, detail="the window was not saved")
+    return scheduled_comparison.status()
+
+
+# Declared before /{comparison_id} so "side-by-side" is not read as an id.
+@router.get("/model-comparisons/side-by-side", response_model=SideBySideResponse)
+def compare_model_results(
+    db: UnitOfWorkSession,
+    ids: List[int] = Query(..., description="Two or more kept result ids"),
+):
+    return compare_results(db, ids)
+
+
+@router.get(
+    "/model-comparisons/{comparison_id}", response_model=ModelComparisonResponse
+)
+def get_model_comparison(comparison_id: str, db: UnitOfWorkSession):
+    return read_comparison(db, comparison_id)
+
+
+@router.post(
+    "/model-comparisons/{comparison_id}/stop",
+    response_model=ModelComparisonResponse,
+    dependencies=_SETTINGS_WRITE,
+)
+def stop_model_comparison(comparison_id: str, db: UnitOfWorkSession):
+    return stop(db, comparison_id)
+
+
+# ---------------------------------------------------------------------------
+# Model record (#6060). Reads only; works with the supervisory model off.
+# ---------------------------------------------------------------------------
+
+
+@router.get("/model-record", response_model=ModelRecord)
+async def get_model_record():
+    """Each model's evidence for investigation and triage, from reads that exist."""
+    return await model_record.public()
 
 
 # ---------------------------------------------------------------------------

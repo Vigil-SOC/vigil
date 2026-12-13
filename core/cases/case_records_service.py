@@ -46,6 +46,7 @@ from core.storage.models import (
     Finding,
     IntakeTrigger,
     Investigation,
+    InvestigationReplay,
     SketchMapping,
     WorkflowRun,
     WorkflowRunPhase,
@@ -607,6 +608,20 @@ def kill_live_case_investigations(
     return live
 
 
+def _clear_replayed_cases(session: Session, ids: set[str]) -> None:
+    """Drop purged cases from the kept comparison results' per-case lists. The
+    rows themselves are kept, and their counts stand."""
+    if not ids:
+        return
+    for row in session.query(InvestigationReplay).with_for_update():
+        cases = [e for e in row.cases or [] if e.get("case_id") not in ids]
+        closes = [e for e in row.false_close or [] if e.get("case_id") not in ids]
+        if len(cases) != len(row.cases or []):
+            row.cases = cases
+        if len(closes) != len(row.false_close or []):
+            row.false_close = closes
+
+
 def purge_all_cases(session: Session) -> PurgeResult:
     """Delete every case the caller may read and its derived records, killing
     live runs first.
@@ -645,6 +660,7 @@ def purge_all_cases(session: Session) -> PurgeResult:
             legacy = legacy.filter(CaseAuditLog.entity_id.in_(ids))
         legacy.delete(synchronize_session=False)
     session.query(Case).filter(Case.case_id.in_(ids)).delete(synchronize_session=False)
+    _clear_replayed_cases(session, set(ids))
     # One entry for the purge, with the count; not one per case.
     case_trail.append_case(
         session,

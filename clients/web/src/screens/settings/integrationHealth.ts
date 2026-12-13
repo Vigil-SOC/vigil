@@ -1,6 +1,6 @@
 import type { Level } from '../../shared/LevelBadge'
 import type { IntegrationMetadata } from '../../config/integrationSchema'
-import type { IntegrationHealthSource, IntegrationHealthState, SourceFacts } from '../../services/api'
+import type { IntegrationHealthSource, IntegrationHealthState, LoglmStatus, SourceFacts } from '../../services/api'
 import { getIntegrationForServer, isServerless, type Instances } from './integrationsData'
 
 /** `last_test` of GET /config/integrations: the result POST .../test stored. The wizard still shows it. */
@@ -41,6 +41,8 @@ export interface ServerRow {
   judgement: IntegrationHealthSource | null
   /** the one action that sets the server up, while it waits on one */
   setupAction?: string
+  /** LogLM's row: its switch is finding intake, and its sub-lines read this status (#6089) */
+  loglm?: LoglmStatus
 }
 
 interface HealthInput {
@@ -226,8 +228,77 @@ export function keepConnected(rows: ServerRow[], kept: Set<string>): ServerRow[]
   return rows.map((r) => (!r.connected && kept.has(r.name) ? { ...r, connected: true, word: 'Off' } : r))
 }
 
-/** The one definition of "Need attention": Poor. */
-export const needsAttention = (r: ServerRow) => r.level === 'poor'
+const DAY_MS = 86_400_000
+
+/** LogLM is shown once anything about it is set up or seen: a saved row (on or
+ *  off), its agent tools, or a LogLM finding in the last 30 days. */
+export function loglmSeen(s: LoglmStatus | null, now = Date.now()): boolean {
+  if (!s) return false
+  const last = s.receiving.last_at ? Date.parse(s.receiving.last_at) : NaN
+  return s.saved || s.mcp.configured || now - last < 30 * DAY_MS
+}
+
+/** "LogLM findings are being refused (3 so far)"; no count when the daemon could not be read. */
+export function loglmRefused(s: LoglmStatus): string {
+  const n = s.rejected_while_off
+  return `LogLM findings are being refused${n === null ? '' : ` (${n} so far)`}`
+}
+
+/** "last received 5 min ago · 12 this hour", or "nothing received yet". */
+export function loglmReceiving(s: LoglmStatus, now = Date.now()): string {
+  const { last_at, hour_count } = s.receiving
+  return last_at ? `last received ${relativeTime(last_at, now)} · ${hour_count} this hour` : 'nothing received yet'
+}
+
+/** The loglm server's row reads LogLM's status: Connected once seen, and its switch is intake. */
+export function withLoglm(rows: ServerRow[], s: LoglmStatus | null): ServerRow[] {
+  if (!s) return rows
+  return rows.map((r) => {
+    if (r.name !== 'loglm') return r
+    const off = !s.intake_enabled
+    return {
+      ...r,
+      loglm: s,
+      connected: r.connected || loglmSeen(s),
+      masterOn: !off,
+      masterMixed: false,
+      // no Remove: the server has no loglm descriptor to remove it by, and removing would switch intake on unseen
+      saved: false,
+      word: off ? 'Off' : s.receiving.hour_count ? 'Receiving' : '',
+      // the agent-tools fault only matters once they are set up; a Poor row keeps its reason
+      note: off ? `${loglmRefused(s)}.` : s.mcp.configured || r.level === 'poor' ? r.note : '',
+    }
+  })
+}
+
+/** Facts a source refused that Vigil reads: OpenCTI's newest intelligence and backlog. Its version is not needed. */
+const NEEDED_FACTS = new Set(['newest_intel', 'backlog'])
+
+/** Reasons for refused facts Vigil needs; none while the row is switched off (its facts are not shown then). */
+export function missingNeeded(r: ServerRow): string[] {
+  if (r.judgement?.state === 'switched_off') return []
+  return (r.judgement?.record?.facts?.missing ?? []).filter((m) => NEEDED_FACTS.has(m.fact)).map((m) => m.reason)
+}
+
+/** The one definition of "Need attention": Poor, or a refused fact Vigil needs. */
+export const needsAttention = (r: ServerRow) => r.level === 'poor' || missingNeeded(r).length > 0
+
+/** A row's note, with the reasons of refused facts Vigil needs: the banner's and the Note cell's text. */
+export function attentionNote(r: ServerRow): string {
+  const why = missingNeeded(r).map((m) => m.charAt(0).toUpperCase() + m.slice(1))
+  // a Poor row leads with its fault; otherwise the refused facts are what put it in Need attention
+  return (r.level === 'poor' ? [r.note, ...why] : [...why, r.note]).filter(Boolean).join(' — ')
+}
+
+export type TileState = 'attention' | 'healthy' | 'off' | 'unconfirmed'
+
+/** The one tile a connected row counts in, so the tiles add up to Connected. */
+export function tileState(r: ServerRow): TileState {
+  if (needsAttention(r)) return 'attention'
+  if (r.level === 'good') return 'healthy'
+  if (r.judgement?.state === 'switched_off' || r.word === 'Off') return 'off'
+  return 'unconfirmed'
+}
 
 /** The federation poll counts of the current hour, e.g. "40 returned · 10 stored · …"; null when none are current.
  * Each count keeps its label on one line, so the text wraps only between counts. */

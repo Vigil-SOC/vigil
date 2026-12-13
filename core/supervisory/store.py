@@ -32,10 +32,15 @@ EFFECTS = ("better", "worse", "same")
 RESUGGEST_AFTER = timedelta(days=30)
 LIVE = ("open", "held")
 HISTORY_LIMIT = 100
+# The history actor of a change Vigil made itself (core.supervisory.model_change).
+VIGIL = "Vigil"
 
-# Settings one click can change: the autonomy ceiling and the orchestrator settings.
+# Settings one click can change: the autonomy ceiling, the orchestrator settings,
+# and the investigation and triage models (which also need platform.write).
 APPLICABLE = frozenset(
     {
+        "model.investigation",
+        "model.triage",
         "act.reversible",
         "act.irreversible",
         "act.four_eyes",
@@ -133,7 +138,8 @@ def propose(
         _lock(session, key)
         if _held_back(session, key, from_value, to_value):
             return None
-        card = {k: card.get(k) for k in _CARD_FIELDS}
+        # The comparison results the card rests on stay with it, not on the page.
+        card = {k: card.get(k) for k in (*_CARD_FIELDS, "evidence_results")}
         if card.get("check") is None:
             card["check"] = _kept_check(session, key, from_value, to_value)
         if held_incident is None and medic_unread:
@@ -268,6 +274,22 @@ def record_check(
         # A new dict, so the JSONB column is written rather than mutated in place.
         row.card = {**(row.card or {}), "check": check}
         return row.suggestion_id
+
+
+def now_as(current: dict[str, dict[str, Any]], key: str, like: str) -> str | None:
+    """``key``'s value now, spelled as ``like`` is: on a model key, with the
+    effort in force when ``like`` is an effort card's value. None when unread."""
+    from core.model_assignment import split_effort, with_effort
+
+    now = current.get(key)
+    if now is None or not key.startswith("model.") or split_effort(like)[1] is None:
+        return None if now is None else now["value"]
+    effort = current.get("effort." + key.removeprefix("model."))
+    if effort is None:
+        return None
+    return with_effort(
+        now["value"], None if effort["value"] == "not set" else effort["value"]
+    )
 
 
 def same_value(a: str, b: str) -> bool:
@@ -423,10 +445,14 @@ def read(
             else {}
         )
         latest = _latest_per_suggestion(session, applied_ids)
+        whys = _whys(session, {h.suggestion_id for h in history if h.actor == VIGIL})
         return {
             "suggestions": [_suggestion(s, ctx) for s in live if s.state == "open"],
             "held": [_held(s) for s in live if s.state == "held"],
-            "history": [_entry(h, _undoable(h, states, latest, ctx)) for h in history],
+            "history": [
+                _entry(h, _undoable(h, states, latest, ctx), whys.get(h.suggestion_id))
+                for h in history
+            ],
         }
 
 
@@ -441,8 +467,8 @@ def can_undo(
     """Whether an apply that set ``key`` to ``applied_value`` can be put back to
     ``before`` now: the setting still has the applied value and the write path
     would take the old one."""
-    now = current.get(key)
-    if now is None or not same_value(now["value"], applied_value):
+    now = now_as(current, key, applied_value)
+    if now is None or not same_value(now, applied_value):
         return False
     ctx = _Ctx(current, applied, validate)
     return _write_refusal(key, applied_value, before, ctx) is None
@@ -548,8 +574,8 @@ def _undoable(
         return False
     if latest.get(h.suggestion_id) != h.id:
         return False
-    now = ctx.current.get(h.setting_key)
-    if now is None or not same_value(now["value"], h.to_value):
+    now = now_as(ctx.current, h.setting_key, h.to_value)
+    if now is None or not same_value(now, h.to_value):
         return False
     refused = _write_refusal(h.setting_key, h.to_value, h.from_value, ctx)
     return refused is None
@@ -593,10 +619,11 @@ def _apply_state(s: SupervisorySuggestion, ctx: _Ctx) -> dict[str, Any]:
     change = setting.get("change") or {}
     if not change.get("possible"):
         return {"possible": False, "reason": change.get("reason") or _NOT_APPLICABLE}
-    if not same_value(setting["value"], s.from_value):
+    now = now_as(ctx.current, s.setting_key, s.from_value)
+    if now is None or not same_value(now, s.from_value):
         return {
             "possible": False,
-            "reason": f"The setting is {setting['value']} now, not {s.from_value}",
+            "reason": f"The setting is {now or setting['value']} now, not {s.from_value}",
         }
     refused = _write_refusal(s.setting_key, s.from_value, s.to_value, ctx)
     return {"possible": False, "reason": refused} if refused else {"possible": True}
@@ -611,6 +638,11 @@ def _write_refusal(key: str, from_value: str, to_value: str, ctx: _Ctx) -> str |
     orchestrator write sends every managed investigate.* key, another of those
     keys already wider than declared.
     """
+    row = ctx.current.get(key) or {}
+    change = row.get("change") or {}
+    # A model write needs platform.write either way, so an undo is refused too.
+    if key.startswith("model.") and not change.get("possible"):
+        return change.get("reason") or _NOT_APPLICABLE
     if ctx.validate is not None:
         refused = ctx.validate(key, to_value)
         if refused:
@@ -618,8 +650,7 @@ def _write_refusal(key: str, from_value: str, to_value: str, ctx: _Ctx) -> str |
     refused = _past_declared(key, to_value, ctx.applied)
     if refused:
         return refused
-    row = ctx.current.get(key) or {}
-    reason = (row.get("change") or {}).get("reason")
+    reason = change.get("reason")
     # The ceiling write refuses while the ceiling can't be read, and any raise
     # of an act flag while the environment forces them off.
     if key.startswith("act.") and reason == CEILING_UNREAD:
@@ -686,7 +717,21 @@ def _held(s: SupervisorySuggestion) -> dict[str, Any]:
     }
 
 
-def _entry(h: SupervisoryHistory, undoable: bool = False) -> dict[str, Any]:
+def _whys(session: Session, ids: set[str]) -> dict[str, str]:
+    """The card's why for each suggestion, so Vigil's own entries say why it acted."""
+    if not ids:
+        return {}
+    rows = session.execute(
+        select(SupervisorySuggestion.suggestion_id, SupervisorySuggestion.card).where(
+            SupervisorySuggestion.suggestion_id.in_(ids)
+        )
+    )
+    return {sid: (card or {}).get("why") or "" for sid, card in rows}
+
+
+def _entry(
+    h: SupervisoryHistory, undoable: bool = False, why: str | None = None
+) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "id": str(h.id),
         "at": _iso(h.at),
@@ -699,6 +744,9 @@ def _entry(h: SupervisoryHistory, undoable: bool = False) -> dict[str, Any]:
     if h.outcome == "applied":
         entry["improved"] = h.improved
         entry["undoable"] = undoable
+    if h.actor == VIGIL:
+        entry["by_vigil"] = True
+        entry["why"] = why or ""
     return entry
 
 

@@ -46,8 +46,10 @@ _cached_tools: Optional[List[Dict[str, Any]]] = None
 # Tools /mcp still serves that are not offered to Vigil's own agents (#4239):
 # agents read rules and coverage through search_detections and analyze_coverage,
 # gaps through identify_gaps and what to emulate next through emulate_next.
-# The Day 1 Report is for outside callers (#5046), and so is importing rule
-# libraries (#5116). Approving a held repo rule is a person's statement about
+# The Day 1, Production Start and Proof Reports, the use case check and the
+# model comparison read, the model record and the Supervisory model page are for
+# outside callers (#5046, #6038, #6050, #6059, #6060, #6061), and so is importing
+# rule libraries (#5116). Approving a held repo rule is a person's statement about
 # data Vigil cannot see (#5118).
 _MCP_ONLY = frozenset(
     {
@@ -62,7 +64,14 @@ _MCP_ONLY = frozenset(
         "get_gaps_report",
         "get_emulate_next",
         "get_day1_report",
+        "get_production_report",
+        "get_proof_report",
+        "compare_model_results",
+        "get_model_record",
+        "get_supervisory",
         "start_day1_report",
+        "get_use_case_check",
+        "start_use_case_check",
         "approve_detection_rule",
         "record_engagement",
         "change_engagement",

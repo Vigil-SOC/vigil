@@ -205,6 +205,11 @@ async def start_run(
         )
     if not is_enabled(named):
         raise HTTPException(status_code=409, detail=disabled_message(named))
+    # The playbook fetch would refuse it later; refuse before a run row exists.
+    from core.llm import target
+
+    if target.resolve_component("investigation") is None:
+        raise HTTPException(status_code=503, detail=target.NO_PROVIDER_DETAIL)
 
     try:
         run_limits.check_overrides(request.overrides)

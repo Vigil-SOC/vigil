@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Icon } from '../../shared/icons'
 import { utcDayClock } from '../../shared/utc'
 import { DISMISS_REASONS, type DismissReason, type HistoryEntry, type EvidenceCell, type EvidenceColumnKind, type HeldSuggestion, type Suggestion } from './supervisoryTypes'
+import { useModelUndo } from './modelUndo'
 import { FN_LABEL, ago, since } from './words'
 
 /** "Apply 0.90 → 0.93", or "Apply · turn on" for a switch. */
@@ -92,6 +93,7 @@ export function SuggestionCard({
     call().then(() => setBusy(null), () => { setBusy(null); setFailed(what) })
   }
   const applying = busy === 'apply' || busy === 'dismiss'
+  const back = useModelUndo(applied)
   const blocked = !s.apply.possible
   return (
     <article className={`spv-card spv-sugg${s.widens_autonomy ? ' widens' : ''}`} aria-label={`${s.verb} ${s.key} ${s.from} to ${s.to}`}>
@@ -134,15 +136,19 @@ export function SuggestionCard({
         ) : applied ? (
           <div className="spv-actions">
             {applied.undoable !== false && (
-              <button type="button" className="btn ghost" disabled={busy === 'undo'} onClick={() => run('undo', onUndo)}>
-                {busy === 'undo' ? 'Undoing…' : 'Undo'}
+              <button type="button" className="btn ghost" disabled={busy === 'undo' || back.asking} onClick={() => back.ask(() => run('undo', onUndo))}>
+                {busy === 'undo' ? 'Undoing…' : back.asking ? 'Checking…' : back.preview ? 'Undo anyway' : 'Undo'}
               </button>
+            )}
+            {applied.undoable !== false && back.preview && busy !== 'undo' && (
+              <button type="button" className="spv-cancel" onClick={back.cancel}>Cancel</button>
             )}
             <span className="spv-applied" role="status">
               {failed === 'undo'
                 ? <span className="spv-failed" role="alert">Couldn't undo it; <code>{s.key}</code> is still {applied.to}</span>
                 : <><Icon name="check" size={13} />Applied · <code>{s.key}</code> is now {applied.to}</>}
             </span>
+            {back.preview && <p className={`spv-why-not spv-undo-preview${back.preview.drops ? ' drops' : ''}`} role="status">{back.preview.text}</p>}
           </div>
         ) : (
           <div className="spv-actions">

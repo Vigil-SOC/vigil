@@ -25,6 +25,7 @@ from fastapi import (
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import func, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, object_session
 
 from core.audit.retention import ERASED_PREFIX, is_erased
@@ -99,7 +100,15 @@ from core.config import get_settings
 from core.platform.email_service import mail_is_configured, send_email
 from core.platform.notices import SIGN_IN_LIMIT_KIND, notify
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
-from core.storage.models import Principal, Role, SecurityKey, SignIn, SsoLink, User
+from core.storage.models import (
+    Principal,
+    Role,
+    SecurityKey,
+    SignIn,
+    SsoLink,
+    User,
+    UserPreference,
+)
 from core.storage.schemas import UserSchema
 from core.storage.schemas.base import IsoDateTime, OptDateTime
 from core.storage.unit_of_work import unit_of_work
@@ -551,7 +560,32 @@ def _user_payload(user: User, session: Session, sid: Optional[str] = None) -> di
     # before a method change (#4756).
     payload["sso_only"] = sso.sso_only(session, user)
     payload["sso_provider"] = step_up._provider_name() if payload["sso_only"] else None
+    payload[CONSOLE_TOUR_SEEN] = console_tour_seen(session, user.user_id)
     return payload
+
+
+# Kept on the account, not in the browser: signing out clears site storage, so
+# a browser-only flag showed the console tour again at every sign-in.
+CONSOLE_TOUR_SEEN = "console_tour_seen"
+
+
+def console_tour_seen(session: Session, user_id: str) -> bool:
+    row = session.get(UserPreference, user_id)
+    preferences = row.preferences if row else None
+    return isinstance(preferences, dict) and preferences.get(CONSOLE_TOUR_SEEN) is True
+
+
+def mark_console_tour_seen_for(session: Session, user_id: str) -> None:
+    """Set the flag, keeping every other preference key. Idempotent."""
+    session.execute(
+        pg_insert(UserPreference)
+        .values(user_id=user_id, preferences={})
+        .on_conflict_do_nothing(index_elements=["user_id"])
+    )
+    row = session.get(UserPreference, user_id, with_for_update=True)
+    kept = row.preferences if isinstance(row.preferences, dict) else {}
+    if kept.get(CONSOLE_TOUR_SEEN) is not True:
+        row.preferences = {**kept, CONSOLE_TOUR_SEEN: True}
 
 
 @router.get("/bootstrap", response_model=BootstrapStatusResponse)
@@ -2674,6 +2708,35 @@ def get_current_user_info(
         **_user_payload(current_user, session, _session_sid(request)),
         "sign_in": _sign_in_timing(request, current_user, session),
     }
+
+
+class ConsoleTourSeenRequest(BaseModel):
+    user_id: Optional[str] = None
+
+
+@router.post("/me/console-tour-seen", status_code=status.HTTP_204_NO_CONTENT)
+def mark_console_tour_seen(
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    session: UnitOfWorkSession,
+    body: Optional[ConsoleTourSeenRequest] = None,
+) -> Response:
+    """Record that this account has been shown the console tour.
+
+    ``console_tour_seen`` on ``GET /me`` (and the sign-in payload) reads it
+    back. Calling it again changes nothing. When ``user_id`` is supplied, the
+    write is refused if the signed-in session now belongs to another account.
+    """
+    if (
+        body is not None
+        and body.user_id is not None
+        and body.user_id != current_user.user_id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Signed-in account changed",
+        )
+    mark_console_tour_seen_for(session, current_user.user_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 def _apply_profile_update(

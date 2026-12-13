@@ -358,7 +358,13 @@ def record_terminal(
                 update.proposed_actions,
                 approvals,
                 registry,
-                _run_claims(run_id, x_vigil_run_principal),
+                # Only a malicious verdict, as the guard left it, may act unattended:
+                # any other verdict's proposals wait for a person.
+                (
+                    _run_claims(run_id, x_vigil_run_principal)
+                    if (update.disposition or "").strip().lower() == "malicious"
+                    else None
+                ),
                 update.standing(),
             )
         # Only a run that reached its conclusion can dismiss its case.

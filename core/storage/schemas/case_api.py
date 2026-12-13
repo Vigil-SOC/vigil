@@ -106,6 +106,8 @@ class CaseQueueStrip(BaseModel):
     # Unowned cases with no assigned or executing run, plus cases whose live
     # run is waiting on a person. Open cases only.
     waiting: int
+    # Open cases with an assigned or executing run that do not need you.
+    working: int = 0
 
 
 class CaseListResponse(BaseModel):

@@ -4,7 +4,8 @@ import { Icon } from '../../shared/icons'
 import { LevelBadge, type Level } from '../../shared/LevelBadge'
 import { SettingsCard } from '../../shared/ui'
 import { configApi } from '../../services/api'
-import { relativeTime } from './integrationHealth'
+import { loglmReceiving, loglmRefused, relativeTime } from './integrationHealth'
+import { useIntegrationsState } from './IntegrationsState'
 import { useIntegrationsConfig } from './useSettings'
 import type { SectionProps } from './types'
 
@@ -20,6 +21,7 @@ const SECRETS = [
 
 export default function LoglmCard({ notify }: SectionProps) {
   const { config, phase, reload } = useIntegrationsConfig()
+  const { status: intake } = useIntegrationsState().loglm
   const [testing, setTesting] = useState(false)
   const [result, setResult] = useState<TestResult | null>(null)
 
@@ -64,7 +66,13 @@ export default function LoglmCard({ notify }: SectionProps) {
       : null
   const shown = result ?? stored
 
-  const status: { level: Level; word: string; text: string } = !url
+  // findings arriving mean LogLM is set up, whatever the connector fields say
+  const recent = !!intake?.receiving.last_at && Date.now() - Date.parse(intake.receiving.last_at) < 3_600_000
+  const status: { level: Level; word: string; text: string } = intake && !intake.intake_enabled
+    ? { level: null, word: 'Off', text: `${loglmRefused(intake)}. Switch LogLM on in Integrations to accept them.` }
+    : !url && recent
+    ? { level: null, word: 'Receiving', text: `Findings arriving: ${loglmReceiving(intake!)}. Add the connector URL in Integrations for the admin panel and agent tools.` }
+    : !url
     ? { level: null, word: 'Not set up', text: 'Add the connector URL in Integrations to connect LogLM.' }
     : shown
       ? { level: shown.ok ? 'good' : 'poor', word: '', text: shown.message }

@@ -1,5 +1,5 @@
 import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import { InfoTip } from '../../shared/InfoTip'
 import { utcDay } from '../../shared/utc'
@@ -108,9 +108,11 @@ export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenP
   ]
   // the Watch a run page carries its own header, as the board has it; the tab strip comes back with the catalog
   const watching = tab === 'workflows' && runId !== null
+  // the agent builder is a page too: a custom agent, a new one, or /build
+  const building = tab === 'agents' && (!!searchParams.get('agent')?.startsWith('custom-') || searchParams.has('new') || searchParams.has('build'))
   return (
     <AgentRowsProvider value={agents.rows}>
-      <div className={`flex flex-col gap-3.5 px-[26px] pt-5${watching ? ' hidden' : ''}`}>
+      <div className={`flex flex-col gap-3.5 px-[26px] pt-5${watching || building ? ' hidden' : ''}`}>
         <div className="wf-head flex items-end justify-between gap-5">
           <div className="flex flex-col gap-[5px] min-w-0">
             {/* inline weight: the shell's unlayered h1 rule would beat a utility class */}
@@ -679,7 +681,7 @@ function StartedPreview({ detail }: { detail: WfRunDetail | null }) {
       </div>
       {open === null && (
         <div className="text-[12px] text-tx-3 leading-[1.5] mt-1.5">
-          {hunt ? `Iteration ${hunt.iteration} · ${hunt.evidence_count} piece(s) of evidence` : 'No checkpoint raised.'}
+          {hunt ? `Turn ${hunt.iteration} · ${hunt.evidence_count} piece(s) of evidence` : 'No checkpoint raised.'}
         </div>
       )}
       {hunt !== null && <OpenCheckpoint hunt={hunt} />}
@@ -696,8 +698,8 @@ interface WfLimits {
   wall_note?: string | null
   /** set when a phase's agent is turned off: the server will refuse the run. */
   roles_note?: string | null
-  /** exact, zero or unknown — how confidently the model's rate resolved. */
-  pricing?: { model: string; source: string }
+  /** exact, zero or unknown — how confidently the model's rate resolved; none (model null) when no model is configured. */
+  pricing?: { model: string | null; source: string }
 }
 
 /** The ceiling, not an estimate: per-call cost varies several-fold as the transcript
@@ -855,7 +857,16 @@ function HypothesisPreview({
 
 /** An unpriced model cannot be held to a cost ceiling, so the hunt stops a few
  *  calls in. Said here, before the spend, rather than after it. */
-function Unpriced({ pricing }: { pricing?: { model: string; source: string } }) {
+// The server's no_llm_provider_configured message, word for word.
+const NO_PROVIDER = 'No LLM provider is configured. Add one in Settings › AI models, then try again.'
+
+function Unpriced({ pricing, error }: { pricing?: { model: string | null; source: string }; error?: string | null }) {
+  // said once: a refused start already shows the same words above
+  if (pricing?.source === 'none') {
+    return error === NO_PROVIDER ? null : (
+      <div className="text-[12.5px] leading-[1.5]" style={{ color: 'var(--high)' }}>{NO_PROVIDER}</div>
+    )
+  }
   if (pricing === undefined || pricing.source !== 'unknown') return null
   return (
     <div className="text-[12.5px] leading-[1.5]" style={{ color: 'var(--high)' }}>
@@ -1306,7 +1317,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
         {isHuntLike && limits?.roles_note && (
           <div className="text-[12.5px] leading-[1.5]" style={{ color: 'var(--high)' }}>{limits.roles_note}</div>
         )}
-        {isHuntLike && <Unpriced pricing={limits?.pricing} />}
+        {isHuntLike && <Unpriced pricing={limits?.pricing} error={error} />}
         {(isHuntLike || isInvestigate) && (
           <Blindness unbound={limits?.capabilities?.unbound ?? []} investigation={isInvestigate} />
         )}
@@ -1347,7 +1358,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
         )}
         {isHuntLike && (
           <Field
-            label="Iterations"
+            label="Turns"
             value={iterations}
             onChange={setIterations}
             placeholder={String(limits?.budgets?.max_iterations ?? 8)}
@@ -1952,7 +1963,7 @@ export function RunDetail({ d, onSteered }: { d: WfRunDetail; onSteered: () => v
       {hunt ? <HuntTabs d={d} hunt={hunt} onReload={onSteered} /> : (
         <RunWithoutHunt d={d} inFlight={IN_FLIGHT.includes(d.status)} />
       )}
-      {IN_FLIGHT.includes(d.status) && <Steer runId={d.run_id} hunt={hunt !== null} onSteered={onSteered} />}
+      {IN_FLIGHT.includes(d.status) && <Steer runId={d.run_id} hunt={hunt !== null} unbilled={hunt?.unbilled === true} onSteered={onSteered} />}
     </div>
   )
 }
@@ -1982,7 +1993,7 @@ function RunBar({ d, hunt, trace, onSteered }: { d: WfRunDetail; hunt: HuntView 
         <span className="mono text-[11.5px] text-tx-3">{d.run_id.slice(0, 13)}</span>
         <span className="flex-1" />
         <div className="meta">
-          {hunt && <span>Iteration <b>{hunt.iteration}</b>{budgets && ` of ${budgets.max_iterations}`}</span>}
+          {hunt && <span>Turn <b>{hunt.iteration}</b>{budgets && ` of ${budgets.max_iterations}`}</span>}
           <span><b><Cost usd={cost} /></b>{typeof cost === 'number' && ceiling !== undefined && ` of $${ceiling.toFixed(2)}${fmtOver(cost, ceiling)}`}</span>
           {spent !== null && (
             <div className="budget-track" title={over ? `Over the cost ceiling${over}` : `${spent.toFixed(0)}% of the cost ceiling`}>
@@ -3653,7 +3664,7 @@ function ReportBody({ md }: { md: string }) {
 
 /** queued for the worker holding the ledger, so nothing here is instant — the
  *  panel re-reads rather than claiming the run obeyed */
-export function Steer({ runId, hunt, onSteered }: { runId: string; hunt: boolean; onSteered: () => void }) {
+export function Steer({ runId, hunt, unbilled = false, onSteered }: { runId: string; hunt: boolean; unbilled?: boolean; onSteered: () => void }) {
   const [note, setNote] = useState('')
   const [entity, setEntity] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
@@ -3672,7 +3683,7 @@ export function Steer({ runId, hunt, onSteered }: { runId: string; hunt: boolean
   return (
     <div className="modal-section">
       <h4>Steer</h4>
-      {hunt && <SteerExtend busy={busy !== null} note={note} send={send} />}
+      {hunt && <SteerExtend busy={busy !== null} unbilled={unbilled} note={note} send={send} />}
       <div className="flex gap-2 items-center flex-wrap">
         {hunt && (
           <button className="btn ghost" disabled={busy !== null} onClick={() => send('conclude', note.trim())}>
@@ -3697,15 +3708,16 @@ export function Steer({ runId, hunt, onSteered }: { runId: string; hunt: boolean
 
 /** Keep going on the run page: the shared control, sending the shared directive with the note typed below. */
 function SteerExtend({
-  busy, note, send,
+  busy, unbilled, note, send,
 }: {
   busy: boolean
+  unbilled: boolean
   note: string
   send: (kind: string, text: string, fields?: Record<string, unknown>) => void
 }) {
   return (
     <div className="mb-2">
-      <KeepGoing busy={busy} onGrant={(grant) => send('extend', note.trim(), { grant })} />
+      <KeepGoing busy={busy} unbilled={unbilled} onGrant={(grant) => send('extend', note.trim(), { grant })} />
     </div>
   )
 }
@@ -4060,7 +4072,7 @@ function HuntGaps({ gaps }: { gaps: HuntGap[] }) {
       <div className="muted text-[11.5px] mb-2">Each is a blind spot, not a finding.</div>
       <div className="table-wrap">
         <table className="tbl">
-          <thead><tr><th>Iteration</th><th>Bears on</th><th>What went unanswered</th></tr></thead>
+          <thead><tr><th>Turn</th><th>Bears on</th><th>What went unanswered</th></tr></thead>
           <tbody>
             {asked.map((g) => (
               <tr key={g.key}>
@@ -4243,9 +4255,16 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
   // the builder opens from the address: ?agent=<id> a saved one, ?new=investigate or ?new=<custom id> to start
   // from investigate or a copy, ?build=<description> as /build opens it
   const [params, setParams] = useSearchParams()
+  const location = useLocation()
   const newFrom = editId ? null : params.get('new')
   const build = editId || newFrom ? null : params.get('build')
-  const startNew = (from: string) => setParams({ tab: 'agents', new: from }, { replace: true })
+  // Opening the builder adds a history entry, so Back returns to the list; a built-in's drawer replaces it as before.
+  // The entry is marked, so Close goes back to the list rather than adding another.
+  const BUILDER = { builder: true }
+  const opened = (location.state as { builder?: boolean } | null)?.builder === true
+  const startNew = (from: string) => setParams({ tab: 'agents', new: from }, { state: BUILDER })
+  const openAgent = (handle: string) => (handle.startsWith('custom-') ? setParams({ tab: 'agents', agent: handle }, { state: BUILDER }) : setEditId(handle))
+  const closeBuilder = () => (opened ? navigate(-1) : setEditId(null))
   // a create moves the address to the new id without reopening the builder
   const adopted = useRef<{ id: string; key: string } | null>(null)
   // one key for /build: a second one drafts into the open builder instead of replacing it
@@ -4274,6 +4293,29 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
     })
   }
 
+  // the builder is a page in place of the list
+  if (!builtinOpen && builderKey) return (
+    <AgentBuilder
+      key={builderKey}
+      agentId={editId}
+      from={newFrom}
+      intent={build}
+      toolChanges={rows.find((a) => a.handle === editId)?.toolChanges}
+      // offered while the agent is on: chat refuses one that is off
+      onAsk={editOpen && (enabledNow[editOpen.handle] ?? editOpen.enabled) ? () => {
+        closeBuilder()
+        openChat(undefined, { agent: { id: editOpen.handle, name: editOpen.name } })
+      } : undefined}
+      onClose={() => { adopted.current = null; closeBuilder() }}
+      // the builder stays open on what the save noted; the list reads the agent again. The address moves to the
+      // new id in place, so Back never reopens the "new" address
+      onSaved={(id, created) => {
+        reload()
+        if (created && builderKey) { adopted.current = { id, key: builderKey }; setParams({ tab: 'agents', agent: id }, { replace: true, state: location.state }) }
+      }}
+    />
+  )
+
   return (
     <div className="ag-page">
       <div className="ag-bar">
@@ -4293,12 +4335,12 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
         <>
           <AgentTable
             agents={ordered.map((a) => ({ ...a, enabled: enabledNow[a.handle] ?? a.enabled }))}
-            onOpen={(a) => setEditId(a.handle)}
+            onOpen={(a) => openAgent(a.handle)}
             onToggle={setEnabled}
             renderActions={(a) => a.custom ? (
               <span className="row-act">
                 <RunAgentButton agent={a} onRun={setRunAgent} />
-                <button title="Edit" aria-label={`Edit ${a.name}`} onClick={() => setEditId(a.handle)}><Icon name="edit" /></button>
+                <button title="Edit" aria-label={`Edit ${a.name}`} onClick={() => openAgent(a.handle)}><Icon name="edit" /></button>
                 <button title="Copy into a new agent" aria-label={`Copy ${a.name}`} onClick={() => startNew(a.handle)}><Icon name="copy" /></button>
                 <button title="Delete" aria-label={`Delete ${a.name}`} onClick={() => setDeleteAgent(a)}><Icon name="trash" /></button>
               </span>
@@ -4322,26 +4364,6 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
             openChat(undefined, { agent: { id: editOpen.handle, name: editOpen.name } })
           } : undefined}
           onClose={() => setEditId(null)}
-        />
-      )}
-      {!builtinOpen && builderKey && (
-        <AgentBuilder
-          key={builderKey}
-          agentId={editId}
-          from={newFrom}
-          intent={build}
-          toolChanges={rows.find((a) => a.handle === editId)?.toolChanges}
-          // offered while the agent is on: chat refuses one that is off
-          onAsk={editOpen && (enabledNow[editOpen.handle] ?? editOpen.enabled) ? () => {
-            setEditId(null)
-            openChat(undefined, { agent: { id: editOpen.handle, name: editOpen.name } })
-          } : undefined}
-          onClose={() => { adopted.current = null; setEditId(null) }}
-          // the builder stays open on what the save noted; the list reads the agent again
-          onSaved={(id, created) => {
-            reload()
-            if (created && builderKey) { adopted.current = { id, key: builderKey }; setEditId(id) }
-          }}
         />
       )}
       {deleteAgent && <AgentDeleteModal agent={deleteAgent} onClose={() => setDeleteAgent(null)} onDeleted={() => { setDeleteAgent(null); reload() }} />}

@@ -753,6 +753,48 @@ cause `gateway_budget_refused`. A run a model call did not stop has none. The co
 words each cause and its next step in one table (`clients/web/src/shared/stopCause.ts`).
 _Avoid_: provider error, failure reason (the reason is the provider's own text)
 
+**Use Case Check**:
+Running a shipped **Scenario** on a named model to learn whether a use case works on
+this install. A Scenario (`services/agent/scenarios/<id>.yaml`) is an engine eval case
+(alert and scripted estate, `services/agent/core/estate.ts`) plus its use case, the
+workflow it runs by reference (`workflow:<id>`), the tools that run is offered, and
+`expect`: deterministic predicates over the run's own events, each `must` or `report`:
+the disposition, a tool called (with terms) or not, containment proposed on the
+terminal (`proposed` / `only_proposed`, an action type and target terms: what survived
+the guards and would be filed for approval), and terms the summary `names`. A scenario
+may carry an operator `manifest:`; the run then drives that agent, as a try does.
+The run is in memory (`runInMemory`, shared with Investigation Replay): no live
+**Ledger**, no memory, no approvals, the default budgets. Its outcome is passed (every
+`must` holds), failed, stopped (out of budget or cut off) or not configured (the
+workflow did not resolve, or no model is configured). No model grades it.
+_Avoid_: eval (the engine eval compares engines with a grader), Replay
+
+**Investigation Replay** (model comparison):
+Replaying the site's person-closed cases on one or more investigation candidates, each
+a provider, a model and an optional effort, to read how each agrees with people before
+an assignment changes (`core/reporting/investigation_replay.py`). `select_cases` runs
+once and every candidate gets those cases, one candidate after another, each case
+through `replayRecordedRun` in memory at the candidate's effort (never the recorded
+run's). Each candidate is one kept row in `investigation_replay`: its counts, Wilson
+bounds, false closes and per-case list (disposition or skip, the conclusion's summary,
+time, cost), stamped with the Vigil version, the provider class at start and, for
+Ollama, the tag's digest. Rows are never replaced or deleted. One comparison runs at a
+time; it waits before each case while live runs wait in the run queue or a Medic
+incident holds investigation, and a stop keeps finished cases and marks candidates
+that never started `not_run`. The model-change judgement reads the candidate's newest
+succeeded row. It changes no assignment and no autonomy. Kept results are read side by
+side on request (`compare_results`): per pair, figures on the case ids both replayed, in
+total and per workflow, a difference only where both sides have 20 scored closes there
+and the Wilson intervals do not overlap, and the shared cases answered differently. A
+result is old when its Vigil version is not the running one, or a newer result for the
+same provider and model has another digest. Nothing of this is stored; there is no score.
+After its cases, in the same turn, each candidate also runs every shipped use case
+scenario through the agent at its own effort (none when none was chosen), under the same
+pause and stop; each scenario's outcome and expectations are kept on the candidate's row
+(`scenarios`), count toward its cost and time, and are a pass/fail list only: no score,
+no bounds, no difference. With no closed cases a comparison runs on scenarios alone.
+_Avoid_: Replay alone (`GET /runs/<id>/replay` rebuilds what a decision was shown)
+
 ### Console (web client)
 
 Vocabulary of `clients/web/src/` — TypeScript, outside `core/`, and here for the

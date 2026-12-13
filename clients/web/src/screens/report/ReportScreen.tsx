@@ -35,8 +35,9 @@ import { SiteItems } from './SiteItems'
 import { TimeSection } from './TimeSection'
 import { SETTINGS as RAISE_IN_SETTINGS, TrackRecordSection } from './TrackRecordSection'
 import { ValueSection } from './ValueSection'
+import { UseCaseCheckPage } from './UseCaseCheck'
 import { TuningProgressSection } from './TuningProgressSection'
-import { reportStamp } from './stamp'
+import { reportStamp, windowLength } from './stamp'
 import { residencyLabel, type ResidencyClass } from '../../shared/residency'
 import './report.css'
 
@@ -347,17 +348,6 @@ function comparisonWord(
       return never
     }
   }
-}
-
-function windowLength(start: string, end: string): string {
-  const ms = Date.parse(end) - Date.parse(start)
-  if (!Number.isFinite(ms) || ms < 0) return 'window'
-  const totalMinutes = Math.round(ms / 60000)
-  const hours = Math.floor(totalMinutes / 60)
-  const minutes = totalMinutes % 60
-  if (hours > 0 && minutes === 0) return hours === 1 ? '1 hour' : `${hours} hours`
-  if (hours > 0) return `${hours} h ${minutes} min`
-  return minutes === 1 ? '1 min' : `${minutes} min`
 }
 
 function productionWindow(report: ProductionReport): { start: string; end: string } | null {
@@ -1617,7 +1607,13 @@ function Summary({ report, hideNames }: { report: Loaded; hideNames: boolean }) 
   )
 }
 
+// ?kind=check is the use case check (#6050): its own record shape and start.
 export default function ReportScreen() {
+  const [params] = useSearchParams()
+  return params.get('kind') === 'check' ? <UseCaseCheckPage /> : <ReportBody />
+}
+
+function ReportBody() {
   const [params, setParams] = useSearchParams()
   const record = params.get('record')
   // ?kind=proof opens the latest Proof Report. A record link finds its own kind.
@@ -1918,6 +1914,9 @@ export default function ReportScreen() {
                 Proof Report
               </Link>
             )}
+            <Link className="btn no-underline" to="/report?kind=check">
+              Use case check
+            </Link>
             {report && (
               <button type="button" className="btn" onClick={() => window.print()}>
                 Print summary

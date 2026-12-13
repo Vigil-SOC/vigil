@@ -26,6 +26,7 @@ import api, {
   type FederationSourceView,
   type IngestionJob,
   type IntegrationHealthSource,
+  type LoglmStatus,
   type PlatformDatabaseProxyConfig,
   type ToolBindingBody,
   type ToolClass,
@@ -238,6 +239,24 @@ export function useIntegrationHealth() {
   }, [reloadKey])
 
   return { sources, failed, phase, reload }
+}
+
+/** LogLM's one status (#6089); null until read or when the read failed. */
+export function useLoglmStatus() {
+  const [status, setStatus] = useState<LoglmStatus | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
+  const reload = useCallback(() => setReloadKey((k) => k + 1), [])
+  useEffect(() => {
+    let cancelled = false
+    configApi.getLoglmStatus().then(
+      (res) => !cancelled && setStatus(res.data),
+      () => !cancelled && setStatus(null),
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [reloadKey])
+  return { status, reload }
 }
 
 export function useFederation() {
@@ -481,20 +500,6 @@ export function useUsers({ search, status, skip, limit }: UsersQuery) {
     (userId: string, patch: Partial<UserPayload>) => api.put(`/users/${userId}`, patch).then(() => reload()),
     [reload],
   )
-  const deleteUser = useCallback(
-    (userId: string) => api.delete(`/users/${userId}`).then(() => reload()),
-    [reload],
-  )
-  // deactivate, reactivate and restore: each its own act on the server
-  const changeStatus = useCallback(
-    (userId: string, act: 'deactivate' | 'reactivate' | 'restore') =>
-      api.post<User & { new_tokens_required?: boolean }>(`/users/${encodeURIComponent(userId)}/${act}`).then((res) => {
-        reload()
-        return res.data
-      }),
-    [reload],
-  )
-
   const createRole = useCallback(
     (payload: RolePayload) => api.post('/users/roles', payload).then(() => reload()),
     [reload],
@@ -519,8 +524,6 @@ export function useUsers({ search, status, skip, limit }: UsersQuery) {
     error,
     reload,
     updateUser,
-    deleteUser,
-    changeStatus,
     createRole,
     updateRole,
     deleteRole,
@@ -1098,7 +1101,7 @@ export function useBudgets() {
   return { settings, setSettings, quota, phase, reload, save }
 }
 
-interface ToggleResult {
+export interface ToggleResult {
   ok: boolean
   error?: string | null
 }
@@ -1444,12 +1447,14 @@ export function useIntegrationsConfig() {
   )
 
   // re-POSTing the redacted config is safe: blank secrets are kept server-side
+  // writeRow: store an empty row when none is saved, so the switch holds (LogLM intake, #6089)
   const setIntegrationEnabled = useCallback(
-    async (integrationId: string, enabled: boolean) => {
+    async (integrationId: string, enabled: boolean, writeRow = false) => {
       const enabled_integrations = enabled
         ? Array.from(new Set([...config.enabled_integrations, integrationId]))
         : config.enabled_integrations.filter((id) => id !== integrationId)
-      const integrations = config.integrations
+      const integrations =
+        writeRow && !config.integrations[integrationId] ? { ...config.integrations, [integrationId]: {} } : config.integrations
       await configApi.setIntegrations({ enabled_integrations, integrations })
       setConfig({ ...config, enabled_integrations, integrations })
     },

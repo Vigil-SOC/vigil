@@ -137,6 +137,30 @@ export interface RecalledBurst {
   readonly last_concluded_at: string;
 }
 
+// Peer history (#6037): a verdict on *another* entity that matches the same
+// declared role and zone as a queried key. Advisory: nothing scores, holds or
+// closes on it. No burst -- `count` is how many peer verdicts of this outcome in
+// the group it stands for, itself included.
+export interface RecalledPeerVerdict extends Omit<RecalledVerdict, "burst"> {
+  readonly peer_keys: readonly string[];
+  readonly role: string;
+  readonly zone: string;
+  readonly count: number;
+}
+
+// declared, or why there are no peers: no site declared, or one that could not be read.
+export const SITE_CONDITIONS = ["declared", "none", "unreadable"] as const;
+export type SiteCondition = (typeof SITE_CONDITIONS)[number];
+
+export interface RecallPeers {
+  readonly site: SiteCondition;
+  readonly groups: readonly { readonly role: string; readonly zone: string }[];
+  readonly verdicts: readonly RecalledPeerVerdict[];
+  // Peer verdicts the per-group rule left out, summed per group (a verdict in two
+  // groups counts in each). Outside both of the own-history caps.
+  readonly withheld: number;
+}
+
 // No window, which is why a Gap is not a Verdict with an empty outcome.
 export interface RecalledGap extends RecalledProvenance {
   readonly hypothesis_id: string;
@@ -186,11 +210,15 @@ export interface RecallRanking {
   // The rule that folds verdict bursts before the per-key cap. Absent on a
   // payload journaled before it existed.
   readonly collapse?: string;
+  // Peer history's age limit and per-group rule; absent before peers existed.
+  readonly peer_max_age_days?: number;
+  readonly peer_per_group?: string;
 }
 
 // Named as a value too, so recallOf can check for them at runtime, which is where
 // the drift arrives. Required keys only: `notes` arrived later, and a ledger
-// journaled before it is read through withNotes rather than refused.
+// journaled before it is read through withNotes rather than refused. `peers`
+// likewise: absent on a ledger journaled before it, and read as no peers.
 export const RECALL_RESULT_KEYS = [
   "keys",
   "as_of",
@@ -216,6 +244,8 @@ export interface RecallResult {
   readonly notes: readonly RecalledNote[];
   readonly dropped: RecallDropped;
   readonly ranking: RecallRanking;
+  // Absent on a payload journaled before peer history: none.
+  readonly peers?: RecallPeers;
 }
 
 // A read that did not happen, journaled in place of a result. Not an empty
@@ -340,6 +370,22 @@ const sightingNote = (sighting: RecalledSighting): string => {
   return held.join(" — ");
 };
 
+// Marked first, so anything cited from the line carries that it is about another entity.
+const peerNote = (peer: RecalledPeerVerdict): string =>
+  [
+    `peer history (role ${peer.role}, zone ${peer.zone}): ${peer.peer_keys.join(", ")}`,
+    `${peer.outcome}: ${peer.statement}`,
+    `${peer.trust}, from ${provenanceOf(peer)}`,
+    `one of ${peer.count} ${peer.outcome} peer verdicts in this role and zone, newest shown`,
+  ].join(" — ");
+
+const peersNote = (peers: RecallPeers | undefined): string | null => {
+  if (peers === undefined) return null;
+  if (peers.site === "none") return "No peer history: no site is declared.";
+  if (peers.site === "unreadable") return "No peer history: the declared site could not be read.";
+  return peers.withheld > 0 ? `${peers.withheld} more peer verdicts were withheld, counted per role and zone group in the "one of" of their outcome.` : null;
+};
+
 const analystNoteLine = (note: RecalledNote): string =>
   [`analyst note on ${note.entity_key}: ${note.statement}`, `written by ${note.written_by}, ${note.concluded_at}`].join(" — ");
 
@@ -374,10 +420,12 @@ export function recalledNotes(result: RecallResult): readonly string[] {
     ...result.verdicts.map(verdictNote),
     ...result.gaps.map(gapNote),
     ...result.sightings.map(sightingNote),
+    // After the entity's own history, never mixed into it.
+    ...(result.peers?.verdicts ?? []).map(peerNote),
   ];
   if (notes.length === 0) return [];
-  const dropped = droppedNote(result);
-  return dropped === null ? notes : [...notes, dropped];
+  const extra = [droppedNote(result), peersNote(result.peers)].filter((line): line is string => line !== null);
+  return [...notes, ...extra];
 }
 
 // A payload journaled before notes existed has no `notes` and no `dropped.notes`.

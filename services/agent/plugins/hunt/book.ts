@@ -1,4 +1,4 @@
-import type { Budget } from "../../contracts/budget.js";
+import { unbilledOf, type Budget } from "../../contracts/budget.js";
 import { AUTO_ACTOR, DEFAULT_CHECKPOINTS, pendingCheckpoints, raiseCheckpoint, resolutionOf, resolveCheckpoint, type Checkpoint, type CheckpointClass, type Checkpoints, type Resolution } from "./checkpoints.js";
 import { DEFAULT_TERMINATION, verdictsOf, type Termination, type Verdicts } from "./config.js";
 import { agentsInResults, citedResults, entitiesOf, fromText, key } from "./entities.js";
@@ -485,7 +485,7 @@ export class HuntBook {
       if (this.ended()) break;
       switch (directive.kind) {
         case "abort":
-          this.terminate("aborted", "an operator halted the hunt");
+          this.stopBy(directive);
           return true;
         case "conclude":
           conclude = true;
@@ -522,10 +522,18 @@ export class HuntBook {
     if (conclude) {
       const bound = boundBy(this.hunt);
       if (bound !== null) this.terminate("budget_terminated", "an operator accepted the stop at the budget checkpoint");
-      else this.terminate("completed", `an operator asked the hunt to conclude on what it had: ${standingOf(this.hunt)}`);
+      else this.terminate("completed", `an operator asked the hunt to conclude on what it had: ${standingOf(this.hunt, unbilledOf(this.ledger.log))}`);
       return true;
     }
     return this.expireParked();
+  }
+
+  // An operator's stop, journaled with who stopped it and why so the case Record carries the answer.
+  stopBy(directive: Pick<Directive, "actor" | "text">): void {
+    const why = directive.text.trim();
+    const line = why ? `${directive.actor} stopped the hunt: ${why}` : `${directive.actor} stopped the hunt`;
+    journalNote(this.ledger, /[.!?]$/.test(line) ? line : `${line}.`);
+    this.terminate("aborted", line);
   }
 
   private answerDirective(directive: Directive): void {
@@ -587,7 +595,7 @@ export class HuntBook {
     const hunt = this.hunt;
     const grant = grantOf(directive);
     if (grant.iterations <= 0 && grant.cost_usd <= 0 && grant.wall_ms <= 0) {
-      journalNote(this.ledger, `extend "${directive.text}" granted nothing readable; say "+5 iterations", "+$10" or "+30 minutes".`);
+      journalNote(this.ledger, `extend "${directive.text}" granted nothing readable; say "+5 turns", "+$10" or "+30 minutes".`);
       return;
     }
     const { hard_max_iterations, hard_max_calls, hard_max_cost_usd, hard_max_wall_ms } = this.termination;
@@ -602,6 +610,13 @@ export class HuntBook {
     };
     this.ledger.patch("hunt", hunt.hunt_id, { budgets });
     this.pool?.raise(budgets);
+    // Every grant names who gave it, so the Record shows how a person answered a parked hunt.
+    const granted = [
+      grant.iterations > 0 ? `+${grant.iterations} turns` : "",
+      grant.cost_usd > 0 ? `+$${grant.cost_usd.toFixed(2)}` : "",
+      grant.wall_ms > 0 ? `+${Math.round(grant.wall_ms / 60_000)} minutes` : "",
+    ].filter(Boolean);
+    journalNote(this.ledger, `${directive.actor} granted the hunt ${granted.join(", ")} to keep going.`);
     const asked = {
       iterations: hunt.budgets.max_iterations + grant.iterations,
       cost_usd: Number((hunt.budgets.max_cost_usd + grant.cost_usd).toFixed(6)),
@@ -616,7 +631,7 @@ export class HuntBook {
     }
     if (hunt.status === "parked" && !(hunt.parked_reason ?? "").startsWith(AWAITING)) {
       if (boundBy(this.hunt) === null) this.ledger.patch("hunt", hunt.hunt_id, { status: "active", parked_at: null, parked_reason: null });
-      else journalNote(this.ledger, `${directive.actor}'s extension leaves no room to run -- ${boundReason(this.hunt)} -- so the hunt stays parked.`);
+      else journalNote(this.ledger, `${directive.actor}'s extension leaves no room to run -- ${boundReason(this.hunt, unbilledOf(this.ledger.log))} -- so the hunt stays parked.`);
     }
   }
 
@@ -719,7 +734,7 @@ export class HuntBook {
       this.concludeWith(verdict, `the termination predicate passed as the budget ran out: ${reason}`);
       return "concluded";
     }
-    this.parkOnRefusal(boundBy(this.hunt) === null ? reason : boundReason(this.hunt));
+    this.parkOnRefusal(boundBy(this.hunt) === null ? reason : boundReason(this.hunt, unbilledOf(this.ledger.log)));
     return "parked";
   }
 }

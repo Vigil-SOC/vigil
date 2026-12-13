@@ -1,34 +1,19 @@
-import { utcClock, utcDay } from '../../shared/utc'
+import { spanText } from '../../shared/duration'
+import { utcWhen } from '../../shared/utc'
 import type { DecisionRecord, EvidenceItem, Incident, IncidentOpened } from './medicTypes'
 import { safeText } from './safeText'
 
 const str = (v: unknown) => safeText(v)
 const num = (v: unknown) => (typeof v === 'number' ? v : 0)
 
-/** "13:41", with the day first when it is not the reference day ("Nov 2 · 13:41"). */
+/** An inline time: "13:41 UTC", with the day when it is not the reference day (today by default): "2 Nov 13:41 UTC". */
 export function stamp(iso: string | null | undefined, ref?: string | null): string {
-  const clock = utcClock(iso)
-  if (!clock) return '—'
-  const day = utcDay(iso)
-  return ref && utcDay(ref) !== day ? `${day?.replace(/, \d{4}$/, '')} · ${clock}` : clock
+  const at = utcWhen(iso, ref)
+  return at ? `${at} UTC` : '—'
 }
 
-/** "27 min", "1 h 38 m", "2 d 3 h"; "< 1 min" under a minute. */
-export function spanWord(ms: number): string {
-  const m = Math.floor(ms / 60_000)
-  if (!(m >= 1)) return '< 1 min'
-  if (m < 60) return `${m} min`
-  if (m < 1440) return `${Math.floor(m / 60)} h ${m % 60} m`
-  return `${Math.floor(m / 1440)} d ${Math.floor((m % 1440) / 60)} h`
-}
-
-/** "3 d 4 h" from seconds of uptime. */
-export function uptimeWord(s: number): string {
-  const m = Math.floor(s / 60)
-  if (m < 60) return `${m} min`
-  if (m < 1440) return `${Math.floor(m / 60)} h ${m % 60} m`
-  return `${Math.floor(m / 1440)} d ${Math.floor((m % 1440) / 60)} h`
-}
+/** A span of milliseconds, in DESIGN §2's words. */
+export const msSpan = (ms: number) => spanText(Math.round(ms / 1000))
 
 /** The sensor a watcher incident is about: its group's `sensor` value, else the first value. */
 const sensorOf = (i: Incident) => (i.group.find((g) => g.name === 'sensor') ?? i.group[0])?.value
@@ -43,8 +28,8 @@ export function stateWord(i: Incident): string {
   }
   if (i.state === 'suppressed') return 'Suppressed'
   if (i.state === 'held') {
-    const until = utcClock(i.held_until)
-    return until ? `Held: upgrade in progress until ${until}` : 'Held'
+    const until = utcWhen(i.held_until)
+    return until ? `Held: upgrade in progress until ${until} UTC` : 'Held'
   }
   if (i.subject === 'watcher') return `Medic can't see: ${str(sensorOf(i) ?? i.title)}`
   if (i.last_eval === 'unknown') return "Can't evaluate"
@@ -63,7 +48,7 @@ export function durationWord(i: Incident, now: number): string {
   if (i.reopen_count > 0) return `reopened ×${i.reopen_count}`
   const start = Date.parse(i.opened_at)
   const end = i.resolved_at ? Date.parse(i.resolved_at) : now
-  return Number.isNaN(start) ? '—' : spanWord(end - start)
+  return Number.isNaN(start) ? '—' : msSpan(end - start)
 }
 
 const FEEDBACK: Record<string, string> = { agree: 'Agree', disagree: 'Fix is wrong', wrong_lane: 'Wrong lane', false_alarm: 'False alarm' }

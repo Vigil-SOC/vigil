@@ -30,8 +30,8 @@ _BOOT_ENV = frozenset(os.environ)  # noqa: ENV001 - names only, for collisions
 
 INSTANCE_OF = "instance_of"
 LABEL = re.compile(r"[a-z][a-z0-9]{0,11}")
-# The runner puts an instance's HOME at <base HOME>/<label>; the base's TMPDIR
-# is <base HOME>/tmp.
+# Kept reserved from when the runner put an instance's HOME at
+# <base HOME>/<label>, beside the base's TMPDIR <base HOME>/tmp.
 RESERVED_LABELS = frozenset({"tmp"})
 
 

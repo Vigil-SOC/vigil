@@ -1,3 +1,4 @@
+import { unbilledOf } from "../../contracts/budget.js";
 import { openCheckpoint, type OpenCheckpoint } from "../../contracts/events.js";
 import { refusalOf, type TechniqueRefusal } from "./attack.js";
 import { recalledPayloadOf, type RecallPayload } from "../../contracts/memory.js";
@@ -38,6 +39,8 @@ export interface HuntProjection {
   cost_usd: number;
   // The ceiling every projection carries in its head, off budgets below.
   max_cost_usd: number;
+  // Every model call so far was "zero" (not billed), so the console offers no dollar grant.
+  unbilled: boolean;
   // The word the hunt concluded on, held as the guard left it. Null here: only a kernel
   // hunt concludes (huntView fills it).
   disposition: string | null;
@@ -219,6 +222,7 @@ export function huntProjection(runId: string, events: readonly HuntEvent[], opti
     iteration: view.hunt.iteration,
     cost_usd: view.hunt.cost_usd,
     max_cost_usd: view.hunt.budgets.max_cost_usd,
+    unbilled: unbilledOf(events),
     disposition: null,
     budgets: view.hunt.budgets,
     hypotheses: record.hypotheses.map((row) => standing(row, view)),

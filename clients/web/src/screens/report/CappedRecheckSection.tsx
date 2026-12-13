@@ -3,6 +3,7 @@ import { cappedRecheckApi } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { useAuth } from '../../contexts/AuthContext'
 import { errorText } from '../../shared/errorText'
+import { spanText } from '../../shared/duration'
 
 // Day 1 and Proof records both carry these four fields.
 type Report = Pick<Schema<'Day1Report'>, 'id' | 'modules' | 'withheld' | 'history_capped_recheck'>
@@ -23,17 +24,6 @@ function pct(value: number): string {
 
 function money(value: number): string {
   return `$${value.toFixed(2)}`
-}
-
-function wallText(ms: number): string {
-  const seconds = Math.max(0, Math.round(ms / 1000))
-  if (seconds < 60) return `${seconds} s`
-  const minutes = Math.floor(seconds / 60)
-  const rest = seconds % 60
-  if (minutes < 60) return rest ? `${minutes} min ${rest} s` : `${minutes} min`
-  const hours = Math.floor(minutes / 60)
-  const min = minutes % 60
-  return min ? `${hours} h ${min} min` : `${hours} h`
 }
 
 export function directionWord(direction: DirectionName): string {
@@ -102,12 +92,12 @@ function figure(row: Direction, n: number): string {
 function costLine(cost: Cost): string {
   const runs = `${cost.runs} ${cost.runs === 1 ? 'run' : 'runs'}`
   if (cost.unread) {
-    const wall = cost.wall_ms == null ? '' : `, ${wallText(cost.wall_ms)}`
+    const wall = cost.wall_ms == null ? '' : `, ${spanText(cost.wall_ms / 1000)}`
     return `${runs}${wall}. Model calls and dollars could not be read.`
   }
   const parts = [runs]
   if (cost.calls != null) parts.push(`${cost.calls} model ${cost.calls === 1 ? 'call' : 'calls'}`)
-  if (cost.wall_ms != null) parts.push(wallText(cost.wall_ms))
+  if (cost.wall_ms != null) parts.push(spanText(cost.wall_ms / 1000))
   const line = parts.join(', ')
   if (cost.priced_at_zero) {
     return cost.local_model ? `${line}. Priced at $0. Local model.` : `${line}. Priced at $0.`
@@ -140,7 +130,7 @@ function ProjectionView({ projection }: { projection: Projection }) {
         {' '}{projection.run_count} {projection.run_count === 1 ? 'run' : 'runs'} started.
       </p>
       <p className="d1-facts">
-        Worst case: {worst.calls} model calls, {money(worst.dollars)}, {wallText(worst.wall_ms)}.
+        Worst case: {worst.calls} model calls, {money(worst.dollars)}, {spanText(worst.wall_ms / 1000)}.
         {' '}{projection.post_install_closures} closures at or after install were not drawn.
         {' '}Control draw: {projection.control_count}{projection.control_short ? ', short of 25' : ''}.
       </p>

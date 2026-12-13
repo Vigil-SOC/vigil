@@ -258,6 +258,7 @@ function ConfirmIt({ detail, onDone }: { detail: StepUpDetail; onDone: (ok: bool
         {needPassword && (
           <Field label="Password">
             <PasswordInput
+              login
               autoFocus
               autoComplete="current-password"
               aria-invalid={error?.field === 'password'}

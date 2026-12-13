@@ -109,7 +109,8 @@ ensure_serving() {
     echo "provider under Settings > AI models." >&2
     exit 1
   fi
-  install_ollama
+  # The installer and apt print to stdout, which holds only the model id.
+  install_ollama >&2
   if systemd_up; then
     sudo mkdir -p /etc/systemd/system/ollama.service.d
     cat <<EOF | sudo tee /etc/systemd/system/ollama.service.d/listen.conf >/dev/null

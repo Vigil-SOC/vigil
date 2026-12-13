@@ -11,7 +11,7 @@ address, not confirmed. The local test is string rules only (no DNS lookup):
 blocked, which is the opposite question.
 
 Nothing here reads a secret *value*. The only stored field read is Vigil's own
-copy of an Ollama key's URL (``refs.ollama_ref``), because the gateway masks it.
+copy of an Ollama key's URL (``refs.ollama_ref``), because the gateway may mask it.
 The addresses stay server-side: ``Residency.public`` is what a payload carries.
 """
 
@@ -47,9 +47,13 @@ REASON_GATEWAY_UNREADABLE = "The gateway couldn't be read."
 REASON_KEYS_UNREADABLE = "The gateway couldn't list this provider's keys."
 REASON_NOT_IN_GATEWAY = "This provider isn't in the gateway."
 REASON_NO_KEY = "It has no enabled key, so there's no server address to read."
-REASON_MASKED_URL = (
-    "A key was set up outside Vigil, and the gateway masks its server URL."
-)
+
+
+def reason_masked_url(key_name: str) -> str:
+    return (
+        f"Key \u201c{key_name}\u201d was set up outside Vigil, and the gateway masks"
+        " its server URL; save the key again in Vigil's key form so its address is known."
+    )
 
 
 _V6_LINK_LOCAL = ipaddress.IPv6Network("fe80::/10")
@@ -134,11 +138,16 @@ def _classify(
 def _ollama_key_address(key: Dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
     """(address, reason) for one Ollama key; exactly one is set."""
     raw = (key.get("ollama_key_config") or {}).get("url")
-    ref = None
+    ref = literal = None
     if isinstance(raw, dict):
         ref = raw.get("ref") or raw.get("env_var")
-    elif isinstance(raw, str) and raw.startswith("env."):
-        ref = raw
+        if not ref and not raw.get("from_env") and raw.get("type") != "env":
+            literal = raw.get("value")
+    elif isinstance(raw, str):
+        if raw.startswith("env."):
+            ref = raw
+        else:
+            literal = raw
     stored = get_secret(ollama_ref(key["id"])) if key.get("id") else None
     if not ref and stored and stored.startswith("env."):
         ref = stored
@@ -149,7 +158,10 @@ def _ollama_key_address(key: Dict[str, Any]) -> tuple[Optional[str], Optional[st
         return None, f"A key reads its server URL from {name}, which Vigil can't see."
     if stored:
         return stored, None
-    return None, REASON_MASKED_URL
+    # The gateway's own value, when it came back unmasked (isMasked in bifrostApi.ts)
+    if isinstance(literal, str) and literal.strip() and "*" not in literal:
+        return literal.strip(), None
+    return None, reason_masked_url(key.get("name") or key.get("id") or "unnamed")
 
 
 def gateway_provider_residency(

@@ -14,7 +14,10 @@ About once an interval the daemon's scheduler runs :func:`tick`:
    refuses, is logged and named on the state row; the other checks still run.
 4. Each applied change that is due is followed up: whether results got better
    after it (:mod:`core.supervisory.followup`).
-5. When it ran, and when the next is due, go on the one-row state table.
+5. With the autonomy ceiling's ``auto_model_changes`` on, Vigil undoes its own
+   model changes that read worse and applies the model cards that qualify
+   (:func:`core.supervisory.model_change.step`).
+6. When it ran, and when the next is due, go on the one-row state table.
 
 The scheduler asks every few minutes (:func:`poll_seconds`); the tick decides
 from the state table whether a check is due, so a restart or a slow pass of the
@@ -44,7 +47,7 @@ from core.config import Settings, get_settings
 from core.storage.connection import get_db_manager
 from core.storage.models.supervisory import SupervisoryWorkerState
 from core.storage.unit_of_work import unit_of_work
-from core.supervisory import followup, medic_hold, store
+from core.supervisory import followup, medic_hold, model_change, store
 
 logger = logging.getLogger(__name__)
 
@@ -162,12 +165,22 @@ def _tick(settings: Settings, interval: int) -> dict[str, Any] | None:
         logger.exception("supervisory follow-up failed")
         judged = None
         failed.append("follow_up")
+    try:
+        # A card Medic would hold may look open when Medic wasn't read: undo only.
+        automatic = model_change.step(apply=incidents is not None)
+    except Exception:  # noqa: BLE001 - the next tick tries again
+        logger.exception("supervisory automatic model changes failed")
+        automatic = None
+        failed.append("auto_model")
+    if automatic and automatic["failed"]:
+        failed.append("auto_model")
     _write_state(now, now + timedelta(seconds=interval), failed)
     return {
         "medic_read": incidents is not None,
         "swept": swept,
         "proposed": proposed,
         "followed_up": judged,
+        "auto_model": automatic,
         "failed": failed,
     }
 
@@ -209,7 +222,8 @@ def status(
     - running: checking on schedule.
 
     ``failed`` names the parts of the last check that failed: a check, the
-    Medic read (``medic_hold``) or the follow-up (``follow_up``).
+    Medic read (``medic_hold``), the follow-up (``follow_up``) or automatic
+    model changes (``auto_model``).
     """
     settings = settings or get_settings()
     now = now or datetime.now(UTC)

@@ -7,20 +7,22 @@ Handles database connections, session management, and connection pooling.
 import asyncio
 import json
 import logging
+import math
 import os
 import threading
 import time
 import weakref
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import astuple, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Generator, Optional
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Connection, Engine, make_url
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import ORMExecuteState, Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
 if TYPE_CHECKING:
@@ -74,6 +76,26 @@ from core.upgrade.command import LEGACY_AUDIT_TABLES, script_directory
 from core.version import __version__
 
 logger = logging.getLogger(__name__)
+
+# An absolute time.monotonic() deadline for the PostgreSQL statements of
+# sessions opened under statement_timeout_deadline(): each statement runs with
+# a transaction-local statement_timeout of what is left, so the server stops a
+# read its caller has already given up on.
+_statement_deadline: ContextVar[Optional[float]] = ContextVar(
+    "statement_timeout_deadline", default=None
+)
+
+
+@contextmanager
+def statement_timeout_deadline(
+    deadline: Optional[float],
+) -> Generator[None, None, None]:
+    """Bound the PostgreSQL statements of sessions opened here by ``deadline``."""
+    token = _statement_deadline.set(deadline)
+    try:
+        yield
+    finally:
+        _statement_deadline.reset(token)
 
 
 # Secrets-store keys for the platform DB proxy. Read at boot before
@@ -891,7 +913,35 @@ class DatabaseManager:
         if self._session_factory is None:
             raise RuntimeError("Database not initialized. Call initialize() first.")
 
-        return self._session_factory()
+        session = self._session_factory()
+        if (
+            _statement_deadline.get() is not None
+            and session.get_bind().dialect.name == "postgresql"
+        ):
+            event.listen(session, "do_orm_execute", self._bounded_read, retval=True)
+        return session
+
+    @staticmethod
+    def _bounded_read(state: ORMExecuteState) -> Any:
+        """Run the statement under SET LOCAL statement_timeout of the time left.
+
+        Never loosens a stricter timeout already in force (role, database,
+        DB_STATEMENT_TIMEOUT_MS, or an earlier statement of this transaction).
+        """
+        deadline = _statement_deadline.get()
+        remaining_ms = math.ceil((deadline - time.monotonic()) * 1000)
+        if remaining_ms <= 0:
+            # 0 would mean no timeout at all.
+            raise TimeoutError("database read timed out")
+        state.session.connection().execute(
+            text(
+                "SELECT set_config('statement_timeout', LEAST(CAST(:ms AS bigint), "
+                "COALESCE(NULLIF(setting::bigint, 0), CAST(:ms AS bigint)))::text, "
+                "true) FROM pg_settings WHERE name = 'statement_timeout'"
+            ),
+            {"ms": min(remaining_ms, 2**31 - 1)},
+        )
+        return state.invoke_statement()
 
     @contextmanager
     def session_scope(self) -> Generator[Session, None, None]:
