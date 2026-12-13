@@ -3960,6 +3960,12 @@
 
    .int-banner-more { margin-left: 8px; color: var(--tx2); }
 
+   /* one line where the audit feed form was; it moved to Settings › Audit */
+   .int-pointer { margin: 0; font-size: 12px; line-height: 1.4; color: var(--tx2); }
+   .int-pointer a { color: var(--accent-2); text-decoration: underline; }
+   /* a head button scrolls here: keep the tablist above it in view */
+   .int-panel { scroll-margin-top: 56px; outline: none; }
+
    .int-tiles {
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));

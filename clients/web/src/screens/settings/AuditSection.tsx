@@ -10,6 +10,7 @@ import { PageHead } from '../../shared/PageHead'
 import { EmptyState, FilterButton } from '../../shared/ui'
 import { utcDayClock } from '../../shared/utc'
 import { inputCls } from '../cases/CaseSections'
+import AuditFeedCard from './AuditFeedCard'
 import type { SectionProps } from './types'
 import './audit.css'
 
@@ -190,6 +191,8 @@ export default function AuditSection({ notify }: SectionProps) {
         <VerifyCard tip={tip} />
         <RetentionCard notify={notify} />
         <FeedHealth feed={feed} />
+        {/* a save re-reads the trail, which carries the feed's health */}
+        <AuditFeedCard notify={notify} onSaved={() => setReload((k) => k + 1)} />
       </div>
 
       <div className="audit-chips">
