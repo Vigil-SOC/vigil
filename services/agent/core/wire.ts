@@ -135,6 +135,10 @@ export class OutputCapReached extends ProviderError {
   }
 }
 
+// A reply the gateway could not read as a tool call, failed again after the corrective re-ask.
+// Marked so the run can tell a model that mis-spoke twice from a server that is down.
+export class UnparsedCall extends ProviderError {}
+
 // Null when the failure is not a model call's: a defect here stays the defect it is.
 function causeOfCall(error: unknown): StopCause | null {
   const status = statusOf(error);
@@ -148,7 +152,9 @@ function causeOfCall(error: unknown): StopCause | null {
 function named(error: unknown): unknown {
   if (error instanceof ProviderError) return error;
   const kind = causeOfCall(error);
-  return kind === null ? error : new ProviderError(error instanceof Error ? error.message : String(error), ZERO_TOKENS, kind);
+  if (kind === null) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  return new (unparsedCall(error) ? UnparsedCall : ProviderError)(message, ZERO_TOKENS, kind);
 }
 
 // A forced emit with no arguments counts as nothing: "{}" at zero output tokens is the

@@ -3,7 +3,7 @@
 // exists in both, so this one line satisfies `bundler` and NodeNext alike.
 import { Ajv, type ErrorObject, type ValidateFunction } from "ajv";
 import { GatewayExhausted } from "./limiter.js";
-import { ModelSilent, OutputCapReached } from "./wire.js";
+import { ModelSilent, OutputCapReached, UnparsedCall } from "./wire.js";
 import { ZERO_TOKENS, type Refusal, type SpendPayload, type TokenCounts } from "../contracts/budget.js";
 import type { CheckpointPayload, DispatchPayload, FramePayload, NewEvent, ResolutionPayload, TerminalPayload } from "../contracts/events.js";
 import { factsPayloadOf, type FactsPayload } from "../contracts/facts.js";
@@ -334,6 +334,16 @@ class Run<T, Kinds extends Record<string, unknown>> {
       try {
         turn = yield* this.burn({ messages, tools: this.prefix.tools, ...(closing ? (prose ? { answer: true } : { force: SUBMIT_TOOL }) : {}) }, tail);
       } catch (error) {
+        // A model whose tool call could not be read, twice, has not failed the run: what it gathered
+        // stands. The search ends and the answer is asked for as an emission (a prose role gets its
+        // answer round). Not a transcript too big, so no fold rung is spent on it.
+        if (error instanceof UnparsedCall && !(closing && prose) && this.cfg.signal?.aborted !== true) {
+          this.rejected.push(`the search ended: the model's tool call could not be parsed twice (${error.message.slice(0, 200)})`);
+          this.turns = this.searches;
+          this.capped = true;
+          if (prose) continue;
+          return null;
+        }
         // The answer round stands in for the emission, so it gets the emission's recourse:
         // a failed one is asked again by emit() over a folded transcript.
         const tighter = FOLD_LADDER[this.folds];
