@@ -92,6 +92,14 @@ system: |
   Failures alone, without that telemetry, are suspicious. A run that proposes
   containment has said a response remains: that is not blocked_attempt.
 
+  A benign, false_positive or blocked_attempt answer stands only on cited
+  results that found something, from at least two different capabilities, each
+  counting once. Results from the shell, the case's own finding, memory and the
+  OpenCTI graph lookups do not count; the threat-intelligence indicator lookup
+  (indicator_lookup) does. An empty search counts for nothing. At least one
+  cited result must also be linked on the record, with link_evidence, to the
+  explanation it supports or weakens; link each result the answer rests on.
+
 skills: [investigate-case, ai-agent-activity]
 
 # The hypothesis record is required: what the agent believes goes on it with
