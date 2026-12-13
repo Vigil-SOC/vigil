@@ -71,7 +71,31 @@ function rememberMode(key: string, mode: EmitMode): void {
   emitModes.set(key, mode);
   if (emitModes.size <= REMEMBERED_MODES) return;
   const oldest = emitModes.keys().next();
-  if (!oldest.done) emitModes.delete(oldest.value);
+  if (oldest.done) return;
+  emitModes.delete(oldest.value);
+  downgradedAt.delete(oldest.value);
+}
+
+// An emit downgrade is a guess about the gateway made from one reply, so it lapses:
+// after this long the schema is tried again. The force/answer keys do not expire.
+const DOWNGRADE_MS = 10 * 60_000;
+const downgradedAt = new Map<string, number>();
+
+// The mode an emission starts in, with a lapsed downgrade forgotten.
+function emitModeOf(key: string, model: string): EmitMode {
+  const mode = emitModes.get(key) ?? "schema";
+  const since = downgradedAt.get(key);
+  if (mode === "schema" || since === undefined || Date.now() - since < DOWNGRADE_MS) return mode;
+  emitModes.delete(key);
+  downgradedAt.delete(key);
+  log.info("emit downgrade expired, trying schema mode again", { model, was: mode });
+  return "schema";
+}
+
+function downgrade(key: string, model: string, to: EmitMode, reason: string): void {
+  log.warn("emit mode downgraded", { model, from: emitModes.get(key) ?? "schema", to, reason });
+  rememberMode(key, to);
+  downgradedAt.set(key, Date.now());
 }
 
 // Statuses that mean the gateway will not carry this shape, however often it is asked.
@@ -167,6 +191,7 @@ function renamed(error: unknown, current: OutputCap): OutputCap | null {
 
 export function resetEmitMode(): void {
   emitModes.clear();
+  downgradedAt.clear();
 }
 
 // stream() reports usage once, but emit() discards every rung that carried the wrong
@@ -368,24 +393,40 @@ class OpenAiSurface implements Provider {
     const mode = `${this.model}\n${JSON.stringify(schema)}`;
     // Shared with viaTool, so a downgrade that spans both still reports one total.
     const spend = tally();
-    if ((emitModes.get(mode) ?? "schema") === "schema") {
+    // False once this call falls back alone: one misstep by the model says nothing about the gateway.
+    let lasting = true;
+    if (emitModeOf(mode, this.model) === "schema") {
       try {
         const format = { type: "json_schema" as const, json_schema: { name: "emission", strict: false, schema } };
-        const turn = spend.count(turnOf(await this.call({ model: this.wire_model, messages, response_format: format }, request.signal, undefined, "schema")));
-        // A gateway that drops response_format answers 200 with an object of the model's
-        // own invention, so fall through to the tool, whose parameters it does forward.
+        const ask = async (asked: typeof messages) => spend.count(turnOf(await this.call({ model: this.wire_model, messages: asked, response_format: format }, request.signal, undefined, "schema")));
+        const turn = await ask(messages);
         if (honours(turn.content, schema)) return turn;
-        rememberMode(mode, "tool");
+        if (parses(turn.content)) {
+          // A gateway that drops response_format answers 200 with an object of the model's
+          // own invention, so fall through to the tool, whose parameters it does forward.
+          downgrade(mode, this.model, "tool", "schema reply lacked the required keys");
+        } else {
+          // A call, or text that is no JSON: the model's slip, not the gateway's. Take a call that
+          // carries the answer, else ask once more, else use the tool for this call only.
+          lasting = false;
+          const carried = turn.content === "" ? answeredBy(turn, schema) : undefined;
+          if (carried !== undefined) return carried;
+          const correction = turn.tool_calls.length > 0 ? instead(turn) : "Your last reply was not a JSON object. Answer with the JSON object only.";
+          const fixed = await ask([...messages, { role: "user", content: correction }]);
+          if (honours(fixed.content, schema)) return fixed;
+          const carriedAgain = fixed.content === "" ? answeredBy(fixed, schema) : undefined;
+          if (carriedAgain !== undefined) return carriedAgain;
+        }
       } catch (error) {
         if (statusOf(error) !== 400) throw error;
-        rememberMode(mode, "tool");
+        downgrade(mode, this.model, "tool", "gateway answered 400 to response_format");
       }
     }
 
     if (emitModes.get(mode) !== "prompt") {
       const carried = await this.viaTool(messages, schema, spend, request.signal);
       if (carried !== null) return carried;
-      rememberMode(mode, "prompt");
+      if (lasting) downgrade(mode, this.model, "prompt", "gateway refused the forced tool");
     }
 
     // Neither wire carried it, so the schema goes in the prompt, which asks nothing of
@@ -654,6 +695,15 @@ function answeredBy(turn: Turn, schema: Record<string, unknown>): Turn | undefin
   if (!Array.isArray(required) || required.length === 0) return undefined;
   const call = turn.tool_calls.find((call) => call.args.trim() !== "" && honours(call.args, schema));
   return call === undefined ? undefined : { ...turn, content: call.args, tool_calls: [] };
+}
+
+function parses(content: string): boolean {
+  try {
+    JSON.parse(content);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Whether an emission looks like the schema's rather than the model's own. Shallow on
