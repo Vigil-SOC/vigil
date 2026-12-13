@@ -115,8 +115,12 @@ def _triage(session: Session, start: datetime, end: datetime) -> int:
         Finding.first_verdict_at >= start,
         Finding.first_verdict_at < end,
         Finding.data_source.notin_(_NOT_REAL_DATA),
-        # Only a noise mark or a person's close can make a person's determination.
-        or_(Finding.noise_marked_at.isnot(None), _in_person_closed_case()),
+        # Only a noise mark, a rescue or a person's close is a person's determination.
+        or_(
+            Finding.noise_marked_at.isnot(None),
+            Finding.rescued_at.isnot(None),
+            _in_person_closed_case(),
+        ),
     )
     closes = _closes(session, *where, sources=None)
     rows = session.execute(

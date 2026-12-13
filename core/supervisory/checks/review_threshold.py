@@ -84,7 +84,11 @@ def _judged(start: datetime, end: datetime) -> list[tuple[str, float, bool]]:
         Finding.first_verdict_at >= start,
         Finding.first_verdict_at < end,
         Finding.data_source.notin_(_NOT_REAL_DATA),
-        or_(Finding.noise_marked_at.isnot(None), _in_person_closed_case()),
+        or_(
+            Finding.noise_marked_at.isnot(None),
+            Finding.rescued_at.isnot(None),
+            _in_person_closed_case(),
+        ),
     )
     out = []
     with unit_of_work() as session:

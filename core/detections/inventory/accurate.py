@@ -196,7 +196,10 @@ def _findings(
 def _closes(
     session: Any, *where: Any, sources: Optional[Sequence[str]] = FINDING_SOURCES
 ) -> Dict[str, List[Determination]]:
-    """Each finding's (matching ``where``) closed-Case determinations."""
+    """Each finding's (matching ``where``) rescues and closed-Case determinations.
+
+    A rescue is a person's word that the alert is real, counted like a person's close.
+    """
     out: Dict[str, List[Determination]] = {}
     for (
         fid,
@@ -235,6 +238,14 @@ def _closes(
                 True,
                 "" if real else _free_text(fp_reason, notes),
             )
+        )
+    for fid, rescued_at, reason in session.execute(
+        select(Finding.finding_id, Finding.rescued_at, Finding.rescue_reason).where(
+            Finding.rescued_at.isnot(None), *_sources(sources), *where
+        )
+    ):
+        out.setdefault(fid, []).append(
+            Determination(_utc(rescued_at), True, True, None, False, _free_text(reason))
         )
     return out
 
