@@ -897,9 +897,7 @@ def _strip(session, groups: list[Group], counts: dict, window: Window) -> dict:
     """
     denominator = sum(n for _, _, _, offered, n in groups if offered)
     numerator = sum(
-        n
-        for _, state, _, offered, n in groups
-        if offered and state in _PICKUP_STATES
+        n for _, state, _, offered, n in groups if offered and state in _PICKUP_STATES
     )
     cases = session.query(func.count(distinct(IntakeTrigger.case_id))).filter(
         IntakeTrigger.state == "launched",
@@ -912,7 +910,9 @@ def _strip(session, groups: list[Group], counts: dict, window: Window) -> dict:
             IntakeTrigger.decided_at >= start, IntakeTrigger.decided_at < end
         )
     cases = cases.scalar()
-    alerts = sum(n for kind, _, _, offered, n in groups if kind == "detection" and offered)
+    alerts = sum(
+        n for kind, _, _, offered, n in groups if kind == "detection" and offered
+    )
     # Alerts only, as Overview counts them; queued schedule and ask rows go in the sub-line.
     waiting = sum(
         n
