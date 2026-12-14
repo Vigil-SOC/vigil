@@ -17,7 +17,7 @@ import { ExtensionProvider, useExtensions } from '../extensions/ExtensionProvide
 import ExtensionHost from '../extensions/ExtensionHost'
 import { useColorScheme } from '../contexts/ColorSchemeContext'
 import CaseDrawer from './CaseDrawer'
-import { heldCase, holdCase } from './heldCase'
+import { drawerCaseOf, drawerDepth, withDepth, withDrawer } from './drawerCase'
 import Chat from './Chat'
 import { DOCK_MIN, DOCK_WIDTH, useDockWidth } from './useDockWidth'
 import CommandBar from './CommandBar'
@@ -166,13 +166,26 @@ function SocConsoleInner() {
   const navPrefs = useNavPrefs(userId)
   const [chatSeed, setChatSeed] = useState<ChatSeed | null>(null)
   const [caseSeed, setCaseSeed] = useState<ChatSeed | null>(null)
-  const drawerCase = heldCase(location.state)
+  const drawerCase = drawerCaseOf(location.search)
+  // read when called, not at render: /replay and /hunt open a case after an await
   const latestLocation = useRef(location)
   latestLocation.current = location
   const setDrawerCase = useCallback(
     (id: string | null) => {
       const { pathname, search, hash, state } = latestLocation.current
-      navigate({ pathname, search, hash }, { replace: true, state: holdCase(state, id) })
+      const shown = drawerCaseOf(search)
+      if (id === shown) return
+      // a count left on an entry whose drawer a later write dropped is stale
+      const depth = shown ? drawerDepth(state) : 0
+      if (id) {
+        // each case opened is its own entry, so Back and Forward step through them
+        navigate({ pathname, search: withDrawer(search, id), hash }, { state: withDepth(state, depth + 1) })
+      } else if (depth > 0) {
+        // back to the address the drawer opened over, leaving no entry behind
+        navigate(-depth)
+      } else {
+        navigate({ pathname, search: withDrawer(search, null), hash }, { replace: true, state: withDepth(state, 0) })
+      }
     },
     [navigate],
   )
@@ -567,17 +580,16 @@ function SocConsoleInner() {
     const bare = iconsOnly && !inMenu
     const desc = inMenu ? titles[key]?.[1] : ''
     return (
-      <button
+      // a router link, so the screen can open in a new tab and the base path is kept
+      <Link
         key={key}
-        type="button"
+        to={`/${key}`}
+        role={inMenu ? 'menuitem' : undefined}
         className={`vg-nav-btn${active ? ' active' : ''}${desc ? ' has-desc' : ''}`}
         aria-current={active ? 'page' : undefined}
         title={inMenu ? undefined : label}
         aria-label={count ? `${label} (${count} ${key === 'cases' ? 'open' : 'waiting'})` : label}
-        onClick={() => {
-          setMoreOpen(false)
-          go(key)
-        }}
+        onClick={() => setMoreOpen(false)}
       >
         {/* icons-only: Home's count becomes a dot on the icon, Cases' is dropped */}
         <span className="vg-nav-ico">
@@ -595,7 +607,7 @@ function SocConsoleInner() {
         {!bare && count > 0 && (
           <span className={`vg-nav-count${key === 'home' ? '' : ' quiet'}`}>{count > 99 ? '99+' : count}</span>
         )}
-      </button>
+      </Link>
     )
   }
 
@@ -636,10 +648,8 @@ function SocConsoleInner() {
       openCaseId={openCaseId}
       onOpenCase={setDrawerCase}
       onRunStarted={followRun}
-      onGo={(next, options) => {
-        if (drawerCase) setDrawerCase(null)
-        go(next, options)
-      }}
+      // the new address has no ?drawer=, so a jump closes the drawer
+      onGo={go}
       fill={fill}
     />
   )
@@ -727,19 +737,17 @@ function SocConsoleInner() {
               <div className="vg-more-menu" role="menu" aria-label="More screens">
                 {more.map((item) => navButton(item, true))}
                 {more.length === 0 && <p className="vg-more-note">Every page is on the bar.</p>}
-                <button
-                  type="button"
+                <Link
+                  to="/settings?section=appearance"
+                  role="menuitem"
                   className="vg-nav-btn vg-more-customize"
-                  onClick={() => {
-                    setMoreOpen(false)
-                    goSettings('appearance')
-                  }}
+                  onClick={() => setMoreOpen(false)}
                 >
                   <span className="vg-nav-ico">
                     <Icon name="edit" size={vertical ? 16 : 14} />
                   </span>
                   <span className="vg-nav-label">Customize navigation bar</span>
-                </button>
+                </Link>
               </div>
             )}
           </div>

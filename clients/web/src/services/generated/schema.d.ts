@@ -15356,6 +15356,8 @@ export interface components {
         };
         /** Day1Evidence */
         Day1Evidence: {
+            /** Admins */
+            admins?: number | null;
             /** Agrees */
             agrees?: number | null;
             /** Also Applies */
@@ -15388,6 +15390,8 @@ export interface components {
             dependencies_unseen?: number | null;
             /** Differs */
             differs?: number | null;
+            /** Eligible Unread */
+            eligible_unread?: boolean | null;
             /** Entries */
             entries?: number | null;
             /** Exception */
@@ -15396,6 +15400,8 @@ export interface components {
             excluded_regions?: number | null;
             /** Fix */
             fix?: string | null;
+            /** Guests */
+            guests?: number | null;
             /** Hosts */
             hosts?: number | null;
             /** Labels */
@@ -15418,6 +15424,8 @@ export interface components {
             members_reaching?: number | null;
             /** Never Connected */
             never_connected?: number | null;
+            /** No Record */
+            no_record?: number | null;
             /** Not Stated */
             not_stated?: number | null;
             /** Nothing To Match */
@@ -15426,12 +15434,16 @@ export interface components {
             outside?: number | null;
             /** Over 30 Days */
             over_30_days?: number | null;
+            /** Period Days */
+            period_days?: number | null;
             /** Prerequisites */
             prerequisites?: string[];
             /** Providers */
             providers?: components["schemas"]["Day1Provider"][];
             /** Ransomware */
             ransomware?: number | null;
+            /** Read */
+            read?: number | null;
             /** Refreshed At */
             refreshed_at?: string | null;
             /** Release */
@@ -15450,6 +15462,8 @@ export interface components {
             stale?: string | null;
             /** State */
             state?: string | null;
+            /** Total */
+            total?: number | null;
             /** Uncovered */
             uncovered?: number | null;
             /** Undeclared */
@@ -15460,6 +15474,8 @@ export interface components {
             unmatched?: number | null;
             /** Unowned */
             unowned?: number | null;
+            /** Unregistered */
+            unregistered?: number | null;
             /** Unseen */
             unseen?: number | null;
             /** Unverified */

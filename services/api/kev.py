@@ -1,5 +1,5 @@
 """The KEV catalog's background pass: the opt-in daily download (#5914), then
-the KEV results refresh (#5915).
+the KEV results refresh (#5915), then the identity counts refresh (#6168).
 
 Runs on every replica; a transaction advisory lock held for the whole pass, and
 the last check read under it, make one replica fetch per interval. With the
@@ -18,7 +18,7 @@ from datetime import timedelta
 from sqlalchemy import text
 
 from core import kev
-from core.reporting import kev_hosts
+from core.reporting import identity_counts, kev_hosts
 from core.storage.unit_of_work import unit_of_work
 
 logger = logging.getLogger(__name__)
@@ -48,3 +48,5 @@ def tick() -> None:
         if kev.download_due(session, timedelta(seconds=INTERVAL_SECONDS * 0.9)):
             logger.info("KEV download: %s", kev.download(session))
     kev_hosts.refresh(timedelta(seconds=INTERVAL_SECONDS))
+    # The identity pass can run an hour: its own thread, so this task never waits on it.
+    identity_counts.start(timedelta(seconds=INTERVAL_SECONDS))

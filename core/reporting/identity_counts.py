@@ -1,0 +1,483 @@
+"""Each identity provider's admins without MFA and stale enabled accounts, kept current (#6168).
+
+One ``system_config`` row (``KEY``) holds a provider's last complete counts,
+how many accounts the read covered, when, and the last failure, under the
+provider's key (``entra``; Okta's reader joins it beside). Counts only: no
+user, ID, name or address is stored, logged, or put in a reason. A count older
+than 7 days reads "not checked". The report build reads this state and never
+calls a provider. While the module is switched off nothing is read or served.
+
+The refresh runs in the KEV task (services/api/kev.py) daily, and on a trigger:
+the module being switched on, a save of the Entra integration, and a change of
+the selection (the stale period follows it). A pass in its own thread never
+makes a request wait. A second pass finds ``LOCK`` taken and returns; a request
+that arrived during a pass is run when that pass ends.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from typing import Any, Iterator, Optional
+
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from core.integrations import health
+from core.integrations.azure_ad import identity as entra
+from core.reporting.checks import IDENTITY, resolve, scope_label, spec_for
+from core.reporting.enablement import disabled_module_ids
+from core.reporting.kev_hosts import _at, _now, _time, _z
+from core.reporting.selection import read_view
+from core.storage.connection import get_db_manager
+from core.storage.unit_of_work import unit_of_work
+
+logger = logging.getLogger(__name__)
+
+KEY = "identity.providers"
+# Advisory lock for a pass. Distinct from the KEV ones (5914, 59141, 59151).
+LOCK = 61680
+KEEP = timedelta(days=7)
+DAILY = timedelta(days=1)
+ENTRA = "entra"
+SOURCE = {ENTRA: "azure-ad"}
+LABEL = {ENTRA: "Entra"}
+_UNVERIFIED = {ENTRA: entra.UNVERIFIED}
+
+PASS = "pass"
+FAIL = "fail"
+NOT_CHECKED = "not_checked"
+NEEDS_A_PERSON = "needs_a_person"
+_SETUP_ID = "identity.setup"
+NO_PROVIDER = "not checked: no identity provider set up; set up Entra"
+_UNREAD = "not checked: could not read which identity provider is set up"
+# What the counts leave out, stated beside them.
+_ADMIN_LIMITS = (
+    "Registered means a method is on file, not that Entra enforces it. Federated "
+    "admins register MFA elsewhere, partner admins and Directory Synchronization "
+    "Accounts are not counted, phishing-resistant methods are not told apart from other methods, "
+    "and break-glass accounts count like any other admin."
+)
+_STALE_LIMITS = (
+    "Enabled shared or resource mailboxes, service users and on-premises-only users "
+    "all count."
+)
+
+
+# --- state ------------------------------------------------------------------
+
+
+def states(session: Session) -> dict[str, dict]:
+    row = session.execute(
+        text("SELECT value FROM system_config WHERE key = :k"), {"k": KEY}
+    ).scalar()
+    return dict(row or {})
+
+
+def _patch(session: Session, provider: str, patch: dict) -> None:
+    """Merge ``patch`` into one provider's state; a trigger and a pass never undo each other."""
+    session.execute(
+        text(
+            "INSERT INTO system_config (key, value, description, config_type) "
+            "VALUES (:k, jsonb_build_object(:s, CAST(:p AS jsonb)), "
+            "'Identity counts: each provider''s last read', 'identity') "
+            "ON CONFLICT (key) DO UPDATE SET value = system_config.value || "
+            "jsonb_build_object(:s, COALESCE(system_config.value -> :s, '{}'::jsonb) "
+            "|| CAST(:p AS jsonb))"
+        ),
+        {"k": KEY, "s": provider, "p": json.dumps(patch)},
+    )
+
+
+def _on(provider: str) -> bool:
+    return health.switched_on(SOURCE[provider])
+
+
+def period_days() -> Optional[int]:
+    """The stale period: ``settings.dormancy``'s value for the selection, the
+    same pick the Day 1 settings check makes. None when the selection can't be read."""
+    try:
+        view = read_view()
+    except Exception as exc:  # noqa: BLE001 - the stale check is not checked
+        logger.error("Identity stale period not read: %s", type(exc).__name__)
+        return None
+    return _period(view)
+
+
+def _period(view) -> Optional[int]:
+    if view is None:
+        return None
+    scored = resolve(
+        "settings.dormancy", list(view.jurisdictions), list(view.kinds)
+    ).scored
+    return int(scored.bound) if scored is not None else None
+
+
+# --- the refresh --------------------------------------------------------------
+
+
+def _due(state: dict, now: datetime, interval: timedelta) -> bool:
+    started = _at(state.get("started_at"))
+    if started is None:
+        return True
+    requested = _at(state.get("requested_at"))
+    return (requested is not None and requested >= started) or (
+        now - started >= interval * 0.9
+    )
+
+
+@contextmanager
+def _try_lock() -> Iterator[bool]:
+    """``LOCK`` at session level, outside a transaction (a pass runs up to an
+    hour, past the idle-in-transaction timeout); False when another pass holds it."""
+    engine = get_db_manager().engine
+    if engine is None:
+        raise RuntimeError("Database not initialized")
+    with engine.connect() as conn:
+        got = conn.execute(
+            text("SELECT pg_try_advisory_lock(:k)"), {"k": LOCK}
+        ).scalar()
+        conn.commit()
+        try:
+            yield bool(got)
+        finally:
+            if got:
+                conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": LOCK})
+                conn.commit()
+
+
+def _off() -> bool:
+    """The module, or Entra, switched off: a pass in progress stops reading and stores nothing."""
+    return IDENTITY.id in disabled_module_ids() or not _on(ENTRA)
+
+
+def refresh(interval: timedelta = DAILY) -> None:
+    """Passes under ``LOCK`` while a provider is due; with the lock taken, nothing."""
+    while True:
+        with _try_lock() as got:
+            if not got:
+                return
+            # A request made during a pass is run when it ends.
+            while IDENTITY.id not in disabled_module_ids() and _pass(interval):
+                pass
+        # A request that found the lock taken just as it was released is not lost.
+        if IDENTITY.id in disabled_module_ids() or not _pending(interval):
+            return
+
+
+def _pending(interval: timedelta) -> bool:
+    with unit_of_work() as session:
+        state = states(session).get(ENTRA, {})
+        now = datetime.fromisoformat(_now(session))
+    return _on(ENTRA) and _due(state, now, interval)
+
+
+def _pass(interval: timedelta) -> bool:
+    """One read of each set-up provider that is due. True when any was read."""
+    ran = False
+    if _on(ENTRA):
+        ran = _refresh_entra(interval)
+    return ran
+
+
+def _refresh_entra(interval: timedelta) -> bool:
+    with unit_of_work() as session:
+        now = _now(session)
+        if not _due(
+            states(session).get(ENTRA, {}), datetime.fromisoformat(now), interval
+        ):
+            return False
+        _patch(session, ENTRA, {"started_at": now})
+    _store(
+        ENTRA,
+        "admins",
+        _guard("admins", entra.read_admins),
+        ("read", "unregistered", "no_record", "guests", "eligible_unread"),
+    )
+    if _off():
+        return True
+    days = period_days()
+    if days is None:
+        found: Any = entra.NotRead("the selection could not be read")
+    else:
+        found = _guard("stale", lambda: entra.read_stale(days, stop=_off))
+    _store(
+        ENTRA, "stale", found, ("members", "guests", "read", "total"), period_days=days
+    )
+    return True
+
+
+def _guard(what: str, read):
+    try:
+        return read()
+    except Exception as exc:  # noqa: BLE001 - not checked; the next pass tries again
+        # The type only: a message can carry a URL with a user's ID in it.
+        logger.error("Entra %s read failed: %s", what, type(exc).__name__)
+        return entra.NotRead("Entra could not be read")
+
+
+def _store(provider: str, part: str, found, fields: tuple[str, ...], **extra) -> None:
+    """A complete read replaces the part's counts; a failed one leaves them."""
+    if _off():
+        return  # switched off while it read: nothing is stored
+    try:
+        with unit_of_work() as session:
+            now = _now(session)
+            if isinstance(found, entra.NotRead):
+                _patch(
+                    session,
+                    provider,
+                    {f"{part}_failure": {"reason": found.reason, "at": now}},
+                )
+            else:
+                counts = {f: getattr(found, f) for f in fields}
+                _patch(
+                    session,
+                    provider,
+                    {part: {"at": now, **counts, **extra}, f"{part}_failure": None},
+                )
+    except Exception as exc:  # noqa: BLE001
+        logger.error(
+            "Identity %s of %s not stored: %s", part, provider, type(exc).__name__
+        )
+        return
+    if isinstance(found, entra.NotRead):
+        logger.warning(
+            "Identity %s of %s not checked: %s", part, provider, found.reason
+        )
+    else:
+        logger.info("Identity %s of %s complete", part, provider)
+
+
+def request(providers: Optional[list[str]] = None) -> None:
+    """Ask for a read now and start a pass without waiting for it.
+
+    For an integration save, the module being switched on and a selection
+    change. Only with the module on and the provider switched on; the request
+    is stored first, so whichever process holds the lock next reads once."""
+    if IDENTITY.id in disabled_module_ids():
+        return
+    with unit_of_work() as session:
+        for provider in providers or SOURCE:
+            if _on(provider):
+                _patch(session, provider, {"requested_at": _now(session)})
+    start()
+
+
+def start(interval: timedelta = DAILY) -> None:
+    """A pass in its own thread; the caller (a request, the daily task) never waits."""
+
+    def run() -> None:
+        try:
+            refresh(interval)
+        except Exception as exc:  # noqa: BLE001 - the daily pass tries again
+            logger.error("Identity refresh pass failed: %s", type(exc).__name__)
+
+    threading.Thread(target=run, name="identity-refresh", daemon=True).start()
+
+
+# --- the report module ----------------------------------------------------------
+
+
+def _check(check_id: str, outcome: str, reason: str, evidence: dict) -> dict[str, Any]:
+    return {
+        "id": check_id,
+        "module": IDENTITY.id,
+        "outcome": outcome,
+        "reason": reason,
+        "evidence": {k: v for k, v in evidence.items() if v not in (None, "", [])},
+    }
+
+
+def _cited(check: dict[str, Any], value) -> dict[str, Any]:
+    """The citation beside the check, in the stored shape the report reads."""
+    if value is not None:
+        check["citation"] = {
+            "cited_value": value.cited_value,
+            "source_id": value.source_id,
+            "clause": value.clause,
+            "link": value.link,
+            "date_checked": value.date_checked,
+            "scope": scope_label(value),
+            "proposed": [],
+        }
+    return check
+
+
+def _n(count: int, one: str, many: str) -> str:
+    return f"{count} {one if count == 1 else many}"
+
+
+def _part(
+    state: dict, part: str, now: datetime
+) -> tuple[Optional[dict], Optional[str]]:
+    """A part's last complete counts if fresh, else why it is not checked."""
+    done = (state.get(part) or {}).get("at")
+    failure = state.get(f"{part}_failure")
+    last = f"; last complete read {_time(done)}" if done else ""
+    if failure and (done is None or failure["at"] > done):
+        return None, f"not checked: {failure['reason']}{last}"
+    if done is None:
+        started = state.get("started_at")
+        first = f": first read started {_time(started)}" if started else ""
+        return None, f"not checked: not read yet{first}"
+    if now - datetime.fromisoformat(done) > KEEP:
+        return None, f"not checked: last complete read {_time(done)}"
+    return state[part], None
+
+
+def _notes(provider: str, limits: str) -> str:
+    return f"{limits} {_UNVERIFIED[provider][0].upper()}{_UNVERIFIED[provider][1:]}."
+
+
+def admins_check(provider: str, state: dict, now: datetime) -> dict[str, Any]:
+    check_id = f"identity.{provider}.admins_mfa"
+    value = spec_for(check_id).values[0]
+    unverified = _UNVERIFIED[provider]
+    counts, why = _part(state, "admins", now)
+    notes = _notes(provider, _ADMIN_LIMITS)
+    if counts is None:
+        return _cited(
+            _check(
+                check_id, NOT_CHECKED, f"{why}. {notes}", {"unverified": unverified}
+            ),
+            value,
+        )
+    read, bad, none = counts["read"], counts["unregistered"], counts["no_record"]
+    evidence = {
+        "admins": read,
+        "unregistered": bad,
+        "no_record": none,
+        "guests": counts["guests"],
+        "eligible_unread": counts["eligible_unread"] or None,
+        "refreshed_at": _z(counts["at"]),
+        "unverified": unverified,
+    }
+    tail = []
+    if counts["guests"]:
+        tail.append(
+            f"{_n(counts['guests'], 'guest admin', 'guest admins')} counted apart."
+        )
+    if counts["eligible_unread"]:
+        tail.append(
+            "Eligible (PIM) assignments could not be read, so only active ones count."
+        )
+    tail.append(f"Read {_time(counts['at'])}.")
+    if bad:
+        outcome = FAIL
+        head = (
+            f"{bad} of {_n(read, 'enabled admin', 'enabled admins')} "
+            f"{'has' if bad == 1 else 'have'} no MFA method registered."
+        )
+        if none:
+            head += f" {_n(none, 'more has', 'more have')} no registration record yet."
+    elif none:
+        outcome = NOT_CHECKED
+        head = f"not checked: {_n(none, 'admin has', 'admins have')} no registration record yet."
+    elif read:
+        outcome = PASS
+        head = f"All {_n(read, 'enabled admin has', 'enabled admins have')} an MFA method registered."
+    else:
+        outcome = NOT_CHECKED
+        head = "not checked: no enabled admin was read."
+    return _cited(
+        _check(check_id, outcome, " ".join([head, *tail, notes]), evidence), value
+    )
+
+
+def stale_check(
+    provider: str, state: dict, now: datetime, days: Optional[int], cite
+) -> dict[str, Any]:
+    check_id = f"identity.{provider}.stale"
+    unverified = _UNVERIFIED[provider]
+    counts, why = _part(state, "stale", now)
+    notes = _notes(provider, _STALE_LIMITS)
+    if days is None:
+        why, counts = "not checked: the selection could not be read", None
+    elif counts is not None and counts.get("period_days") != days:
+        # Counted for another period: the selection changed since the pass.
+        why = (
+            f"not checked: counted for {counts.get('period_days')} days and the "
+            f"selection now says {days}; the next read recounts"
+        )
+        counts = None
+    if counts is None:
+        return _cited(
+            _check(
+                check_id, NOT_CHECKED, f"{why}. {notes}", {"unverified": unverified}
+            ),
+            cite,
+        )
+    members, guests = counts["members"], counts["guests"]
+    stale = members + guests
+    evidence = {
+        "period_days": days,
+        "members": members,
+        "guests": guests,
+        "read": counts["read"],
+        "total": counts["total"],
+        "refreshed_at": _z(counts["at"]),
+        "unverified": unverified,
+    }
+    head = (
+        f"{_n(stale, 'enabled account has', 'enabled accounts have')} not signed in "
+        f"within {days} days (members {members}, guests {guests}), of "
+        f"{counts['read']} accounts read."
+        if stale
+        else f"No enabled account is past {days} days without a sign-in, of {counts['read']} accounts read."
+    )
+    reason = f"{head} Read {_time(counts['at'])}. {notes}"
+    return _cited(
+        _check(check_id, NEEDS_A_PERSON if stale else PASS, reason, evidence), cite
+    )
+
+
+def produce(sources: Optional[list], health_failed: bool, view) -> list[dict[str, Any]]:
+    """One check pair per provider switched on; with none, one not-checked line.
+
+    Reads the stored state only: no provider is called."""
+    if health_failed or sources is None:
+        return [_check(_SETUP_ID, NOT_CHECKED, _UNREAD, {})]
+    on = {row.get("source_id") for row in sources if row.get("switched_on")}
+    try:
+        # The refresh's own test too: a polled source's row ignores its MCP switch.
+        set_up = [p for p in SOURCE if SOURCE[p] in on and _on(p)]
+    except Exception as exc:  # noqa: BLE001 - the report still completes
+        logger.error("day1 identity providers not read: %s", type(exc).__name__)
+        return [_check(_SETUP_ID, NOT_CHECKED, _UNREAD, {})]
+    if not set_up:
+        return [_check(_SETUP_ID, NOT_CHECKED, NO_PROVIDER, {})]
+    days = _period(view)
+    scored = (
+        resolve("settings.dormancy", list(view.jurisdictions), list(view.kinds)).scored
+        if view is not None
+        else None
+    )
+    out = []
+    for provider in set_up:
+        # Each on its own: one provider that can't be read never hides another.
+        try:
+            with unit_of_work() as session:
+                state = states(session).get(provider, {})
+                now = datetime.fromisoformat(_now(session))
+            out.extend(
+                [
+                    admins_check(provider, state, now),
+                    stale_check(provider, state, now, days, scored),
+                ]
+            )
+        except Exception as exc:  # noqa: BLE001 - the report still completes
+            logger.error("day1 identity check %s: %s", provider, type(exc).__name__)
+            out.extend(
+                _check(
+                    f"identity.{provider}.{part}",
+                    NOT_CHECKED,
+                    "not checked: identity results could not be read",
+                    {"unverified": _UNVERIFIED[provider]},
+                )
+                for part in ("admins_mfa", "stale")
+            )
+    return out
