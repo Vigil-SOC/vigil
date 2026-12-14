@@ -9,7 +9,6 @@ also stops the sweeper re-enqueuing the run forever.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import threading
 import uuid
@@ -59,8 +58,11 @@ def request_stop(run_id: str, reason: str, actor: str) -> bool:
 
 
 # The backstop. Idempotent by the terminal's own index, so a run that settled itself
-# keeps its outcome and its report.
-def force_terminal(run_id: str, reason: str) -> bool:
+# keeps its outcome and its report. Given ``parked_reason``, a hunt nobody holds the
+# lease on gets that instead: it was waiting, not wedged, so the stop is no fault.
+def force_terminal(
+    run_id: str, reason: str, parked_reason: Optional[str] = None
+) -> bool:
     if not _is_run_id(run_id):
         return False
     try:
@@ -69,22 +71,30 @@ def force_terminal(run_id: str, reason: str) -> bool:
                 text(
                     "INSERT INTO agent_events "
                     "(run_id, run_kind, seq, kind, payload, schema_version) "
-                    "SELECT CAST(:run_id AS uuid), "
-                    "  (SELECT run_kind FROM agent_events "
-                    "   WHERE run_id = CAST(:run_id AS uuid) ORDER BY seq LIMIT 1), "
+                    "SELECT CAST(:run_id AS uuid), opening.run_kind, "
                     "  coalesce((SELECT max(seq) FROM agent_events "
                     "            WHERE run_id = CAST(:run_id AS uuid)), -1) + 1, "
-                    "  'terminal', CAST(:payload AS jsonb), :version "
-                    "WHERE EXISTS (SELECT 1 FROM agent_events "
-                    "              WHERE run_id = CAST(:run_id AS uuid)) "
-                    "  AND NOT EXISTS (SELECT 1 FROM agent_events "
+                    "  'terminal', jsonb_build_object('outcome', 'aborted', 'reason', "
+                    "    CASE WHEN CAST(:parked AS text) IS NOT NULL "
+                    "          AND opening.run_kind = 'hunt' "
+                    "          AND EXISTS (SELECT 1 FROM agent_run_leases "
+                    "                      WHERE run_id = CAST(:run_id AS uuid) "
+                    "                        AND owner IS NULL) "
+                    "         THEN CAST(:parked AS text) "
+                    "         ELSE CAST(:reason AS text) END), "
+                    "  :version "
+                    "FROM (SELECT run_kind FROM agent_events "
+                    "      WHERE run_id = CAST(:run_id AS uuid) "
+                    "      ORDER BY seq LIMIT 1) AS opening "
+                    "WHERE NOT EXISTS (SELECT 1 FROM agent_events "
                     "                  WHERE run_id = CAST(:run_id AS uuid) "
                     "                    AND kind = 'terminal') "
                     "RETURNING seq"
                 ),
                 {
                     "run_id": run_id,
-                    "payload": json.dumps({"outcome": "aborted", "reason": reason}),
+                    "reason": reason,
+                    "parked": parked_reason,
                     "version": EVENT_SCHEMA_VERSION,
                 },
             ).one_or_none()
@@ -97,25 +107,37 @@ def force_terminal(run_id: str, reason: str) -> bool:
         return False
 
 
-async def _escalate(run_id: str, reason: str, delay: float) -> None:
+async def _escalate(
+    run_id: str, reason: str, parked: Optional[str], delay: float
+) -> None:
     await asyncio.sleep(delay)
-    await asyncio.to_thread(
-        force_terminal, run_id, f"{reason} (did not stop on request)"
-    )
+    await asyncio.to_thread(force_terminal, run_id, reason, parked)
 
 
 # Scheduled rather than awaited: the operator gets an answer now, and the run gets
 # its chance to end honestly first.
 def escalate_later(
-    run_id: str, reason: str, delay: float = ESCALATE_AFTER_S
+    run_id: str,
+    reason: str,
+    delay: float = ESCALATE_AFTER_S,
+    actor: Optional[str] = None,
 ) -> Optional["asyncio.Task[None]"]:
+    forced = f"{reason} (did not stop on request)"
+    # A parked hunt's line reads as stopBy in hunt/book.ts writes it, so the Record
+    # names who stopped it whichever side lands first.
+    why = reason.strip()
+    parked = (
+        (f"{actor} stopped the hunt: {why}" if why else f"{actor} stopped the hunt")
+        if actor
+        else None
+    )
     try:
-        task = asyncio.get_running_loop().create_task(_escalate(run_id, reason, delay))
+        task = asyncio.get_running_loop().create_task(
+            _escalate(run_id, forced, parked, delay)
+        )
     except RuntimeError:
         # A sync caller (a request thread) has no loop: the backstop is a timer.
-        timer = threading.Timer(
-            delay, force_terminal, (run_id, f"{reason} (did not stop on request)")
-        )
+        timer = threading.Timer(delay, force_terminal, (run_id, forced, parked))
         timer.daemon = True
         timer.start()
         return None
@@ -128,5 +150,5 @@ def escalate_later(
 def stop_run(run_id: str, reason: str, actor: str) -> Dict[str, Any]:
     asked = request_stop(run_id, reason, actor)
     if asked:
-        escalate_later(run_id, reason)
+        escalate_later(run_id, reason, actor=actor)
     return {"abort_queued": asked}
