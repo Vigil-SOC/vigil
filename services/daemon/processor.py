@@ -83,6 +83,11 @@ TRIAGE_KEYS = (
 TRIAGE_VERDICTS = ("malicious", "suspicious", "benign", "undetermined")
 
 
+# Why _spawn_enrich passed a Finding over after its slot came free.
+_NOT_DUE = "not due"
+_READ_FAILED = "read failed"
+
+
 def _next_triage_retry(finding: Dict[str, Any]) -> Dict[str, Any]:
     """Backoff state after a failed triage: one more attempt, a later next_at."""
     prior = (
@@ -690,7 +695,11 @@ class FindingProcessor:
             # Triage/enrich in the background so this worker takes the next
             # finding instead of blocking on the LLM. Blocks here when the
             # in-flight cap is reached (backpressure).
-            await self._spawn_enrich(finding, source)
+            if await self._spawn_enrich(finding, source, "ingest") == _NOT_DUE:
+                logger.info(
+                    f"Finding {finding_id} already triaged (or stored under another "
+                    "id); not triaged again"
+                )
 
         except Exception as e:
             logger.error(f"Error processing finding {finding_id}: {e}")
@@ -699,12 +708,17 @@ class FindingProcessor:
             settle_ack(ack, False)  # no-op when already settled as stored
 
     async def _spawn_enrich(
-        self, finding: Dict[str, Any], source: Optional[str] = None
-    ):
+        self,
+        finding: Dict[str, Any],
+        source: Optional[str] = None,
+        path: str = "sweep",
+    ) -> Optional[str]:
         """Acquire an in-flight slot (blocks when the cap is reached → backpressure),
         then run enrichment in the background. Bounds pending enrich tasks so a burst
         or backfill can't pile up unbounded coroutines. Single choke point shared by
-        the ingest path and the backfill sweeper."""
+        the ingest path, the signalled triage and the backfill sweeper. Once the
+        slot is free the stored row is re-read: a Finding no longer due is passed
+        over. Returns ``_NOT_DUE`` or ``_READ_FAILED`` for a pass-over, else None."""
         # A finding naming an excluded IP stays stored but is not triaged or
         # offered to response. Probes always run (#923): an analyst may
         # exclude the documentation addresses they name.
@@ -717,14 +731,20 @@ class FindingProcessor:
                     finding.get("finding_id", "unknown"),
                     ", ".join(excluded),
                 )
-                return
+                return None
         finding_id = finding.get("finding_id")
         if finding_id:
             if finding_id in self._enrich_inflight:
-                return
+                return None
             # Claim before awaiting a slot so a concurrent caller sees it.
             self._enrich_inflight.add(finding_id)
         await self._enrich_slots.acquire()
+        # The row the slot waited on may have been triaged since it was read.
+        skipped = await self._recheck_due(finding, path) if finding_id else None
+        if skipped:
+            self._enrich_inflight.discard(finding_id)
+            self._enrich_slots.release()
+            return skipped
         task = asyncio.create_task(self._enrich_in_background(finding, source))
         self._enrich_tasks.add(task)
 
@@ -734,6 +754,40 @@ class FindingProcessor:
             self._enrich_slots.release()
 
         task.add_done_callback(_done)
+        return None
+
+    async def _recheck_due(self, finding: Dict[str, Any], path: str) -> Optional[str]:
+        """None if the stored row still needs triage, else why it is passed over.
+        Uses the sweep query's own rule. The retry state of a Finding that
+        passes comes from the row just read, not from the copy in hand."""
+        if not self._data_service:
+            return None
+        finding_id = finding["finding_id"]
+        try:
+            rows = await asyncio.to_thread(
+                self._data_service.findings_missing_enrichment,
+                limit=1,
+                exclusions="hide",
+                finding_ids=[finding_id],
+            )
+        except Exception as e:  # noqa: BLE001
+            # A failed read must not look like "triaged", nor be triaged from a
+            # stale copy: leave it, and write nothing.
+            logger.warning(
+                "Not triaging %s (%s): re-check read failed, the next sweep will "
+                "read it again: %s",
+                finding_id,
+                path,
+                redact_logged_text(
+                    str(e).splitlines()[0] if str(e) else type(e).__name__
+                ),
+            )
+            return _READ_FAILED
+        if not rows:
+            return _NOT_DUE
+        finding["ai_enrichment"] = rows[0].get("ai_enrichment")
+        finding.pop("triage_retry", None)
+        return None
 
     async def _enrich_in_background(
         self, finding: Dict[str, Any], source: Optional[str] = None
@@ -923,10 +977,21 @@ class FindingProcessor:
                 "Enrichment backfill: re-queuing %d finding(s) missing ai_enrichment",
                 len(batch),
             )
+            passed = unread = 0
             for finding in batch:
                 if shutdown_event.is_set():
                     break
-                await self._spawn_enrich(finding)  # blocks on the cap → self-pacing
+                # Blocks on the cap → self-pacing
+                skipped = await self._spawn_enrich(finding, path="sweep")
+                passed += skipped == _NOT_DUE
+                unread += skipped == _READ_FAILED
+            if passed or unread:
+                logger.info(
+                    "Enrichment backfill: passed over %d finding(s) triaged after "
+                    "the sweep read them, %d whose re-check read failed",
+                    passed,
+                    unread,
+                )
 
     async def _signal_loop(self, shutdown_event: asyncio.Event):
         """Triage findings the API process stored, within seconds, instead of
@@ -994,12 +1059,21 @@ class FindingProcessor:
         except Exception as e:  # noqa: BLE001
             logger.warning("Signalled triage query failed: %s", e)
             return
-        if batch:
-            logger.info("Triaging %d finding(s) stored by the API", len(batch))
+        passed = unread = 0
         for finding in batch:
             if shutdown_event.is_set():
                 break
-            await self._spawn_enrich(finding)
+            skipped = await self._spawn_enrich(finding, path="signalled")
+            passed += skipped == _NOT_DUE
+            unread += skipped == _READ_FAILED
+        if batch:
+            logger.info(
+                "Triaging %d finding(s) stored by the API (%d passed over as "
+                "already triaged, %d whose re-check read failed)",
+                len(batch) - passed - unread,
+                passed,
+                unread,
+            )
 
     async def _store_with_retry(self, finding: Dict[str, Any]) -> bool:
         """True once the row is stored. A few attempts, then the caller gives up."""

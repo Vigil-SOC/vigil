@@ -937,7 +937,12 @@ class DatabaseService:
             return findings
 
     @default_on_error(list)
-    def get_findings_missing_enrichment(
+    def get_findings_missing_enrichment(self, **kwargs) -> List[Dict[str, Any]]:
+        """Findings still due triage; see ``findings_missing_enrichment``. A
+        failed read comes back as an empty list."""
+        return self.findings_missing_enrichment(**kwargs)
+
+    def findings_missing_enrichment(
         self,
         limit: int = 100,
         max_age_hours: Optional[int] = None,
@@ -956,7 +961,8 @@ class DatabaseService:
         un-enrichable ones aren't retried forever. ``exclusions`` is an
         :data:`EXCLUSION_VIEWS` value; ``hide`` still returns known-answer
         probes (#923), which are triaged whatever addresses they name.
-        ``finding_ids`` narrows the result to those rows."""
+        ``finding_ids`` narrows the result to those rows. Raises on a failed
+        read, for a caller that must tell it from "none due"."""
         with self.db_manager.session_scope() as session:
             query = (
                 select(Finding)
