@@ -56,6 +56,7 @@ from core.reporting.checks import (
     KEV,
     LEGACY_CITATIONS,
     MODULES,
+    SECURITY_HUB,
     SETTINGS,
     SITE,
     VISIBILITY,
@@ -79,6 +80,7 @@ from core.reporting.history_sections import present as present_history
 from core.reporting.history_sections import produce as produce_history
 from core.reporting.kev_hosts import present as present_kev
 from core.reporting.kev_hosts import produce as produce_kev
+from core.reporting.security_hub import produce as produce_security_hub
 from core.reporting.selection import SelectionError, SelectionView, read_view
 from core.reporting.site_report import CHECK_IDS as SITE_CHECKS
 from core.reporting.site_report import produce as produce_site
@@ -310,7 +312,7 @@ def build(
     modules: list[str] = []
     sources: Optional[list] = None
     health_failed = False
-    if {VISIBILITY.id, ESTATE.id, KEV.id, SITE.id} - disabled:
+    if {VISIBILITY.id, ESTATE.id, SECURITY_HUB.id, KEV.id, SITE.id} - disabled:
         try:
             sources = health.collect()
         except Exception as exc:  # noqa: BLE001 - the report still completes
@@ -338,6 +340,9 @@ def build(
     if ESTATE.id not in disabled:
         modules.append(ESTATE.id)
         checks.extend(produce_estate(sources, health_failed))
+    if SECURITY_HUB.id not in disabled:
+        modules.append(SECURITY_HUB.id)
+        checks.extend(produce_security_hub(sources, health_failed))
     if KEV.id not in disabled:
         modules.append(KEV.id)
         checks.extend(produce_kev(sources, health_failed))

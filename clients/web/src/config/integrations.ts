@@ -1044,6 +1044,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         label: 'AWS Access Key ID',
         type: 'text',
         required: true,
+        helpText: 'Besides reading findings, the Day 1 Report reads which accounts and Regions this reaches, with ListFindingAggregators, GetFindingAggregator and ListMembers (or the AWS-managed read-only policy). Use the delegated administrator\'s keys and its home Region and the existing poll brings in every member account\'s findings as alerts. The shipped aws-security tool server uses the same keys, then reads the whole Organization; it stays off by default and is switched on by an audited act.',
       },
       {
         name: 'secret_access_key',

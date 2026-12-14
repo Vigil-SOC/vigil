@@ -274,6 +274,8 @@ COVERAGE = ReportModule("coverage", "detections.read")
 DEPLOYMENT = ReportModule("deployment", "platform.write")
 # Hosts CrowdStrike, Defender and Wazuh still list. Counts only.
 ESTATE = ReportModule("estate", "integrations.read")
+# Which AWS accounts and Regions Security Hub reaches. Counts only.
+SECURITY_HUB = ReportModule("security_hub", "integrations.read")
 # Known-exploited vulnerabilities (#5915): totals only, no CVE and no host.
 KEV = ReportModule("kev", "integrations.read")
 # The declared site against what a sensor lists. Counts and item states only.
@@ -917,6 +919,24 @@ CHECKS: tuple[ReportCheck, ...] = (
         "Wazuh agents last heard 7 days or more before the read, and never-connected agents once registration is 7 days old. The manager is not counted.",
     ),
     ReportCheck(
+        "security_hub.setup",
+        SECURITY_HUB.id,
+        SECURITY_HUB.permission,
+        "The AWS Security Hub integration is set up. If not, the read is not checked.",
+    ),
+    ReportCheck(
+        "security_hub.home_region",
+        SECURITY_HUB.id,
+        SECURITY_HUB.permission,
+        "The integration's Region is the finding aggregator's home Region. Needs a person when it is another Region; pass when it is the home Region. No aggregator visible from that Region is not checked. Linked Regions are counted, not listed.",
+    ),
+    ReportCheck(
+        "security_hub.members",
+        SECURITY_HUB.id,
+        SECURITY_HUB.permission,
+        "Member accounts by status: enabled reaches Vigil; created or invited is not yet reaching and needs a person. Removed, resigned, deleted, suspended and unmapped statuses are counted by name, never failed. No member visible to the credential is not checked.",
+    ),
+    ReportCheck(
         "kev.setup",
         KEV.id,
         KEV.permission,
@@ -1188,6 +1208,7 @@ MODULES = {
     COVERAGE.id: COVERAGE,
     DEPLOYMENT.id: DEPLOYMENT,
     ESTATE.id: ESTATE,
+    SECURITY_HUB.id: SECURITY_HUB,
     KEV.id: KEV,
     SITE.id: SITE,
     HISTORY_BEFORE.id: HISTORY_BEFORE,

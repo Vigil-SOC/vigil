@@ -82,6 +82,15 @@ class Day1Evidence(BaseModel):
     over_30_days: Optional[int] = None
     never_connected: Optional[int] = None
     degraded: Optional[int] = None
+    # Security Hub reach: member accounts by state, and the aggregator's linking
+    # mode with a count of Regions. Counts only; no account or Region is named.
+    members: Optional[int] = None
+    members_reaching: Optional[int] = None
+    members_not_yet: Optional[int] = None
+    members_other: Optional[int] = None
+    linking_mode: Optional[str] = None
+    linked_regions: Optional[int] = None
+    excluded_regions: Optional[int] = None
     # Site counts. Unset when that check was not checked.
     checked: Optional[int] = None
     unseen: Optional[int] = None
