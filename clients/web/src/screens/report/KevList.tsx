@@ -143,6 +143,17 @@ function EntryRow({ entry, source }: { entry: Entry; source?: string }) {
               <span className="d1-kev-id">{host.host}</span> · short name{" "}
               {host.short_name} · {host.source}
               {host.hunt ? ` · hunt: ${host.hunt}` : ""}
+              {host.result && (
+                <>
+                  {" "}
+                  · result:{" "}
+                  {host.case_link ? (
+                    <Link to={host.case_link}>{host.result}</Link>
+                  ) : (
+                    host.result
+                  )}
+                </>
+              )}
             </li>
           ))}
         </ul>

@@ -197,12 +197,21 @@ def due_cves(session, pairs: List[Dict[str, str]], rows: List[Row], now) -> Due:
     return Due(out, covered, len(by_cve), invs, cases)
 
 
+CANT_READ = "hunt on a Case you can't read"
+CASE_LINK = "/cases?case="
+
+
 def hunt_states(
-    session, pairs: List[Tuple[str, str]], now, named=cve_covered
-) -> Dict[Tuple[str, str], Optional[str]]:
+    session,
+    pairs: List[Tuple[str, str]],
+    now,
+    named=cve_covered,
+    reader: Optional[str] = None,
+) -> Tuple[Dict[Tuple[str, str], Optional[str]], Dict[Tuple[str, str], dict]]:
     """Read-only, for the Day 1 Report's list: each (CVE, host)'s hold in the pass's
     own words (``hold``); None is due, a pair the pass would offer. A CVE a rule
-    names (``named``) is not hunted at all."""
+    names (``named``) is not hunted at all. With ``reader`` (a principal id), also the
+    result of the newest hunt launched on a pair, from the same read (``results``)."""
     invs, cases, coverage, newest = _context(session, kev_rows(session))
     out: Dict[Tuple[str, str], Optional[str]] = {}
     for cve, host in pairs:
@@ -216,7 +225,53 @@ def hunt_states(
                 else hold(cve, key, newest, invs, cases, coverage, now)
             )
         )
-    return out
+    found = results(session, pairs, newest, invs, coverage, reader) if reader else {}
+    return out, found
+
+
+def results(
+    session, pairs, newest, invs, coverage, reader: str
+) -> Dict[Tuple[str, str], dict]:
+    """The outcome of each pair's newest hunt, once it has launched and concluded on a
+    Case, and a link to that Case; for a Case ``reader`` may not read, only ``CANT_READ``.
+    The Cases are read in one query and tested with ``may_read_case``."""
+    from core.auth.permissions import case_reader_for, may_read_case
+
+    found: Dict[Tuple[str, str], Tuple[str, str]] = {}
+    for cve, host in pairs:
+        key = entity_key("host", host)
+        row = newest.get((cve, key)) if key else None
+        if row is None or row.state != "launched" or not row.investigation_id:
+            continue
+        case_id = invs.get(row.investigation_id, (None, None))[1]
+        # Entries are newest first; only this hunt's own entry is its result.
+        entry = next(
+            (
+                e
+                for e in coverage.get((cve, key), [])
+                if e.investigation_id == row.investigation_id and e.outcome
+            ),
+            None,
+        )
+        if case_id and entry:
+            found[cve, host] = (case_id, entry.outcome)
+    if not found:
+        return {}
+    rows = session.query(
+        Case.case_id, Case.reader_principal_ids, Case.reader_team_ids
+    ).filter(Case.case_id.in_({c for c, _ in found.values()}))
+    principal = session.query(User.principal_id).filter(User.user_id == reader).scalar()
+    who = case_reader_for(principal or reader, session)
+    readable = {r.case_id: may_read_case(r, who) for r in rows}
+    return {
+        pair: (
+            {"outcome": outcome.replace("_", " "), "link": CASE_LINK + case_id}
+            if readable[case_id]
+            else {"outcome": CANT_READ, "link": None}
+        )
+        for pair, (case_id, outcome) in found.items()
+        if case_id in readable
+    }
 
 
 def kev_rows(session) -> List[Row]:
