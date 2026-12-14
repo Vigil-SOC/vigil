@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import socket
 import ssl
 import time
 from collections.abc import Mapping, Sequence
@@ -24,6 +23,7 @@ from typing import Any
 import httpx
 
 from services.medic.contracts.fingerprint_ref import SERVICES
+from services.medic.sensors._http import TooLarge, connect_error, read_capped
 from services.medic.sensors.base import ReadError, Reading, SensorContext, Value
 from services.medic.sensors.http_ready import ReadyHit, read_ready, ready_reading
 
@@ -44,30 +44,6 @@ _BODY_CAP = 8 << 20
 _ERROR_CAP = 1024
 _TOKEN_MAX = 16_384
 _CONTINUE_MAX = 4096
-
-
-def _cause(exc: BaseException, kind: type[BaseException]) -> bool:
-    seen: BaseException | None = exc
-    while seen is not None:
-        if isinstance(seen, kind):
-            return True
-        seen = seen.__cause__ or seen.__context__
-    return False
-
-
-class _TooLarge(Exception):
-    pass
-
-
-async def _read_capped(response: httpx.Response, cap: int) -> bytes:
-    chunks: list[bytes] = []
-    size = 0
-    async for chunk in response.aiter_bytes():
-        size += len(chunk)
-        if size > cap:
-            raise _TooLarge
-        chunks.append(chunk)
-    return b"".join(chunks)
 
 
 def _tag(image: object) -> str | None:
@@ -331,13 +307,7 @@ async def _kube_get(
     except (httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout):
         return None, ReadError("timeout", detail="timed out")
     except httpx.ConnectError as exc:
-        if _cause(exc, ConnectionRefusedError):
-            return None, ReadError("refused")
-        if _cause(exc, socket.gaierror):
-            return None, ReadError("dns")
-        if _cause(exc, ssl.SSLError):
-            return None, ReadError("tls")
-        return None, ReadError("other", detail=type(exc).__name__)
+        return None, connect_error(exc)
     except httpx.HTTPError as exc:
         # Type only: the message can quote a response body or the token.
         return None, ReadError("other", detail=type(exc).__name__)
@@ -373,8 +343,8 @@ async def _kube_list(
 async def _decode(response: httpx.Response) -> tuple[Any, ReadError | None]:
     status = response.status_code
     try:
-        raw = await _read_capped(response, _BODY_CAP if status == 200 else _ERROR_CAP)
-    except _TooLarge:
+        raw = await read_capped(response, _BODY_CAP if status == 200 else _ERROR_CAP)
+    except TooLarge:
         if status == 200:
             return None, ReadError("too_large")
         if status in (401, 403):

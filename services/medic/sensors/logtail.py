@@ -32,7 +32,6 @@ import hashlib
 import json
 import logging
 import re
-import socket
 import ssl
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
@@ -53,12 +52,12 @@ from services.medic.contracts.fingerprint_ref import (
     template_trust,
 )
 from services.medic.redact import Redactor
+from services.medic.sensors._http import connect_error
 from services.medic.sensors.base import Clock, ReadError, Reading, SensorContext, Value
 from services.medic.sensors.bus import Bus
 from services.medic.sensors.containers import (
     _ID,
     _SERVICE_LABEL,
-    _cause,
     _decode,
     _instance,
 )
@@ -500,12 +499,7 @@ def classify(exc: BaseException) -> ReadError:
     if isinstance(exc, httpx.TimeoutException):
         return ReadError("timeout", detail="timed out")
     if isinstance(exc, httpx.ConnectError):
-        if _cause(exc, ConnectionRefusedError):
-            return ReadError("refused")
-        if _cause(exc, socket.gaierror):
-            return ReadError("dns")
-        if _cause(exc, ssl.SSLError):
-            return ReadError("tls")
+        return connect_error(exc)
     if isinstance(exc, ProtocolError):
         return ReadError("parse")
     return ReadError("other", detail=type(exc).__name__)
