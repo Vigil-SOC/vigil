@@ -16,14 +16,12 @@ from typing import Any, Dict, Iterator, List, Optional
 from sqlalchemy import func, select
 
 from core import kev_ctid
-from core.agents.enablement import disabled_agent_ids
 from core.detections import gap_run
 from core.detections.engineering import proposals
 from core.detections.inventory import catalog
 from core.detections.tools import get_security_detection_tools
 from core.reporting import kev_hosts
 from core.storage.connection import get_db_manager
-from core.workflows.enablement import is_enabled
 from core.workflows.routing import DETECTION_GAPS_WORKFLOW
 
 logger = logging.getLogger(__name__)
@@ -40,7 +38,6 @@ QUEUED, NOTHING_TO_RAISE, BLIND_SPOTS_ONLY, REFUSED, NOT_QUEUED = (
 
 # The gaps workflow is one agent alone, switched with the agent (the workflows
 # route refuses agent-run- ids); the console's words for that toggle.
-_GAPS_AGENT = DETECTION_GAPS_WORKFLOW.removeprefix("agent-run-")
 WORKFLOW_OFF = (
     f"The detection gaps run is turned off: its workflow {DETECTION_GAPS_WORKFLOW} "
     "is off. Turn it on in Workflows → Agents with the 'MITRE ATT&CK analyst on' "
@@ -100,13 +97,6 @@ def _try_lock() -> Iterator[bool]:
                 conn.commit()
 
 
-def gaps_run_off() -> bool:
-    """The gaps run is switched off: its workflow, or its agent."""
-    return (
-        not is_enabled(DETECTION_GAPS_WORKFLOW) or _GAPS_AGENT in disabled_agent_ids()
-    )
-
-
 async def start_gaps_run(person: Optional[Dict[str, str]] = None) -> GapsRunOutcome:
     """Queue a mitre_analyst run on the gaps identify_gaps lists over the last
     WINDOW_DAYS, counting only evidence no earlier run raised, at or above the
@@ -132,7 +122,7 @@ async def start_gaps_run(person: Optional[Dict[str, str]] = None) -> GapsRunOutc
     orchestrator's ``_person``); with one the row is ``trigger_type`` "manual", so
     the daily clock doesn't count it. None is the daily tick.
     """
-    if gaps_run_off():
+    if gap_run.gaps_run_off():
         return GapsRunOutcome(REFUSED, WORKFLOW_OFF)
     with _try_lock() as got:
         if not got:

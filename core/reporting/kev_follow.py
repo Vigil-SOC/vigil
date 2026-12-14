@@ -185,10 +185,7 @@ class Follow:
 
     def _gaps_run_off(self) -> bool:
         if self._gaps_off is None:
-            # Lazy: the daemon's gaps module imports kev_hosts, which imports this one.
-            from services.daemon.gaps import gaps_run_off
-
-            self._gaps_off = gaps_run_off()
+            self._gaps_off = gap_run.gaps_run_off()
         return self._gaps_off
 
     def _proposals(self) -> Dict[Tuple[str, Optional[str]], dict]:
