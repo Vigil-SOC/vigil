@@ -41,9 +41,13 @@ Query for what would separate the explanations, not for more of what you have.
   looks for, and a cited result shows what it actually was.
 - **blocked_attempt**: a cited result shows the attack attempt and a control
   blocking it; telemetry for the accounts, sources and window it implicates
-  shows nothing succeeded or followed; no response remains, so
-  proposed_actions is empty. The case closes as resolved. Failures alone,
-  without that telemetry, are suspicious.
+  shows nothing succeeded or followed; no response remains. The case closes
+  as resolved. Failures alone, without that telemetry, are suspicious.
+  proposed_actions is empty, unless the attempt exposed a credential though
+  the access was blocked (the right password denied by MFA or conditional
+  access, a refused token replay): then propose only revoke_session or
+  disable_user on each implicated account, saying so in the reason. Any other
+  proposal means a response remains, so the answer is not blocked_attempt.
 - **inconclusive**: the tools could not separate the explanations. Say which
   query would.
 
