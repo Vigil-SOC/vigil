@@ -6,8 +6,10 @@ listeners on mcp-network, or anything else on a private address. With
 MCP_RUNNER_EGRESS_FILTER=1 the runner owns its network namespace's filter table:
 sockets of any uid but root (every server; never the runner itself) reach
 loopback (Docker's DNS) and public addresses, plus the hosts named in
-MCP_RUNNER_EGRESS_ALLOW and the egress proxy / AWS credential endpoint the
-runner forwards. Every other private, link-local or shared address is refused.
+MCP_RUNNER_EGRESS_ALLOW and the egress proxy the runner forwards. The AWS
+container credential endpoint, which the runner forwards to the Security Lake
+server only, is reachable on its own port by that server's uids only. Every
+other private, link-local or shared address is refused.
 
 Needs NET_ADMIN and iptables in the image. Helm leaves this off and renders a
 NetworkPolicy instead (mcp-runner-networkpolicy.yaml).
@@ -20,7 +22,7 @@ import logging
 import os
 import socket
 import subprocess
-from typing import Iterable, List, Set
+from typing import Iterable, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
@@ -59,12 +61,25 @@ def _allow_names() -> List[str]:
             host = urlsplit(value).hostname if value and "://" in value else None
             if host:
                 names.append(host)
-    full = os.environ.get("AWS_CONTAINER_CREDENTIALS_FULL_URI")
-    if full and urlsplit(full).hostname:
-        names.append(urlsplit(full).hostname)
-    if os.environ.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"):
-        names.append(_ECS_RELATIVE_HOST)
     return names
+
+
+def _credential_endpoint() -> Optional[Tuple[str, int]]:
+    """Host and port of the AWS container credential endpoint, if one is set."""
+    full = os.environ.get("AWS_CONTAINER_CREDENTIALS_FULL_URI")
+    if full:
+        try:
+            url = urlsplit(full)
+            port = url.port or (443 if url.scheme == "https" else 80)
+        except ValueError:
+            logger.warning(
+                "MCP egress: AWS_CONTAINER_CREDENTIALS_FULL_URI is malformed"
+            )
+            return None
+        return (url.hostname, port) if url.hostname else None
+    if os.environ.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"):
+        return _ECS_RELATIVE_HOST, 80
+    return None
 
 
 def _resolve(names: Iterable[str]) -> Set[ipaddress._BaseNetwork]:
@@ -87,7 +102,13 @@ def _resolve(names: Iterable[str]) -> Set[ipaddress._BaseNetwork]:
     return nets
 
 
-def _ruleset(blocked: List[str], allowed: Iterable[str]) -> str:
+def _ruleset(
+    blocked: List[str],
+    allowed: Iterable[str],
+    credential: Iterable[str] = (),
+    port: int = 0,
+    uids: Iterable[int] = (),
+) -> str:
     lines = [
         "*filter",
         ":INPUT ACCEPT [0:0]",
@@ -99,6 +120,12 @@ def _ruleset(blocked: List[str], allowed: Iterable[str]) -> str:
         f"-A {CHAIN} -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN",
     ]
     lines += [f"-A {CHAIN} -d {net} -j RETURN" for net in sorted(allowed)]
+    # The credential endpoint: its port, and only the uids it is meant for.
+    lines += [
+        f"-A {CHAIN} -d {net} -p tcp --dport {port} -m owner --uid-owner {uid} -j RETURN"
+        for net in sorted(credential)
+        for uid in sorted(set(uids))
+    ]
     lines += [f"-A {CHAIN} -d {net} -j REJECT" for net in blocked]
     lines.append("COMMIT")
     return "\n".join(lines) + "\n"
@@ -122,30 +149,45 @@ def _has_global_v6() -> bool:
         return False
 
 
-def apply() -> None:
-    """(Re)write the rules, re-resolving allowed names. OSError when a table
-    cannot be written; IPv6 only matters, and only fails this, when the
-    namespace has a global IPv6 address (Docker networks are IPv4 by default)."""
+def apply(credential_uids: Iterable[int] = ()) -> None:
+    """(Re)write the rules, re-resolving allowed names. ``credential_uids``:
+    the uids that may reach the AWS credential endpoint (the Security Lake
+    server's). OSError when a table cannot be written; IPv6 only matters, and
+    only fails this, when the namespace has a global IPv6 address (Docker
+    networks are IPv4 by default)."""
     nets = _resolve(_allow_names())
-    v4 = [str(n) for n in nets if n.version == 4]
-    v6 = [str(n) for n in nets if n.version == 6]
-    _restore("iptables-restore", _ruleset(BLOCKED_V4, v4))
+    endpoint = _credential_endpoint()
+    cred = _resolve([endpoint[0]]) if endpoint else set()
+    port = endpoint[1] if endpoint else 0
+    uids = list(credential_uids)
+
+    def rules(version: int, blocked: List[str]) -> str:
+        return _ruleset(
+            blocked,
+            [str(n) for n in nets if n.version == version],
+            [str(n) for n in cred if n.version == version],
+            port,
+            uids,
+        )
+
+    _restore("iptables-restore", rules(4, BLOCKED_V4))
     try:
-        _restore("ip6tables-restore", _ruleset(BLOCKED_V6, v6))
+        _restore("ip6tables-restore", rules(6, BLOCKED_V6))
     except (OSError, subprocess.SubprocessError) as exc:
         if _has_global_v6():
             raise OSError(f"IPv6 rules not applied: {exc}") from exc
         logger.info("MCP egress filter: no IPv6 here; IPv6 rules skipped (%s)", exc)
 
 
-def refresh() -> None:
+def refresh(credential_uids: Iterable[int] = ()) -> None:
     """Before a server starts: pick up allowed names that resolve now (a
-    profile service started after the runner). A failure keeps the rules
-    already in place, which still refuse private addresses."""
+    profile service started after the runner) and the uids that may reach the
+    credential endpoint. A failure keeps the rules already in place, which
+    still refuse private addresses."""
     if not enabled():
         return
     try:
-        apply()
+        apply(credential_uids)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.error(
             "MCP egress filter: refresh failed, keeping the last rules (%s)", exc
