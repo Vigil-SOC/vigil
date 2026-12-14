@@ -82,8 +82,9 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
   // analyst-excluded IPs stay out of the queue unless asked for
   const [exView, setExView] = useState<ExclusionView>('hide')
   const [exclusionsKey, setExclusionsKey] = useState(0)
-  const { rows, phase, error, reload, staleAsOf } = useFindings(exView)
-  const { kpis, reload: reloadKpis } = useDashboardKpis()
+  const { rows, total, phase, error, reload, staleAsOf } = useFindings(exView)
+  const partial = phase === 'ready' && total > rows.length
+  const { kpis, phase: kpiPhase, reload: reloadKpis } = useDashboardKpis()
   const [initialPreferences] = useState(loadFindingsViewPreferences)
   const [query, setQuery] = useState('')
   const [sev, setSev] = useState(initialPreferences.severity)
@@ -237,6 +238,12 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
 
   return (
     <>
+      {kpiPhase === 'error' && (
+        <div className="exclusions-banner" role="status">
+          <Icon name="refresh" size={14} />
+          {kpis ? 'Dashboard totals are out of date.' : 'Dashboard totals are unavailable.'} Retrying automatically.
+        </div>
+      )}
       <div className="grid grid-cols-4 border-b border-line">
         <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0">
           <span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Total Findings</span>
@@ -313,6 +320,12 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
         ><Icon name="download" /> {exporting ? 'Exporting…' : 'Export'}</button>
       </div>
 
+      {partial && (
+        <div className="exclusions-banner" role="status">
+          <Icon name="filter" size={14} />
+          Search, filters and sorting apply to the {rows.length.toLocaleString()} loaded findings of {total.toLocaleString()} in this view.
+        </div>
+      )}
       {staleAsOf && (
         <div className="exclusions-banner" role="status">
           <Icon name="refresh" size={14} />
@@ -354,8 +367,8 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
             <EmptyState
               table
               icon={rows.length === 0 ? 'shield' : 'filter'}
-              title={rows.length === 0 ? 'No findings yet' : 'No findings match this view'}
-              body={rows.length === 0 ? 'Ingest alerts or run a workflow to populate the findings queue.' : 'Clear search and filters to return to the full findings queue.'}
+              title={partial ? 'No matches in loaded findings' : rows.length === 0 ? 'No findings yet' : 'No findings match this view'}
+              body={partial ? 'Other findings may match. Clear search and filters to see the loaded rows.' : rows.length === 0 ? 'Ingest alerts or run a workflow to populate the findings queue.' : 'Clear search and filters to return to the full findings queue.'}
               primary={rows.length === 0 ? { label: 'Configure integrations', onClick: () => goSettings('integrations'), icon: 'link' } : { label: 'Clear filters', onClick: () => { setQuery(''); setSev('any'); setSrc('any') }, icon: 'close' }}
             />
             )
