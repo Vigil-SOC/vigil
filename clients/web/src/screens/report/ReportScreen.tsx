@@ -478,7 +478,7 @@ function pieces(value: string | null | undefined): string[] {
 function screenName(path: string): string {
   if (path.includes('section=data')) return 'Data & uploads'
   if (path.includes('section=audit')) return 'Audit trail'
-  if (path.includes('section=federation')) return 'Alert collection'
+  if (path.includes('section=alert-collection') || path.includes('section=federation')) return 'Alert collection'
   if (path.includes('section=autoinvestigate')) return 'Limits & autonomy'
   if (path.includes('section=integrations')) return 'Integrations'
   if (path.includes('section=ai-config')) {

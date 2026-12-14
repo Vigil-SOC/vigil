@@ -349,7 +349,7 @@ export default function IntegrationWizard({
           )}
           {step === 1 && <VerifyStep probe={probe} onRun={runTest} />}
           {step === 2 && (
-            <StepLink to="/settings?section=federation" label="Open Alert collection">
+            <StepLink to="/settings?section=alert-collection" label="Open Alert collection">
               Pull alerts from this tool on a schedule so agents can start on them. That is set in Alert collection.
             </StepLink>
           )}

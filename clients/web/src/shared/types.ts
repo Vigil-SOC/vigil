@@ -9,7 +9,7 @@ export type SettingsSectionKey =
   | 'users'
   | 'sla'
   | 'autoinvestigate'
-  | 'federation'
+  | 'alert-collection'
   | 'system'
   | 'general'
   | 'dev'
