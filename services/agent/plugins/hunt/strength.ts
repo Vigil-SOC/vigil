@@ -38,7 +38,7 @@ export function unboundInWords(capability: string): string {
 
 // Stated rather than discovered: both name a blind spot no dispatch can close, unlike
 // a tool_failure a retry might.
-function declaredGap(record: EvidenceRecord): boolean {
+export function declaredGap(record: EvidenceRecord): boolean {
   return record.provenance === OPERATOR_GAP_PROVENANCE || record.provenance === DEPLOYMENT_GAP_PROVENANCE;
 }
 

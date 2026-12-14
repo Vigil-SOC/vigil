@@ -2280,6 +2280,17 @@ p.reader-pick-note { padding: 0; }
 .case-stopped .needs-facts dt { color: var(--tx2); }
 .case-stopped .needs-facts dd { margin: 0; overflow-wrap: anywhere; }
 .case-page .parked-gaps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+/* The run's own account of a blind spot, kept to two lines on the card; the tab holds it whole. */
+.case-page .parked-note {
+  margin: 2px 0 0;
+  color: var(--tx2);
+  font-size: 12.5px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .case-page .parked-link {
   padding: 0;
   border: 0;

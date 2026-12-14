@@ -280,7 +280,9 @@ export function blindSpotsOf(fold: RunFold | null): { groups: GapGroup[]; unconn
   const unconnected: string[] = []
   const notes: string[] = []
   if (fold.kind === 'hunt') {
-    for (const row of fold.evidence) {
+    // Declared gaps ship whole, outside the evidence window; a short hunt holds them in both.
+    const declared = new Set(fold.declaredGaps.map((row) => row.evidence_id))
+    for (const row of [...fold.declaredGaps, ...fold.evidence.filter((row) => !declared.has(row.evidence_id))]) {
       if (!row.is_gap) continue
       const text = row.gap_detail || row.summary
       if (row.provenance === 'deployment_gap') {
