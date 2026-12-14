@@ -177,49 +177,66 @@ def _require_erasure_list() -> None:
         raise BackupError(f"the erasure list cannot be read: {path}: {exc}") from exc
 
 
+_PG_ROOT = Path("/usr/lib/postgresql")
 _PG_MIN_MAJOR = 16
-# Set when a client >= 16 is found off PATH. Child processes see it via
-# _child_env; resolving it must not execute the binary.
+# The client chosen for the server by _use_pg_client. Child processes see it
+# via _child_env; resolving it must not execute the binary.
 _pg_bindir: str | None = None
 
 
 def _require_tool(name: str) -> None:
-    if name in ("pg_dump", "pg_restore"):
-        resolved = _pg_client(name)
-    else:
-        resolved = shutil.which(name)
-    if resolved is None:
+    # Which pg client runs is chosen once the server is known (_use_pg_client).
+    if name in ("pg_dump", "pg_restore") and _pg_clients():
+        return
+    if shutil.which(name) is None:
         raise BackupError(f"{name} is not installed")
 
 
-def _pg_client(name: str) -> str | None:
-    """A pg_dump/pg_restore whose major is at least 16, without running it.
+def _pg_clients() -> list[tuple[int, str]]:
+    """(major, bindir) of each client >= 16 under /usr/lib/postgresql, oldest first.
 
-    postgresql-client-16 installs under /usr/lib/postgresql/16/bin, which is
-    not on PATH. The directory name is the major, so an older client already
-    on PATH does not win. When that directory is absent, whatever ``which``
-    finds is used and ``_require_pg_dump_version`` still rejects one older
-    than the server.
+    The image installs postgresql-client-16 and -19 there, off PATH. The
+    directory name is the major, so nothing is executed to find it.
+    """
+    found: list[tuple[int, str]] = []
+    if not _PG_ROOT.is_dir():
+        return found
+    for bindir in _PG_ROOT.glob("*/bin"):
+        major_text = bindir.parent.name
+        if not major_text.isdigit() or int(major_text) < _PG_MIN_MAJOR:
+            continue
+        if all(os.access(bindir / tool, os.X_OK) for tool in ("pg_dump", "pg_restore")):
+            found.append((int(major_text), str(bindir)))
+    return sorted(found)
+
+
+def _use_pg_client(conn: psycopg2.extensions.connection) -> int:
+    """Point pg_dump/pg_restore at the lowest installed client >= the server.
+
+    A newer pg_restore can emit settings an older server rejects (19 into 16
+    fails on transaction_timeout), and an older one cannot read a newer dump,
+    so the client follows the server rather than being the newest. Without
+    /usr/lib/postgresql, whatever ``which`` finds is used and
+    ``_require_pg_dump_version`` still checks it on create. Returns the
+    server major.
     """
     global _pg_bindir
-    root = Path("/usr/lib/postgresql")
-    best: tuple[int, Path] | None = None
-    if root.is_dir():
-        for path in root.glob(f"*/bin/{name}"):
-            if not os.access(path, os.X_OK):
-                continue
-            major_text = path.relative_to(root).parts[0]
-            if not major_text.isdigit():
-                continue
-            major = int(major_text)
-            if major < _PG_MIN_MAJOR:
-                continue
-            if best is None or major > best[0]:
-                best = (major, path)
-    if best is not None:
-        _pg_bindir = str(best[1].parent)
-        return str(best[1])
-    return shutil.which(name)
+    cur = conn.cursor()
+    cur.execute("SELECT current_setting('server_version_num')")
+    server_major = int(cur.fetchone()[0]) // 10000
+    clients = _pg_clients()
+    _pg_bindir = None
+    if not clients:
+        return server_major
+    fitting = [item for item in clients if item[0] >= server_major]
+    if not fitting:
+        raise BackupError(
+            f"no Postgres client fits the server ({server_major}): "
+            f"the newest installed is {clients[-1][0]}"
+        )
+    _pg_bindir = fitting[0][1]
+    logger.info("postgres client for server %s: %s", server_major, _pg_bindir)
+    return server_major
 
 
 def _pg_major(text: str) -> int | None:
@@ -284,9 +301,7 @@ def _try_lock(conn: psycopg2.extensions.connection) -> bool:
 def _require_pg_dump_version(
     conn: psycopg2.extensions.connection, priority: list[str]
 ) -> None:
-    cur = conn.cursor()
-    cur.execute("SELECT current_setting('server_version_num')")
-    server_major = int(cur.fetchone()[0]) // 10000
+    server_major = _use_pg_client(conn)
     proc = _run(priority + ["pg_dump", "--version"], env=_child_env())
     text = proc.stdout
     major = _pg_major(text)

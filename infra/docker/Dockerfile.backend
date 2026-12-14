@@ -84,9 +84,9 @@ LABEL org.opencontainers.image.version="${VIGIL_VERSION}"
 
 # Runtime system deps only. git: detection rule sources are cloned at runtime.
 # No node and no MCP packages: MCP servers run in the MCP runner (#2303).
-# restic 0.19.1 is the CI pin. postgresql-client-16 lands in
-# /usr/lib/postgresql/16/bin, which is not on PATH; core.backup selects a
-# client whose major is at least 16 from there.
+# restic 0.19.1 is the CI pin. postgresql-client-16 and -19 land in
+# /usr/lib/postgresql/<major>/bin, off PATH; core.backup uses the lowest major
+# at least the server's (16 for 16, 19 for 17-19).
 RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
@@ -98,7 +98,7 @@ RUN set -eu; \
     echo "deb [signed-by=/usr/share/keyrings/postgresql.gpg] http://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
       > /etc/apt/sources.list.d/pgdg.list; \
     apt-get update; \
-    apt-get install -y --no-install-recommends postgresql-client-16; \
+    apt-get install -y --no-install-recommends postgresql-client-16 postgresql-client-19; \
     arch="${TARGETARCH:-}"; \
     if [ -z "$arch" ]; then \
       case "$(uname -m)" in \

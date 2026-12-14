@@ -354,7 +354,8 @@ ENV AGENT_BROWSER_ARGS="--no-sandbox"
 
 # ci-cd.yml "Install restic and pg_dump" pins restic 0.19.1 and unpacks the
 # release with bunzip2 before tests/integration. Backup create and restore
-# shell out to `restic`. pg_dump 16 is already the Ubuntu 24.04 client.
+# shell out to `restic`. pg_dump 16 is already the Ubuntu 24.04 client; with
+# no /usr/lib/postgresql/<major>/bin from PGDG, core.backup uses the one on PATH.
 # Checksums are the ones in that workflow.
 RUN apt-get update && apt-get install -y --no-install-recommends bzip2 \
     && rm -rf /var/lib/apt/lists/* \
