@@ -294,7 +294,9 @@ def switched_on(integration_id: str) -> bool:
     )
 
 
-def _on(integration_id: str, enabled: bool, switches: Optional[Dict[str, bool]]) -> bool:
+def _on(
+    integration_id: str, enabled: bool, switches: Optional[Dict[str, bool]]
+) -> bool:
     """``collect``'s rule: saved enabled, and unless the integration is pulled
     (collection runs without its server), not every MCP server switched off."""
     return enabled and (
@@ -310,7 +312,9 @@ def pulled_switched_on(integration_id: str) -> bool:
         (r for r in _integration_rows() if r["integration_id"] == integration_id),
         None,
     )
-    return bool(row and _on(integration_id, bool(row.get("enabled")), _server_switches()))
+    return bool(
+        row and _on(integration_id, bool(row.get("enabled")), _server_switches())
+    )
 
 
 def _integration_rows() -> List[Dict[str, Any]]:
