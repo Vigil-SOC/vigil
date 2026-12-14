@@ -178,7 +178,8 @@ function useLeaveGuard(dirty: boolean, ask: (proceed: () => void) => void) {
     })
     const onClick = (e: MouseEvent) => {
       const el = (e.target as Element | null)?.closest?.('nav.vg-nav .vg-nav-btn:not([aria-haspopup])') as HTMLElement | null
-      if (!el) return
+      // a modified or non-primary click opens a new tab and loses nothing, so let it through
+      if (!el || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
       if (passing.current) { passing.current = false; return }
       e.preventDefault()
       e.stopPropagation()
