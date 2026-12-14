@@ -15319,6 +15319,8 @@ export interface components {
             kev_list?: components["schemas"]["KevList"] | null;
             /** Modules */
             modules: string[];
+            /** Not Compared */
+            not_compared?: components["schemas"]["UnknownModule"][];
             /** Not Run */
             not_run?: string[];
             /** Preface */
@@ -15337,6 +15339,8 @@ export interface components {
              * @enum {string}
              */
             trigger: "readiness" | "fallback" | "on_demand" | "recurring";
+            /** Unknown Modules */
+            unknown_modules?: components["schemas"]["UnknownModule"][];
             /** Vigil Version */
             vigil_version: string;
             /** Withheld */
@@ -18762,6 +18766,8 @@ export interface components {
              * @enum {string}
              */
             trigger: "production" | "production_on_demand";
+            /** Unknown Modules */
+            unknown_modules?: components["schemas"]["UnknownModule"][];
             /** Vigil Version */
             vigil_version: string;
             /** Withheld */
@@ -18875,6 +18881,8 @@ export interface components {
              * @enum {string}
              */
             trigger: "proof" | "proof_on_demand";
+            /** Unknown Modules */
+            unknown_modules?: components["schemas"]["UnknownModule"][];
             /** Vigil Version */
             vigil_version: string;
             /** Withheld */
@@ -21711,6 +21719,16 @@ export interface components {
              * @description Why the containment is being undone; the next run reads it.
              */
             reason?: string | null;
+        };
+        /**
+         * UnknownModule
+         * @description A module id a stored record lists that this release doesn't have.
+         */
+        UnknownModule: {
+            /** Module */
+            module: string;
+            /** Vigil Version */
+            vigil_version: string;
         };
         /**
          * UnlockRequest

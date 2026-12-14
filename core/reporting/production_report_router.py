@@ -19,7 +19,7 @@ from core.deps import provide_process_health
 from core.integrations.readiness import evaluate
 from core.platform.process_health import ProcessHealth
 from core.reporting.day1 import read_gateway
-from core.reporting.day1_router import Day1Check
+from core.reporting.day1_router import Day1Check, UnknownModule
 from core.reporting.production import (
     PRODUCTION_ON_DEMAND,
     NotInProduction,
@@ -55,6 +55,8 @@ class ProductionReport(BaseModel):
     preface: Optional[str] = None
     modules: List[str]
     withheld: List[str]
+    # Modules on this record that this release doesn't have. Not withheld.
+    unknown_modules: List[UnknownModule] = Field(default_factory=list)
     # The Day 1 anchor the settings checks were read against. Nothing else
     # on this record is compared.
     compared_at: Optional[str] = None
