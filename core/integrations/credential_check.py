@@ -876,7 +876,14 @@ _READ_ONLY: Dict[str, FixedCall] = {
         {"object_type": "dcim.site", "filters": {}, "limit": 1},
         "NetBox",
     ),
-    "azure-ad": FixedCall("azure-ad", "aad_get_sign_ins", {"limit": 1}, "Entra"),
+    # A user that cannot exist: 404 ("found": False) passes, so only User.Read.All
+    # is needed. The sign-in log needs Entra ID Premium and AuditLog.Read.All.
+    "azure-ad": FixedCall(
+        "azure-ad",
+        "aad_get_user",
+        {"user": "00000000-0000-0000-0000-000000000000"},
+        "Entra",
+    ),
     "cloudflare": FixedCall(
         "cloudflare",
         "cf_lookup_ip_threat",
