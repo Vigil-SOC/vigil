@@ -53,6 +53,7 @@ from core.reporting.checks import (
     FORECAST,
     HISTORY,
     HISTORY_CAPPED,
+    IDENTITY,
     KEV,
     KEV_FOLLOW,
     LEGACY_CITATIONS,
@@ -79,6 +80,7 @@ from core.reporting.forecast import failed as forecast_failed
 from core.reporting.forecast import produce as produce_forecast
 from core.reporting.history_sections import present as present_history
 from core.reporting.history_sections import produce as produce_history
+from core.reporting.identity_counts import produce as produce_identity
 from core.reporting.kev_follow import totals as kev_follow_totals
 from core.reporting.kev_hosts import present as present_kev
 from core.reporting.kev_hosts import produce as produce_kev
@@ -314,7 +316,14 @@ def build(
     modules: list[str] = []
     sources: Optional[list] = None
     health_failed = False
-    if {VISIBILITY.id, ESTATE.id, SECURITY_HUB.id, KEV.id, SITE.id} - disabled:
+    if {
+        VISIBILITY.id,
+        ESTATE.id,
+        SECURITY_HUB.id,
+        KEV.id,
+        IDENTITY.id,
+        SITE.id,
+    } - disabled:
         try:
             sources = health.collect()
         except Exception as exc:  # noqa: BLE001 - the report still completes
@@ -349,6 +358,9 @@ def build(
         modules.append(KEV.id)
         checks.extend(produce_kev(sources, health_failed))
         _append_kev_follow(modules, evidence, disabled)
+    if IDENTITY.id not in disabled:
+        modules.append(IDENTITY.id)
+        checks.extend(produce_identity(sources, health_failed, view))
     if SITE.id not in disabled:
         modules.append(SITE.id)
         checks.extend(_site(sources, health_failed, evidence, listings))
