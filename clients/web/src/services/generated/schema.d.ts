@@ -4714,7 +4714,8 @@ export interface paths {
         };
         /**
          * Day1 Report
-         * @description The latest Day 1 Report, or the one named by ``record``.
+         * @description The latest Day 1 Report, or the one named by ``record``. The KEV list's hunt and
+         *     draft words read the background service's state now; nothing is stored.
          */
         get: operations["get_api_day1-report"];
         put?: never;
@@ -6790,7 +6791,7 @@ export interface paths {
          * Read Panel
          * @description The Day 1 Report's hunt panel: the setting, who set it and when, the
          *     per-investigation limits and the worst day, the last pass's block, and the
-         *     pairs due now in offer order.
+         *     pairs due now in offer order. The background service's state is read now.
          */
         get: operations["get_api_kev-hunts_panel"];
         put?: never;
@@ -17811,6 +17812,8 @@ export interface components {
             set_by?: string | null;
             /** Unavailable */
             unavailable?: string | null;
+            /** Waiting */
+            waiting?: string | null;
             /** Worst Case Dollars */
             worst_case_dollars: string;
         };

@@ -16,14 +16,28 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple
 
+from core.agents.enablement import disabled_agent_ids
 from core.detections.gaps import TECHNIQUE_ID, read_alert_labels
 from core.storage.connection import get_db_manager
 from core.storage.models import SystemConfig
 from core.threat_intel.mitre_lookup import ATTACK_ID
+from core.workflows.enablement import is_enabled
+from core.workflows.routing import DETECTION_GAPS_WORKFLOW
 
 logger = logging.getLogger(__name__)
 
 RAISED_KEY = "detection_gaps.raised"
+# The agent behind the gaps run's workflow: its own switch is the toggle the console shows.
+_GAPS_AGENT = DETECTION_GAPS_WORKFLOW.removeprefix("agent-run-")
+
+
+def gaps_run_off() -> bool:
+    """The gaps run is switched off: its workflow, or its agent."""
+    return (
+        not is_enabled(DETECTION_GAPS_WORKFLOW) or _GAPS_AGENT in disabled_agent_ids()
+    )
+
+
 # Defaults, not settings yet.
 # How far back each run reads alerts and Verdicts.
 WINDOW_DAYS = 30

@@ -18,6 +18,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core.auth.permissions import require_permission
+from core.deps import provide_process_health
+from core.platform.process_health import ProcessHealth
 from core.reporting import identity_counts, kev_hosts
 from core.reporting.checks import IDENTITY, KEV, MODULES
 from core.reporting.day1 import read_record, run_on_demand, status
@@ -653,8 +655,10 @@ def presented(user_id: str, record_id: Optional[str]) -> Optional[dict[str, Any]
     )
 
 
-def _report(user_id: str, record_id: Optional[str]) -> Day1Report:
-    body = read_record(user_id, record_id)
+def _report(
+    user_id: str, record_id: Optional[str], daemon: Optional[str] = None
+) -> Day1Report:
+    body = read_record(user_id, record_id, daemon)
     if body is None:
         raise HTTPException(status_code=404, detail=NO_REPORT)
     return Day1Report.model_validate(body)
@@ -727,12 +731,15 @@ def day1_status(
 
 
 @router.get("", response_model=Day1Report)
-def day1_report(
+async def day1_report(
     record: Optional[str] = Query(None),
     user: User = Depends(require_permission("platform.read")),
+    processes: ProcessHealth = Depends(provide_process_health),
 ) -> Day1Report:
-    """The latest Day 1 Report, or the one named by ``record``."""
-    return _report(user.user_id, record)
+    """The latest Day 1 Report, or the one named by ``record``. The KEV list's hunt and
+    draft words read the background service's state now; nothing is stored."""
+    daemon = (await processes.read())["daemon"]
+    return await asyncio.to_thread(_report, user.user_id, record, daemon)
 
 
 @router.post("", response_model=Day1Report)
@@ -748,4 +755,5 @@ async def run_day1_report(
     except Exception:  # noqa: BLE001 - the start stays, Home shows it did not complete
         logger.exception("on-demand day 1 report did not complete")
         raise HTTPException(status_code=500, detail="Internal server error") from None
-    return await asyncio.to_thread(_report, user.user_id, record_id)
+    daemon = (await request.app.state.process_health.read())["daemon"]
+    return await asyncio.to_thread(_report, user.user_id, record_id, daemon)

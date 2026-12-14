@@ -1002,8 +1002,11 @@ def status() -> dict[str, Any]:
         }
 
 
-def read_record(user_id: str, record_id: Optional[str]) -> Optional[dict[str, Any]]:
-    """One record, or the latest. Sections the caller cannot read are left out."""
+def read_record(
+    user_id: str, record_id: Optional[str], daemon: Optional[str] = None
+) -> Optional[dict[str, Any]]:
+    """One record, or the latest. Sections the caller cannot read are left out.
+    ``daemon`` is the background service's state, for the KEV list's wording on view."""
     with unit_of_work() as session:
         if record_id:
             record = session.get(ReportRecord, record_id)
@@ -1020,11 +1023,15 @@ def read_record(user_id: str, record_id: Optional[str]) -> Optional[dict[str, An
             return None
         run = session.get(ReportRun, record.run_id)
         started = run.started_at if run is not None else record.recorded_at
-        return _present(session, record, started, user_id)
+        return _present(session, record, started, user_id, daemon)
 
 
 def _present(
-    session: Session, record: ReportRecord, started: datetime, user_id: str
+    session: Session,
+    record: ReportRecord,
+    started: datetime,
+    user_id: str,
+    daemon: Optional[str] = None,
 ) -> dict[str, Any]:
     # A module id this release doesn't have (a newer release stored it, or it
     # was removed) has no known permission. Its content is left out for every
@@ -1164,7 +1171,9 @@ def _present(
         ),
         "coverage_comparison": coverage_comparison,
         # Read from the store for this reader; never on the record.
-        "kev_list": present_kev(session, list(record.modules or []), hidden, user_id),
+        "kev_list": present_kev(
+            session, list(record.modules or []), hidden, user_id, daemon
+        ),
         # Counts frozen at the build; the module's permission is the gate.
         "kev_follow_totals": (
             follow_totals
