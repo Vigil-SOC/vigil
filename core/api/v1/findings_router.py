@@ -301,7 +301,10 @@ def get_findings_summary(
     Returns:
         Summary statistics
     """
-    return data_service.get_findings_summary(exclusions=exclusions, state=state)
+    summary = data_service.get_findings_summary(exclusions=exclusions, state=state)
+    if summary is None:
+        raise HTTPException(status_code=503, detail="Findings summary unavailable")
+    return summary
 
 
 @router.patch(
