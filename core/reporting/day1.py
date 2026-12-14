@@ -1014,14 +1014,19 @@ def read_record(user_id: str, record_id: Optional[str]) -> Optional[dict[str, An
 def _present(
     session: Session, record: ReportRecord, started: datetime, user_id: str
 ) -> dict[str, Any]:
+    # A module id this release doesn't have (a newer release stored it, or it
+    # was removed) has no known permission. Its content is left out for every
+    # reader and the response names it once. It is not withheld.
+    unknown = [m for m in record.modules or [] if m not in MODULES]
     withheld = [
         module_id
         for module_id in record.modules or []
-        if module_id != CHANGES.id
+        if module_id in MODULES
+        and module_id != CHANGES.id
         and missing_permission(user_id, MODULES[module_id].permission, session)
         is not None
     ]
-    hidden = set(withheld)
+    hidden = set(withheld) | set(unknown)
     # A production record stays off _compared. Its settings checks are read
     # against the Day 1 anchor; nothing else on it is compared. A Proof
     # record has no settings checks, so it has no anchor either.
@@ -1072,12 +1077,28 @@ def _present(
         checks.append(shown)
     # A recurring record says when a section the reader can't see got worse.
     # The check is never named.
+    # An unknown module never counts: its permission reason would be false.
     hidden_worse = record.trigger == RECURRING and any(
-        check.get("module") in hidden or not _allowed(session, user_id, check)
+        check.get("module") in MODULES
+        and (check.get("module") in hidden or not _allowed(session, user_id, check))
         for check in _regressed(session, record, compared)
     )
     not_run = (
-        [m for m in compared.modules or [] if m not in (record.modules or [])]
+        [
+            m
+            for m in compared.modules or []
+            if m in MODULES and m not in (record.modules or [])
+        ]
+        if compared is not None
+        else []
+    )
+    # The compared record's unknown modules were not compared, not "not run".
+    not_compared = (
+        [
+            {"module": m, "vigil_version": compared.vigil_version}
+            for m in compared.modules or []
+            if m not in MODULES
+        ]
         if compared is not None
         else []
     )
@@ -1105,8 +1126,12 @@ def _present(
         "actor_name": _actor_name(session, record.actor_id),
         "vigil_version": record.vigil_version,
         "preface": record.preface,
-        "modules": list(record.modules or []),
+        "modules": [m for m in record.modules or [] if m in MODULES],
         "withheld": withheld,
+        "unknown_modules": [
+            {"module": m, "vigil_version": record.vigil_version} for m in unknown
+        ],
+        "not_compared": not_compared,
         "compared_at": (
             _iso(prior_record.recorded_at) if prior_record is not None else None
         ),
@@ -1349,7 +1374,9 @@ def _visible_checks(
     return {
         check.get("id"): check
         for check in record.checks or []
-        if check.get("module") not in hidden and _allowed(session, user_id, check)
+        if check.get("module") in MODULES
+        and check.get("module") not in hidden
+        and _allowed(session, user_id, check)
     }
 
 

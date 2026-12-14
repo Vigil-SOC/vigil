@@ -558,6 +558,14 @@ class KevList(BaseModel):
     sources: List[KevSourceList] = Field(default_factory=list)
 
 
+class UnknownModule(BaseModel):
+    """A module id a stored record lists that this release doesn't have."""
+
+    module: str
+    # The Vigil version stored on the record that lists it.
+    vigil_version: str
+
+
 class Day1Report(BaseModel):
     id: str
     run_id: str
@@ -570,6 +578,10 @@ class Day1Report(BaseModel):
     preface: Optional[str] = None
     modules: List[str]
     withheld: List[str]
+    # Modules on this record that this release doesn't have. Not withheld.
+    unknown_modules: List[UnknownModule] = Field(default_factory=list)
+    # Modules on the compared record that this release doesn't have.
+    not_compared: List[UnknownModule] = Field(default_factory=list)
     compared_at: Optional[str] = None
     # Modules the compared run had and this one did not run.
     not_run: List[str] = Field(default_factory=list)
