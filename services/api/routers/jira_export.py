@@ -102,8 +102,9 @@ def export_case_to_jira(
     Returns:
         Export result with JIRA issue key
     """
-    # Check permission
+    # Publishing a case outside Vigil is an export, not a read.
     deny_unless(current_user.user_id, "cases.read")
+    deny_unless(current_user.user_id, "cases.export")
 
     # Before the Jira config, so a case the caller may not read answers 404
     # whatever is configured, as one that isn't there.
@@ -119,11 +120,18 @@ def export_case_to_jira(
     url = jira.get("url")
     username = jira.get("username")
     token = jira.get("api_token")
+    project_key = (jira.get("project_key") or "").strip()
 
-    if not all([url, username, token]):
+    if not all([url, username, token, project_key]):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="JIRA not configured. Set JIRA_URL, JIRA_EMAIL, JIRA_API_TOKEN in environment.",
+            detail="JIRA not configured. Set its url, username, api_token and project_key.",
+        )
+    # The service account publishes only to the project the operator configured.
+    if request.project_key.strip() != project_key:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="project_key is not the configured Jira project",
         )
 
     seq = None
@@ -190,7 +198,7 @@ def export_case_to_jira(
                     actor,
                     outside.JIRA_INTENT,
                     case_id=case_id,
-                    project_key=request.project_key,
+                    project_key=project_key,
                 )
         except Exception as exc:
             logger.error("JIRA export not attempted: %s", exc)
@@ -202,7 +210,7 @@ def export_case_to_jira(
 
         issue_data = {
             "fields": {
-                "project": {"key": request.project_key},
+                "project": {"key": project_key},
                 "summary": f"[Security Case] {case.title}",
                 "description": description,
                 "issuetype": {"name": "Task"},
@@ -232,7 +240,7 @@ def export_case_to_jira(
             for finding in findings[:5]:  # Limit to 5 subtasks
                 subtask_data = {
                     "fields": {
-                        "project": {"key": request.project_key},
+                        "project": {"key": project_key},
                         "parent": {"key": issue_key},
                         "summary": f"[{(finding.severity or 'unknown').upper()}] {getattr(finding, 'title', None) or finding.finding_id}",
                         "description": (
@@ -271,7 +279,7 @@ def export_case_to_jira(
             seq,
             actor,
             case_id,
-            request.project_key,
+            project_key,
             trail.OUTCOME_DONE,
             issue_key=issue_key,
             subtasks_created=subtasks_created,
@@ -291,7 +299,7 @@ def export_case_to_jira(
             seq,
             actor,
             case_id,
-            request.project_key,
+            project_key,
             outside.error_outcome(e),
         )
         return _export_failure(e)
