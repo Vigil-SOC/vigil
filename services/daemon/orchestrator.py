@@ -2489,7 +2489,7 @@ class Orchestrator:
             "workdir": str(workdir),
             "current_step": 1,
             "priority": priority,
-            "max_iterations": self.config.max_iterations_per_agent,
+            "max_iterations": self._max_iterations(),
             "max_cost_usd": self._max_cost(),
             "max_runtime_seconds": self._max_runtime(),
             "otel_traceparent": _tp,
@@ -2829,8 +2829,7 @@ class Orchestrator:
                     # The run's own budgets, set at creation; a record without
                     # them reads today's. The limits check reads the same record.
                     "max_calls": (
-                        inv_record.get("max_iterations")
-                        or self.config.max_iterations_per_agent
+                        inv_record.get("max_iterations") or self._max_iterations()
                     ),
                     "max_cost_usd": (
                         inv_record.get("max_cost_usd") or self._max_cost()
@@ -3242,6 +3241,11 @@ class Orchestrator:
     def _max_agents(self) -> int:
         return self._live_setting(
             "max_concurrent_agents", int, self.config.max_concurrent_agents
+        )
+
+    def _max_iterations(self) -> int:
+        return self._live_setting(
+            "max_iterations_per_agent", int, self.config.max_iterations_per_agent
         )
 
     def _max_cost(self) -> float:
@@ -3693,16 +3697,13 @@ class Orchestrator:
                     current_step=inv_record.get("current_step", 0),
                     priority=inv_record.get("priority", "medium"),
                     max_iterations=inv_record.get(
-                        "max_iterations", self.config.max_iterations_per_agent
+                        "max_iterations", self._max_iterations()
                     ),
                     # Set by the caller from the live budgets; the fallbacks
-                    # are the startup config.
-                    max_cost_usd=inv_record.get(
-                        "max_cost_usd", self.config.max_cost_per_investigation
-                    ),
+                    # read them live too.
+                    max_cost_usd=inv_record.get("max_cost_usd", self._max_cost()),
                     max_runtime_seconds=inv_record.get(
-                        "max_runtime_seconds",
-                        self.config.max_runtime_per_investigation,
+                        "max_runtime_seconds", self._max_runtime()
                     ),
                 )
                 session.add(inv)
