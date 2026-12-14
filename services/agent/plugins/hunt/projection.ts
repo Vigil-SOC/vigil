@@ -11,6 +11,7 @@ import { citedTechniques, declaredGap, DEPLOYMENT_GAP_PROVENANCE, isGap, NULL_CH
 import { alignReport, headerFromRun, renderReport, type HuntReport } from "./report.js";
 import { stepsOf, type Narrative } from "./narrative.js";
 import { toolWords } from "./words.js";
+import { isGapSource, type GapSource } from "./config.js";
 import type {
   Budgets,
   DecisionRecord,
@@ -167,6 +168,8 @@ export interface EvidenceView {
   // Why the hunt could not look, for the operator only: off the summary, because a
   // transport error names our plumbing rather than the estate.
   gap_detail: string | null;
+  // The enabled integration a deployment gap's tool should have come from (#6212).
+  gap_source: GapSource | null;
   captured_at: string;
   // Where its rows came from (#2287): the alerts its rows cite, whose data_source the
   // reader looks up, and the integration that answered when one alone did. The
@@ -340,6 +343,7 @@ function evidenceView(record: EvidenceRecord, bearsOn: RecordRows["bears_on"]): 
     provenance: record.provenance,
     is_gap: isGap(record),
     gap_detail: typeof record.payload["failure_reason"] === "string" ? record.payload["failure_reason"] : null,
+    gap_source: gapSourceOf(record) ?? null,
     captured_at: record.captured_at,
     finding_ids: findingsCitedBy(record),
     served_by: record.served_by ?? null,
@@ -350,11 +354,18 @@ function evidenceView(record: EvidenceRecord, bearsOn: RecordRows["bears_on"]): 
 }
 
 // A deployment gap in words even on a ledger written before it was (#2287): the
-// capability it names is on the payload either way.
+// capability it names is on the payload either way. A gap journalled before #6212
+// carries no source, so it keeps the sentence it was written with.
 function summaryOf(record: EvidenceRecord): string {
   const capability = record.payload["capability"];
   if (record.provenance !== DEPLOYMENT_GAP_PROVENANCE || typeof capability !== "string") return record.summary;
-  return unboundInWords(capability);
+  return unboundInWords(capability, gapSourceOf(record));
+}
+
+// The enabled integration a deployment gap names, for the console to link its row.
+function gapSourceOf(record: EvidenceRecord): GapSource | undefined {
+  const source = record.payload["source"];
+  return record.provenance === DEPLOYMENT_GAP_PROVENANCE && isGapSource(source) ? { server: source.server, name: source.name } : undefined;
 }
 
 function reviewView(record: EvidenceRecord): ReviewView {

@@ -57,7 +57,8 @@ const HUNT_LOOP: Omit<ArchEntry, "arch"> = {
   // attack_techniques is accepted and unread: a job queued before the catalogue check
   // still carries it, and an unowned key is refused (spec.ts).
   // site_telemetry: the telemetry a declared site carries (#5291), as core resolves it.
-  owned: { playbook: ["hypotheses", "attack_techniques", "data_domains", "site_telemetry"], config: ["enrichment", "checkpoints", "hypothesis_loop"] },
+  // unbound_sources: the enabled integration behind each capability that bound nothing.
+  owned: { playbook: ["hypotheses", "attack_techniques", "data_domains", "site_telemetry"], config: ["enrichment", "checkpoints", "hypothesis_loop", "unbound_sources"] },
   notes: (state, runId) => huntNotes(state as unknown as State<HuntKinds>, runId),
   // Either engine answers in the hunt's shape; a kernel hunt's moves are its calls.
   projection: (runId, events, options) =>

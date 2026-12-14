@@ -85,6 +85,20 @@ export function evidenceSource(row: Pick<EvidenceRow, 'origins' | 'source_system
   return row.is_gap ? NOT_A_SYSTEM.dispatcher : row.source_system
 }
 
+export interface GapSource {
+  server: string
+  name: string
+}
+
+function gapSourceOf(raw: unknown): GapSource | null {
+  const o = raw as Partial<GapSource> | null
+  return o && typeof o.server === 'string' && o.server && typeof o.name === 'string' && o.name ? { server: o.server, name: o.name } : null
+}
+
+/** Integrations, opened on one server's row when the gap names one. */
+export const integrationsHref = (source: GapSource | null) =>
+  `/settings?section=integrations${source ? `&server=${encodeURIComponent(source.server)}` : ''}`
+
 interface EvidenceRow {
   evidence_id: string
   iteration: number
@@ -92,6 +106,8 @@ interface EvidenceRow {
   summary: string
   is_gap: boolean
   gap_detail: string | null
+  /** The enabled integration a deployment gap's tool should have come from; null when none was. */
+  gap_source: GapSource | null
   /** Stamped by the API on non-gap hunt rows; a display label, as configured now. */
   source_tier: string | null
   /** The systems its rows came from (a cited alert's data_source, or the integration that answered); empty when none is known. */
@@ -668,6 +684,7 @@ function evidenceRowsOf(raw: unknown): EvidenceRow[] {
           summary: str(o.summary),
           is_gap: o.is_gap === true,
           gap_detail: typeof o.gap_detail === 'string' ? o.gap_detail : null,
+          gap_source: gapSourceOf(o.gap_source),
           source_tier: typeof o.source_tier === 'string' ? o.source_tier : null,
           origins: Array.isArray(o.origins) ? o.origins.filter((one): one is string => typeof one === 'string' && one !== '') : [],
           bears_on: bears,

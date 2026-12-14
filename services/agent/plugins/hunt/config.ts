@@ -150,6 +150,29 @@ export interface HuntSpec extends RunSpec {
   termination: Termination;
   // The declared zone the hunt started on (#5212), as Python resolved it.
   zone?: ZoneScope;
+  // The enabled integration a capability that bound nothing should have come from,
+  // by capability, as Python resolved it: the source a deployment gap names.
+  unbound_sources: Record<string, GapSource>;
+}
+
+export interface GapSource {
+  server: string;
+  name: string;
+}
+
+// Only well-formed entries: a gap's sentence names one, so a bad one is dropped.
+function unboundSourcesOf(held: unknown): Record<string, GapSource> {
+  if (typeof held !== "object" || held === null || Array.isArray(held)) return {};
+  return Object.fromEntries(
+    Object.entries(held as Record<string, unknown>).filter(
+      (entry): entry is [string, GapSource] => isGapSource(entry[1]),
+    ),
+  );
+}
+
+export function isGapSource(one: unknown): one is GapSource {
+  const o = one as Partial<GapSource> | null;
+  return typeof o === "object" && o !== null && typeof o.server === "string" && o.server !== "" && typeof o.name === "string" && o.name !== "";
 }
 
 export interface SiteTelemetry {
@@ -220,6 +243,7 @@ export function huntSpec(spec: RunSpec): HuntSpec {
     enrichment: { ...DEFAULT_ENRICHMENT, ...(held["enrichment"] as object | undefined) },
     checkpoints: { ...DEFAULT_CHECKPOINTS, ...checkpointsFrom(held["checkpoints"]) },
     termination: terminationOf(spec),
+    unbound_sources: unboundSourcesOf(held["unbound_sources"]),
     ...(typeof held["zone"] === "object" && held["zone"] !== null ? { zone: held["zone"] as ZoneScope } : {}),
   };
 }

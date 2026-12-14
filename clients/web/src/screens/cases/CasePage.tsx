@@ -89,6 +89,7 @@ import {
   type RunFold,
   type RunMeta,
   type StoppedRun,
+  integrationsHref,
 } from './caseFold'
 import './cases.css'
 import { CLOSURE_CATEGORIES, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
@@ -604,9 +605,9 @@ function ParkedFacts({ fold, onTab }: { fold: RunFold | null; onTab: (tab: Tab) 
           <dt>Could not see</dt>
           <dd>
             <ul className="parked-gaps">
-              {unconnected.map((text, i) => (
+              {unconnected.map(({ text, source }, i) => (
                 <li key={i}>
-                  {text} · <Link className="parked-link" to="/settings?section=integrations">Integrations</Link>
+                  {text} · <Link className="parked-link" to={integrationsHref(source)}>Integrations</Link>
                 </li>
               ))}
               {groups.map((group) => (

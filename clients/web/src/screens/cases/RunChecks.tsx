@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { workflowApi } from '../../services/api'
-import { toolShown, type CallRow, type RunFold } from './caseFold'
+import { Link } from 'react-router-dom'
+import { integrationsHref, toolShown, type CallRow, type GapSource, type RunFold } from './caseFold'
 import { RunTag } from './RunTag'
 
 // What a reader checks a record against: the query a call sent and what came back,
@@ -265,7 +266,13 @@ interface GapGroup {
 
 /** What the run could not see, one group per source and kind of failure: how many of
  *  its queries it lost, the run's own account of it once, and each lost query. */
-export function blindSpotsOf(fold: RunFold | null): { groups: GapGroup[]; unconnected: string[] } {
+/** A capability the deployment bound nothing to, and the enabled source it should have come from. */
+export interface Unconnected {
+  text: string
+  source: GapSource | null
+}
+
+export function blindSpotsOf(fold: RunFold | null): { groups: GapGroup[]; unconnected: Unconnected[] } {
   if (!fold) return { groups: [], unconnected: [] }
   const groups = new Map<string, GapGroup>()
   for (const call of fold.calls) {
@@ -277,7 +284,7 @@ export function blindSpotsOf(fold: RunFold | null): { groups: GapGroup[]; unconn
     group.calls.push(call)
     groups.set(key, group)
   }
-  const unconnected: string[] = []
+  const unconnected: Unconnected[] = []
   const notes: string[] = []
   if (fold.kind === 'hunt') {
     // Declared gaps ship whole, outside the evidence window; a short hunt holds them in both.
@@ -286,7 +293,7 @@ export function blindSpotsOf(fold: RunFold | null): { groups: GapGroup[]; unconn
       if (!row.is_gap) continue
       const text = row.gap_detail || row.summary
       if (row.provenance === 'deployment_gap') {
-        unconnected.push(text)
+        unconnected.push({ text, source: row.gap_source })
         continue
       }
       if (text && text.toLowerCase() !== GENERIC_GAP) notes.push(text)
@@ -347,12 +354,14 @@ export function BlindSpots({ fold, runId, tag }: { fold: RunFold | null; runId: 
           </div>
         )
       })}
-      {unconnected.map((text, i) => (
+      {unconnected.map(({ text, source }, i) => (
         <div key={`u${i}`} className="blind-group">
           <div className="blind-head static">
             <span className="blind-dot muted" aria-hidden="true" />
             <span className="blind-title">
-              <b>Not connected</b> {text}
+              {/* enabled but its tool was not there is not "not connected" */}
+              <b>{source ? 'Tool not available' : 'Not connected'}</b> {text} ·{' '}
+              <Link className="parked-link" to={integrationsHref(source)}>Integrations</Link>
               {tag && <RunTag label={tag} />}
             </span>
           </div>

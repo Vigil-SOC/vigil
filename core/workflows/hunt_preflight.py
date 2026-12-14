@@ -211,6 +211,10 @@ def _permissions(
         }
         if name in report["unbound"]:
             row["bound"] = False
+            # Enabled, but its tool was not there: not the same as nothing connected.
+            source = report.get("sources", {}).get(name)
+            if source:
+                row["source"] = source
         elif name in report.get("absent", []):
             # Not connected, and the run counts nothing against it.
             row["bound"] = False

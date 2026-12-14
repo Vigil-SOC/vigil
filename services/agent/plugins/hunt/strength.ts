@@ -32,8 +32,16 @@ const UNBOUND_IN_WORDS: Readonly<Record<string, string>> = {
   host_record: "No EDR or system of record is connected, so the hunt could not look the host up",
 };
 
-export function unboundInWords(capability: string): string {
-  return UNBOUND_IN_WORDS[capability] ?? "A tool this hunt needs is not connected, so part of the estate could not be searched";
+// The tool an enabled source should have given the hunt, by what it answers.
+const TOOL_IN_WORDS: Readonly<Record<string, string>> = { telemetry_search: "search tool" };
+
+// With an enabled source behind the capability, the gap names it: it is enabled, but its
+// tool was not there when the hunt started. Without one, the sentence is the old one.
+export function unboundInWords(capability: string, source?: { name: string }): string {
+  const words = UNBOUND_IN_WORDS[capability] ?? "A tool this hunt needs is not connected, so part of the estate could not be searched";
+  if (source === undefined) return words;
+  const tool = TOOL_IN_WORDS[capability] ?? (capability in UNBOUND_IN_WORDS ? "lookup tool" : "tool");
+  return `${source.name} is enabled, but its ${tool} was not available when this hunt started, ${words.slice(words.indexOf(", so ") + 2)}`;
 }
 
 // Stated rather than discovered: both name a blind spot no dispatch can close, unlike
