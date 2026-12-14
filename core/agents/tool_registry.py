@@ -289,16 +289,17 @@ def list_findings(
     )
     return {
         "total": total,
-        **_excluded_note(data, filters, total),
+        **_excluded_note(data, filters),
         **_page(data, findings, offset=offset, limit=limit, total=total),
     }
 
 
-def _excluded_note(data: Any, filters: Args, shown: int) -> Args:
+def _excluded_note(data: Any, filters: Args) -> Args:
     """How many matches name an analyst-excluded IP. Those are left out of the
     page and the counts, as the analysts' own queue leaves them out, and only
     counted here so the agent knows they exist."""
-    hidden = data.count_findings(**{**filters, "exclusions": "include"}) - shown
+    # Subtracting an earlier visible count would count new arrivals as hidden.
+    hidden = data.count_findings(**{**filters, "exclusions": "only"})
     return {"excluded_ip_findings": hidden} if hidden > 0 else {}
 
 
@@ -324,7 +325,7 @@ def search_findings(**args: Any) -> Args:
     return {
         "query": filters["search_query"],
         "total": total,
-        **_excluded_note(data, filters, total),
+        **_excluded_note(data, filters),
         **counts,
         **_page(data, findings, offset=offset, limit=limit, total=total),
     }
@@ -335,7 +336,7 @@ def get_findings_stats(**_args: Any) -> Args:
     data = _data()
     summary = data.get_findings_summary(exclusions="hide")
     total = summary.pop("total")
-    return {"total_findings": total, **summary, **_excluded_note(data, {}, total)}
+    return {"total_findings": total, **summary, **_excluded_note(data, {})}
 
 
 # What an agent reads of one finding (#3276): the small fields and the stored

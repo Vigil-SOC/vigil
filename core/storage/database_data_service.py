@@ -241,6 +241,9 @@ class DatabaseDataService:
         exclusions: str = "include",
     ) -> int:
         if self._demo_mode and self._demo_service:
+            # Demo findings have no analyst exclusions.
+            if exclusions == "only":
+                return 0
             return len(self._demo_service.get_findings(10000))
         if self._db_available:
             return self._db_service.count_findings(
