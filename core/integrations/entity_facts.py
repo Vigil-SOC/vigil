@@ -29,6 +29,11 @@ Beside them, each ``host:`` key's KEV results (#5917): what Vigil's KEV store
 store's rules. Like Declared rows they are joined, never stored or counted, absent
 from every listing, and never read by a gate or verdict. Hunts' Declared-only
 read carries none.
+
+Beside them, each ``arn:`` key's failing AWS Security Hub controls (#6150), read
+live per resource while the Security Hub integration is set up, inside the same
+budget, call rate and failed-source skip. Joined like KEV rows: never stored or
+counted, never read by a gate or verdict, and absent from Hunts' Declared-only read.
 """
 
 from __future__ import annotations
@@ -260,6 +265,16 @@ class Fact:
         """A KEV result from Vigil's store: its read time and age are in its fields."""
         return self.source == KEV_SOURCE
 
+    @property
+    def aws(self) -> bool:
+        """A live failing-controls read from AWS Security Hub: ``fetched_at`` is its read time."""
+        return self.source == AWS_SOURCE
+
+    @property
+    def kind(self) -> Optional[str]:
+        """What a joined (never stored) row is, as a journal or stored result names it."""
+        return "kev" if self.kev else AWS_SOURCE if self.aws else None
+
     def age(self, now: datetime) -> str:
         minutes = max(0, int((now - self.fetched_at).total_seconds() // 60))
         if minutes < 60:
@@ -299,7 +314,7 @@ class FactRead:
                     "value": f.value,
                     "source": f.label,
                     "fetched_at": f.fetched_at.isoformat() + "Z",
-                    **({"kind": "kev"} if f.kev else {}),
+                    **({"kind": f.kind} if f.kind else {}),
                     "fields": f.facts,
                 }
                 for f in self.facts
@@ -316,7 +331,7 @@ class FactRead:
                     "entity": f.key,
                     "source": f.label,
                     "fetched_at": f.fetched_at.isoformat(),
-                    **({"kind": "kev"} if f.kev else {}),
+                    **({"kind": f.kind} if f.kind else {}),
                     **({} if f.declared or f.kev else {"age": f.age(now)}),
                     "fields": f.facts,
                 }
@@ -768,6 +783,11 @@ async def _guarded(
         if declared_only
         else asyncio.ensure_future(asyncio.to_thread(lambda: kev_rows(every())))
     )
+    aws = (
+        None
+        if declared_only
+        else asyncio.ensure_future(asyncio.to_thread(lambda: aws_rows(every())))
+    )
     if not declared_only:
         try:
             await _read(asked(), result, entry, case_id)
@@ -797,6 +817,20 @@ async def _guarded(
         except Exception as exc:  # noqa: BLE001 - the source rows stand without them
             # The type only: a message could carry a host name or CVE ID.
             logger.warning("KEV results not read: %s", type(exc).__name__)
+    if aws is not None:
+        try:
+            found, over = await asyncio.wait_for(
+                aws, _left(started + DEFAULTS.budget_seconds) or 0.1
+            )
+            result.dropped += over
+            rows = rows + found
+        except asyncio.TimeoutError:
+            found, over = await asyncio.to_thread(aws_timed_out, every())
+            result.dropped += over
+            rows = rows + found
+        except Exception as exc:  # noqa: BLE001 - the source rows stand without them
+            # The type only: a message could carry an ARN.
+            logger.warning("AWS failing controls not read: %s", type(exc).__name__)
     result.facts.extend(rows)
     # A host no source answers still gets a section for these rows.
     result.keys.extend(dict.fromkeys(f.key for f in rows if f.key not in result.keys))
@@ -820,6 +854,111 @@ def kev_rows(pairs: List[Tuple[str, str]]) -> Tuple[List[Fact], int]:
         Fact(r["key"], r["value"], KEV_SOURCE, r["label"], r["fields"], r["at"])
         for r in kev_hosts.host_results(hosts[:cap])
     ], max(0, len(hosts) - cap)
+
+
+# ---- Failing controls: AWS Security Hub, read live per resource (#6150) ----
+
+AWS_SOURCE = "aws-security-hub"
+AWS_LABEL = "AWS Security Hub"
+
+
+def _aws_fact(key: str, value: str, read: Any, now: datetime) -> Fact:
+    """One resource's row: its ranked controls, or "not checked" with Vigil's reason."""
+    from core.integrations.aws_security_hub import failing_controls as fc
+
+    if isinstance(read, fc.Controls):
+        n = len(read.controls)
+        # Said so a reader knows what "none" excludes.
+        scope = "active, workflow NEW or NOTIFIED; suppressed findings left out"
+        fields = {
+            "failing_controls": (
+                f"{n} failing control{'' if n == 1 else 's'} ({scope})"
+                if n
+                else f"no failing controls ({scope})"
+            ),
+            "controls": [
+                f"{c['id'] or 'no control ID'} ({c['severity'] or 'no severity'}): "
+                f"{c['title']}"
+                + (
+                    f"; AWS's remediation: {c['remediation_url']}"
+                    if c["remediation_url"]
+                    else ""
+                )
+                for c in read.controls
+            ],
+            "not_shown": (
+                f"{'and at least' if read.paged else 'and'} {read.more} more not shown"
+                if read.more
+                else (
+                    "and more on a further page this read did not take"
+                    if read.paged
+                    else None
+                )
+            ),
+            "unverified": fc.UNVERIFIED,
+        }
+    else:
+        fields = {
+            "failing_controls": f"not checked: {read.reason}",
+            "unverified": fc.UNVERIFIED,
+        }
+    return Fact(key, value, AWS_SOURCE, AWS_LABEL, _clean(fields), now)
+
+
+def aws_rows(pairs: List[Tuple[str, str]]) -> Tuple[List[Fact], int]:
+    """One row per ``arn:`` key (the first ``max_keys``) while the Security Hub
+    integration is set up, and how many ARN keys were past the cap. None set up:
+    no rows at all. Blocking: call off the loop."""
+    from core.integrations import health
+    from core.integrations.aws_security_hub import failing_controls as fc
+    from core.time import utcnow
+
+    arns = [p for p in pairs if _kind(p[0]) == "arn"]
+    if not arns or not health.switched_on(AWS_SOURCE):
+        return [], 0
+    limits = read_limits()
+    cap = arns[: limits.max_keys]
+    now = utcnow()
+    held = _skipped(AWS_SOURCE)
+    if held:
+        reads = {v: fc.NotRead(held) for _, v in cap}
+    else:
+        try:
+            reads = fc.failing_controls(
+                [v for _, v in cap],
+                DEFAULTS.budget_seconds,
+                lambda: _take_call(AWS_SOURCE, limits),
+            )
+        except Exception as exc:  # noqa: BLE001 - the client could not be built
+            logger.warning("AWS failing controls not read: %s", type(exc).__name__)
+            reads = {v: fc.NotRead(fc.UNREACHABLE) for _, v in cap}
+        hard = next(
+            (r for r in reads.values() if getattr(r, "reason", None) in fc.HARD), None
+        )
+        if hard:
+            _fail(AWS_SOURCE, hard.reason, limits)
+    return [_aws_fact(k, v, reads[v], now) for k, v in cap], max(
+        0, len(arns) - len(cap)
+    )
+
+
+def aws_timed_out(pairs: List[Tuple[str, str]]) -> Tuple[List[Fact], int]:
+    """The read outran the budget: each ARN's row says so, and the source is skipped
+    for a while. Blocking: call off the loop."""
+    from core.integrations import health
+    from core.integrations.aws_security_hub import failing_controls as fc
+    from core.time import utcnow
+
+    arns = [p for p in pairs if _kind(p[0]) == "arn"]
+    if not arns or not health.switched_on(AWS_SOURCE):
+        return [], 0
+    limits = read_limits()
+    _fail(AWS_SOURCE, fc.TIMED_OUT, limits)
+    now = utcnow()
+    cap = arns[: limits.max_keys]
+    return [_aws_fact(k, v, fc.NotRead(fc.TIMED_OUT), now) for k, v in cap], len(
+        arns
+    ) - len(cap)
 
 
 # ---- Declared rows: the applied site revision (#5211) ----
