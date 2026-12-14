@@ -313,6 +313,8 @@ def search_findings(**args: Any) -> Args:
     offset = args.get("offset", 0)
     data = _data()
     counts = data.get_findings_summary(**filters, top_ips=TOP_IPS)
+    if counts is None:
+        raise MCPFailure("unavailable", "Findings summary unavailable")
     total = counts.pop("total")
     findings = data.get_findings(
         limit=limit,
@@ -334,6 +336,8 @@ def search_findings(**args: Any) -> Args:
 def get_findings_stats(**_args: Any) -> Args:
     data = _data()
     summary = data.get_findings_summary(exclusions="hide")
+    if summary is None:
+        raise MCPFailure("unavailable", "Findings summary unavailable")
     total = summary.pop("total")
     return {"total_findings": total, **summary, **_excluded_note(data, {}, total)}
 
