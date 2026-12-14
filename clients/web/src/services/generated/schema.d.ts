@@ -17759,10 +17759,14 @@ export interface components {
         };
         /** KevHost */
         KevHost: {
+            /** Case Link */
+            case_link?: string | null;
             /** Host */
             host: string;
             /** Hunt */
             hunt?: string | null;
+            /** Result */
+            result?: string | null;
             /** Short Name */
             short_name: string;
             /** Source */

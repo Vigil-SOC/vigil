@@ -52,6 +52,7 @@ class Follow:
     def __init__(self, session: Session, user_id: Optional[str]) -> None:
         """``user_id`` None is a machine (the build's totals): no reader's permission."""
         self.session = session
+        self.user_id = user_id
         self.desktop = get_settings().vigil_desktop_app
         self.drafts_ok = (
             user_id is None
@@ -69,15 +70,19 @@ class Follow:
     def attach(self, entries: List[dict]) -> None:
         """Set each entry's ``follow`` and ``hunt``, and each host's ``hunt``, in place.
         A host's ``hunt`` is the pass's own ``Held`` (it carries its ``reason``) or "due".
+        A host's ``result`` and ``case_link`` are its newest hunt's outcome, for a signed-in
+        reader only (a machine's totals have none).
         """
         self._read([e["cve"] for e in entries])
         hunts: Dict[Tuple[str, str], Optional[str]] = {}
+        found: Dict[Tuple[str, str], dict] = {}
         if not self.desktop:
-            hunts = hunt_states(
+            hunts, found = hunt_states(
                 self.session,
                 [(e["cve"], h["host"]) for e in entries for h in e["hosts"]],
                 utcnow(),
                 self.covered,
+                self.user_id,
             )
         for entry in entries:
             entry["follow"] = self._entries[entry["cve"]]
@@ -87,6 +92,9 @@ class Follow:
                     if self.desktop
                     else hunts[entry["cve"], host["host"]] or DUE
                 )
+                if result := found.get((entry["cve"], host["host"])):
+                    host["result"] = result["outcome"]
+                    host["case_link"] = result["link"]
             entry["hunt"] = DESKTOP_LINE if self.desktop else _summary(entry["hosts"])
 
     def _read(self, cves: List[str]) -> None:
