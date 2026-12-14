@@ -4,6 +4,8 @@ import { timelineApi } from '../../services/api'
 import type { TimelineEvent, TimelineKind } from './attackData'
 import type { Phase } from '../cases/useCases'
 
+const EVENT_LIMIT = 200
+
 interface RangeEvent {
   id: string
   start?: string
@@ -20,6 +22,7 @@ const kindOf = (t?: string): TimelineKind => (t === 'case' ? 'case' : t === 'ale
 
 export function useTimeline(start?: string, end?: string, enabled = true) {
   const [events, setEvents] = useState<TimelineEvent[]>([])
+  const [hasMore, setHasMore] = useState(false)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
@@ -27,6 +30,7 @@ export function useTimeline(start?: string, end?: string, enabled = true) {
 
   useEffect(() => {
     let cancelled = false
+    setHasMore(false)
 
     if (!enabled) {
       setEvents([])
@@ -41,7 +45,8 @@ export function useTimeline(start?: string, end?: string, enabled = true) {
     setError(null)
     setEvents([])
     timelineApi
-      .getTimelineRange({ limit: 200, start, end })
+      // The range total counts only returned events. Look one event past the cap.
+      .getTimelineRange({ limit: EVENT_LIMIT + 1, start, end })
       .then((res) => {
         if (cancelled) return
         const list = (res.data?.events || []) as RangeEvent[]
@@ -54,8 +59,9 @@ export function useTimeline(start?: string, end?: string, enabled = true) {
             kind: kindOf(ev.type),
           }))
           .filter((e) => !Number.isNaN(e.t))
-          .sort((a, b) => a.t - b.t)
-        setEvents(mapped)
+          .sort((a, b) => b.t - a.t)
+        setHasMore(mapped.length > EVENT_LIMIT)
+        setEvents(mapped.slice(0, EVENT_LIMIT).sort((a, b) => a.t - b.t))
         setPhase('ready')
       })
       .catch((e) => {
@@ -68,5 +74,5 @@ export function useTimeline(start?: string, end?: string, enabled = true) {
     }
   }, [start, end, enabled, reloadKey])
 
-  return { events, phase, error, reload }
+  return { events, hasMore, phase, error, reload }
 }

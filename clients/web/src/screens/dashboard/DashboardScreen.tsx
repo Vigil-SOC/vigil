@@ -718,7 +718,7 @@ function TimelineTab() {
   const dateEnd = calendarDayIso(dateTo, true)
   const validDateRange = !dateFrom || !dateTo || dateFrom <= dateTo
   const hasDateFilter = Boolean(dateFrom || dateTo)
-  const { events: tlEvents, phase: tlPhase, error: tlError, reload: reloadTimeline } = useTimeline(dateStart, dateEnd, validDateRange)
+  const { events: tlEvents, hasMore, phase: tlPhase, error: tlError, reload: reloadTimeline } = useTimeline(dateStart, dateEnd, validDateRange)
   const events = useMemo(() => tlEvents.filter((e) => filter === 'all' || e.kind === 'finding'), [tlEvents, filter])
   const eventCountLabel = `${events.length} event${events.length === 1 ? '' : 's'}`
   const layout = useMemo(() => computeLayout(events, zoom, containerW), [events, zoom, containerW])
@@ -916,6 +916,11 @@ function TimelineTab() {
         </div>
         <button className="tl-iconbtn" title="Export visible events (CSV)" onClick={exportCsv}><Icon name="download" /></button>
       </div>
+      {hasMore && (
+        <div className="exclusions-banner" role="status">
+          Timeline shows the latest {tlEvents.length} events. The CSV includes only visible events. Narrow the date range to see earlier activity.
+        </div>
+      )}
       <div className="tl-hint">Drag anywhere to scrub · click a bar to investigate · scroll to pan</div>
       {tlPhase === 'error' && (
         <EmptyState error icon="alert" title="Couldn’t load the timeline" body={tlError} primary={{ label: 'Retry', onClick: () => { resetTimelineState(); reloadTimeline() }, icon: 'refresh' }} />
