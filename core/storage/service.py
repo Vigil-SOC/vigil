@@ -1073,26 +1073,30 @@ class DatabaseService:
             exclusions=exclusions,
         )
         with self.db_manager.session_scope() as session:
-
-            def grouped(column) -> Dict[str, int]:
-                counts: Dict[str, int] = {}
-                # grouped over a subquery, so an expression is computed once per row
-                rows = select(column.label("value")).where(*criteria).subquery()
-                stmt = select(rows.c.value, func.count()).group_by(rows.c.value)
-                for value, count in session.execute(stmt).all():
+            # One statement keeps the total and all three facets on the same
+            # snapshot even when new findings arrive during the read.
+            rows = (
+                select(
+                    Finding.severity,
+                    Finding.data_source,
+                    _state_bucket().label("state"),
+                )
+                .where(*criteria)
+                .subquery()
+            )
+            facets = ("by_severity", "by_data_source", "by_state")
+            stmt = select(*rows.c, func.count()).group_by(*rows.c)
+            summary: Dict[str, Any] = {"total": 0, **{name: {} for name in facets}}
+            for *values, count in session.execute(stmt):
+                summary["total"] += count
+                for name, value in zip(facets, values):
                     key = value or "unknown"
-                    counts[key] = counts.get(key, 0) + int(count)
-                return dict(sorted(counts.items(), key=lambda kv: -kv[1]))
-
-            total = session.execute(
-                select(func.count()).select_from(Finding).where(*criteria)
-            ).scalar()
-            summary: Dict[str, Any] = {
-                "total": int(total or 0),
-                "by_severity": grouped(Finding.severity),
-                "by_data_source": grouped(Finding.data_source),
-                "by_state": grouped(_state_bucket()),
-            }
+                    counts = summary[name]
+                    counts[key] = counts.get(key, 0) + count
+            for name in facets:
+                summary[name] = dict(
+                    sorted(summary[name].items(), key=lambda kv: -kv[1])
+                )
             if top_ips:
                 for facet, keys in IP_FACET_KEYS.items():
                     top, distinct = _top_ips(session, criteria, keys, top_ips)
