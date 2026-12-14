@@ -13,43 +13,57 @@ export function useFindings(exclusions: ExclusionView = 'hide') {
   const [rows, setRows] = useState<Finding[]>([])
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
+  const [staleAsOf, setStaleAsOf] = useState<Date | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
   useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    let pending = false
+    let lastSuccess: Date | null = null
 
     // silent = background poll, so the loading state doesn't flash
     const fetchFindings = (silent: boolean) => {
+      // A slow poll must not race a visibility change or the next interval.
+      if (pending) return
+      pending = true
       if (!silent) {
+        setStaleAsOf(null)
         setPhase('loading')
         setError(null)
       }
       findingsApi
-        .getAll({ limit: 1000, exclusions })
+        .getAll({ limit: 1000, exclusions }, controller.signal)
         .then((res) => {
-          if (cancelled) return
+          if (controller.signal.aborted) return
           const list = (res.data?.findings || []) as ApiFinding[]
           setRows(list.map(mapApiFinding))
+          lastSuccess = new Date()
+          setStaleAsOf(null)
+          setError(null)
           setPhase('ready')
         })
         .catch((e) => {
-          if (cancelled) return
-          if (silent) return // a background blip shouldn't blank the table
+          if (controller.signal.aborted) return
+          if (lastSuccess) {
+            setStaleAsOf(lastSuccess)
+            return
+          }
           setError((e as { message?: string })?.message || 'Failed to load findings')
           setPhase('error')
         })
+        .finally(() => { pending = false })
     }
 
     fetchFindings(false)
     const stop = pollWhileVisible(() => fetchFindings(true), 10_000)
     return () => {
-      cancelled = true
+      controller.abort()
       stop()
     }
   }, [reloadKey, exclusions])
 
-  return { rows, phase, error, reload }
+  return { rows, phase, error, reload, staleAsOf }
 }
 
 interface DashKpis {

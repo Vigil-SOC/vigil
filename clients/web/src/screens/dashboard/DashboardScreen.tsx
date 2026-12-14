@@ -82,7 +82,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
   // analyst-excluded IPs stay out of the queue unless asked for
   const [exView, setExView] = useState<ExclusionView>('hide')
   const [exclusionsKey, setExclusionsKey] = useState(0)
-  const { rows, phase, error, reload } = useFindings(exView)
+  const { rows, phase, error, reload, staleAsOf } = useFindings(exView)
   const { kpis, reload: reloadKpis } = useDashboardKpis()
   const [initialPreferences] = useState(loadFindingsViewPreferences)
   const [query, setQuery] = useState('')
@@ -313,6 +313,12 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
         ><Icon name="download" /> {exporting ? 'Exporting…' : 'Export'}</button>
       </div>
 
+      {staleAsOf && (
+        <div className="exclusions-banner" role="status">
+          <Icon name="refresh" size={14} />
+          Findings refresh failed. Showing results from {staleAsOf.toLocaleString()}. Retrying automatically.
+        </div>
+      )}
       {exView !== 'hide' && (
         <div className="exclusions-banner" role="status">
           <Icon name="eye" size={14} />

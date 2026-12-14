@@ -6652,6 +6652,10 @@
       margin-left: auto;
    }
 
+   .exclusions-banner > svg {
+      flex-shrink: 0;
+   }
+
    .exclusions {
       margin: 6px 22px 22px;
       border: 1px solid var(--line);
