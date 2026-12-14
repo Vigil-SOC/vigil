@@ -54,7 +54,9 @@ const copiedPhrase = (c?: InstanceCreated) =>
 
 export default function IntegrationsSection({ notify }: SectionProps) {
   const [searchParams] = useSearchParams()
-  const requested = tabFromQuery(searchParams.get('tab'))
+  // ?server=<id> (#6212): a blind spot's link lands on that source's row on Connected
+  const wanted = searchParams.get('server')
+  const requested = wanted ? 'connected' : tabFromQuery(searchParams.get('tab'))
   const [tab, setTab] = useState<IntegrationsTab>(requested)
   // a head or empty-state button brings its tab's content into view; a tab click does not
   const panelRef = useRef<HTMLDivElement>(null)
@@ -273,6 +275,16 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     ? (rows.find((r) => r.integration?.id === wizardFor.id && r.connected) ?? rows.find((r) => r.integration?.id === wizardFor.id))
     : undefined
   const ready = phase === 'ready'
+  // once per server asked for: its row in view and focused, its note what the person reads first
+  const landed = useRef<string | null>(null)
+  useEffect(() => {
+    if (!wanted || !ready || tab !== 'connected' || landed.current === wanted) return
+    const row = panelRef.current?.querySelector<HTMLElement>(`tr[data-server="${CSS.escape(wanted)}"]`)
+    if (!row) return
+    landed.current = wanted
+    row.scrollIntoView({ block: 'center' })
+    row.focus({ preventScroll: true })
+  }, [wanted, ready, tab, rows])
   const tabs: [IntegrationsTab, string, number | null][] = [
     ['connected', 'Connected', ready ? connected.length : null],
     ['add', 'Add integration', ready ? available : null],
@@ -412,7 +424,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
               // a refused fact Vigil needs is a fault on a Good row too
               const fix = needsAttention(r)
               return (
-              <tr key={r.name}>
+              <tr key={r.name} data-server={r.name} tabIndex={r.name === wanted ? -1 : undefined}>
                 <td>
                   <div className="int-ident">
                     <IntegrationMark logo={logoForServer(base(r.name))} category={categoryOf(base(r.name))} />

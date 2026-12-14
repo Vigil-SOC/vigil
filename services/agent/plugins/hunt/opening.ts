@@ -242,6 +242,7 @@ export async function startHunt(
   // spot the verdicts count. resumeHunt seeds nothing, so a handover cannot re-declare.
   const unbound = unboundCapabilities(needs, spec.tools);
   for (const capability of unbound) {
+    const source = spec.unbound_sources[capability];
     ledger.append({
       kind: "evidence",
       payload: {
@@ -249,8 +250,9 @@ export async function startHunt(
         dispatch_id: null,
         iteration: 0,
         source_system: DEPLOYMENT_SOURCE,
-        summary: unboundInWords(capability),
-        payload: { capability, hypothesis_id: null },
+        summary: unboundInWords(capability, source),
+        // The enabled source it should have come from, when there was one (#6212).
+        payload: { capability, hypothesis_id: null, ...(source === undefined ? {} : { source }) },
         salience: "notable",
         why_notable: "the roles that need it run without it, so no query can close this",
         provenance: DEPLOYMENT_GAP_PROVENANCE,
