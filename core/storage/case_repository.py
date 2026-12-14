@@ -106,6 +106,32 @@ def _working(live, needs_you_ids: Optional[set[str]]):
     return and_(*clauses)
 
 
+def _idle(live, needs_you_ids: Optional[set[str]]):
+    """Open cases nothing is working and that do not need you: the rest of the
+    open cases once ``_working`` and needs-you are taken out, so the three
+    groups cover every open case once."""
+    clauses = [Case.status != "closed", ~_working(live, needs_you_ids)]
+    if needs_you_ids:
+        clauses.append(Case.case_id.notin_(sorted(needs_you_ids)))
+    return and_(*clauses)
+
+
+def working_case_ids(
+    session: Session, case_ids: Sequence[str], needs_you_ids: Optional[set[str]]
+) -> set[str]:
+    """Of these cases, those ``_working`` keeps (the Overview reads it here)."""
+    if not case_ids:
+        return set()
+    live = _live_investigations()
+    return set(
+        session.scalars(
+            select(Case.case_id)
+            .outerjoin(live, live.c.live_case_id == Case.case_id)
+            .where(Case.case_id.in_(list(case_ids)), _working(live, needs_you_ids))
+        )
+    )
+
+
 def _assignee_clause(assignee: Filterable, unassigned: bool):
     """Exact owners, plus no owner (NULL or "") when ``unassigned``; None is no filter."""
     clauses = []
@@ -483,6 +509,7 @@ class CaseQueueStrip:
     needs_you: int = 0
     waiting: int = 0
     working: int = 0
+    idle: int = 0
 
 
 class CaseRepository:
@@ -786,6 +813,7 @@ class CaseRepository:
         needs_you_only: bool = False,
         workflow_ids: Optional[set[str]] = None,
         working: bool = False,
+        idle: bool = False,
         closed_by: Optional[str] = None,
         person_channels: Sequence[str] = (),
         alerts_span: Optional[AlertSpan] = None,
@@ -807,7 +835,8 @@ class CaseRepository:
         investigation ran one of those workflows (an empty set returns none).
 
         ``working`` keeps open cases whose combined state is assigned or
-        executing, outside ``needs_you_ids``. ``closed_by``
+        executing, outside ``needs_you_ids``; ``idle`` keeps the other open
+        cases outside ``needs_you_ids``. ``closed_by``
         keeps closed cases: ``person`` is a person channel, ``agent`` is any
         other close, and ``draw`` is a sampled dismissal still on a channel
         that is not a person's. ``person_channels`` are the close channels
@@ -912,6 +941,8 @@ class CaseRepository:
         )
         if working:
             stmt = stmt.where(_working(live, needs_you_ids))
+        if idle:
+            stmt = stmt.where(_idle(live, needs_you_ids))
         if closed_by:
             person = _closed_by_person_exists(person_channels)
             if closed_by == "person":
@@ -1001,7 +1032,7 @@ class CaseRepository:
         ``needs_you`` counts the open (not closed) cases in ``needs_you_ids``.
         ``waiting`` counts unowned open cases with no assigned or executing
         live run, plus open cases whose live run is waiting on a person.
-        ``working`` counts what the ``working`` queue filter keeps.
+        ``working`` and ``idle`` count what those queue filters keep.
         ``alerts_span``, ``counted_span`` and ``team_ids``, when set, narrow every count here;
         ``None`` counts every case. The other queue filters are ignored.
 
@@ -1064,6 +1095,13 @@ class CaseRepository:
             .where(_working(live, needs_you_ids), *narrowed)
         ).scalar_one()
 
+        idle = self.session.execute(
+            select(func.count())
+            .select_from(Case)
+            .outerjoin(live, live.c.live_case_id == Case.case_id)
+            .where(_idle(live, needs_you_ids), *narrowed)
+        ).scalar_one()
+
         start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         end = start + timedelta(days=1)
         today = (
@@ -1091,4 +1129,5 @@ class CaseRepository:
             needs_you=int(needs),
             waiting=int(waiting),
             working=int(working),
+            idle=int(idle),
         )

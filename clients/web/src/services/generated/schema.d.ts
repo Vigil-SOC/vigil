@@ -14044,6 +14044,11 @@ export interface components {
              * @default 0
              */
             working: number;
+            /**
+             * Idle
+             * @default 0
+             */
+            idle: number;
         };
         /**
          * CaseReadersChange
@@ -27473,6 +27478,7 @@ export interface operations {
                 query?: string | null;
                 needs_you?: boolean;
                 working?: boolean;
+                idle?: boolean;
                 closed_by?: ("agent" | "person" | "draw") | null;
                 alerts_from?: ("today" | "24h" | "all") | null;
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
@@ -42761,6 +42767,7 @@ export interface operations {
                 query?: string | null;
                 needs_you?: boolean;
                 working?: boolean;
+                idle?: boolean;
                 closed_by?: ("agent" | "person" | "draw") | null;
                 alerts_from?: ("today" | "24h" | "all") | null;
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;

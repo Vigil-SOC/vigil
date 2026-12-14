@@ -377,6 +377,7 @@ export const casesApi = {
     query?: string
     needs_you?: boolean
     working?: boolean
+    idle?: boolean
     closed_by?: 'agent' | 'person' | 'draw'
     alerts_from?: CountRange
     /** alerts_from's cases, plus those opened in the span that hold no alert */
