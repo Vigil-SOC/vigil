@@ -2829,8 +2829,7 @@ class Orchestrator:
                     # The run's own budgets, set at creation; a record without
                     # them reads today's. The limits check reads the same record.
                     "max_calls": (
-                        inv_record.get("max_iterations")
-                        or self._max_iterations()
+                        inv_record.get("max_iterations") or self._max_iterations()
                     ),
                     "max_cost_usd": (
                         inv_record.get("max_cost_usd") or self._max_cost()
