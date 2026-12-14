@@ -2507,6 +2507,8 @@ select.vg-side-input {
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
+  /* the screens are links; the More toggle is a button */
+  text-decoration: none;
   cursor: pointer;
 }
 

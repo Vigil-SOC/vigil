@@ -567,17 +567,16 @@ function SocConsoleInner() {
     const bare = iconsOnly && !inMenu
     const desc = inMenu ? titles[key]?.[1] : ''
     return (
-      <button
+      // a router link, so the screen can open in a new tab and the base path is kept
+      <Link
         key={key}
-        type="button"
+        to={`/${key}`}
+        role={inMenu ? 'menuitem' : undefined}
         className={`vg-nav-btn${active ? ' active' : ''}${desc ? ' has-desc' : ''}`}
         aria-current={active ? 'page' : undefined}
         title={inMenu ? undefined : label}
         aria-label={count ? `${label} (${count} ${key === 'cases' ? 'open' : 'waiting'})` : label}
-        onClick={() => {
-          setMoreOpen(false)
-          go(key)
-        }}
+        onClick={() => setMoreOpen(false)}
       >
         {/* icons-only: Home's count becomes a dot on the icon, Cases' is dropped */}
         <span className="vg-nav-ico">
@@ -595,7 +594,7 @@ function SocConsoleInner() {
         {!bare && count > 0 && (
           <span className={`vg-nav-count${key === 'home' ? '' : ' quiet'}`}>{count > 99 ? '99+' : count}</span>
         )}
-      </button>
+      </Link>
     )
   }
 
@@ -727,19 +726,17 @@ function SocConsoleInner() {
               <div className="vg-more-menu" role="menu" aria-label="More screens">
                 {more.map((item) => navButton(item, true))}
                 {more.length === 0 && <p className="vg-more-note">Every page is on the bar.</p>}
-                <button
-                  type="button"
+                <Link
+                  to="/settings?section=appearance"
+                  role="menuitem"
                   className="vg-nav-btn vg-more-customize"
-                  onClick={() => {
-                    setMoreOpen(false)
-                    goSettings('appearance')
-                  }}
+                  onClick={() => setMoreOpen(false)}
                 >
                   <span className="vg-nav-ico">
                     <Icon name="edit" size={vertical ? 16 : 14} />
                   </span>
                   <span className="vg-nav-label">Customize navigation bar</span>
-                </button>
+                </Link>
               </div>
             )}
           </div>
