@@ -89,13 +89,35 @@ def init_sentry() -> None:
         environment=environment,
         release=release,
         traces_sample_rate=traces_sample_rate,
-        send_default_pii=False,
+        # Replaces 2.x's send_default_pii=False: every category is spelled out
+        # so nothing leaves the box beyond what 2.x sent (3.x defaults collect).
+        data_collection={
+            "user_info": False,
+            "http_bodies": [],
+            "cookies": {"mode": "off"},
+            "http_headers": {"request": {"mode": "denylist"}},
+            "url_query_params": {"mode": "denylist"},
+            "database_query_data": False,
+            # Prompts and tool calls carry alert and case data.
+            "gen_ai": {"inputs": False, "outputs": False},
+            "mcp": {"inputs": False, "outputs": False},
+            "graphql": {"document": False, "variables": False},
+            # arq job args/kwargs.
+            "queues": False,
+            # Off: frame locals on request paths hold the parsed body
+            # (passwords) and the raw ASGI headers (bearer tokens, cookies).
+            "stack_frame_variables": False,
+            "frame_context_lines": 5,
+        },
         attach_stacktrace=True,
         integrations=[
             FastApiIntegration(),
             SqlalchemyIntegration(),
+            # 3.x: level= ships records as Sentry Logs; keep that off and
+            # keep INFO breadcrumbs + ERROR events as in 2.x.
             LoggingIntegration(
-                level=logging.INFO,
+                level=None,
+                breadcrumb_level=logging.INFO,
                 event_level=logging.ERROR,
             ),
         ],
