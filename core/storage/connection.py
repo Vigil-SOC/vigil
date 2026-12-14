@@ -5,7 +5,6 @@ Handles database connections, session management, and connection pooling.
 """
 
 import asyncio
-import json
 import logging
 import math
 import os
@@ -73,7 +72,6 @@ from core.storage.models import (  # noqa: F401
     UserPreference,
 )
 from core.upgrade.command import LEGACY_AUDIT_TABLES, script_directory
-from core.version import __version__
 
 logger = logging.getLogger(__name__)
 
@@ -1233,8 +1231,6 @@ def check_schema_drift(
 
 SCHEMA_VERSION_KEY = "schema_version"
 
-_schema_stamped: set[str] = set()
-
 
 def _read_stamp(conn: Connection) -> Optional[str]:
     """The stamped version, or None for a database with no ``system_config``
@@ -1260,37 +1256,6 @@ def read_schema_version(config: "DatabaseConfig") -> Optional[str]:
             return _read_stamp(conn)
     finally:
         engine.dispose()
-
-
-def _stamp_schema_version(engine: Engine) -> None:
-    """Record ``__version__`` as the schema version, if it is not already.
-
-    Not once ``python -m core.upgrade`` has stamped ``alembic_version``: from
-    then on a newer schema_version row means an older release ran its init
-    path, which the upgrade refuses with "restore first".
-    """
-    key = engine.url.render_as_string(hide_password=True)
-    if key in _schema_stamped:
-        return
-    with engine.begin() as conn:
-        revisions = conn.execute(
-            text("SELECT to_regclass('public.alembic_version')")
-        ).scalar()
-        if revisions is None and _read_stamp(conn) != __version__:
-            conn.execute(
-                text(
-                    "INSERT INTO system_config (key, value, description, config_type)"
-                    " VALUES (:key, CAST(:value AS jsonb), :description, 'system')"
-                    " ON CONFLICT (key) DO UPDATE"
-                    " SET value = EXCLUDED.value, updated_at = now()"
-                ),
-                {
-                    "key": SCHEMA_VERSION_KEY,
-                    "value": json.dumps({"version": __version__}),
-                    "description": "Vigil version this schema was last provisioned at",
-                },
-            )
-    _schema_stamped.add(key)
 
 
 class SchemaRevisionError(RuntimeError):
