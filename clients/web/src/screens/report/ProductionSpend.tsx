@@ -1,6 +1,7 @@
 import { InfoTip } from '../../shared/InfoTip'
 import { reportStamp } from './stamp'
 import { spanText } from '../../shared/duration'
+import { kindWord, pct } from './format'
 
 type Kind = 'investigation' | 'hunt' | 'chat'
 type RateKind = 'measured' | 'estimated'
@@ -84,25 +85,6 @@ function noun(value: number, singular: string, plural: string): string {
 function money(value: number): string {
   const shown = value.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')
   return `$${shown}`
-}
-
-function pct(value: number): string {
-  const shown = value * 100
-  const rounded = Math.round(shown)
-  return Math.abs(shown - rounded) < 0.05 ? `${rounded}%` : `${shown.toFixed(1)}%`
-}
-
-function kindWord(kind: RateKind): string {
-  switch (kind) {
-    case 'measured':
-      return 'Measured'
-    case 'estimated':
-      return 'Estimated'
-    default: {
-      const never: never = kind
-      return never
-    }
-  }
 }
 
 
