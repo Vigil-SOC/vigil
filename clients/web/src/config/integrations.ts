@@ -1111,7 +1111,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     name: 'Azure Active Directory',
     logo: microsoftEntraIdLogo,
     category: 'Identity & Access',
-    description: 'Connect to Azure AD (Entra ID) for identity management, authentication logs, and conditional access.',
+    description: 'Connect to Azure AD (Entra ID) to look up users and apps, read sign-in logs, and disable or enable a user. Sign-in logs and Test need AuditLog.Read.All and Entra ID P1 or P2.',
     functionality_type: 'Identity & Access Management',
     fields: [
       {
