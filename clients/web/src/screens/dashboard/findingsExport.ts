@@ -21,7 +21,6 @@ async function fetchPagesOnce(query: FindingsExportQuery): Promise<Finding[]> {
   let offset = 0
   let expectedTotal: number | null = null
   let prevLastId: string | null = null
-  let rawCount = 0
   const severityFilter = query.severity?.toLowerCase()
 
   while (true) {
@@ -40,48 +39,45 @@ async function fetchPagesOnce(query: FindingsExportQuery): Promise<Finding[]> {
       },
       query.signal,
     )
-    const total = typeof res.data?.total === 'number' ? res.data.total : null
-    if (expectedTotal === null) {
-      expectedTotal = total
-    } else if (total !== null && total !== expectedTotal) {
-      throw new ExportDriftError('Findings changed during export. Try again.')
+    const { total, findings, has_more: hasMore } = res.data ?? {}
+    if (
+      !Number.isSafeInteger(total) || total < 0 || !Array.isArray(findings)
+      || typeof hasMore !== 'boolean' || res.data.offset !== offset || res.data.limit !== EXPORT_PAGE_SIZE
+    ) {
+      throw new Error('Invalid findings page. Export stopped before writing a partial CSV.')
     }
-    const batch = (res.data?.findings || []) as ApiFinding[]
-    const hasMore = Boolean(res.data?.has_more)
-    if (hasMore && batch.length < EXPORT_PAGE_SIZE) {
+    expectedTotal ??= total
+    const batch = findings as ApiFinding[]
+    if (
+      total !== expectedTotal || batch.length !== Math.min(EXPORT_PAGE_SIZE, total - offset)
+      || hasMore !== (offset + batch.length < total)
+    ) {
       throw new ExportDriftError('Findings changed during export. Try again.')
     }
     if (overlap) {
       // Verify the 1-row boundary overlap so a delete+insert behind the offset
       // (which leaves `total` unchanged) cannot silently skip a boundary row.
-      if (batch.length === 0 || batch[0].finding_id !== prevLastId) {
+      if (batch.length === 0 || batch[0]?.finding_id !== prevLastId) {
         throw new ExportDriftError('Findings changed during export. Try again.')
       }
     }
     const fresh = overlap ? batch.slice(1) : batch
     for (const raw of fresh) {
-      const id = raw.finding_id
-      if (id && seen.has(id)) {
+      const id = raw?.finding_id
+      if (typeof id !== 'string' || !id.trim()) {
+        throw new Error('A finding is missing its ID. Export stopped before writing a partial CSV.')
+      }
+      if (seen.has(id)) {
         throw new ExportDriftError('Findings changed during export. Try again.')
       }
-      if (id) seen.add(id)
+      seen.add(id)
       const mapped = mapApiFinding(raw)
       if (severityFilter && mapped.sev.toLowerCase() !== severityFilter) continue
       if (query.matchesRow && !query.matchesRow(mapped)) continue
       collected.push(mapped)
     }
-    rawCount += fresh.length
-    if (!hasMore || fresh.length === 0) {
-      if (expectedTotal !== null && rawCount !== expectedTotal) {
-        throw new ExportDriftError('Findings changed during export. Try again.')
-      }
-      break
-    }
-    const lastId = batch[batch.length - 1]?.finding_id
-    if (!lastId) {
-      throw new ExportDriftError('Findings changed during export. Try again.')
-    }
-    prevLastId = lastId
+    if (!hasMore) break
+    prevLastId = batch[batch.length - 1].finding_id
     offset += batch.length - 1
   }
 
