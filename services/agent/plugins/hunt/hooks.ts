@@ -713,11 +713,12 @@ function huntTools(ctx: PluginContext, ports: HuntPorts): RegisteredTool[] {
         type: "object",
         additionalProperties: false,
         required: ports.handoffs ? ["reason"] : ["reason", "proposed_workflow"],
-        properties: { reason: { type: "string" }, proposed_workflow: { type: "string" } },
+        // A forward hunt hands off through handoff_ir; only adjudication proposes a workflow.
+        properties: ports.handoffs ? { reason: { type: "string" } } : { reason: { type: "string" }, proposed_workflow: { type: "string" } },
       },
       async (args) =>
         withBook(ctx, ports, (book) => {
-          const proposed = typeof args["proposed_workflow"] === "string" ? ` [proposed_workflow: ${args["proposed_workflow"]}]` : "";
+          const proposed = !ports.handoffs && typeof args["proposed_workflow"] === "string" ? ` [proposed_workflow: ${args["proposed_workflow"]}]` : "";
           const concluded = book.conclude(`${String(args["reason"] ?? "")}${proposed}`);
           return concluded.concluded || concluded.parked !== undefined ? ok([concluded]) : refused(concluded.said);
         }),
