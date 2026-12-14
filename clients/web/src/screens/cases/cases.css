@@ -1041,7 +1041,7 @@
   .case-page .case-now .now-dot { animation: none; }
 }
 
-/* Evidence trail: Step · Observation · Source · Stance · By · ⋯ (board CaseInvestigation, Evidence trail tab). */
+/* Evidence trail: Step (Turn on a hunt) · Observation · Source · Stance · By · ⋯ (board CaseInvestigation, Evidence trail tab). */
 .case-page .ev-trail {
   display: flex;
   flex-direction: column;
@@ -1066,6 +1066,10 @@
   gap: 10px;
   align-items: center;
 }
+
+/* Below its minimum width the table scrolls in its card, never the page: fixed tracks, gaps and padding plus the main column's floor. */
+.case-page .ev-table { overflow-x: auto; }
+.case-page .ev-table > * { min-width: calc(360px + 50px + 24px + var(--col-main-min)); }
 
 .case-page .ev-head {
   padding: 7px 12px;

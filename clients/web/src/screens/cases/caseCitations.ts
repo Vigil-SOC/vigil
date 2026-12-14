@@ -5,7 +5,7 @@ import type { CaseLinkedFinding } from './useCases'
 
 /**
  * What an answer on this case can cite, named as its chip reads: an evidence row
- * by the step and source it came from, an alert by its title, an explanation by
+ * by the hunt turn and source it came from, an alert by its title, an explanation by
  * its statement. The case brief gives the model these ids (core/cases/case_brief.py).
  */
 export function caseCitations(fold: RunFold | null, alerts: readonly CaseLinkedFinding[]): Citation[] {
