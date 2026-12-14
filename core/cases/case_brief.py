@@ -320,8 +320,15 @@ def _case_reads(case_id: str) -> tuple:
     return case, alerts, refs
 
 
-async def case_brief(case_id: str, workflows: Any) -> str:
+# What a reader without the run-content reads is told in place of the runs.
+RUNS_WITHHELD = "Runs: not included; their records need findings.read and cases.read."
+
+
+async def case_brief(case_id: str, workflows: Any, run_content: bool = True) -> str:
     """The ``<case_data>`` block for ``case_id``, or "" when any read fails.
+
+    Without ``run_content`` (``RUN_CONTENT_READ``) no run is read: the brief is
+    the case, its handoffs and its alerts, what the case page shows a case reader.
 
     ``RULES`` is not in it: it is the same every turn, so the caller puts it in
     the system prompt and this block rides on the latest user turn.
@@ -333,7 +340,7 @@ async def case_brief(case_id: str, workflows: Any) -> str:
         state = combined_state(case.get("status"), [s for _, s in refs])
         head = f"Case {case_id}: {_line(case.get('title'))} (state: {state})"
         next_lines = _next(case)
-        listed = [ref for ref, _ in refs]
+        listed = [ref for ref, _ in refs] if run_content else []
         # The run the case page and its record read (primary_choice), not the newest:
         # a hunt's handoff starts a root-cause run that is newer and holds none of
         # the hunt's evidence, and a capped or uncited run does not displace one that
@@ -344,6 +351,8 @@ async def case_brief(case_id: str, workflows: Any) -> str:
 
         def compose(alert_rows: int, run_rows: int, others: int) -> str:
             lines = [head, *next_lines, *_alerts(alerts, alert_rows)]
+            if refs and not run_content:
+                lines.append(RUNS_WITHHELD)
             for i, (ref, read) in enumerate(zip(ordered[: others + 1], reads)):
                 if i == 0:
                     lines += _run_state(

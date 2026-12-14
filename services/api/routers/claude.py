@@ -17,7 +17,12 @@ from core.agents.manager import AGENT_COMPONENT
 from core.agents.projections import agent_route
 from core.agents.prompts import _skills_section
 from core.auth import tool_principal
-from core.auth.permissions import RUN_CONTENT_READ, deny_unless, permission_gate
+from core.auth.permissions import (
+    RUN_CONTENT_READ,
+    deny_unless,
+    missing_permission,
+    permission_gate,
+)
 from core.auth.principals import CHAT_PLUGIN_ID, agent_principal_id
 from core.cases.case_access import READ, WITHHELD, case_access
 from core.cases.case_brief import RULES, case_brief
@@ -365,6 +370,10 @@ async def chat_stream(
         if request.parent_run_id:
             for permission in RUN_CONTENT_READ:
                 deny_unless(user_id, permission)
+        # The brief's runs are run content, read only with what reading a run takes.
+        run_content = all(
+            missing_permission(user_id, p) is None for p in RUN_CONTENT_READ
+        )
         # Before the agent lookup, which swallows errors.
         if request.agent_id and request.agent_id in disabled_agent_ids():
             raise HTTPException(
@@ -418,6 +427,7 @@ async def chat_stream(
             mcp_tools,
             integrations_line(mcp_tools, registry.tool_servers()),
             _context_window(provider_id, provider_type, model),
+            run_content,
         )
 
     (
@@ -428,6 +438,7 @@ async def chat_stream(
         mcp_tools,
         connected,
         context_window,
+        run_content,
     ) = await asyncio.to_thread(setup)
 
     turns = _turns_of(request.messages)
@@ -439,7 +450,7 @@ async def chat_stream(
     if turns[-1]["role"] == "user":
         # Rebuilt every turn, so a live run's new evidence is in the next answer.
         case_data = (
-            await case_brief(case_id, workflows)
+            await case_brief(case_id, workflows, run_content)
             if case_id and access == READ
             else await asyncio.to_thread(
                 _withheld_line, case_id, access, request.session_id, user_id
