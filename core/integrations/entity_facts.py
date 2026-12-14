@@ -914,7 +914,7 @@ def aws_rows(pairs: List[Tuple[str, str]]) -> Tuple[List[Fact], int]:
     from core.time import utcnow
 
     arns = [p for p in pairs if _kind(p[0]) == "arn"]
-    if not arns or not health.switched_on(AWS_SOURCE):
+    if not arns or not health.pulled_switched_on(AWS_SOURCE):
         return [], 0
     limits = read_limits()
     cap = arns[: limits.max_keys]
@@ -950,7 +950,7 @@ def aws_timed_out(pairs: List[Tuple[str, str]]) -> Tuple[List[Fact], int]:
     from core.time import utcnow
 
     arns = [p for p in pairs if _kind(p[0]) == "arn"]
-    if not arns or not health.switched_on(AWS_SOURCE):
+    if not arns or not health.pulled_switched_on(AWS_SOURCE):
         return [], 0
     limits = read_limits()
     _fail(AWS_SOURCE, fc.TIMED_OUT, limits)
