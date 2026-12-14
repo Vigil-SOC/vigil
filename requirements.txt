@@ -16,12 +16,12 @@ httpx>=0.29.0
 # No longer used by any application code — only the scripts/ utilities.
 requests>=2.34.2
 urllib3>=2.8.0
-boto3>=1.44.13
+boto3>=1.44.23
 aiohttp>=3.14.5
 
 # Core declared transitive deps
 pydantic>=2.14.4
-pydantic-settings>=2.16.2
+pydantic-settings>=2.16.4
 PyYAML>=6.0.4
 
 # Web Backend
@@ -69,7 +69,7 @@ uv>=0.13.10
 # Authentication
 bcrypt>=5.1.0
 pyjwt>=2.15.1
-pyotp>=2.12.4
+pyotp>=2.12.5
 cryptography>=50.0.2
 # Security keys (WebAuthn): BSD-3-Clause, server side only.
 webauthn>=3.0.1
@@ -98,7 +98,7 @@ aiokafka>=0.15.0
 taxii2-client>=2.3.0
 
 # Monitoring & Observability
-sentry-sdk>=2.73.0
+sentry-sdk>=3.1.0
 prometheus-client>=0.19.0
 
 # OpenTelemetry

@@ -18,7 +18,12 @@ from fastapi import (
 from pydantic import BaseModel, Field, field_validator
 
 from core.agents.projections import read_events
-from core.auth.permissions import deny_unless, permission_gate
+from core.auth.permissions import (
+    RUN_CONTENT_READ,
+    deny_unless,
+    missing_permission,
+    permission_gate,
+)
 from core.cases import case_journal_service, case_records_service
 from core.cases.assignee import (
     require_current_owner,
@@ -733,7 +738,11 @@ async def _run_events(ref: dict) -> tuple[Optional[list], str]:
 
 
 @router.get("/{case_id}/record", response_model=CaseRecordResponse)
-async def get_case_record(case_id: str, session: OptionalUnitOfWorkSession):
+async def get_case_record(
+    case_id: str,
+    session: OptionalUnitOfWorkSession,
+    current_user: User = Depends(get_current_user),
+):
     """The case record: every run's ledger, trail entries, audit rows and activities.
 
     Newest first. Trail entries are the case's own (``payload.case_id``). The agent returns each ledger with snapshots off, read
@@ -741,7 +750,8 @@ async def get_case_record(case_id: str, session: OptionalUnitOfWorkSession):
     record. Audit rows are ``entity_type == case`` and ``entity_id`` this case —
     the table has no ``case_id`` column. ``run_id`` is the case's run
     (``primary_choice``), which Replay, Verify chain and Export audit read, and
-    ``primary_basis`` names what picked it.
+    ``primary_basis`` names what picked it. A run's ledger is run content: a
+    reader without ``RUN_CONTENT_READ`` gets one row per run saying so instead.
     """
     if data_service.is_demo_mode():
         from core.platform.demo_data_service import DemoDataService
@@ -771,7 +781,14 @@ async def get_case_record(case_id: str, session: OptionalUnitOfWorkSession):
     )
     refs = [ref for ref, _ in case_run_refs(investigations, case_runs, facts=facts)]
     primary, basis = primary_choice(refs)
-    reads = await asyncio.gather(*(_run_events(ref) for ref in refs))
+    uid = current_user.user_id
+    missing = next(
+        (p for p in RUN_CONTENT_READ if missing_permission(uid, p, session)), None
+    )
+    if missing:
+        reads = [(None, f"reading it needs {missing}")] * len(refs)
+    else:
+        reads = await asyncio.gather(*(_run_events(ref) for ref in refs))
     runs, unread = [], []
     for ref, (events, reason) in zip(refs, reads):
         if events is None:

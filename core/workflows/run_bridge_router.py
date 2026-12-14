@@ -1133,8 +1133,6 @@ def _case_priority(case_id: str) -> Optional[str]:
 
 
 def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
-    from core.cases.agent_closure import service_session
-    from core.cases.case_workflow_service import CaseWorkflowService
     from core.response.ceiling import (
         BarHeld,
         CapHeld,
@@ -1146,12 +1144,11 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
         workflow_of,
     )
     from core.response.step_confidence import quote, safe_score
-    from core.storage.models import Case
 
     disposition = (update.disposition or "").strip().lower()
     if disposition not in CLOSES:
         return
-    category, cause, step, closed_text = CLOSES[disposition]
+    category, _, step, closed_text = CLOSES[disposition]
     # close_case overwrites a standing false_positive close, an analyst's
     # included, so a case closed already, by anyone, is left as it is, and
     # with nothing said about leaving it open.
@@ -1161,11 +1158,21 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     step_score = safe_score(step, case_id, update.standing())
     quoted = quote(step_score)
     held: Any = None
-    # A blocked attempt says no response remains; work left on the case, or
-    # proposed by this run, says otherwise. The asks themselves stand untouched.
+    awaiting = False
+    # A blocked attempt says no response remains; work left on the case says
+    # otherwise. A precautionary identity response it proposed holds the close
+    # until each ask is confirmed done (#6153). The asks themselves stand untouched.
     if category is ClosureCategory.RESOLVED:
         if update.proposed_actions:
-            held = "the run proposed a response, so one remains"
+            try:
+                held = _unverifiable(case_id, run_id, update.proposed_actions)
+                if not held:
+                    held = _response_held(case_id, run_id)
+                    # Only this hold is looked at again when a receipt lands.
+                    awaiting = bool(held)
+            except Exception:  # noqa: BLE001 — unread, the claim is unchecked
+                logger.exception("could not read the response work on case %s", case_id)
+                held = "the response work on the case could not be read"
         else:
             try:
                 held = _outstanding_response(case_id)
@@ -1200,7 +1207,15 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
         )
         record_hold(held, step, case_id, run_id)
     elif held:
-        _store_step_score(run_id, step_score, {"check": "held", "reason": held})
+        _store_step_score(
+            run_id,
+            step_score,
+            {
+                "check": "held",
+                "reason": held,
+                **({"step": step, "awaiting": AWAITING} if awaiting else {}),
+            },
+        )
     if held:
         _add_activity(
             case_id,
@@ -1215,46 +1230,349 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
                 "step_score": quoted,
             },
         )
+        # A receipt that landed before the held score was stored found nothing
+        # to close: looked at once more now that it is.
+        if awaiting:
+            try:
+                _settle_held(case_id, run_id)
+            except Exception:  # noqa: BLE001 — the next receipt looks again
+                logger.exception("could not settle case %s after %s", case_id, run_id)
         return
     # The bar the close passed, if any, beside the score on the run row.
     try:
         passed = workflow_bar(read_ceiling(), workflow_of(run_id))
     except Exception:  # noqa: BLE001 — close_held read it a moment ago
         passed = None
+    details: Dict[str, Any] = {}
+    if category is ClosureCategory.RESOLVED and update.proposed_actions:
+        details["action_ids"] = _required_actions(_run_activities(case_id, run_id))
+        closed_text = RESPONSE_CLOSED if details["action_ids"] else IN_FORCE_CLOSED
     try:
-        with service_session() as session:
-            case = session.query(Case).filter(Case.case_id == case_id).first()
-            # Checked again on the session that closes: it may have closed since.
-            if case is None or case.status == "closed":
-                return
-            # A cause only where the disposition names one; omitted, it stores null.
-            CaseWorkflowService().close_case(
-                session,
-                case_id,
-                closure_category=category,
-                closed_by=run_id,
-                closure_notes=update.summary or None,
-                by_model=True,
-                step_score=quoted,
-                **({"false_positive_cause": cause.value} if cause else {}),
-            )
-        _store_step_score(run_id, step_score, {"check": "closed", "bar": passed})
-        _add_activity(
+        if _close_by_run(
             case_id,
-            "agent_run_closed",
+            run_id,
+            disposition,
+            update.summary or None,
+            quoted,
             closed_text,
-            {
-                "run_id": run_id,
-                "disposition": disposition,
-                "closure_category": category.value,
-                "false_positive_cause": cause.value if cause else None,
-                "step_score": quoted,
-            },
-        )
+            details,
+        ):
+            _store_step_score(run_id, step_score, {"check": "closed", "bar": passed})
+            # A re-sent terminal finds the first one's held score: moved, not kept.
+            WorkflowRunService().close_held_score(run_id, passed)
     except Exception:  # noqa: BLE001 — the run ended either way
         logger.exception(
             "could not close case %s on the disposition of %s", case_id, run_id
         )
+
+
+# The one close a run makes of its case: the case row locked from the status
+# re-check to the close, so two closes racing (a terminal and a receipt, or two
+# receipts) close it once. True when this call closed it.
+def _close_by_run(
+    case_id: str,
+    run_id: str,
+    disposition: str,
+    notes: Optional[str],
+    quoted: Optional[Dict[str, Any]],
+    closed_text: str,
+    details: Dict[str, Any],
+) -> bool:
+    from core.cases.agent_closure import service_session
+    from core.cases.case_workflow_service import CaseWorkflowService
+    from core.storage.models import Case
+
+    category, cause, _, _ = CLOSES[disposition]
+    with service_session() as session:
+        case = (
+            session.query(Case)
+            .filter(Case.case_id == case_id)
+            .with_for_update()
+            .first()
+        )
+        # Checked again on the session that closes: it may have closed since.
+        if case is None or case.status == "closed":
+            return False
+        # A cause only where the disposition names one; omitted, it stores null.
+        CaseWorkflowService().close_case(
+            session,
+            case_id,
+            closure_category=category,
+            closed_by=run_id,
+            closure_notes=notes,
+            by_model=True,
+            step_score=quoted,
+            **({"false_positive_cause": cause.value} if cause else {}),
+        )
+    _add_activity(
+        case_id,
+        "agent_run_closed",
+        closed_text,
+        {
+            "run_id": run_id,
+            "disposition": disposition,
+            "closure_category": category.value,
+            "false_positive_cause": cause.value if cause else None,
+            "step_score": quoted,
+            **details,
+        },
+    )
+    return True
+
+
+# ---- A held blocked attempt, closed once its response is confirmed (#6153) ----
+
+# The precautionary response a blocked attempt may propose and still close: what
+# the vendor confirms done is all that remains of it.
+IDENTITY_RESPONSE = ("revoke_session", "disable_user")
+# Marks a held score whose hold is the response work, so a receipt looks again.
+AWAITING = "response"
+RESPONSE_CLOSED = (
+    "Closed as resolved: the investigation verified a blocked attempt, and its "
+    "precautionary response was carried out"
+)
+IN_FORCE_CLOSED = (
+    "Closed as resolved: the investigation verified a blocked attempt, and its "
+    "precautionary response was already in force"
+)
+
+
+def _case_activities(case_id: str) -> List[Dict[str, Any]]:
+    from core.storage.database_data_service import DatabaseDataService
+
+    return (DatabaseDataService().get_case(case_id) or {}).get("activities") or []
+
+
+def _run_activities(case_id: str, run_id: str) -> List[Dict[str, Any]]:
+    return [
+        a
+        for a in _case_activities(case_id)
+        if (a.get("details") or {}).get("run_id") == run_id
+    ]
+
+
+def _required_actions(activities: List[Dict[str, Any]]) -> List[str]:
+    """The asks a run's response stands on, from its activities on the case: those
+    it filed, and those it joined or found already acted on. Never from an ask's
+    parameters, whose run_id a shared ask keeps from the first case."""
+    ids: List[str] = []
+    for a in activities:
+        details = a.get("details") or {}
+        if a.get("activity_type") == "actions_proposed":
+            ids.extend(details.get("action_ids") or [])
+        elif a.get("activity_type") == "action_already_requested" and details.get(
+            "action_id"
+        ):
+            ids.append(details["action_id"])
+    return list(dict.fromkeys(ids))
+
+
+def _unverifiable(case_id: str, run_id: str, proposals: List[Any]) -> Optional[str]:
+    """Why the run's proposals can never let it close on a receipt: one that is
+    not an identity response, or one refused or not filed. None when each is
+    filed, joined, matched or already in force."""
+    from core.response.approval_service import ApprovalService
+
+    if any(
+        not isinstance(raw, dict) or raw.get("action_type") not in IDENTITY_RESPONSE
+        for raw in proposals
+    ):
+        return "the run proposed a response beyond revoking sessions or disabling an account"
+    activities = _run_activities(case_id, run_id)
+    service = ApprovalService()
+    accounted = set()
+    for action_id in _required_actions(activities):
+        row = service.get_action(action_id)
+        if row is not None:
+            accounted.add((row.action_type, str(row.target).lower()))
+    for a in activities:
+        details = a.get("details") or {}
+        if a.get("activity_type") == "action_already_requested" and details.get(
+            "target"
+        ):
+            accounted.add((details.get("action_type"), str(details["target"]).lower()))
+    for raw in proposals:
+        proposal = _proposal(raw)
+        if (
+            isinstance(proposal, tuple)
+            or (
+                proposal["action_type"],
+                str(proposal["target"]).lower(),
+            )
+            not in accounted
+        ):
+            return "a response the run proposed was not filed"
+    return None
+
+
+def _newer_run(case_id: str, run_id: str) -> bool:
+    """True when a run on the case started after this one has completed."""
+    from core.cases.agent_closure import service_session
+    from core.storage.models import WorkflowRun
+
+    with service_session() as session:
+        started = (
+            session.query(WorkflowRun.started_at)
+            .filter(WorkflowRun.run_id == run_id)
+            .scalar()
+        )
+        if started is None:
+            return True
+        return (
+            session.query(WorkflowRun.run_id)
+            .filter(
+                WorkflowRun.trigger_context["case_id"].astext == case_id,
+                WorkflowRun.deleted_at.is_(None),
+                WorkflowRun.status == "completed",
+                WorkflowRun.run_id != run_id,
+                WorkflowRun.started_at > started,
+            )
+            .first()
+            is not None
+        )
+
+
+def _response_held(case_id: str, run_id: str) -> Optional[str]:
+    """Why the run's precautionary response still holds the close, or None when
+    every ask it stands on is confirmed done and nothing else is left. Raises
+    when unread."""
+    from core.response.approval_service import ApprovalService
+    from core.response.proposal_targets import DONE_STATE, undone
+
+    if _newer_run(case_id, run_id):
+        return "a newer investigation has completed on the case"
+    service = ApprovalService()
+    for action_id in _required_actions(_run_activities(case_id, run_id)):
+        row = service.get_action(action_id)
+        result = (row.execution_result if row else None) or {}
+        if not (
+            row is not None
+            and row.action_type in IDENTITY_RESPONSE
+            and row.status == "executed"
+            and result.get("state") == DONE_STATE[row.action_type]
+            and not undone(row.action_type, result)
+        ):
+            return (
+                _outstanding_response(case_id)
+                or "waiting on response work: an ask the run made is not confirmed done"
+            )
+    return _outstanding_response(case_id)
+
+
+def _held_score(run_id: str) -> Optional[Tuple[Dict[str, Any], Optional[str]]]:
+    """The run's stored score and summary when its blocked attempt is held on
+    its response, else None."""
+    from core.cases.agent_closure import service_session
+    from core.storage.models import WorkflowRun
+
+    with service_session() as session:
+        row = (
+            session.query(WorkflowRun.step_score, WorkflowRun.result_summary)
+            .filter(WorkflowRun.run_id == run_id)
+            .first()
+        )
+    score = row[0] if row else None
+    if not (
+        isinstance(score, dict)
+        and score.get("step") == BLOCKED_ATTEMPT
+        and score.get("check") == "held"
+        and score.get("awaiting") == AWAITING
+    ):
+        return None
+    return score, row[1]
+
+
+def _settle_held(case_id: str, run_id: str) -> bool:
+    """Close the case if the run's held blocked attempt now may: its response
+    confirmed done and the ceiling still allowing it. True when it closed."""
+    from core.response.ceiling import (
+        close_held,
+        finding_keys,
+        read_ceiling,
+        workflow_bar,
+        workflow_of,
+    )
+    from core.response.step_confidence import quote
+
+    held = _held_score(run_id)
+    if held is None or _already_closed(case_id):
+        return False
+    score, summary = held
+    if _response_held(case_id, run_id):
+        return False
+    if close_held(
+        run_id,
+        lambda: finding_keys(case_id=case_id),
+        score.get("value"),
+        priority=lambda: _case_priority(case_id),
+    ):
+        return False
+    try:
+        passed = workflow_bar(read_ceiling(), workflow_of(run_id))
+    except Exception:  # noqa: BLE001 — close_held read it a moment ago
+        passed = None
+    closed = _close_by_run(
+        case_id,
+        run_id,
+        "blocked_attempt",
+        summary,
+        quote(score),
+        RESPONSE_CLOSED,
+        {"action_ids": _required_actions(_run_activities(case_id, run_id))},
+    )
+    if closed:
+        WorkflowRunService().close_held_score(run_id, passed)
+    return closed
+
+
+def settle_on_receipt(action: Any) -> None:
+    """A containment confirmed done: each case it is on whose held blocked
+    attempt stood on it is looked at again. Raises; the caller swallows."""
+    from core.response.approval_service import case_ids_for
+
+    if action.action_type not in IDENTITY_RESPONSE:
+        return
+    for case_id in dict.fromkeys(case_ids_for(action) + _noting_cases(action)):
+        runs = {
+            (a.get("details") or {}).get("run_id")
+            for a in _case_activities(case_id)
+            if action.action_id in _required_actions([a])
+        }
+        for run_id in filter(None, runs):
+            if _settle_held(case_id, run_id):
+                logger.info(
+                    "case %s closed on the receipt of %s", case_id, action.action_id
+                )
+
+
+def _noting_cases(action: Any) -> List[str]:
+    """Open cases that noted ``action`` as already approved or executed: a run
+    that matched it, rather than joining a pending ask, is not on its case list."""
+    import json
+
+    from sqlalchemy import text
+
+    from core.cases.agent_closure import service_session
+    from core.storage.models import Case
+
+    probe = json.dumps(
+        [
+            {
+                "activity_type": "action_already_requested",
+                "details": {"action_id": action.action_id},
+            }
+        ]
+    )
+    with service_session() as session:
+        return [
+            case_id
+            for (case_id,) in session.query(Case.case_id).filter(
+                Case.status != "closed",
+                text("cases.activities @> CAST(:probe AS jsonb)").bindparams(
+                    probe=probe
+                ),
+            )
+        ]
 
 
 # The close's score and what the close check did, once on the run's row. A

@@ -5,6 +5,7 @@
  */
 
 import { useEffect, useState } from 'react'
+import { useAuth } from '../contexts/AuthContext'
 import { casesApi, configApi, findingsApi, searchApi, workflowApi } from '../services/api'
 import type { Schema } from '../services/apiTypes'
 import type { IconName } from '../shared/icons'
@@ -576,6 +577,9 @@ export function useJiraReadiness(): JiraReadiness {
       live = false
     }
   }, [])
+  // The server refuses a Jira export without cases.export.
+  const { hasPermission } = useAuth()
+  if (!jira.gap && !hasPermission('cases.export')) return { ...jira, gap: 'Exporting a case takes cases.export' }
   return jira
 }
 

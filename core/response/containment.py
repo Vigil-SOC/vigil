@@ -21,6 +21,7 @@ vendor reports it, the original records ``released`` or ``enabled`` too.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import time
@@ -616,6 +617,7 @@ async def _carry_out(
         return updated or action
     record_execution(updated, by)
     await _mark_undone(updated)
+    await _settle(updated)
     return await read_state(updated, registry)
 
 
@@ -708,7 +710,28 @@ async def read_state(action: PendingAction, registry) -> PendingAction:
         return action
     record_execution(updated, result.get("run_by"))
     await _mark_undone(updated)
+    await _settle(updated)
     return updated
+
+
+async def _settle(action: PendingAction) -> None:
+    """An act confirmed done may let a held blocked attempt close (#6153). Never
+    changes the receipt: any failure is logged and left."""
+    result = action.execution_result or {}
+    if (
+        action.status != ActionStatus.EXECUTED.value
+        or _undoes(action)
+        or result.get("state") != DONE_STATE.get(action.action_type)
+    ):
+        return
+    try:
+        from core.workflows.run_bridge_router import settle_on_receipt
+
+        # In a fresh context: the close is the run's, never the approving person's
+        # (close_channel reads the request's actor).
+        await asyncio.to_thread(contextvars.Context().run, settle_on_receipt, action)
+    except Exception:  # noqa: BLE001 — the receipt stands either way
+        logger.exception("held cases of %s not looked at again", action.action_id)
 
 
 async def _refresh(action: PendingAction, registry) -> PendingAction:
