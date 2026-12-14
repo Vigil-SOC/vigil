@@ -27,6 +27,7 @@ SUMMARY_KEYS = {
     "hashes": ("file_hashes", "hashes"),
     "processes": ("processes",),
     "files": ("files",),
+    "arns": ("arns",),
 }
 
 
@@ -78,6 +79,7 @@ _KEY_TYPES = {
     "emails": "email",
     "hashes": "hash",
     "processes": "process",
+    "arns": "arn",
 }
 
 

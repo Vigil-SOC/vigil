@@ -32,7 +32,12 @@ from core.routing import Auth, RouterMeta
 from core.storage.connection import get_db_session
 from core.storage.schemas.base import _iso_utc
 from core.time import utcnow
-from core.workflows.handoff_cases import handoff_case_id
+from core.workflows.handoff_cases import (
+    filed_cases,
+    handoff_case_id,
+    handoff_keys,
+    resolve_cases,
+)
 from core.workflows.workflow_run_service import WorkflowRunService
 
 # The agent layer writes a run's outputs onto its case, restricted or not: the
@@ -347,8 +352,17 @@ def record_terminal(
     # The case the run was started from, so its report reaches the case rather than
     # living only in the run row.
     origin = _origin_case(run_id, run_service)
+    keys = handoff_keys(update.handoffs)
     if origin:
-        _record_report(origin, run_id, update)
+        _record_report(
+            origin,
+            run_id,
+            update,
+            resolve_cases(
+                update.summary or update.reason or update.outcome,
+                filed_cases(run_id, keys, origin),
+            ),
+        )
         # After the withdrawal above, and never linked to the run, so nothing that
         # cleans up after the run takes them back: they are what it leaves to decide.
         if update.outcome == "completed" and update.proposed_actions:
@@ -392,6 +406,15 @@ def record_terminal(
             run_service,
             registry,
         )
+    # After the handoffs are filed: a caseless hunt's first one files it under the
+    # case it opened, and the rest land there, so the summary names that case.
+    if update.summary and keys:
+        resolved = resolve_cases(
+            update.summary,
+            filed_cases(run_id, keys, _origin_case(run_id, run_service) or None),
+        )
+        if resolved != update.summary:
+            run_service.set_result_summary(run_id, resolved)
 
 
 @router.post("/{run_id}/children", status_code=204)
@@ -583,12 +606,14 @@ def _add_activity(
     data.update_case(case_id, activities=activities)
 
 
-def _record_report(case_id: str, run_id: str, update: TerminalUpdate) -> None:
+def _record_report(
+    case_id: str, run_id: str, update: TerminalUpdate, text: str
+) -> None:
     try:
         _add_activity(
             case_id,
             "agent_run_report",
-            update.summary or update.reason or update.outcome,
+            text,
             {"run_id": run_id, "outcome": update.outcome, "cost_usd": update.cost_usd},
         )
     except Exception:  # noqa: BLE001 — the run ended either way

@@ -278,6 +278,9 @@ ESTATE = ReportModule("estate", "integrations.read")
 SECURITY_HUB = ReportModule("security_hub", "integrations.read")
 # Known-exploited vulnerabilities (#5915): totals only, no CVE and no host.
 KEV = ReportModule("kev", "integrations.read")
+# Switch for KEV follow-through, and home of its frozen totals (#6002): counts only,
+# no CVE, host, user or hunt result. The body is evidence["kev.follow_through"].
+KEV_FOLLOW = ReportModule("kev.follow_through", "integrations.read")
 # The declared site against what a sensor lists. Counts and item states only.
 SITE = ReportModule("site", "platform.read")
 # Report Sections: figures and lists, no checks. Stored under evidence.
@@ -1210,6 +1213,7 @@ MODULES = {
     ESTATE.id: ESTATE,
     SECURITY_HUB.id: SECURITY_HUB,
     KEV.id: KEV,
+    KEV_FOLLOW.id: KEV_FOLLOW,
     SITE.id: SITE,
     HISTORY_BEFORE.id: HISTORY_BEFORE,
     HISTORY_RECHECK.id: HISTORY_RECHECK,

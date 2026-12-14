@@ -42,6 +42,51 @@ function TechniqueLine({ t }: { t: Technique }) {
   );
 }
 
+type Totals = Schema<"KevFollowTotals">;
+
+function counted(rows: Record<string, number> | undefined): string {
+  return Object.entries(rows ?? {})
+    .map(([name, n]) => `${name}: ${n}`)
+    .join(" · ");
+}
+
+/** The counts frozen with the report: numbers only, never a CVE or a host. */
+export function KevFollowTotals({
+  totals,
+  at,
+}: {
+  totals: Totals;
+  at: string;
+}) {
+  const heading = `Frozen with this report, ${reportStamp(at)}.`;
+  if (totals.not_checked)
+    return (
+      <>
+        <p className="d1-print-line">{totals.not_checked}</p>
+        <p className="d1-quiet">{heading}</p>
+      </>
+    );
+  const held = counted(totals.not_hunted);
+  const drafts = counted(totals.drafts);
+  return (
+    <>
+      <p className="d1-print-line">
+        {totals.entries} KEV {totals.entries === 1 ? "entry" : "entries"}{" "}
+        detected on a served host.
+      </p>
+      <p className="d1-print-line">
+        Hunts:{" "}
+        {totals.hunts_line ?? `${totals.hunted} hunted, ${totals.due} due`}
+        {held ? ` · not hunted: ${held}` : ""}
+      </p>
+      <p className="d1-print-line">
+        Drafts by stage: {totals.drafts_line ?? (drafts || "none")}
+      </p>
+      <p className="d1-quiet">{heading}</p>
+    </>
+  );
+}
+
 /** What became of an entry, read live; the same on each source's row for the CVE. */
 function FollowThrough({
   follow,
@@ -223,6 +268,13 @@ function SourceList({ source }: { source: Source }) {
             taken and the KEV release. Read live each time you open it: the
             techniques, coverage, drafts and hunts below, and the hosts above.
           </p>
+          {source.follow_off && (
+            <p className="d1-facts">
+              {source.follow_off[0].toUpperCase() + source.follow_off.slice(1)}:
+              turn <span className="d1-kev-id">kev.follow_through</span> on to
+              see each entry&apos;s techniques, coverage, drafts and hunts.
+            </p>
+          )}
           {source.follow_not_read && (
             <p className="d1-facts">{source.follow_not_read}.</p>
           )}

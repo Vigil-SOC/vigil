@@ -529,6 +529,25 @@ class KevSourceList(BaseModel):
     not_read: Optional[str] = None
     # Set when the entries' follow-through could not be read.
     follow_not_read: Optional[str] = None
+    # Set when ``kev.follow_through`` is switched off: the entries carry no follow-through.
+    follow_off: Optional[str] = None
+
+
+class KevFollowTotals(BaseModel):
+    """The KEV follow-through counts frozen at the build: counts only, never a CVE or host."""
+
+    entries: int = 0
+    # Entries a hunt has launched on, and due ones the offer pass would still offer.
+    hunted: Optional[int] = None
+    due: Optional[int] = None
+    # Entries not hunted, by reason: "a rule names the CVE", "queued", "no usable host name".
+    not_hunted: Dict[str, int] = Field(default_factory=dict)
+    # Drafts by stage, with "not mapped" entries; None on the desktop app (``drafts_line``).
+    drafts: Dict[str, int] = Field(default_factory=dict)
+    # The desktop app's "not available" line, in place of hunt and draft counts.
+    hunts_line: Optional[str] = None
+    drafts_line: Optional[str] = None
+    not_checked: Optional[str] = None
 
 
 class KevList(BaseModel):
@@ -572,6 +591,7 @@ class Day1Report(BaseModel):
         LayersComparison, Literal["not_in_compared_run"], None
     ] = None
     kev_list: Optional[KevList] = None
+    kev_follow_totals: Optional[KevFollowTotals] = None
 
 
 class Day1Module(BaseModel):

@@ -10,7 +10,8 @@ or it names a case that does not exist.
 from __future__ import annotations
 
 import hashlib
-from typing import Any, Dict, Optional
+import re
+from typing import Any, Dict, List, Optional
 
 
 # Named for the handoff rather than for the moment it arrived. Derived rather than
@@ -35,18 +36,84 @@ def filed_case(source_run_id: str, handoff_key: str, origin: Optional[str]) -> s
     return origin or handoff_case_id(source_run_id, handoff_key)
 
 
-def stamp_handoff_cases(
-    folded: Optional[Dict[str, Any]], run_id: str, origin: Optional[str]
-) -> None:
-    """Point a hunt projection's handoffs at the cases they were filed on.
+def handoff_keys(handoffs: Any) -> List[str]:
+    """The hunt's own keys for its handoffs. A stamped row's key is its handoff_key,
+    never its case_id, so reading an already-stamped projection gives the same keys."""
+    keys = []
+    for item in handoffs or []:
+        if isinstance(item, dict):
+            key = item.get("handoff_key") or item.get("case_id")
+        else:
+            key = getattr(item, "case_id", None)
+        if isinstance(key, str) and key and key not in keys:
+            keys.append(key)
+    return keys
 
-    The hunt's own key stays beside it as ``handoff_key``: it is what the hunt's
-    report and ledger say.
+
+def filed_cases(run_id: str, keys: List[str], origin: Optional[str]) -> Dict[str, str]:
+    """Each handoff key to the case it was filed on: the rule the Escalations table uses."""
+    return {key: filed_case(run_id, key, origin) for key in keys}
+
+
+def resolve_cases(text: Any, cases: Dict[str, str]) -> Any:
+    """``text`` with each known handoff key named by its filed case.
+
+    Only a whole key is replaced: one inside a longer identifier
+    (``prefix-case-0123abcd``, ``case-0123abcd_extra``) is left alone, as is a key
+    the run never handed off. One pass, longest key first, so applying it twice
+    changes nothing more.
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    wanted = {k: v for k, v in cases.items() if k != v and k in text}
+    if not wanted:
+        return text
+    alternation = "|".join(re.escape(k) for k in sorted(wanted, key=len, reverse=True))
+    pattern = re.compile(rf"(?<![A-Za-z0-9_-])(?:{alternation})(?![A-Za-z0-9_-])")
+    return pattern.sub(lambda m: wanted[m.group(0)], text)
+
+
+def resolve_narrative(narrative: Any, cases: Dict[str, str]) -> None:
+    """Name filed cases in a hunt's written account, in place."""
+    if not isinstance(narrative, dict):
+        return
+    for field in ("summary", "what_happened"):
+        narrative[field] = resolve_cases(narrative.get(field), cases)
+    if isinstance(narrative.get("next_steps"), list):
+        narrative["next_steps"] = [
+            resolve_cases(step, cases) for step in narrative["next_steps"]
+        ]
+
+
+def resolve_projection(
+    folded: Optional[Dict[str, Any]], run_id: str, origin: Optional[str]
+) -> Dict[str, str]:
+    """Stamp a hunt projection's handoffs and name filed cases in its prose.
+
+    Returns the key-to-case mapping, for text read beside the projection.
     """
     if not isinstance(folded, dict):
-        return
-    for item in folded.get("handoffs") or []:
-        key = item.get("case_id") if isinstance(item, dict) else None
-        if isinstance(key, str) and key:
-            item["handoff_key"] = key
-            item["case_id"] = filed_case(run_id, key, origin)
+        return {}
+    report = folded.get("report") if isinstance(folded.get("report"), dict) else {}
+    arrays = [folded.get("handoffs") or [], report.get("handoffs") or []]
+    cases = filed_cases(run_id, handoff_keys([i for a in arrays for i in a]), origin)
+    for array in arrays:
+        for item in array:
+            if not isinstance(item, dict):
+                continue
+            key = item.get("handoff_key") or item.get("case_id")
+            if isinstance(key, str) and key in cases:
+                item["handoff_key"] = key
+                item["case_id"] = cases[key]
+            for field in ("rationale", "case_markdown"):
+                if field in item:
+                    item[field] = resolve_cases(item[field], cases)
+    resolve_narrative(folded.get("narrative"), cases)
+    for holder, field in (
+        (folded, "report_markdown"),
+        (folded, "reason"),
+        (report, "reason"),
+    ):
+        if field in holder:
+            holder[field] = resolve_cases(holder[field], cases)
+    return cases

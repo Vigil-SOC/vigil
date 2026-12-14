@@ -880,6 +880,7 @@
 
 /* The run's report as Markdown at a prose measure; a very long one is cut by height until opened. */
 .case-page .case-report { max-width: var(--text-max); font-size: 13px; line-height: 1.5; color: var(--tx1); overflow-wrap: anywhere; }
+.case-page .case-report pre { white-space: pre-wrap; } /* a fenced line wraps like the prose around it rather than scrolling sideways */
 .case-page .case-report-clamped { max-height: 40em; overflow: hidden; }
 .case-page .case-report-toggle { align-self: flex-start; }
 

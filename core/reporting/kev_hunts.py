@@ -116,6 +116,32 @@ _LIVE = (*IN_FLIGHT_INVESTIGATION_STATUSES, "paused")
 _ENDED = ("failed", "cancelled")
 
 
+class Held(str):
+    """A hold in the pass's words, with its ``reason``: the same few words whatever the
+    date or status in the text, so a count can group by it (the report's frozen totals).
+    """
+
+    reason: str
+
+    def __new__(cls, reason: str, text: str):
+        self = super().__new__(cls, text)
+        self.reason = reason
+        return self
+
+
+# ``Held.reason``s of a pair a hunt launched on; the other reasons are not hunted yet.
+HUNTED = (
+    "running",
+    "waiting on a person",
+    "ended without a conclusion",
+    "hunted recently",
+    "covered by an earlier hunt",
+)
+RULE_NAMES = "a rule names the CVE"
+NO_HOST_NAME = "no usable host name"
+QUEUED = "queued"
+
+
 class Row(NamedTuple):
     """A queued or launched KEV row, newest first."""
 
@@ -182,10 +208,10 @@ def hunt_states(
     for cve, host in pairs:
         key = entity_key("host", host)
         out[cve, host] = (
-            "not hunted: an active rule names this CVE"
+            Held(RULE_NAMES, "not hunted: an active rule names this CVE")
             if named(cve)
             else (
-                "not hunted: no usable host name"
+                Held(NO_HOST_NAME, "not hunted: no usable host name")
                 if not key
                 else hold(cve, key, newest, invs, cases, coverage, now)
             )
@@ -268,16 +294,19 @@ def hold(cve, key, newest, invs, cases, coverage, now) -> Optional[str]:
     if row is None:
         return None
     if row.state == "queued":
-        return "hunt queued"
+        return Held(QUEUED, "hunt queued")
     status, case_id = invs.get(row.investigation_id, (None, None))
     if status in PARKED_INVESTIGATION_STATUSES:
-        return f"hunt {status.replace('_', ' ')}: waiting for a person"
+        return Held(
+            "waiting on a person",
+            f"hunt {status.replace('_', ' ')}: waiting for a person",
+        )
     if status in _LIVE:
-        return "hunt running"
+        return Held("running", "hunt running")
     if status in _ENDED:
-        return f"hunt {status} without a conclusion"
+        return Held("ended without a conclusion", f"hunt {status} without a conclusion")
     if row.decided_at is not None and row.decided_at >= now - RETRY:
-        return f"hunted in the last {RETRY.days} days"
+        return Held("hunted recently", f"hunted in the last {RETRY.days} days")
     entries = coverage.get((cve, key), [])
     if not entries:
         return None
@@ -286,6 +315,15 @@ def hold(cve, key, newest, invs, cases, coverage, now) -> Optional[str]:
         None,
         "closed",
     ):
-        return f"hunt {entries[0].outcome.replace('_', ' ')}: waiting for a person on its Case"
+        return Held(
+            "waiting on a person",
+            f"hunt {entries[0].outcome.replace('_', ' ')}: waiting for a person on its Case",
+        )
     again = due_at(key, entries)
-    return None if again is None else f"hunted: covered until {again:%Y-%m-%d}"
+    return (
+        None
+        if again is None
+        else Held(
+            "covered by an earlier hunt", f"hunted: covered until {again:%Y-%m-%d}"
+        )
+    )

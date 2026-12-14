@@ -54,6 +54,7 @@ from core.reporting.checks import (
     HISTORY,
     HISTORY_CAPPED,
     KEV,
+    KEV_FOLLOW,
     LEGACY_CITATIONS,
     MODULES,
     SECURITY_HUB,
@@ -78,6 +79,7 @@ from core.reporting.forecast import failed as forecast_failed
 from core.reporting.forecast import produce as produce_forecast
 from core.reporting.history_sections import present as present_history
 from core.reporting.history_sections import produce as produce_history
+from core.reporting.kev_follow import totals as kev_follow_totals
 from core.reporting.kev_hosts import present as present_kev
 from core.reporting.kev_hosts import produce as produce_kev
 from core.reporting.security_hub import produce as produce_security_hub
@@ -346,6 +348,7 @@ def build(
     if KEV.id not in disabled:
         modules.append(KEV.id)
         checks.extend(produce_kev(sources, health_failed))
+        _append_kev_follow(modules, evidence, disabled)
     if SITE.id not in disabled:
         modules.append(SITE.id)
         checks.extend(_site(sources, health_failed, evidence, listings))
@@ -742,6 +745,26 @@ def _append_capped(
         }
 
 
+def _append_kev_follow(
+    modules: list[str], evidence: dict[str, Any], disabled: set[str]
+) -> None:
+    """KEV follow-through's frozen counts. Only with the KEV module on (the caller) and
+    this id on. A failed read is not-checked here, and the report completes."""
+    if KEV_FOLLOW.id in disabled:
+        return
+    modules.append(KEV_FOLLOW.id)
+    try:
+        with unit_of_work() as session:
+            evidence[KEV_FOLLOW.id] = kev_follow_totals(session)
+    except Exception as exc:  # noqa: BLE001 - this module only
+        logger.error(
+            "Day 1 Report could not count KEV follow-through: %s", type(exc).__name__
+        )
+        evidence[KEV_FOLLOW.id] = {
+            "not_checked": "not checked: could not count KEV follow-through."
+        }
+
+
 def _forecast(state: dict) -> dict[str, Any]:
     """The cost forecast. A failure here is not checked; the report still completes."""
     try:
@@ -1105,6 +1128,14 @@ def _present(
         "coverage_comparison": coverage_comparison,
         # Read from the store for this reader; never on the record.
         "kev_list": present_kev(session, list(record.modules or []), hidden, user_id),
+        # Counts frozen at the build; the module's permission is the gate.
+        "kev_follow_totals": (
+            follow_totals
+            if KEV_FOLLOW.id in (record.modules or [])
+            and KEV_FOLLOW.id not in hidden
+            and isinstance(follow_totals := evidence.get(KEV_FOLLOW.id), dict)
+            else None
+        ),
         **present_history(
             session,
             evidence,
@@ -1142,7 +1173,10 @@ def _readable_evidence(
         module = MODULES.get(key)
         if module is None or key in hidden:
             continue
-        if key in (VISIBILITY.id, FORECAST.id) or key.startswith("history."):
+        # These are returned as their own fields.
+        if key in (VISIBILITY.id, FORECAST.id, KEV_FOLLOW.id) or key.startswith(
+            "history."
+        ):
             continue
         if missing_permission(user_id, module.permission, session) is not None:
             continue

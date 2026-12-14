@@ -57,7 +57,13 @@ from core.storage.models import User
 from core.workflows import catalog, hunt_preflight
 from core.workflows.custom_workflow_service import CustomWorkflowService
 from core.workflows.enablement import set_workflow_enabled
-from core.workflows.handoff_cases import stamp_handoff_cases
+from core.workflows.handoff_cases import (
+    filed_cases,
+    handoff_keys,
+    resolve_cases,
+    resolve_narrative,
+    resolve_projection,
+)
 from core.workflows.start_case import StartRefused, start_on_case
 from core.workflows.workflow_ai_generator import WorkflowAIGenerator
 from core.workflows.workflow_run_service import (
@@ -763,7 +769,11 @@ async def get_workflow_run(
     if catalog.is_hunt(workflows, row.get("workflow_id")):
         _stamp_source_tiers(folded)
         origin = (row.get("trigger_context") or {}).get("case_id")
-        stamp_handoff_cases(folded, run_id, str(origin) if origin else None)
+        cases = resolve_projection(folded, run_id, str(origin) if origin else None)
+        # Read-time repair of text stored before it was resolved; error and reason
+        # too, so they still match the projection's reason.
+        for field in ("result_summary", "reason", "error"):
+            row[field] = resolve_cases(row.get(field), cases)
         row["hunt"] = folded
     else:
         row["projection"] = folded
@@ -869,7 +879,8 @@ async def narrate_workflow_run(
     finally:
         _narrating.discard(run_id)
 
-    await _restate_summary(run_id, run_service)
+    cases = await _restate_summary(run_id, run_service)
+    resolve_narrative(narrative, cases)
     return {"success": True, "narrative": narrative}
 
 
@@ -981,14 +992,31 @@ async def verify_workflow_run(
 # reads the projection and would show the new one either way, but the row is what an
 # export and the case note the run filed both read, so leaving it makes two accounts
 # of one hunt. Best effort: the account is written and journaled whatever happens here.
-async def _restate_summary(run_id: str, run_service: WorkflowRunService) -> None:
+async def _restate_summary(
+    run_id: str, run_service: WorkflowRunService
+) -> Dict[str, str]:
+    """Restate the summary; returns the run's handoff keys to their filed cases."""
+    cases: Dict[str, str] = {}
     try:
         projection = await read_projection(run_id) or {}
+        cases = filed_cases(
+            run_id,
+            handoff_keys(projection.get("handoffs")),
+            _run_origin(run_id, run_service),
+        )
         restated = projection.get("report_markdown")
         if restated:
-            run_service.set_result_summary(run_id, restated)
+            run_service.set_result_summary(run_id, resolve_cases(restated, cases))
     except Exception as exc:  # noqa: BLE001
         logger.warning("could not restate the stored summary of %s: %s", run_id, exc)
+    return cases
+
+
+def _run_origin(run_id: str, run_service: WorkflowRunService) -> Optional[str]:
+    origin = ((run_service.get_run(run_id) or {}).get("trigger_context") or {}).get(
+        "case_id"
+    )
+    return str(origin) if origin else None
 
 
 @router.delete(
