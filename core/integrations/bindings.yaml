@@ -96,6 +96,7 @@ azure-ad:
               manager: [manager.displayName, manager.userPrincipalName]
               groups: groups
               directory roles: directoryRoles
+              last sign-in: lastSignIn
               not read: unread
           # Only when no user answered: an app identity (#5565). Optional, as
           # Application.Read.All is often not granted; a refusal leaves it out.
@@ -152,6 +153,7 @@ okta:
               title: profile.title
               manager: profile.manager
               status: status
+              last login: lastLogin
           # Groups are extra: a missing tool or a failed call leaves them out.
           - tool: list_okta_user_groups
             args: {user_id: "{value}"}

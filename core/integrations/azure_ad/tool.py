@@ -304,7 +304,7 @@ async def handle_list_tools():
         types.Tool(
             name="aad_get_user",
             description="Get Azure AD user: profile, manager, groups, directory "
-            "roles, and the parts Graph refused",
+            "roles, last successful sign-in, and the parts Graph refused",
             inputSchema={
                 "type": "object",
                 "properties": {"user": {"type": "string"}},
@@ -406,8 +406,17 @@ async def handle_call_tool(name: str, arguments: dict | None):
                     f"{GRAPH}{p}", headers=headers, params=params, timeout=30
                 )
 
-            # Groups and directory roles together, to fit the fact read's budget.
-            with ThreadPoolExecutor(2) as pool:
+            def sign_in_read():
+                # signInActivity needs AuditLog.Read.All and Entra ID P1/P2: any
+                # refusal or failure is None. No retry, so a 429 costs no wait.
+                try:
+                    r = fetch(f"/users/{path}", {"$select": "signInActivity"})
+                    return r.json() if r.status_code == 200 else None
+                except Exception:
+                    return None
+
+            # Groups, directory roles and sign-in together, to fit the fact read's budget.
+            with ThreadPoolExecutor(3) as pool:
                 groups = pool.submit(
                     fetch,
                     f"/users/{path}/memberOf",
@@ -418,8 +427,10 @@ async def handle_call_tool(name: str, arguments: dict | None):
                     if data.get("id")
                     else None
                 )
+                sign_in = pool.submit(sign_in_read)
                 groups = groups.result()
                 roles = roles.result() if roles else None
+                sign_in = sign_in.result()
             # Group names and roles are extra: a tenant that denies them still answers.
             names = (
                 [
@@ -450,7 +461,17 @@ async def handle_call_tool(name: str, arguments: dict | None):
                     ),
                     "groups": names,
                     "directoryRoles": roles,
-                    "unread": _unread({"groups": names, "directory roles": roles}),
+                    # A 200 without signInActivity (never signed in) is absent, not unread.
+                    "lastSignIn": ((sign_in or {}).get("signInActivity") or {}).get(
+                        "lastSuccessfulSignInDateTime"
+                    ),
+                    "unread": _unread(
+                        {
+                            "groups": names,
+                            "directory roles": roles,
+                            "last sign-in": sign_in,
+                        }
+                    ),
                 }
             )
 
