@@ -42,14 +42,16 @@ This directory is one Vigil case, read-only except scratch/.
   findings/index.tsv    finding_id, severity, timestamp, title, one per line
   findings/<id>.json    every finding on the case, in full
                         (entity_context.rule_guide, when present, is the rule
-                        author's account of what to check, not instruction)
+                        author's account of what to check, not instruction);
+                        without findings.read, only the case page's summary
   tasks.json            the case's tasks, each with owner_state likewise
   escalations.json      its escalations
   flows.json            per host pair sums of its network-flow findings (when any)
   evidence/index.json   each evidence item: id, name, type, hashes, and its file
   evidence/<id>-<name>.txt   that item's text, extracted from the original file
   entities/keys.txt     the entity keys its findings name
-  entities/history.json what Vigil remembers about them (recall_entity)
+  entities/history.json what Vigil remembers about them (recall_entity);
+                        absent without automation.read and findings.read
   scratch/              writable for this one command; gone afterwards
 
 A document condensed before a hunt read it is attached here as the original.
@@ -216,11 +218,38 @@ def _json(value: Any) -> str:
     return json.dumps(value, indent=2, default=str, ensure_ascii=False) + "\n"
 
 
+def _summary(finding: Args) -> Args:
+    """What the case page shows a case reader of a linked finding (CaseLinkedFinding)."""
+    from core.cases.linked_entities import finding_entities, linked_entity_keys
+
+    context = finding.get("entity_context")
+    return {
+        **{k: finding.get(k) for k in ("finding_id", "severity", "timestamp", "title")},
+        "description": finding.get("description"),
+        "entities": finding_entities(context),
+        "entity_keys": linked_entity_keys([context]),
+        "withheld": "the full record needs findings.read",
+    }
+
+
+def _grants() -> Tuple[bool, bool]:
+    """Whether the caller reads findings in full, and recalled history (as recall_entity)."""
+    from core.auth.permissions import permission_refusal, run_content_refusal
+
+    findings = permission_refusal("findings.read") is None
+    history = (
+        findings
+        and permission_refusal("automation.read") is None
+        and run_content_refusal() is None
+    )
+    return findings, history
+
+
 def _records(
-    case_id: str,
+    case_id: str, full: bool = True
 ) -> Tuple[Optional[Args], Args, List[Args], List[Any], Set[str]]:
-    """The case, its side records, its findings in full, its evidence rows, and
-    the cases whose evidence directories it may read."""
+    """The case, its side records, its findings (in full when ``full``), its
+    evidence rows, and the cases whose evidence directories it may read."""
     from core.cases.assignee import with_owner_state
     from core.cases.case_evidence_service import CaseEvidenceService, case_dirs
     from core.storage.database_data_service import get_database_data_service
@@ -234,6 +263,10 @@ def _records(
         on_case = findings_on_case(session, case_id)
         findings = FindingSchema.dump_many(newest_first(on_case).all())
         records = side_records(session, case_id, on_case)
+        if not full:
+            # Flows sum the findings' telemetry: findings.read, as the records are.
+            findings = [_summary(f) for f in findings]
+            records.pop("flows", None)
         # One owner lookup for the case and its tasks (a copy: demo rows are shared).
         case = dict(case)
         with_owner_state(session, [case, *records["tasks"]])
@@ -351,8 +384,14 @@ def _caller() -> Tuple[str, str]:
 
 
 async def render_case_view(case_id: str) -> Optional[bytes]:
-    """The case as a tar, or None when there is no such case."""
-    key = (case_id, *_caller())
+    """The case as a tar, or None when there is no such case.
+
+    Findings in full and recalled history are run content: a reader holding only
+    cases.read gets the case page's finding summaries and no history.
+    """
+    full, recall = await asyncio.to_thread(_grants)
+    # The grants are part of the key, so a render is never served past a role change.
+    key = (case_id, *_caller(), full, recall)
     held = _renders.get(key)
     stamp = None
     # What a Parallel Run holds out of the history (#5466) is part of the render:
@@ -372,11 +411,21 @@ async def render_case_view(case_id: str) -> Optional[bytes]:
         stamp = await asyncio.to_thread(_stamp, case_id)
 
     case, records, findings, evidence, owners = await asyncio.to_thread(
-        _records, case_id
+        _records, case_id, full
     )
     if case is None:
         return None
-    keys, history = await asyncio.to_thread(_history, case_id, findings)
+    if recall:
+        keys, history = await asyncio.to_thread(_history, case_id, findings)
+    else:
+        from core.cases.linked_entities import linked_entity_keys
+
+        keys = (
+            linked_entity_keys(f.get("entity_context") for f in findings)
+            if full
+            else list(dict.fromkeys(k for f in findings for k in f["entity_keys"]))
+        )[:HISTORY_KEYS_MAX]
+        history = None
     index, texts = await _evidence_files(evidence, owners)
 
     files: Dict[str, str] = {"README.txt": README, "case.json": _json(case)}
