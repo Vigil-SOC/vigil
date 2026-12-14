@@ -1013,6 +1013,22 @@ async def _mcp_read(integration_id: str) -> Check:
     return True, f"{call.label} accepted the call"
 
 
+async def _entra_identity(integration_id: str, left: float) -> str:
+    """Optional line on Entra's Test (#6168): one registration row and one user with
+    sign-in activity, never a pass. Only with the identity module on (else no line); never a failure.
+    """
+    from core.integrations.azure_ad.descriptor import AZURE_AD
+    from core.integrations.azure_ad.identity import probe
+    from core.reporting.checks import IDENTITY
+    from core.reporting.enablement import disabled_module_ids
+
+    if IDENTITY.id in disabled_module_ids():
+        return ""
+    if left < 2.0:
+        return "MFA registration and sign-in activity not checked: no time was left"
+    return await asyncio.to_thread(probe, resolve(AZURE_AD, integration_id), left)
+
+
 async def check_credentials(integration_id: str) -> Optional[Check]:
     """``(ok, message)`` for the saved settings, ``NotChecked`` when nothing
     ran, or ``None`` when no check exists."""
@@ -1028,7 +1044,14 @@ async def check_credentials(integration_id: str) -> Optional[Check]:
             return await _CHECKS[kind](
                 None if kind == integration_id else integration_id
             )
-        return await _mcp_read(integration_id)
+        started = time.monotonic()
+        outcome = await _mcp_read(integration_id)
+        if kind == "azure-ad" and isinstance(outcome, tuple) and outcome[0]:
+            # What the whole Test has left, so the line can never turn a pass into a timeout.
+            left = CHECK_TIMEOUT - 1.0 - (time.monotonic() - started)
+            line = await _entra_identity(integration_id, left)
+            outcome = (True, f"{outcome[1]}; {line}" if line else outcome[1])
+        return outcome
 
     try:
         return await asyncio.wait_for(run(), CHECK_TIMEOUT)

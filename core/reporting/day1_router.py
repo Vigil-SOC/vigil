@@ -18,8 +18,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core.auth.permissions import require_permission
-from core.reporting import kev_hosts
-from core.reporting.checks import KEV, MODULES
+from core.reporting import identity_counts, kev_hosts
+from core.reporting.checks import IDENTITY, KEV, MODULES
 from core.reporting.day1 import read_record, run_on_demand, status
 from core.reporting.enablement import (
     RECURRING_MAX_DAYS,
@@ -137,6 +137,18 @@ class Day1Evidence(BaseModel):
     stale: Optional[str] = None
     removed: Optional[int] = None
     refreshed_at: Optional[str] = None
+    # Identity counts (#6168): enabled admins read, those with no MFA method
+    # registered or no registration record, guest admins (apart), accounts read
+    # of the tenant's total, and the stale period counted. Members and guests
+    # of the stale count are `members` and `guests`. Counts only.
+    admins: Optional[int] = None
+    unregistered: Optional[int] = None
+    no_record: Optional[int] = None
+    guests: Optional[int] = None
+    eligible_unread: Optional[bool] = None
+    period_days: Optional[int] = None
+    read: Optional[int] = None
+    total: Optional[int] = None
 
 
 class Day1Comparison(BaseModel):
@@ -675,6 +687,11 @@ def set_day1_module(
             kev_hosts.request()
         except Exception:  # noqa: BLE001 - the daily pass reads it anyway
             logger.exception("KEV refresh could not be requested")
+    if switched_on and module_id == IDENTITY.id:
+        try:
+            identity_counts.request()
+        except Exception:  # noqa: BLE001 - the daily pass reads it anyway
+            logger.exception("Identity refresh could not be requested")
     return Day1Module(id=module_id, enabled=body.enabled)
 
 

@@ -281,6 +281,9 @@ KEV = ReportModule("kev", "integrations.read")
 # Switch for KEV follow-through, and home of its frozen totals (#6002): counts only,
 # no CVE, host, user or hunt result. The body is evidence["kev.follow_through"].
 KEV_FOLLOW = ReportModule("kev.follow_through", "integrations.read")
+# Each identity provider's admins without MFA and stale enabled accounts (#6168):
+# counts only, no user, ID or name.
+IDENTITY = ReportModule("identity", "integrations.read")
 # The declared site against what a sensor lists. Counts and item states only.
 SITE = ReportModule("site", "platform.read")
 # Report Sections: figures and lists, no checks. Stored under evidence.
@@ -964,6 +967,37 @@ CHECKS: tuple[ReportCheck, ...] = (
         "Microsoft Defender's last complete advanced-hunting read, matched against Vigil's KEV copy. Fail when an onboarded device carries an entry CISA marks Known for ransomware use; pass when the read finds none. Devices not onboarded are not counted. A read that failed, has not run, or is over 7 days old is not checked.",
     ),
     ReportCheck(
+        "identity.setup",
+        IDENTITY.id,
+        IDENTITY.permission,
+        "An identity provider is set up: Entra. With none, not checked.",
+    ),
+    ReportCheck(
+        "identity.entra.admins_mfa",
+        IDENTITY.id,
+        IDENTITY.permission,
+        "Enabled Entra admins (active and PIM-eligible assignments of privileged roles, groups expanded) with no MFA method registered, from Entra's registration report. Fail when any; not checked when any has no registration record yet; pass when each admin read has one. Guest admins are counted apart. Registered, not enforced.",
+        (
+            _cited(
+                _EVERY,
+                direction="level",
+                bound="privileged",
+                above="everyone",
+                cited_value=_PRIVILEGED,
+                source_id="CIS Controls v8.1",
+                clause="Safeguard 6.5",
+                link=_CIS_6,
+                date_checked="2026-11-19",
+            ),
+        ),
+    ),
+    ReportCheck(
+        "identity.entra.stale",
+        IDENTITY.id,
+        IDENTITY.permission,
+        "Enabled Entra accounts with no successful sign-in (or, with none ever, created) within the period settings.dormancy cites for the selection. Members and guests are counted apart. Needs a person when any; pass when none. A read that stopped or is over 7 days old is not checked, never a partial count.",
+    ),
+    ReportCheck(
         "site.crown_jewel_seen",
         SITE.id,
         SITE.permission,
@@ -1214,6 +1248,7 @@ MODULES = {
     SECURITY_HUB.id: SECURITY_HUB,
     KEV.id: KEV,
     KEV_FOLLOW.id: KEV_FOLLOW,
+    IDENTITY.id: IDENTITY,
     SITE.id: SITE,
     HISTORY_BEFORE.id: HISTORY_BEFORE,
     HISTORY_RECHECK.id: HISTORY_RECHECK,
