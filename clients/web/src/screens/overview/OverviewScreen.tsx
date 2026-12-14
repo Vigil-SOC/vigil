@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useLocation, useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import { usePageSnapshot } from '../../shell/pageSnapshot'
 import AgentCards from './AgentCards'
@@ -20,7 +20,7 @@ import type { ConsoleScreenProps } from '../../shared/types'
 import { parseSourceEvidence } from '../../data/sourceEvidence'
 import { SourceEvidenceSection } from '../dashboard/SourceEvidenceSection'
 import { useJiraReadiness } from '../../shell/commandBarModel'
-import { holdCase } from '../../shell/heldCase'
+import { DRAWER_PARAM } from '../../shell/drawerCase'
 import {
   casesApi,
   findingsApi,
@@ -87,7 +87,6 @@ function EvidenceBody({ item }: { item: OverviewFeedItem }) {
 export default function OverviewScreen({ go, goSettings, openCase, setViewFull, setWallMode, chatOpen }: ConsoleScreenProps) {
   const autoOpsOff = useAutoOpsOff()
   const [searchParams, setSearchParams] = useSearchParams()
-  const location = useLocation()
   const alertId = searchParams.get('alert') || null // an empty value is no alert
   const [range, setRange] = useCountRange()
   // A return visit starts from the last read of this range; the load on mount replaces it.
@@ -133,15 +132,16 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
   const readStatus = read?.id === alertId ? read.status : 'loading'
   const feedSettled = phase !== 'loading'
 
-  const setAlert = (id: string | null, state?: unknown) =>
+  const setAlert = (id: string | null, drawer?: string) =>
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev)
         if (id) next.set('alert', id)
         else next.delete('alert')
+        if (drawer) next.set(DRAWER_PARAM, drawer)
         return next
       },
-      { replace: id === null, state },
+      { replace: id === null },
     )
 
   const load = useCallback(() => {
@@ -235,7 +235,7 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
 
   // One overlay at a time, in one navigation: a second navigate in the same click starts from the
   // location this render saw, so it would undo the first.
-  const openCaseFromPopup = (id: string) => setAlert(null, holdCase(location.state, id))
+  const openCaseFromPopup = (id: string) => setAlert(null, id)
 
   const stillOpen = (findingId: string) => openId.current === findingId
 
