@@ -242,7 +242,7 @@ def _noise_clear(p: Mapping[str, Any]) -> str:
 
 
 def _rescue(p: Mapping[str, Any]) -> str:
-    return f"Marked {p.get('finding_id') or 'an alert'} as real and sent it to investigation"
+    return f"Marked {p.get('finding_id') or 'an alert'} as real and queued it for investigation"
 
 
 def _import(verb: str) -> Callable[[Mapping[str, Any]], str]:
