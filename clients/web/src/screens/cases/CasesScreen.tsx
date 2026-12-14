@@ -40,7 +40,7 @@ import { ClosureFields, closurePayload, closureProblem, type ClosureCategory, ty
 import { LATER_RELEASE } from '../../shared/later'
 import { NotMeasured } from '../../shared/NotMeasured'
 import { falseCloseText } from '../../shared/autonomy'
-import { holdCase } from '../../shell/heldCase'
+import { withDrawer } from '../../shell/drawerCase'
 
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1)
 
@@ -276,7 +276,8 @@ export default function CasesScreen({ setViewFull, viewFull, openCase, caseSeed,
   const origin = originOf(state)
   const leave = useCallback(() => (origin ? navigate(origin) : backToList()), [origin, navigate, backToList])
   const collapse = useCallback(
-    () => navigate(origin ?? { pathname: '/cases', search: '' }, { state: holdCase(null, selected) }),
+    // the drawer reopens over the page Expand left; it counts no pushes, so closing it replaces back to that page
+    () => navigate({ pathname: origin?.pathname ?? '/cases', search: withDrawer(origin?.search ?? '', selected) }),
     [origin, navigate, selected],
   )
 

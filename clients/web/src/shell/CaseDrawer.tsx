@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { CasesDetail } from '../screens/cases/CasesScreen'
 import type { ChatSeed } from '../shared/types'
+import { withDrawer } from './drawerCase'
 
 /** The case page under the header. Expand opens it full page at /cases?case=, noting where it came from. */
 export default function CaseDrawer({
@@ -44,7 +45,7 @@ export default function CaseDrawer({
             // remember the page the panel was open on, so the full page can hand the case back to it
             navigate(
               { pathname: '/cases', search: `?case=${encodeURIComponent(caseId)}` },
-              { state: { origin: { pathname: location.pathname, search: location.search } } },
+              { state: { origin: { pathname: location.pathname, search: withDrawer(location.search, null) } } },
             )
           }
           pageKey={pageKey}
