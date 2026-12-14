@@ -204,6 +204,14 @@ def _page(data: Any, findings: list, *, offset: int, limit: int, total: int) -> 
         if page and used > PAGE_CHARS:
             break
         page.append(summary)
+    # The count and page are separate reads. An empty page inside the count
+    # cannot advance the cursor or establish that the search is complete.
+    if not page and offset < total:
+        raise MCPFailure(
+            "unavailable",
+            f"Counted {total} findings but read none at offset {offset}. "
+            "Results are incomplete. Restart the query to refresh the count.",
+        )
     end = offset + len(page)
     more = end < total
     return {
