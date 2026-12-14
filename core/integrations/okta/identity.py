@@ -73,7 +73,9 @@ def _num(raw: Optional[str]) -> Optional[float]:
 
 class _Client:
     def __init__(self, config: Mapping[str, Any], timeout: float = _CALL_S):
-        domain = str(config["domain"]).strip().removeprefix("https://").strip("/")
+        domain = (
+            str(config["domain"]).strip().lower().removeprefix("https://").strip("/")
+        )
         self._base = f"https://{domain}"
         self._http = httpx.Client(
             timeout=timeout,
@@ -94,7 +96,7 @@ class _Client:
         ``_Refused`` or ``_Stop``. ``path`` may be a ``Link`` next URL. Never
         logs the URL: a user's ID can sit in it."""
         url = path if path.startswith("https://") else f"{self._base}{path}"
-        if not url.startswith(self._base + "/"):
+        if not url.lower().startswith(self._base + "/"):
             raise _Stop(f"Okta's answer to the {read} wasn't readable")
         try:
             resp = self._http.get(url, params=params)
@@ -135,6 +137,9 @@ def _pages(client: _Client, read: str, path: str, params: Optional[dict] = None)
         if not isinstance(items, list):
             raise _Stop(f"Okta's answer to the {read} wasn't readable")
         yield from items
+        if not nxt and isinstance(body, dict):
+            # iam/assignees/users may give its next page in the body, not a Link header
+            nxt = ((body.get("_links") or {}).get("next") or {}).get("href")
         url = nxt
 
 
@@ -206,7 +211,11 @@ def _admin_ids(client: _Client, deadline: float, stop=None) -> set[str]:
                 f"{stop_.reason}; read {done} of {len(groups)} groups"
             ) from None
         except _Refused as exc:
-            raise _Stop(_refused("group members read", exc.status)) from None
+            if exc.status == 404:  # deleted since it was listed
+                continue
+            raise _Stop(
+                f"{_refused('group members read', exc.status)}; read {done} of {len(groups)} groups"
+            ) from None
     return users
 
 
