@@ -32,7 +32,7 @@ UNAVAILABLE = "unavailable"
 
 DESKTOP_LINE = "not available on the desktop app: no background service"
 
-# Home's "Connect more tools" step watches these. The daemon and the model do not.
+# Home's "Connect your sources" step watches these. The daemon and the model do not.
 SETUP_AREAS = frozenset({"alert_source", "source"})
 
 _ALERT_KINDS = frozenset({"pulled", "kafka", "receiver"})
@@ -46,7 +46,7 @@ _WITHHOLDS = frozenset(
 
 
 def sources_settled(result: Dict[str, Any]) -> Optional[bool]:
-    """Whether "Connect more tools" is done.
+    """Whether "Connect your sources" is done.
 
     True when no alert-source or switched-on-source item is unmet. False when
     the read is unknown. None on the desktop app, which does not judge sources.

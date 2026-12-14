@@ -1059,9 +1059,12 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                       onClick={openDeclare}
                       disabled={declaring}
                     >
-                      Declare
+                      {production.started_at ? 'Change production start' : 'Set production start'}
                     </button>
                   )}
+                </p>
+                <p className="home-report-line">
+                  The Production Start Report, and the report sections that need a start, count from this time.
                 </p>
                 {declareOpen && canRunReport && (
                   <form
@@ -1081,7 +1084,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                       onChange={(event) => setDeclareAt(event.target.value)}
                     />
                     <button type="submit" className="btn ghost" disabled={declaring || !declareAt}>
-                      {declaring ? 'Saving…' : 'Declare'}
+                      {declaring ? 'Saving…' : 'Save production start'}
                     </button>
                     {production.started_at && (
                       <button
@@ -1131,20 +1134,12 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                           {runningProduction ? 'Running…' : 'Run'}
                         </button>
                       )}
+                      {/* plain text, not a disabled button: name the action and why it is unavailable */}
                       {canRunReport && !production.started_at && (
-                        <button type="button" className="btn ghost" disabled>
-                          Not in production yet
-                        </button>
+                        <span>Run is unavailable: no Production Start is declared.</span>
                       )}
                     </p>
                   )}
-                {canRunReport && !production.started_at && !productionReport?.latest_id && (
-                  <p className="home-report-line">
-                    <button type="button" className="btn ghost" disabled>
-                      Not in production yet
-                    </button>
-                  </p>
-                )}
                 {productionReport?.latest_id && (
                   <Link to={`/report?record=${encodeURIComponent(productionReport.latest_id)}`}>
                     Latest production report
