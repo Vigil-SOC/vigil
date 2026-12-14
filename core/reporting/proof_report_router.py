@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from core.auth.permissions import require_permission
 from core.reporting.checks import PAIRING, TUNING_PROGRESS, VALUE
 from core.reporting.day1 import PROOF_ON_DEMAND
-from core.reporting.day1_router import HistoryCappedRecheck
+from core.reporting.day1_router import HistoryCappedRecheck, UnknownModule
 from core.reporting.production import notify_finished, read_record
 from core.reporting.production_report_router import ProductionReportStatus
 from core.reporting.proof import KIND, begin_on_demand, finish, status
@@ -50,6 +50,8 @@ class ProofReport(BaseModel):
     preface: Optional[str] = None
     modules: List[str]
     withheld: List[str]
+    # Modules on this record that this release doesn't have. Not withheld.
+    unknown_modules: List[UnknownModule] = Field(default_factory=list)
     # evidence["proof"]: the start in force, the edition, any skipped edition.
     evidence: Dict[str, Any] = Field(default_factory=dict)
     history_capped_recheck: Optional[HistoryCappedRecheck] = None

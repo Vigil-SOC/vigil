@@ -1884,6 +1884,16 @@ function ReportBody() {
             Not run this time: {(day1.not_run ?? []).map((id) => MODULE_TITLE[id] ?? id).join(', ')}.
           </p>
         )}
+        {(report?.unknown_modules ?? []).map((m) => (
+          <p className="d1-meta" key={`unknown-${m.module}`}>
+            {m.module}: Vigil {m.vigil_version} stored this module. This release doesn&apos;t have that module and can&apos;t show it.
+          </p>
+        ))}
+        {(day1?.not_compared ?? []).map((m) => (
+          <p className="d1-meta" key={`not-compared-${m.module}`}>
+            Not compared: {m.module}. The compared record, from Vigil {m.vigil_version}, has it, and this release doesn&apos;t have that module.
+          </p>
+        ))}
         {day1?.hidden_worse && (
           <p className="d1-withheld" role="status">
             A section you can&apos;t read got worse since the last run.
