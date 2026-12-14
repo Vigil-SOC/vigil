@@ -203,6 +203,8 @@ interface HuntFold {
   hypotheses: HypothesisRow[]
   evidence: EvidenceRow[]
   evidenceCount: number
+  /** Every deployment and operator gap, shipped outside the newest-first evidence window. */
+  declaredGaps: EvidenceRow[]
   /** Always empty: join_evidence is not offered on a hunt's record. */
   joins: JoinRow[]
   calls: CallRow[]
@@ -646,26 +648,10 @@ function checkpointOf(raw: unknown): OpenCheckpointRow | null {
   return { checkpoint_id: str(o.checkpoint_id), checkpoint_class: str(o.checkpoint_class), question: str(o.question), raised_at: str(o.raised_at), hypotheses }
 }
 
-/** The record rows a hunt projection carries, and a kernel investigation's carries in the same shapes. */
-function recordOf(raw: Record<string, unknown>): RunRecord {
-  const hypotheses: HypothesisRow[] = Array.isArray(raw.hypotheses)
-    ? raw.hypotheses.flatMap((item) => {
-        if (!item || typeof item !== 'object') return []
-        const o = item as Record<string, unknown>
-        return [{
-          hypothesis_id: str(o.hypothesis_id),
-          statement: str(o.statement),
-          status: str(o.status),
-          supports: num(o.supports) ?? 0,
-          weakens: num(o.weakens) ?? 0,
-          neither: num(o.neither),
-          resolution_reason: typeof o.resolution_reason === 'string' ? o.resolution_reason : null,
-          provenance: str(o.provenance),
-        }]
-      })
-    : []
-  const evidence: EvidenceRow[] = Array.isArray(raw.evidence)
-    ? raw.evidence.flatMap((item) => {
+/** Evidence rows as a projection ships them. */
+function evidenceRowsOf(raw: unknown): EvidenceRow[] {
+  return Array.isArray(raw)
+    ? raw.flatMap((item) => {
         if (!item || typeof item !== 'object') return []
         const o = item as Record<string, unknown>
         const bears = Array.isArray(o.bears_on)
@@ -690,6 +676,27 @@ function recordOf(raw: Record<string, unknown>): RunRecord {
         }]
       })
     : []
+}
+
+/** The record rows a hunt projection carries, and a kernel investigation's carries in the same shapes. */
+function recordOf(raw: Record<string, unknown>): RunRecord {
+  const hypotheses: HypothesisRow[] = Array.isArray(raw.hypotheses)
+    ? raw.hypotheses.flatMap((item) => {
+        if (!item || typeof item !== 'object') return []
+        const o = item as Record<string, unknown>
+        return [{
+          hypothesis_id: str(o.hypothesis_id),
+          statement: str(o.statement),
+          status: str(o.status),
+          supports: num(o.supports) ?? 0,
+          weakens: num(o.weakens) ?? 0,
+          neither: num(o.neither),
+          resolution_reason: typeof o.resolution_reason === 'string' ? o.resolution_reason : null,
+          provenance: str(o.provenance),
+        }]
+      })
+    : []
+  const evidence = evidenceRowsOf(raw.evidence)
   return {
     hypotheses,
     evidence,
@@ -750,6 +757,7 @@ function asHunt(raw: Record<string, unknown>, run: RunMeta): HuntFold {
     iteration: num(raw.iteration) ?? 0,
     openCheckpoint: checkpointOf(raw.open_checkpoint),
     ...recordOf(raw),
+    declaredGaps: evidenceRowsOf(raw.declared_gaps),
     doing: rows[0]?.doing ?? '',
     worker: rows[0]?.worker ?? '',
     moves: rows,

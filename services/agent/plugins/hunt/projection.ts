@@ -7,7 +7,7 @@ import type { ChildLedger, ModelRow } from "../../core/agent-view.js";
 import { recordRows, type BearsOn, type RecordQuestion, type RecordRows, type RecordStanding } from "../../core/record.js";
 import { fold, type HuntEvent, type Projection } from "./ledger.js";
 import { findingsCitedBy } from "./findings.js";
-import { citedTechniques, DEPLOYMENT_GAP_PROVENANCE, isGap, NULL_CHECK_PROVENANCE, sensorAttested, unboundInWords } from "./strength.js";
+import { citedTechniques, declaredGap, DEPLOYMENT_GAP_PROVENANCE, isGap, NULL_CHECK_PROVENANCE, sensorAttested, unboundInWords } from "./strength.js";
 import { alignReport, headerFromRun, renderReport, type HuntReport } from "./report.js";
 import { stepsOf, type Narrative } from "./narrative.js";
 import { toolWords } from "./words.js";
@@ -56,6 +56,9 @@ export interface HuntProjection {
   // Every disconfirmation verdict the critic gave, in ledger order and uncapped:
   // the evidence list above is capped and a verdict is not worth losing to it.
   reviews: ReviewView[];
+  // Every deployment and operator gap, uncapped: written once at the hunt's start,
+  // they are a fact about the whole run that the newest-first window above drops.
+  declared_gaps: EvidenceView[];
   open_checkpoint: OpenCheckpoint | null;
   // The deliverable, null until the hunt writes one. Rendered here because the
   // renderer is this side's: a reader that formatted the report itself would be a
@@ -234,6 +237,7 @@ export function huntProjection(runId: string, events: readonly HuntEvent[], opti
       .slice(0, Math.max(EVIDENCE_SHOWN, options.evidence_limit ?? 0))
       .map((one) => evidenceView(one, record.bears_on)),
     reviews: [...view.evidence.values()].filter((record) => record.provenance === NULL_CHECK_PROVENANCE).map(reviewView),
+    declared_gaps: [...view.evidence.values()].filter(declaredGap).map((one) => evidenceView(one, record.bears_on)),
     open_checkpoint: open === undefined ? null : openCheckpoint(open),
     report,
     // The finalized report froze its cost and end time when the hunt stopped

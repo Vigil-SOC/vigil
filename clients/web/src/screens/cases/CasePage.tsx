@@ -614,6 +614,7 @@ function ParkedFacts({ fold, onTab }: { fold: RunFold | null; onTab: (tab: Tab) 
                   {group.source} {group.why}
                   {group.calls.length > 0 && ` (${plural(group.calls.length, 'query', 'queries')})`} ·{' '}
                   <button type="button" className="parked-link" onClick={() => onTab('Memory and blind spots')}>Memory and blind spots</button>
+                  {group.note && <p className="parked-note" title={group.note}>{group.note}</p>}
                 </li>
               ))}
             </ul>
