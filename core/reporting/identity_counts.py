@@ -149,14 +149,30 @@ def _try_lock() -> Iterator[bool]:
                 conn.commit()
 
 
+def _off() -> bool:
+    """The module, or Entra, switched off: a pass in progress stops reading and stores nothing."""
+    return IDENTITY.id in disabled_module_ids() or not _on(ENTRA)
+
+
 def refresh(interval: timedelta = DAILY) -> None:
     """Passes under ``LOCK`` while a provider is due; with the lock taken, nothing."""
-    with _try_lock() as got:
-        if not got:
+    while True:
+        with _try_lock() as got:
+            if not got:
+                return
+            # A request made during a pass is run when it ends.
+            while IDENTITY.id not in disabled_module_ids() and _pass(interval):
+                pass
+        # A request that found the lock taken just as it was released is not lost.
+        if IDENTITY.id in disabled_module_ids() or not _pending(interval):
             return
-        # A request made during a pass is run when it ends.
-        while IDENTITY.id not in disabled_module_ids() and _pass(interval):
-            pass
+
+
+def _pending(interval: timedelta) -> bool:
+    with unit_of_work() as session:
+        state = states(session).get(ENTRA, {})
+        now = datetime.fromisoformat(_now(session))
+    return _on(ENTRA) and _due(state, now, interval)
 
 
 def _pass(interval: timedelta) -> bool:
@@ -181,11 +197,13 @@ def _refresh_entra(interval: timedelta) -> bool:
         _guard("admins", entra.read_admins),
         ("read", "unregistered", "no_record", "guests", "eligible_unread"),
     )
+    if _off():
+        return True
     days = period_days()
     if days is None:
         found: Any = entra.NotRead("the selection could not be read")
     else:
-        found = _guard("stale", lambda: entra.read_stale(days))
+        found = _guard("stale", lambda: entra.read_stale(days, stop=_off))
     _store(
         ENTRA, "stale", found, ("members", "guests", "read", "total"), period_days=days
     )
@@ -203,6 +221,8 @@ def _guard(what: str, read):
 
 def _store(provider: str, part: str, found, fields: tuple[str, ...], **extra) -> None:
     """A complete read replaces the part's counts; a failed one leaves them."""
+    if _off():
+        return  # switched off while it read: nothing is stored
     try:
         with unit_of_work() as session:
             now = _now(session)
@@ -443,16 +463,21 @@ def produce(sources: Optional[list], health_failed: bool, view) -> list[dict[str
             with unit_of_work() as session:
                 state = states(session).get(provider, {})
                 now = datetime.fromisoformat(_now(session))
-            out.append(admins_check(provider, state, now))
-            out.append(stale_check(provider, state, now, days, scored))
+            out.extend(
+                [
+                    admins_check(provider, state, now),
+                    stale_check(provider, state, now, days, scored),
+                ]
+            )
         except Exception as exc:  # noqa: BLE001 - the report still completes
             logger.error("day1 identity check %s: %s", provider, type(exc).__name__)
-            out.append(
+            out.extend(
                 _check(
-                    f"identity.{provider}.admins_mfa",
+                    f"identity.{provider}.{part}",
                     NOT_CHECKED,
                     "not checked: identity results could not be read",
                     {"unverified": _UNVERIFIED[provider]},
                 )
+                for part in ("admins_mfa", "stale")
             )
     return out

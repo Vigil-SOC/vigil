@@ -61,6 +61,7 @@ SIGN_IN = (
     "public cloud"
 )
 UNREACHABLE = "Entra could not be reached"
+SWITCHED_OFF = "the module or the Entra integration was switched off"
 
 
 @dataclass
@@ -105,10 +106,15 @@ class _Refused(Exception):
 
 
 class _Client:
-    def __init__(self, token: str, timeout: float = _CALL_S):
-        self._http = httpx.Client(
-            headers={"Authorization": f"Bearer {token}"}, timeout=timeout
-        )
+    def __init__(self, config: Mapping[str, Any], timeout: float = _CALL_S):
+        self._config, self._timeout = config, timeout
+        self._http = httpx.Client(timeout=timeout)
+        self._renew()
+
+    def _renew(self) -> None:
+        """A new token: a long pass can outlive the first (about an hour)."""
+        token = _token(self._config, self._timeout)
+        self._http.headers["Authorization"] = f"Bearer {token}"
 
     def close(self) -> None:
         self._http.close()
@@ -127,6 +133,9 @@ class _Client:
         url = path if path.startswith("https://") else f"{GRAPH}{path}"
         try:
             resp = self._http.get(url, params=params, headers=headers)
+            if resp.status_code == 401:  # an expired token: once more with a new one
+                self._renew()
+                resp = self._http.get(url, params=params, headers=headers)
         except httpx.HTTPError as exc:
             logger.warning("Entra %s read failed: %s", read, type(exc).__name__)
             raise _Stop(UNREACHABLE) from None
@@ -140,11 +149,17 @@ class _Client:
             body = resp.json()
         except ValueError:
             raise _Stop(f"Entra's answer to the {read} wasn't readable") from None
-        return body if isinstance(body, dict) else {}
+        if not isinstance(body, dict):
+            raise _Stop(f"Entra's answer to the {read} wasn't readable")
+        return body
 
 
 def _refused(read: str, status: int) -> str:
-    return f"Entra refused the {read} ({status}): {_PERMISSION[read]}"
+    """A 401 or 403 may be a missing permission or licence; any other status is
+    only stated, never given a guessed cause."""
+    if status in (401, 403):
+        return f"Entra refused the {read} ({status}): {_PERMISSION[read]}"
+    return f"Entra answered the {read} with HTTP {status}"
 
 
 def _token(config: Mapping[str, Any], timeout: float) -> str:
@@ -169,7 +184,9 @@ def _pages(client: _Client, read: str, path: str, params: Optional[dict] = None)
     url: Optional[str] = path
     while url:
         body = client.get(read, url, params if url == path else None)
-        yield from body.get("value") or []
+        if not isinstance(body.get("value"), list):
+            raise _Stop(f"Entra's answer to the {read} wasn't readable")
+        yield from body["value"]
         url = body.get("@odata.nextLink")
 
 
@@ -223,14 +240,14 @@ def _user_ids(client: _Client, holders: set[str]) -> set[str]:
     return users
 
 
-def read_admins(timeout: float = _CALL_S) -> Admins | NotRead:
+def read_admins(timeout: float = _CALL_S, stop=None) -> Admins | NotRead:
     """Enabled admins and whether each has an MFA method registered."""
     config = resolve(AZURE_AD)
     if missing(config, "tenant_id", "client_id", "client_secret"):
         return NotRead(_MISSING)
     client = None
     try:
-        client = _Client(_token(config, timeout), timeout)
+        client = _Client(config, timeout)
         try:
             roles = _privileged_roles(client)
         except _Refused as exc:
@@ -263,7 +280,7 @@ def read_admins(timeout: float = _CALL_S) -> Admins | NotRead:
             users = _user_ids(client, active)
         except _Refused as exc:
             raise _Stop(_refused("group members read", exc.status)) from None
-        return _count_admins(client, users, eligible_unread)
+        return _count_admins(client, users, eligible_unread, stop)
     except _Stop as stop:
         return NotRead(stop.reason)
     except Exception as exc:  # noqa: BLE001 - never a message: it can carry a URL
@@ -274,9 +291,13 @@ def read_admins(timeout: float = _CALL_S) -> Admins | NotRead:
             client.close()
 
 
-def _count_admins(client: _Client, users: set[str], eligible_unread: bool) -> Admins:
+def _count_admins(
+    client: _Client, users: set[str], eligible_unread: bool, stop=None
+) -> Admins:
     read = unregistered = no_record = guests = 0
     for user in users:
+        if stop and stop():
+            raise _Stop(SWITCHED_OFF)
         try:
             who = client.get(
                 "user read", f"/users/{user}", {"$select": "accountEnabled,userType"}
@@ -328,7 +349,7 @@ def _total(client: _Client) -> Optional[int]:
         return None
 
 
-def read_stale(days: int, timeout: float = _CALL_S) -> Stale | NotRead:
+def read_stale(days: int, timeout: float = _CALL_S, stop=None) -> Stale | NotRead:
     """Enabled accounts whose last successful sign-in (or, with none, creation)
     is older than ``days``. Never a partial count: a stop is "read N of M"."""
     config = resolve(AZURE_AD)
@@ -338,7 +359,7 @@ def read_stale(days: int, timeout: float = _CALL_S) -> Stale | NotRead:
     read = 0
     total: Optional[int] = None
     try:
-        client = _Client(_token(config, timeout), timeout)
+        client = _Client(config, timeout)
         total = _total(client)
         deadline = time.monotonic() + BUDGET_S
         cutoff = _cutoff(days)
@@ -349,6 +370,8 @@ def read_stale(days: int, timeout: float = _CALL_S) -> Stale | NotRead:
             "$top": str(PAGE),
         }
         while url:
+            if stop and stop():
+                raise _Stop(SWITCHED_OFF)
             if time.monotonic() + PAGE_GAP_S > deadline and read:
                 raise _Stop("the read ran past its 60-minute budget")
             started = time.monotonic()
@@ -356,7 +379,11 @@ def read_stale(days: int, timeout: float = _CALL_S) -> Stale | NotRead:
                 body = client.get("sign-in activity read", url, params)
             except _Refused as exc:
                 raise _Stop(_refused("sign-in activity read", exc.status)) from None
-            for user in body.get("value") or []:
+            if not isinstance(body.get("value"), list):
+                raise _Stop(
+                    "Entra's answer to the sign-in activity read wasn't readable"
+                )
+            for user in body["value"]:
                 read += 1
                 if not user.get("accountEnabled"):
                     continue
@@ -397,7 +424,7 @@ def probe(config: Mapping[str, Any], timeout: float) -> str:
     deadline = time.monotonic() + timeout
     client = None
     try:
-        client = _Client(_token(config, timeout / 3), timeout / 3)
+        client = _Client(config, timeout / 9)
         reads = (
             (
                 "MFA registration read",
