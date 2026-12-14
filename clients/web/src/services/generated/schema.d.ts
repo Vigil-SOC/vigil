@@ -3373,7 +3373,8 @@ export interface paths {
          *     record. Audit rows are ``entity_type == case`` and ``entity_id`` this case —
          *     the table has no ``case_id`` column. ``run_id`` is the case's run
          *     (``primary_choice``), which Replay, Verify chain and Export audit read, and
-         *     ``primary_basis`` names what picked it.
+         *     ``primary_basis`` names what picked it. A run's ledger is run content: a
+         *     reader without ``RUN_CONTENT_READ`` gets one row per run saying so instead.
          */
         get: operations["get_api_cases_case_id_record"];
         put?: never;

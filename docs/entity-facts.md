@@ -24,7 +24,7 @@ A source is any tool binding that carries a **fact read**: how entity facts call
 
 The fact read's fields are the allowlist. Only those fields are stored; anything else the source returns is dropped before the row is written. An empty field is not stored, and a field keeps a value or a list of values, never a nested object.
 
-**Entra** (`azure-ad: aad_get_user`, bound as `identity_lookup`, for user and email entities), from Microsoft Graph `GET /users/{id}`, `/users/{id}/memberOf` and `/roleManagement/directory/roleAssignments` (read together):
+**Entra** (`azure-ad: aad_get_user`, bound as `identity_lookup`, for user and email entities), from Microsoft Graph `GET /users/{id}`, `/users/{id}/memberOf`, `/roleManagement/directory/roleAssignments` and `GET /users/{id}?$select=signInActivity` (the last three read together):
 
 | Field | From |
 |---|---|
@@ -36,7 +36,8 @@ The fact read's fields are the allowlist. Only those fields are stored; anything
 | manager | the manager's `displayName`, else `userPrincipalName` |
 | groups | the group display names |
 | directory roles | each directory role assignment as `Entra ID: role`, with ` (scope)` appended when its `directoryScopeId` is not the tenant (`/`) |
-| not read | the parts Graph refused, by label: `groups`, `directory roles` |
+| last sign-in | `signInActivity.lastSuccessfulSignInDateTime`, the account's last successful sign-in (interactive or not). Absent for an account that never signed in or has no data yet |
+| not read | the parts Graph refused, by label: `groups`, `directory roles`, `last sign-in` |
 
 When Graph knows no user by that value, the same read asks for an application identity: `aad_get_service_principal` (also bound as `identity_lookup`) looks the value up as a service principal object id, an app id or an exact display name, from `GET /servicePrincipals`, its `owners`, `appRoleAssignments`, `oauth2PermissionGrants` and directory role assignments, and the app registration (`GET /applications(appId=…)`). The call is optional: a refusal, for example without `Application.Read.All`, leaves these fields out and the Entra source keeps answering. A person's key never reaches it.
 
@@ -66,6 +67,7 @@ A part Graph refuses is left out and named under **not read**, so a refused part
 | title | `profile.title` |
 | manager | `profile.manager` |
 | status | `status` |
+| last login | `lastLogin`, as Okta states it; absent for a user who never logged in |
 | groups | each group's `profile.name` (left out if the tool is missing or its call fails) |
 
 Before #5422 a profile with no display name stored its first and last name joined as the display name. They are now two fields.
@@ -207,8 +209,8 @@ Vigil only reads. Give each source a credential that can do nothing else.
 
 | Source | Grant |
 |---|---|
-| Entra | Microsoft Graph application permissions `User.Read.All` (the user and their manager) and `GroupMember.Read.All` (group names). If `memberOf` is denied, the other fields still come back. Optionally `Application.Read.All` (service principals, their owners, app role assignments and delegated grants, and app registrations); without it, an app identity's key reads as not found and a person's facts are unaffected. Optionally `RoleManagement.Read.Directory` (directory role assignments); without it, `directory roles` is listed under `not read` and the other fields still come back. Separately, Test and the chat tool `aad_get_sign_ins` read one sign-in record (`auditLogs/signIns`), which needs `AuditLog.Read.All` and a Microsoft Entra ID P1 or P2 licence; entity facts does not need either. Without them Test fails while user facts (`User.Read.All`, and groups with `GroupMember.Read.All`) still come back. Health reads OK again after any successful read Vigil makes from Entra, and the last check reads OK again after entity facts next fetches a user from Entra, though sign-in reads still fail, so run Test to see whether sign-in reads work. |
-| Okta | An API token of a **Read-only Administrator**, or, for OAuth, `okta.users.read` and `okta.groups.read`. |
+| Entra | Microsoft Graph application permissions `User.Read.All` (the user and their manager) and `GroupMember.Read.All` (group names). If `memberOf` is denied, the other fields still come back. Optionally `Application.Read.All` (service principals, their owners, app role assignments and delegated grants, and app registrations); without it, an app identity's key reads as not found and a person's facts are unaffected. Optionally `RoleManagement.Read.Directory` (directory role assignments); without it, `directory roles` is listed under `not read` and the other fields still come back. Optionally `AuditLog.Read.All` plus a Microsoft Entra ID P1 or P2 licence (`signInActivity`); without them `last sign-in` is listed under `not read` and the other fields still come back. The sign-in read is not retried, so a throttled (429) or refused read costs no extra wait. The chat tool `aad_get_sign_ins` reads the sign-in log (`auditLogs/signIns`) and needs the same permission and licence. Health reads OK again after any successful read Vigil makes from Entra. |
+| Okta | An API token of a **Read-only Administrator**. Okta admin roles are not read into live context. |
 | NetBox | An API token with **Write enabled** unchecked, on a user whose permissions allow only the `view` action, on at least sites, devices, virtual machines, prefixes, IP addresses, VLANs, roles and tenants. Test lists one site. |
 | Falcon | **Hosts: Read** for host facts, and **Alerts: Read** for alert collection and the credential read. Hosts: Read is also optional for the Day 1 Report's counts of hosts CrowdStrike still lists, and it lets agents search Falcon hosts. Optionally **Vulnerabilities: Read**, with Spotlight, for KEV results (above). |
 

@@ -122,6 +122,16 @@ on the carrier:
   Cloudflare WAF, Gateway and Access, and Palo Alto ship this way: their
   readings answer only done or `failed`.
 
+The API also re-reads every `requested` row whose carrier has a `state_read` or
+a `lookup` every thirty seconds on its own (`services/api/requested_reread.py`),
+so a row reaches its done state with nobody viewing the queue. A confirmed
+receipt can let a held blocked attempt close: a `blocked_attempt` run that
+proposed only `revoke_session` or `disable_user` is left open while its asks
+are pending, and once every ask it filed, joined or matched reads done (and not
+undone), no other response work is left on the case, no newer run has completed
+on it and the workflow's ceiling still allows the close, the case closes as
+`resolved` on the run's behalf.
+
 ## Already in force
 
 Before a run's proposal is filed, each connected lookup that reads the act's

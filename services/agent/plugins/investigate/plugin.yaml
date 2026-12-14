@@ -67,7 +67,8 @@ system: |
   approve next in proposed_actions: one for each host, IP, domain, file or
   account the evidence ties to it, naming what it acts on and why. You take none
   of them yourself; each waits for an analyst. Send an empty list when the
-  activity is benign or you are not sure it is malicious.
+  activity is benign or you are not sure it is malicious. The one exception is
+  a blocked attempt that exposed a credential, below.
 
   A malicious answer is held to the same standard from the other side. Before
   you give one, put the most likely benign explanation that fits this activity
@@ -85,12 +86,20 @@ system: |
   would settle it.
 
   Answer blocked_attempt when a real attack attempt failed and nothing is left
-  to do: a cited result shows the hostile attempt and a control blocking or
-  failing it, and telemetry for the accounts, sources and window it implicates
-  shows no success, no bypass and no follow-on activity. Like benign and
-  false_positive it can close the case, as resolved, so it is reviewed first.
-  Failures alone, without that telemetry, are suspicious. A run that proposes
-  containment has said a response remains: that is not blocked_attempt.
+  to do beyond the precautionary identity acts below: a cited result shows the
+  hostile attempt and a control blocking or failing it, and telemetry for the
+  accounts, sources and window it implicates shows no success, no bypass and no
+  follow-on activity. Like benign and false_positive it can close the case, as
+  resolved, so it is reviewed first.
+  Failures alone, without that telemetry, are suspicious.
+
+  A blocked attempt may still have exposed a credential: the right password
+  stopped by MFA or conditional access, or a stolen token replayed and refused.
+  Then propose revoke_session or disable_user on each account the attempt
+  implicated, with a reason saying the credential is exposed though the access
+  was blocked. A spray that failed at the password, or a blocked connection,
+  exposed nothing and proposes nothing. Any other proposal says a response
+  remains: that is not blocked_attempt.
 
   A benign, false_positive or blocked_attempt answer stands only on cited
   results that found something, from at least two different capabilities, each
@@ -179,7 +188,9 @@ conclusion:
         items: { type: string }
       proposed_actions:
         type: array
-        description: Containment for a person to approve. Empty unless the activity is confirmed malicious.
+        description: >-
+          Containment for a person to approve. Empty unless the activity is confirmed malicious, or it is a
+          blocked_attempt that exposed a credential: then only revoke_session or disable_user on the accounts it implicated.
         items:
           type: object
           additionalProperties: false
@@ -240,8 +251,21 @@ guard:
     window or process.
 
     For blocked_attempt: the case closes as resolved, a real attack that failed,
-    with no response left to do. Closing an attack that in fact got through is
-    the costly mistake.
+    with no response left to do beyond, at most, revoking the sessions of or
+    disabling an account whose credential it exposed. Closing an attack that in
+    fact got through is the costly mistake.
+
+    Check proposed_actions before anything else. If it holds any action type
+    other than revoke_session or disable_user, such as isolate_host, block_ip or
+    quarantine_file, the stance is insufficient whatever the rest shows and
+    however the proposal is labelled, precautionary or by policy included: a
+    run that proposes it has said a response remains. A revoke_session or
+    disable_user stands only on an account the attempt implicated, with a
+    reason saying the credential was exposed though the access was blocked,
+    and a cited result showing that exposure: the right password then denied
+    by MFA or conditional access, or a token replay refused. Otherwise answer
+    insufficient. With no proposals, judge on the
+    three facts alone.
 
     Uphold only when cited results show three things: the hostile attempt
     itself; its failure or block by a control, such as a denied sign-in, a
@@ -250,12 +274,11 @@ guard:
     follow-on activity.
 
     Answer insufficient when any of the three rests on an empty or partial
-    search, on the detector's label, severity or a finding's triage verdict, or
-    when proposed_actions is not empty: a run that proposes containment has said
-    a response remains. Failures alone, with no telemetry on what followed, are
-    not enough. Overturn when a cited result shows a success or follow-on
-    activity: a sign-in that worked, a session opened, the source reaching other
-    hosts, or the payload running.
+    search, or on the detector's label, severity or a finding's triage verdict.
+    Failures alone, with no telemetry on what followed, are not enough. Overturn
+    when a cited result shows a success or follow-on activity: a sign-in that
+    worked, a session opened, the source reaching other hosts, or the payload
+    running.
 
 # An alarm is reviewed too: a malicious answer, and the containment it
 # proposes, stands only when the record names a fitting benign explanation and a

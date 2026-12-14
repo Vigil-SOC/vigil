@@ -747,6 +747,10 @@ async def _startup(app: FastAPI):
 
         app.state.capped_recheck_task = asyncio.create_task(capped_recheck_driver())
 
+        from services.api.requested_reread import run as requested_reread
+
+        app.state.requested_reread_task = asyncio.create_task(requested_reread(app))
+
         from services.api.opencti_facts import run as opencti_facts
 
         app.state.opencti_facts_task = asyncio.create_task(opencti_facts())
@@ -817,6 +821,7 @@ async def _stop_setup_code(app) -> None:
         "dormancy_task",
         "readiness_task",
         "capped_recheck_task",
+        "requested_reread_task",
         "opencti_facts_task",
         "kev_task",
         "metrics_facts_task",
