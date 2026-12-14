@@ -41,7 +41,7 @@ from core.integrations.kev_rows import DETECTED, NotRead, fold
 from core.integrations.microsoft_defender import vulnerabilities as defender_vulns
 from core.integrations.wazuh import vulnerabilities as wazuh_vulns
 from core.reporting.analytics_service import _EVIDENCE_ONLY, rank_entities
-from core.reporting.checks import KEV
+from core.reporting.checks import KEV, KEV_FOLLOW
 from core.reporting.enablement import disabled_module_ids
 from core.reporting.kev_follow import Follow
 from core.storage.connection import get_db_manager
@@ -589,15 +589,19 @@ def _present_source(
     # Ransomware-Known first, then by host count.
     entries.sort(key=lambda e: (not e["ransomware"], -len(e["hosts"]), e["cve"]))
     detected = [e for e in entries if e["state"] == DETECTED]
-    try:
-        # Read live, on the detected entries only: a set-aside one gains nothing.
-        with session.begin_nested():
-            follow.attach(detected)
-    except Exception as exc:  # noqa: BLE001 - the list still shows without it
-        logger.error(
-            "KEV follow-through of %s not read: %s", source, type(exc).__name__
-        )
-        body["follow_not_read"] = "follow-through could not be read"
+    if KEV_FOLLOW.id in disabled_module_ids():
+        # The KEV counts stay; techniques and coverage are follow-through's own reads.
+        body["follow_off"] = "follow-through is switched off"
+    else:
+        try:
+            # Read live, on the detected entries only: a set-aside one gains nothing.
+            with session.begin_nested():
+                follow.attach(detected)
+        except Exception as exc:  # noqa: BLE001 - the list still shows without it
+            logger.error(
+                "KEV follow-through of %s not read: %s", source, type(exc).__name__
+            )
+            body["follow_not_read"] = "follow-through could not be read"
     body.update(
         refreshed_at=_z(done),
         release=copy["dateReleased"],
@@ -750,24 +754,55 @@ def _order(h: dict, source: str = "") -> tuple:
     return (not h["ransomware"], -len(h["entries"]), -h["score"], h["host"], source)
 
 
-def ranked_pairs(session: Session) -> list[dict[str, str]]:
-    """Every served source's (source, host, CVE) pairs in rank order, for the hunt
-    launcher: each source ranked inside its own block, the blocks merged by the
-    same key. Nothing for a source the section would not serve, or while the
-    module is off, so it never names a pair the section would not show. No
-    permission check: the caller is a machine."""
-    if KEV.id in disabled_module_ids():
-        return []
+def follow_off() -> Optional[str]:
+    """Why KEV follow-through is stopped, or None: the KEV module or ``kev.follow_through``
+    is switched off. The gaps run raises no KEV gap and the offer pass offers nothing;
+    runs in flight finish."""
+    off = disabled_module_ids()
+    if KEV.id in off:
+        return "the KEV module is off"
+    return "KEV follow-through is off" if KEV_FOLLOW.id in off else None
+
+
+def _served(session: Session) -> Iterator[tuple[str, dict]]:
+    """Each source the section serves, with the KEV copy in effect: set up, with a
+    complete read within 7 days against this copy that covered a host."""
     copy = kev.effective(session)
     now = datetime.fromisoformat(_now(session))
     every = states(session)
-    ranked = []
     for source in SOURCES:
         state = every.get(source)
         if state is None or not _set_up(source):
             continue
-        if _unserved(session, source, state, copy, now):
-            continue
+        if not _unserved(session, source, state, copy, now):
+            yield source, copy
+
+
+def detected_entries(session: Session) -> list[dict]:
+    """The detected entries on any served host, one per CVE: its hosts, whichever source
+    saw them. The shape ``Follow.attach`` reads. No permission check: a machine caller.
+    """
+    hosts: dict[str, set[str]] = {}
+    for source, copy in _served(session):
+        for cve, vendor_state, host, _ in _rows(session, source, copy):
+            if vendor_state == DETECTED:
+                hosts.setdefault(cve, set()).add(host)
+    return [
+        {"cve": cve, "hosts": [{"host": h} for h in sorted(found)]}
+        for cve, found in sorted(hosts.items())
+    ]
+
+
+def ranked_pairs(session: Session) -> list[dict[str, str]]:
+    """Every served source's (source, host, CVE) pairs in rank order, for the hunt
+    launcher: each source ranked inside its own block, the blocks merged by the
+    same key. Nothing for a source the section would not serve, or while the
+    module or its follow-through is off (``follow_off``), so it never names a pair
+    the section would not show. No permission check: the caller is a machine."""
+    if follow_off():
+        return []
+    ranked = []
+    for source, copy in _served(session):
         ranked += [
             (source, h) for h in _rank(session, copy, _rows(session, source, copy))
         ]

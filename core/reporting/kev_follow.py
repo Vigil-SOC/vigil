@@ -26,7 +26,13 @@ from core.detections.engineering import proposals
 from core.detections.gaps import technique_check
 from core.detections.inventory import catalog
 from core.integrations.readiness import DESKTOP_LINE
-from core.reporting.kev_hunts import hunt_states
+from core.reporting.kev_hunts import (
+    HUNTED,
+    NO_HOST_NAME,
+    QUEUED,
+    RULE_NAMES,
+    hunt_states,
+)
 from core.storage.models import DetectionProposal
 from core.storage.models.detection_proposal import ProposalState
 from core.time import utcnow
@@ -34,15 +40,23 @@ from core.time import utcnow
 NEEDS_DRAFTS = "detections.read"
 # Where a draft opens: the Detections screen's Proposed tab.
 PROPOSAL_LINK = "/detections?tab=proposed&proposal="
+# Stages that are not a draft's own: the entry has none yet.
+DUE = "due"
+NOT_DRAFTED = "not drafted: blind spot"
+WAITING = "waiting for the gaps run"
 
 
 class Follow:
     """One view's reader. Entries repeat on each source's row, so each CVE is read once."""
 
-    def __init__(self, session: Session, user_id: str) -> None:
+    def __init__(self, session: Session, user_id: Optional[str]) -> None:
+        """``user_id`` None is a machine (the build's totals): no reader's permission."""
         self.session = session
         self.desktop = get_settings().vigil_desktop_app
-        self.drafts_ok = missing_permission(user_id, NEEDS_DRAFTS, session) is None
+        self.drafts_ok = (
+            user_id is None
+            or missing_permission(user_id, NEEDS_DRAFTS, session) is None
+        )
         self._entries: Dict[str, dict] = {}
         self._covered: Dict[str, bool] = {}
         self._drafts: Optional[Dict[Any, Any]] = None
@@ -53,7 +67,9 @@ class Follow:
         return self._covered[cve]
 
     def attach(self, entries: List[dict]) -> None:
-        """Set each entry's ``follow`` and ``hunt``, and each host's ``hunt``, in place."""
+        """Set each entry's ``follow`` and ``hunt``, and each host's ``hunt``, in place.
+        A host's ``hunt`` is the pass's own ``Held`` (it carries its ``reason``) or "due".
+        """
         self._read([e["cve"] for e in entries])
         hunts: Dict[Tuple[str, str], Optional[str]] = {}
         if not self.desktop:
@@ -69,7 +85,7 @@ class Follow:
                 host["hunt"] = (
                     DESKTOP_LINE
                     if self.desktop
-                    else hunts[entry["cve"], host["host"]] or "due"
+                    else hunts[entry["cve"], host["host"]] or DUE
                 )
             entry["hunt"] = DESKTOP_LINE if self.desktop else _summary(entry["hosts"])
 
@@ -126,14 +142,17 @@ class Follow:
         if not self.drafts_ok:
             return None
         if self.desktop:
-            return {"state": DESKTOP_LINE}
+            return {"stage": DESKTOP_LINE, "state": DESKTOP_LINE}
         found = self._proposals().get((technique, cve if exploitation else None))
         if found:
             return found
         if kind == "blind":
-            return {"state": f"not drafted: blind spot {detail}"}
+            return {
+                "stage": NOT_DRAFTED,
+                "state": f"not drafted: blind spot {detail}",
+            }
         if kind == "gap":
-            return {"state": "waiting for the gaps run"}
+            return {"stage": WAITING, "state": WAITING}
         return None
 
     def _proposals(self) -> Dict[Tuple[str, Optional[str]], dict]:
@@ -168,8 +187,10 @@ class Follow:
                 p.technique or "",
                 gap.get("cve") if gap.get("exploitation") else None,
             )
+            stage, state = _state(p, links[p.proposal_id], copies)
             out[key] = {
-                "state": _state(p, links[p.proposal_id], copies),
+                "stage": stage,
+                "state": state,
                 "proposal_id": p.proposal_id,
                 "link": PROPOSAL_LINK + p.proposal_id,
                 "cve": gap.get("cve"),
@@ -241,15 +262,19 @@ def _copies(session: Session, rule_ids: set) -> Dict[int, dict]:
     return out
 
 
-def _state(p: DetectionProposal, links: dict, copies: Dict[int, dict]) -> str:
-    """A draft in words: its proposal's, then its copy's (the latest save's, else a
-    SIEM copy before its Sigma form) as the rollout holds it."""
+def _state(
+    p: DetectionProposal, links: dict, copies: Dict[int, dict]
+) -> Tuple[str, str]:
+    """A draft's (stage, in words): its proposal's, then its copy's (the latest save's,
+    else a SIEM copy before its Sigma form) as the rollout holds it. The stage is the
+    words without a reason, a hit count or a date, so a count can group by it."""
     if not links["rule_ids"]:
-        return (
+        stage = (
             "rejected"
             if p.state == ProposalState.REJECTED
             else "drafted, no rule saved yet"
         )
+        return stage, stage
     held = [copies[r] for r in links["rule_ids"] if r in copies]
     mine = copies.get(p.rule_id) if p.rule_id is not None else None
     main = (
@@ -258,18 +283,77 @@ def _state(p: DetectionProposal, links: dict, copies: Dict[int, dict]) -> str:
         or (held[0] if held else None)
     )
     if main is None:
-        return "its rule was removed"
+        return "its rule was removed", "its rule was removed"
     stage = main["stage"]
     if stage == "shadow":
         runs = main["runs"]
         if runs.get("result") == "unknown" and runs.get("reason"):
-            return f"cannot run in shadow on this SIEM: {runs['reason']}"
+            return (
+                "cannot run in shadow on this SIEM",
+                f"cannot run in shadow on this SIEM: {runs['reason']}",
+            )
         if main["unproven"]:
             n = main["hits"]
             hits = f"{n} shadow {'hit' if n == 1 else 'hits'}"
             # A Wazuh copy is shown to fire by a shadow run's hit; the others by a person.
             if main["language"] == "wazuh":
-                return f"in shadow until a shadow run sees it hit ({hits})"
-            return f"waiting for a person: no attack evidence ({hits})"
-        return "in shadow"
-    return {"live": "live", "off": "switched off"}.get(stage, "saved, not staged")
+                words = "in shadow until a shadow run sees it hit"
+                return words, f"{words} ({hits})"
+            words = "waiting for a person: no attack evidence"
+            return words, f"{words} ({hits})"
+        return "in shadow", "in shadow"
+    words = {"live": "live", "off": "switched off"}.get(stage, "saved, not staged")
+    return words, words
+
+
+def totals(session: Session) -> Dict[str, Any]:
+    """The Day 1 Report's frozen counts, over the entries detected on a served host: the
+    list's own reads, as a machine, so they cannot disagree with it. Counts only: no CVE,
+    host, user, Case or hunt result. An entry is hunted when a hunt has launched on any of
+    its hosts; otherwise it is held for one reason (a rule names it, queued, no usable
+    host name) or due. Drafts are counted by stage, one per draft (or per CVE and technique
+    where none is drafted); an entry CTID does not map counts as one "not mapped"."""
+    from core.reporting import kev_hosts  # kev_hosts imports this module
+
+    entries = kev_hosts.detected_entries(session)
+    follow = Follow(session, None)
+    follow.attach(entries)
+    out: Dict[str, Any] = {"entries": len(entries)}
+    if follow.desktop:
+        return {**out, "hunts_line": DESKTOP_LINE, "drafts_line": DESKTOP_LINE}
+    hunted, due = 0, 0
+    held: Counter = Counter()
+    drafts: Counter = Counter()
+    seen = set()
+    for entry in entries:
+        reasons = {getattr(h["hunt"], "reason", DUE) for h in entry["hosts"]}
+        # One reason each, the one that comes first; none is due.
+        first = next(
+            (
+                r
+                for r in (*HUNTED, RULE_NAMES, QUEUED, DUE, NO_HOST_NAME)
+                if r in reasons
+            ),
+            DUE,
+        )
+        if first in HUNTED:
+            hunted += 1
+        elif first == DUE:
+            due += 1
+        else:
+            held[first] += 1
+        if entry["follow"]["unmapped"]:
+            drafts["not mapped"] += 1
+        for t in entry["follow"]["techniques"]:
+            d = t["draft"]
+            key = d and (d.get("proposal_id") or (entry["cve"], t["technique"]))
+            if d and key not in seen:
+                seen.add(key)
+                drafts[d["stage"]] += 1
+    return {
+        **out,
+        "hunted": hunted,
+        "due": due,
+        "not_hunted": dict(held),
+        "drafts": dict(drafts),
+    }

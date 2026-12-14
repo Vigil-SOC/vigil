@@ -21,6 +21,7 @@ from core.detections import gap_run
 from core.detections.engineering import proposals
 from core.detections.inventory import catalog
 from core.detections.tools import get_security_detection_tools
+from core.reporting import kev_hosts
 from core.storage.connection import get_db_manager
 from core.workflows.enablement import is_enabled
 from core.workflows.routing import DETECTION_GAPS_WORKFLOW
@@ -180,6 +181,9 @@ async def _raise_and_queue(person: Optional[Dict[str, str]]) -> GapsRunOutcome:
     kev_found, kev_notes = gap_run.kev_gaps(
         served, report, named, await asyncio.to_thread(catalog.siem_rules_by_technique)
     )
+    if off := await asyncio.to_thread(kev_hosts.follow_off):
+        # served_kev is empty while it is off; the run says why.
+        kev_notes = [f"no KEV gap raised: {off}"]
     worked_techniques, worked_cves = await asyncio.to_thread(proposals.worked)
     raised, held = gap_run.to_raise(
         gaps + kev_found,

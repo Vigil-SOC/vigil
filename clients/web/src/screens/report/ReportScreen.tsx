@@ -9,7 +9,7 @@ import { NumberInput, Toggle, ToggleRow } from '../../shared/ui'
 import { useToast } from '../../shell/toast'
 import { stepUpDetailOf } from '../../services/stepUp'
 import { HistorySections } from './HistorySections'
-import { KevListSection } from './KevList'
+import { KevFollowTotals, KevListSection } from './KevList'
 import { KevHuntPanel } from './KevHuntPanel'
 import { CoverageLayers, comparisonLine, layerNamer, layersBody, measureLines, nameMasker } from './CoverageLayers'
 import { ProductionFigures } from './ProductionFigures'
@@ -114,6 +114,7 @@ const MODULE_TITLE: Record<string, string> = {
   coverage: 'Detection coverage',
   estate: 'What CrowdStrike, Defender and Wazuh still list',
   kev: 'Known-exploited vulnerabilities',
+  'kev.follow_through': 'KEV follow-through',
   deployment: 'Deployment Hardening',
   site: 'The declared site against what Wazuh, CrowdStrike and Defender list',
   'history.before': 'Your "before"',
@@ -143,6 +144,7 @@ const MODULE_PERMISSION: Record<string, string> = {
   coverage: 'detections.read',
   estate: 'integrations.read',
   kev: 'integrations.read',
+  'kev.follow_through': 'integrations.read',
   site: 'platform.read',
   deployment: 'platform.write',
   'history.before': 'findings.read',
@@ -168,6 +170,7 @@ const MODULE_PERMISSION: Record<string, string> = {
 
 // A report section has figures and no outcomes, so it stays out of the summary grid.
 const REPORT_SECTIONS = new Set([
+  'kev.follow_through',
   'history.before',
   'history.recheck',
   'history.capped_recheck',
@@ -1581,6 +1584,12 @@ function Summary({ report, hideNames }: { report: Loaded; hideNames: boolean }) 
             </p>
           ))}
           {layerCompare && <p className="d1-print-line">{layerCompare}</p>}
+        </div>
+      )}
+      {report.kev_follow_totals && (
+        <div className="d1-print-block">
+          <h2>KEV follow-through</h2>
+          <KevFollowTotals totals={report.kev_follow_totals} at={report.recorded_at} />
         </div>
       )}
       {showCantSee && (
