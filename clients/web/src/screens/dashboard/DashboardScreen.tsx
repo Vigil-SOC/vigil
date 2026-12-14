@@ -17,7 +17,7 @@ import AttackTechniqueFindings from './AttackTechniqueFindings'
 import { SEV_COLOR, TL_MONTHS, type TimelineEvent } from './attackData'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { useToast } from '../../shell/toast'
-import { downloadFindingsCsv, fetchAllFindingsForExport } from './findingsExport'
+import { csvCell, downloadFindingsCsv, fetchAllFindingsForExport } from './findingsExport'
 import {
   isFindingsSeverityFilter,
   loadFindingsViewPreferences,
@@ -854,7 +854,7 @@ function TimelineTab() {
       ['id', 'severity', 'technique', 'kind', 'timestamp'],
       ...events.map((e) => [e.id, e.sev, e.tech, e.kind, new Date(e.t).toISOString()]),
     ]
-    const csv = rows.map((r) => r.join(',')).join('\n')
+    const csv = rows.map((row) => row.map(csvCell).join(',')).join('\n')
     const blob = new Blob([csv], { type: 'text/csv' })
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)

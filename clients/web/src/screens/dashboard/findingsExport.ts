@@ -116,7 +116,7 @@ const FIXED_HEADERS = [
   'status',
 ]
 
-function csvCell(value: string | number | null): string {
+export function csvCell(value: string | number | null): string {
   // CSV escaping does not stop spreadsheet formula execution. Finding fields
   // can originate in attacker-controlled telemetry, so make formula-looking
   // strings literal before they reach Excel or similar tools.
