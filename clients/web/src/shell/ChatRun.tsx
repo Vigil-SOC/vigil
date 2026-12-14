@@ -150,7 +150,7 @@ function HuntBody({ d, hunt, live, halt }: { d: WfRunDetail; hunt: HuntView | nu
       {spots.length > 0 && <Part title="Blind spots hit"><Spots lines={spots} empty="" /></Part>}
       {steps.length === 0
         ? <NoSteps live={live} halt={halt} />
-        : <StepList key={d.run_id} steps={steps} live={live} halt={halt} note={steps.length < hunt.iteration ? `Showing the last ${steps.length} steps` : null} />}
+        : <StepList key={d.run_id} steps={steps} live={live} halt={halt} note={steps.length < hunt.iteration ? `Showing the last ${steps.length} turns` : null} />}
     </>
   )
 }

@@ -276,7 +276,7 @@ function findings(projection: Projection): string[] {
     // Evidence attached to nothing is the case worth printing.
     const bears = links.length === 0 ? "bears on nothing" : links.map((link) => `${link.relation} ${link.hypothesis_id}`).join(", ");
     const caveat = sensorAttested(record) ? "" : ", nothing sensor-attested";
-    lines.push(`- **iteration ${record.iteration}** (${record.source_system || "unattributed"}, ${record.salience}${caveat}) — ${record.summary}`);
+    lines.push(`- **turn ${record.iteration}** (${record.source_system || "unattributed"}, ${record.salience}${caveat}) — ${record.summary}`);
     if (record.why_notable) lines.push(`  - ${record.why_notable}`);
     lines.push(`  - ${bears}`);
   }
@@ -397,7 +397,7 @@ export function renderReport(
     "",
     `- **Outcome:** ${report.outcome ?? "not terminated"}`,
     `- **Hunt:** ${report.hunt_id}`,
-    `- **Iterations:** ${report.iterations} of ${report.budgets.max_iterations}`,
+    `- **Turns:** ${report.iterations} of ${report.budgets.max_iterations}`,
     `- **Cost:** $${report.cost_usd.toFixed(4)} of $${report.budgets.max_cost_usd.toFixed(2)}${overBy(report.cost_usd, report.budgets.max_cost_usd)}`,
     `- **Started:** ${report.created_at}`,
     `- **Ended:** ${report.terminated_at ?? "still running"}`,
@@ -436,7 +436,7 @@ export function renderReport(
     for (const asked of groupedGaps(report.gaps)) {
       const bearing = asked.hypothesis_id === null ? "unattributed" : asked.hypothesis_id;
       const workers = asked.workers > 1 ? ` (${asked.workers} workers)` : "";
-      lines.push(`- iteration ${asked.iteration} (${bearing})${workers}: ${asked.query_intent || asked.reasons[0]}`);
+      lines.push(`- turn ${asked.iteration} (${bearing})${workers}: ${asked.query_intent || asked.reasons[0]}`);
       if (asked.query_intent !== "") for (const reason of asked.reasons) lines.push(`  - ${reason}`);
     }
     lines.push("");
@@ -468,7 +468,7 @@ export function renderReport(
   if (report.handoffs.length > 0) {
     lines.push("## Escalated to incident response", "");
     for (const handoff of report.handoffs) {
-      lines.push(`- ${handoff.case_id} (${handoff.hypothesis_id}, iteration ${handoff.iteration}) — ${handoff.rationale}`);
+      lines.push(`- ${handoff.case_id} (${handoff.hypothesis_id}, turn ${handoff.iteration}) — ${handoff.rationale}`);
       if (handoff.case_file) lines.push(`  case file: ${handoff.case_file}`);
     }
     lines.push("");
@@ -484,7 +484,7 @@ export function renderReport(
         resolution === null
           ? "**still pending**"
           : `${resolution.answer} by ${resolution.actor}${resolution.text ? ` — ${resolution.text}` : ""}`;
-      lines.push(`- ${checkpoint.class} (iteration ${checkpoint.raised_iteration}): ${checkpoint.question} → ${answer}`);
+      lines.push(`- ${checkpoint.class} (turn ${checkpoint.raised_iteration}): ${checkpoint.question} → ${answer}`);
     }
     lines.push("");
   }
@@ -545,7 +545,7 @@ export function renderCaseFile(projection: Projection, handoff: Handoff): string
     "",
     `- **Hunt:** ${projection.hunt.hunt_id}`,
     `- **Hypothesis:** ${handoff.hypothesis_id}`,
-    `- **Escalated:** ${handoff.created_at} (iteration ${handoff.iteration})`,
+    `- **Escalated:** ${handoff.created_at} (turn ${handoff.iteration})`,
     "",
     "## The claim",
     "",
@@ -566,7 +566,7 @@ export function renderCaseFile(projection: Projection, handoff: Handoff): string
   }
   for (const { relation, record } of supporting) {
     lines.push(
-      `### ${record.evidence_id} — ${relation} (${record.source_system}, iteration ${record.iteration})`,
+      `### ${record.evidence_id} — ${relation} (${record.source_system}, turn ${record.iteration})`,
       "",
       record.summary,
       "",
@@ -586,7 +586,7 @@ export function renderCaseFile(projection: Projection, handoff: Handoff): string
     lines.push("Every query the hunt wanted to run came back.", "");
   }
   for (const gap of report.gaps) {
-    lines.push(`- iteration ${gap.iteration}: ${gap.query_intent === "" ? gapText(gap) : `${gap.query_intent} — ${gapText(gap)}`}`);
+    lines.push(`- turn ${gap.iteration}: ${gap.query_intent === "" ? gapText(gap) : `${gap.query_intent} — ${gapText(gap)}`}`);
   }
 
   return `${lines.filter((line, index) => line !== "" || lines[index - 1] !== "").join("\n").trimEnd()}\n`;

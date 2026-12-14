@@ -18,8 +18,8 @@ export function caseCitations(fold: RunFold | null, alerts: readonly CaseLinkedF
       rows.push({
         id: row.evidence_id,
         kind: 'evidence',
-        // a row from before the first step (a deployment gap) names no step
-        label: [row.iteration > 0 && `step ${row.iteration}`, source].filter(Boolean).join(' · '),
+        // a row from before the first turn (a deployment gap) names no turn
+        label: [row.iteration > 0 && `turn ${row.iteration}`, source].filter(Boolean).join(' · '),
         text: row.is_gap ? row.gap_detail || row.summary : row.summary,
       })
     }
