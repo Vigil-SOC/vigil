@@ -150,7 +150,7 @@ function HuntBody({ d, hunt, live, halt }: { d: WfRunDetail; hunt: HuntView | nu
       {spots.length > 0 && <Part title="Blind spots hit"><Spots lines={spots} empty="" /></Part>}
       {steps.length === 0
         ? <NoSteps live={live} halt={halt} />
-        : <StepList key={d.run_id} steps={steps} live={live} halt={halt} note={steps.length < hunt.iteration ? `Showing the last ${steps.length} steps` : null} />}
+        : <StepList key={d.run_id} steps={steps} live={live} halt={halt} title="Turns" note={steps.length < hunt.iteration ? `Showing the last ${steps.length} turns` : null} />}
     </>
   )
 }
@@ -168,7 +168,7 @@ function ReplayBody({ d, live, halt, kind }: { d: WfRunDetail; live: boolean; ha
 }
 
 /** Oldest first, following the newest step while the run works, unless the reader scrolled back. */
-function StepList({ steps, live, halt, note }: { steps: Step[]; live: boolean; halt: Halt | null; note: string | null }) {
+function StepList({ steps, live, halt, note, title = 'Steps' }: { steps: Step[]; live: boolean; halt: Halt | null; note: string | null; title?: 'Steps' | 'Turns' }) {
   const last = steps.length - 1
   const [opened, setOpened] = useState<Record<string, boolean>>({})
   const box = useRef<HTMLDivElement>(null)
@@ -181,7 +181,7 @@ function StepList({ steps, live, halt, note }: { steps: Step[]; live: boolean; h
   const toggle = (key: string) => setOpened((o) => ({ ...o, [key]: !o[key] }))
   const failed = halt?.kind === 'failed' || halt?.kind === 'cancelled'
   return (
-    <Part title={`Steps · ${steps.length}`}>
+    <Part title={`${title} · ${steps.length}`}>
       {note && <span className="text-[11px] text-[var(--tx2)]">{note}</span>}
       <div
         ref={box}

@@ -160,8 +160,9 @@ const isFocus = (row: TableRow, focusKey: string | null) => focusKey !== null &&
 const listedOf = (rows: readonly TrailRow[]) => rows.reduce((n, row) => n + 1 + row.also.length, 0)
 
 /** The card and table both shapes of the trail draw; `footer` is what sits under the rows. */
-function TrailCard({ title, note, rows, focusKey, focusRef, footer }: {
+function TrailCard({ title, unit, note, rows, focusKey, focusRef, footer }: {
   title: string
+  unit: 'Turn' | 'Step'
   note: string | null
   rows: TableRow[]
   focusKey: string | null
@@ -179,7 +180,7 @@ function TrailCard({ title, note, rows, focusKey, focusRef, footer }: {
       </div>
       <div className="ev-table" role="table" aria-label="Evidence trail rows">
         <div className="ev-grid ev-head" role="row">
-          <span role="columnheader">Step</span>
+          <span role="columnheader">{unit}</span>
           <span role="columnheader">Observation · bears on</span>
           <span role="columnheader">
             Source · tier
@@ -248,6 +249,7 @@ export function EvidenceTrail({ fold, phase, focusId, onShowOlder }: { fold: Run
   return (
     <TrailCard
       title={header(fold)}
+      unit={fold.kind === 'hunt' ? 'Turn' : 'Step'}
       note={totalsNote(fold)}
       rows={rows.map((row) => ({ ...row, key: row.id, aliases: row.also }))}
       focusKey={focusId}
@@ -327,6 +329,8 @@ export function MergedEvidenceTrail({ runs, primaryId, focusId, onShowOlder }: {
       {rows.length > 0 ? (
         <TrailCard
           title={title}
+          // a hunt counts turns; a trail that mixes in an investigation keeps "Step"
+          unit={read.length > 0 && read.every((run) => run.fold?.kind === 'hunt') ? 'Turn' : 'Step'}
           note={solo ? totalsNote(solo) : null}
           rows={rows}
           focusKey={focusKey}
