@@ -1125,7 +1125,7 @@ function printFigures(report: ProductionReport): string[] {
 
 function ProductionSummary({ report }: { report: ProductionReport }) {
   const span = productionWindow(report)
-  const window = span ? windowLength(span.start, span.end) : 'window'
+  const window = span ? windowLength(span.start, span.end, true) : 'window'
   const areas = productionAreas(report)
   const actions = summaryActions(report)
   const hidden = new Set(report.withheld ?? [])
@@ -1894,7 +1894,7 @@ function ReportBody() {
         )}
         {produced && span && (
           <p className="d1-preface">
-            Describes this install&apos;s first {windowLength(span.start, span.end)} in production, as of{' '}
+            Describes this install&apos;s first {windowLength(span.start, span.end, true)} in production, as of{' '}
             {reportStamp(produced.recorded_at)}.
           </p>
         )}

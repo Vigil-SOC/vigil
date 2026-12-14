@@ -1,13 +1,16 @@
 export const toMinutes = (hours: number) => Math.round(hours * 60)
 
-/** "2 hours", "1 hour 30 min", "45 min": the table's wording. */
+const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'}`
+
+/** In words, for tables and running text: "45 min", "1 hour 30 min", "24 hours"; from 48 h "7 days", "6 days 3 hours". */
 export function formatDuration(hours: number): string {
   const total = toMinutes(hours)
   const h = Math.floor(total / 60)
   const m = total % 60
-  const hh = h === 1 ? '1 hour' : `${h} hours`
   if (h === 0) return `${m} min`
-  return m === 0 ? hh : `${hh} ${m} min`
+  // From 48 h, whole days lead; leftover hours and minutes are kept
+  const big = h >= 48 ? [plural(Math.floor(h / 24), 'day'), h % 24 ? plural(h % 24, 'hour') : ''] : [plural(h, 'hour')]
+  return [...big, m ? `${m} min` : ''].filter(Boolean).join(' ')
 }
 
 /** A measured span (DESIGN §2): "1.2 s" under 10 s, "42 s", "4 min 12 s", "7 h 5 min" below 48 h, "6 d 0 h" from 48 h. */

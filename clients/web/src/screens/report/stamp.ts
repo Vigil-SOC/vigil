@@ -1,4 +1,4 @@
-import { spanText } from '../../shared/duration'
+import { formatDuration, spanText } from '../../shared/duration'
 
 /** UTC, 24-hour, with the day. Report times are not "today". */
 export function reportStamp(iso: string): string {
@@ -10,8 +10,10 @@ export function reportStamp(iso: string): string {
   return `${d.getUTCDate()} ${mon} ${hh}:${mm} UTC`
 }
 
-/** How long a window ran, to the minute: "24 h", "6 d 0 h"; "window" when the stamps do not make one. */
-export function windowLength(start: string, end: string): string {
+/** How long a window ran, to the minute: "24 h", "6 d 0 h" for figure lines, "24 hours", "7 days" in a sentence; "window" when the stamps do not make one. */
+export function windowLength(start: string, end: string, words = false): string {
   const ms = Date.parse(end) - Date.parse(start)
-  return Number.isFinite(ms) && ms >= 0 ? spanText(Math.round(ms / 60000) * 60) : 'window'
+  if (!Number.isFinite(ms) || ms < 0) return 'window'
+  const minutes = Math.round(ms / 60000)
+  return words ? formatDuration(minutes / 60) : spanText(minutes * 60)
 }
