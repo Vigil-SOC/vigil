@@ -3043,6 +3043,7 @@ async def get_run(run_id: str) -> str:
     conclusion accounted for, as the run wrote them; the open ones are also in
     declared_gaps, prefixed "Rule guide:". [] when none."""
     from core.agents.projections import read_projection
+    from core.workflows.handoff_cases import filed_cases, handoff_keys, resolve_cases
     from core.workflows.workflow_run_service import (
         IN_FLIGHT_STATUSES,
         WorkflowRunService,
@@ -3083,6 +3084,14 @@ async def get_run(run_id: str) -> str:
             or row.get("error")
         )
         text = str(summary) if summary else ""
+        # A hunt's prose names its handoffs by the hunt's own keys: name the cases
+        # they were filed on, as the run page does, before the text is cut.
+        keys = handoff_keys(folded.get("handoffs"))
+        if keys:
+            origin = str(out["case_id"]) if out["case_id"] else None
+            cases = filed_cases(run_id, keys, origin)
+            text = resolve_cases(text, cases)
+            out["reason"] = resolve_cases(out["reason"], cases)
         out.update(
             outcome=row.get("outcome") or folded.get("outcome"),
             conclusion=_head_tail(text) if text else None,
