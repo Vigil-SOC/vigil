@@ -25,7 +25,7 @@ The console's design system: vocabulary, the visual system, layout rules and the
 | Agents & workflows | Automations, Playbooks | Nav label. |
 | Turn | Iteration, Step (for a hunt) | What a hunt's turn limit counts: one lead decision, the workers it dispatches and the pass that argues against them. Set on the start form, extended by Keep going. "Steps per case" in Settings is an investigation's call budget, not a hunt's limit. Root cause's "turn limit" counts model tool turns; a run shows one or the other, never both. |
 
-Time is UTC, 24-hour, "14:22", labelled "UTC" once per column or list (in its heading, or after the time in a sentence), with the date when it is not today ("12 Dec 22:56"); hover gives the local time (`shared/UtcTime`). Durations "4 min 12 s", "7 h left" below 48 h, and "6 d 0 h" from 48 h (`shared/duration.ts` `spanText`). Money "$0.42". Percentages "96%".
+Time is UTC, 24-hour, "14:22", labelled "UTC" once per column or list (in its heading, or after the time in a sentence), with the date when it is not today ("12 Dec 22:56") and the year when it is not this year ("12 Dec 2025 22:56", on hover too); hover gives the local time (`shared/UtcTime`). Durations "4 min 12 s", "7 h left" below 48 h, and "6 d 0 h" from 48 h (`shared/duration.ts` `spanText`); in running text, words: "24 hours", "7 days", "6 days 3 hours" (`formatDuration`). Money "$0.42". Percentages "96%".
 
 ## 6. Visual system
 
