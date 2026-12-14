@@ -895,6 +895,12 @@ def _timeout_message() -> str:
 
 
 def _rejected(label: str) -> Outcome:
+    if label == _READ_ONLY["azure-ad"].label:
+        # Test reads a sign-in record, which Graph gates separately from users.
+        return False, (
+            f"{label} rejected the call. Test reads sign-in logs, so "
+            "AuditLog.Read.All or an Entra ID P1 or P2 licence may be missing"
+        )
     return False, f"{label} rejected the call"
 
 
