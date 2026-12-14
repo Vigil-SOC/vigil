@@ -2347,7 +2347,8 @@ export interface paths {
          *     latest investigation ran a workflow of that ``run_kind`` (none when no
          *     workflow has it); both compose with the other filters. ``working=true``
          *     keeps open cases with an assigned or executing run (the Status column's
-         *     live states) that do not need you, ``closed_by=agent|person|draw`` keeps
+         *     live states) that do not need you, ``idle=true`` keeps the other open cases
+         *     that do not need you (the Overview's idle count), ``closed_by=agent|person|draw`` keeps
          *     closed cases by who closed them (``draw`` is a sampled dismissal still on
          *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever.
@@ -10759,7 +10760,8 @@ export interface paths {
          *     latest investigation ran a workflow of that ``run_kind`` (none when no
          *     workflow has it); both compose with the other filters. ``working=true``
          *     keeps open cases with an assigned or executing run (the Status column's
-         *     live states) that do not need you, ``closed_by=agent|person|draw`` keeps
+         *     live states) that do not need you, ``idle=true`` keeps the other open cases
+         *     that do not need you (the Overview's idle count), ``closed_by=agent|person|draw`` keeps
          *     closed cases by who closed them (``draw`` is a sampled dismissal still on
          *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever.
@@ -14033,6 +14035,11 @@ export interface components {
             };
             /** Closed Today */
             closed_today: number;
+            /**
+             * Idle
+             * @default 0
+             */
+            idle: number;
             /** Needs You */
             needs_you: number;
             /** Sla At Risk */
@@ -14044,11 +14051,6 @@ export interface components {
              * @default 0
              */
             working: number;
-            /**
-             * Idle
-             * @default 0
-             */
-            idle: number;
         };
         /**
          * CaseReadersChange
