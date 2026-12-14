@@ -3,6 +3,7 @@
 import { sourceBadge } from '../../config/sourceBadges'
 import { STOP_CAUSES, stopCauseOf, type StopCause } from '../../shared/stopCause'
 import type { Phase } from './useCases'
+import { headingsToH3, withoutHeader } from '../../shared/reportMarkdown'
 
 export interface CallRow {
   question: string
@@ -208,6 +209,10 @@ interface HuntFold {
   recall: RecallView | null
   outcome: string | null
   reason: string
+  /** The narrator's account as projected (steps already strings); null when none was written. */
+  narrative: { summary: string; whatHappened: string; nextSteps: string[] } | null
+  /** The generated report, metadata header included; '' when the projection carries none. */
+  reportMarkdown: string
   costUsd: number | null
   /** What this run was granted, extensions included; null when the run row carries no budgets. */
   maxCostUsd: number | null
@@ -753,10 +758,36 @@ function asHunt(raw: Record<string, unknown>, run: RunMeta): HuntFold {
     recall: recallOf(raw.recall),
     outcome: typeof raw.outcome === 'string' ? raw.outcome : null,
     reason: str(raw.reason),
+    narrative: narrativeOf(raw.narrative),
+    reportMarkdown: str(raw.report_markdown),
     costUsd: num(raw.cost_usd),
     maxCostUsd: ceilingOf(raw),
     disposition: dispositionOf(raw),
   }
+}
+
+function narrativeOf(raw: unknown): HuntFold['narrative'] {
+  if (!raw || typeof raw !== 'object') return null
+  const o = raw as Record<string, unknown>
+  return {
+    summary: str(o.summary),
+    whatHappened: str(o.what_happened),
+    nextSteps: Array.isArray(o.next_steps) ? o.next_steps.filter((s): s is string => typeof s === 'string' && s.trim() !== '') : [],
+  }
+}
+
+/** A hunt's account as one Markdown report: summary, what happened, then its steps; else the generated report; else ''. */
+function huntReport(fold: HuntFold): string {
+  const n = fold.narrative
+  if (n && (n.summary.trim() || n.whatHappened.trim() || n.nextSteps.length > 0)) {
+    const steps = n.nextSteps.map((step, i) => `${i + 1}. ${step.trim()}`).join('\n')
+    return [
+      n.summary.trim(),
+      headingsToH3(n.whatHappened.trim()),
+      steps && `### What to do now\n${steps}`,
+    ].filter(Boolean).join('\n\n')
+  }
+  return withoutHeader(fold.reportMarkdown).trim()
 }
 
 function stepsOf(raw: unknown): ChainStep[] {
@@ -1014,7 +1045,7 @@ export function endedRun(fold: RunFold | null, row: RunMeta | null = null): Ende
 export function runReport(fold: RunFold | null): string {
   if (!fold || ENDED.includes(fold.run.status)) return ''
   if (fold.run.status !== 'completed' && fold.run.huntStatus !== 'terminal') return ''
-  return fold.reason.trim()
+  return (fold.kind === 'hunt' && huntReport(fold)) || fold.reason.trim()
 }
 
 /** Model or worker text as one plain line: list markers, headings and emphasis dropped, so no raw markdown shows. */

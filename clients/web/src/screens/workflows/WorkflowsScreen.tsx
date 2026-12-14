@@ -33,6 +33,7 @@ import { openSections, shortLabel, type OpenItem, type V3OpenRef, type V3Questio
 import { explanationColor, explanationWord } from '../cases/caseFold'
 import { HypothesisWord, KeepGoing, OpenCheckpoint, bearings, liveGap, provenanceTag, type Bearing } from './huntParts'
 import { pickId } from './runTarget'
+import { withoutHeader } from '../../shared/reportMarkdown'
 import { ENTITY_TYPES } from './entityTypes'
 import {
   IN_FLIGHT, callLine, errMsg, fmtDuration, investigationOf, runStatusColor, useInvestigateReplay, useRunDetail, verdictOf,
@@ -2894,13 +2895,6 @@ function HuntAccount({ hunt, report, gaps, onGo, rewrite }: { hunt: HuntView; re
       </div>
     </div>
   )
-}
-
-/** Drops the report's metadata header, which the run bar above already shows. The
- *  markdown the copy control hands over keeps it. */
-function withoutHeader(md: string): string {
-  const at = md.indexOf('\n## ')
-  return at === -1 ? md : md.slice(at + 1)
 }
 
 /** The account writes what happened as a section per incident; split on the headings
