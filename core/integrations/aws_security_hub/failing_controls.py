@@ -92,7 +92,6 @@ def _not_read(exc: Exception) -> NotRead:
     from botocore.exceptions import (
         ClientError,
         ConnectTimeoutError,
-        EndpointConnectionError,
         NoCredentialsError,
         ReadTimeoutError,
     )
