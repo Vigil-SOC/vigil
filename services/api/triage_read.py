@@ -190,10 +190,12 @@ def _state_label(
     case_id: Optional[str],
     merged_into: Optional[str],
     case_ids: set[str],
+    rescued: bool = False,
 ) -> tuple[str, Optional[str]]:
     """Display word and the case door, when the id is still a case."""
     if state == "queued":
-        return "Waiting for triage", None
+        # a rescued alert already passed triage; it waits on investigation
+        return ("Waiting for investigation" if rescued else "Waiting for triage"), None
     if state == "launched":
         if case_id:
             return "Started a case", case_id
@@ -832,7 +834,11 @@ def _present(
     link_configs: dict,
 ) -> dict:
     label, door = _state_label(
-        row["state"], row.get("case_id"), row.get("merged_into"), case_ids
+        row["state"],
+        row.get("case_id"),
+        row.get("merged_into"),
+        case_ids,
+        rescued=bool(finding and finding.get("rescued_at")),
     )
     if row.get("restricted") and row["state"] in _PICKUP_STATES:
         label = RESTRICTED_LABEL
