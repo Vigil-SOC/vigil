@@ -113,6 +113,7 @@ const MODULE_TITLE: Record<string, string> = {
   settings: "Vigil's own settings",
   coverage: 'Detection coverage',
   estate: 'What CrowdStrike, Defender and Wazuh still list',
+  security_hub: 'Which AWS accounts and Regions Security Hub reaches',
   kev: 'Known-exploited vulnerabilities',
   'kev.follow_through': 'KEV follow-through',
   deployment: 'Deployment Hardening',
@@ -143,6 +144,7 @@ const MODULE_PERMISSION: Record<string, string> = {
   settings: 'platform.read',
   coverage: 'detections.read',
   estate: 'integrations.read',
+  security_hub: 'integrations.read',
   kev: 'integrations.read',
   'kev.follow_through': 'integrations.read',
   site: 'platform.read',
@@ -217,6 +219,14 @@ const ESTATE_TIP = {
     'A host last heard 7 days or more ago needs a person. Degraded protection the tool itself states fails. Zero of either passes. A tool that lists nothing is not checked.',
   limit:
     "Hidden without integrations.read. A read that cannot cover the list is not checked, and no partial count is kept. Not checked is never a pass.",
+}
+
+const SECURITY_HUB_TIP = {
+  source: "AWS Security Hub's finding aggregator and member list, read with the credential already saved, from the integration's own Region",
+  calculation:
+    'Passes when the integration is set to the aggregator\'s home Region. A Region that is not the home Region needs a person. A member that is created or invited is not yet reaching Vigil and needs a person. Removed, resigned, deleted and suspended accounts are counted by status and never fail.',
+  limit:
+    "Hidden without integrations.read. Counts only: no account or Region is named. A Security Hub credential sees only the accounts enrolled with it and the Regions linked to its home Region, and a member's state in a linked Region is not visible from the home Region. Unverified until run against AWS. Not checked is never a pass.",
 }
 
 const KEV_TIP = {
@@ -412,6 +422,12 @@ const ESTATE_COUNTS: { key: keyof Evidence; label: string; one?: string }[] = [
   { key: 'agrees', label: 'agree' },
   { key: 'differs', label: 'differ' },
   { key: 'not_stated', label: 'not stated' },
+  { key: 'members', label: 'member accounts', one: 'member account' },
+  { key: 'members_reaching', label: 'reaching Vigil' },
+  { key: 'members_not_yet', label: 'not yet reaching' },
+  { key: 'members_other', label: 'in another state' },
+  { key: 'linked_regions', label: 'Regions linked', one: 'Region linked' },
+  { key: 'excluded_regions', label: 'Regions excluded', one: 'Region excluded' },
   { key: 'entries', label: 'KEV entries', one: 'KEV entry' },
   { key: 'hosts', label: 'hosts carrying one', one: 'host carrying one' },
   { key: 'ransomware', label: 'used in ransomware campaigns' },
@@ -446,6 +462,7 @@ function storedLine(evidence: Evidence | null | undefined): string | null {
     parts.push(evidence.last_data ? `Last data ${reportStamp(evidence.last_data)}` : 'Nothing received yet')
     if (evidence.labels && evidence.labels.length > 0) parts.push(`Labels ${evidence.labels.join(', ')}`)
   }
+  if (evidence.linking_mode) parts.push(`Linking mode ${evidence.linking_mode.toLowerCase().replace(/_/g, ' ')}`)
   parts.push(...countParts(evidence))
   if (evidence.checked_at) parts.push(`Checked ${reportStamp(evidence.checked_at)}`)
   if (evidence.refreshed_at) parts.push(`Read ${reportStamp(evidence.refreshed_at)}`)
@@ -1790,6 +1807,7 @@ function ReportBody() {
   const coverageChecks = checks.filter((check) => check.module === 'coverage')
   const estateChecks = checks.filter((check) => check.module === 'estate')
   const siteChecks = checks.filter((check) => check.module === 'site')
+  const securityHubChecks = checks.filter((check) => check.module === 'security_hub')
   const kevChecks = checks.filter((check) => check.module === 'kev')
   const problems = visibilityChecks.filter((check) => check.outcome !== 'pass')
   const settled = visibilityChecks.filter(
@@ -1807,6 +1825,8 @@ function ReportBody() {
   const showCoverage = coverageRan && !withheld.includes('coverage')
   const estateRan = (report?.modules ?? []).includes('estate')
   const showEstate = estateRan && !withheld.includes('estate')
+  const securityHubRan = (report?.modules ?? []).includes('security_hub')
+  const showSecurityHub = securityHubRan && !withheld.includes('security_hub')
   const kevRan = (report?.modules ?? []).includes('kev')
   const showKev = kevRan && !withheld.includes('kev')
   const siteRan = (report?.modules ?? []).includes('site')
@@ -2235,6 +2255,24 @@ function ReportBody() {
             {estateChecks.length > 0 ? (
               <div className="d1-rows">
                 {estateChecks.map((check) => (
+                  <CheckRow key={check.id} check={check} comparedAt={comparedAt} />
+                ))}
+              </div>
+            ) : (
+              <p className="d1-quiet">Nothing to report in this section.</p>
+            )}
+          </section>
+        )}
+        {securityHubRan && withheld.includes('security_hub') && <Withheld id="security_hub" />}
+        {showSecurityHub && (
+          <section className="d1-card" aria-label={MODULE_TITLE.security_hub}>
+            <div className="d1-card-head">
+              <h2>{MODULE_TITLE.security_hub}</h2>
+              <InfoTip label="How the reach of AWS Security Hub is judged" align="start" {...SECURITY_HUB_TIP} />
+            </div>
+            {securityHubChecks.length > 0 ? (
+              <div className="d1-rows">
+                {securityHubChecks.map((check) => (
                   <CheckRow key={check.id} check={check} comparedAt={comparedAt} />
                 ))}
               </div>

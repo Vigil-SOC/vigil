@@ -15390,6 +15390,8 @@ export interface components {
             entries?: number | null;
             /** Exception */
             exception?: string | null;
+            /** Excluded Regions */
+            excluded_regions?: number | null;
             /** Fix */
             fix?: string | null;
             /** Hosts */
@@ -15398,8 +15400,20 @@ export interface components {
             labels?: string[];
             /** Last Data */
             last_data?: string | null;
+            /** Linked Regions */
+            linked_regions?: number | null;
+            /** Linking Mode */
+            linking_mode?: string | null;
             /** Listed */
             listed?: number | null;
+            /** Members */
+            members?: number | null;
+            /** Members Not Yet */
+            members_not_yet?: number | null;
+            /** Members Other */
+            members_other?: number | null;
+            /** Members Reaching */
+            members_reaching?: number | null;
             /** Never Connected */
             never_connected?: number | null;
             /** Not Stated */
