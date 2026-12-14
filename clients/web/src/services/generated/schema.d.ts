@@ -15644,6 +15644,7 @@ export interface components {
             history_tuning?: components["schemas"]["HistoryTuning"] | null;
             /** Id */
             id: string;
+            kev_follow_totals?: components["schemas"]["KevFollowTotals"] | null;
             kev_list?: components["schemas"]["KevList"] | null;
             /** Modules */
             modules: string[];
@@ -17708,6 +17709,35 @@ export interface components {
             /** Unmapped */
             unmapped?: string | null;
         };
+        /**
+         * KevFollowTotals
+         * @description The KEV follow-through counts frozen at the build: counts only, never a CVE or host.
+         */
+        KevFollowTotals: {
+            /** Drafts */
+            drafts?: {
+                [key: string]: number;
+            };
+            /** Drafts Line */
+            drafts_line?: string | null;
+            /** Due */
+            due?: number | null;
+            /**
+             * Entries
+             * @default 0
+             */
+            entries: number;
+            /** Hunted */
+            hunted?: number | null;
+            /** Hunts Line */
+            hunts_line?: string | null;
+            /** Not Checked */
+            not_checked?: string | null;
+            /** Not Hunted */
+            not_hunted?: {
+                [key: string]: number;
+            };
+        };
         /** KevHost */
         KevHost: {
             /** Host */
@@ -17806,6 +17836,8 @@ export interface components {
             findings_since?: string | null;
             /** Follow Not Read */
             follow_not_read?: string | null;
+            /** Follow Off */
+            follow_off?: string | null;
             /** Hosts */
             hosts?: components["schemas"]["KevRankedHost"][];
             /**

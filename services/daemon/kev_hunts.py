@@ -28,8 +28,6 @@ from core.reporting.capped_recheck import (
     pricing_refusal,
     quota_allows,
 )
-from core.reporting.checks import KEV
-from core.reporting.enablement import disabled_module_ids
 from core.reporting.kev_hunts import (
     TRIGGER,
     due_cves,
@@ -87,6 +85,8 @@ def offer_pass() -> Dict[str, Any]:
 
 
 def _offer() -> int:
+    if off := kev_hosts.follow_off():
+        raise _Stop(off)
     limit = per_day()
     if limit <= 0:
         raise _Stop("the KEV hunts per day setting is 0")
@@ -155,8 +155,8 @@ def _ranked() -> List[Dict[str, str]]:
 
 def _why_no_pairs() -> str:
     """Why ``ranked_pairs`` is empty: module off, no served source, or nothing detected."""
-    if KEV.id in disabled_module_ids():
-        return "the KEV module is off"
+    if off := kev_hosts.follow_off():
+        return off
     with unit_of_work() as session:
         copy = kev.effective(session)
         now = datetime.fromisoformat(kev_hosts._now(session))
