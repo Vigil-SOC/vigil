@@ -1075,9 +1075,15 @@ class DatabaseService:
         with self.db_manager.session_scope() as session:
             # One statement keeps the total and all three facets on the same
             # snapshot even when new findings arrive during the read.
-            rows = select(
-                Finding.severity, Finding.data_source, _state_bucket().label("state")
-            ).where(*criteria).subquery()
+            rows = (
+                select(
+                    Finding.severity,
+                    Finding.data_source,
+                    _state_bucket().label("state"),
+                )
+                .where(*criteria)
+                .subquery()
+            )
             facets = ("by_severity", "by_data_source", "by_state")
             stmt = select(*rows.c, func.count()).group_by(*rows.c)
             summary: Dict[str, Any] = {"total": 0, **{name: {} for name in facets}}
@@ -1088,7 +1094,9 @@ class DatabaseService:
                     counts = summary[name]
                     counts[key] = counts.get(key, 0) + count
             for name in facets:
-                summary[name] = dict(sorted(summary[name].items(), key=lambda kv: -kv[1]))
+                summary[name] = dict(
+                    sorted(summary[name].items(), key=lambda kv: -kv[1])
+                )
             if top_ips:
                 for facet, keys in IP_FACET_KEYS.items():
                     top, distinct = _top_ips(session, criteria, keys, top_ips)
