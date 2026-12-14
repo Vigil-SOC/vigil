@@ -440,6 +440,10 @@ class KevHost(BaseModel):
     # Whether the offer pass would hunt it ("due") or what holds it, read live. Set
     # only on a detected entry's host.
     hunt: Optional[str] = None
+    # Its newest hunt's outcome and Case link, read live for this reader; "hunt on a Case
+    # you can't read" (no link) for a Case they may not read. Never stored.
+    result: Optional[str] = None
+    case_link: Optional[str] = None
 
 
 class KevDraft(BaseModel):

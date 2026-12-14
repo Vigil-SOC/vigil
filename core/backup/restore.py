@@ -63,6 +63,7 @@ from core.backup.create import (
     _require_tool,
     _restic_env,
     _run,
+    _use_pg_client,
 )
 from core.config import REPO_ROOT, get_settings, vigil_path
 from core.intent import intent_file
@@ -141,6 +142,11 @@ def restore_snapshot(
 
     cfg = backup_database_config()
     priority = _priority_prefix()
+    conn = _connect_as(cfg, database=None, autocommit=True)
+    try:
+        _use_pg_client(conn)
+    finally:
+        conn.close()
     # Real restore only. --test never renames the live database, so other
     # sessions may stay connected.
     if not test:

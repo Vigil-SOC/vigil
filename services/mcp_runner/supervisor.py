@@ -18,7 +18,7 @@ import subprocess
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Deque, Dict, Optional
+from typing import Any, Deque, Dict, List, Optional
 
 import anyio
 from mcp import ClientSession, StdioServerParameters
@@ -272,7 +272,9 @@ class Supervisor:
             assert uid is not None
             # Re-resolve the egress allow list: a profile service started
             # after the runner (elasticsearch) has an address now.
-            await anyio.to_thread.run_sync(egress.refresh)
+            await anyio.to_thread.run_sync(
+                egress.refresh, self._credential_uids(name, entry, uid)
+            )
             child = Child(name, dict(env), uid, of)
             self.children[name] = child
             assert self._tg is not None
@@ -286,6 +288,25 @@ class Supervisor:
                 sorted(env),
             )
             return (action if child.state == "running" else "failed"), child
+
+    def _credential_uids(self, name: str, entry: str, uid: int) -> List[int]:
+        """The uids that may reach the AWS credential endpoint: the Security
+        Lake server's, its live instances', and ``name``'s when it is one."""
+        if not self.switch_uid:
+            return [os.getuid()]
+        uids = {
+            c.uid
+            for c in self.children.values()
+            if c.name != name
+            and (c.of or c.name) == SECURITY_LAKE_SERVER
+            and c.uid >= 0
+            and not c.done.is_set()
+        }
+        if SECURITY_LAKE_SERVER in self.uids:
+            uids.add(self.uids[SECURITY_LAKE_SERVER])
+        if entry == SECURITY_LAKE_SERVER:
+            uids.add(uid)
+        return sorted(uids)
 
     def _instance_uid(self, name: str) -> Optional[int]:
         """The uid reserved for instance ``name``, reserving the next free one

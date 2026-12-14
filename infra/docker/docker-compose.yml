@@ -1221,8 +1221,9 @@ services:
   # the daemon's listeners and to Bifrost (host.docker.internal on Docker
   # Desktop). So the runner filters its servers' egress (services/mcp_runner/
   # egress.py): loopback (DNS) and public addresses only, plus what
-  # MCP_RUNNER_EGRESS_ALLOW names, and the proxy and AWS credential endpoint set
-  # below. It refuses to start when it cannot apply the rules.
+  # MCP_RUNNER_EGRESS_ALLOW names, and the proxy set below; the AWS credential
+  # endpoint set below only from the Security Lake server's uids, on its port.
+  # It refuses to start when it cannot apply the rules.
   mcp-runner:
     logging: *logging
     # Built by mcp-runner-token; never pulled (see backend).
