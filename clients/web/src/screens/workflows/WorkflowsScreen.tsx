@@ -1995,8 +1995,10 @@ function RunBar({ d, hunt, trace, onSteered }: { d: WfRunDetail; hunt: HuntView 
         <span className="flex-1" />
         <div className="meta">
           {hunt && <span>Turn <b>{hunt.iteration}</b>{budgets && ` of ${budgets.max_iterations}`}</span>}
-          <span><b><Cost usd={cost} /></b>{typeof cost === 'number' && ceiling !== undefined && ` of $${ceiling.toFixed(2)}${fmtOver(cost, ceiling)}`}</span>
-          {spent !== null && (
+          {hunt?.unbilled === true ? <span className="text-tx-3">not billed</span> : (
+            <span><b><Cost usd={cost} /></b>{typeof cost === 'number' && ceiling !== undefined && ` of $${ceiling.toFixed(2)}${fmtOver(cost, ceiling)}`}</span>
+          )}
+          {spent !== null && hunt?.unbilled !== true && (
             <div className="budget-track" title={over ? `Over the cost ceiling${over}` : `${spent.toFixed(0)}% of the cost ceiling`}>
               <div className="budget-fill" style={{ width: `${spent}%`, ...(over && { background: 'var(--poor)' }) }} />
             </div>
