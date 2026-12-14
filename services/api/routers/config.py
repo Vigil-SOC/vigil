@@ -858,16 +858,26 @@ def build_setup_steps(
     else:
         model_line = "Agents use more than one model"
     integrations_href = "/settings?section=integrations"
-    # None keeps the old "a row exists" check: the desktop app does not judge sources.
+    # The tick is sources_settled on the web stack, so the detail says what it measured.
     if tools_done is None:
+        # Desktop app: it does not judge sources, so done is "a row exists".
         tools_done = connected >= 1
+        # saved configs, not Settings' Connected (which also counts tool servers and LogLM): say so
+        tools_line = (
+            f"{connected} of {descriptor_count} integrations "
+            f"{'has' if connected == 1 else 'have'} saved settings"
+        )
+    elif tools_done:
+        tools_line = (
+            "An alert source is on, and every switched-on source healthy and collecting"
+        )
+    else:
+        tools_line = "Needs an alert source on, and every switched-on source healthy and collecting"
     steps = [
         _step(
             "connect_tools",
-            "Connect more tools",
-            # saved configs, not Settings' Connected (which also counts tool servers and LogLM): say so
-            f"{connected} of {descriptor_count} integrations "
-            f"{'has' if connected == 1 else 'have'} saved settings",
+            "Connect your sources",
+            tools_line,
             tools_done,
             integrations_href,
         ),
