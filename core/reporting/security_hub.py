@@ -141,18 +141,14 @@ def _failed(reason: str, stamp: str) -> list[dict[str, Any]]:
 def _unavailable(exc: Exception) -> str:
     """Our words for a read that failed. Only the exception type and error code
     are looked at, and only the type is logged."""
-    from botocore.exceptions import (
-        ConnectionClosedError,
-        ConnectionError as AwsConnectionError,
-        NoCredentialsError,
-        PartialCredentialsError,
-        ReadTimeoutError,
-    )
+    from botocore import exceptions as aws
 
     logger.error("day1 security hub read %s", type(exc).__name__)
-    if isinstance(exc, (NoCredentialsError, PartialCredentialsError)):
+    if isinstance(exc, (aws.NoCredentialsError, aws.PartialCredentialsError)):
         return _NO_KEYS
-    if isinstance(exc, (AwsConnectionError, ConnectionClosedError, ReadTimeoutError)):
+    if isinstance(
+        exc, (aws.ConnectionError, aws.ConnectionClosedError, aws.ReadTimeoutError)
+    ):
         return _UNREACHABLE
     return _COULD_NOT
 
