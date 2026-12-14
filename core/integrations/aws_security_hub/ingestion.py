@@ -157,24 +157,15 @@ class AWSSecurityHubIngestion(SIEMIngestionService):
             resources = alert.get("Resources", [])
             resource_ids = [r.get("Id", "") for r in resources]
 
-            # Extract network info
-            network = alert.get("Network", {})
-            entities = {
-                "ip_addresses": [],
-                "domains": [],
-                "usernames": [],
-                "hostnames": resource_ids,
-                "file_hashes": [],
-            }
-
-            if network.get("SourceIpV4"):
-                entities["ip_addresses"].append(network["SourceIpV4"])
-            if network.get("DestinationIpV4"):
-                entities["ip_addresses"].append(network["DestinationIpV4"])
-            if network.get("SourceDomain"):
-                entities["domains"].append(network["SourceDomain"])
-            if network.get("DestinationDomain"):
-                entities["domains"].append(network["DestinationDomain"])
+            # Resource ARNs as Entity Keys, exactly as spelled; any other
+            # resource ID stays only in raw_data (source_evidence).
+            arns = list(
+                dict.fromkeys(
+                    i
+                    for i in resource_ids
+                    if isinstance(i, str) and i.startswith("arn:")
+                )
+            )
 
             # Extract MITRE ATT&CK info
             threat_intel = alert.get("ThreatIntelIndicators", [])
@@ -208,7 +199,7 @@ class AWSSecurityHubIngestion(SIEMIngestionService):
                     "workflow_state": alert.get("WorkflowState"),
                     "record_state": alert.get("RecordState"),
                 },
-                "entities": entities,
+                "entity_context": {"arns": arns},
                 "mitre_attack": {
                     "tactics": tactics,
                     "techniques": techniques,
