@@ -1572,7 +1572,7 @@ def set_integrations_config(
     sanitized_integrations: dict = {}
     not_stored: list[str] = []
     kev_changed: list[str] = []
-    identity_changed = False
+    identity_changed: list[str] = []
     from core.reporting import identity_counts, kev_hosts
 
     for integration_id, raw_config in config.integrations.items():
@@ -1613,14 +1613,16 @@ def set_integrations_config(
                 or (before.get("config") or {}) != non_secrets
             ):
                 kev_changed.append(integration_id)
-        if integration_id == identity_counts.SOURCE[identity_counts.ENTRA] and enabled:
-            # Same rule as above: a changed save of Entra starts an identity refresh (#6168).
-            before = config_service.get_integration_config(integration_id) or {}
-            identity_changed = bool(
-                credential_changed
-                or not before.get("enabled")
-                or (before.get("config") or {}) != non_secrets
-            )
+        for provider, source in identity_counts.SOURCE.items():
+            if integration_id == source and enabled:
+                # Same rule as above: a changed save of Entra or Okta starts that provider's identity refresh (#6168, #6169).
+                before = config_service.get_integration_config(integration_id) or {}
+                if (
+                    credential_changed
+                    or not before.get("enabled")
+                    or (before.get("config") or {}) != non_secrets
+                ):
+                    identity_changed.append(provider)
         success = config_service.set_integration_config(
             integration_id=integration_id,
             config=non_secrets,
@@ -1664,7 +1666,7 @@ def set_integrations_config(
             logger.exception("KEV refresh could not be requested")
     if identity_changed:
         try:
-            identity_counts.request([identity_counts.ENTRA])  # only with the module on
+            identity_counts.request(identity_changed)  # only with the module on
         except Exception:  # noqa: BLE001 - the daily pass reads it anyway
             logger.exception("Identity refresh could not be requested")
 

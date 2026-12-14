@@ -233,11 +233,11 @@ const SECURITY_HUB_TIP = {
 
 const IDENTITY_TIP = {
   source:
-    "Entra's role assignments (active and PIM-eligible, groups expanded), its MFA registration report and each user's last successful sign-in, read daily with the credential already saved",
+    "Entra's role assignments (active and PIM-eligible, groups expanded), its MFA registration report and each user's last successful sign-in, and Okta's admin roles (direct and through a group), each admin's factors and each user's last login, read daily with the credentials already saved",
   calculation:
-    'Fails when an enabled member admin has no MFA method registered. Not checked when an admin has no registration record yet. Needs a person when an enabled account has not signed in within the period the selection cites for dormant accounts, or, with no sign-in at all, was created before it. Members and guests are counted apart.',
+    'Fails when an enabled member admin has no MFA method (Okta: no active factor other than a security question or email) registered. Not checked when an admin has no registration record yet. Needs a person when an enabled account has not signed in within the period the selection cites for dormant accounts, or, with no sign-in at all (Okta: an empty last login, read as never), was created before it. Members and guests are counted apart.',
   limit:
-    'Hidden without integrations.read. Counts only: no person is named. Registered is not enforced. Federated admins register MFA elsewhere; partner admins and Directory Synchronization Accounts are not counted; phishing-resistant methods are not counted apart; break-glass accounts count like any other admin. Enabled shared or resource mailboxes, service users and on-premises-only users count as stale accounts. A read that stopped part way is not checked, never a partial count. Unverified until run against a real Entra tenant.',
+    'Hidden without integrations.read. Counts only: no person is named. Registered is not enforced. Federated admins register MFA elsewhere; partner admins and Directory Synchronization Accounts are not counted; phishing-resistant methods and factors are not counted apart; government Okta environments are unverified; break-glass accounts count like any other admin. Enabled shared or resource mailboxes, service users and on-premises-only users count as stale accounts. A read that stopped part way is not checked, never a partial count. A token that cannot read Okta admin roles gives not checked on the admin count. Unverified until run against a real Entra tenant or Okta org.',
 }
 
 const KEV_TIP = {

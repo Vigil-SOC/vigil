@@ -2,16 +2,17 @@
 
 One ``system_config`` row (``KEY``) holds a provider's last complete counts,
 how many accounts the read covered, when, and the last failure, under the
-provider's key (``entra``; Okta's reader joins it beside). Counts only: no
+provider's key (``entra``, ``okta``). Counts only: no
 user, ID, name or address is stored, logged, or put in a reason. A count older
 than 7 days reads "not checked". The report build reads this state and never
 calls a provider. While the module is switched off nothing is read or served.
 
 The refresh runs in the KEV task (services/api/kev.py) daily, and on a trigger:
-the module being switched on, a save of the Entra integration, and a change of
-the selection (the stale period follows it). A pass in its own thread never
-makes a request wait. A second pass finds ``LOCK`` taken and returns; a request
-that arrived during a pass is run when that pass ends.
+the module being switched on, a save of an Entra or Okta integration, and a
+change of the selection (the stale period follows it). Each provider's pass runs
+in its own thread under its own lock, so one never waits on the other or makes
+a request wait. A second pass of a provider finds its lock taken and returns; a
+request that arrived during a pass is run when that pass ends.
 """
 
 from __future__ import annotations
@@ -27,7 +28,9 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from core.integrations import health
+from core.integrations._base.identity_result import NotRead
 from core.integrations.azure_ad import identity as entra
+from core.integrations.okta import identity as okta
 from core.reporting.checks import IDENTITY, resolve, scope_label, spec_for
 from core.reporting.enablement import disabled_module_ids
 from core.reporting.kev_hosts import _at, _now, _time, _z
@@ -38,33 +41,48 @@ from core.storage.unit_of_work import unit_of_work
 logger = logging.getLogger(__name__)
 
 KEY = "identity.providers"
-# Advisory lock for a pass. Distinct from the KEV ones (5914, 59141, 59151).
+# Advisory lock for a provider's pass, LOCK + its index in SOURCE. Distinct from the KEV ones (5914, 59141, 59151).
 LOCK = 61680
 KEEP = timedelta(days=7)
 DAILY = timedelta(days=1)
 ENTRA = "entra"
-SOURCE = {ENTRA: "azure-ad"}
-LABEL = {ENTRA: "Entra"}
-_UNVERIFIED = {ENTRA: entra.UNVERIFIED}
+OKTA = "okta"
+SOURCE = {ENTRA: "azure-ad", OKTA: "okta"}
+LABEL = {ENTRA: "Entra", OKTA: "Okta"}
+_UNVERIFIED = {ENTRA: entra.UNVERIFIED, OKTA: okta.UNVERIFIED}
+_READERS = {ENTRA: entra, OKTA: okta}
 
 PASS = "pass"
 FAIL = "fail"
 NOT_CHECKED = "not_checked"
 NEEDS_A_PERSON = "needs_a_person"
 _SETUP_ID = "identity.setup"
-NO_PROVIDER = "not checked: no identity provider set up; set up Entra"
+NO_PROVIDER = "not checked: no identity provider set up; set up Entra or Okta"
 _UNREAD = "not checked: could not read which identity provider is set up"
 # What the counts leave out, stated beside them.
-_ADMIN_LIMITS = (
-    "Registered means a method is on file, not that Entra enforces it. Federated "
-    "admins register MFA elsewhere, partner admins and Directory Synchronization "
-    "Accounts are not counted, phishing-resistant methods are not told apart from other methods, "
-    "and break-glass accounts count like any other admin."
-)
-_STALE_LIMITS = (
-    "Enabled shared or resource mailboxes, service users and on-premises-only users "
-    "all count."
-)
+_ADMIN_LIMITS = {
+    ENTRA: (
+        "Registered means a method is on file, not that Entra enforces it. Federated "
+        "admins register MFA elsewhere, partner admins and Directory Synchronization "
+        "Accounts are not counted, phishing-resistant methods are not told apart from other methods, "
+        "and break-glass accounts count like any other admin."
+    ),
+    OKTA: (
+        "Registered means an active factor other than a security question or email is on "
+        "file, not that Okta enforces it. Every admin role, standard or custom, counts, "
+        "held directly or through a group, and so does the user who owns Vigil's own API token. "
+        "Phishing-resistant factors are not told apart from other factors, "
+        "and Okta's government environments are unverified."
+    ),
+}
+_STALE_LIMITS = {
+    ENTRA: "Enabled shared or resource mailboxes, service users and on-premises-only users all count.",
+    OKTA: (
+        "Enabled means ACTIVE, PASSWORD_EXPIRED, LOCKED_OUT or RECOVERY. An empty "
+        "last login is read as never, and counts once the account is older than the "
+        "period. Service users all count."
+    ),
+}
 
 
 # --- state ------------------------------------------------------------------
@@ -130,103 +148,105 @@ def _due(state: dict, now: datetime, interval: timedelta) -> bool:
 
 
 @contextmanager
-def _try_lock() -> Iterator[bool]:
-    """``LOCK`` at session level, outside a transaction (a pass runs up to an
+def _try_lock(provider: str) -> Iterator[bool]:
+    """The provider's lock at session level, outside a transaction (a pass runs up to an
     hour, past the idle-in-transaction timeout); False when another pass holds it."""
+    key = LOCK + list(SOURCE).index(provider)
     engine = get_db_manager().engine
     if engine is None:
         raise RuntimeError("Database not initialized")
     with engine.connect() as conn:
-        got = conn.execute(
-            text("SELECT pg_try_advisory_lock(:k)"), {"k": LOCK}
-        ).scalar()
+        got = conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": key}).scalar()
         conn.commit()
         try:
             yield bool(got)
         finally:
             if got:
-                conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": LOCK})
+                conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": key})
                 conn.commit()
 
 
-def _off() -> bool:
-    """The module, or Entra, switched off: a pass in progress stops reading and stores nothing."""
-    return IDENTITY.id in disabled_module_ids() or not _on(ENTRA)
+def _off(provider: str) -> bool:
+    """The module, or the provider, switched off: a pass in progress stops reading and stores nothing."""
+    return IDENTITY.id in disabled_module_ids() or not _on(provider)
 
 
-def refresh(interval: timedelta = DAILY) -> None:
-    """Passes under ``LOCK`` while a provider is due; with the lock taken, nothing."""
+def refresh(provider: str, interval: timedelta = DAILY) -> None:
+    """Passes under the provider's lock while it is due; with the lock taken, nothing."""
     while True:
-        with _try_lock() as got:
+        with _try_lock(provider) as got:
             if not got:
                 return
             # A request made during a pass is run when it ends.
-            while IDENTITY.id not in disabled_module_ids() and _pass(interval):
+            while IDENTITY.id not in disabled_module_ids() and _pass(
+                provider, interval
+            ):
                 pass
         # A request that found the lock taken just as it was released is not lost.
-        if IDENTITY.id in disabled_module_ids() or not _pending(interval):
+        if IDENTITY.id in disabled_module_ids() or not _pending(provider, interval):
             return
 
 
-def _pending(interval: timedelta) -> bool:
+def _pending(provider: str, interval: timedelta) -> bool:
     with unit_of_work() as session:
-        state = states(session).get(ENTRA, {})
+        state = states(session).get(provider, {})
         now = datetime.fromisoformat(_now(session))
-    return _on(ENTRA) and _due(state, now, interval)
+    return _on(provider) and _due(state, now, interval)
 
 
-def _pass(interval: timedelta) -> bool:
-    """One read of each set-up provider that is due. True when any was read."""
-    ran = False
-    if _on(ENTRA):
-        ran = _refresh_entra(interval)
-    return ran
-
-
-def _refresh_entra(interval: timedelta) -> bool:
+def _pass(provider: str, interval: timedelta) -> bool:
+    """One read of the provider if it is switched on and due. True when it was read."""
+    if not _on(provider):
+        return False
+    reader = _READERS[provider]
     with unit_of_work() as session:
         now = _now(session)
         if not _due(
-            states(session).get(ENTRA, {}), datetime.fromisoformat(now), interval
+            states(session).get(provider, {}), datetime.fromisoformat(now), interval
         ):
             return False
-        _patch(session, ENTRA, {"started_at": now})
+        _patch(session, provider, {"started_at": now})
+    stop = lambda: _off(provider)  # noqa: E731
     _store(
-        ENTRA,
+        provider,
         "admins",
-        _guard("admins", entra.read_admins),
+        _guard(provider, "admins", lambda: reader.read_admins(stop=stop)),
         ("read", "unregistered", "no_record", "guests", "eligible_unread"),
     )
-    if _off():
+    if _off(provider):
         return True
     days = period_days()
     if days is None:
-        found: Any = entra.NotRead("the selection could not be read")
+        found: Any = NotRead("the selection could not be read")
     else:
-        found = _guard("stale", lambda: entra.read_stale(days, stop=_off))
+        found = _guard(provider, "stale", lambda: reader.read_stale(days, stop=stop))
     _store(
-        ENTRA, "stale", found, ("members", "guests", "read", "total"), period_days=days
+        provider,
+        "stale",
+        found,
+        ("members", "guests", "read", "total"),
+        period_days=days,
     )
     return True
 
 
-def _guard(what: str, read):
+def _guard(provider: str, what: str, read):
     try:
         return read()
     except Exception as exc:  # noqa: BLE001 - not checked; the next pass tries again
         # The type only: a message can carry a URL with a user's ID in it.
-        logger.error("Entra %s read failed: %s", what, type(exc).__name__)
-        return entra.NotRead("Entra could not be read")
+        logger.error("%s %s read failed: %s", LABEL[provider], what, type(exc).__name__)
+        return NotRead(f"{LABEL[provider]} could not be read")
 
 
 def _store(provider: str, part: str, found, fields: tuple[str, ...], **extra) -> None:
     """A complete read replaces the part's counts; a failed one leaves them."""
-    if _off():
+    if _off(provider):
         return  # switched off while it read: nothing is stored
     try:
         with unit_of_work() as session:
             now = _now(session)
-            if isinstance(found, entra.NotRead):
+            if isinstance(found, NotRead):
                 _patch(
                     session,
                     provider,
@@ -244,7 +264,7 @@ def _store(provider: str, part: str, found, fields: tuple[str, ...], **extra) ->
             "Identity %s of %s not stored: %s", part, provider, type(exc).__name__
         )
         return
-    if isinstance(found, entra.NotRead):
+    if isinstance(found, NotRead):
         logger.warning(
             "Identity %s of %s not checked: %s", part, provider, found.reason
         )
@@ -268,15 +288,21 @@ def request(providers: Optional[list[str]] = None) -> None:
 
 
 def start(interval: timedelta = DAILY) -> None:
-    """A pass in its own thread; the caller (a request, the daily task) never waits."""
+    """Each provider's pass in its own thread; the caller (a request, the daily task) never waits."""
 
-    def run() -> None:
+    def run(provider: str) -> None:
         try:
-            refresh(interval)
+            refresh(provider, interval)
         except Exception as exc:  # noqa: BLE001 - the daily pass tries again
             logger.error("Identity refresh pass failed: %s", type(exc).__name__)
 
-    threading.Thread(target=run, name="identity-refresh", daemon=True).start()
+    for provider in SOURCE:
+        threading.Thread(
+            target=run,
+            args=(provider,),
+            name=f"identity-refresh-{provider}",
+            daemon=True,
+        ).start()
 
 
 # --- the report module ----------------------------------------------------------
@@ -338,7 +364,7 @@ def admins_check(provider: str, state: dict, now: datetime) -> dict[str, Any]:
     value = spec_for(check_id).values[0]
     unverified = _UNVERIFIED[provider]
     counts, why = _part(state, "admins", now)
-    notes = _notes(provider, _ADMIN_LIMITS)
+    notes = _notes(provider, _ADMIN_LIMITS[provider])
     if counts is None:
         return _cited(
             _check(
@@ -394,7 +420,7 @@ def stale_check(
     check_id = f"identity.{provider}.stale"
     unverified = _UNVERIFIED[provider]
     counts, why = _part(state, "stale", now)
-    notes = _notes(provider, _STALE_LIMITS)
+    notes = _notes(provider, _STALE_LIMITS[provider])
     if days is None:
         why, counts = "not checked: the selection could not be read", None
     elif counts is not None and counts.get("period_days") != days:

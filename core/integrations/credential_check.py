@@ -1013,20 +1013,31 @@ async def _mcp_read(integration_id: str) -> Check:
     return True, f"{call.label} accepted the call"
 
 
-async def _entra_identity(integration_id: str, left: float) -> str:
-    """Optional line on Entra's Test (#6168): one registration row and one user with
-    sign-in activity, never a pass. Only with the identity module on (else no line); never a failure.
-    """
-    from core.integrations.azure_ad.descriptor import AZURE_AD
-    from core.integrations.azure_ad.identity import probe
+# Integrations whose Test adds an optional identity line (#6168, #6169).
+_IDENTITY = ("azure-ad", "okta")
+
+
+async def _identity_line(kind: str, integration_id: str, left: float) -> str:
+    """Optional line on Entra's and Okta's Test: never a pass, never a failure. Only
+    with the identity module on (else no line)."""
     from core.reporting.checks import IDENTITY
     from core.reporting.enablement import disabled_module_ids
 
+    if kind == "azure-ad":
+        from core.integrations.azure_ad.descriptor import AZURE_AD as descriptor
+        from core.integrations.azure_ad.identity import probe
+
+        what = "MFA registration and sign-in activity"
+    else:
+        from core.integrations.okta.descriptor import OKTA as descriptor
+        from core.integrations.okta.identity import probe
+
+        what = "admin roles and last sign-in"
     if IDENTITY.id in disabled_module_ids():
         return ""
     if left < 2.0:
-        return "MFA registration and sign-in activity not checked: no time was left"
-    return await asyncio.to_thread(probe, resolve(AZURE_AD, integration_id), left)
+        return f"{what} not checked: no time was left"
+    return await asyncio.to_thread(probe, resolve(descriptor, integration_id), left)
 
 
 async def check_credentials(integration_id: str) -> Optional[Check]:
@@ -1046,10 +1057,10 @@ async def check_credentials(integration_id: str) -> Optional[Check]:
             )
         started = time.monotonic()
         outcome = await _mcp_read(integration_id)
-        if kind == "azure-ad" and isinstance(outcome, tuple) and outcome[0]:
+        if kind in _IDENTITY and isinstance(outcome, tuple) and outcome[0]:
             # What the whole Test has left, so the line can never turn a pass into a timeout.
             left = CHECK_TIMEOUT - 1.0 - (time.monotonic() - started)
-            line = await _entra_identity(integration_id, left)
+            line = await _identity_line(kind, integration_id, left)
             outcome = (True, f"{outcome[1]}; {line}" if line else outcome[1])
         return outcome
 
