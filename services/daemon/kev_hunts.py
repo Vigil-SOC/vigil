@@ -21,7 +21,6 @@ from typing import Any, Dict, List, Optional
 
 from core import kev
 from core.config import get_settings
-from core.memory.entity_keys import entity_key
 from core.reporting import kev_hosts
 from core.reporting.capped_recheck import (
     investigation_pricing,
@@ -32,6 +31,7 @@ from core.reporting.kev_hunts import (
     TRIGGER,
     due_cves,
     enabled_by,
+    host_key,
     kev_rows,
     per_day,
     record_pass,
@@ -97,6 +97,10 @@ def _offer() -> int:
     pairs = _ranked()
     if not pairs:
         raise _Stop(_why_no_pairs())
+    if bad := sorted({p["host"] for p in pairs if not host_key(p["host"])}):
+        logger.info(
+            "KEV hunt pass: hosts %s left out, not well-formed host names (#5668)", bad
+        )
     pricing = pricing_refusal()
     if pricing:
         raise _Stop(f"the threat hunt model is not usable: {pricing}")
@@ -202,7 +206,9 @@ def _queue(cve: str, hosts: Dict[str, List[str]], case_id: Optional[str]) -> int
         f"{cve} was exploited on these hosts. Search each SIEM back through its "
         "retention and name, per source, the dates and hosts you covered."
     )
-    keys = [entity_key("host", h) for h in hosts]
+    # The claim's subjects and the document name the same hosts.
+    hosts = {h: s for h, s in hosts.items() if host_key(h)}
+    keys = [host_key(h) for h in hosts]
     payload: Dict[str, Any] = {
         "workflow_id": SCHEDULED_WORKFLOW,
         "trigger_type": TRIGGER,

@@ -15,7 +15,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 from sqlalchemy import select, text
 
 from core.detections.inventory.catalog import cve_covered
-from core.memory.entity_keys import entity_key
+from core.memory.entity_keys import entity_key, well_formed
 from core.memory.hunt_coverage import RETRY, due_at
 from core.storage.config_service import get_config_service
 from core.storage.models import (
@@ -174,6 +174,12 @@ class Due(NamedTuple):
     cases: Dict[str, str]
 
 
+def host_key(host: str) -> str:
+    """The host's Entity Key, or "" when it names no usable host. A stored "-" or
+    "null" would be refused by the hunt's claim reader and fail the run (#5668)."""
+    return entity_key("host", host) if well_formed("host", host) else ""
+
+
 def _context(session, rows: List[Row]):
     """What ``hold`` reads: the launched hunts and their Cases, the hunts' coverage
     entries, and the newest KEV row naming each (CVE, host key)."""
@@ -200,7 +206,7 @@ def due_cves(session, pairs: List[Dict[str, str]], rows: List[Row], now) -> Due:
             continue
         due: Dict[str, List[str]] = {}
         for pair in group:
-            key = entity_key("host", pair["host"])
+            key = host_key(pair["host"])
             if key and not hold(cve, key, newest, invs, cases, coverage, now):
                 due.setdefault(pair["host"], []).append(pair["source"])
         if due:
@@ -226,7 +232,7 @@ def hunt_states(
     invs, cases, coverage, newest = _context(session, kev_rows(session))
     out: Dict[Tuple[str, str], Optional[str]] = {}
     for cve, host in pairs:
-        key = entity_key("host", host)
+        key = host_key(host)
         out[cve, host] = (
             Held(RULE_NAMES, "not hunted: an active rule names this CVE")
             if named(cve)
@@ -250,7 +256,7 @@ def results(
 
     found: Dict[Tuple[str, str], Tuple[str, str]] = {}
     for cve, host in pairs:
-        key = entity_key("host", host)
+        key = host_key(host)
         row = newest.get((cve, key)) if key else None
         if row is None or row.state != "launched" or not row.investigation_id:
             continue
