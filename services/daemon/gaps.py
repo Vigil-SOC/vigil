@@ -100,6 +100,13 @@ def _try_lock() -> Iterator[bool]:
                 conn.commit()
 
 
+def gaps_run_off() -> bool:
+    """The gaps run is switched off: its workflow, or its agent."""
+    return (
+        not is_enabled(DETECTION_GAPS_WORKFLOW) or _GAPS_AGENT in disabled_agent_ids()
+    )
+
+
 async def start_gaps_run(person: Optional[Dict[str, str]] = None) -> GapsRunOutcome:
     """Queue a mitre_analyst run on the gaps identify_gaps lists over the last
     WINDOW_DAYS, counting only evidence no earlier run raised, at or above the
@@ -125,7 +132,7 @@ async def start_gaps_run(person: Optional[Dict[str, str]] = None) -> GapsRunOutc
     orchestrator's ``_person``); with one the row is ``trigger_type`` "manual", so
     the daily clock doesn't count it. None is the daily tick.
     """
-    if not is_enabled(DETECTION_GAPS_WORKFLOW) or _GAPS_AGENT in disabled_agent_ids():
+    if gaps_run_off():
         return GapsRunOutcome(REFUSED, WORKFLOW_OFF)
     with _try_lock() as got:
         if not got:

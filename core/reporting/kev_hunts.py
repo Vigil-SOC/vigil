@@ -116,6 +116,17 @@ _LIVE = (*IN_FLIGHT_INVESTIGATION_STATUSES, "paused")
 _ENDED = ("failed", "cancelled")
 
 
+def daemon_wait(state: Optional[str]) -> Optional[str]:
+    """Why nothing is hunted or drafted while the background service isn't running, from
+    ``ProcessHealth``'s daemon state. None: it is running, or no state was read (no claim).
+    An unread state is not called off."""
+    return {
+        "not_running": "background service off",
+        "unhealthy": "background service not serving",
+        "unknown": "could not read the background service",
+    }.get(state or "")
+
+
 class Held(str):
     """A hold in the pass's words, with its ``reason``: the same few words whatever the
     date or status in the text, so a count can group by it (the report's frozen totals).
