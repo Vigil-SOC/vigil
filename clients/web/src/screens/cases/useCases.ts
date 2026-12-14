@@ -183,13 +183,13 @@ export function useCases(filters: CaseFilters, teamIds: string[] | null) {
 
   useEffect(() => {
     if (teamIds === null) return
-    let cancelled = false
+    const controller = new AbortController()
     setPhase('loading')
     setError(null)
     casesApi
-      .getAll(toParams(filters, teamIds))
+      .getAll(toParams(filters, teamIds), controller.signal)
       .then((res) => {
-        if (cancelled) return
+        if (controller.signal.aborted) return
         const data = res.data as typeof res.data & {
           strip?: CaseStrip
           total?: number
@@ -203,13 +203,11 @@ export function useCases(filters: CaseFilters, teamIds: string[] | null) {
         setPhase('ready')
       })
       .catch((e) => {
-        if (cancelled) return
+        if (controller.signal.aborted) return
         setError((e as { message?: string })?.message || 'Failed to load cases')
         setPhase('error')
       })
-    return () => {
-      cancelled = true
-    }
+    return () => controller.abort()
   }, [filters, teamIds, reloadKey])
 
   return { rows, total, hidden, strip, phase, error, reload }

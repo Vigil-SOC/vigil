@@ -650,7 +650,7 @@ export async function fetchRefs(kind: RefKind, word: string, signal: AbortSignal
   }
   // Nothing typed yet: the first few the Cases list or the alert feed shows.
   if (kind === 'case') {
-    const { data } = await casesApi.getAll({ limit: 5 })
+    const { data } = await casesApi.getAll({ limit: 5 }, signal)
     return { exact: null, hits: (data.cases ?? []).map((c) => ({ id: c.case_id, title: c.title, priority: c.priority })) }
   }
   const { data } = await findingsApi.getAll({ limit: 5 }, signal)

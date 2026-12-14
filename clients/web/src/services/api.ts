@@ -386,9 +386,10 @@ export const casesApi = {
     team?: string[]
     limit?: number
     offset?: number
-  }) =>
+  }, signal?: AbortSignal) =>
     api.get<Schema<'CaseListResponse'>>('/cases', {
       params,
+      signal,
       paramsSerializer: { indexes: null },
     }),
 
