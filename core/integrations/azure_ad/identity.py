@@ -18,14 +18,19 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Optional
 
 import httpx
 
 from core.integrations._base.aad_token import TokenError, fetch_client_credentials_token
 from core.integrations._base.config import missing, resolve
+from core.integrations._base.identity_result import (
+    Admins,
+    NotRead,
+    Stale,
+    cutoff,
+    parse,
+)
 from core.integrations.azure_ad.descriptor import AZURE_AD
 from core.integrations.kev_rows import retry_after
 
@@ -62,32 +67,6 @@ SIGN_IN = (
 )
 UNREACHABLE = "Entra could not be reached"
 SWITCHED_OFF = "the module or the Entra integration was switched off"
-
-
-@dataclass
-class NotRead:
-    reason: str
-
-
-@dataclass
-class Admins:
-    """Enabled admins read, by what their MFA registration says. Counts only."""
-
-    read: int  # enabled member admins with a registration record or not
-    unregistered: int  # members with no MFA method registered
-    no_record: int  # members with no registration record yet
-    guests: int  # enabled guest admins, counted apart
-    eligible_unread: bool  # PIM-eligible assignments could not be read
-
-
-@dataclass
-class Stale:
-    """Enabled accounts past the period, members and guests apart."""
-
-    members: int
-    guests: int
-    read: int
-    total: Optional[int]
 
 
 class _Stop(Exception):
@@ -327,17 +306,6 @@ def _count_admins(
     return Admins(read, unregistered, no_record, guests, eligible_unread)
 
 
-def _cutoff(days: int) -> datetime:
-    return datetime.now(timezone.utc) - timedelta(days=days)
-
-
-def _parse(stamp: Any) -> Optional[datetime]:
-    try:
-        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-
-
 def _total(client: _Client) -> Optional[int]:
     """Users in the tenant, for "read N of M"; None when Graph refuses the count."""
     try:
@@ -362,7 +330,7 @@ def read_stale(days: int, timeout: float = _CALL_S, stop=None) -> Stale | NotRea
         client = _Client(config, timeout)
         total = _total(client)
         deadline = time.monotonic() + BUDGET_S
-        cutoff = _cutoff(days)
+        past = cutoff(days)
         members = guests = 0
         url: Optional[str] = "/users"
         params: Optional[dict] = {
@@ -387,13 +355,13 @@ def read_stale(days: int, timeout: float = _CALL_S, stop=None) -> Stale | NotRea
                 read += 1
                 if not user.get("accountEnabled"):
                     continue
-                last = _parse(
+                last = parse(
                     (user.get("signInActivity") or {}).get(
                         "lastSuccessfulSignInDateTime"
                     )
                     or user.get("createdDateTime")
                 )
-                if last is not None and last < cutoff:
+                if last is not None and last < past:
                     if str(user.get("userType") or "").lower() == "guest":
                         guests += 1
                     else:

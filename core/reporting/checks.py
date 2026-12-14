@@ -970,7 +970,7 @@ CHECKS: tuple[ReportCheck, ...] = (
         "identity.setup",
         IDENTITY.id,
         IDENTITY.permission,
-        "An identity provider is set up: Entra. With none, not checked.",
+        "An identity provider is set up: Entra or Okta. With none, not checked.",
     ),
     ReportCheck(
         "identity.entra.admins_mfa",
@@ -996,6 +996,31 @@ CHECKS: tuple[ReportCheck, ...] = (
         IDENTITY.id,
         IDENTITY.permission,
         "Enabled Entra accounts with no successful sign-in (or, with none ever, created) within the period settings.dormancy cites for the selection. Members and guests are counted apart. Needs a person when any; pass when none. A read that stopped or is over 7 days old is not checked, never a partial count.",
+    ),
+    ReportCheck(
+        "identity.okta.admins_mfa",
+        IDENTITY.id,
+        IDENTITY.permission,
+        "Enabled Okta admins (every admin role, standard or custom, held directly or through a group) with no active MFA factor registered other than a security question or email, read from each admin's factors. Fail when any; pass when each admin read has one. A token that can't read admin roles, a read that stopped part way, or one over 7 days old is not checked. Registered, not enforced.",
+        (
+            _cited(
+                _EVERY,
+                direction="level",
+                bound="privileged",
+                above="everyone",
+                cited_value=_PRIVILEGED,
+                source_id="CIS Controls v8.1",
+                clause="Safeguard 6.5",
+                link=_CIS_6,
+                date_checked="2026-11-19",
+            ),
+        ),
+    ),
+    ReportCheck(
+        "identity.okta.stale",
+        IDENTITY.id,
+        IDENTITY.permission,
+        "Enabled Okta accounts (ACTIVE, PASSWORD_EXPIRED, LOCKED_OUT, RECOVERY) with no last login (an empty one is read as never, then the account's creation) within the period settings.dormancy cites for the selection. Needs a person when any; pass when none. A read that stopped or is over 7 days old is not checked, never a partial count.",
     ),
     ReportCheck(
         "site.crown_jewel_seen",
