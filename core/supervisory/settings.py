@@ -40,7 +40,6 @@ _CEILING_UNREAD = CEILING_UNREAD
 STOPPED = "Autonomy is stopped: Vigil can only tighten it until it resumes"
 _STOPPED = STOPPED
 _MANAGED = "Managed by INTENT.md: Vigil can only tighten it"
-_RESTART = "Saved at once; the daemon reads it when it starts"
 ACT_LOCKED = "The environment forces it off"
 _ACT_LOCKED = ACT_LOCKED
 _MODEL = "Changed in AI model settings, which needs platform.write"
@@ -59,14 +58,13 @@ _WRITABLE = {
 }
 
 # Orchestrator settings outside INTENT.md: (key, attribute, env setting, note).
-# The daemon reads the concurrency cap live, so it has no note, like the
-# writable intent rows; the iteration limit is read only at startup.
+# The daemon reads both live, so they have no note, like the writable intent rows.
 _ORCHESTRATOR_LIMITS = (
     (
         "investigate.max_iterations_per_agent",
         "max_iterations_per_agent",
         "orchestrator_max_iterations",
-        _RESTART,
+        None,
     ),
     (
         "investigate.max_concurrent_agents",
