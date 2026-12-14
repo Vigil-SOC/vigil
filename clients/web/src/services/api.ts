@@ -209,8 +209,8 @@ export const findingsApi = {
   
   getById: (id: string, signal?: AbortSignal) => api.get(`/findings/${id}`, { signal }),
   
-  getSummary: (params?: { exclusions?: ExclusionView }) =>
-    api.get('/findings/stats/summary', { params }),
+  getSummary: (params?: { exclusions?: ExclusionView }, signal?: AbortSignal) =>
+    api.get('/findings/stats/summary', { params, signal }),
   
   deleteAll: () => api.delete('/findings/all'),
 
@@ -425,7 +425,7 @@ export const casesApi = {
 
   deleteAll: () => api.delete<Schema<'CasePurgeResponse'>>('/cases/all'),
 
-  getSummary: () => api.get<Schema<'CaseSummaryResponse'>>('/cases/stats/summary'),
+  getSummary: (signal?: AbortSignal) => api.get<Schema<'CaseSummaryResponse'>>('/cases/stats/summary', { signal }),
 
   getComments: (id: string) =>
     api.get<Schema<'CaseCommentsResponse'>>(`/cases/${id}/comments`),
