@@ -706,10 +706,11 @@ function computeLayout(events: TimelineEvent[], zoom: number, containerW: number
   return { min, max, pxPerDay, innerW, plotH, bars, ticks, grids, months }
 }
 
+type TimelineRange = { days: 1 | 7; asOf: number } | { from: string; to: string }
+
 function TimelineTab() {
   const [filter, setFilter] = useState<'all' | 'finding'>('all')
-  const [dateFrom, setDateFrom] = useState('')
-  const [dateTo, setDateTo] = useState('')
+  const [range, setRange] = useState<TimelineRange>({ from: '', to: '' })
   const [speed, setSpeed] = useState(1)
   const [zoom, setZoom] = useState(1)
   const [playing, setPlaying] = useState(false)
@@ -727,10 +728,13 @@ function TimelineTab() {
   const speedRef = useRef(1)
   const downRef = useRef(false)
 
-  const dateStart = calendarDayIso(dateFrom)
-  const dateEnd = calendarDayIso(dateTo, true)
+  const relative = 'days' in range
+  const dateFrom = relative ? '' : range.from
+  const dateTo = relative ? '' : range.to
+  const dateStart = relative ? new Date(range.asOf - range.days * DAY).toISOString() : calendarDayIso(dateFrom)
+  const dateEnd = relative ? new Date(range.asOf).toISOString() : calendarDayIso(dateTo, true)
   const validDateRange = !dateFrom || !dateTo || dateFrom <= dateTo
-  const hasDateFilter = Boolean(dateFrom || dateTo)
+  const hasDateFilter = relative || Boolean(dateFrom || dateTo)
   const { events: tlEvents, hasMore, phase: tlPhase, error: tlError, reload: reloadTimeline } = useTimeline(dateStart, dateEnd, validDateRange)
   const events = useMemo(() => tlEvents.filter((e) => filter === 'all' || e.kind === 'finding'), [tlEvents, filter])
   const eventCountLabel = `${events.length} event${events.length === 1 ? '' : 's'}`
@@ -841,19 +845,11 @@ function TimelineTab() {
     pause()
     engagedRef.current = false
   }
-  const changeDateFrom = (value: string) => {
+  const changeRange = (next: TimelineRange) => {
     resetTimelineState()
-    setDateFrom(value)
+    setRange(next)
   }
-  const changeDateTo = (value: string) => {
-    resetTimelineState()
-    setDateTo(value)
-  }
-  const clearDateRange = () => {
-    resetTimelineState()
-    setDateFrom('')
-    setDateTo('')
-  }
+  const clearDateRange = () => changeRange({ from: '', to: '' })
   const setZoomF = (f: number) => setZoom((z) => Math.max(1, Math.min(12, z * f)))
   const fit = () => {
     pause()
@@ -885,7 +881,16 @@ function TimelineTab() {
         </div>
         <span className="tl-count">{tlPhase === 'loading' ? 'Loading…' : tlPhase === 'error' ? 'Couldn’t load' : eventCountLabel}</span>
         <div className="tl-date-filter" role="group" aria-label="Timeline date range">
-          <span className="tl-date-filter-title">Date range</span>
+          <div className="tl-toggle">
+            {([1, 7] as const).map((days) => (
+              <button key={days} type="button" aria-pressed={relative && range.days === days}
+                className={relative && range.days === days ? 'active' : ''}
+                onClick={() => changeRange({ days, asOf: Date.now() })}>
+                {days === 1 ? 'Last 24h' : 'Last 7 days'}
+              </button>
+            ))}
+          </div>
+          <span className="tl-date-filter-title">Local dates</span>
           <label className="tl-date-field">
             <span>From</span>
             <input
@@ -894,7 +899,7 @@ function TimelineTab() {
               aria-invalid={!validDateRange}
               max={dateTo || undefined}
               value={dateFrom}
-              onChange={(e) => changeDateFrom(e.target.value)}
+              onChange={(e) => changeRange({ from: e.target.value, to: dateTo })}
             />
           </label>
           <label className="tl-date-field">
@@ -905,7 +910,7 @@ function TimelineTab() {
               aria-invalid={!validDateRange}
               min={dateFrom || undefined}
               value={dateTo}
-              onChange={(e) => changeDateTo(e.target.value)}
+              onChange={(e) => changeRange({ from: dateFrom, to: e.target.value })}
             />
           </label>
           {hasDateFilter && (
@@ -934,7 +939,10 @@ function TimelineTab() {
           Timeline shows the latest {tlEvents.length} events. The CSV includes only visible events. Narrow the date range to see earlier activity.
         </div>
       )}
-      <div className="tl-hint">Drag anywhere to scrub · click a bar to investigate · scroll to pan</div>
+      <div className="tl-hint">
+        {relative && <>Through {new Date(range.asOf).toLocaleString()} · Select the range again to refresh · </>}
+        Drag anywhere to scrub · click a bar to investigate · scroll to pan
+      </div>
       {tlPhase === 'error' && (
         <EmptyState error icon="alert" title="Couldn’t load the timeline" body={tlError} primary={{ label: 'Retry', onClick: () => { resetTimelineState(); reloadTimeline() }, icon: 'refresh' }} />
       )}
