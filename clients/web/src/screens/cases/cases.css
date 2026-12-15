@@ -2016,6 +2016,11 @@
 .case-page .blind-title b { font-weight: 650; margin-right: 4px; }
 .case-page .blind-count { font-family: var(--font-mono); font-size: 12px; color: var(--tx2); }
 .case-page .blind-head .chev { color: var(--tx3); }
+/* a narrow card: the count under the source and kind, so a long kind ("undetermined, counted as a possible gap") keeps its width */
+@container (max-width: 420px) {
+  .case-page .blind-head { grid-template-columns: 10px minmax(0, 1fr) 14px; row-gap: 2px; }
+  .case-page .blind-count { grid-column: 2; grid-row: 2; }
+}
 .case-page .blind-note {
   margin: -4px 12px 8px 32px;
   color: var(--tx2);

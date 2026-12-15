@@ -162,9 +162,8 @@ async def _note_skill_read(body: InvokeRequest) -> None:
 _ENVELOPE_ROWS = ("results", "rows", "events", "items", "data")
 
 
-# Whatever the ladder returned, as rows. A bare mapping is one row rather than no
-# rows, so a tool answering with a single object is not read as an empty result.
-# None never reaches here: a handler's "nothing" is no empty success (#6340).
+# Whatever the ladder returned, as rows (None is refused before this, #6340). A
+# bare mapping is one row, so a single object is not read as an empty result.
 def _rows(result: Any) -> List[Any]:
     if isinstance(result, list):
         return result

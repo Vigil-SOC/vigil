@@ -250,25 +250,22 @@ def _data():
     return get_database_data_service()
 
 
-# An ID Vigil issued (finding, case, approval, run, skill; #6340): not_found only once
-# the store has answered that it holds no such record. A store that could not be
-# reached is unavailable, never an empty answer. Demo mode is a store that answers.
+# An ID Vigil issued (#6340) is not_found only once the store answered it has none;
+# a store not reached is unavailable, never an empty answer. Demo mode answers.
 STORE_DOWN = "Vigil's database could not be reached"
 
 
+# The data service, or unavailable when it is not reading its database.
 def _reached() -> Any:
-    """The data service, or unavailable when it is not reading its database."""
     data = _data()
     if not data.is_demo_mode() and not data.is_using_database():
         raise MCPFailure("unavailable", STORE_DOWN)
     return data
 
 
+# A lost database connection as the unavailable it is; None for anything else,
+# a statement cancelled at its deadline included.
 def unreached(exc: BaseException) -> Optional[MCPFailure]:
-    """A database connection that failed, as the unavailable it is; None for anything else.
-
-    A statement cancelled at its deadline is not a lost connection, and stays as raised.
-    """
     from psycopg2.errors import QueryCanceled
 
     from core.storage.service import _is_connection_error
@@ -280,14 +277,14 @@ def unreached(exc: BaseException) -> Optional[MCPFailure]:
     return MCPFailure("unavailable", f"{STORE_DOWN} ({type(exc).__name__})")
 
 
+# "no such case: X", naming this run's own where it has one; never a list of others.
 def no_such(thing: str, ident: Any, own: Optional[str] = None) -> MCPFailure:
-    """ "no such case: X", naming this run's own where it has one; never a list of others."""
     hint = f"; this run's {thing} is {own}" if own and own != ident else ""
     return MCPFailure("not_found", f"no such {thing}: {ident}{hint}")
 
 
+# The case the calling run was started on, for a not_found's hint.
 def _own_case() -> Optional[str]:
-    """The case the calling run was started on, for a not_found's hint."""
     from core.memory.recall import _run_case
 
     return _run_case(current_claims())
@@ -302,8 +299,8 @@ def _own_run() -> Optional[str]:
     return claims.run_id if claims else None
 
 
+# The not_found (or unavailable) for a run the store does not hold; None when it does.
 def _absent_run(run_id: str) -> Optional[MCPFailure]:
-    """The not_found (or unavailable) for a run the store does not hold; None when it does."""
     from core.workflows.workflow_run_service import WorkflowRunService
 
     if WorkflowRunService().get_run(run_id) is not None:
@@ -311,10 +308,9 @@ def _absent_run(run_id: str) -> Optional[MCPFailure]:
     return missing("run", run_id, _own_run())
 
 
+# Whether the store answers the caller has no such case (absent or withheld), for a
+# read or write that answers None for a failure too. Raises when it can't say.
 def _no_case(case_id: str) -> bool:
-    """Whether the store answers that the caller has no such case (absent or withheld),
-    for a read or write that answers None for a failure too. Raises when it can't say.
-    """
     from core.cases.case_access import READ, case_access
 
     data = _reached()
@@ -323,17 +319,17 @@ def _no_case(case_id: str) -> bool:
     return case_access(case_id) != READ
 
 
+# Why a case read answered None: not_found when the store says the caller has no
+# such case, else unavailable (the read itself failed).
 def case_gone(case_id: str) -> MCPFailure:
-    """Why a case read answered None: not_found when the store says there is no
-    such case the caller may read, else unavailable (the read itself failed)."""
     if _no_case(case_id):
         return no_such_case(case_id)
     return MCPFailure("unavailable", f"case {case_id} could not be read")
 
 
+# no_such for a read that answers None for a failed read too (approvals, runs):
+# not_found only if the database answers now, else unavailable.
 def missing(thing: str, ident: Any, own: Optional[str] = None) -> MCPFailure:
-    """no_such, for a read that answers None for a failed read too (approvals,
-    runs): not_found only if the database answers now, else unavailable."""
     from core.storage.connection import get_db_manager
 
     if not get_db_manager().health_check():
@@ -1731,8 +1727,7 @@ async def _run_read(
 
 
 # Returns (result, handled). handled is False only when the name is no backend
-# tool at all, which is the caller's cue to try MCP. A tool that lost Vigil's
-# database answers unavailable, never the backend_error of a broken handler.
+# tool at all, which is the caller's cue to try MCP.
 async def execute_backend_tool(
     tool_name: str,
     tool_input: Optional[Args],
@@ -1744,6 +1739,7 @@ async def execute_backend_tool(
         return await _execute_backend_tool(
             tool_name, tool_input, registry, deadline=deadline
         )
+    # A tool that lost Vigil's database is unavailable, not a broken handler.
     except Exception as exc:
         if (failure := unreached(exc)) is not None:
             raise failure from exc

@@ -4,6 +4,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { workflowApi, type ReplayDigest } from '../../services/api'
 import { Cost, fmtCost, fmtOver } from '../../shared/cost'
+import { kindWords } from '../../shared/failureWords'
+import { isFailureKind } from '../../shared/sharedFacts.generated'
 import { Markdown } from '../../shared/Markdown'
 import { explanationColor, explanationWord, wordDisplay } from '../cases/caseFold'
 import { OpenCheckpoint, RefusedSubjects, bearings, liveGap, provenanceTag } from './huntParts'
@@ -376,7 +378,8 @@ export function InvestigatePanels({ d, costs, at }: { d: WfRunDetail; costs: num
   const gaps = (Array.isArray(view.gaps) ? view.gaps : []) as { agent_id?: string; failure_reason?: string | null; query_intent?: string }[]
   const lines = [
     ...unboundLines(view.unbound),
-    ...gaps.map((g) => ({ main: g.query_intent || g.agent_id || 'A dispatch failed', sub: [g.failure_reason].filter((s): s is string => !!s) })),
+    // a call's kind in words; an older run's free-text reason as written
+    ...gaps.map((g) => ({ main: g.query_intent || g.agent_id || 'A dispatch failed', sub: [isFailureKind(g.failure_reason) ? kindWords(g.failure_reason) : g.failure_reason].filter((s): s is string => !!s) })),
   ]
   return (
     <Columns
