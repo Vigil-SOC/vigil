@@ -4,11 +4,12 @@ import { useEffect, useState } from 'react'
 import { workflowApi } from '../../services/api'
 import { Cost } from '../../shared/cost'
 import { Icon } from '../../shared/icons'
-import { isFailureKind, type FailureKind, type RunKind as AgentRunKind } from '../../shared/sharedFacts.generated'
+import { type FailureOwner, type RunKind as AgentRunKind } from '../../shared/sharedFacts.generated'
+import { kindWords, ownerWords } from '../../shared/failureWords'
 import { runEnding } from '../../shared/runEnding'
 import { UtcTime } from '../../shared/UtcTime'
 import {
-  callFailure, callLine, countOf, exitCodeOf, fmtDuration, moveWord, recordOf, shownStatus,
+  callFailure, callLine, callOwner, countOf, exitCodeOf, fmtDuration, moveWord, recordOf, shownStatus,
   type CallFailure, type FrameInput, type HuntView, type InvestigateDecisionView, type ModelAttempt, type ModelRow, type RecordedCall, type RootCauseEntry, type WfRunDetail,
 } from './runRead'
 import { Prose } from './WatchPanels'
@@ -39,6 +40,8 @@ export interface CallRow {
   rows?: number
   durationMs: number | null
   failure: CallFailure | null
+  /** Whose the failure is, only where the ledger recorded it: null shows no attribution. */
+  owner: FailureOwner | null
   /** The record says neither that the call failed nor that it did not: never shown as done. */
   unrecorded?: boolean
   /** The exit code a shell tool's command reported, when the journaled result says one: the
@@ -91,7 +94,7 @@ export function huntSteps(hunt: HuntView): Step[] {
     rationale: m.rationale,
     calls: tied
       ? calls.filter((c) => c.iteration === m.iteration)
-          .map((c) => ({ tool: c.tool, length: c.result_length, durationMs: c.duration_ms ?? null, failure: c.failed ?? null, unrecorded: c.failed === undefined, exitCode: c.exit_code ?? null, ...(c.rows === undefined ? {} : { rows: c.rows }) }))
+          .map((c) => ({ tool: c.tool, length: c.result_length, durationMs: c.duration_ms ?? null, failure: c.failed ?? null, owner: callOwner(c), unrecorded: c.failed === undefined, exitCode: c.exit_code ?? null, ...(c.rows === undefined ? {} : { rows: c.rows }) }))
       : null,
   }))
 }
@@ -116,6 +119,7 @@ export function investigateSteps(decisions: InvestigateDecisionView[]): Step[] {
         length: typeof rec.result === 'string' ? rec.result.length : null,
         durationMs: typeof rec.duration_ms === 'number' ? rec.duration_ms : null,
         failure: failure ?? null,
+        owner: callOwner(call),
         unrecorded: failure === undefined,
         exitCode: exitCodeOf(call),
         ...(rows === undefined ? {} : { rows }),
@@ -144,7 +148,7 @@ export function rootCauseSteps(entries: RootCauseEntry[]): Step[] {
     rationale: '',
     // a failed search with no kind recorded is the store answering with an error row
     calls: entry.kind === 'search'
-      ? [{ tool: entry.tool, length: null, rows: entry.rows, durationMs: null, failure: entry.failed ? (entry.failure ?? 'backend_error') : null, exitCode: null }]
+      ? [{ tool: entry.tool, length: null, rows: entry.rows, durationMs: null, failure: entry.failed ? (entry.failure ?? 'backend_error') : null, owner: null, exitCode: null }]
       : [],
     entry,
   }))
@@ -227,15 +231,6 @@ export function StepMark({ mark }: { mark: Mark }) {
   )
 }
 
-const FAILURE_TEXT: Record<FailureKind, string> = {
-  timeout: 'timed out',
-  unavailable: 'failed · unavailable',
-  backend_error: 'failed · backend error',
-  refused: 'failed · refused',
-  denied: 'failed · denied',
-  invalid_args: 'failed · invalid arguments',
-}
-
 export function CallLine({ call }: { call: CallRow }) {
   // a timeout is a gap in what could be answered, not a defect in the call; a command the
   // tool ran that reported failure is the same: the call itself is ok, only what it ran failed
@@ -250,7 +245,8 @@ export function CallLine({ call }: { call: CallRow }) {
       <span className="min-w-0 break-words">
         <span className="font-mono">{call.tool}</span>
         {meta.filter(Boolean).map((m) => <span key={m} className="text-[var(--tx2)]"> · {m}</span>)}
-        {call.failure !== null && <span style={{ color }}> · {isFailureKind(call.failure) ? FAILURE_TEXT[call.failure] : `failed · unrecognised: ${call.failure}`}</span>}
+        {/* a timeout is no answer in time, not a failure of the call; the owner only where recorded */}
+        {call.failure !== null && <span style={{ color }}> · {[call.failure === 'timeout' ? null : 'failed', kindWords(call.failure, call.durationMs), ownerWords(call.owner)].filter(Boolean).join(' · ')}</span>}
         {command && <span style={{ color }}> · exit {call.exitCode}</span>}
         {unrecorded && <span style={{ color }}> · not recorded</span>}
       </span>

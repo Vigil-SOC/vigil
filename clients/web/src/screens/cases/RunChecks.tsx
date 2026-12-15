@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { workflowApi } from '../../services/api'
 import { Link } from 'react-router-dom'
-import { CALL_CLASS, FAILURE_KIND, FAILURE_KIND_PROPS, isCallClass, isFailureKind, type FailureKind } from '../../shared/sharedFacts.generated'
+import { CALL_CLASS, FAILURE_KIND_PROPS, isCallClass, isFailureKind } from '../../shared/sharedFacts.generated'
+import { kindWords, operatorStopped, ownerWords } from '../../shared/failureWords'
+import { sourceBadge } from '../../config/sourceBadges'
 import { integrationsHref, toolShown, type CallRow, type GapSource, type RunFold } from './caseFold'
 import { RunTag } from './RunTag'
 
@@ -21,6 +23,8 @@ interface CallRecord {
   count?: number | null
   duration_ms?: number
   ts?: string
+  /** Whose the failure is, only where the ledger recorded it. */
+  owner?: unknown
 }
 
 const DASH = '—'
@@ -73,6 +77,12 @@ function argumentsOf(text: string): { query: string | null; rest: [string, strin
   }
 }
 
+/** "failed · backend error · Vigil error": the kind as journaled, and its owner only where recorded. */
+function failedMeta(call: CallRecord): string {
+  const kind = typeof call.failure === 'string' ? kindWords(call.failure, call.duration_ms) : null
+  return ['failed', kind, ownerWords(call.owner)].filter(Boolean).join(' · ')
+}
+
 /** One call read whole; `label` is its tool in words, from the row that opened it. */
 export function CallDetail({ runId, callRef, label }: { runId: string; callRef: string; label: string }) {
   const [call, setCall] = useState<CallRecord | null>(null)
@@ -101,7 +111,7 @@ export function CallDetail({ runId, callRef, label }: { runId: string; callRef: 
       <div className="call-meta">
         <span className="mono">{call.ref}</span>
         <span>{label}</span>
-        <span className={`call-class ${call.class ?? ''}`}>{call.ok ? call.class === CALL_CLASS.visibility_gap ? 'could not look' : unrecognisedClass(call) ?? 'answered' : 'failed'}</span>
+        <span className={`call-class ${call.class ?? ''}`}>{call.ok ? call.class === CALL_CLASS.visibility_gap ? 'could not look' : unrecognisedClass(call) ?? 'answered' : failedMeta(call)}</span>
         {typeof call.exit_code === 'number' && <span>exit {call.exit_code}</span>}
         {typeof call.duration_ms === 'number' && <span>{call.duration_ms < 1000 ? `${call.duration_ms} ms` : `${(call.duration_ms / 1000).toFixed(1)} s`}</span>}
       </div>
@@ -158,6 +168,7 @@ function unrecognisedClass(call: { class?: string | null; failed?: string | null
 function outcome(call: CallRow): string {
   const unrecognised = unrecognisedClass(call)
   if (unrecognised) return unrecognised
+  if (operatorStopped(call)) return 'stopped'
   if (call.class === CALL_CLASS.visibility_gap) return 'could not look'
   if (call.class === CALL_CLASS.defect) return 'refused'
   if (typeof call.rows === 'number') return `${call.rows.toLocaleString()} ${call.rows === 1 ? 'row' : 'rows'}`
@@ -262,12 +273,6 @@ export function CheckedList({ runId, calls, focusRef, tag, answer = null }: { ru
   )
 }
 
-// What a gap kind is called; a kind added to the definition as a gap shows as the generic one until named here.
-const GAP_WORD: Partial<Record<FailureKind, string>> = {
-  [FAILURE_KIND.timeout]: 'timed out',
-  [FAILURE_KIND.unavailable]: 'unreachable',
-  [FAILURE_KIND.backend_error]: 'errored',
-}
 const GAP_GENERIC = 'could not answer'
 
 // The words a hunt files a failed call under: the call row already says it, and better.
@@ -289,25 +294,47 @@ export interface Unconnected {
   source: GapSource | null
 }
 
-export function blindSpotsOf(fold: RunFold | null): { groups: GapGroup[]; unconnected: Unconnected[] } {
-  if (!fold) return { groups: [], unconnected: [] }
+/** A failed call in words: its kind as observed, then whose failure it is where the ledger says. */
+function failureLabel(call: { failed?: string | null; owner?: string; duration_ms?: number }): string {
+  if (!call.failed) return GAP_GENERIC
+  return [kindWords(call.failed, call.duration_ms), ownerWords(call.owner)].filter(Boolean).join(' · ')
+}
+
+export function blindSpotsOf(fold: RunFold | null): { groups: GapGroup[]; stopped: GapGroup[]; unconnected: Unconnected[] } {
+  if (!fold) return { groups: [], stopped: [], unconnected: [] }
   const groups = new Map<string, GapGroup>()
+  const stops = new Map<string, GapGroup>()
   for (const call of fold.calls) {
+    // An operator's or a policy's stop is listed apart, by tool: never a gap, never the model's failure.
+    if (operatorStopped(call)) {
+      const source = toolShown(call)
+      const group = stops.get(source) ?? { key: `stop|${source}`, source, why: ownerWords('operator') ?? '', calls: [], note: null }
+      group.calls.push(call)
+      stops.set(source, group)
+      continue
+    }
     // A kind or class this build does not know is a possible gap, shown with its raw value, never dropped.
     const unknownClass = !!call.class && !isCallClass(call.class)
     const unknownKind = !!call.failed && !isFailureKind(call.failed)
     const gapKind = !!call.failed && isFailureKind(call.failed) && FAILURE_KIND_PROPS[call.failed].visibility_gap
     if (call.class !== CALL_CLASS.visibility_gap && !unknownClass && !unknownKind && !gapKind) continue
-    const why = unknownKind
-      ? `failed with an unrecognised kind: ${call.failed}`
-      : unknownClass && !gapKind
-        ? `has an unrecognised class: ${call.class}`
-        : (isFailureKind(call.failed) && GAP_WORD[call.failed]) || GAP_GENERIC
-    const source = toolShown(call)
-    const key = `${source}|${why}`
-    const group = groups.get(key) ?? { key, source, why, calls: [], note: null }
+    // By the source the call was tried against when it resolved to one, else by its tool.
+    const source = call.source_system ? sourceBadge(call.source_system).label : toolShown(call)
+    // null: a known gap kind, worded from its calls once they are all in
+    const raw = unknownKind
+      ? `failed with an unrecognised kind: ${call.failed}, counted as a possible gap`
+      : unknownClass && !gapKind ? `has an unrecognised class: ${call.class}` : null
+    const key = `${source}|${raw ?? `${call.failed}|${call.owner ?? ''}`}`
+    const group = groups.get(key) ?? { key, source, why: raw ?? '', calls: [], note: null }
     group.calls.push(call)
     groups.set(key, group)
+  }
+  for (const group of groups.values()) {
+    if (group.why) continue
+    // A timeout group says the shortest wait its calls journaled, which is true of every one of them.
+    const waits = group.calls.map((one) => one.duration_ms).filter((ms): ms is number => typeof ms === 'number')
+    const { failed, owner } = group.calls[0]!
+    group.why = failureLabel({ failed, owner, duration_ms: waits.length === group.calls.length ? Math.min(...waits) : undefined })
   }
   const unconnected: Unconnected[] = []
   const notes: string[] = []
@@ -329,29 +356,32 @@ export function blindSpotsOf(fold: RunFold | null): { groups: GapGroup[]; unconn
   const note = [...new Set(notes)].join(' ')
   if (list[0] && note) list[0].note = note
   if (list.length === 0 && note) list.push({ key: 'note', source: 'Telemetry', why: GAP_GENERIC, calls: [], note })
-  return { groups: list, unconnected }
+  return { groups: list, stopped: [...stops.values()], unconnected }
 }
 
 export function BlindSpots({ fold, runId, tag }: { fold: RunFold | null; runId: string | null; tag?: string }) {
   const [open, setOpen] = useState<string | null>(null)
   const [call, setCall] = useState<string | null>(null)
-  const { groups, unconnected } = blindSpotsOf(fold)
+  const { groups, stopped, unconnected } = blindSpotsOf(fold)
   const total = fold?.calls.length ?? 0
-  if (groups.length === 0 && unconnected.length === 0) return null
+  if (groups.length === 0 && stopped.length === 0 && unconnected.length === 0) return null
   return (
     <div className="blind-spots">
-      {groups.map((group) => {
+      {[...groups, ...stopped].map((group) => {
         const isOpen = open === group.key
+        const stop = group.key.startsWith('stop|')
         return (
           <div key={group.key} className={isOpen ? 'blind-group open' : 'blind-group'}>
             <button type="button" className="blind-head" aria-expanded={isOpen} disabled={group.calls.length === 0} onClick={() => setOpen(isOpen ? null : group.key)}>
-              <span className="blind-dot" aria-hidden="true" />
+              <span className={stop ? 'blind-dot muted' : 'blind-dot'} aria-hidden="true" />
               <span className="blind-title">
                 <b>{group.source}</b> {group.why}
                 {tag && <RunTag label={tag} />}
               </span>
               <span className="blind-count">
-                {group.calls.length > 0 ? `${group.calls.length} of ${total} ${total === 1 ? 'query' : 'queries'} lost` : ''}
+                {stop
+                  ? `${group.calls.length} ${group.calls.length === 1 ? 'call' : 'calls'} stopped`
+                  : group.calls.length > 0 ? `${group.calls.length} of ${total} ${total === 1 ? 'query' : 'queries'} lost` : ''}
               </span>
               <span className="chev" aria-hidden="true">{group.calls.length > 0 ? (isOpen ? '▾' : '▸') : ''}</span>
             </button>
@@ -366,7 +396,8 @@ export function BlindSpots({ fold, runId, tag }: { fold: RunFold | null; runId: 
                         <span className="mono ref">{lost.ref ?? DASH}</span>
                         <span className="tool">{toolShown(lost)}</span>
                         <span className="mono query" title={lost.query}>{lost.query || DASH}</span>
-                        <span className="num poor">{group.why}</span>
+                        {/* the call's own kind; whose it is, the group's head says once */}
+                        <span className={stop ? 'num raw' : 'num poor raw'}>{lost.failed ? kindWords(lost.failed, lost.duration_ms) : group.why}</span>
                         <span className="num">{latency(lost.duration_ms)}</span>
                         <span className="chev" aria-hidden="true">{lost.ref && runId ? (call === id ? '▾' : '▸') : ''}</span>
                       </button>
