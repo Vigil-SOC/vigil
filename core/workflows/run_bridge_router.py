@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import text
 
 from core.agents.attribution import note_child, note_terminal
 from core.agents.internal_auth import authorise_run
@@ -30,7 +32,7 @@ from core.response.checkpoints import (
 from core.response.step_confidence import BLOCKED_ATTEMPT, DISMISSAL
 from core.routing import Auth, RouterMeta
 from core.shared_facts import RUN_OUTCOME_PROPS
-from core.storage.connection import get_db_session
+from core.storage.connection import get_db_manager, get_db_session
 from core.storage.schemas.base import _iso_utc
 from core.time import utcnow
 from core.workflows.handoff_cases import (
@@ -318,7 +320,101 @@ def record_terminal(
     authorise_run(
         "run outcome", run_id, x_vigil_run_principal, authorization=authorization
     )
+    deliver_terminal(
+        run_id, update, x_vigil_run_principal, run_service, approvals, registry
+    )
 
+
+@contextmanager
+def _delivering(run_id: str) -> Iterator[bool]:
+    """One delivery of a run at a time, across processes: a session advisory
+    try-lock held for the whole delivery, so the loser (False) skips."""
+    key = {"k": f"run-delivery:{run_id}"}
+    with get_db_manager().engine.connect() as conn:
+        got = bool(
+            conn.execute(
+                text("SELECT pg_try_advisory_lock(hashtext(:k)::bigint)"), key
+            ).scalar()
+        )
+        conn.commit()  # the lock is the session's; no transaction is held open
+        try:
+            yield got
+        finally:
+            if got:
+                try:
+                    conn.execute(
+                        text("SELECT pg_advisory_unlock(hashtext(:k)::bigint)"), key
+                    )
+                    conn.commit()
+                except Exception:  # noqa: BLE001 - a dead connection holds no lock
+                    logger.exception(
+                        "could not release the delivery lock of %s", run_id
+                    )
+                    conn.invalidate()
+
+
+def _case_missing(case_id: str) -> bool:
+    """True when the case no longer exists. Raises when it cannot be read."""
+    from core.cases.agent_closure import service_session
+    from core.storage.models import Case
+
+    with service_session() as session:
+        return (
+            session.query(Case.case_id).filter(Case.case_id == case_id).first() is None
+        )
+
+
+def _run_gone(run_id: str) -> bool:
+    """True when the run has no row, or an operator deleted it."""
+    with get_db_manager().session_scope() as session:
+        found = session.execute(
+            text("SELECT deleted_at IS NOT NULL FROM workflow_runs WHERE run_id = :r"),
+            {"r": run_id},
+        ).first()
+    return found is None or bool(found[0])
+
+
+def deliver_terminal(
+    run_id: str,
+    update: TerminalUpdate,
+    principal: Optional[str],
+    run_service: WorkflowRunService,
+    approvals: Optional[ApprovalService],
+    registry: Optional[MCPRegistry],
+) -> bool:
+    """Write a run's ending and file what it carries: the report, proposals, handoffs.
+
+    The one sequence for the bridge's report and for the supervision pass that
+    delivers a lost one from the record (``lost_reports``), so both are one path.
+    Each step is safe to repeat; the row's ``delivery`` says 'pending' from the
+    status write until every step has gone through, so a delivery cut short is
+    finished by the next. ``principal`` is the run's, when the bridge has it:
+    without it the run's proposals wait for a person.
+    """
+    with _delivering(run_id) as held:
+        if not held:
+            logger.info("run %s: its terminal is being delivered elsewhere", run_id)
+            return False
+        _deliver(run_id, update, principal, run_service, approvals, registry)
+        return True
+
+
+def _deliver(
+    run_id: str,
+    update: TerminalUpdate,
+    principal: Optional[str],
+    run_service: WorkflowRunService,
+    approvals: Optional[ApprovalService],
+    registry: Optional[MCPRegistry],
+) -> None:
+    # A deleted row is not written to or recreated; its ledger stands as the account.
+    if _run_gone(run_id):
+        logger.warning(
+            "run %s: terminal %r not delivered, the run is deleted or unknown",
+            run_id,
+            update.outcome,
+        )
+        return
     # The declared mapping (run_outcomes in facts.json). An outcome it does not
     # list ends the run failed, with the raw word stored and no error stated: a
     # word this side has no entry for is not a reason, and opens no completed gate.
@@ -350,19 +446,50 @@ def record_terminal(
             write.was,
         )
         return
+    if not write.landed:
+        logger.warning(
+            "run %s: terminal %r not written, left for a retry", run_id, update.outcome
+        )
+        return
 
-    withdraw_for_run(
+    failed: List[str] = []
+
+    def step(name: str, fn: Any, *args: Any) -> Any:
+        # One step failing leaves the delivery pending and does not stop the rest.
+        try:
+            return fn(*args)
+        except Exception:  # noqa: BLE001
+            logger.exception("run %s: delivery step %s failed", run_id, name)
+            failed.append(name)
+
+    step(
+        "withdraw",
+        withdraw_for_run,
         run_id,
         f"the run ended before this was answered: {update.reason or update.outcome}",
         approvals,
     )
 
     # The case the run was started from, so its report reaches the case rather than
-    # living only in the run row.
+    # living only in the run row. One an operator deleted is not recreated.
     origin = _origin_case(run_id, run_service)
+    try:
+        gone = bool(origin) and _case_missing(origin)
+    except (
+        Exception
+    ):  # noqa: BLE001 - unread is not gone: the steps look for themselves
+        logger.exception("run %s: could not read case %s", run_id, origin)
+        gone = False
+        failed.append("case")
+    if gone:
+        logger.warning(
+            "run %s: case %s is gone, nothing is filed on it", run_id, origin
+        )
     keys = handoff_keys(update.handoffs)
-    if origin:
-        _record_report(
+    if origin and not gone:
+        step(
+            "report",
+            _record_report,
             origin,
             run_id,
             update,
@@ -374,7 +501,9 @@ def record_terminal(
         # After the withdrawal above, and never linked to the run, so nothing that
         # cleans up after the run takes them back: they are what it leaves to decide.
         if update.outcome == "completed" and update.proposed_actions:
-            _propose_actions(
+            step(
+                "proposals",
+                _propose_actions,
                 origin,
                 run_id,
                 update.proposed_actions,
@@ -383,7 +512,7 @@ def record_terminal(
                 # Only a malicious verdict, as the guard left it, may act unattended:
                 # any other verdict's proposals wait for a person.
                 (
-                    _run_claims(run_id, x_vigil_run_principal)
+                    _run_claims(run_id, principal)
                     if (update.disposition or "").strip().lower() == "malicious"
                     else None
                 ),
@@ -391,8 +520,8 @@ def record_terminal(
             )
         # Only a run that reached its conclusion can dismiss its case.
         if update.outcome == "completed":
-            _retitle_case(origin, run_id, update.title)
-            _close_dismissed(origin, run_id, update)
+            step("retitle", _retitle_case, origin, run_id, update.title)
+            step("close", _close_dismissed, origin, run_id, update)
 
     # A threat hunt that proved a compromise tees up the backward root-cause run.
     # Computed once: an RCA's own handoff
@@ -401,28 +530,38 @@ def record_terminal(
     # route), so by the time its terminal arrives the case and RCA are usually
     # already teed up; the case is keyed on the handoff and the RCA on the trigger,
     # so re-sending them here is a safety net rather than a second of either.
-    note_terminal(run_id, update.outcome, update.summary or "")
+    step("trail", note_terminal, run_id, update.outcome, update.summary or "")
 
     start_rca = _source_is_hunt(run_id)
-    for handoff in update.handoffs:
+    for handoff in [] if gone else update.handoffs:
         # Read again per handoff: the one before may have filed the hunt under its case.
-        _process_handoff(
-            run_id,
-            handoff,
-            _origin_case(run_id, run_service),
-            start_rca,
-            run_service,
-            registry,
-        )
+        if (
+            step(
+                "handoff",
+                _process_handoff,
+                run_id,
+                handoff,
+                _origin_case(run_id, run_service),
+                start_rca,
+                run_service,
+                registry,
+            )
+            is False
+        ):
+            failed.append("handoff")
     # After the handoffs are filed: a caseless hunt's first one files it under the
     # case it opened, and the rest land there, so the summary names that case.
-    if update.summary and keys:
+    if update.summary and keys and not gone:
         resolved = resolve_cases(
             update.summary,
             filed_cases(run_id, keys, _origin_case(run_id, run_service) or None),
         )
         if resolved != update.summary:
             run_service.set_result_summary(run_id, resolved)
+    if failed:
+        logger.warning("run %s: delivery left pending (%s)", run_id, ", ".join(failed))
+    else:
+        run_service.set_delivered(run_id)
 
 
 @router.post("/{run_id}/children", status_code=204)
@@ -549,26 +688,30 @@ def _process_handoff(
     start_rca: bool,
     run_service: WorkflowRunService,
     registry: Optional[MCPRegistry] = None,
-) -> None:
+) -> bool:
+    """False when the handoff's case or its activity could not be filed."""
+    ok = True
     # A hunt that already has a case hands off onto it: one case for the presenter
     # to follow, and the root-cause run files back onto it.
     if origin:
-        _record_handoff(origin, run_id, handoff)
+        ok = _record_handoff(origin, run_id, handoff)
         case_id: Optional[str] = origin
     else:
         opened = _open_case(run_id, handoff)
+        ok = opened is not None
         # The hunt is filed under the case it opened, or the case would hold its
         # root-cause run but not the hunt that proved what it traces.
         if opened:
             run_service.set_case(run_id, opened)
         case_id = opened or handoff.case_id
     if not start_rca or _rca_exists(run_id, handoff, run_service):
-        return
+        return ok
     unbound = _root_cause_unserved(registry)
     if unbound:
         _record_root_cause_not_started(case_id, run_id, handoff, unbound)
-        return
+        return ok
     _start_root_cause(run_id, handoff, case_id)
+    return ok
 
 
 # What a root-cause run needs that this deployment does not bind, read the way a
@@ -614,20 +757,22 @@ def _add_activity(
     data.update_case(case_id, activities=activities)
 
 
+# Raises when the case cannot be written: the delivery stays pending and tries again.
 def _record_report(
     case_id: str, run_id: str, update: TerminalUpdate, text: str
 ) -> None:
-    try:
-        _add_activity(
-            case_id,
-            "agent_run_report",
-            text,
-            {"run_id": run_id, "outcome": update.outcome, "cost_usd": update.cost_usd},
-        )
-    except Exception:  # noqa: BLE001 — the run ended either way
-        logger.exception(
-            "could not record the report of %s on case %s", run_id, case_id
-        )
+    # Once per run: a retried delivery finds the report already on the case.
+    if any(
+        a.get("activity_type") == "agent_run_report"
+        for a in _run_activities(case_id, run_id)
+    ):
+        return
+    _add_activity(
+        case_id,
+        "agent_run_report",
+        text,
+        {"run_id": run_id, "outcome": update.outcome, "cost_usd": update.cost_usd},
+    )
 
 
 # The actions a conclusion may propose, and how each reads as an approval title.
@@ -695,6 +840,7 @@ def _propose_actions(
     step_score = safe_score(CONTAINMENT, case_id, standing) if proposals else None
     filed: List[str] = []
     created: List[Tuple[str, str]] = []  # (title, target) newly filed in this call
+    unfiled = 0
     for index, raw in enumerate(proposals):
         proposal = _proposal(raw)
         if isinstance(proposal, tuple):
@@ -767,6 +913,7 @@ def _propose_actions(
             logger.exception(
                 "could not file proposed %s on %s from %s", action_type, target, run_id
             )
+            unfiled += 1
             continue
         filed.append(action.action_id)
         if inserted and not resent and run_claims is not None:
@@ -781,6 +928,9 @@ def _propose_actions(
     # act the vendor says already holds pages nobody.
     if created:
         page_proposed_containment(case_id, run_id, created)
+    if unfiled:
+        # The rest are filed; a retry finds them by key and files only these.
+        raise RuntimeError(f"{unfiled} proposed action(s) of {run_id} not filed")
 
 
 # The run's own claims when no person started it (#5235), else None: read from
@@ -791,8 +941,10 @@ def _run_claims(run_id: str, principal: Optional[str]) -> Optional[Claims]:
     from core.response.containment import unattended
     from core.storage.connection import get_db_manager
 
+    if not principal:  # a delivery from the record has none: a person decides
+        return None
     try:
-        claims = unattended(tool_principal.read(principal or ""))
+        claims = unattended(tool_principal.read(principal))
         if claims is None or claims.run_id != run_id:
             return None
         with get_db_manager().session_scope() as session:
@@ -1053,8 +1205,9 @@ def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> None:
                 case_id, session=session, title=new, activities=activities
             ):
                 logger.error("could not retitle case %s", case_id)
-    except Exception:  # noqa: BLE001 — the run ended either way
+    except Exception:
         logger.exception("could not apply the title of %s to case %s", run_id, case_id)
+        raise
 
 
 # The verdicts that close a case where the run may act: (category, false-positive
@@ -1132,6 +1285,38 @@ def _already_closed(case_id: str) -> bool:
     return status is None or status == "closed"
 
 
+def _moved_on(case_id: str, run_id: str) -> bool:
+    """True when the case is no longer where the run left it: a newer run completed
+    on it, or a person closed it and reopened it since this run began. False when
+    unreadable: the close path reads the case itself."""
+    from core.cases.agent_closure import service_session
+    from core.storage.models import CaseClosureInfo, WorkflowRun
+
+    try:
+        if _newer_run(case_id, run_id):
+            return True
+        with service_session() as session:
+            started = (
+                session.query(WorkflowRun.started_at)
+                .filter(WorkflowRun.run_id == run_id)
+                .scalar()
+            )
+            closed_at = (
+                session.query(CaseClosureInfo.closed_at)
+                .filter(CaseClosureInfo.case_id == case_id)
+                .scalar()
+            )
+    except Exception:  # noqa: BLE001 — the close path reads it again
+        logger.exception("could not tell whether case %s moved on", case_id)
+        return False
+    moved = closed_at is not None and started is not None and closed_at > started
+    if moved:
+        logger.info(
+            "run %s: case %s was closed and reopened since, left alone", run_id, case_id
+        )
+    return moved
+
+
 def _case_priority(case_id: str) -> Optional[str]:
     """The case's stored priority. Raises when unread: close_held holds the close."""
     from core.cases.agent_closure import service_session
@@ -1162,6 +1347,14 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     # included, so a case closed already, by anyone, is left as it is, and
     # with nothing said about leaving it open.
     if _already_closed(case_id):
+        return
+    # Decided once per run: a retried delivery finds the close, or the hold that
+    # left it open, already on the case. And a case that moved on since is a
+    # person's or a newer run's now, whoever delivers this run's ending.
+    if any(
+        a.get("activity_type") in ("agent_run_closed", "agent_run_left_open")
+        for a in _run_activities(case_id, run_id)
+    ) or _moved_on(case_id, run_id):
         return
     # Scored whatever the tier (#5275); the workflow's bar reads it last (#5276).
     step_score = safe_score(step, case_id, update.standing())
@@ -1269,10 +1462,11 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
             _store_step_score(run_id, step_score, {"check": "closed", "bar": passed})
             # A re-sent terminal finds the first one's held score: moved, not kept.
             WorkflowRunService().close_held_score(run_id, passed)
-    except Exception:  # noqa: BLE001 — the run ended either way
+    except Exception:
         logger.exception(
             "could not close case %s on the disposition of %s", case_id, run_id
         )
+        raise
 
 
 # The one close a run makes of its case: the case row locked from the status
@@ -1823,18 +2017,21 @@ def _filed(
 
 
 # Once per handoff.
-def _record_handoff(case_id: str, run_id: str, handoff: TerminalHandoff) -> None:
+# False when it could not be written, for a delivery to try again.
+def _record_handoff(case_id: str, run_id: str, handoff: TerminalHandoff) -> bool:
     try:
         if _filed(case_id, "agent_run_handoff", run_id, handoff):
-            return
+            return True
         _add_activity(
             case_id,
             "agent_run_handoff",
             f"Handed off to incident response: {handoff.title}",
             {"run_id": run_id, "handoff_id": handoff.case_id},
         )
+        return True
     except Exception:  # noqa: BLE001 — the handoff is filed either way
         logger.exception("could not record the handoff of %s on %s", run_id, case_id)
+        return False
 
 
 # What the case says when a handoff's root-cause run was not started. Only

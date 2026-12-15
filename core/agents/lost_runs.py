@@ -13,7 +13,8 @@ run always has a lease), it has no lease row and no ledger events, its job id (t
 id) is not waiting, delayed, active or otherwise held in the queue, and its row is
 older than ``START_GRACE_SECONDS``. A run that is merely queued while no worker
 runs is left alone and continues when a worker returns. A run whose worker finished
-and whose terminal report was lost is not covered: it has events.
+and whose terminal report was lost is not covered here: it has events. Its ending
+is delivered from the record by ``lost_reports``.
 """
 
 from __future__ import annotations

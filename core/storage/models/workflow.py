@@ -301,6 +301,10 @@ class WorkflowRun(Base):
     # iteration lands), which the case list then reads from the trigger context.
     iteration_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     max_cost_usd: Mapped[Optional[float]] = mapped_column(Numeric(10, 4), nullable=True)
+    # How far delivery of the ending got (#6304): 'pending' once the status is
+    # written and the report, proposals and handoffs are still being filed, 'done'
+    # once all are. Null is a row delivered before the column: never delivered again.
+    delivery: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # Set when an operator removes the run from History. The row and its ledger stay.
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     # The sign-in the run started from (a handoff run inherits its source's), so a

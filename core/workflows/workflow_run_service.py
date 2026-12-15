@@ -325,6 +325,9 @@ class WorkflowRunService:
                 row.grounded = facts.get("grounded")
             if cost_usd is not None:
                 row.total_cost_usd = cost_usd
+            if from_bridge_terminal:
+                # In the same write as the ending, so a delivery cut short is found.
+                row.delivery = "pending"
 
         write = write_run_status(
             run_id,
@@ -533,6 +536,21 @@ class WorkflowRunService:
                 return True
         except SQLAlchemyError as e:
             logger.warning("Could not restate the summary of %s: %s", run_id, e)
+            return False
+
+    def set_delivered(self, run_id: str) -> bool:
+        """Mark a run's ending delivered: its report, proposals and handoffs are
+        filed. Only a row whose delivery is pending; one before the column stays null.
+        """
+        try:
+            with get_db_manager().session_scope() as session:
+                row = session.get(WorkflowRun, run_id)
+                if row is None or row.delivery != "pending":
+                    return False
+                row.delivery = "done"
+                return True
+        except SQLAlchemyError as e:
+            logger.warning("Could not mark the delivery of %s: %s", run_id, e)
             return False
 
     # ------------------------------------------------------------------
