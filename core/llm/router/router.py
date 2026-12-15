@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from core.config import get_settings
 from core.llm.cost.calls import CallQuote, quote_call
-from core.llm.defaults import effort_kwargs
+from core.llm.defaults import EFFORT_LEVELS
 from core.llm.router.format import (
     anthropic_messages_to_openai,
     anthropic_tools_to_openai,
@@ -21,6 +21,7 @@ from core.llm.security import (
     scan_for_injection,
     wrap_tool_result,
 )
+from core.llm.target import route_profile
 from core.telemetry import record_budget_unenforced, record_llm_call
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,27 @@ class ProviderSpec:
     api_key_ref: Optional[str]
     default_model: str
     config: Dict[str, Any]
+
+
+def _reasoning_fields(
+    profile: Dict[str, Any], enable_thinking: bool, effort: Optional[str]
+) -> Dict[str, Any]:
+    """The request fields a route's profile puts reasoning in.
+
+    The thinking flag is Ollama's ``reasoning_effort``: omitted, a reasoning model
+    may think implicitly and spend the reply's budget, so the caller's choice is
+    always sent. An effort placement is not an OpenAI field, so it rides in
+    ``extra_body``; an unset or unrecognised effort sends nothing.
+    """
+    fields: Dict[str, Any] = {}
+    if profile["thinking_flag"]["value"]:
+        fields["reasoning_effort"] = "medium" if enable_thinking else "none"
+    placement = profile["effort"]["value"]
+    if effort in EFFORT_LEVELS and placement == "reasoning":
+        fields["extra_body"] = {"reasoning": {"effort": effort}}
+    elif effort in EFFORT_LEVELS and placement == "output_config":
+        fields["extra_body"] = {"output_config": {"effort": effort}}
+    return fields
 
 
 def _bifrost_url() -> str:
@@ -536,16 +558,12 @@ class LLMRouter:
             "messages": oai_messages,
             "max_tokens": max_tokens,
         }
-        # Ollama's OpenAI-compatible API uses ``reasoning_effort`` rather
-        # than its native ``think`` field. When the option is omitted,
-        # reasoning-capable local models may enable it implicitly and consume
-        # the response budget before producing user-visible content. Preserve
-        # the caller's explicit thinking choice across the Bifrost boundary.
-        if provider.provider_type == "ollama":
-            kwargs["reasoning_effort"] = "medium" if enable_thinking else "none"
-        # Not OpenAI fields, so they ride in extra_body.
-        if extra := effort_kwargs(provider.provider_type, effort):
-            kwargs["extra_body"] = extra
+        # The route's declared shapes (core/llm/route_profiles.yaml).
+        kwargs.update(
+            _reasoning_fields(
+                route_profile(provider.provider_type, model), enable_thinking, effort
+            )
+        )
         if temperature is not None:
             kwargs["temperature"] = temperature
         if tools:
@@ -601,107 +619,6 @@ class LLMRouter:
             # descriptors / connections don't leak per call (chat()'s
             # non-streaming path routes through here).
             await client.close()
-
-    async def stream_openai_raw(
-        self,
-        *,
-        provider: ProviderSpec,
-        messages: List[Dict[str, Any]],
-        system_prompt: Optional[str] = None,
-        model: Optional[str] = None,
-        max_tokens: int = 4096,
-        temperature: Optional[float] = None,
-        tools: Optional[List[Dict[str, Any]]] = None,
-        interaction_id: Optional[str] = None,
-        include_usage: bool = False,
-        enable_thinking: bool = False,
-        effort: Optional[str] = None,
-    ):
-        """Yield raw OpenAI stream chunks (tool-call deltas, finish_reason,
-        usage) for non-Anthropic Bifrost providers."""
-        from openai import AsyncOpenAI
-
-        messages, system_prompt = _pre_dispatch_sanitize(messages, system_prompt)
-        model = model or provider.default_model
-
-        oai_messages: List[Dict[str, Any]] = []
-        if system_prompt:
-            oai_messages.append({"role": "system", "content": system_prompt})
-        oai_messages.extend(anthropic_messages_to_openai(messages))
-
-        client = AsyncOpenAI(
-            base_url=f"{self.bifrost_url}/v1",
-            api_key="bifrost",
-        )
-        kwargs: Dict[str, Any] = {
-            "model": f"{provider.provider_type}/{model}",
-            "messages": oai_messages,
-            "max_tokens": max_tokens,
-            "stream": True,
-        }
-        if provider.provider_type == "ollama":
-            kwargs["reasoning_effort"] = "medium" if enable_thinking else "none"
-        if extra := effort_kwargs(provider.provider_type, effort):
-            kwargs["extra_body"] = extra
-        if include_usage:
-            kwargs["stream_options"] = {"include_usage": True}
-        if temperature is not None:
-            kwargs["temperature"] = temperature
-        if tools:
-            kwargs["tools"] = anthropic_tools_to_openai(tools)
-        extra_headers = bifrost_headers(interaction_id)
-        if extra_headers:
-            kwargs["extra_headers"] = extra_headers
-
-        try:
-            stream = await client.chat.completions.create(**kwargs)
-            async for chunk in stream:
-                yield chunk
-        except Exception as exc:
-            # The stream already ran, so there is nothing to retry: read the
-            # status and re-raise, rather than attempt the call again.
-            from core.llm.gateway_retry import translate
-
-            raise translate(exc) from exc
-        finally:
-            # AsyncOpenAI holds an httpx connection pool; close it on normal
-            # completion, error, AND consumer disconnect (GeneratorExit, e.g.
-            # the SSE client goes away mid-stream) so file descriptors /
-            # connections don't accumulate under load.
-            await client.close()
-
-    async def dispatch_openai_stream(
-        self,
-        *,
-        provider: ProviderSpec,
-        messages: List[Dict[str, Any]],
-        system_prompt: Optional[str] = None,
-        model: Optional[str] = None,
-        max_tokens: int = 4096,
-        temperature: Optional[float] = None,
-        tools: Optional[List[Dict[str, Any]]] = None,
-        interaction_id: Optional[str] = None,
-        enable_thinking: bool = False,
-        effort: Optional[str] = None,
-    ):
-        """Yield OpenAI-format text chunks for non-Anthropic Bifrost providers."""
-        async for chunk in self.stream_openai_raw(
-            provider=provider,
-            messages=messages,
-            system_prompt=system_prompt,
-            model=model,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            tools=tools,
-            interaction_id=interaction_id,
-            enable_thinking=enable_thinking,
-            effort=effort,
-        ):
-            if not chunk.choices:
-                continue
-            content = getattr(chunk.choices[0].delta, "content", None)
-            if content:
-                yield {"type": "text", "content": content}
 
 
 # ---------------------------------------------------------------------------

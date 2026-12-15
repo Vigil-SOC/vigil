@@ -30,6 +30,7 @@ from core.cases.closure import closed_by_person, closure_says_real
 from core.config import get_settings
 from core.llm.cost.calls import CallQuote
 from core.llm.router.router import call_row
+from core.llm.target import route_profile
 from core.reporting.analytics_service import (
     _CLOSURE_VERDICTS,
     _NOT_REAL,
@@ -972,6 +973,7 @@ async def _one(
         "run_id": case.run_id,
         "provider": one.provider_type,
         "model": one.model_id,
+        "profile": route_profile(one.provider_type, one.model_id),
     }
     if one.effort:
         request["effort"] = one.effort

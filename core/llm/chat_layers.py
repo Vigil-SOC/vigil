@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 import yaml
 
 from core.integrations.bindings import emulators
+from core.llm.target import route_profile
 from core.llm.tool_schemas import (
     ALL_TOOLS,
     CALL_INTEGRATION_TOOL,
@@ -145,11 +146,13 @@ def chat_config(
     ``context_window`` is the model's window in tokens, left out when unknown
     (0 or None); the agent layer only uses it to lower how much history it sends.
     ``instructions`` is the deployment's operator instructions, left out when empty.
+    ``profile`` is the route's effective request shapes (core/llm/target.py).
     """
     document = {
         "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
+        "profile": route_profile(provider, model),
         **(
             {"context_window": context_window}
             if context_window and context_window > 0
