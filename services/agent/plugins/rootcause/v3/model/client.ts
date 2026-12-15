@@ -279,7 +279,8 @@ export class KernelModelClient implements ModelClient {
     this.system.push(text);
   }
 
-  // The evidence tool as the kernel holds it: its handler is the registry's run, scoped to the move in hand.
+  // The evidence tool as the kernel holds it: its handler is the registry's run, scoped to the move in hand. The
+  // kernel's dispatch conformed the args before handing them here, so the registry does not check them again.
   private localTool(t: EvidenceTool): RegisteredTool {
     const { cfg, domains, range } = this.d;
     return defineTool(
@@ -290,7 +291,7 @@ export class KernelModelClient implements ModelClient {
         execute: async (args): Promise<ToolResult> => {
           const req = this.cur;
           if (req === undefined) return { ok: false, failure: { kind: "refused", detail: "no move is running" } };
-          const r = await this.d.tools.run(t.name, args, { allowedDomains: req.allowedDomains, allDomains: domains, timeoutMs: cfg.toolTimeoutMs, range, focusTime: req.focusTime, beforeMs: req.beforeMs, minCount: req.minCount });
+          const r = await this.d.tools.run(t.name, args, { allowedDomains: req.allowedDomains, allDomains: domains, timeoutMs: cfg.toolTimeoutMs, range, focusTime: req.focusTime, beforeMs: req.beforeMs, minCount: req.minCount }, true);
           this.answered.push({ key: JSON.stringify(args), ok: r.ok, output: r.ok ? r.data ?? "" : r.error ?? "" });
           if (!r.ok) {
             const detail = r.error ?? "";
