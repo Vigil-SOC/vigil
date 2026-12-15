@@ -182,8 +182,6 @@ export default function SupervisoryScreen({ go, openCase }: ConsoleScreenProps) 
         {error
           ? <EmptyState error icon="alert" title="Couldn't load Proposed calibrations" body="Vigil could not read its suggestions. Try again in a moment." primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} />
           : <EmptyState loading icon="clock" title="Loading Proposed calibrations…" />}
-        {/* under platform.read alone, so it reads even when the page's own read is refused */}
-        {error && <ToolRecordSection />}
       </div>
     )
   }
