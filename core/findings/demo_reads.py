@@ -330,6 +330,7 @@ def _matches(
     workflow_constrained: bool,
     data_source: Optional[str],
     working: bool,
+    idle: bool,
     closed_by: Optional[str],
     alerts_from_ids: Optional[set[str]],
     counted_ids: Optional[set[str]] = None,
@@ -356,6 +357,9 @@ def _matches(
     # A sampled dismissal needs ``sampled_at``, which a demo case does not have.
     # Demo cases have no live run, so no demo case is being worked.
     if working:
+        return False
+    # Idle is open and not needs-you; every open demo case needs you, so none.
+    if idle and (status == _CLOSED or case_id in needs_you_ids):
         return False
     if closed_by == "person" or closed_by == "draw":
         return False
@@ -437,6 +441,7 @@ def case_queue(
     workflow_constrained: bool = False,
     data_source: Optional[str] = None,
     working: bool = False,
+    idle: bool = False,
     closed_by: Optional[str] = None,
     alerts_from: Optional[str] = None,
     alerts_or_new_from: Optional[str] = None,
@@ -501,6 +506,7 @@ def case_queue(
             workflow_constrained=workflow_constrained,
             data_source=data_source,
             working=working,
+            idle=idle,
             closed_by=closed_by,
             alerts_from_ids=alerts_from_ids,
             counted_ids=counted_ids,
@@ -587,6 +593,8 @@ def case_queue(
             "needs_you": sum(by_state.values()),
             "waiting": waiting,
             "working": 0,
+            # every open demo case needs you, so none is idle
+            "idle": 0,
         },
     }
 

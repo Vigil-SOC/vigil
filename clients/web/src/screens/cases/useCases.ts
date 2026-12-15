@@ -78,6 +78,8 @@ export interface CaseFilters {
   needsYou: boolean
   // open cases that do not need you
   working: boolean
+  // the other open cases that do not need you
+  idle: boolean
   // with state 'closed': who closed it. `draw` is a sampled dismissal still on the agent channel.
   closedBy: '' | ClosedByFilter
   // cases holding an alert created in that span
@@ -101,6 +103,7 @@ export const INITIAL_CASE_FILTERS: CaseFilters = {
   state: '',
   needsYou: false,
   working: false,
+  idle: false,
   closedBy: '',
   alertsFrom: '',
   alertsOrNewFrom: '',
@@ -123,6 +126,7 @@ interface CaseStrip {
   needs_you: number
   waiting: number
   working: number
+  idle: number
 }
 
 export const EMPTY_STRIP: CaseStrip = {
@@ -133,6 +137,7 @@ export const EMPTY_STRIP: CaseStrip = {
   needs_you: 0,
   waiting: 0,
   working: 0,
+  idle: 0,
 }
 
 function toParams(f: CaseFilters, teamIds: string[]) {
@@ -144,6 +149,7 @@ function toParams(f: CaseFilters, teamIds: string[]) {
   else if (f.state) params.state = f.state
   if (f.needsYou) params.needs_you = true
   if (f.working) params.working = true
+  if (f.idle) params.idle = true
   if (f.closedBy) params.closed_by = f.closedBy
   if (f.alertsFrom) params.alerts_from = f.alertsFrom
   if (f.alertsOrNewFrom) params.alerts_or_new_from = f.alertsOrNewFrom
