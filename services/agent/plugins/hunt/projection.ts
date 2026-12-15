@@ -1,5 +1,6 @@
 import { unbilledOf } from "../../contracts/budget.js";
-import { openCheckpoint, type OpenCheckpoint } from "../../contracts/events.js";
+import { openCheckpoint, type OpenCheckpoint, type StopCause, type TerminalPayload } from "../../contracts/events.js";
+import { firstTerminal } from "../../ledger/terminal.js";
 import { refusalOf, type TechniqueRefusal } from "./attack.js";
 import { recalledPayloadOf, type RecallPayload } from "../../contracts/memory.js";
 import { callViews, type CallView } from "../../core/call-view.js";
@@ -38,6 +39,8 @@ export interface HuntProjection {
   scope: Record<string, unknown>;
   status: HuntStatus;
   outcome: HuntOutcome | null;
+  // What stopped the run, from its first terminal; absent when no model call did (or the ledger predates causes).
+  stop_cause?: StopCause;
   reason: string;
   iteration: number;
   cost_usd: number;
@@ -214,6 +217,7 @@ export interface ProjectionOptions {
 
 export function huntProjection(runId: string, events: readonly HuntEvent[], options: ProjectionOptions = {}): HuntProjection {
   const view = fold(events);
+  const stopCause = (firstTerminal(events)?.payload as TerminalPayload | undefined)?.stop_cause;
   const answered = new Set(view.resolutions.map((resolution) => resolution.checkpoint_id));
   const open = [...view.checkpoints.values()].find((checkpoint) => !answered.has(checkpoint.checkpoint_id));
   const report = reportIn(events);
@@ -232,6 +236,7 @@ export function huntProjection(runId: string, events: readonly HuntEvent[], opti
     scope: view.hunt.scope,
     status: view.hunt.status,
     outcome: view.hunt.outcome,
+    ...(stopCause === undefined ? {} : { stop_cause: stopCause }),
     reason: why(view.hunt),
     iteration: view.hunt.iteration,
     cost_usd: view.hunt.cost_usd,

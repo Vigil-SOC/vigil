@@ -51,6 +51,12 @@ export function splunkRunner(invoke: Invoke): JobRunner {
   };
 }
 
+// Sourcetype and field names are chosen by whoever sends events, and the survey goes into the
+// system prompt. Only identifier-shaped names are written there (no spaces, so no sentences);
+// the rest are counted, not named. Fields also allow JSON paths such as a{}.b.
+const SOURCETYPE = /^[A-Za-z0-9_][A-Za-z0-9_.:\-/@]{0,79}$/;
+const FIELD = /^[A-Za-z0-9_@][A-Za-z0-9_.:\-/@{}[\]]{0,99}$/;
+
 const day = (v: unknown) => new Date(Number(v) * 1000).toISOString().slice(0, 16).replace("T", " ");
 
 // Every sourcetype in the index with its event count, span and real field names. Built
@@ -59,13 +65,17 @@ export async function surveySplunk(runner: JobRunner, live: LiveSearch, scope: S
   const range = { earliest: Date.parse(scope.range[0]) / 1000, latest: Date.parse(scope.range[1]) / 1000, limit: 1000 };
   const srcs = await runner.runJob(`| tstats count min(_time) as first max(_time) as last where index=${scope.index} by sourcetype | sort - count`, range);
   if (srcs.errors.length) throw new Error(`the survey of index ${scope.index} failed: ${srcs.errors.join("; ")}`);
+  const plain = srcs.rows.filter((r) => SOURCETYPE.test(String(r["sourcetype"])));
+  const withheld = srcs.rows.length - plain.length;
   const parts = await Promise.all(
-    srcs.rows.map(async (r) => {
-      const fields = await live.fieldsIn(String(r["sourcetype"]));
-      return `- ${String(r["sourcetype"])}: ${Number(r["count"]).toLocaleString("en-US")} events, ${day(r["first"])} → ${day(r["last"])}\n  fields: ${fields.slice(0, FIELDS).join(", ")}${fields.length > FIELDS ? ` …+${fields.length - FIELDS}` : ""}`;
+    plain.map(async (r) => {
+      const all = await live.fieldsIn(String(r["sourcetype"]));
+      const fields = all.filter((f) => FIELD.test(f));
+      const odd = all.length - fields.length;
+      return `- ${String(r["sourcetype"])}: ${Number(r["count"]).toLocaleString("en-US")} events, ${day(r["first"])} → ${day(r["last"])}\n  fields: ${fields.slice(0, FIELDS).join(", ")}${fields.length > FIELDS ? ` …+${fields.length - FIELDS}` : ""}${odd ? ` (+${odd} with unusual names, not shown)` : ""}`;
     }),
   );
-  const text = `## Your environment (surveyed by code before your first turn)\n\nSplunk index ${scope.index}: ${srcs.rows.length} sourcetypes.\n\n${parts.join("\n")}`;
+  const text = `## Your environment (surveyed by code before your first turn)\n\nSplunk index ${scope.index}: ${srcs.rows.length} sourcetypes${withheld ? ` (${withheld} with unusual names not shown)` : ""}.\n\n${parts.join("\n")}`;
   return { text, domains: domainsIn(text), sizes: sizesIn(text) };
 }
 

@@ -5,10 +5,10 @@ import { workflowApi } from '../../services/api'
 import { Cost } from '../../shared/cost'
 import { Icon } from '../../shared/icons'
 import { isFailureKind, type FailureKind, type RunKind as AgentRunKind } from '../../shared/sharedFacts.generated'
-import { stopCauseOf } from '../../shared/stopCause'
+import { runEnding } from '../../shared/runEnding'
 import { UtcTime } from '../../shared/UtcTime'
 import {
-  callFailure, callLine, countOf, exitCodeOf, fmtDuration, moveWord, shownStatus,
+  callFailure, callLine, countOf, exitCodeOf, fmtDuration, moveWord, recordOf, shownStatus,
   type CallFailure, type FrameInput, type HuntView, type InvestigateDecisionView, type ModelAttempt, type ModelRow, type RecordedCall, type RootCauseEntry, type WfRunDetail,
 } from './runRead'
 import { Prose } from './WatchPanels'
@@ -52,9 +52,14 @@ export const HUNT_LIKE_RUN_KINDS = ['hunt', 'adjudicate']
 
 /** What the run is stopped on, if it is. A person's question outranks a pause; a dead run outranks both. */
 export function haltOf(d: WfRunDetail): Halt | null {
-  const cause = stopCauseOf(d.stop_cause)
+  const ending = runEnding(d.status, recordOf(d), d)
+  const cause = ending?.cause ?? null
   if (shownStatus(d) === 'rejected') return { kind: 'rejected', reason: d.error || d.reason || '' }
-  if (d.status === 'failed' || d.status === 'cancelled') return { kind: d.status, reason: cause ? cause.badge : d.error || d.hunt?.reason || d.reason || '' }
+  // The record's ending outranks a row that says completed: a run its record stopped or failed is halted, not done.
+  const recorded = ending?.from === 'record' && d.status === 'completed' && (ending.kind === 'stop' || ending.kind === 'fault')
+    ? (ending.kind === 'stop' ? 'cancelled' : 'failed') : null
+  const dead = d.status === 'failed' || d.status === 'cancelled' ? d.status : recorded
+  if (dead) return { kind: dead, reason: cause ? cause.badge : d.error || d.hunt?.reason || d.reason || '' }
   if (d.hunt?.open_checkpoint) return { kind: 'needs_you', reason: '' }
   if (d.status === 'paused' || d.hunt?.status === 'parked') return { kind: 'paused', reason: d.hunt?.reason || d.reason || '' }
   return null
@@ -63,6 +68,7 @@ export const haltCaption = (h: Halt) =>
   h.kind === 'needs_you' ? 'Stopped · needs you'
     : h.kind === 'paused' ? (h.reason ? `Paused · ${h.reason}` : 'Paused')
     : h.kind === 'rejected' ? h.reason || 'A person rejected a step.'
+    : h.kind === 'failed' ? `Failed${h.reason ? ` · ${h.reason}` : ''}`
     : `Stopped · ${h.reason || h.kind}`
 export const HALT_MARK: Record<Halt['kind'], Mark> = { needs_you: 'warn', paused: 'paused', failed: 'failed', cancelled: 'stopped', rejected: 'stopped' }
 

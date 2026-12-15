@@ -11,7 +11,7 @@ import type {
   QuestionPayload,
 } from "../contracts/events.js";
 import { JOIN_KEYS } from "../contracts/events.js";
-import { FAILURE_KIND_PROPS, isFailureKind } from "../contracts/sharedFacts.generated.js";
+import { FAILURE_KIND_PROPS, isFailureKind, isFailureOwner, type FailureOwner } from "../contracts/sharedFacts.generated.js";
 import { isEmptyResult } from "./call-view.js";
 import { isVisibilityGap, scrub } from "./security.js";
 import type { PluginManifest } from "../contracts/plugin.js";
@@ -113,9 +113,14 @@ export function measuredBy(tool: string, result: ToolResult): { exit_code: numbe
 }
 
 // The server and definition a call ran against, for its ledger entry. Only an
-// MCP-served answer carries a definition hash, so nothing else gets either field.
-export function servedBy(result: ToolResult): { source_system?: string; definition_hash?: string } {
-  return result.ok && result.definitionHash !== undefined ? { source_system: result.sourceSystem, definition_hash: result.definitionHash } : {};
+// MCP-served answer carries a definition hash, so no other served call gets either
+// field. A failure names the source it was tried against, and its owner, when it has them.
+export function servedBy(result: ToolResult): { source_system?: string; definition_hash?: string; owner?: FailureOwner } {
+  if (result.ok) return result.definitionHash !== undefined ? { source_system: result.sourceSystem, definition_hash: result.definitionHash } : {};
+  return {
+    ...(result.sourceSystem === undefined ? {} : { source_system: result.sourceSystem }),
+    ...(isFailureOwner(result.failure.owner) ? { owner: result.failure.owner } : {}),
+  };
 }
 
 // For a call journaled before calls carried their class.

@@ -1,5 +1,5 @@
 import type { BudgetLimits, SpendPayload } from "../../../contracts/budget.js";
-import { openCheckpoint, type AgentEvent, type CheckpointPayload, type DispatchPayload, type OpenCheckpoint, type ResolutionPayload, type RunPayload, type TerminalPayload, type UnboundPayload } from "../../../contracts/events.js";
+import { openCheckpoint, type AgentEvent, type CheckpointPayload, type DispatchPayload, type OpenCheckpoint, type ResolutionPayload, type RunPayload, type StopCause, type TerminalPayload, type UnboundPayload } from "../../../contracts/events.js";
 import { recalledPayloadOf, type RecallPayload } from "../../../contracts/memory.js";
 import { callViews, type CallView } from "../../../core/call-view.js";
 import { firstTerminal } from "../../../ledger/terminal.js";
@@ -20,6 +20,8 @@ export interface LeadProjection {
   budgets: BudgetLimits | null;
   status: "running" | "waiting_approval" | "parked" | "terminal";
   outcome: TerminalPayload["outcome"] | null;
+  // What stopped the run, from its first terminal; absent when no model call did (or the ledger predates causes).
+  stop_cause?: StopCause;
   reason: string;
   iterations: number;
   dispatched: number;
@@ -111,6 +113,7 @@ export function leadProjection(runId: string, events: readonly AgentEvent<LeadKi
     budgets,
     status: terminal !== null ? "terminal" : open !== null ? "waiting_approval" : "running",
     outcome: terminal?.outcome ?? null,
+    ...(terminal?.stop_cause === undefined ? {} : { stop_cause: terminal.stop_cause }),
     reason: terminal?.reason ?? "",
     iterations: decisions.length,
     dispatched,

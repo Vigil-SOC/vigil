@@ -126,6 +126,7 @@ export function rootCauseV3Projection(runId: string, events: readonly AgentEvent
     run_kind: "root_cause",
     status: terminal !== null ? "terminal" : "running",
     outcome: terminal?.outcome ?? null,
+    ...(terminal?.stop_cause === undefined ? {} : { stop_cause: terminal.stop_cause }),
     reason: terminal?.reason ?? "",
     cost_usd: cost,
     max_cost_usd: ceiling,

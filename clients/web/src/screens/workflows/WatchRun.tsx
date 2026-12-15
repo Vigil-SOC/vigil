@@ -3,11 +3,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
-import { stopCauseOf } from '../../shared/stopCause'
+import { endingText, runEnding } from '../../shared/runEnding'
 import { StopLine } from '../../shared/StopLine'
 import { utcWhen } from '../../shared/utc'
 import {
-  IN_FLIGHT, moveWord, useInvestigateReplay,
+  IN_FLIGHT, moveWord, recordOf, useInvestigateReplay,
   type HuntView, type InvestigateDecisionView, type RootCauseBudgets, type RootCauseEntry, type WfRunDetail,
 } from './runRead'
 import { Heading, HuntExplanations, HuntPanels, InvestigatePanels, OtherPanels, PlaybookReport, RootCausePanels } from './WatchPanels'
@@ -362,10 +362,14 @@ export function WatchRun({ d, onBack }: { d: WfRunDetail; onBack: () => void }) 
   const halt = haltOf(d)
   const kind = runKindOf(d)
   const tail = kind === 'playbook' ? null : live && !halt ? 'Live.' : 'Replayed step by step from the record.'
-  const cause = stopCauseOf(d.stop_cause)
+  const ending = runEnding(d.status, recordOf(d), d)
+  const cause = ending?.cause ?? null
+  // What the row's status does not already say: the record's disagreement, a ceiling, an outcome not recognised.
+  const said = ending && (ending.disagrees || ending.kind === 'ceiling' || ending.kind === 'unrecognised') ? endingText(ending) : null
   return (
     <div className="flex flex-col gap-3.5 px-[22px] pt-5 pb-[110px]">
       <Header d={d} hypothesis={kind === 'hunt' ? hypothesisOf(d) : null} tail={tail} onBack={onBack} />
+      {said && <OneLine>{ending?.disagrees ? `Row: ${d.status} · ${said}` : `${said.charAt(0).toUpperCase()}${said.slice(1)}`}{ending?.from === 'row' ? ' (from the row)' : ''}</OneLine>}
       {cause && <StopLine cause={cause} raw={d.error || d.reason} />}
       {kind === 'hunt' && <HuntReplay d={d} hunt={d.hunt ?? null} live={live} halt={halt} />}
       {kind === 'investigate' && <InvestigateReplay d={d} live={live} halt={halt} />}
