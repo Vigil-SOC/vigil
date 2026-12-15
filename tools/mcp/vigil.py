@@ -3463,6 +3463,7 @@ def get_supervisory() -> str:
     note, and the settings it watches. Read only."""
     from core.response.config import applied_intent
     from core.supervisory import fact_binding
+    from core.supervisory.checks.agent_needs import SAVE_PERMISSION
     from core.supervisory.page import page
 
     # An /mcp caller holds a token, and a token never binds a tool: no
@@ -3471,6 +3472,7 @@ def get_supervisory() -> str:
     return _call(
         page,
         may_change_models=permission_refusal("platform.write") is None,
+        may_save_agents=permission_refusal(SAVE_PERMISSION) is None,
         binding=binding,
     )
 

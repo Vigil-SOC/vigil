@@ -36,7 +36,8 @@ HISTORY_LIMIT = 100
 VIGIL = "Vigil"
 
 # Settings one click can change: the autonomy ceiling, the orchestrator settings,
-# and the investigation and triage models (which also need platform.write).
+# the investigation and triage models (which also need platform.write), and a
+# need in an operator agent's manifest (APPLICABLE_PREFIXES, automation.write).
 APPLICABLE = frozenset(
     {
         "model.investigation",
@@ -52,16 +53,12 @@ APPLICABLE = frozenset(
         "investigate.max_concurrent_agents",
     }
 )
+# agent_need.<agent_id>.<need>: core.supervisory.checks.agent_needs.
+AGENT_NEED = "agent_need."
 # A tool's fact read (#6227): ``facts.<tool>``, written through the class-row
 # binding save. Its values are the stored binding as JSON (core.supervisory.fact_binding).
 FACTS = "facts."
-
-
-def applicable(key: str) -> bool:
-    """Whether one click can change ``key``."""
-    return key in APPLICABLE or key.startswith(FACTS)
-
-
+APPLICABLE_PREFIXES = (AGENT_NEED, FACTS)
 # The keys set_orchestrator_config checks against INTENT.md on every write.
 _MANAGED_ORCHESTRATOR_KEYS = frozenset(
     {
@@ -100,6 +97,39 @@ class _Ctx:
     applied: dict[str, Any]
     validate: Validate | None
     binding: BindingCheck | None = None
+
+
+def applicable(key: str) -> bool:
+    """Whether one click can change ``key``."""
+    return key in APPLICABLE or key.startswith(APPLICABLE_PREFIXES)
+
+
+def _held_value(key: str, value: str) -> str:
+    """The value a dismissal or undo holds back. An agent_need key names the
+    whole change, taking that need out of that agent: its values move with
+    every save of the agent, an undo's included, so they are not compared."""
+    return "" if key.startswith(AGENT_NEED) else value
+
+
+def keys_with(prefix: str) -> list[str]:
+    """Every key with ``prefix`` on a live suggestion or in the history the page reads."""
+    with unit_of_work() as session:
+        live = session.execute(
+            select(SupervisorySuggestion.setting_key).where(
+                SupervisorySuggestion.state.in_(LIVE),
+                SupervisorySuggestion.setting_key.startswith(prefix),
+            )
+        ).scalars()
+        recent = (
+            select(SupervisoryHistory.setting_key)
+            .order_by(SupervisoryHistory.at.desc(), SupervisoryHistory.id.desc())
+            .limit(HISTORY_LIMIT)
+            .subquery()
+        )
+        past = session.execute(
+            select(recent.c.setting_key).where(recent.c.setting_key.startswith(prefix))
+        ).scalars()
+        return sorted(set(live) | set(past))
 
 
 class StoreRefusal(Exception):
@@ -348,8 +378,11 @@ def _held_back(session: Session, key: str, from_value: str, to_value: str) -> bo
             SupervisoryHistory.at >= since,
         )
     )
+    from_value, to_value = _held_value(key, from_value), _held_value(key, to_value)
     return any(
-        same_value(f, from_value) and same_value(t, to_value) for f, t in standing
+        same_value(_held_value(key, f), from_value)
+        and same_value(_held_value(key, t), to_value)
+        for f, t in standing
     )
 
 
@@ -645,7 +678,7 @@ def _apply_state(s: SupervisorySuggestion, ctx: _Ctx) -> dict[str, Any]:
         refused = ctx.binding(_tool(s.setting_key), s.from_value, s.to_value)
         return {"possible": False, "reason": refused} if refused else {"possible": True}
     setting = ctx.current.get(s.setting_key)
-    if s.setting_key not in APPLICABLE or setting is None:
+    if not applicable(s.setting_key) or setting is None:
         return {"possible": False, "reason": _NOT_APPLICABLE}
     change = setting.get("change") or {}
     if not change.get("possible"):
@@ -671,8 +704,9 @@ def _write_refusal(key: str, from_value: str, to_value: str, ctx: _Ctx) -> str |
     """
     row = ctx.current.get(key) or {}
     change = row.get("change") or {}
-    # A model write needs platform.write either way, so an undo is refused too.
-    if key.startswith("model.") and not change.get("possible"):
+    # A model write needs platform.write, and an agent's save automation.write
+    # and the agent, either way, so an undo is refused too.
+    if key.startswith(("model.", AGENT_NEED)) and not change.get("possible"):
         return change.get("reason") or _NOT_APPLICABLE
     if ctx.validate is not None:
         refused = ctx.validate(key, to_value)

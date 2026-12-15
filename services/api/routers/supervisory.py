@@ -28,6 +28,7 @@ from core.routing import Auth, RouterMeta
 from core.storage.models import User
 from core.storage.unit_of_work import unit_of_work
 from core.supervisory import fact_binding, store, tool_record
+from core.supervisory.checks import agent_needs
 from core.supervisory.model_change import ModelChangeRefused, change_model
 from core.supervisory.page import (
     first_error,
@@ -97,7 +98,13 @@ def get_supervisory(
         applied_intent(fresh=True),
         is_machine_request(current_user, request),
     )
-    return JSONResponse(page(_may_change_models(current_user), binding))
+    return JSONResponse(
+        page(
+            _may_change_models(current_user),
+            _may_save_agents(current_user),
+            binding=binding,
+        )
+    )
 
 
 @_platform.get("/supervisory/tool-record")
@@ -111,6 +118,12 @@ def get_tool_record():
 def _may_change_models(user: User) -> bool:
     """Whether ``user`` holds platform.write, which a model change needs."""
     return missing_permission(user.user_id, _MODEL_WRITE) is None
+
+
+def _may_save_agents(user: User) -> bool:
+    """Whether ``user`` holds the Agents screen's save permission, which taking
+    a need out of an operator agent needs."""
+    return missing_permission(user.user_id, agent_needs.SAVE_PERMISSION) is None
 
 
 @_autonomy.post(
@@ -164,7 +177,13 @@ def apply_suggestion(
             store.lock_orchestrator_row(locked)
         listed = registry.tool_servers()
         written = _change(
-            row.setting_key, row.from_value, row.to_value, locked, current_user, listed
+            row.setting_key,
+            row.from_value,
+            row.to_value,
+            locked,
+            current_user,
+            listed,
+            registry,
         )
         entry = _record(locked, row, "applied", current_user)
     settle_pending(written, str(current_user.user_id))
@@ -201,6 +220,7 @@ def undo_apply(
             locked,
             current_user,
             registry.tool_servers(),
+            registry,
         )
         entry = _record(locked, row, "undone", current_user)
     settle_pending(written, str(current_user.user_id))
@@ -219,6 +239,8 @@ def _undo_possible(entry: dict, user: User, listed: dict[str, str]) -> bool:
         config = DaemonConfig.from_env()
         rows = settings(applied, config, _may_change_models(user))
         current = {r["key"]: r for r in rows}
+        if entry["key"].startswith(store.AGENT_NEED):
+            current.update(agent_needs.current([entry["key"]], _may_save_agents(user)))
         return store.can_undo(
             entry["key"],
             entry["to"],
@@ -257,7 +279,13 @@ _MODEL_WRITE = "platform.write"
 
 
 def _change(
-    key: str, expected: str, value: str, session, user: User, listed: dict[str, str]
+    key: str,
+    expected: str,
+    value: str,
+    session,
+    user: User,
+    listed: dict[str, str],
+    registry=None,
 ) -> dict:
     """Write ``value`` to ``key`` in ``session`` through Settings' own code, if
     it is ``expected`` now. Returns what to settle in INTENT.md once committed.
@@ -268,6 +296,15 @@ def _change(
         _change_binding(
             fact_binding.tool_of(key), expected, value, session, user, listed
         )
+        return {}
+    if key.startswith(store.AGENT_NEED):
+        # The Agents screen's save, in its own transaction: the manifest is
+        # saved before the history row, which a failure after it leaves out.
+        deny_unless(user.user_id, agent_needs.SAVE_PERMISSION)
+        try:
+            agent_needs.write(key, expected, value, user, registry)
+        except agent_needs.NeedChangeRefused as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from None
         return {}
     if key.startswith("model."):
         # The one model write the tick's automatic changes use too.
