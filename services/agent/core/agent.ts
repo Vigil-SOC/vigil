@@ -640,7 +640,7 @@ async function* work(ctx: PluginContext, held: Ledger, clock: { turn: number }):
   if (unsettled !== undefined) base.unsettled = () => unsettled(ctx);
   // Only the kernel's own record: a plugin with its own backend shows its own (the hunt's brief).
   if (recordModeOf(options.plugin) !== "off" && options.hooks?.record === undefined) {
-    base.board = async () => recordBoard(await harness.state.read(options.run_id));
+    base.record = async () => recordBoard(await harness.state.read(options.run_id));
   }
   const quarantine = guardsOn() ? options.plugin.quarantine : undefined;
   const cfg = quarantine === undefined ? base : { ...base, system: `${base.system}\n\n${quarantine.guidance}`, guards: guardsFor(ctx, base, held, calls, quarantine.reader) };
@@ -857,6 +857,8 @@ function turnFor(
     ...(options.conversation === undefined || spec.context_window === undefined ? {} : { context_window: spec.context_window }),
     // Only a conversation has a reader waiting on the words.
     ...(options.conversation === undefined ? {} : { live: true }),
+    // Ask and compose are told their turns and not the run's limits.
+    ...(options.conversation !== undefined || options.run_kind === "compose" ? { brief: "turns" as const } : {}),
     // A conversation stops whenever the person's question is answered.
     ...(plugin.min_results === undefined || options.conversation !== undefined ? {} : { persist: { min_results: plugin.min_results } }),
     // Numbered when the answer can cite them, and in a conversation, whose answer may name the call
@@ -1113,6 +1115,9 @@ export async function runSubturn<T>(ctx: PluginContext, sub: Subturn): Promise<O
     ...(sub.resume === true ? { history: historyOf(own), resume_approved: true } : {}),
     max_turns: sub.max_turns ?? options.spec.runtime.max_turns,
     answer_within_cap: true,
+    own_cap: true,
+    // A compose phase is told its turns and not the run's limits, as ask is.
+    ...(options.run_kind === "compose" ? { brief: "turns" as const } : {}),
     approvals: approvalsFor(options),
     emulators: emulatorsOf(options.spec),
     ...(sub.park_on_denial === true ? { park_on_denial: true } : {}),
@@ -1209,7 +1214,7 @@ export async function runChild<T>(ctx: ParentRun, key: string, turn: TurnConfig)
   await reportChild(options.run_id, options.principal, child, turn.role, spec);
 
   const framer = await Framer.open(harness.state, child, CHILD_KIND, [], []);
-  const cfg: TurnConfig = { ...turn, run_id: child, run_kind: CHILD_KIND, spend_to: { run_id: options.run_id, run_kind: options.run_kind } };
+  const cfg: TurnConfig = { ...turn, own_cap: true, run_id: child, run_kind: CHILD_KIND, spend_to: { run_id: options.run_id, run_kind: options.run_kind } };
   const stream = streamTurn<T, Kinds>(cfg, harness);
   let turns = 0;
   let count = 0;
@@ -1883,7 +1888,7 @@ function guardsFor(ctx: PluginContext, turn: TurnConfig, held: Ledger, prior: re
   // A resumed run's allowance is seeded from every spend on the ledger, the readers'
   // included, while the widening below lived only in the process that ran them.
   const readerCalls = held.filter((event) => event.kind === "spend" && (event.payload as SpendPayload).role === "reader").length;
-  if (readerCalls > 0) budget.raise({ max_calls: budget.limits.max_calls + readerCalls });
+  if (readerCalls > 0) budget.raise({ max_calls: budget.limits.max_calls + readerCalls }, "bookkeeping");
   // What the decider already wrote or was briefed with is not new text from the
   // data: a value it named itself is shown as it is, whoever the reader says wrote it.
   let said = `${turn.task}\n${prior.map((call) => call.arguments).join("\n")}`.toLowerCase();
@@ -1931,7 +1936,7 @@ function guardsFor(ctx: PluginContext, turn: TurnConfig, held: Ledger, prior: re
         // what it used, a reader that threw included, so the guards never starve the
         // work of its call allowance. Its dollars still count against the run.
         const used = budget.spent.calls - calls;
-        if (used > 0) budget.raise({ max_calls: budget.limits.max_calls + used });
+        if (used > 0) budget.raise({ max_calls: budget.limits.max_calls + used }, "bookkeeping");
       }
       return { shown: render(tool, ref, result, wrapped, read, handles, known), read };
     },

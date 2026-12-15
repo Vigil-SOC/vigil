@@ -22898,6 +22898,15 @@ export interface components {
             /** With */
             with?: string[] | null;
         };
+        /** UseCaseHarnessCheck */
+        UseCaseHarnessCheck: {
+            /** Check */
+            check: string;
+            /** Detail */
+            detail: string;
+            /** Held */
+            held: boolean;
+        };
         /** UseCaseNotRun */
         UseCaseNotRun: {
             /** Scenario */
@@ -22919,6 +22928,8 @@ export interface components {
             elapsed_ms?: number | null;
             /** Expectations */
             expectations?: components["schemas"]["UseCaseExpectation"][];
+            /** Harness */
+            harness?: components["schemas"]["UseCaseHarnessCheck"][];
             /**
              * Outcome
              * @enum {string}

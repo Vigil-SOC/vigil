@@ -52,6 +52,12 @@ class UseCaseExpectation(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class UseCaseHarnessCheck(BaseModel):
+    check: str
+    held: bool
+    detail: str
+
+
 class UseCaseChange(BaseModel):
     kind: Literal["new", "unchanged", "changed"]
     prior_outcome: Optional[ScenarioOutcome] = None
@@ -67,6 +73,8 @@ class UseCaseScenario(BaseModel):
     cost_usd: Optional[float] = None
     calls: int = 0
     unpriced: bool = False
+    # Checks over what the harness showed the model; absent on a record from before they existed.
+    harness: List[UseCaseHarnessCheck] = Field(default_factory=list)
     # Since the previous check, worked out on read. None when there is none.
     change: Optional[UseCaseChange] = None
 

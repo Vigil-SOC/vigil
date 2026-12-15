@@ -59,6 +59,11 @@ jobs:
       - name: Run one-loop gate
         run: python scripts/check_one_loop.py
 
+      # What a model is shown at the end of each call is worded once, in the
+      # renderer (#6318): no other part of the tail states a fact about the run.
+      - name: Run tail gate
+        run: python scripts/check_tail.py
+
       # A call's failure kind, exit code and count are read from the call's own
       # fields, never back out of the text the model saw (#6277).
       # A run's ending is its first terminal, through firstTerminal, never the

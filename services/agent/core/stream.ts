@@ -21,6 +21,7 @@ import {
 } from "./loop.js";
 import { ProviderError, stopCauseOf, type Message, type ToolCall, type ToolSchema, type Turn, type TurnRequest } from "./provider.js";
 import { assemble, canonical, DEFAULT_FOLD, maskedMessage, prefixOf, renderFacts, withInstructions, windowCeiling, type FoldPolicy, type Prefix } from "./context.js";
+import { renderBrief, type Phase, type Recorded } from "./brief.js";
 import { createHash } from "node:crypto";
 import { reasoned, redactCredentials, scannerFor, scrub, wrap } from "./security.js";
 import type { State } from "./seams.js";
@@ -324,10 +325,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
 
       const said = closing && prose ? LOOKUPS_SPENT : this.nudge;
       this.nudge = null;
-      // One tail message: the record board, then whatever this call is asked.
-      const board = (await this.cfg.board?.()) ?? "";
-      const joined = [board, closing ? "" : this.turnsLeft(submit, prose), said ?? ""].filter((part) => part !== "").join("\n\n");
-      const tail = joined === "" ? null : mask(joined);
+      const tail = await this.tailed(closing ? "answering" : "searching", said ?? "", submit || (prose && this.cfg.max_turns > 0));
       const messages = this.assembled(tail ?? "");
       if (this.lastFold > 0) yield { type: "folded", folded: this.lastFold, remaining: messages.length };
 
@@ -416,14 +414,34 @@ class Run<T, Kinds extends Record<string, unknown>> {
     return null;
   }
 
-  // The budget, stated: a model that cannot see its turns cannot pace itself to them. Counted
-  // in the cap's own terms, this call included; the last ones are told to settle the record.
-  private turnsLeft(submit: boolean, prose: boolean): string {
-    const left = this.searches - this.turns;
-    const answered = submit || (prose && this.cfg.max_turns > 0);
-    const line = `Turn budget: ${left} ${answered ? "search " : ""}turn${left === 1 ? "" : "s"} left, this one included${answered ? ", then one turn for the final answer" : ""}.`;
-    if (left > 3) return line;
-    return `${line} Put what you need on the record now; ${answered ? "after the last of them" : "your last turn must be"} your final answer.`;
+  // The one door a tail goes through (scripts/check_tail.py): the brief the renderer builds from the
+  // run's facts, then what this call is asked, masked whole. The tail is never persisted; frames keep its hash.
+  private async tailed(phase: Phase | null, ask: string, answered = false): Promise<string | null> {
+    // A step that cannot search has nothing to pace: its cap is zero and the run's limits are not its to watch.
+    const silent = phase === null || (this.cfg.own_cap === true && this.cfg.max_turns === 0);
+    const brief = silent
+      ? ""
+      : renderBrief({
+          phase,
+          turns: { left: this.searches - this.turns, answer: answered },
+          own_cap: this.cfg.own_cap === true,
+          budget: this.cfg.brief === "turns" ? null : this.harness.budget.read(),
+          record: await this.recordRead(),
+        });
+    const joined = [brief, ask].filter((part) => part !== "").join("\n\n");
+    return joined === "" ? null : mask(joined);
+  }
+
+  // A record that cannot be read is a fact the model is told, not a run that fails: the record is its
+  // aid, and saying "unknown" is the one thing that keeps it from reading the gap as an empty one.
+  private async recordRead(): Promise<Recorded | null> {
+    if (this.cfg.record === undefined) return null;
+    try {
+      return { text: await this.cfg.record() };
+    } catch (error) {
+      if (this.cfg.signal?.aborted === true || hardStop(error)) throw error;
+      return { unknown: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   // The submit call as the answer when it holds to the schema. When it does not, the
@@ -603,8 +621,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // The ask and any correction are the transient tail: they belong to this
     // attempt, so they are re-rendered rather than written into the transcript.
     const refused = this.refusedSubmit;
-    // A run the cap stopped answers over its open record, and says what the cap left open.
-    const lead = this.capped && this.cfg.board !== undefined ? [(await this.cfg.board()), CAPPED_ASK].join("\n\n") : "";
+    // A run the cap stopped answers over its open record, told what it spent and that searching is over.
     let tail = refused === null ? EMIT_ASK : corrected(refused.content, refused.reason, refused.parsed === undefined && cutOff(refused.content));
     // The schema is shown masked; the answer is still held to the schema as written.
     const shown = mask(schema);
@@ -619,10 +636,11 @@ class Run<T, Kinds extends Record<string, unknown>> {
 
       // A write-up that died has still gathered everything behind it, so the only thing
       // worth changing before asking again is how much it is asked over.
+      // A rejected emission is quoted back in the tail, so the tail is masked each time it is shown.
+      // Built outside the try: a read that must end the run is not a call to ask again over less.
+      const masked = (await this.tailed(this.capped ? "over" : null, tail)) ?? "";
       let turn;
       try {
-        // A rejected emission is quoted back in the tail, so the tail is masked each time it is shown.
-        const masked = mask(lead === "" ? tail : `${lead}\n\n${tail}`);
         turn = yield* this.burn({ messages: this.assembled(masked), tools: [], emit: shown }, masked);
       } catch (error) {
         // A silent model is a gateway fault, not a transcript too big to answer: asking
@@ -875,7 +893,6 @@ class Run<T, Kinds extends Record<string, unknown>> {
 }
 
 const EMIT_ASK = "Emit your answer now as JSON matching the schema.";
-const CAPPED_ASK = "You ran out of turns. In the answer's gaps, name any hypothesis still active and any open question on your record above: they were not settled.";
 
 // What an emission is told when it follows a failed one. The rejected body goes back as the
 // assistant turn it was, or the model is asked to correct something it cannot see. A cut-off
