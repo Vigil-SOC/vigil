@@ -58,8 +58,6 @@ EARLY_TURNS = tool_record.EARLY_TURNS
 MAX_FIELDS = 20
 KIND = "investigate"
 _BODY = re.compile(r"^<vigil:tool_result[^>]*>\n?(.*?)\n?</vigil:tool_result>$", re.S)
-# "N row(s) from <source>" opens every rendered result (services/agent/core/security.ts).
-_HEAD = re.compile(r"^\d+ rows?\b")
 
 
 def check(now: datetime | None = None) -> list[dict[str, Any]]:
@@ -199,13 +197,14 @@ def _rows(result: str) -> list | None:
     """The rows a rendered result holds, or None when it does not parse."""
     found = _BODY.match(result or "")
     body = found.group(1) if found else (result or "")
-    head, _, rest = body.partition("\n")
-    if not _HEAD.match(head):
-        return None
+    # The rows are the JSON under the header line (services/agent/core/security.ts
+    # renderRows); the call records their count, not the rows. A failure or a
+    # result cut at the cap does not parse.
+    _, _, rest = body.partition("\n")
     try:
         rows = json.loads(rest)
     except ValueError:
-        return None  # a result cut at the cap does not parse
+        return None
     return rows if isinstance(rows, list) else None
 
 
