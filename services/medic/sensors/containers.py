@@ -25,8 +25,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import socket
-import ssl
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -36,6 +34,7 @@ from typing import Any
 import httpx
 
 from services.medic.contracts.fingerprint_ref import SERVICES
+from services.medic.sensors._http import TooLarge, connect_error, read_capped
 from services.medic.sensors.base import ReadError, Reading, SensorContext, Value
 
 # Docker's container status set. Anything else is `unknown` (outcome stays ok).
@@ -58,30 +57,6 @@ _ERROR_CAP = 1024
 # Not a real tag, so a mixed set differs from the last uniform one (upgrade watch).
 _DIVERGED = "diverged"
 _DIVERGED_ALT = "diverged.2"
-
-
-def _cause(exc: BaseException, kind: type[BaseException]) -> bool:
-    seen: BaseException | None = exc
-    while seen is not None:
-        if isinstance(seen, kind):
-            return True
-        seen = seen.__cause__ or seen.__context__
-    return False
-
-
-class _TooLarge(Exception):
-    pass
-
-
-async def _read_capped(response: httpx.Response, cap: int) -> bytes:
-    chunks: list[bytes] = []
-    size = 0
-    async for chunk in response.aiter_bytes():
-        size += len(chunk)
-        if size > cap:
-            raise _TooLarge
-        chunks.append(chunk)
-    return b"".join(chunks)
 
 
 def _proxy_code(raw: bytes) -> str | None:
@@ -382,13 +357,7 @@ class Containers:
         except (httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout):
             return None, ReadError("timeout", detail="timed out")
         except httpx.ConnectError as exc:
-            if _cause(exc, ConnectionRefusedError):
-                return None, ReadError("refused")
-            if _cause(exc, socket.gaierror):
-                return None, ReadError("dns")
-            if _cause(exc, ssl.SSLError):
-                return None, ReadError("tls")
-            return None, ReadError("other", detail=type(exc).__name__)
+            return None, connect_error(exc)
         except httpx.HTTPError as exc:
             # Type only: the message can quote a response body.
             return None, ReadError("other", detail=type(exc).__name__)
@@ -397,8 +366,8 @@ class Containers:
 async def _decode(response: httpx.Response) -> tuple[Any, ReadError | None]:
     status = response.status_code
     try:
-        raw = await _read_capped(response, _BODY_CAP if status == 200 else _ERROR_CAP)
-    except _TooLarge:
+        raw = await read_capped(response, _BODY_CAP if status == 200 else _ERROR_CAP)
+    except TooLarge:
         if status == 200:
             return None, ReadError("too_large")
         return None, ReadError("http_status", http_status=status)

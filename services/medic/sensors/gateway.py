@@ -22,8 +22,6 @@ from __future__ import annotations
 import ast
 import json
 import re
-import socket
-import ssl
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +30,7 @@ from typing import Any
 import httpx
 
 from services.medic.app import config
+from services.medic.sensors._http import TooLarge, connect_error, read_capped
 from services.medic.sensors.base import ReadError, Reading, SensorContext, Value
 
 # ViewerSession.state (session.py). A 200 whose state isn't one of these is a
@@ -78,40 +77,6 @@ class GatewayCall:
 
     path: str
     query: tuple[str, ...] = ()
-
-
-def _cause(exc: BaseException, kind: type[BaseException]) -> bool:
-    seen: BaseException | None = exc
-    while seen is not None:
-        if isinstance(seen, kind):
-            return True
-        seen = seen.__cause__ or seen.__context__
-    return False
-
-
-class _TooLarge(Exception):
-    pass
-
-
-async def _read_capped(response: httpx.Response, cap: int) -> bytes:
-    chunks: list[bytes] = []
-    size = 0
-    async for chunk in response.aiter_bytes():
-        size += len(chunk)
-        if size > cap:
-            raise _TooLarge
-        chunks.append(chunk)
-    return b"".join(chunks)
-
-
-def _connect_error(exc: httpx.ConnectError) -> ReadError:
-    if _cause(exc, ConnectionRefusedError):
-        return ReadError("refused")
-    if _cause(exc, socket.gaierror):
-        return ReadError("dns")
-    if _cause(exc, ssl.SSLError):
-        return ReadError("tls")
-    return ReadError("other", detail=type(exc).__name__)
 
 
 def _problem_code(content_type: str, raw: bytes) -> str | None:
@@ -198,15 +163,15 @@ async def get(
             status = response.status_code
             content_type = response.headers.get("content-type", "")
             try:
-                raw = await _read_capped(response, _BODY_CAP)
-            except _TooLarge:
+                raw = await read_capped(response, _BODY_CAP)
+            except TooLarge:
                 return ReadError("too_large")
     except httpx.ConnectTimeout:
         return ReadError("timeout", detail="connect timed out")
     except (httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout):
         return ReadError("timeout", detail="timed out")
     except httpx.ConnectError as exc:
-        return _connect_error(exc)
+        return connect_error(exc)
     except httpx.HTTPError as exc:
         # Type only: the message can quote a response body.
         return ReadError("other", detail=type(exc).__name__)
