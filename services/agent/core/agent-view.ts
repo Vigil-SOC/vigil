@@ -11,6 +11,7 @@ import {
   type CallPayload,
   type ChildPayload,
   type FramePayload,
+  type StopCause,
   type TerminalPayload,
   type UnboundPayload,
   CLOSING,
@@ -41,6 +42,8 @@ export interface AgentProjection {
   // the ceiling or the role. No checkpoint: nobody can answer it with an approval.
   status: "running" | "waiting_approval" | "parked" | "terminal";
   outcome: TerminalPayload["outcome"] | null;
+  // What stopped the run, from its first terminal; absent when no model call did (or the ledger predates causes).
+  stop_cause?: StopCause;
   reason: string;
   summary: string | null;
   // Model turns that asked for tools, and the calls they made.
@@ -130,6 +133,7 @@ export function agentProjection(runId: string, events: readonly Envelope[]): Age
     budgets: run?.budgets ?? null,
     status: terminal !== null ? "terminal" : open !== null ? "waiting_approval" : denied !== null ? "parked" : "running",
     outcome: terminal?.outcome ?? null,
+    ...(terminal?.stop_cause === undefined ? {} : { stop_cause: terminal.stop_cause }),
     reason: terminal?.reason ?? denied?.reason ?? "",
     summary: terminal?.summary ?? null,
     turns: new Set(steps.map((step) => step.turn)).size,
