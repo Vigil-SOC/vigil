@@ -84,7 +84,7 @@ const FindingDetails = ({ findingId }: { findingId: string }) => {
           <h4>ATT&amp;CK</h4>
           <div className="fd-chips">{techniques.slice(0, 4).map(techniqueChip)}</div>
           {techniques.length > 4 && (
-            <details>
+            <details className="fd-more">
               <summary>More ATT&amp;CK mappings ({techniques.length - 4})</summary>
               <div className="fd-chips">{techniques.slice(4).map(techniqueChip)}</div>
             </details>
