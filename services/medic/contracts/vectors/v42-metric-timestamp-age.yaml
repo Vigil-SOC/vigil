@@ -1,0 +1,359 @@
+id: v42-metric-timestamp-age
+title: Age on a _timestamp_seconds metric fires past its limit and clears when it moves forward; a stale endpoint's frozen
+  timestamp never fires
+covers:
+- §2 age
+- §3 groups
+start: '2026-10-07T10:00:00Z'
+end: +120m
+rules:
+- inline:
+    apiVersion: medic.rules/v1
+    kind: Rule
+    id: ingest.vector-backup-old
+    title: Vector rule ingest.vector-backup-old
+    revision: 1
+    fault:
+      class: ingest
+      mode: I-7
+      causes:
+      - I-7.a
+    lane: 3
+    signals:
+      collected:
+        sample:
+          signal: integration_health
+          key: metrics_endpoint.collected_at
+          by:
+          - endpoint
+      metric:
+        sample:
+          signal: integration_health
+          key: metric.backup_last_success_timestamp_seconds
+          labels:
+            job: nightly
+          by:
+          - endpoint
+    when:
+      all:
+      - fn: age
+        signal: collected
+        op: <
+        value: 300
+      - fn: age
+        signal: metric
+        op: '>'
+        value: 3600
+    group_by:
+    - endpoint
+    for: 0s
+    keep_firing_for: 0s
+    advice:
+      summary: Test rule for an evaluation vector.
+      fix: 'No action: this rule exists only in a test vector.'
+sensors:
+- id: http.integration-health
+  covers:
+  - integration_health
+  interval: 60s
+  service: backend
+  states:
+  - - +0s
+    - ok
+types:
+  integration_health:
+    metrics_endpoint.collected_at: timestamp
+    metric.backup_last_success_timestamp_seconds: timestamp
+series:
+- signal: integration_health
+  key: metrics_endpoint.collected_at
+  labels: &id001
+    endpoint: metrics-endpoint-a
+  steps:
+  - - +0m
+    - '2026-10-07T10:00:00Z'
+  - - +1m
+    - '2026-10-07T10:01:00Z'
+  - - +2m
+    - '2026-10-07T10:02:00Z'
+  - - +3m
+    - '2026-10-07T10:03:00Z'
+  - - +4m
+    - '2026-10-07T10:04:00Z'
+  - - +5m
+    - '2026-10-07T10:05:00Z'
+  - - +6m
+    - '2026-10-07T10:06:00Z'
+  - - +7m
+    - '2026-10-07T10:07:00Z'
+  - - +8m
+    - '2026-10-07T10:08:00Z'
+  - - +9m
+    - '2026-10-07T10:09:00Z'
+  - - +10m
+    - '2026-10-07T10:10:00Z'
+  - - +11m
+    - '2026-10-07T10:11:00Z'
+  - - +12m
+    - '2026-10-07T10:12:00Z'
+  - - +13m
+    - '2026-10-07T10:13:00Z'
+  - - +14m
+    - '2026-10-07T10:14:00Z'
+  - - +15m
+    - '2026-10-07T10:15:00Z'
+  - - +16m
+    - '2026-10-07T10:16:00Z'
+  - - +17m
+    - '2026-10-07T10:17:00Z'
+  - - +18m
+    - '2026-10-07T10:18:00Z'
+  - - +19m
+    - '2026-10-07T10:19:00Z'
+  - - +20m
+    - '2026-10-07T10:20:00Z'
+  - - +21m
+    - '2026-10-07T10:21:00Z'
+  - - +22m
+    - '2026-10-07T10:22:00Z'
+  - - +23m
+    - '2026-10-07T10:23:00Z'
+  - - +24m
+    - '2026-10-07T10:24:00Z'
+  - - +25m
+    - '2026-10-07T10:25:00Z'
+  - - +26m
+    - '2026-10-07T10:26:00Z'
+  - - +27m
+    - '2026-10-07T10:27:00Z'
+  - - +28m
+    - '2026-10-07T10:28:00Z'
+  - - +29m
+    - '2026-10-07T10:29:00Z'
+  - - +30m
+    - '2026-10-07T10:30:00Z'
+  - - +31m
+    - '2026-10-07T10:31:00Z'
+  - - +32m
+    - '2026-10-07T10:32:00Z'
+  - - +33m
+    - '2026-10-07T10:33:00Z'
+  - - +34m
+    - '2026-10-07T10:34:00Z'
+  - - +35m
+    - '2026-10-07T10:35:00Z'
+  - - +36m
+    - '2026-10-07T10:36:00Z'
+  - - +37m
+    - '2026-10-07T10:37:00Z'
+  - - +38m
+    - '2026-10-07T10:38:00Z'
+  - - +39m
+    - '2026-10-07T10:39:00Z'
+  - - +40m
+    - '2026-10-07T10:40:00Z'
+  - - +41m
+    - '2026-10-07T10:41:00Z'
+  - - +42m
+    - '2026-10-07T10:42:00Z'
+  - - +43m
+    - '2026-10-07T10:43:00Z'
+  - - +44m
+    - '2026-10-07T10:44:00Z'
+  - - +45m
+    - '2026-10-07T10:45:00Z'
+  - - +46m
+    - '2026-10-07T10:46:00Z'
+  - - +47m
+    - '2026-10-07T10:47:00Z'
+  - - +48m
+    - '2026-10-07T10:48:00Z'
+  - - +49m
+    - '2026-10-07T10:49:00Z'
+  - - +50m
+    - '2026-10-07T10:50:00Z'
+  - - +51m
+    - '2026-10-07T10:50:00Z'
+  - - +52m
+    - '2026-10-07T10:50:00Z'
+  - - +53m
+    - '2026-10-07T10:50:00Z'
+  - - +54m
+    - '2026-10-07T10:50:00Z'
+  - - +55m
+    - '2026-10-07T10:50:00Z'
+  - - +56m
+    - '2026-10-07T10:50:00Z'
+  - - +57m
+    - '2026-10-07T10:50:00Z'
+  - - +58m
+    - '2026-10-07T10:50:00Z'
+  - - +59m
+    - '2026-10-07T10:50:00Z'
+  - - +60m
+    - '2026-10-07T10:50:00Z'
+  - - +61m
+    - '2026-10-07T10:50:00Z'
+  - - +62m
+    - '2026-10-07T10:50:00Z'
+  - - +63m
+    - '2026-10-07T10:50:00Z'
+  - - +64m
+    - '2026-10-07T10:50:00Z'
+  - - +65m
+    - '2026-10-07T10:50:00Z'
+  - - +66m
+    - '2026-10-07T10:50:00Z'
+  - - +67m
+    - '2026-10-07T10:50:00Z'
+  - - +68m
+    - '2026-10-07T10:50:00Z'
+  - - +69m
+    - '2026-10-07T10:50:00Z'
+  - - +70m
+    - '2026-10-07T10:50:00Z'
+  - - +71m
+    - '2026-10-07T10:50:00Z'
+  - - +72m
+    - '2026-10-07T10:50:00Z'
+  - - +73m
+    - '2026-10-07T10:50:00Z'
+  - - +74m
+    - '2026-10-07T10:50:00Z'
+  - - +75m
+    - '2026-10-07T10:50:00Z'
+  - - +76m
+    - '2026-10-07T10:50:00Z'
+  - - +77m
+    - '2026-10-07T10:50:00Z'
+  - - +78m
+    - '2026-10-07T10:50:00Z'
+  - - +79m
+    - '2026-10-07T10:50:00Z'
+  - - +80m
+    - '2026-10-07T10:50:00Z'
+  - - +81m
+    - '2026-10-07T10:50:00Z'
+  - - +82m
+    - '2026-10-07T10:50:00Z'
+  - - +83m
+    - '2026-10-07T10:50:00Z'
+  - - +84m
+    - '2026-10-07T10:50:00Z'
+  - - +85m
+    - '2026-10-07T10:50:00Z'
+  - - +86m
+    - '2026-10-07T10:50:00Z'
+  - - +87m
+    - '2026-10-07T10:50:00Z'
+  - - +88m
+    - '2026-10-07T10:50:00Z'
+  - - +89m
+    - '2026-10-07T10:50:00Z'
+  - - +90m
+    - '2026-10-07T10:50:00Z'
+  - - +91m
+    - '2026-10-07T10:50:00Z'
+  - - +92m
+    - '2026-10-07T10:50:00Z'
+  - - +93m
+    - '2026-10-07T10:50:00Z'
+  - - +94m
+    - '2026-10-07T10:50:00Z'
+  - - +95m
+    - '2026-10-07T10:50:00Z'
+  - - +96m
+    - '2026-10-07T10:50:00Z'
+  - - +97m
+    - '2026-10-07T10:50:00Z'
+  - - +98m
+    - '2026-10-07T10:50:00Z'
+  - - +99m
+    - '2026-10-07T10:50:00Z'
+  - - +100m
+    - '2026-10-07T10:50:00Z'
+  - - +101m
+    - '2026-10-07T10:50:00Z'
+  - - +102m
+    - '2026-10-07T10:50:00Z'
+  - - +103m
+    - '2026-10-07T10:50:00Z'
+  - - +104m
+    - '2026-10-07T10:50:00Z'
+  - - +105m
+    - '2026-10-07T10:50:00Z'
+  - - +106m
+    - '2026-10-07T10:50:00Z'
+  - - +107m
+    - '2026-10-07T10:50:00Z'
+  - - +108m
+    - '2026-10-07T10:50:00Z'
+  - - +109m
+    - '2026-10-07T10:50:00Z'
+  - - +110m
+    - '2026-10-07T10:50:00Z'
+  - - +111m
+    - '2026-10-07T10:50:00Z'
+  - - +112m
+    - '2026-10-07T10:50:00Z'
+  - - +113m
+    - '2026-10-07T10:50:00Z'
+  - - +114m
+    - '2026-10-07T10:50:00Z'
+  - - +115m
+    - '2026-10-07T10:50:00Z'
+  - - +116m
+    - '2026-10-07T10:50:00Z'
+  - - +117m
+    - '2026-10-07T10:50:00Z'
+  - - +118m
+    - '2026-10-07T10:50:00Z'
+  - - +119m
+    - '2026-10-07T10:50:00Z'
+  - - +120m
+    - '2026-10-07T10:50:00Z'
+- signal: integration_health
+  key: metric.backup_last_success_timestamp_seconds
+  labels:
+    job: nightly
+    endpoint: metrics-endpoint-a
+  steps:
+  - - +0s
+    - '2026-10-07T09:30:00Z'
+  - - +45m
+    - '2026-10-07T10:44:00Z'
+expect:
+- at: +30m
+  rule: ingest.vector-backup-old
+  eval: false
+  state: inactive
+  group: *id001
+  note: exactly 3600 s
+- at: +30m15s
+  rule: ingest.vector-backup-old
+  eval: true
+  state: firing
+  group: *id001
+  incident: A
+- at: +45m
+  rule: ingest.vector-backup-old
+  eval: false
+  state: inactive
+  group: *id001
+  note: moved forward
+- at: +110m
+  rule: ingest.vector-backup-old
+  eval: false
+  state: inactive
+  group: *id001
+  note: past the limit, but collected 60 min ago
+incidents:
+  A:
+    rule: ingest.vector-backup-old
+    active_since: +30m15s
+    opened_at: +30m15s
+    resolving_since: +45m
+    resolved_at: +45m
+    reason: cleared
+    group: *id001
+    routed_at: +30m15s

@@ -1,4 +1,4 @@
-"""integration_health (#5072): OpenCTI's facts from `/api/integration-health`.
+"""integration_health (#5072, #5656): facts the backend collects, from `/api/integration-health`.
 
 Read through the gateway (`gateway.get`). The backend collects the facts
 (`services/api/opencti_facts.py`, #5071) onto the `opencti` source's record;
@@ -18,12 +18,25 @@ OpenCTI isn't a source, its record has no facts (never read, or reset by
 Settings), or the token couldn't read that fact: absent, never zero.
 `connectors`, `missing` and `version` are never read; connector names are
 operator text from a remote system.
+
+Every metrics-endpoint row (#5653: the base `metrics-endpoint` or an instance
+`metrics-endpoint-<label>`) is one more reading, with `instance` its source id:
+each kept sample as `metric.<name>` with its Prometheus labels plus `endpoint`
+(the source id), and `metrics_endpoint.collected_at` and
+`metrics_endpoint.consecutive_failures` labelled `endpoint`. A name ending
+`_timestamp_seconds` is a timestamp, any other a gauge; a null (NaN) value, or a
+timestamp that won't convert, is absent. A sample that can't be carried as is
+is skipped, never rewritten: a name outside the key pattern, a label name
+outside Medic's, more than 7 labels of its own, or its own `endpoint` label.
+Samples are emitted as stored, stale or not; a rule guards on `collected_at`.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -35,6 +48,13 @@ from services.medic.sensors.gateway import GatewayCall, get
 SIGNAL = "integration_health"
 CALLS = (GatewayCall("/api/integration-health"),)
 SOURCE = "opencti"
+METRICS = "metrics-endpoint"
+# core.integrations.integration_bridge_service's instance label (base_of): Medic
+# imports nothing from core, so the id's form is checked here.
+INSTANCE = re.compile(rf"{METRICS}(-(?!tmp$)[a-z][a-z0-9]{{0,11}})?")
+KEY = re.compile(r"[a-z_][a-z0-9_]{0,63}(\.[a-z_][a-z0-9_]{0,63}){0,5}")
+LABEL = re.compile(r"[a-z][a-z0-9_]{0,31}")
+MAX_OWN_LABELS = 7  # a value carries 8; `endpoint` is one
 
 
 def _values(facts: Mapping[str, Any]) -> list[Value]:
@@ -49,11 +69,71 @@ def _values(facts: Mapping[str, Any]) -> list[Value]:
     ]
 
 
-def _parse(body: Any) -> list[Value] | None:
+def _number(raw: object) -> float | None:
+    return raw if isinstance(raw, int | float) and not isinstance(raw, bool) else None
+
+
+def _unix(raw: object) -> str | None:
+    """A Unix time in seconds, in the observation timestamp pattern."""
+    seconds = _number(raw)
+    if seconds is None or seconds < 0:
+        return None
+    try:
+        return _timestamp(datetime.fromtimestamp(seconds, UTC).isoformat())
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _sample(sample: object, endpoint: str) -> Value | None:
+    """One kept sample as a value, or None when it can't be carried as is."""
+    if not isinstance(sample, dict) or not isinstance(sample.get("name"), str):
+        return None
+    name, labels = sample["name"], sample.get("labels") or {}
+    key = f"metric.{name}"
+    if not isinstance(labels, dict) or not KEY.fullmatch(key):
+        return None
+    if len(labels) > MAX_OWN_LABELS or "endpoint" in labels:
+        return None
+    if not all(isinstance(k, str) and LABEL.fullmatch(k) for k in labels):
+        return None
+    if not all(isinstance(v, str) for v in labels.values()):
+        return None
+    # Raw: the choke point applies label_safe once (SENSOR_AUTHORING.md rule 5).
+    labels = {**labels, "endpoint": endpoint}
+    if name.endswith("_timestamp_seconds"):
+        return Value.timestamp(key, _unix(sample.get("value")), labels)
+    return Value.gauge(key, _number(sample.get("value")), labels)
+
+
+def _metrics(row: Mapping[str, Any]) -> Reading:
+    source_id = row["source_id"]
+    record = row.get("record") if isinstance(row.get("record"), dict) else {}
+    facts = record.get("facts") if isinstance(record.get("facts"), dict) else {}
+    samples = facts.get("samples") if isinstance(facts.get("samples"), list) else []
+    at = {"endpoint": source_id}
+    values = [
+        Value.timestamp(
+            "metrics_endpoint.collected_at", _timestamp(facts.get("collected_at")), at
+        ),
+        Value.gauge(
+            "metrics_endpoint.consecutive_failures",
+            # Switched off, its failures are stale, as Integration Health judges them.
+            _int(record.get("consecutive_failures"))
+            if row.get("switched_on") is not False
+            else None,
+            at,
+        ),
+    ]
+    values += [v for s in samples if (v := _sample(s, source_id)) is not None]
+    return Reading(SIGNAL, "backend", values=values, instance=source_id)
+
+
+def _parse(body: Any) -> list[Reading] | None:
     """None when the body isn't `{sources: [{source_id, ...}], ...}`."""
     if not isinstance(body, dict) or not isinstance(body.get("sources"), list):
         return None
     facts: Mapping[str, Any] = {}
+    metrics = []
     for row in body["sources"]:
         if not isinstance(row, dict) or not isinstance(row.get("source_id"), str):
             return None
@@ -61,7 +141,9 @@ def _parse(body: Any) -> list[Value] | None:
             record = row.get("record")
             got = record.get("facts") if isinstance(record, dict) else None
             facts = got if isinstance(got, dict) else {}
-    return _values(facts)
+        elif INSTANCE.fullmatch(row["source_id"]):
+            metrics.append(_metrics(row))
+    return [Reading(SIGNAL, "backend", values=_values(facts)), *metrics]
 
 
 @dataclass
@@ -88,12 +170,10 @@ class IntegrationHealth:
             return [Reading(SIGNAL, "backend", error=got)]
         if got.status >= 500:
             # The backend answered that it couldn't read its store: absent, not zero.
-            values = _values({})
-        elif (parsed := _parse(got.body)) is None:
+            return [Reading(SIGNAL, "backend", values=_values({}))]
+        if (parsed := _parse(got.body)) is None:
             return [Reading(SIGNAL, "backend", error=ReadError("parse"))]
-        else:
-            values = parsed
-        return [Reading(SIGNAL, "backend", values=values)]
+        return parsed
 
 
 def integration_health(host: str, port: int) -> IntegrationHealth:

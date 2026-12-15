@@ -51,6 +51,27 @@ A signal is one input stream, read from D3 observations whose `signal` is a **D1
   - `keys` takes group keys from `logger`, `exc_type`, `fingerprint` or `args[0..3]`.
 - **Log level is a filter, never a severity.** Real outages log at WARNING, and some only at INFO or DEBUG (B3).
 
+### 3.1 Metrics-endpoint samples (#5656)
+
+The `integration_health` signal carries the samples Vigil keeps from each metrics endpoint (Settings, Integrations; #5653), one reading per endpoint. Medic never calls the endpoint: it reads what the backend last stored.
+
+| Key | Type | Labels |
+|---|---|---|
+| `metric.<name>` | `timestamp` when `<name>` ends in `_timestamp_seconds` (a Unix time in seconds, the Prometheus convention), else `gauge` | the sample's own Prometheus labels, plus `endpoint` |
+| `metrics_endpoint.collected_at` | `timestamp`: when the backend last read the endpoint successfully | `endpoint` |
+| `metrics_endpoint.consecutive_failures` | `gauge`: failed reads in a row; absent while the endpoint is switched off | `endpoint` |
+
+- **`endpoint`** is the integration's id (`metrics-endpoint`, `metrics-endpoint-<label>`). It is there to group incidents per endpoint (`by`, `group_by`). Don't select on it: a rule that names an endpoint breaks when the operator renames it.
+- **Not carried, never rewritten.** A key must match the value key pattern (`^[a-z_][a-z0-9_]{0,63}…`), so a metric whose name has a capital letter or a colon is not emitted (it still shows on the Integrations screen). A value carries at most 8 labels named `^[a-z][a-z0-9_]{0,31}$`, and `endpoint` takes one, so a sample with a label name outside that pattern, more than 7 labels of its own, or its own `endpoint` label is not emitted. Names are never lowercased and labels never dropped or renamed: two series would become one.
+- **Label values** go through `label_safe` like every label: a value outside `^[A-Za-z0-9_.:/@+-]{1,128}$` arrives as `h_` + 16 hex. A rule can only match label values that fit that pattern.
+- **Absent, never zero.** A NaN or infinite sample (stored as null), or a `_timestamp_seconds` value that is negative or won't convert, arrives absent.
+- **Last stored, not live.** A failed read leaves the samples as they were, so they keep arriving while the endpoint is down. A rule on them guards on `metrics_endpoint.collected_at` (`age < …`), or it judges values from before the endpoint stopped answering.
+- **A guarded rule groups by `endpoint` alone**, with `by: [endpoint]` on both the guard and the metric, and a `labels` filter that leaves one series per endpoint. Grouped by `endpoint` and a sample label, the guard doesn't produce the group, so it is shared (semantics §3) while there are several endpoints: unknown, or another endpoint's `collected_at` (vector v41).
+- **Counters are gauges.** `increase` and `rate` work on them, but a gauge has no restart marker: across a restart of the system being read, `increase` over a Prometheus counter can be wrong.
+- One reading holds at most 512 values; the backend keeps at most 200 series per endpoint.
+
+Worked rules: `services/medic/README.md`, "Rules on a metrics endpoint". Vectors v41–v43.
+
 ## 4. Functions and operators
 
 | `fn` | Input | Needs | True or false from |

@@ -1,0 +1,30 @@
+# I-2 · a metrics endpoint (#5653) keeps failing to answer. The backend reads each
+# instance on its interval and counts consecutive failed reads on its Integration
+# Health record; 3 is where Integration Health calls a source unhealthy
+# (UNHEALTHY_FAILURES). One incident per endpoint. A switched-off endpoint's count
+# reads absent and never fires.
+apiVersion: medic.rules/v1
+kind: Rule
+id: ingest.metrics-endpoint-failing
+title: A metrics endpoint keeps failing to answer
+revision: 1
+fault: {class: ingest, mode: I-2, causes: [I-2.h]}
+lane: 2
+detection: event
+signals:
+  failures: {sample: {signal: integration_health, key: metrics_endpoint.consecutive_failures, by: [endpoint]}}
+group_by: [endpoint]
+when:
+  all:
+    - {fn: latest, signal: failures, op: ">=", value: {param: min_failures}}
+for: 2m
+keep_firing_for: 5m
+params:
+  min_failures: {type: number, default: 3, min: 1, max: 50}
+advice:
+  summary: Vigil's recent reads of this metrics endpoint all failed, so rules on its metrics judge values from before it stopped answering.
+  fix: >-
+    Open Settings, Integrations and read this endpoint's error on its row. Check
+    that the URL is right and reachable from the Vigil backend, that the token
+    is still valid if one is set, and that the endpoint itself is up and serving
+    Prometheus text. The incident clears once a read succeeds.

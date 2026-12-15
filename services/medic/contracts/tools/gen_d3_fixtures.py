@@ -402,6 +402,39 @@ o["values"] = [
     val("opencti.collected_at", "timestamp", "2026-10-07T09:58:00.120447Z"),
 ]
 V["endpoint-json-integration-health"] = o
+# endpoint · a metrics endpoint's kept samples, one NaN absent (D1 integration_health, #5656)
+o = base(
+    "sample",
+    "integration_health",
+    "integration_health",
+    "backend",
+    "2026-10-07T10:01:00Z",
+    instance="metrics-endpoint-nodes",
+)
+EP = {"endpoint": "metrics-endpoint-nodes"}
+o["values"] = [
+    val(
+        "metrics_endpoint.collected_at",
+        "timestamp",
+        "2026-10-07T10:00:41.5Z",
+        labels=EP,
+    ),
+    val("metrics_endpoint.consecutive_failures", "gauge", 0, labels=EP),
+    val(
+        "metric.node_filesystem_avail_bytes",
+        "gauge",
+        52428800,
+        labels={"device": "sda1", "mountpoint": "/var", **EP},
+    ),
+    val("metric.node_load1", "gauge", None, state="absent", labels=EP),
+    val(
+        "metric.backup_last_success_timestamp_seconds",
+        "timestamp",
+        "2026-10-07T02:00:00Z",
+        labels={"job": "nightly", **EP},
+    ),
+]
+V["endpoint-json-integration-health-metrics"] = o
 
 for k, o in V.items():
     (OUT / "valid" / f"{k}.json").write_text(json.dumps(o, indent=2) + "\n")
