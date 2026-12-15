@@ -1,0 +1,566 @@
+"""Declared decoys (#6353): ``decoys/*.md`` in the declared directory.
+
+The parser, the ``decoys.applied`` row the daemon writes, the tie of a decoy
+read to one declared decoy, and the coverage read. Decoys are kept out of
+``site.applied`` on purpose (#6350 decision 1): every reader of the site, the
+site agent included, would otherwise see them. Nothing here reaches recall, a
+hunt's opening context or a model call.
+
+Each file's YAML front matter holds one list, ``decoys``; an entry has
+``name``, ``kind``, ``place``, ``reported_by`` and an optional
+``identified_by``:
+
+- ``kind``: free text; :data:`KIND_NAMES` are the preferred names.
+- ``place``: a zone, crown jewel, role or declared agent by name, or a
+  selector (``core.site.parse_selector``).
+- ``reported_by``: a push source (``http-push-<label>``) or a rule name, as
+  the decoy lead list matches them.
+- ``identified_by``: selectors naming the value in a finding that identifies
+  this decoy (a token label, a decoy host).
+
+There is no field for a decoy's value. A refusal anywhere, or a named place
+the applied site does not declare, rejects the whole revision with file and
+line; the last applied decoys stay.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+from datetime import timedelta
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+import yaml
+
+from core.frontmatter import (
+    FrontmatterError,
+    frontmatter_alias_line,
+    frontmatter_node,
+    split_frontmatter,
+)
+from core.intent import IntentRejected
+from core.site import (
+    _mapping,
+    declared,
+    parse_selector,
+    selector_matches,
+    selectors_overlap,
+)
+
+logger = logging.getLogger(__name__)
+
+DECOYS_APPLIED_KEY = "decoys.applied"
+DECOYS_DIR_NAME = "decoys"
+# The ceiling on one revision, and the confirmation window. Constants on purpose.
+MAX_DECOYS_BYTES = 256 * 1024
+MAX_DECOYS = 500
+CONFIRM_DAYS = 90
+
+FIELDS = {
+    "name": True,
+    "kind": True,
+    "place": True,
+    "reported_by": True,
+    "identified_by": False,
+}
+KIND_NAMES = ("credential", "record", "network_service", "ot_device", "agent_tool")
+# Site lists a place may name, and the word a refusal uses.
+PLACE_LISTS = {
+    "zones": "zone",
+    "crown_jewels": "crown jewel",
+    "roles": "role",
+    "agents": "agent",
+}
+
+CONFIRMED = "confirmed"
+NOT_CONFIRMED = "not_confirmed"
+NOT_ON_LIST = "reporter_not_on_lead_list"
+NOTHING_DECLARED = "Nothing is declared: VIGIL_INTENT_DIR is not set"
+
+DecoyRejected = IntentRejected  # file, line, reason
+
+_EMPTY_FRONT = re.compile(r"\A---[ \t]*\r?\n---[ \t]*(\r?\n|\Z)")
+# A role whose name marks operational technology: OTController, ot-plc, SCADA...
+_OT_ROLE = re.compile(r"^OT[A-Z][a-z]|^ot[_\- ]|(?i:scada|plc)")
+
+
+# --- Parser ------------------------------------------------------------------
+
+
+def _parse_file(name: str, content: str) -> List[Dict[str, Any]]:
+    try:
+        front, _ = split_frontmatter(content)
+    except FrontmatterError as exc:
+        problem = getattr(exc.__cause__, "problem", None)
+        raise DecoyRejected(
+            name, exc.line, f"invalid YAML: {problem}" if problem else str(exc)
+        ) from exc
+    if front is None:
+        if not _EMPTY_FRONT.match(content):
+            raise DecoyRejected(name, 1, "no YAML front matter")
+        return []
+    alias = frontmatter_alias_line(content)
+    if alias:
+        raise DecoyRejected(name, alias, "YAML anchors and aliases are not allowed")
+    root, first = frontmatter_node(content)
+
+    def line(node: Any) -> int:
+        return first + node.start_mark.line if node is not None else first
+
+    def refuse_duplicates(node: Any) -> None:
+        if isinstance(node, yaml.MappingNode):
+            seen: set = set()
+            for key_node, value_node in node.value:
+                if key_node.value in seen:
+                    raise DecoyRejected(
+                        name, line(key_node), f"duplicate key {key_node.value!r}"
+                    )
+                seen.add(key_node.value)
+                refuse_duplicates(value_node)
+        elif isinstance(node, yaml.SequenceNode):
+            for child in node.value:
+                refuse_duplicates(child)
+
+    refuse_duplicates(root)
+    keys = _mapping(root)
+    for key in front:
+        if key != "decoys":
+            raise DecoyRejected(
+                name,
+                line(keys.get(str(key), (None,))[0]),
+                f"unknown key {key!r}; expected decoys",
+            )
+    key_node, list_node = keys.get("decoys", (None, None))
+    entries = front.get("decoys")
+    if entries is None:
+        return []
+    if not isinstance(entries, list):
+        raise DecoyRejected(name, line(key_node), "decoys must be a list")
+    out: List[Dict[str, Any]] = []
+    for index, entry in enumerate(entries):
+        entry_node = list_node.value[index]
+        at = line(entry_node)
+        if not isinstance(entry, dict):
+            raise DecoyRejected(name, at, f"decoys[{index}] must be a mapping")
+        entry_keys = _mapping(entry_node)
+        item: Dict[str, Any] = {}
+        for field, value in entry.items():
+            field_key, field_value = entry_keys.get(str(field), (None, None))
+            where = line(field_key or entry_node)
+            if field not in FIELDS:
+                # "value", "secret", "token": a decoy's value is never declared.
+                raise DecoyRejected(
+                    name,
+                    where,
+                    f"decoys: unknown key {field!r}; expected one of "
+                    f"{', '.join(FIELDS)} (a decoy's value is not declared)",
+                )
+            if field == "identified_by":
+                if not isinstance(value, list) or not value:
+                    raise DecoyRejected(
+                        name, where, "decoys.identified_by must be a non-empty list"
+                    )
+                selectors = []
+                for i, raw in enumerate(value):
+                    sel_at = line(field_value.value[i])
+                    if not isinstance(raw, str):
+                        raise DecoyRejected(
+                            name, sel_at, f"selector {raw!r} is not a string"
+                        )
+                    try:
+                        selectors.append(parse_selector(raw))
+                    except ValueError as exc:
+                        raise DecoyRejected(name, sel_at, str(exc)) from None
+                item[field] = list(dict.fromkeys(selectors))
+                continue
+            if not isinstance(value, str) or not value.strip():
+                raise DecoyRejected(
+                    name, where, f"decoys.{field}: {value!r} is not text"
+                )
+            item[field] = value.strip()
+        missing = [f for f, required in FIELDS.items() if required and f not in item]
+        if missing:
+            raise DecoyRejected(
+                name, at, f"decoys[{index}] is missing {', '.join(missing)}"
+            )
+        # A place is a selector when it parses as one, else a declared name.
+        try:
+            item["place_selector"] = parse_selector(item["place"])
+        except ValueError:
+            pass
+        out.append({**item, "file": name, "line": at})
+    return out
+
+
+def parse_decoys(files: Sequence[Tuple[str, str]]) -> List[Dict[str, Any]]:
+    """Every decoy of one revision, or :class:`DecoyRejected` for all of it.
+
+    ``files`` is ``(decoys/<file>.md, text)`` in name order. Named places are
+    checked against the applied site by :func:`check_places`, not here.
+    """
+    size = sum(len(text.encode("utf-8")) for _, text in files)
+    if size > MAX_DECOYS_BYTES:
+        raise DecoyRejected(
+            DECOYS_DIR_NAME,
+            1,
+            f"{size} bytes is over the ceiling of {MAX_DECOYS_BYTES} bytes",
+        )
+    decoys: List[Dict[str, Any]] = []
+    seen: Dict[str, Dict[str, Any]] = {}
+    for name, text in files:
+        for decoy in _parse_file(name, text):
+            if decoy["name"] in seen:
+                first = seen[decoy["name"]]
+                raise DecoyRejected(
+                    decoy["file"],
+                    decoy["line"],
+                    f"decoy {decoy['name']!r} is already declared at "
+                    f"{first['file']}:{first['line']}",
+                )
+            seen[decoy["name"]] = decoy
+            decoys.append(decoy)
+    if len(decoys) > MAX_DECOYS:
+        raise DecoyRejected(
+            DECOYS_DIR_NAME,
+            1,
+            f"{len(decoys)} decoys is over the ceiling of {MAX_DECOYS}",
+        )
+    return decoys
+
+
+def check_places(decoys: Sequence[Dict[str, Any]], site: Dict[str, Any]) -> None:
+    """Refuse a decoy whose place is a name the applied site does not declare."""
+    items = (site.get("items") or {}) if declared(site) else {}
+    names = {n.get("name") for kind in PLACE_LISTS for n in items.get(kind) or []}
+    for decoy in decoys:
+        if "place_selector" in decoy or decoy["place"] in names:
+            continue
+        raise DecoyRejected(
+            decoy["file"],
+            decoy["line"],
+            f"decoy {decoy['name']!r} is placed at {decoy['place']!r}, which "
+            + (
+                "is no zone, crown jewel, role or agent the applied site declares"
+                if declared(site)
+                else "names no selector, and no site is declared"
+            ),
+        )
+
+
+# --- The applied row ---------------------------------------------------------
+
+_APPLIED_TTL_SECONDS = 10.0
+_applied_cache: Tuple[float, Dict[str, Any]] = (float("-inf"), {})
+
+
+def applied_decoys(*, fresh: bool = False) -> Dict[str, Any]:
+    """The ``decoys.applied`` row through a short cache; ``{}`` when absent.
+    A failed read keeps the last value read."""
+    global _applied_cache
+    now = time.monotonic()
+    at, value = _applied_cache
+    if fresh or now - at >= _APPLIED_TTL_SECONDS:
+        try:
+            from core.storage.config_service import get_config_service
+
+            row = get_config_service().read_system_config(DECOYS_APPLIED_KEY)
+            value = row if isinstance(row, dict) else {}
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("decoys.applied not read; keeping last: %s", exc)
+        _applied_cache = (now, value)
+    return value
+
+
+# --- Tying a read to a decoy (#6350 decision 12) -----------------------------
+
+
+def _reports(decoy: Dict[str, Any], by: str, value: str) -> bool:
+    """A decoy's ``reported_by`` is this lead entry: a source exactly, a rule
+    name ignoring case, as ``insider_lead._entry`` matches them."""
+    reporter = str(decoy.get("reported_by") or "")
+    return reporter == value if by == "source" else reporter.lower() == value.lower()
+
+
+def tie(finding: Dict[str, Any], entry: Dict[str, str]) -> Optional[str]:
+    """The declared decoy a decoy lead's read is of, or None.
+
+    One decoy on the entry's reporter whose ``identified_by`` matches one of
+    the finding's Entity Keys; else the only decoy on that reporter when it has
+    no ``identified_by``. Two matching is no tie: the read counts under its
+    source, as today.
+    """
+    from core.memory.entity_keys import finding_entity_keys
+
+    if entry.get("kind") != "decoy":
+        return None
+    mine = [
+        d
+        for d in applied_decoys().get("decoys") or []
+        if _reports(d, entry["by"], entry["value"])
+    ]
+    if not mine:
+        return None
+    keys = finding_entity_keys([finding])
+    hit = [
+        d
+        for d in mine
+        if any(
+            selector_matches(s, k) for s in d.get("identified_by") or [] for k in keys
+        )
+    ]
+    if len(hit) == 1:
+        return hit[0]["name"]
+    if not hit and len(mine) == 1 and not mine[0].get("identified_by"):
+        return mine[0]["name"]
+    return None
+
+
+def _last_reads(names: Iterable[str]) -> Dict[str, str]:
+    """Name -> when its newest tied read landed, inside :data:`CONFIRM_DAYS`.
+
+    From ``lead`` Case activity and intake rows' ``payload.lead``, read as the
+    built-in reader: only the yes/no reaches a caller, and only a decoy reader.
+    """
+    from sqlalchemy import select
+
+    from core.auth.permissions import builtin_reader
+    from core.storage.models import Case
+    from core.storage.models import IntakeTrigger as T
+    from core.storage.unit_of_work import unit_of_work
+    from core.time import utcnow
+
+    names = set(names)
+    if not names:
+        return {}
+    since = utcnow() - timedelta(days=CONFIRM_DAYS)
+    stamp = since.isoformat() + "Z"
+    out: Dict[str, str] = {}
+
+    def seen(name: Any, at: str) -> None:
+        if name in names and at >= stamp and at > out.get(name, ""):
+            out[name] = at
+
+    with builtin_reader(), unit_of_work() as session:
+        for (activities,) in session.execute(
+            select(Case.activities).where(
+                Case.activities.contains(
+                    [{"activity_type": "lead", "details": {"kind": "decoy"}}]
+                )
+            )
+        ):
+            for a in activities or []:
+                if isinstance(a, dict) and a.get("activity_type") == "lead":
+                    d = a.get("details")
+                    if isinstance(d, dict):
+                        seen(d.get("decoy"), str(a.get("timestamp") or ""))
+        decoy = T.payload["lead"]["decoy"].astext
+        for name, at in session.execute(
+            select(decoy, T.created_at).where(
+                decoy.in_(sorted(names)), T.created_at >= since
+            )
+        ):
+            seen(name, at.isoformat() + "Z")  # stored as naive UTC
+    return out
+
+
+# --- Coverage ----------------------------------------------------------------
+
+# A suggestion's kind -> the worked example that fits, and where it is.
+EXAMPLES = {
+    "credential": ("Canarytokens", "docs/http-push.md#canarytokens-self-hosted"),
+    "record": ("Canarytokens", "docs/http-push.md#canarytokens-self-hosted"),
+    "agent_tool": ("HoneyMCP", "docs/http-push.md#honeymcp"),
+    "network_service": ("OpenCanary", None),
+    "ot_device": ("Conpot", None),
+}
+
+
+def _suggest(relation: str, where: str, ot: bool = False) -> Dict[str, Any]:
+    """One kind and place for an uncovered path (#6350 decision 3). No model."""
+    kind, place = {
+        "administered_by": (
+            "credential",
+            f"among the accounts that administer {where}",
+        ),
+        "depends_on": ("record", f"in what {where} depends on"),
+        "zone": ("ot_device" if ot else "network_service", f"in zone {where}"),
+        "agent": ("agent_tool", f"in the tool list of agent {where}"),
+    }[relation]
+    example, doc = EXAMPLES[kind]
+    return {"kind": kind, "place": place, "example": example, "doc": doc}
+
+
+def coverage() -> Dict[str, Any]:
+    """Where the declared decoys are, against the declared site, read as the caller.
+
+    Per crown jewel its three paths (``zone``, ``depends_on``,
+    ``administered_by``), each ``covered`` by a confirmed decoy, ``uncovered``
+    with a suggestion, or ``not_declared``; then each zone and declared agent.
+    A decoy is confirmed by a read tied to it in :data:`CONFIRM_DAYS`, unless
+    its reporter is not on the decoy lead list. Only a decoy reader sees names,
+    places and kinds; anyone else gets ``counts``. No declared site: nothing.
+    The console route and the /mcp tool both return this.
+    """
+    from core.site import applied_site
+    from core.workflows.insider_lead import _is_reader, leads
+
+    site = applied_site(fresh=True)
+    if not declared(site):
+        return {"site_declared": False}
+    row = applied_decoys(fresh=True)
+    decoys = list(row.get("decoys") or [])
+    lead_row = leads("decoy")
+    reads = _last_reads(d["name"] for d in decoys)
+    rules = {r.lower() for r in lead_row["rule_names"]}
+    items = site.get("items") or {}
+    by_name = {
+        (kind, i.get("name")): i for kind in PLACE_LISTS for i in items.get(kind) or []
+    }
+    roles = items.get("roles") or []
+
+    def place_of(d: Dict[str, Any]) -> Tuple[List[str], set]:
+        """The selectors a decoy's place covers, and the zones it names."""
+        if "place_selector" in d:
+            return [d["place_selector"]], set()
+        name = d["place"]
+        sels: List[str] = []
+        zones: set = set()
+        for kind in PLACE_LISTS:
+            item = by_name.get((kind, name))
+            if item:
+                sels += item.get("selectors") or []
+                zones |= {name} if kind == "zones" else set()
+                # A decoy at a crown jewel sits in the jewel's zone.
+                zones |= (
+                    {item["zone"]}
+                    if kind == "crown_jewels" and item.get("zone")
+                    else set()
+                )
+        return sels, zones
+
+    shown: List[Dict[str, Any]] = []
+    for d in decoys:
+        reporter = d.get("reported_by") or ""
+        on_list = reporter in lead_row["sources"] or reporter.lower() in rules
+        state = (
+            NOT_ON_LIST
+            if not on_list
+            else CONFIRMED if d["name"] in reads else NOT_CONFIRMED
+        )
+        sels, zones = place_of(d)
+        shown.append(
+            {
+                **d,
+                "state": state,
+                "last_read": reads.get(d["name"]),
+                "_sels": sels,
+                "_zones": zones,
+            }
+        )
+
+    def on(hit: Any) -> Dict[str, List[str]]:
+        found = [d for d in shown if hit(d)]
+        return {
+            "decoys": [d["name"] for d in found if d["state"] == CONFIRMED],
+            "unconfirmed": [d["name"] for d in found if d["state"] != CONFIRMED],
+        }
+
+    def overlaps(d: Dict[str, Any], selectors: Sequence[str]) -> bool:
+        return any(selectors_overlap(a, b) for a in d["_sels"] for b in selectors)
+
+    zone_sels = {z["name"]: z.get("selectors") or [] for z in items.get("zones") or []}
+
+    def in_zone(zone: str) -> Any:
+        return lambda d: zone in d["_zones"] or overlaps(d, zone_sels.get(zone, []))
+
+    def path(relation: str, where: str, hit: Any, ot: bool = False) -> Dict[str, Any]:
+        held = on(hit)
+        covered = bool(held["decoys"])
+        return {
+            "relation": relation,
+            "state": "covered" if covered else "uncovered",
+            **held,
+            "suggestion": None if covered else _suggest(relation, where, ot),
+        }
+
+    def has_ot(zone: str) -> bool:
+        return any(
+            _OT_ROLE.search(str(r.get("name") or ""))
+            and any(
+                selectors_overlap(a, b)
+                for a in r.get("selectors") or []
+                for b in zone_sels.get(zone, [])
+            )
+            for r in roles
+        )
+
+    jewels = []
+    for j in items.get("crown_jewels") or []:
+        paths = []
+        zone = j.get("zone")
+        paths.append(
+            path("zone", zone, in_zone(zone), has_ot(zone))
+            if zone
+            else {"relation": "zone", "state": "not_declared"}
+        )
+        for relation in ("depends_on", "administered_by"):
+            sels = j.get(relation) or []
+            paths.append(
+                path(relation, j["name"], lambda d, s=sels: overlaps(d, s))
+                if sels
+                else {"relation": relation, "state": "not_declared"}
+            )
+        jewels.append({"name": j["name"], "zone": zone, "paths": paths})
+    zone_rows = [
+        {
+            "name": z["name"],
+            **path("zone", z["name"], in_zone(z["name"]), has_ot(z["name"])),
+        }
+        for z in items.get("zones") or []
+    ]
+    agents = [
+        {
+            "name": a["name"],
+            # A place naming the agent resolves to its selectors in place_of.
+            **path(
+                "agent", a["name"], lambda d, a=a: overlaps(d, a.get("selectors") or [])
+            ),
+        }
+        for a in items.get("agents") or []
+    ]
+    counts = {
+        "decoys": len(shown),
+        "confirmed": sum(d["state"] == CONFIRMED for d in shown),
+        "uncovered_paths": sum(
+            p["state"] == "uncovered" for j in jewels for p in j["paths"]
+        ),
+    }
+    base = {
+        "site_declared": True,
+        "decoys_declared": bool(decoys),
+        "counts": counts,
+        "confirm_days": CONFIRM_DAYS,
+    }
+    if not _is_reader("decoy", lead_row):
+        return {**base, "reader": False}
+    return {
+        **base,
+        "reader": True,
+        "revision": row.get("revision"),
+        "state": row.get("state") or "none",
+        "reason": row.get("reason") or NOTHING_DECLARED,
+        "rejected": row.get("rejected"),
+        "decoys": [
+            {
+                k: v
+                for k, v in d.items()
+                if not k.startswith("_") and k != "place_selector"
+            }
+            for d in shown
+        ],
+        "crown_jewels": jewels,
+        "zones": zone_rows,
+        "agents": agents,
+        "kind_names": list(KIND_NAMES),
+    }

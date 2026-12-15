@@ -2424,6 +2424,49 @@ export type LeadYieldRow = { by: 'source' | 'rule_name'; value: string } & (
     }
 )
 export type InsiderLeadsRead = InsiderLeads & { lead_yield: Record<'insider' | 'decoy', LeadYieldRow[]> }
+/** One suggested kind and place for a path no confirmed decoy is on, and the worked example that fits (#6353). */
+export type DecoySuggestion = { kind: string; place: string; example: string; doc: string | null }
+export type DecoyPath = { relation: 'zone' | 'depends_on' | 'administered_by' | 'agent' } & (
+  | { state: 'not_declared' }
+  | { state: 'covered' | 'uncovered'; decoys: string[]; unconfirmed: string[]; suggestion: DecoySuggestion | null }
+)
+export type DeclaredDecoy = {
+  name: string
+  kind: string
+  place: string
+  reported_by: string
+  identified_by?: string[]
+  file: string
+  line: number
+  state: 'confirmed' | 'not_confirmed' | 'reporter_not_on_lead_list'
+  last_read: string | null
+}
+/** Where the declared decoys are, read as the caller: a decoy reader gets names and places, anyone else counts. */
+export type DecoyCoverage =
+  | { site_declared: false }
+  | {
+      site_declared: true
+      decoys_declared: boolean
+      counts: { decoys: number; confirmed: number; uncovered_paths: number }
+      confirm_days: number
+      reader: false
+    }
+  | {
+      site_declared: true
+      decoys_declared: boolean
+      counts: { decoys: number; confirmed: number; uncovered_paths: number }
+      confirm_days: number
+      reader: true
+      revision: string | null
+      state: string
+      reason: string
+      rejected: { file: string; line: number; reason: string } | null
+      decoys: DeclaredDecoy[]
+      crown_jewels: { name: string; zone: string | null; paths: DecoyPath[] }[]
+      zones: ({ name: string } & DecoyPath)[]
+      agents: ({ name: string } & DecoyPath)[]
+      kind_names: string[]
+    }
 
 export const workflowApi = {
   listAll: () => api.get('/workflows'),
@@ -2436,6 +2479,8 @@ export const workflowApi = {
   insiderLeads: () => api.get<InsiderLeadsRead>('/workflows/threat-hunt/insider-leads'),
   /** Replaces both kinds, checked before either is written. Adding anything needs a person's own session; a refusal carries its reason. */
   setInsiderLeads: (body: InsiderLeads) => api.put<InsiderLeads>('/workflows/threat-hunt/insider-leads', body),
+  /** Declared decoys against the site's crown jewel paths, zones and agents (#6353). Counts only unless the caller reads decoy cases. */
+  decoyCoverage: () => api.get<DecoyCoverage>('/workflows/threat-hunt/decoy-coverage'),
   /** Turns a workflow on or off. A 409 carries the reason it cannot be turned off. */
   setEnabled: (id: string, enabled: boolean) => api.put(`/workflows/${id}/enabled`, { enabled }),
   execute: (id: string, params: {

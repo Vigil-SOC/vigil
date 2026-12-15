@@ -264,6 +264,17 @@ async def get_insider_leads():
     return {**leads(), "decoy": leads("decoy"), "lead_yield": lead_yield()}
 
 
+@router.get("/workflows/threat-hunt/decoy-coverage")
+async def get_decoy_coverage():
+    """Where the declared decoys (``decoys/``) are against the declared site's
+    crown jewel paths, zones and agents, with a suggestion per uncovered path.
+    Read as the caller: a decoy lead list reader sees names and places, anyone
+    else ``counts`` only. ``{site_declared: false}`` with no declared site."""
+    from core.decoys import coverage
+
+    return coverage()
+
+
 @router.put("/workflows/threat-hunt/insider-leads", dependencies=_SETTINGS_WRITE)
 async def set_insider_leads(
     body: InsiderLeadsBody, current_user: User = Depends(get_current_user)
