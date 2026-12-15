@@ -2585,6 +2585,10 @@ export interface OrchestratorStatus {
   waiting_approval: number
   paused: number
   oldest_parked_age_seconds: number | null
+  /** Workers that ticked lately; 0 means none is running and runs wait. Null: could not be asked, which claims nothing. */
+  workers_running?: number | null
+  /** The record could not be read, so no run changes status until it can. */
+  record_unreadable?: boolean
   // Absent when the API has no orchestrator to ask; a banner then claims nothing.
   cost: { hourly_paused?: boolean; hourly_cost_usd?: number; hourly_limit_usd?: number }
 }
