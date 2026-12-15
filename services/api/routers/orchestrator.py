@@ -56,12 +56,8 @@ _PLATFORM_WRITE = [permission_gate("platform.write"), *_AREA_READ]
 _RUN_AGENTS = [permission_gate("ai_chat.use"), *_AREA_READ]
 # Stopping one investigation is a decision, like resuming or cancelling a run.
 _KILL = [permission_gate("ai_decisions.approve"), *_AREA_READ]
-<<<<<<< HEAD
-=======
 # A run started on findings reads them, so naming or scanning findings takes their read.
 _FINDINGS_READ = "findings.read"
-KILL_REASON = "Manually killed by user"
->>>>>>> 30ee9b607 (Manual orchestrator starts that name or scan findings need findings.read (#6382))
 _STOP = [permission_gate("ai_autonomy.stop")]
 
 
