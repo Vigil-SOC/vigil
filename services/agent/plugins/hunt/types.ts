@@ -178,6 +178,11 @@ export interface HuntState {
   termination_reason: string | null;
 }
 
+export interface RefusedSubject {
+  key: string;
+  reason: string;
+}
+
 export interface Hypothesis {
   hypothesis_id: string;
   statement: string;
@@ -192,6 +197,10 @@ export interface Hypothesis {
   // it is absent, never guessed. Absent on a playbook's own hypotheses and on
   // the null, which name nobody by design.
   subjects?: Entity[];
+  // The subjects the caller named that no entity could be read from, with why (epic #6271).
+  // Only when some were refused. With `subjects` empty beside it the claim is about nobody
+  // it can look at: it stays active and the hunt never takes it up.
+  refused_subjects?: RefusedSubject[];
   // What the numbers were at verdict time. Absent while the hypothesis is
   // active; a verdict that cannot be re-read is not auditable.
   evidence_strength?: EvidenceStrength | null;

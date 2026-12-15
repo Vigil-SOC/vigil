@@ -3046,10 +3046,8 @@ async def get_run(run_id: str) -> str:
     declared_gaps, prefixed "Rule guide:". [] when none."""
     from core.agents.projections import read_projection
     from core.workflows.handoff_cases import filed_cases, handoff_keys, resolve_cases
-    from core.workflows.workflow_run_service import (
-        IN_FLIGHT_STATUSES,
-        WorkflowRunService,
-    )
+    from core.workflows.run_status import LIVE_RUN_STATUSES
+    from core.workflows.workflow_run_service import WorkflowRunService
 
     async def read() -> dict:
         row = WorkflowRunService().get_run(run_id, readable=True)
@@ -3070,7 +3068,7 @@ async def get_run(run_id: str) -> str:
                     status=ActionStatus.PENDING, workflow_run_id=row.get("run_id")
                 )
             ]
-        if row.get("status") in IN_FLIGHT_STATUSES:
+        if row.get("status") in LIVE_RUN_STATUSES:
             return out
         folded = await read_projection(run_id) or {}
         # Plugin views nest the kernel fold; compose returns it bare.
@@ -3465,6 +3463,7 @@ def get_supervisory() -> str:
     note, and the settings it watches. Read only."""
     from core.response.config import applied_intent
     from core.supervisory import fact_binding
+    from core.supervisory.checks.agent_needs import SAVE_PERMISSION
     from core.supervisory.page import page
 
     # An /mcp caller holds a token, and a token never binds a tool: no
@@ -3473,6 +3472,7 @@ def get_supervisory() -> str:
     return _call(
         page,
         may_change_models=permission_refusal("platform.write") is None,
+        may_save_agents=permission_refusal(SAVE_PERMISSION) is None,
         binding=binding,
     )
 

@@ -4,7 +4,7 @@
 import type { BudgetLimits, SpendPayload } from "./budget.js";
 import type { FactsPayload } from "./facts.js";
 import type { RecallPayload } from "./memory.js";
-import { HYPOTHESIS_STATUSES, RUN_KINDS, type CallClass, type HypothesisStatus, type RunKind, type StopCause } from "./sharedFacts.generated.js";
+import { HYPOTHESIS_STATUSES, RUN_KINDS, type CallClass, type HypothesisStatus, type RunKind, type RunOutcome, type StopCause } from "./sharedFacts.generated.js";
 
 // The kinds and statuses are defined once in facts.json; importers keep reading them here.
 // tally is the conformance workflow, not a product surface: it keeps the harness
@@ -58,11 +58,10 @@ export const RUN_EVENT_KINDS = [
 ] as const;
 export type RunEventKind = (typeof RUN_EVENT_KINDS)[number];
 
-// abandoned is not aborted: aborted means a human stopped the run, and a run
-// nobody answered before its park TTL is the opposite -- nobody decided anything.
-// data_starved is a run that answered without being able to look (core/record.ts starved).
-export const RUN_OUTCOMES = ["completed", "failed", "aborted", "budget_exhausted", "abandoned", "data_starved"] as const;
-export type RunOutcome = (typeof RUN_OUTCOMES)[number];
+// How a run ended. The set, and the status each store reads it as, are generated from
+// contracts/facts.json (run_outcomes): abandoned is not aborted, and data_starved answered
+// without being able to look.
+export { RUN_OUTCOMES, type RunOutcome } from "./sharedFacts.generated.js";
 
 // Why the model path stopped a run, beside the outcome and never instead of it. Named once,
 // where the call failed. The set is generated from contracts/facts.json.
@@ -422,6 +421,8 @@ export interface HypothesisPayload {
   status: HypothesisStatus;
   provenance: string;
   resolution_reason: string | null;
+  // The subjects a start named that could not be read, with the reason for each.
+  refused_subjects?: { key: string; reason: string }[];
 }
 
 // Evidence bearing on a hypothesis. evidence_id is a call ref in a plain run and

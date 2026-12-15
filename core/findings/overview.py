@@ -32,7 +32,7 @@ from core.storage.ip_exclusion_repository import exclusion_view_filter
 from core.storage.models import FederationSource, Finding, WorkflowRun, WorkflowRunPhase
 from core.time import utcnow
 from core.workflows.run_rating import RATED_STATUS
-from core.workflows.workflow_run_service import IN_FLIGHT_STATUSES
+from core.workflows.run_status import FINISHED_RUN_STATUSES, LIVE_RUN_STATUSES
 from core.workflows.workflows_service import AGENT_RUN_PREFIX, WorkflowsService
 
 logger = logging.getLogger(__name__)
@@ -115,7 +115,6 @@ _LIVE_ORDER = (
 # The dismissed node reads "Dismissed as noise", apart from its pill ("Dropped");
 # the board says "Dropped as noise", a wording changed on #3268.
 _NODE_LABELS = {**TERMINAL_LABELS, "dismissed": "Dismissed as noise"}
-_TERMINAL_STATUSES = ("completed", "failed", "cancelled")
 _OPEN_PHASE = ("running", "pending_approval")
 
 
@@ -216,14 +215,14 @@ def _agent_rows(now: datetime) -> list[dict]:
             session.query(WorkflowRun.workflow_id, RATED_STATUS)
             .filter(
                 WorkflowRun.started_at >= since,
-                WorkflowRun.status.in_(_TERMINAL_STATUSES),
+                WorkflowRun.status.in_(FINISHED_RUN_STATUSES),
             )
             .all()
         )
         live = (
             session.query(WorkflowRun)
             .filter(
-                WorkflowRun.status.in_(IN_FLIGHT_STATUSES),
+                WorkflowRun.status.in_(LIVE_RUN_STATUSES),
                 WorkflowRun.deleted_at.is_(None),
             )
             .all()

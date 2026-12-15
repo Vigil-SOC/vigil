@@ -40,13 +40,14 @@ def is_call_class(value: object) -> bool:
     return isinstance(value, str) and value in CALL_CLASSES
 
 
-# Why the model path stopped a run, beside the outcome and never instead of it. own_reason: core/supervisory/failures.py reports the cause under its own name rather than as a model error.
+# Why a run stopped, a model call or the hunt's own subjects, beside the outcome and never instead of it. own_reason: core/supervisory/failures.py reports the cause under its own name rather than as a model error.
 STOP_CAUSES = (
     "rate_limited",
     "provider_auth_refused",
     "model_unavailable",
     "gateway_budget_refused",
     "output_truncated",
+    "nothing_left_to_hunt",
     "unknown",
 )
 STOP_CAUSE_PROPS = {
@@ -55,6 +56,7 @@ STOP_CAUSE_PROPS = {
     "model_unavailable": {"own_reason": True},
     "gateway_budget_refused": {"own_reason": False},
     "output_truncated": {"own_reason": True},
+    "nothing_left_to_hunt": {"own_reason": True},
     "unknown": {"own_reason": False},
 }
 
@@ -135,3 +137,136 @@ ENTITY_TYPES = (
 
 def is_entity_type(value: object) -> bool:
     return isinstance(value, str) and value in ENTITY_TYPES
+
+
+# The status of a workflow_runs row. live: not finished. case_state: the word the case reads a live run as (a finished run has none). to: the statuses a write may move the row to; a finished status moves nowhere, and the same status again is a repeat, not a move. The database check holds the finished three (completed, failed, cancelled).
+RUN_STATUSES = (
+    "running",
+    "paused",
+    "completed",
+    "failed",
+    "cancelled",
+)
+RUN_STATUS_PROPS = {
+    "running": {
+        "live": True,
+        "case_state": "executing",
+        "to": (
+            "paused",
+            "completed",
+            "failed",
+            "cancelled",
+        ),
+    },
+    "paused": {
+        "live": True,
+        "case_state": "paused",
+        "to": (
+            "running",
+            "completed",
+            "failed",
+            "cancelled",
+        ),
+    },
+    "completed": {
+        "live": False,
+        "case_state": None,
+        "to": (),
+    },
+    "failed": {
+        "live": False,
+        "case_state": None,
+        "to": (),
+    },
+    "cancelled": {
+        "live": False,
+        "case_state": None,
+        "to": (),
+    },
+}
+
+
+def is_run_status(value: object) -> bool:
+    return isinstance(value, str) and value in RUN_STATUSES
+
+
+# The status of an investigations row, declared beside the run statuses so one owner can govern both. live: not finished. to: the statuses a write may move the row to.
+INVESTIGATION_STATUSES = (
+    "assigned",
+    "executing",
+    "waiting_approval",
+    "paused",
+    "completed",
+    "failed",
+)
+INVESTIGATION_STATUS_PROPS = {
+    "assigned": {
+        "live": True,
+        "to": (
+            "executing",
+            "failed",
+        ),
+    },
+    "executing": {
+        "live": True,
+        "to": (
+            "waiting_approval",
+            "paused",
+            "completed",
+            "failed",
+        ),
+    },
+    "waiting_approval": {
+        "live": True,
+        "to": (
+            "executing",
+            "paused",
+            "completed",
+            "failed",
+        ),
+    },
+    "paused": {
+        "live": True,
+        "to": (
+            "executing",
+            "waiting_approval",
+            "completed",
+            "failed",
+        ),
+    },
+    "completed": {
+        "live": False,
+        "to": (),
+    },
+    "failed": {
+        "live": False,
+        "to": (),
+    },
+}
+
+
+def is_investigation_status(value: object) -> bool:
+    return isinstance(value, str) and value in INVESTIGATION_STATUSES
+
+
+# How a run ended, as the agent layer's terminal says it. run_status and investigation_status: what each store's status becomes. A run nobody stopped and nothing broke reads completed (budget_exhausted is a hunt that stopped at the ceiling its operator set; data_starved answered but could not look, and its outcome says so); aborted and abandoned read cancelled, not as crashes. An investigation completes only on completed. An outcome not listed here ends the run failed.
+RUN_OUTCOMES = (
+    "completed",
+    "failed",
+    "aborted",
+    "budget_exhausted",
+    "abandoned",
+    "data_starved",
+)
+RUN_OUTCOME_PROPS = {
+    "completed": {"run_status": "completed", "investigation_status": "completed"},
+    "failed": {"run_status": "failed", "investigation_status": "failed"},
+    "aborted": {"run_status": "cancelled", "investigation_status": "failed"},
+    "budget_exhausted": {"run_status": "completed", "investigation_status": "failed"},
+    "abandoned": {"run_status": "cancelled", "investigation_status": "failed"},
+    "data_starved": {"run_status": "completed", "investigation_status": "failed"},
+}
+
+
+def is_run_outcome(value: object) -> bool:
+    return isinstance(value, str) and value in RUN_OUTCOMES

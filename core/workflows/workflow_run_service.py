@@ -16,16 +16,18 @@ from core.telemetry import get_meter
 from core.time import utcnow
 from core.workflows.redecision_hold import MARK
 from core.workflows.run_rating import RATED_STATUS
+from core.workflows.run_status import (
+    DURATION_MS_MAX,
+    FINISHED_RUN_STATUSES,
+    LIVE_RUN_STATUSES,
+    StatusWrite,
+    write_run_status,
+)
 
 logger = logging.getLogger(__name__)
 
 # Same ceiling as GET /workflows/{workflow_id}/runs.
 LIST_RUNS_MAX = 200
-
-IN_FLIGHT_STATUSES = ("running", "paused")
-
-# duration_ms columns are int4; a longer duration (~24.8 days) is stored as NULL.
-DURATION_MS_MAX = 2_147_483_647
 
 _runs_finished: Any = None
 
@@ -195,26 +197,20 @@ class WorkflowRunService:
 
         ``reason`` and ``cost_usd`` are written only when given; an empty
         ``reason`` clears it. A run already finished stays finished: a late
-        write from a worker that was mid-iteration must not reopen it.
+        write from a worker that was mid-iteration is refused by the owner
+        (``run_status``) and must not reopen it.
         """
-        if status not in IN_FLIGHT_STATUSES:
+        if status not in LIVE_RUN_STATUSES:
             logger.error("set_status: invalid non-terminal status %r", status)
             return False
-        try:
-            db = get_db_manager()
-            with db.session_scope() as session:
-                row = session.get(WorkflowRun, run_id)
-                if row is None or row.status not in IN_FLIGHT_STATUSES:
-                    return False
-                row.status = status
-                if reason is not None:
-                    row.reason = reason[:5_000] or None
-                if cost_usd is not None:
-                    row.total_cost_usd = cost_usd
-            return True
-        except SQLAlchemyError as e:
-            logger.error("Could not set run status %s: %s", run_id, e)
-            return False
+
+        def apply(row: WorkflowRun, was: str) -> None:
+            if reason is not None:
+                row.reason = reason[:5_000] or None
+            if cost_usd is not None:
+                row.total_cost_usd = cost_usd
+
+        return write_run_status(run_id, status, apply).landed
 
     def set_case(self, run_id: str, case_id: str) -> bool:
         """File a run under the case it opened, so the case lists it.
@@ -248,7 +244,7 @@ class WorkflowRunService:
             db = get_db_manager()
             with db.session_scope() as session:
                 row = session.get(WorkflowRun, run_id)
-                if row is None or row.status not in IN_FLIGHT_STATUSES:
+                if row is None or row.status not in LIVE_RUN_STATUSES:
                     return False
                 row.iteration_count = iteration
                 row.max_cost_usd = max_cost_usd
@@ -270,9 +266,15 @@ class WorkflowRunService:
         stop_cause: Optional[str] = None,
         finished_at: Optional[datetime] = None,
         facts: Optional[Mapping[str, Any]] = None,
-    ) -> bool:
+        from_bridge_terminal: bool = False,
+    ) -> StatusWrite:
         """Mark a run terminal. ``status`` must be one of the check-
         constrained values: completed | failed | cancelled.
+
+        The write goes through the status owner (``run_status``): a run already
+        finished is not moved to another ending, and the result says so
+        (``refused`` with ``already_finished``). The same ending again lands as a
+        no-op that rewrites nothing. The result is truthy when it landed.
 
         ``outcome`` and ``reason`` are the agent layer's own terminal, written
         by the bridge. Callers that finalize a run themselves (a cancel, a
@@ -287,54 +289,62 @@ class WorkflowRunService:
         ``facts`` is what the report stands on (``capped``, ``citation_count``,
         ``grounded``), from the bridge's terminal. When given, all three follow it,
         None included; a caller that finalizes the run itself leaves them as they are.
+
+        ``from_bridge_terminal`` is the bridge's delivery of the run's own terminal.
         """
-        if status not in ("completed", "failed", "cancelled"):
+        if status not in FINISHED_RUN_STATUSES:
             logger.error("finalize_run: invalid status %r", status)
-            return False
-        try:
-            db = get_db_manager()
-            with db.session_scope() as session:
-                row = session.get(WorkflowRun, run_id)
-                if row is None:
-                    logger.warning("finalize_run: unknown run %s", run_id)
-                    return False
-                # Only runs begun via the agent-runs or workflows start routes
-                # carry it; anything else is labelled rather than dropped.
-                run_kind = (row.trigger_context or {}).get("run_kind") or "unknown"
-                # The agent seals this with the report's Ended line. Arrival time
-                # is the fallback, and it is a request later than that line.
-                now = (
-                    _as_naive_utc(finished_at) if finished_at is not None else utcnow()
-                )
-                row.status = status
-                row.finished_at = now
-                # Truncate result_summary to avoid committing megabyte
-                # prompt transcripts to the DB.
-                if result_summary is not None:
-                    row.result_summary = result_summary[:50_000]
-                if error is not None:
-                    row.error = str(error)[:5_000]
-                if outcome is not None:
-                    row.outcome = str(outcome)[:80]
-                if reason is not None:
-                    row.reason = _clamp_reason(str(reason))
-                row.stop_cause = str(stop_cause)[:80] if stop_cause else None
-                if facts is not None:
-                    row.capped = facts.get("capped")
-                    row.citation_count = facts.get("citation_count")
-                    row.grounded = facts.get("grounded")
-                if cost_usd is not None:
-                    row.total_cost_usd = cost_usd
-                if row.started_at is not None:
-                    ms = int((now - row.started_at).total_seconds() * 1000)
-                    row.duration_ms = ms if ms <= DURATION_MS_MAX else None
-        except SQLAlchemyError as e:
-            logger.error("Could not finalise workflow run %s: %s", run_id, e)
-            return False
-        # After the commit, so a write that fails is not counted as an outcome.
-        _runs_finished_counter().add(1, {"run_kind": str(run_kind), "status": status})
-        logger.info("Workflow run finalised: %s -> %s", run_id, status)
-        return True
+            return StatusWrite("not_read")
+        # The agent seals this with the report's Ended line. Arrival time
+        # is the fallback, and it is a request later than that line.
+        now = _as_naive_utc(finished_at) if finished_at is not None else utcnow()
+        run_kind = "unknown"
+
+        def apply(row: WorkflowRun, was: str) -> None:
+            nonlocal run_kind
+            # Only runs begun via the agent-runs or workflows start routes
+            # carry it; anything else is labelled rather than dropped.
+            run_kind = (row.trigger_context or {}).get("run_kind") or "unknown"
+            # Truncate result_summary to avoid committing megabyte
+            # prompt transcripts to the DB.
+            if result_summary is not None:
+                row.result_summary = result_summary[:50_000]
+            if error is not None:
+                row.error = str(error)[:5_000]
+            elif from_bridge_terminal and was in FINISHED_RUN_STATUSES:
+                # The truthful ending replaces the stop's, error included.
+                row.error = None
+            if outcome is not None:
+                row.outcome = str(outcome)[:80]
+            if reason is not None:
+                row.reason = _clamp_reason(str(reason))
+            row.stop_cause = str(stop_cause)[:80] if stop_cause else None
+            if facts is not None:
+                row.capped = facts.get("capped")
+                row.citation_count = facts.get("citation_count")
+                row.grounded = facts.get("grounded")
+            if cost_usd is not None:
+                row.total_cost_usd = cost_usd
+            if from_bridge_terminal:
+                # In the same write as the ending, so a delivery cut short is found.
+                row.delivery = "pending"
+
+        write = write_run_status(
+            run_id,
+            status,
+            apply,
+            outcome=outcome,
+            finished_at=now,
+            from_bridge_terminal=from_bridge_terminal,
+        )
+        # After the commit, so a write that fails is not counted as an outcome; and
+        # once per run, on the move from live (a repeat or a yielded ending is not one).
+        if write.landed and not write.repeat and write.was in LIVE_RUN_STATUSES:
+            _runs_finished_counter().add(
+                1, {"run_kind": str(run_kind), "status": status}
+            )
+            logger.info("Workflow run finalised: %s -> %s", run_id, status)
+        return write
 
     def list_runs(
         self,
@@ -526,6 +536,21 @@ class WorkflowRunService:
                 return True
         except SQLAlchemyError as e:
             logger.warning("Could not restate the summary of %s: %s", run_id, e)
+            return False
+
+    def set_delivered(self, run_id: str) -> bool:
+        """Mark a run's ending delivered: its report, proposals and handoffs are
+        filed. Only a row whose delivery is pending; one before the column stays null.
+        """
+        try:
+            with get_db_manager().session_scope() as session:
+                row = session.get(WorkflowRun, run_id)
+                if row is None or row.delivery != "pending":
+                    return False
+                row.delivery = "done"
+                return True
+        except SQLAlchemyError as e:
+            logger.warning("Could not mark the delivery of %s: %s", run_id, e)
             return False
 
     # ------------------------------------------------------------------

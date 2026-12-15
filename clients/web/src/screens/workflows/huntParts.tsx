@@ -45,6 +45,20 @@ export function provenanceTag(provenance?: string): { text: string; title?: stri
   return null
 }
 
+/** The subjects a start named that no entity could be read from, each with why. `unhunted` says the
+ *  claim has none left: it stays on the board, and the hunt did not take it up. */
+export function RefusedSubjects({ subjects, unhunted = false }: { subjects?: { key: string; reason: string }[]; unhunted?: boolean }) {
+  if (!subjects || subjects.length === 0) return null
+  return (
+    <span className="flex flex-col gap-0.5 text-[11px] text-[var(--tx2)]">
+      <span className="font-bold" style={unhunted ? { color: 'var(--poor)' } : undefined}>{unhunted ? 'Not hunted · every subject was refused' : `Skipped ${subjects.length === 1 ? 'a subject' : 'subjects'}`}</span>
+      {subjects.map((one) => (
+        <span key={one.key} className="break-words"><span className="font-mono">{one.key}</span> · {one.reason}</span>
+      ))}
+    </span>
+  )
+}
+
 /** The four checkpoint classes a hunt can raise (services/agent/plugins/hunt/checkpoints.ts),
  *  in plain words. The buttons are labels only: the two answers stay approve and reject. */
 type CheckpointClass = 'hypothesis_approval' | 'scope_extension' | 'verdict_review' | 'budget_anomaly'
@@ -155,8 +169,8 @@ export function KeepGoing({ busy, onGrant, unbilled = false, className = 'btn gh
 
 /** A hypothesis in the case page's word and colour. A hand-off is what happened after it was proven,
  *  said beside the word, never as a status or colour of its own. */
-export function HypothesisWord({ status, supports = 0, weakens = 0 }: { status: string; supports?: number; weakens?: number }) {
-  const word = explanationWord(status, supports, weakens)
+export function HypothesisWord({ status, supports = 0, weakens = 0, unhunted = false }: { status: string; supports?: number; weakens?: number; unhunted?: boolean }) {
+  const word = explanationWord(status, supports, weakens, unhunted)
   return (
     <span className="whitespace-nowrap" style={{ color: explanationColor(word) }}>
       {wordDisplay(word)}

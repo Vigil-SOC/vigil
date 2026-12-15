@@ -31,7 +31,7 @@ import { WatchRun } from './WatchRun'
 import { decisionRows, type DecisionRow, type V3Move, type V3Query } from './decisionRows'
 import { openSections, shortLabel, type OpenItem, type V3OpenRef, type V3Question } from './openQuestions'
 import { explanationColor, explanationWord } from '../cases/caseFold'
-import { HypothesisWord, KeepGoing, OpenCheckpoint, bearings, liveGap, provenanceTag, type Bearing } from './huntParts'
+import { HypothesisWord, KeepGoing, OpenCheckpoint, RefusedSubjects, bearings, liveGap, provenanceTag, type Bearing } from './huntParts'
 import { pickId } from './runTarget'
 import { withoutHeader } from '../../shared/reportMarkdown'
 import { subjectRefusal } from './subjects'
@@ -1985,10 +1985,10 @@ function RunBar({ d, hunt, trace, onSteered }: { d: WfRunDetail; hunt: HuntView 
     <>
       <div className="run-bar">
         <span className="pill" style={{ color: runStatusColor(shownStatus(d)) }}><span className="dot" />{shownStatus(d)}</span>
-        {hunt?.outcome && !IN_FLIGHT.includes(d.status) && (
+        {hunt?.outcome && !IN_FLIGHT.includes(d.status) && !cause && (
           <span className="muted text-[11.5px]" title={hunt.reason ?? undefined}>{hunt.outcome}</span>
         )}
-        {!hunt && <OutcomeBadge outcome={d.outcome} reason={d.reason} cause={d.stop_cause} />}
+        {(!hunt || cause) && <OutcomeBadge outcome={d.outcome} reason={d.reason} cause={d.stop_cause} />}
         <span className="mono text-[11.5px] text-tx-3">{d.run_id.slice(0, 13)}</span>
         <span className="flex-1" />
         <div className="meta">
@@ -2959,7 +2959,7 @@ function VerdictStrip({ hunt, onGo }: { hunt: HuntView; onGo: (tab: HuntTab) => 
   const tallies = bearings(hunt.evidence ?? [])
   const byWord = new Map<string, number>()
   for (const h of asked) {
-    const word = explanationWord(h.status, h.supports ?? tallies.get(h.hypothesis_id)?.supports ?? 0, h.weakens ?? tallies.get(h.hypothesis_id)?.weakens ?? 0)
+    const word = explanationWord(h.status, h.supports ?? tallies.get(h.hypothesis_id)?.supports ?? 0, h.weakens ?? tallies.get(h.hypothesis_id)?.weakens ?? 0, h.unhunted === true)
     byWord.set(word, (byWord.get(word) ?? 0) + 1)
   }
 
@@ -3836,10 +3836,11 @@ function HuntStandings({ hunt }: { hunt: HuntView }) {
                       {tag && <span className="chip ml-2" style={{ fontSize: 10 }} title={tag.title}>{tag.text}</span>}
                       {h.resolution_reason && shared === null && <div className="muted text-[11px]">{h.resolution_reason}</div>}
                       {strength && <div className="muted text-[11px]">{strengthLine(strength)}</div>}
+                      <RefusedSubjects subjects={h.refused_subjects} unhunted={h.unhunted === true} />
                     </td>
                     <td className="tight"><BearingCell tally={tallies.get(h.hypothesis_id)} /></td>
                     <td className="muted">{techniquesOf(h) || '—'}</td>
-                    <td className="tight"><HypothesisWord status={h.status} supports={h.supports ?? tallies.get(h.hypothesis_id)?.supports} weakens={h.weakens ?? tallies.get(h.hypothesis_id)?.weakens} /></td>
+                    <td className="tight"><HypothesisWord status={h.status} supports={h.supports ?? tallies.get(h.hypothesis_id)?.supports} weakens={h.weakens ?? tallies.get(h.hypothesis_id)?.weakens} unhunted={h.unhunted === true} /></td>
                   </tr>
                 )
               })}

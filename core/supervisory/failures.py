@@ -32,6 +32,15 @@ by the time it ended, so a run retried after a stop can count more than once:
 A hunt out of turns or budget with a hypothesis still open parks rather than
 ending, so it is counted only once it ends.
 
+How a run ended is read from its record, the first terminal in ``agent_events``
+(its ``outcome``, ``stop_cause`` and ``reason``), and from the workflow row's own
+columns only when the run has no record (a console run, or one the agent layer never
+saw). Those are counted and said in the note as read from the row. An outcome this
+version does not list is kept apart as "Ended, outcome not recognised", with its raw
+value in the note, and never counted as completed or as a model error. The report
+is still windowed by the row's ``finished_at``, and any total elsewhere that counts
+rows by status reads as the row recorded it.
+
 ``budget_exhausted`` and ``data_starved`` are stored as completed, so the reason
 is read from ``outcome``, never ``status``. An operator's stop (aborted, cancelled)
 is a person's decision, not a failure, and is left out; an expired park is stored
@@ -56,24 +65,27 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import (
+    Integer,
     String,
     and_,
     case,
     cast,
     column,
+    distinct,
     exists,
     func,
     literal,
     or_,
     select,
     table,
+    true,
     union_all,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Session
 
 from core.cases.closure import PERSON_CHANNELS, ClosureCategory, closure_says_real
-from core.shared_facts import STOP_CAUSE_PROPS, STOP_CAUSES
+from core.shared_facts import RUN_OUTCOMES, STOP_CAUSE_PROPS, STOP_CAUSES
 from core.storage.models import Finding
 from core.storage.models.base import case_findings
 from core.storage.models.case_entities import CaseClosureInfo
@@ -110,8 +122,10 @@ LABELS = {
     "provider_auth_refused": "Model provider refused the key",
     "model_unavailable": "Model did not answer",
     "output_truncated": "Model output was cut off",
+    "nothing_left_to_hunt": "Nothing left to hunt: every subject was refused",
     "model_error": "A model call failed",
     "unrecognised_cause": "Stopped on a cause this version does not recognise",
+    "unrecognised_outcome": "Ended, outcome not recognised",
     "stalled": "Stopped advancing",
     "unanswered": "Its question went unanswered",
     "parked": "Parked, then timed out with no decision",
@@ -119,13 +133,14 @@ LABELS = {
     "stale": "Went quiet and was stopped",
     "other": "Failed for another reason",
 }
-# The causes reported under their own name; the rest of the generated set has its own
-# branch (gateway_budget_refused) or reads as a model error (unknown).
+# The causes reported under their own name (a model's, and a hunt's own); the rest of the
+# generated set has its own branch (gateway_budget_refused) or reads as a model error (unknown).
 _MODEL_CAUSES = tuple(c for c, p in STOP_CAUSE_PROPS.items() if p["own_reason"])
 
 _agent_events = table(
     "agent_events",
     column("run_id", UUID(as_uuid=False)),
+    column("seq", Integer),
     column("kind", String),
     column("payload", JSONB),
 )
@@ -138,8 +153,22 @@ def failures(now: datetime | None = None, days: int = WINDOW_DAYS) -> dict[str, 
     runs = _stopped_runs(start, end)
     quiet = _quiet(start, end)
     stops = union_all(
-        select(runs.c.kind, runs.c.reason, runs.c.has_case, runs.c.real),
-        select(quiet.c.kind, quiet.c.reason, quiet.c.has_case, quiet.c.real),
+        select(
+            runs.c.kind,
+            runs.c.reason,
+            runs.c.has_case,
+            runs.c.real,
+            runs.c.from_row,
+            runs.c.outcome,
+        ),
+        select(
+            quiet.c.kind,
+            quiet.c.reason,
+            quiet.c.has_case,
+            quiet.c.real,
+            quiet.c.from_row,
+            quiet.c.outcome,
+        ),
     ).subquery("stops")
     with unit_of_work() as session:
         counts = session.execute(
@@ -149,6 +178,10 @@ def failures(now: datetime | None = None, days: int = WINDOW_DAYS) -> dict[str, 
                 func.count(),
                 func.count().filter(stops.c.has_case),
                 func.count().filter(stops.c.real),
+                func.count().filter(stops.c.from_row),
+                func.array_agg(distinct(stops.c.outcome)).filter(
+                    stops.c.reason == "unrecognised_outcome"
+                ),
             ).group_by(stops.c.kind, stops.c.reason)
         ).all()
         tools = _top_tools(session, runs, quiet, end)
@@ -156,9 +189,9 @@ def failures(now: datetime | None = None, days: int = WINDOW_DAYS) -> dict[str, 
         {
             "reason": _label(kind, key),
             "count": n,
-            "note": _note(with_case, real, tools.get((kind, key))),
+            "note": _note(with_case, real, tools.get((kind, key)), n, from_row, odd),
         }
-        for kind, key, n, with_case, real in counts
+        for kind, key, n, with_case, real, from_row, odd in counts
     ]
     items.sort(key=lambda item: (-item["count"], item["reason"]))
     return {"days": days, "items": items}
@@ -168,14 +201,19 @@ def _stopped_runs(start: datetime, end: datetime):
     """One row per stopped run: its kind and reason, whether it has a Case, and
     whether that Case was later closed as real."""
     case_id = _case_of_run()
+    record = _first_terminal()
     runs = (
         select(
             _kind().label("kind"),
-            _run_reason().label("reason"),
+            _run_reason(record).label("reason"),
             case_id.isnot(None).label("has_case"),
             _closed_real(case_id, WorkflowRun.finished_at).label("real"),
             WorkflowRun.run_id.label("run_id"),
+            record.c.payload.is_(None).label("from_row"),
+            _ended(record, "outcome", WorkflowRun.outcome).label("outcome"),
         )
+        .select_from(WorkflowRun)
+        .outerjoin(record, true())
         .outerjoin(
             Investigation, Investigation.investigation_id == _investigation_of_run()
         )
@@ -204,6 +242,8 @@ def _quiet(start: datetime, end: datetime):
                 "real"
             ),
             Investigation.investigation_id.label("investigation_id"),
+            literal(False).label("from_row"),
+            literal(None, String).label("outcome"),
         )
         .where(
             Investigation.master_review_notes == STALE_NOTE,
@@ -237,18 +277,47 @@ def _counted_run():
     return (WorkflowRun.deleted_at.is_(None), _kind().in_(KINDS))
 
 
-def _run_reason():
-    """Why a run stopped early, or None for a run that did not."""
-    outcome, reason, cause = (
-        WorkflowRun.outcome,
-        WorkflowRun.reason,
-        WorkflowRun.stop_cause,
+def _first_terminal():
+    """The run's first terminal in the record: one row, or none. Joined by a guarded
+    id: a console run id that is not a uuid has no record."""
+    run_id = case(
+        (
+            WorkflowRun.run_id.op("~*")(_UUID),
+            cast(WorkflowRun.run_id, UUID(as_uuid=False)),
+        ),
+        else_=None,
     )
+    return (
+        select(_agent_events.c.payload)
+        .where(_agent_events.c.run_id == run_id, _agent_events.c.kind == "terminal")
+        .order_by(_agent_events.c.seq)
+        .limit(1)
+        .lateral("record")
+    )
+
+
+def _ended(record, key: str, row_column):
+    """How the run ended, from its record, else from the row's column."""
+    return case(
+        (record.c.payload.isnot(None), record.c.payload[key].astext), else_=row_column
+    )
+
+
+def _run_reason(record):
+    """Why a run stopped early, or None for a run that did not."""
+    outcome = _ended(record, "outcome", WorkflowRun.outcome)
+    reason = _ended(record, "reason", WorkflowRun.reason)
+    cause = _ended(record, "stop_cause", WorkflowRun.stop_cause)
     budget = outcome == "budget_exhausted"
     failed = or_(
         outcome == "failed", and_(outcome.is_(None), WorkflowRun.status == "failed")
     )
     return case(
+        # A word from a newer agent is not a completion, a failure or a stop: say so.
+        (
+            and_(outcome.isnot(None), outcome != "", outcome.notin_(RUN_OUTCOMES)),
+            "unrecognised_outcome",
+        ),
         (and_(budget, reason.contains("calls_exhausted", autoescape=True)), "calls"),
         (and_(budget, reason.contains("cost_exhausted", autoescape=True)), "cost"),
         (and_(budget, reason.contains("wall_exhausted", autoescape=True)), "wall"),
@@ -367,13 +436,29 @@ def _label(kind: str | None, reason: str) -> str:
     return f"{KIND_LABELS[kind]} · {LABELS[reason]}" if kind else LABELS[reason]
 
 
-def _note(with_case: int, real: int, tool: tuple[str, int] | None) -> str | None:
-    """How many with a Case a person later closed as real, and the tool that failed
-    most. A run with no Case has nothing to be judged by, so it is not counted."""
+def _note(
+    with_case: int,
+    real: int,
+    tool: tuple[str, int] | None,
+    n: int,
+    from_row: int,
+    odd: list[str] | None,
+) -> str | None:
+    """How many with a Case a person later closed as real, the tool that failed
+    most, the raw outcomes this version does not recognise, and how many read from
+    the row for want of a record. A run with no Case has nothing to be judged by,
+    so it is not counted."""
     parts = []
+    if odd:
+        shown = ", ".join(f"“{v[:40]}”" for v in sorted(odd)[:5])
+        parts.append(f"outcome {shown}")
     if with_case:
         parts.append(f"{real} of {with_case} with a Case later closed as real")
     if tool is not None:
         name, n = tool
         parts.append(f"{name} failed most ({n} {'error' if n == 1 else 'errors'})")
+    if from_row:
+        parts.append(
+            f"{'all' if from_row == n else from_row} read from the run's row, which has no record of its ending"
+        )
     return " · ".join(parts) or None

@@ -3,14 +3,14 @@ import { DECLARED, isFactsRead, type FactsPayload } from "../../contracts/facts.
 import type { State } from "../../core/seams.js";
 import { unboundCapabilities } from "../../core/spec.js";
 import { AUTO_ACTOR, DEFAULT_CHECKPOINTS, raiseCheckpoint, resolveCheckpoint } from "./checkpoints.js";
-import type { HuntSpec } from "./config.js";
+import { huntedStatements, type HuntSpec } from "./config.js";
 import { newId } from "./ids.js";
 import { Journal, type HuntKinds } from "./journal.js";
 import type { DirectiveQueue } from "./ports.js";
 import { narrativeOf, operatorLine } from "./render.js";
 import { GAP_PROVENANCE } from "../../contracts/sharedFacts.generated.js";
 import { unboundInWords } from "./strength.js";
-import type { HuntState } from "./types.js";
+import type { HuntState, Hypothesis } from "./types.js";
 
 // How a hunt opens and is picked back up, and the names its record is written in, so
 // the ledger a hunt opens on is the one every fold over it was written against.
@@ -57,6 +57,20 @@ export const DEPLOYMENT_SOURCE = "deployment";
 // A belief the caller put up for this run, rather than one the definition states.
 // Both are contenders the null must beat; only the provenance tells them apart.
 export const OPERATOR_HYPOTHESIS_PROVENANCE = "operator";
+
+// A claim whose every subject was refused: still active on the board, with its refusals,
+// but never taken up. Told apart from a claim with no subjects key, which is about nobody
+// and is hunted.
+export function unhunted(hypothesis: Hypothesis): boolean {
+  return (hypothesis.refused_subjects?.length ?? 0) > 0 && hypothesis.subjects?.length === 0;
+}
+
+// Nothing to hunt: claims were refused and no other claim stands -- the definition's own,
+// or one the agent put up. The null alone is nothing to hunt.
+export function nothingLeftToHunt(hypotheses: Iterable<Hypothesis>): boolean {
+  const claims = [...hypotheses].filter((one) => one.provenance !== BASE_RATE_PROVENANCE);
+  return claims.some(unhunted) && claims.every(unhunted);
+}
 
 export class HuntAlreadyTerminal extends Error {}
 
@@ -203,6 +217,7 @@ export async function startHunt(
   // the same as a claim about nobody.
   for (const statement of spec.operator_hypotheses) {
     const subjects = spec.operator_hypothesis_subjects[statement];
+    const refused = spec.refused_subjects?.[statement];
     ledger.append({
       kind: "hypothesis",
       payload: {
@@ -214,6 +229,7 @@ export async function startHunt(
         resolution_reason: null,
         evidence_strength: null,
         ...(subjects === undefined ? {} : { subjects }),
+        ...(refused === undefined ? {} : { refused_subjects: refused }),
       },
     });
   }
@@ -225,7 +241,7 @@ export async function startHunt(
       kind: "hypothesis",
       payload: {
         hypothesis_id: newId("h", 4),
-        statement: nullHypothesisFor([...spec.operator_hypotheses, ...spec.hypotheses]),
+        statement: nullHypothesisFor([...huntedStatements(spec), ...spec.hypotheses]),
         status: "active",
         attack_technique: null,
         provenance: BASE_RATE_PROVENANCE,
