@@ -13,15 +13,12 @@ import json
 import logging
 
 import httpx
-import mcp.server.stdio
 import mcp.types as types
-from mcp.server import NotificationOptions, Server
-from mcp.server.models import InitializationOptions
 
 from core.integrations._base.config import missing, resolve
 from core.integrations._base.proxy import integration_proxy
+from core.integrations._base.stdio import serve_stdio, tool_server
 from core.integrations._base.tls import tls_verify
-from core.integrations._base.tool_result import run_tool
 from core.integrations.misp.descriptor import MISP
 
 logger = logging.getLogger(__name__)
@@ -133,35 +130,11 @@ async def handle_call_tool(name: str, arguments: dict | None):
         return result({"error": str(e)})
 
 
-async def _on_list_tools(_ctx, _params):
-    return types.ListToolsResult(tools=await handle_list_tools())
-
-
-async def _on_call_tool(_ctx, params):
-    return await run_tool(handle_call_tool, params)
-
-
-server = Server(
-    "misp",
-    on_list_tools=_on_list_tools,
-    on_call_tool=_on_call_tool,
-)
+server = tool_server("misp", handle_list_tools, handle_call_tool)
 
 
 async def main():
-    async with mcp.server.stdio.stdio_server() as (read, write):
-        await server.run(
-            read,
-            write,
-            InitializationOptions(
-                server_name="misp",
-                server_version="0.1.0",
-                capabilities=server.get_capabilities(
-                    notification_options=NotificationOptions(),
-                    experimental_capabilities={},
-                ),
-            ),
-        )
+    await serve_stdio(server)
 
 
 if __name__ == "__main__":
