@@ -1,12 +1,14 @@
 import { SpanKind } from "@opentelemetry/api";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { hostname } from "node:os";
 import pg from "pg";
 import { archFor, isHuntLike, registeredKinds } from "./plugins/kinds.js";
 import { bindHost, cachedReady, handleHealth, type Ready } from "./core/health.js";
 import { LedgerRepository } from "./ledger/repository.js";
 import { verifyLedger, type VerifyResult } from "./ledger/verify.js";
 import { poolConfig } from "./core/db.js";
+import { setStepDownStore } from "./core/wire.js";
 import { errorFields, logger } from "./core/log.js";
 import { failed, initTracing, shutdownTracing, traced } from "./core/tracing.js";
 import type { ToolPrincipal } from "./contracts/tool.js";
@@ -697,6 +699,8 @@ export function serveReady(pool: pg.Pool): Ready {
 if (process.argv[1] !== undefined && import.meta.url.endsWith(process.argv[1].split("/").pop() ?? "")) {
   initTracing("vigil-agent-serve");
   const pool = new pg.Pool(poolConfig());
+  // Chat surfaces learn a route's refused shapes into the table the workers share.
+  setStepDownStore(pool, `${hostname()}:${process.pid}`);
   // Cached: unauthenticated probes would otherwise take a connection each out of
   // the pool this process serves chat from.
   const serving = chatServer(new LedgerRepository(pool), cachedReady(serveReady(pool)), harnessFor, (runId) =>

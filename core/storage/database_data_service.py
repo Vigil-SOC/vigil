@@ -178,7 +178,7 @@ class DatabaseDataService:
         late_until: Optional[datetime] = None,
     ) -> List[Dict]:
         if self._demo_mode and self._demo_service:
-            return self._demo_service.get_findings(limit)
+            return self._demo_service.get_findings(limit, offset=offset)
         if self._db_available:
             findings = self._db_service.get_findings(
                 severity=severity,

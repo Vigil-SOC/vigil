@@ -87,7 +87,9 @@ jobs:
           echo "Rendered $(grep -c '^kind:' /tmp/manifest-bitnami.yaml) resources."
 
       # The chart and both Compose files pin Postgres, Redis and Bifrost to the
-      # same digests. The chart writes Docker Hub's library/ out; Compose doesn't.
+      # same digests, and the previous-major Postgres that exports the old data
+      # (postgresql.previousImage, Compose's postgres-export): four images. The
+      # chart writes Docker Hub's library/ out; Compose doesn't.
       - name: Postgres/Redis/Bifrost images match Compose's
         env:
           # Compose refuses to render without these; any value does.
@@ -102,7 +104,7 @@ jobs:
           pick() { grep -oE '(library/)?(postgres|redis|maximhq/bifrost):[^" ]+' | sed 's|^library/||' | sort -u; }
           sed -n 's/^ *image: //p' /tmp/manifest-default.yaml | pick > /tmp/images-chart.txt
           cat /tmp/images-chart.txt
-          test "$(wc -l < /tmp/images-chart.txt)" -eq 3
+          test "$(wc -l < /tmp/images-chart.txt)" -eq 4
           for f in infra/docker/docker-compose.yml clients/desktop/standalone/docker-compose.yml; do
             docker compose -f "$f" config --images | pick | diff -u /tmp/images-chart.txt - || { echo "::error file=$f::image pins differ from the chart's"; exit 1; }
           done

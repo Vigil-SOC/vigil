@@ -18,7 +18,7 @@ if ! docker ps --format '{{.Names}}' | grep -qx "$NAME"; then
   docker rm -f "$NAME" >/dev/null 2>&1 || true
   docker run -d --name "$NAME" \
     -e POSTGRES_USER=vigil -e POSTGRES_PASSWORD=vigil -e POSTGRES_DB=vigil_test \
-    -p "$PORT:5432" postgres:16-alpine >/dev/null
+    -p "$PORT:5432" postgres:19-alpine@sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b629c0326f552c89 >/dev/null
 fi
 
 # Poll over TCP, not the socket: the image's first-run init serves a socket-only

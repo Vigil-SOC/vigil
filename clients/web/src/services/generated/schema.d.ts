@@ -2651,6 +2651,7 @@ export interface paths {
          *     Args:
          *         ioc_value: IOC value to search
          *         ioc_type: Optional IOC type filter
+         *         limit: Maximum cases
          *
          *     Returns:
          *         Cases containing the IOC, and how many restricted cases were hidden
@@ -27928,6 +27929,7 @@ export interface operations {
             query: {
                 ioc_value: string;
                 ioc_type?: string | null;
+                limit?: number;
             };
             header?: {
                 authorization?: string | null;

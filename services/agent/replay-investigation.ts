@@ -15,7 +15,7 @@ import { stable } from "./core/frames.js";
 import { nullMemory } from "./core/memory.js";
 import type { Provider } from "./core/provider.js";
 import type { State, ToolDispatch } from "./core/seams.js";
-import { DEFAULT_BUDGETS, DEFAULT_RUNTIME, EFFORTS, SpecError, type Effort, type RunSpec } from "./core/spec.js";
+import { DEFAULT_BUDGETS, DEFAULT_RUNTIME, EFFORTS, parseProfile, SpecError, type Effort, type Profile, type RunSpec } from "./core/spec.js";
 import { InProcessState } from "./core/state.js";
 import { harnessFor } from "./harness.js";
 import type { Harness } from "./core/loop.js";
@@ -36,6 +36,8 @@ export interface ReplayRequest {
   model: string;
   // The candidate's effort. Absent runs with none, never the recorded run's.
   effort?: Effort;
+  // The candidate route's profile, resolved by the API. Absent runs on the default.
+  profile?: Profile;
 }
 
 // A frame nothing settled. Its own entry, not a SpendPayload outcome: budgets fold that contract.
@@ -66,11 +68,13 @@ export function replayRequest(value: unknown): ReplayRequest {
   if (effort !== undefined && effort !== null && !(EFFORTS as readonly unknown[]).includes(effort)) {
     throw new SpecError(`effort must be one of ${EFFORTS.join(", ")}`);
   }
+  const profile = parseProfile(fields["profile"]);
   return {
     run_id: text("run_id"),
     provider: text("provider"),
     model: text("model"),
     ...(typeof effort === "string" ? { effort: effort as Effort } : {}),
+    ...(profile === undefined ? {} : { profile }),
   };
 }
 
@@ -239,11 +243,12 @@ export async function replayRecordedRun(state: State, request: ReplayRequest, pr
   // has no approval to release it. The set still marks response tools so the
   // wrapper never executes them; the run itself approves nothing.
   const response = new Set(recorded.approvals ?? []);
-  // The recorded effort never rides along: the candidate's, or none.
-  const { effort: _recorded, ...rest } = recorded;
+  // The recorded effort and profile never ride along: the candidate's, or none.
+  const { effort: _recorded, profile: _recordedProfile, ...rest } = recorded;
   const spec: RunSpec = {
     ...rest,
     ...(request.effort === undefined ? {} : { effort: request.effort }),
+    ...(request.profile === undefined ? {} : { profile: request.profile }),
     model: request.model,
     provider: request.provider,
     budgets: { ...DEFAULT_BUDGETS },

@@ -13,11 +13,11 @@ import { DISPOSITIONS, HYPOTHESIS_STATUSES } from "./contracts/events.js";
 import type { ToolResult } from "./contracts/tool.js";
 import type { RunJob } from "./contracts/job.js";
 import { AGENT_ROLE, CONCLUDE_TOOL, callsIn, guardsOf } from "./core/agent.js";
-import { BLOCKERS_HEADING, BRIEF_BOUND, briefOf } from "./core/brief.js";
+import { BLOCKERS_HEADING, BRIEF_BOUND, briefOf, ownerOf, sourceLabel, SOURCES_SHOWN } from "./core/brief.js";
 import { checkCase, containsAll, responseFor, resultOf, type EvalCase } from "./core/estate.js";
 import { isReference } from "./core/playbooks.js";
 import { BOARD_HYPOTHESES, claimCount, classOf, RECORD_TOOLS, SKILL_TOOL } from "./core/record.js";
-import { DEFAULT_BUDGETS, EFFORTS, SpecError, type Effort, type RunSpec, type ToolSpec } from "./core/spec.js";
+import { DEFAULT_BUDGETS, EFFORTS, parseProfile, SpecError, type Effort, type Profile, type RunSpec, type ToolSpec } from "./core/spec.js";
 import type { PhasePayload } from "./plugins/compose/vocabulary.js";
 import { fold, type HuntEvent, type Projection } from "./plugins/hunt/ledger.js";
 import { OPERATOR_HYPOTHESIS_PROVENANCE } from "./plugins/hunt/opening.js";
@@ -134,7 +134,21 @@ export function harnessChecks(events: readonly { kind: string; payload: unknown 
   // What the run could not bind, by capability: a kernel run's unbound events, a hunt's gap evidence.
   const unbound = new Set<string>();
   let opening: string | null = null;
+  // Sources a call failed on and no tool turn's brief has yet been due to name, and the misses.
+  let sourced = 0;
+  const due = new Map<string, string>();
+  // Source-owned failures so far by source, in ledger order, ranked as the renderer ranks them.
+  const bySource = new Map<string, number>();
+  const unnamedSources: string[] = [];
   for (const [at, event] of events.entries()) {
+    if (event.kind === "call") {
+      const call = event.payload as CallPayload;
+      if (!call.ok && ownerOf(call) === "source") {
+        sourced += 1;
+        bySource.set(call.source_system ?? "", (bySource.get(call.source_system ?? "") ?? 0) + 1);
+        due.set(call.source_system ?? "", call.ref);
+      }
+    }
     if (event.kind === "unbound") unbound.add((event.payload as { capability: string }).capability);
     if (event.kind === "evidence") {
       const gap = event.payload as { provenance?: string; payload?: { capability?: unknown } };
@@ -164,6 +178,18 @@ export function harnessChecks(events: readonly { kind: string; payload: unknown 
     opening ??= text.get(frame.task) ?? "";
     const brief = briefOf(tail);
     if (brief.length > BRIEF_BOUND) unbounded.push(`${where}: ${brief.length} characters`);
+    // A tool turn told the full brief (a turns line and the run's limits) names every source that failed
+    // before it among the few it shows, and counts the rest.
+    if (due.size > 0 && /^Turn budget:/.test(brief) && brief.includes("\n\nRun limits (")) {
+      const block = /<vigil:failed_sources>([\s\S]*?)<\/vigil:failed_sources>/.exec(brief)?.[1] ?? "";
+      const shown = new Set([...bySource].sort((a, b) => b[1] - a[1]).slice(0, SOURCES_SHOWN).map(([source]) => source));
+      const more = /\n- \d+ more sources?, /.test(block);
+      for (const [source, ref] of due) {
+        const named = shown.has(source) ? block.includes(`\n- ${sourceLabel(source)}: `) : more;
+        if (!named) unnamedSources.push(`${where}: ${sourceLabel(source)} (failed at ${ref}) not ${shown.has(source) ? "named" : "counted"}`);
+      }
+      due.clear();
+    }
     if (runKind === "compose") continue;
     // What the guards lack at this frame, derived from the ledger before it, never from what the model did.
     const lacking = closing || runKind !== "investigate" ? [] : lackAt(events.slice(0, at), runKind);
@@ -199,6 +225,8 @@ export function harnessChecks(events: readonly { kind: string; payload: unknown 
   }
   if (runKind !== "compose") checks.push({ check: "limits_stated", held: unstated.length === 0, detail: unstated.length === 0 ? `${seen} brief(s) state calls, wall time and dollars with used and left` : unstated.join("; ") });
   if (runKind !== "compose") checks.push({ check: "blockers_on_tool_turns", held: mistold.length === 0 && untold.length === 0, detail: mistold.length + untold.length === 0 ? `${unmetSeen} tool turn(s) with a guard unmet state it; no closing or emission turn does` : [...untold, ...mistold].join("; ") });
+  // Not applicable to a run no source failed in.
+  if (sourced > 0 && runKind !== "compose") checks.push({ check: "failed_sources_named", held: unnamedSources.length === 0, detail: unnamedSources.length === 0 ? `the next tool turn's brief named each source of ${sourced} source-owned failed call(s)` : unnamedSources.join("; ") });
   if (HUNT_KINDS.includes(runKind)) checks.push({ check: "record_in_every_frame", held: unrecorded.length === 0, detail: unrecorded.length === 0 ? `${seen} frame(s) carry the hunt's record with every hypothesis on its ledger` : unrecorded.join("; ") });
   if (spends > 0 && zero === spends && runKind !== "compose") checks.push({ check: "zero_priced_leaves_dollars_out", held: free.length === 0, detail: free.length === 0 ? `no dollars stated over ${spends} zero-priced call(s)` : free.join("; ") });
   return [...checks, ...route];
@@ -351,6 +379,8 @@ export interface ScenarioRequest {
   model: string;
   // Absent means no effort is set, as on a replay (replay-investigation.ts).
   effort?: Effort;
+  // The route's profile, resolved by the API. Absent runs on the default.
+  profile?: Profile;
 }
 
 export function scenarioRequest(value: unknown): ScenarioRequest {
@@ -365,7 +395,13 @@ export function scenarioRequest(value: unknown): ScenarioRequest {
   if (effort !== undefined && effort !== null && !(EFFORTS as readonly unknown[]).includes(effort)) {
     throw new SpecError(`effort must be one of ${EFFORTS.join(", ")}`);
   }
-  return { provider: text("provider"), model: text("model"), ...(typeof effort === "string" ? { effort: effort as Effort } : {}) };
+  const profile = parseProfile(fields["profile"]);
+  return {
+    provider: text("provider"),
+    model: text("model"),
+    ...(typeof effort === "string" ? { effort: effort as Effort } : {}),
+    ...(profile === undefined ? {} : { profile }),
+  };
 }
 
 // The declared tools a compose phase holds: those answering a need of its agent, by
@@ -404,11 +440,12 @@ async function specFor(scenario: Scenario, request: ScenarioRequest): Promise<Ru
     throw new ScenarioError(`${scenario.id}: ${scenario.workflow} is not a hunt workflow, but the scenario runs as hunt`);
   }
   const budgets = scenario.run_kind === "investigate" ? { ...DEFAULT_BUDGETS } : resolved.budgets;
-  // The resolved effort never rides along: the request's, or none.
-  const { effort: _resolved, ...rest } = resolved;
+  // The resolved effort and profile never ride along: the request's, or none.
+  const { effort: _resolved, profile: _resolvedProfile, ...rest } = resolved;
   const base: RunSpec = {
     ...rest,
     ...(request.effort === undefined ? {} : { effort: request.effort }),
+    ...(request.profile === undefined ? {} : { profile: request.profile }),
     model: request.model,
     provider: request.provider,
     budgets,

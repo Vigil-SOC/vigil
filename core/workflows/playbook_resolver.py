@@ -14,6 +14,7 @@ from core.agents.enablement import disabled_agent_ids, disabled_message
 from core.agents.run_limits import MAX_COST_USD, MAX_ITERATIONS
 from core.config import get_settings
 from core.integrations import bindings
+from core.llm.target import route_profile
 from core.response.ceiling import IRREVERSIBLE, REVERSIBLE, gated_tools, tool_classes
 from core.workflows.routing import DETECTION_GAPS_WORKFLOW
 
@@ -624,6 +625,7 @@ def resolve(
         "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
+        "profile": route_profile(provider, model),
         **_instructions(),
         "budgets": (
             _with_deployment_wall(dict(INVESTIGATE_BUDGETS))
@@ -1000,6 +1002,7 @@ def resolve_hunt(
         "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
+        "profile": route_profile(provider, model),
         **_instructions(),
         "budgets": hunt_budgets,
         "runtime": DEFAULT_RUNTIME,
@@ -1053,6 +1056,7 @@ def resolve_root_cause(
         "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
+        "profile": route_profile(provider, model),
         **_instructions(),
         "budgets": {
             "max_calls": ROOT_CAUSE_MAX_CALLS,

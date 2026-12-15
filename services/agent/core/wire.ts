@@ -15,7 +15,8 @@ import {
   type Turn,
   type TurnRequest,
 } from "./provider.js";
-import type { Effort } from "./spec.js";
+import type { Pool } from "pg";
+import type { Effort, Profile } from "./spec.js";
 import { logger } from "./log.js";
 import { capture, traced, traceHeaders } from "./tracing.js";
 import { noVirtualKey, type VirtualKey } from "./vk.js";
@@ -57,45 +58,159 @@ type Body = Omit<OpenAI.Chat.ChatCompletionCreateParams, "stream" | "stream_opti
 // Takes each piece of the answer's text, and of the reasoning before it, as it arrives.
 type Heard = (piece: Extract<ProviderEvent, { type: "text_delta" | "reasoning_delta" }>) => void;
 
-// Not every provider honours response_format, so a 400 downgrades once to a tool
-// whose parameters are the schema. Keyed by model and schema together, because the
-// refusal is a property of the schema as much as of the provider.
-type EmitMode = "schema" | "tool" | "prompt";
-const emitModes = new Map<string, EmitMode>();
+// Each kind of request shape a step-down can lower, highest rung first, as core/llm/target.py
+// lists them. A route starts on its profile's declared rung, or the first one.
+const RUNGS = {
+  structured_answer: ["schema", "tool", "prompt"],
+  forced_tool: ["tool_choice", "only_tool", "prompt"],
+  answer_tools: ["tool_choice_none", "tools_offered"],
+  output_cap: ["max_tokens", "max_completion_tokens"],
+} as const;
+type Kind = keyof typeof RUNGS;
+type EmitMode = (typeof RUNGS)["structured_answer"][number];
+
+// One map of step-downs. An emit step-down is keyed by model and schema together, because the
+// refusal is a property of the schema as much as of the provider, and lives for the process.
+// A forced-tool, answer or output-cap step-down is the route's: keyed by wire_model and, once
+// written, `stored` in agent_route_step_downs, shared by every worker and kept across restarts.
+interface StepDown {
+  shape: string;
+  at: number;
+  stored: boolean;
+  retried?: boolean;
+}
+const steps = new Map<string, StepDown>();
 
 // assembleSpec bakes each run's domains, techniques and worker ids into the schema, so
-// these keys are per-run in a process that outlives every run. Re-learning costs one call.
+// emit keys are per-run in a process that outlives every run. Re-learning costs one call.
 const REMEMBERED_MODES = 256;
 
-function rememberMode(key: string, mode: EmitMode): void {
-  emitModes.set(key, mode);
-  if (emitModes.size <= REMEMBERED_MODES) return;
-  const oldest = emitModes.keys().next();
-  if (oldest.done) return;
-  emitModes.delete(oldest.value);
-  downgradedAt.delete(oldest.value);
+// A step-down is a guess about the gateway made from one reply, so it lapses: after this
+// long the declared rung is tried again. A success there ends it; a refusal renews it.
+const DOWNGRADE_MS = 10 * 60_000;
+
+// Where a kind starts: the declared rung, or the step-down below it until that lapses.
+function startOf(kind: Kind, key: string, declared: unknown): { rung: string; top: string } {
+  const rungs: readonly string[] = RUNGS[kind];
+  const top = typeof declared === "string" && rungs.includes(declared) ? declared : (rungs[0] as string);
+  const held = steps.get(key);
+  if (held === undefined) return { rung: top, top };
+  if (Date.now() - held.at >= DOWNGRADE_MS) {
+    if (held.retried !== true) log.info("step-down lapsed, trying the declared rung again", { key: key.split("\n").slice(0, 2).join(" "), was: held.shape, now: top });
+    held.retried = true;
+    return { rung: top, top };
+  }
+  return { rung: rungs.indexOf(held.shape) > rungs.indexOf(top) ? held.shape : top, top };
 }
 
-// An emit downgrade is a guess about the gateway made from one reply, so it lapses:
-// after this long the schema is tried again. The force/answer keys do not expire.
-const DOWNGRADE_MS = 10 * 60_000;
-const downgradedAt = new Map<string, number>();
+// Where step-downs are written, when the process has a database: the worker and serve set it.
+let table: { pool: Pool; worker: string } | undefined;
+let readAt = -Infinity;
+let reading: Promise<void> | undefined;
+const REREAD_MS = 60_000;
+const STORE_KINDS = ["forced_tool", "answer_tools", "output_cap"] as const;
+// When this process last learned or ended each route key, so a read that began before it
+// does not undo it.
+const touched = new Map<string, number>();
 
-// The mode an emission starts in, with a lapsed downgrade forgotten.
-function emitModeOf(key: string, model: string): EmitMode {
-  const mode = emitModes.get(key) ?? "schema";
-  const since = downgradedAt.get(key);
-  if (mode === "schema" || since === undefined || Date.now() - since < DOWNGRADE_MS) return mode;
-  emitModes.delete(key);
-  downgradedAt.delete(key);
-  log.info("emit downgrade expired, trying schema mode again", { model, was: mode });
-  return "schema";
+export function setStepDownStore(pool: Pool, worker: string): void {
+  table = { pool, worker };
+  readAt = -Infinity;
+}
+
+// The table answers within this or not at all: a model call never waits on it longer.
+function bounded<T>(query: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("the step-down table did not answer in 3s")), 3_000);
+  });
+  return Promise.race([query, late]).finally(() => clearTimeout(timer));
+}
+
+function reason(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// At most once a minute, the table replaces every stored step-down held here, so one another
+// worker learned is picked up and one it ended is dropped. Ages come from the database's clock.
+async function reread(): Promise<void> {
+  const store = table;
+  if (store === undefined || Date.now() - readAt < REREAD_MS) return;
+  reading ??= (async () => {
+    const began = Date.now();
+    try {
+      const { rows } = await bounded(
+        store.pool.query<{ wire_model: string; kind: string; shape: string; age_ms: number }>(
+          "SELECT wire_model, kind, shape, (EXTRACT(EPOCH FROM now() - last_seen) * 1000)::float8 AS age_ms FROM agent_route_step_downs",
+        ),
+      );
+      const fresh = (key: string) => (touched.get(key) ?? -Infinity) >= began;
+      for (const [key, held] of steps) if (held.stored && !fresh(key)) steps.delete(key);
+      for (const row of rows) {
+        const key = `${row.kind}\n${row.wire_model}`;
+        if (fresh(key) || !(STORE_KINDS as readonly string[]).includes(row.kind) || !(RUNGS[row.kind as Kind] as readonly string[]).includes(row.shape)) continue;
+        steps.set(key, { shape: row.shape, at: Date.now() - row.age_ms, stored: true });
+      }
+      for (const [key, at] of touched) if (at < began) touched.delete(key);
+    } catch (error) {
+      log.warn("route step-downs could not be read; learning in memory", { error: reason(error) });
+    } finally {
+      readAt = Date.now();
+      reading = undefined;
+    }
+  })();
+  await reading;
+}
+
+// A step-down taken: the rung above was refused and this one went through. A route's is written
+// at once (count + 1, last seen now); an emit's stays in memory.
+async function learned(key: string, shape: string, route?: { wire_model: string; kind: Kind; status: number }): Promise<void> {
+  steps.delete(key);
+  steps.set(key, { shape, at: Date.now(), stored: false });
+  if (steps.size > REMEMBERED_MODES) {
+    // Only the per-run emit keys are evicted: a process has few routes.
+    for (const [oldest] of steps) {
+      if (!oldest.startsWith("structured_answer\n")) continue;
+      steps.delete(oldest);
+      break;
+    }
+  }
+  if (route === undefined || table === undefined) return;
+  touched.set(key, Date.now());
+  try {
+    await bounded(
+      table.pool.query(
+        `INSERT INTO agent_route_step_downs (wire_model, kind, shape, status, worker) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (wire_model, kind) DO UPDATE SET shape = EXCLUDED.shape, status = EXCLUDED.status,
+           worker = EXCLUDED.worker, last_seen = now(), count = agent_route_step_downs.count + 1`,
+        [route.wire_model, route.kind, shape, route.status, table.worker],
+      ),
+    );
+    const held = steps.get(key);
+    if (held !== undefined) held.stored = true;
+  } catch (error) {
+    log.warn("route step-down could not be written; learning in memory", { ...route, shape, error: reason(error) });
+  }
+}
+
+// The rung above a step-down went through: it is over, here and in the table.
+async function cleared(key: string, route?: { wire_model: string; kind: Kind }): Promise<void> {
+  const held = steps.get(key);
+  if (held === undefined) return;
+  steps.delete(key);
+  log.info("step-down ended: the declared rung went through", { key: key.split("\n").slice(0, 2).join(" "), was: held.shape });
+  if (!held.stored || route === undefined || table === undefined) return;
+  touched.set(key, Date.now());
+  try {
+    await bounded(table.pool.query("DELETE FROM agent_route_step_downs WHERE wire_model = $1 AND kind = $2", [route.wire_model, route.kind]));
+  } catch (error) {
+    log.warn("route step-down could not be deleted", { ...route, error: reason(error) });
+  }
 }
 
 function downgrade(key: string, model: string, to: EmitMode, reason: string): void {
-  log.warn("emit mode downgraded", { model, from: emitModes.get(key) ?? "schema", to, reason });
-  rememberMode(key, to);
-  downgradedAt.set(key, Date.now());
+  log.warn("emit mode downgraded", { model, from: steps.get(key)?.shape ?? "schema", to, reason });
+  void learned(key, to);
 }
 
 // Statuses that mean the gateway will not carry this shape, however often it is asked.
@@ -103,13 +218,8 @@ function downgrade(key: string, model: string, to: EmitMode, reason: string): vo
 const REFUSED = new Set([400, 404, 422, 501]);
 
 // Which field a model takes its output ceiling under: the reasoning families answer 400
-// to max_tokens. Remembered per model, for the reason emitModes is.
-type OutputCap = "max_tokens" | "max_completion_tokens";
-const outputCaps = new Map<string, OutputCap>();
-
-export function resetOutputCap(): void {
-  outputCaps.clear();
-}
+// to max_tokens. A route-level step-down, like a forced tool's.
+type OutputCap = (typeof RUNGS)["output_cap"][number];
 
 // A reply with nothing in it -- no text, no call, and no output billed -- is the
 // gateway or the model failing, not the model answering. Asked again after these
@@ -195,11 +305,6 @@ function renamed(error: unknown, current: OutputCap): OutputCap | null {
   return current === "max_tokens" ? "max_completion_tokens" : "max_tokens";
 }
 
-export function resetEmitMode(): void {
-  emitModes.clear();
-  downgradedAt.clear();
-}
-
 // stream() reports usage once, but emit() discards every rung that carried the wrong
 // shape. Summed onto the turn that wins, or a billed call governs nothing.
 interface Tally {
@@ -221,23 +326,15 @@ function tally(): Tally {
   };
 }
 
-// Where a component's reasoning effort rides, per provider: OpenRouter's
-// `reasoning` object, Anthropic's `output_config`. Nothing for the rest, or when
-// unset, so the model keeps its own default. Mirrors core/llm/defaults.effort_kwargs.
-export function effortFields(provider_type: string, effort: Effort | undefined): object {
+// Where a component's reasoning effort rides, as the route's profile places it: OpenRouter's
+// `reasoning` object or Anthropic's `output_config`. Nothing when unplaced or unset, so the
+// model keeps its own default. Python reads the same placement (core/llm/router/router.py).
+function effortOf(profile: Profile | undefined, effort: Effort | undefined): object {
   if (effort === undefined) return {};
-  if (provider_type === "openrouter") return { reasoning: { effort } };
-  if (provider_type === "anthropic") return { output_config: { effort } };
+  const placement = profile?.["effort"]?.value;
+  if (placement === "reasoning") return { reasoning: { effort } };
+  if (placement === "output_config") return { output_config: { effort } };
   return {};
-}
-
-// Whether a model takes Anthropic's `cache_control` marker through the gateway: a Claude
-// behind the Anthropic-family providers, or OpenRouter's `anthropic/` ids. Vertex also
-// serves Gemini, so the model id decides, not the provider alone. Everyone else is sent
-// exactly what it always was.
-export function takesCacheMarker(provider_type: string, model: string): boolean {
-  if (provider_type === "openrouter") return model.startsWith("anthropic/");
-  return (provider_type === "anthropic" || provider_type === "vertex" || provider_type === "bedrock") && /claude/i.test(model);
 }
 
 // One breakpoint on the system message. Anthropic's cache key runs tools, system,
@@ -259,8 +356,9 @@ export function openAiSurface(
   wire_model: string = model,
   vk: VirtualKey = noVirtualKey,
   effort?: Effort,
+  profile?: Profile,
 ): Provider {
-  return new OpenAiSurface(client, model, limiter, provider_type, wire_model, vk, effort);
+  return new OpenAiSurface(client, model, limiter, provider_type, wire_model, vk, effort, profile);
 }
 
 // The one surface built. The gateway routes to either provider family behind a
@@ -280,6 +378,9 @@ class OpenAiSurface implements Provider {
     private readonly wire_model: string = model,
     private readonly vk: VirtualKey = noVirtualKey,
     private readonly effort?: Effort,
+    // The route's request shapes, resolved by the API. Absent (an older API) runs on the
+    // default, and the frames carry no profile: not recorded.
+    private readonly profile?: Profile,
   ) {}
 
   // What every call is sent with besides its messages. No temperature is set, so
@@ -288,7 +389,8 @@ class OpenAiSurface implements Provider {
     return {
       wire_model: this.wire_model,
       max_output_tokens: maxOutputTokens(),
-      ...effortFields(this.provider_type, this.effort),
+      ...effortOf(this.profile, this.effort),
+      ...(this.profile === undefined ? {} : { profile: this.profile }),
     };
   }
 
@@ -347,66 +449,84 @@ class OpenAiSurface implements Provider {
     if (request.answer === true) return await this.answer(request, body, heard);
     const forced = request.tools.find((tool) => tool.id === request.force);
     if (forced === undefined) return turnOf(await this.call(body(request.tools), request.signal, heard));
-    // Remembered per model like emitModes: "tool" means the gateway refuses a forced choice,
-    // "prompt" that it refuses tools at all. Each is remembered once the next rung has gone
-    // through: a 400 about something else is not a refusal.
-    const mode = `force\n${this.model}`;
-    const known = emitModes.get(mode);
+    // "only_tool" means the route refuses a forced choice, "prompt" that it refuses tools at all.
+    // Each is kept once the next rung has gone through: a 400 about something else is not a refusal.
+    const { rung, went, refused } = await this.ladder("forced_tool");
     const refusal = (error: unknown) => request.signal?.aborted !== true && REFUSED.has(statusOf(error) ?? 0);
-    if (known === undefined) {
+    if (rung === "tool_choice") {
       try {
         const tool_choice = { type: "function" as const, function: { name: forced.id } };
-        return turnOf(await this.call({ ...body(request.tools), tool_choice }, request.signal, heard));
+        return await went("tool_choice", turnOf(await this.call({ ...body(request.tools), tool_choice }, request.signal, heard)));
       } catch (error) {
         if (!refusal(error)) throw error;
+        refused(error);
       }
     }
     // Where the choice cannot be forced, offering only the named tool is the next best thing to it.
-    if (known !== "prompt") {
+    if (rung !== "prompt") {
       try {
-        const turn = turnOf(await this.call(body([forced]), request.signal, heard));
-        rememberMode(mode, "tool");
-        return turn;
+        return await went("only_tool", turnOf(await this.call(body([forced]), request.signal, heard)));
       } catch (error) {
         if (!refusal(error)) throw error;
+        refused(error);
       }
     }
     // No tool goes through here, so the answer is asked for as an emission is, and handed back
     // as the call it stands in for. Every later forced round goes straight here.
     const emitted = await this.emit(request, forced.parameters);
-    rememberMode(mode, "prompt");
-    return { ...emitted, content: "", tool_calls: [{ id: "emitted", tool: forced.id, args: emitted.content }] };
+    return await went("prompt", { ...emitted, content: "", tool_calls: [{ id: "emitted", tool: forced.id, args: emitted.content }] });
+  }
+
+  // A route-level kind's starting rung, after the table has been looked at, and what to do once a
+  // rung goes through: the declared one ends any step-down, a lower one reached on this request
+  // after a refusal above it is the route's new step-down.
+  private async ladder(kind: Kind) {
+    await reread();
+    const key = `${kind}\n${this.wire_model}`;
+    const route = { wire_model: this.wire_model, kind };
+    const { rung, top } = startOf(kind, key, this.profile?.[kind]?.value);
+    let status: number | undefined;
+    const went = async <T>(shape: string, result: T): Promise<T> => {
+      if (shape === top) await cleared(key, route);
+      else if (status !== undefined) await learned(key, shape, { ...route, status });
+      return result;
+    };
+    return { rung, top, went, refused: (error: unknown) => void (status = statusOf(error)) };
   }
 
   // Text only, over the same tools the earlier rounds declared (Anthropic refuses tool blocks in a
   // transcript that declares none). Remembered per model, like a forced choice, once the fallback has gone through.
   private async answer(request: TurnRequest, body: (tools: readonly ToolSchema[]) => Body, heard?: Heard): Promise<Turn> {
-    const mode = `answer\n${this.model}`;
-    if (emitModes.get(mode) === undefined) {
+    const { rung, went, refused } = await this.ladder("answer_tools");
+    if (rung === "tool_choice_none") {
       try {
-        return textOnly(turnOf(await this.call({ ...body(request.tools), tool_choice: "none" }, request.signal, heard)), this.wire_model);
+        return await went("tool_choice_none", textOnly(turnOf(await this.call({ ...body(request.tools), tool_choice: "none" }, request.signal, heard)), this.wire_model));
       } catch (error) {
         if (request.signal?.aborted === true || !REFUSED.has(statusOf(error) ?? 0)) throw error;
+        refused(error);
       }
     }
-    const turn = textOnly(turnOf(await this.call(body(request.tools), request.signal, heard)), this.wire_model);
-    rememberMode(mode, "tool");
-    return turn;
+    return await went("tools_offered", textOnly(turnOf(await this.call(body(request.tools), request.signal, heard)), this.wire_model));
   }
 
   private async emit(request: TurnRequest, schema: Record<string, unknown>): Promise<Turn> {
     const messages = wire(request.messages);
-    const mode = `${this.model}\n${JSON.stringify(schema)}`;
+    const mode = `structured_answer\n${this.model}\n${JSON.stringify(schema)}`;
     // Shared with viaTool, so a downgrade that spans both still reports one total.
     const spend = tally();
     // False once this call falls back alone: one misstep by the model says nothing about the gateway.
     let lasting = true;
-    if (emitModeOf(mode, this.model) === "schema") {
+    // Never stored: the process holds it, from the declared rung down.
+    const { rung, top } = startOf("structured_answer", mode, this.profile?.["structured_answer"]?.value);
+    if (rung === "schema") {
       try {
         const format = { type: "json_schema" as const, json_schema: { name: "emission", strict: false, schema } };
         const ask = async (asked: typeof messages) => spend.count(turnOf(await this.call({ model: this.wire_model, messages: asked, response_format: format }, request.signal, undefined, "schema")));
         const turn = await ask(messages);
-        if (honours(turn.content, schema)) return turn;
+        if (honours(turn.content, schema)) {
+          void cleared(mode);
+          return turn;
+        }
         if (parses(turn.content)) {
           // A gateway that drops response_format answers 200 with an object of the model's
           // own invention, so fall through to the tool, whose parameters it does forward.
@@ -429,8 +549,9 @@ class OpenAiSurface implements Provider {
       }
     }
 
-    if (emitModes.get(mode) !== "prompt") {
+    if (rung !== "prompt") {
       const carried = await this.viaTool(messages, schema, spend, request.signal);
+      if (carried !== null && top === "tool") void cleared(mode);
       if (carried !== null) return carried;
       if (lasting) downgrade(mode, this.model, "prompt", "gateway refused the forced tool");
     }
@@ -515,7 +636,7 @@ class OpenAiSurface implements Provider {
     // Before the limiter, not only inside the request: a call still queued behind
     // a rate limit is the cheapest one to give up on.
     signal?.throwIfAborted();
-    if (takesCacheMarker(this.provider_type, this.model)) body = { ...body, messages: cacheable(body.messages) };
+    if (this.profile?.["cache_marker"]?.value === true) body = { ...body, messages: cacheable(body.messages) };
     try {
       return await this.capped(body, signal, heard, mode);
     } catch (error) {
@@ -531,15 +652,20 @@ class OpenAiSurface implements Provider {
   }
 
   private async capped(body: Body, signal?: AbortSignal, heard?: Heard, mode?: EmitMode): Promise<OpenAI.Chat.ChatCompletion> {
-    const cap = outputCaps.get(this.model) ?? "max_tokens";
+    const { rung, top, went, refused } = await this.ladder("output_cap");
+    const cap = rung as OutputCap;
+    let response: OpenAI.Chat.ChatCompletion;
     try {
-      return await this.send(body, cap, signal, heard, mode);
+      response = await this.send(body, cap, signal, heard, mode);
     } catch (error) {
       const other = renamed(error, cap);
       if (other === null) throw error;
-      outputCaps.set(this.model, other);
-      return await this.send(body, other, signal, heard, mode);
+      refused(error);
+      response = await this.send(body, other, signal, heard, mode);
+      // A rename above the declared field lasts this call only: a retry never climbs above it.
+      return RUNGS.output_cap.indexOf(other) < RUNGS.output_cap.indexOf(top as OutputCap) ? response : await went(other, response);
     }
+    return await went(cap, response);
   }
 
   private async send(body: Body, cap: OutputCap, signal?: AbortSignal, heard?: Heard, mode?: EmitMode): Promise<OpenAI.Chat.ChatCompletion> {
@@ -621,7 +747,7 @@ class OpenAiSurface implements Provider {
         // run, and a key changed in Settings has to reach the next call.
         const vk = await this.vk();
         const stream = await this.client.chat.completions.create(
-          { ...limit, ...body, ...effortFields(this.provider_type, this.effort), stream: true, stream_options: { include_usage: true } },
+          { ...limit, ...body, ...effortOf(this.profile, this.effort), stream: true, stream_options: { include_usage: true } },
           // traceparent from this chat span, so the gateway can join its record to it; {} untraced.
           { ...(signal ? { signal } : {}), headers: { ...traceHeaders(), ...(vk === null ? {} : { "x-bf-vk": vk }) } },
         );

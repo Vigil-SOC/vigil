@@ -5,7 +5,7 @@ import { Ajv, type ErrorObject, type ValidateFunction } from "ajv";
 import { GatewayExhausted } from "./limiter.js";
 import { ModelSilent, OutputCapReached, UnparsedCall } from "./wire.js";
 import { ZERO_TOKENS, type Refusal, type SpendPayload, type TokenCounts } from "../contracts/budget.js";
-import type { CheckpointPayload, DispatchPayload, FramePayload, NewEvent, ResolutionPayload, TerminalPayload } from "../contracts/events.js";
+import type { CallPayload, CheckpointPayload, DispatchPayload, FramePayload, NewEvent, ResolutionPayload, TerminalPayload } from "../contracts/events.js";
 import { factsPayloadOf, type FactsPayload } from "../contracts/facts.js";
 import { hasRecall, isRecalled, recalledNotesOf, recalledNotes, type RecallPayload } from "../contracts/memory.js";
 import { ToolBoundsViolation, type RegisteredTool, type ToolResult } from "../contracts/tool.js";
@@ -21,7 +21,7 @@ import {
 } from "./loop.js";
 import { ProviderError, stopCauseOf, type Message, type ToolCall, type ToolSchema, type Turn, type TurnRequest } from "./provider.js";
 import { assemble, canonical, DEFAULT_FOLD, maskedMessage, prefixOf, renderFacts, withInstructions, windowCeiling, type FoldPolicy, type Prefix } from "./context.js";
-import { renderBrief, type Phase, type Recorded } from "./brief.js";
+import { failuresOf, renderBrief, type Failed, type Phase, type Recorded } from "./brief.js";
 import { createHash } from "node:crypto";
 import { reasoned, redactCredentials, scannerFor, scrub, wrap } from "./security.js";
 import type { State } from "./seams.js";
@@ -426,6 +426,8 @@ class Run<T, Kinds extends Record<string, unknown>> {
           parks: this.cfg.parks === true,
           budget: this.cfg.brief === "turns" ? null : this.harness.budget.read(),
           record: await this.recordRead(),
+          // Tool turns of a run told its full brief: not Ask, compose, a subturn or a child with its own cap.
+          failed: phase === "searching" && this.cfg.brief !== "turns" && this.cfg.own_cap !== true ? await this.failedRead() : null,
           // Only a call that can still call conclude is told what blocks it.
           blockers: phase === "searching" ? ((await this.cfg.blockers?.(this.searches - this.turns - 1)) ?? []) : [],
         });
@@ -439,6 +441,18 @@ class Run<T, Kinds extends Record<string, unknown>> {
     if (this.cfg.record === undefined) return null;
     try {
       return { text: await this.cfg.record() };
+    } catch (error) {
+      if (this.cfg.signal?.aborted === true || hardStop(error)) throw error;
+      return { unknown: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  // The run's failed calls off its ledger, read as callsIn reads them. Like the record, a ledger that
+  // cannot be read is told as unknown and the run goes on.
+  private async failedRead(): Promise<Failed> {
+    try {
+      const calls = (await this.harness.state.read(this.cfg.run_id)).filter((one) => one.kind === "call").map((one) => one.payload as CallPayload);
+      return failuresOf(calls, this.cfg.run_kind === "hunt");
     } catch (error) {
       if (this.cfg.signal?.aborted === true || hardStop(error)) throw error;
       return { unknown: error instanceof Error ? error.message : String(error) };

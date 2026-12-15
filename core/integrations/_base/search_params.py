@@ -1,4 +1,4 @@
-"""Validation for caller-supplied Elasticsearch/OpenSearch search parameters.
+"""Shared helpers for Elasticsearch/OpenSearch search parameters.
 
 An index name is interpolated into the request path and a time range into date
 math, so both are checked before they reach either.
@@ -61,3 +61,13 @@ def timestamp_filter(time_range: str, gte: object = None, lte: object = None) ->
     if isinstance(gte, str) and gte.strip() and isinstance(lte, str) and lte.strip():
         return {"range": {"@timestamp": {"gte": gte, "lte": lte}}}
     return {"range": {"@timestamp": {"gte": f"now-{span}"}}}
+
+
+def multi_match_query(value: str, fields: list[str], hours: int) -> dict:
+    """Match an indicator in the provider's fields over the requested lookback."""
+    return {
+        "bool": {
+            "must": [{"multi_match": {"query": value, "fields": fields}}],
+            "filter": [{"range": {"@timestamp": {"gte": f"now-{int(hours)}h"}}}],
+        }
+    }

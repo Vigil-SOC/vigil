@@ -44,6 +44,7 @@ export interface Finding {
   id: string
   sev: 'Critical' | 'High' | 'Medium' | 'Low' | 'Unrated'
   tech: string
+  mitrePredictions?: Record<string, number | null>
   /** top technique confidence, 0–100; null when no source or model gave one */
   conf: number | null
   tactic: string
@@ -67,6 +68,8 @@ export interface Finding {
   /** addresses on this finding an analyst has excluded; non-empty means the
    *  queue hides it by default */
   excludedIps?: string[]
+  /** Addresses from the finding's structured IP fields, before array values become table text. */
+  ips?: string[]
 }
 
 export const MISSING_FINDING_SCORE = 'Not provided' as const

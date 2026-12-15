@@ -15,4 +15,11 @@ fs.copyFileSync(
   path.join(outDir, "bifrost-config.json"),
 );
 
-console.log("  • standalone: bifrost config");
+// The Postgres major-upgrade scripts: the Helm chart's, the one source.
+for (const f of ["pg-export.sh", "pg-load.sh"]) {
+  const dest = path.join(outDir, f);
+  fs.copyFileSync(path.join(repoRoot, "infra", "helm", "vigil", "files", "postgres", f), dest);
+  fs.chmodSync(dest, 0o755); // the initdb hook runs only if executable
+}
+
+console.log("  • standalone: bifrost config, postgres migration scripts");

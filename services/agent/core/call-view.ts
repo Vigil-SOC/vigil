@@ -21,6 +21,10 @@ export interface CallView {
   // The exit code a shell tool's command reported in its result, when it says one: a command
   // that failed is a finding about the case, not a failed call (#5711).
   exit_code?: number;
+  // A failed call's owner and the source it was tried against, only where the ledger recorded them:
+  // absent owner means no attribution, never the kind's default (#6294).
+  owner?: string;
+  source_system?: string;
   // The call itself, for a reader checking what was asked: its ref (opened whole at
   // /runs/<id>/calls/<ref>), the query text it sent, how many rows came back, and how
   // the kernel classed the answer. Absent on a ledger that does not carry them.
@@ -82,8 +86,10 @@ export function isEmptyResult(result: string): boolean {
 
 // The structured fields of a journaled call, as a view hands them to callViews: what the call wrote, and
 // nothing for what it did not (absent stays absent, so callViews knows to read the frozen text).
-export function recordedOf(call: Pick<CallPayload, "failure" | "exit_code" | "count">): { failure?: string | null; exit_code?: number | null; count?: number | null } {
+export function recordedOf(call: Pick<CallPayload, "failure" | "exit_code" | "count" | "owner" | "source_system">): { failure?: string | null; exit_code?: number | null; count?: number | null; owner?: string; source_system?: string } {
   return {
+    ...(call.owner === undefined ? {} : { owner: call.owner }),
+    ...(call.source_system === undefined ? {} : { source_system: call.source_system }),
     ...(call.failure === undefined ? {} : { failure: call.failure }),
     ...(call.exit_code === undefined ? {} : { exit_code: call.exit_code }),
     ...(call.count === undefined ? {} : { count: call.count }),
@@ -107,7 +113,7 @@ export function callViews(dispatches: Iterable<DispatchCalls>, words: (tool: str
     const iteration = typeof dispatch.iteration === "number" ? dispatch.iteration : undefined;
     for (const call of dispatch.calls ?? []) {
       if (typeof call !== "object" || call === null) continue;
-      const record = call as { tool?: unknown; result?: unknown; duration_ms?: unknown; ref?: unknown; arguments?: unknown; class?: unknown; thought?: unknown; reasoning?: unknown; failure?: unknown; exit_code?: unknown; count?: unknown };
+      const record = call as { tool?: unknown; result?: unknown; duration_ms?: unknown; ref?: unknown; arguments?: unknown; class?: unknown; thought?: unknown; reasoning?: unknown; failure?: unknown; exit_code?: unknown; count?: unknown; owner?: unknown; source_system?: unknown };
       const result = typeof record.result === "string" ? record.result : "";
       const duration_ms = typeof record.duration_ms === "number" ? record.duration_ms : undefined;
       // Structure first; the frozen text reading only for a call that does not carry the field.
@@ -124,6 +130,8 @@ export function callViews(dispatches: Iterable<DispatchCalls>, words: (tool: str
         ...(iteration === undefined ? {} : { iteration }),
         ...(failed === undefined ? {} : { failed }),
         ...(exit_code === undefined ? {} : { exit_code }),
+        ...(typeof record.owner === "string" ? { owner: record.owner } : {}),
+        ...(typeof record.source_system === "string" && record.source_system !== "" ? { source_system: record.source_system } : {}),
         ...(typeof record.ref === "string" ? { ref: record.ref } : {}),
         ...(queryOf(record.arguments ?? "") === "" || queryOf(record.arguments ?? "") === "{}" ? {} : { query: queryOf(record.arguments) }),
         ...(count === undefined ? {} : { rows: count }),

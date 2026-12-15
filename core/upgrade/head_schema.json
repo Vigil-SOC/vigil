@@ -89,6 +89,46 @@
   "nullable": false,
   "type": "timestamp with time zone"
  },
+ "column agent_route_step_downs.count": {
+  "default": "1",
+  "nullable": false,
+  "type": "integer"
+ },
+ "column agent_route_step_downs.first_seen": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
+ "column agent_route_step_downs.kind": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column agent_route_step_downs.last_seen": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
+ "column agent_route_step_downs.shape": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column agent_route_step_downs.status": {
+  "default": null,
+  "nullable": false,
+  "type": "integer"
+ },
+ "column agent_route_step_downs.wire_model": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column agent_route_step_downs.worker": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
  "column agent_run_leases.claim_until": {
   "default": null,
   "nullable": false,
@@ -5764,6 +5804,7 @@
  "constraint agent_directives.agent_directives_directive_id_key": "UNIQUE (directive_id)",
  "constraint agent_directives.agent_directives_pkey": "PRIMARY KEY (id)",
  "constraint agent_events.agent_events_pkey": "PRIMARY KEY (run_id, seq)",
+ "constraint agent_route_step_downs.agent_route_step_downs_pkey": "PRIMARY KEY (wire_model, kind)",
  "constraint agent_run_leases.agent_run_leases_pkey": "PRIMARY KEY (run_id)",
  "constraint ai_decision_logs.ai_decision_logs_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
  "constraint ai_decision_logs.ai_decision_logs_decision_id_key": "UNIQUE (decision_id)",
@@ -6163,6 +6204,7 @@
  "index agent_directives_directive_id_key": "CREATE UNIQUE INDEX agent_directives_directive_id_key ON public.agent_directives USING btree (directive_id)",
  "index agent_directives_pkey": "CREATE UNIQUE INDEX agent_directives_pkey ON public.agent_directives USING btree (id)",
  "index agent_events_pkey": "CREATE UNIQUE INDEX agent_events_pkey ON public.agent_events USING btree (run_id, seq)",
+ "index agent_route_step_downs_pkey": "CREATE UNIQUE INDEX agent_route_step_downs_pkey ON public.agent_route_step_downs USING btree (wire_model, kind)",
  "index agent_run_leases_pkey": "CREATE UNIQUE INDEX agent_run_leases_pkey ON public.agent_run_leases USING btree (run_id)",
  "index ai_decision_logs_decision_id_key": "CREATE UNIQUE INDEX ai_decision_logs_decision_id_key ON public.ai_decision_logs USING btree (decision_id)",
  "index ai_decision_logs_pkey": "CREATE UNIQUE INDEX ai_decision_logs_pkey ON public.ai_decision_logs USING btree (id)",
@@ -6543,6 +6585,32 @@
    "agent:SELECT",
    "app:INSERT",
    "app:SELECT",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation agent_route_step_downs": {
+  "acl": [
+   "agent:DELETE",
+   "agent:INSERT",
+   "agent:SELECT",
+   "agent:UPDATE",
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
    "owner:DELETE",
    "owner:INSERT",
    "owner:REFERENCES",
