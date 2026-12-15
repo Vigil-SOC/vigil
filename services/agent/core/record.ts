@@ -280,8 +280,9 @@ export function recordRows(
   return { hypotheses, bears_on, open_questions };
 }
 
-const BOARD_HYPOTHESES = 20;
-const BOARD_QUESTIONS = 10;
+// A few of each, newest first kept: the tail is the history's room, and the rest stays on the record.
+const BOARD_HYPOTHESES = 8;
+const BOARD_QUESTIONS = 5;
 const BOARD_LINE = 200;
 
 // The kernel's record as the model sees it each turn, in the tail: ids it can name,
@@ -294,10 +295,10 @@ export function recordBoard(events: readonly { kind: string; payload: unknown }[
   const asked = open_questions.slice(-BOARD_QUESTIONS);
   const rows = [
     hypotheses.length === 0 ? "Hypotheses: none" : "Hypotheses (id | status | supports/weakens | statement):",
-    ...(shown.length < hypotheses.length ? [`(${hypotheses.length - shown.length} older hypotheses not shown)`] : []),
+    ...(shown.length < hypotheses.length ? [`(${hypotheses.length - shown.length} older hypotheses not shown; they stay on your record, in your earlier propose_hypothesis calls)`] : []),
     ...shown.map((h) => `- ${line(h.hypothesis_id)} | ${h.status} | +${h.supports}/-${h.weakens} | ${line(h.statement)}`),
     open_questions.length === 0 ? "Open questions: none" : "Open questions (id | hypothesis | question):",
-    ...(asked.length < open_questions.length ? [`(${open_questions.length - asked.length} older questions not shown)`] : []),
+    ...(asked.length < open_questions.length ? [`(${open_questions.length - asked.length} older questions not shown; they stay on your record, in your earlier open_question calls)`] : []),
     ...asked.map((q) => `- ${line(q.question_id)} | ${q.hypothesis_id === null ? "-" : line(q.hypothesis_id)} | ${line(q.question)}`),
   ];
   return [
