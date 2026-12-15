@@ -100,6 +100,8 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
   const { kpis, phase: kpiPhase, reload: reloadKpis } = useDashboardKpis()
   const [initialPreferences] = useState(loadFindingsViewPreferences)
   const [query, setQuery] = useState('')
+  const [range, setRange] = useState<DateRange>(EMPTY_RANGE)
+  const { dateStart, dateEnd, validDateRange, hasDateFilter } = dateBounds(range)
   const [subnet, setSubnet] = useState('')
   const inSubnet = useMemo(() => subnetFilter(subnet.trim()), [subnet])
   const [sev, setSev] = useState(initialPreferences.severity)
@@ -155,10 +157,18 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
     })
   }, [sev, src, hiddenCols])
 
+  const matchesScope = useMemo(() => {
+    const from = dateStart ? Date.parse(dateStart) : -Infinity
+    const to = dateEnd ? Date.parse(dateEnd) : Infinity
+    return (f: Finding) =>
+      (!hasDateFilter || (f.ts !== undefined && f.ts >= from && f.ts <= to)) &&
+      (!inSubnet || inSubnet(f))
+  }, [dateStart, dateEnd, hasDateFilter, inSubnet])
+  const invalidScope = !validDateRange || inSubnet === null
   const filtered = useMemo(() => {
-    if (inSubnet === null) return []
+    if (invalidScope) return []
     const byFacet = rows.filter((f) => {
-      if (inSubnet && !inSubnet(f)) return false
+      if (!matchesScope(f)) return false
       if (sev !== 'any' && f.sev.toLowerCase() !== sev) return false
       if (src !== 'any' && f.src !== src) return false
       return true
@@ -167,7 +177,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
     // still work on a field whose column the user hid (e.g. the active Time
     // sort key). The helpers only touch the column matching the query/sort key.
     return searchRows(byFacet, allColumns, query)
-  }, [rows, query, sev, src, allColumns, inSubnet])
+  }, [rows, query, sev, src, allColumns, invalidScope, matchesScope])
 
   const sorted = useMemo(() => sortRows(filtered, allColumns, sort), [filtered, allColumns, sort])
 
@@ -176,7 +186,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
   useEffect(() => () => { exportControllerRef.current?.abort() }, [])
 
   const exportFindings = async () => {
-    if (exporting || inSubnet === null) return
+    if (exporting || invalidScope) return
     const controller = new AbortController()
     exportControllerRef.current = controller
     setExporting(true)
@@ -197,7 +207,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
               exclusions: exView,
               signal: controller.signal,
               matchesRow: (finding) => {
-                if (inSubnet && !inSubnet(finding)) return false
+                if (!matchesScope(finding)) return false
                 return !trimmedQuery || searchRows(
                   [finding],
                   [...allColumns, ...extraFindingColumns([finding])],
@@ -236,7 +246,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
   }
 
   // re-sorting keeps the same rows, so it doesn't reset the page
-  useEffect(() => { setPage(1) }, [query, subnet, sev, src, pageSize, exView])
+  useEffect(() => { setPage(1) }, [query, subnet, range, sev, src, pageSize, exView])
 
   const pageCount = Math.max(1, Math.ceil(sorted.length / pageSize))
   const safePage = Math.min(page, pageCount)
@@ -294,8 +304,8 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
             aria-invalid={inSubnet === null} value={subnet} onChange={(e) => setSubnet(e.target.value)} />
         </div>
         <FilterButton
-          activeCount={(sev !== 'any' ? 1 : 0) + (src !== 'any' ? 1 : 0) + (exView !== 'hide' ? 1 : 0) + (inSubnet ? 1 : 0)}
-          onClearAll={() => { setSev('any'); setSrc('any'); setSubnet(''); setExView('hide'); setHiddenCols(null) }}
+          activeCount={(sev !== 'any' ? 1 : 0) + (src !== 'any' ? 1 : 0) + (exView !== 'hide' ? 1 : 0) + (inSubnet ? 1 : 0) + (hasDateFilter ? 1 : 0)}
+          onClearAll={() => { setSev('any'); setSrc('any'); setSubnet(''); setRange(EMPTY_RANGE); setExView('hide'); setHiddenCols(null) }}
         >
           <FilterGroup
             label="Severity"
@@ -335,12 +345,16 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
         <button className="btn ghost icon" title="Refresh" onClick={refresh}><Icon name="refresh" /></button>
         <button
           className="btn primary"
-          disabled={exporting || inSubnet === null || (sorted.length === 0 && rows.length < 1000)}
+          disabled={exporting || invalidScope || (sorted.length === 0 && rows.length < 1000)}
           title="Export filtered findings as CSV"
           onClick={() => void exportFindings()}
         ><Icon name="download" /> {exporting ? 'Exporting…' : 'Export'}</button>
       </div>
 
+      <div className="flex flex-wrap items-center gap-3 px-[22px] pb-3">
+        <DateControls scope="Findings" range={range} changeRange={setRange} />
+        {'days' in range && <span className="text-xs text-tx-3">Through {new Date(range.asOf).toLocaleString()} · Select the range again to refresh</span>}
+      </div>
       {inSubnet === null && (
         <div className="exclusions-banner" role="alert">Enter an IPv4 or IPv6 subnet in CIDR notation, such as 192.0.2.0/24 or 2001:db8::/32.</div>
       )}
@@ -348,7 +362,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
         <div className="exclusions-banner" role="status">
           <Icon name="filter" size={14} />
           Search, filters and sorting apply to the {rows.length.toLocaleString()} loaded findings of {total.toLocaleString()} in this view.
-          {inSubnet && ' Outside demo mode, export checks every page for subnet matches.'}
+          {(inSubnet || hasDateFilter) && ' Outside demo mode, export checks every page for matches.'}
         </div>
       )}
       {staleAsOf && (
@@ -380,7 +394,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
           className="tbl findings-tbl"
           loadingMessage={<EmptyState loading table compact icon="search" title="Loading findings…" />}
           emptyMessage={
-            inSubnet === null ? null : exView === 'only' && rows.length === 0 ? (
+            invalidScope ? null : exView === 'only' && rows.length === 0 ? (
               <EmptyState
                 table
                 icon="filter"
@@ -394,7 +408,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
               icon={rows.length === 0 ? 'shield' : 'filter'}
               title={partial ? 'No matches in loaded findings' : rows.length === 0 ? 'No findings yet' : 'No findings match this view'}
               body={partial ? 'Other findings may match. Clear search and filters to see the loaded rows.' : rows.length === 0 ? 'Ingest alerts or run a workflow to populate the findings queue.' : 'Clear search and filters to return to the full findings queue.'}
-              primary={rows.length === 0 ? { label: 'Configure integrations', onClick: () => goSettings('integrations'), icon: 'link' } : { label: 'Clear filters', onClick: () => { setQuery(''); setSubnet(''); setSev('any'); setSrc('any') }, icon: 'close' }}
+              primary={rows.length === 0 ? { label: 'Configure integrations', onClick: () => goSettings('integrations'), icon: 'link' } : { label: 'Clear filters', onClick: () => { setQuery(''); setSubnet(''); setRange(EMPTY_RANGE); setSev('any'); setSrc('any') }, icon: 'close' }}
             />
             )
           }
@@ -731,11 +745,75 @@ function computeLayout(events: TimelineEvent[], zoom: number, containerW: number
   return { min, max, pxPerDay, innerW, plotH, bars, ticks, grids, months }
 }
 
-type TimelineRange = { days: 1 | 7; asOf: number } | { from: string; to: string }
+type DateRange = { days: 1 | 7; asOf: number } | { from: string; to: string }
+
+const EMPTY_RANGE: DateRange = { from: '', to: '' }
+
+function dateBounds(range: DateRange) {
+  const relative = 'days' in range
+  const dateFrom = relative ? '' : range.from
+  const dateTo = relative ? '' : range.to
+  const dateStart = relative ? new Date(range.asOf - range.days * DAY).toISOString() : calendarDayIso(dateFrom)
+  const dateEnd = relative ? new Date(range.asOf).toISOString() : calendarDayIso(dateTo, true)
+  const validDateRange = !dateFrom || !dateTo || dateFrom <= dateTo
+  const hasDateFilter = relative || Boolean(dateFrom || dateTo)
+  return { dateFrom, dateTo, dateStart, dateEnd, validDateRange, hasDateFilter }
+}
+
+function DateControls({ scope, range, changeRange }: {
+  scope: string
+  range: DateRange
+  changeRange: (next: DateRange) => void
+}) {
+  const relative = 'days' in range
+  const { dateFrom, dateTo, validDateRange, hasDateFilter } = dateBounds(range)
+  return (
+    <div className="tl-date-filter" role="group" aria-label={scope + " date range"}>
+      <div className="tl-toggle">
+        {([1, 7] as const).map((days) => (
+          <button key={days} type="button" aria-pressed={relative && range.days === days}
+            className={relative && range.days === days ? 'active' : ''}
+            onClick={() => changeRange({ days, asOf: Date.now() })}>
+            {days === 1 ? 'Last 24h' : 'Last 7 days'}
+          </button>
+        ))}
+      </div>
+      <span className="tl-date-filter-title">Local dates</span>
+      <label className="tl-date-field">
+        <span>From</span>
+        <input
+          type="date"
+          aria-label={scope + " start date"}
+          aria-invalid={!validDateRange}
+          max={dateTo || undefined}
+          value={dateFrom}
+          onChange={(e) => changeRange({ from: e.target.value, to: dateTo })}
+        />
+      </label>
+      <label className="tl-date-field">
+        <span>To</span>
+        <input
+          type="date"
+          aria-label={scope + " end date"}
+          aria-invalid={!validDateRange}
+          min={dateFrom || undefined}
+          value={dateTo}
+          onChange={(e) => changeRange({ from: dateFrom, to: e.target.value })}
+        />
+      </label>
+      {hasDateFilter && (
+        <button type="button" className="tl-date-clear" onClick={() => changeRange(EMPTY_RANGE)}>Clear</button>
+      )}
+      {!validDateRange && (
+        <span className="tl-date-error" role="alert">Start date must be on or before end date.</span>
+      )}
+    </div>
+  )
+}
 
 function TimelineTab() {
   const [filter, setFilter] = useState<'all' | 'finding'>('all')
-  const [range, setRange] = useState<TimelineRange>({ from: '', to: '' })
+  const [range, setRange] = useState<DateRange>(EMPTY_RANGE)
   const [speed, setSpeed] = useState(1)
   const [zoom, setZoom] = useState(1)
   const [playing, setPlaying] = useState(false)
@@ -753,13 +831,7 @@ function TimelineTab() {
   const speedRef = useRef(1)
   const downRef = useRef(false)
 
-  const relative = 'days' in range
-  const dateFrom = relative ? '' : range.from
-  const dateTo = relative ? '' : range.to
-  const dateStart = relative ? new Date(range.asOf - range.days * DAY).toISOString() : calendarDayIso(dateFrom)
-  const dateEnd = relative ? new Date(range.asOf).toISOString() : calendarDayIso(dateTo, true)
-  const validDateRange = !dateFrom || !dateTo || dateFrom <= dateTo
-  const hasDateFilter = relative || Boolean(dateFrom || dateTo)
+  const { dateStart, dateEnd, validDateRange, hasDateFilter } = dateBounds(range)
   const { events: tlEvents, hasMore, phase: tlPhase, error: tlError, reload: reloadTimeline } = useTimeline(dateStart, dateEnd, validDateRange)
   const events = useMemo(() => tlEvents.filter((e) => filter === 'all' || e.kind === 'finding'), [tlEvents, filter])
   const eventCountLabel = `${events.length} event${events.length === 1 ? '' : 's'}`
@@ -870,11 +942,11 @@ function TimelineTab() {
     pause()
     engagedRef.current = false
   }
-  const changeRange = (next: TimelineRange) => {
+  const changeRange = (next: DateRange) => {
     resetTimelineState()
     setRange(next)
   }
-  const clearDateRange = () => changeRange({ from: '', to: '' })
+  const clearDateRange = () => changeRange(EMPTY_RANGE)
   const setZoomF = (f: number) => setZoom((z) => Math.max(1, Math.min(12, z * f)))
   const fit = () => {
     pause()
@@ -905,46 +977,7 @@ function TimelineTab() {
           <button className={filter === 'finding' ? 'active' : ''} onClick={() => changeFilter('finding')}>finding</button>
         </div>
         <span className="tl-count">{tlPhase === 'loading' ? 'Loading…' : tlPhase === 'error' ? 'Couldn’t load' : eventCountLabel}</span>
-        <div className="tl-date-filter" role="group" aria-label="Timeline date range">
-          <div className="tl-toggle">
-            {([1, 7] as const).map((days) => (
-              <button key={days} type="button" aria-pressed={relative && range.days === days}
-                className={relative && range.days === days ? 'active' : ''}
-                onClick={() => changeRange({ days, asOf: Date.now() })}>
-                {days === 1 ? 'Last 24h' : 'Last 7 days'}
-              </button>
-            ))}
-          </div>
-          <span className="tl-date-filter-title">Local dates</span>
-          <label className="tl-date-field">
-            <span>From</span>
-            <input
-              type="date"
-              aria-label="Timeline start date"
-              aria-invalid={!validDateRange}
-              max={dateTo || undefined}
-              value={dateFrom}
-              onChange={(e) => changeRange({ from: e.target.value, to: dateTo })}
-            />
-          </label>
-          <label className="tl-date-field">
-            <span>To</span>
-            <input
-              type="date"
-              aria-label="Timeline end date"
-              aria-invalid={!validDateRange}
-              min={dateFrom || undefined}
-              value={dateTo}
-              onChange={(e) => changeRange({ from: dateFrom, to: e.target.value })}
-            />
-          </label>
-          {hasDateFilter && (
-            <button type="button" className="tl-date-clear" onClick={clearDateRange}>Clear</button>
-          )}
-          {!validDateRange && (
-            <span className="tl-date-error" role="alert">Start date must be on or before end date.</span>
-          )}
-        </div>
+        <DateControls scope="Timeline" range={range} changeRange={changeRange} />
         <div className="grow" />
         <button className="tl-iconbtn" title="Zoom in" onClick={() => setZoomF(1.5)}><Icon name="zoomIn" /></button>
         <button className="tl-iconbtn" title="Zoom out" onClick={() => setZoomF(1 / 1.5)}><Icon name="zoomOut" /></button>
@@ -965,7 +998,7 @@ function TimelineTab() {
         </div>
       )}
       <div className="tl-hint">
-        {relative && <>Through {new Date(range.asOf).toLocaleString()} · Select the range again to refresh · </>}
+        {'days' in range && <>Through {new Date(range.asOf).toLocaleString()} · Select the range again to refresh · </>}
         Drag anywhere to scrub · click a bar to investigate · scroll to pan
       </div>
       {tlPhase === 'error' && (
