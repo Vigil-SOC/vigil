@@ -425,6 +425,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
           phase,
           turns: { left: this.searches - this.turns, answer: answered },
           own_cap: this.cfg.own_cap === true,
+          parks: this.cfg.parks === true,
           budget: this.cfg.brief === "turns" ? null : this.harness.budget.read(),
           record: await this.recordRead(),
         });
