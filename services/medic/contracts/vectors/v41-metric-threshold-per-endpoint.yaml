@@ -1,0 +1,583 @@
+id: v41-metric-threshold-per-endpoint
+title: A metric selected by key and label fires and clears per endpoint; once its endpoint stops answering the guard turns
+  it false, and the other endpoint's group is untouched
+covers:
+- §2 age
+- §2 latest
+- §3 groups
+- §3 filtering
+start: '2026-10-07T10:00:00Z'
+end: +60m
+rules:
+- inline:
+    apiVersion: medic.rules/v1
+    kind: Rule
+    id: ingest.vector-disk-low
+    title: Vector rule ingest.vector-disk-low
+    revision: 1
+    fault:
+      class: ingest
+      mode: I-7
+      causes:
+      - I-7.a
+    lane: 3
+    signals:
+      collected:
+        sample:
+          signal: integration_health
+          key: metrics_endpoint.collected_at
+          by:
+          - endpoint
+      metric:
+        sample:
+          signal: integration_health
+          key: metric.node_filesystem_avail_bytes
+          labels:
+            mountpoint: /var
+          by:
+          - endpoint
+    when:
+      all:
+      - &id001
+        fn: age
+        signal: collected
+        op: <
+        value: 300
+      - fn: latest
+        signal: metric
+        op: <
+        value: 1000000000
+    group_by:
+    - endpoint
+    for: 0s
+    keep_firing_for: 0s
+    advice: &id002
+      summary: Test rule for an evaluation vector.
+      fix: 'No action: this rule exists only in a test vector.'
+- inline:
+    apiVersion: medic.rules/v1
+    kind: Rule
+    id: ingest.vector-disk-low-by-mount
+    title: Vector rule ingest.vector-disk-low-by-mount
+    revision: 1
+    fault:
+      class: ingest
+      mode: I-7
+      causes:
+      - I-7.a
+    lane: 3
+    signals:
+      collected:
+        sample:
+          signal: integration_health
+          key: metrics_endpoint.collected_at
+          by:
+          - endpoint
+      metric:
+        sample:
+          signal: integration_health
+          key: metric.node_filesystem_avail_bytes
+          by:
+          - endpoint
+          - mountpoint
+    when:
+      all:
+      - *id001
+      - fn: latest
+        signal: metric
+        op: <
+        value: 1000000000
+    group_by:
+    - endpoint
+    - mountpoint
+    for: 0s
+    keep_firing_for: 0s
+    advice: *id002
+sensors:
+- id: http.integration-health
+  covers:
+  - integration_health
+  interval: 60s
+  service: backend
+  states:
+  - - +0s
+    - ok
+types:
+  integration_health:
+    metrics_endpoint.collected_at: timestamp
+    metric.node_filesystem_avail_bytes: gauge
+series:
+- signal: integration_health
+  key: metrics_endpoint.collected_at
+  labels: &id003
+    endpoint: metrics-endpoint-a
+  steps:
+  - - +0m
+    - '2026-10-07T10:00:00Z'
+  - - +1m
+    - '2026-10-07T10:01:00Z'
+  - - +2m
+    - '2026-10-07T10:02:00Z'
+  - - +3m
+    - '2026-10-07T10:03:00Z'
+  - - +4m
+    - '2026-10-07T10:04:00Z'
+  - - +5m
+    - '2026-10-07T10:05:00Z'
+  - - +6m
+    - '2026-10-07T10:06:00Z'
+  - - +7m
+    - '2026-10-07T10:07:00Z'
+  - - +8m
+    - '2026-10-07T10:08:00Z'
+  - - +9m
+    - '2026-10-07T10:09:00Z'
+  - - +10m
+    - '2026-10-07T10:10:00Z'
+  - - +11m
+    - '2026-10-07T10:11:00Z'
+  - - +12m
+    - '2026-10-07T10:12:00Z'
+  - - +13m
+    - '2026-10-07T10:13:00Z'
+  - - +14m
+    - '2026-10-07T10:14:00Z'
+  - - +15m
+    - '2026-10-07T10:15:00Z'
+  - - +16m
+    - '2026-10-07T10:16:00Z'
+  - - +17m
+    - '2026-10-07T10:17:00Z'
+  - - +18m
+    - '2026-10-07T10:18:00Z'
+  - - +19m
+    - '2026-10-07T10:19:00Z'
+  - - +20m
+    - '2026-10-07T10:20:00Z'
+  - - +21m
+    - '2026-10-07T10:21:00Z'
+  - - +22m
+    - '2026-10-07T10:22:00Z'
+  - - +23m
+    - '2026-10-07T10:23:00Z'
+  - - +24m
+    - '2026-10-07T10:24:00Z'
+  - - +25m
+    - '2026-10-07T10:25:00Z'
+  - - +26m
+    - '2026-10-07T10:26:00Z'
+  - - +27m
+    - '2026-10-07T10:27:00Z'
+  - - +28m
+    - '2026-10-07T10:28:00Z'
+  - - +29m
+    - '2026-10-07T10:29:00Z'
+  - - +30m
+    - '2026-10-07T10:30:00Z'
+  - - +31m
+    - '2026-10-07T10:31:00Z'
+  - - +32m
+    - '2026-10-07T10:32:00Z'
+  - - +33m
+    - '2026-10-07T10:33:00Z'
+  - - +34m
+    - '2026-10-07T10:34:00Z'
+  - - +35m
+    - '2026-10-07T10:35:00Z'
+  - - +36m
+    - '2026-10-07T10:36:00Z'
+  - - +37m
+    - '2026-10-07T10:37:00Z'
+  - - +38m
+    - '2026-10-07T10:38:00Z'
+  - - +39m
+    - '2026-10-07T10:39:00Z'
+  - - +40m
+    - '2026-10-07T10:40:00Z'
+  - - +41m
+    - '2026-10-07T10:40:00Z'
+  - - +42m
+    - '2026-10-07T10:40:00Z'
+  - - +43m
+    - '2026-10-07T10:40:00Z'
+  - - +44m
+    - '2026-10-07T10:40:00Z'
+  - - +45m
+    - '2026-10-07T10:40:00Z'
+  - - +46m
+    - '2026-10-07T10:40:00Z'
+  - - +47m
+    - '2026-10-07T10:40:00Z'
+  - - +48m
+    - '2026-10-07T10:40:00Z'
+  - - +49m
+    - '2026-10-07T10:40:00Z'
+  - - +50m
+    - '2026-10-07T10:40:00Z'
+  - - +51m
+    - '2026-10-07T10:40:00Z'
+  - - +52m
+    - '2026-10-07T10:40:00Z'
+  - - +53m
+    - '2026-10-07T10:40:00Z'
+  - - +54m
+    - '2026-10-07T10:40:00Z'
+  - - +55m
+    - '2026-10-07T10:40:00Z'
+  - - +56m
+    - '2026-10-07T10:40:00Z'
+  - - +57m
+    - '2026-10-07T10:40:00Z'
+  - - +58m
+    - '2026-10-07T10:40:00Z'
+  - - +59m
+    - '2026-10-07T10:40:00Z'
+  - - +60m
+    - '2026-10-07T10:40:00Z'
+- signal: integration_health
+  key: metrics_endpoint.collected_at
+  labels: &id004
+    endpoint: metrics-endpoint-b
+  steps:
+  - - +0m
+    - '2026-10-07T10:00:00Z'
+  - - +1m
+    - '2026-10-07T10:01:00Z'
+  - - +2m
+    - '2026-10-07T10:02:00Z'
+  - - +3m
+    - '2026-10-07T10:03:00Z'
+  - - +4m
+    - '2026-10-07T10:04:00Z'
+  - - +5m
+    - '2026-10-07T10:05:00Z'
+  - - +6m
+    - '2026-10-07T10:06:00Z'
+  - - +7m
+    - '2026-10-07T10:07:00Z'
+  - - +8m
+    - '2026-10-07T10:08:00Z'
+  - - +9m
+    - '2026-10-07T10:09:00Z'
+  - - +10m
+    - '2026-10-07T10:10:00Z'
+  - - +11m
+    - '2026-10-07T10:11:00Z'
+  - - +12m
+    - '2026-10-07T10:12:00Z'
+  - - +13m
+    - '2026-10-07T10:13:00Z'
+  - - +14m
+    - '2026-10-07T10:14:00Z'
+  - - +15m
+    - '2026-10-07T10:15:00Z'
+  - - +16m
+    - '2026-10-07T10:16:00Z'
+  - - +17m
+    - '2026-10-07T10:17:00Z'
+  - - +18m
+    - '2026-10-07T10:18:00Z'
+  - - +19m
+    - '2026-10-07T10:19:00Z'
+  - - +20m
+    - '2026-10-07T10:20:00Z'
+  - - +21m
+    - '2026-10-07T10:21:00Z'
+  - - +22m
+    - '2026-10-07T10:22:00Z'
+  - - +23m
+    - '2026-10-07T10:23:00Z'
+  - - +24m
+    - '2026-10-07T10:24:00Z'
+  - - +25m
+    - '2026-10-07T10:25:00Z'
+  - - +26m
+    - '2026-10-07T10:26:00Z'
+  - - +27m
+    - '2026-10-07T10:27:00Z'
+  - - +28m
+    - '2026-10-07T10:28:00Z'
+  - - +29m
+    - '2026-10-07T10:29:00Z'
+  - - +30m
+    - '2026-10-07T10:30:00Z'
+  - - +31m
+    - '2026-10-07T10:31:00Z'
+  - - +32m
+    - '2026-10-07T10:32:00Z'
+  - - +33m
+    - '2026-10-07T10:33:00Z'
+  - - +34m
+    - '2026-10-07T10:34:00Z'
+  - - +35m
+    - '2026-10-07T10:35:00Z'
+  - - +36m
+    - '2026-10-07T10:36:00Z'
+  - - +37m
+    - '2026-10-07T10:37:00Z'
+  - - +38m
+    - '2026-10-07T10:38:00Z'
+  - - +39m
+    - '2026-10-07T10:39:00Z'
+  - - +40m
+    - '2026-10-07T10:40:00Z'
+  - - +41m
+    - '2026-10-07T10:41:00Z'
+  - - +42m
+    - '2026-10-07T10:42:00Z'
+  - - +43m
+    - '2026-10-07T10:43:00Z'
+  - - +44m
+    - '2026-10-07T10:44:00Z'
+  - - +45m
+    - '2026-10-07T10:45:00Z'
+  - - +46m
+    - '2026-10-07T10:46:00Z'
+  - - +47m
+    - '2026-10-07T10:47:00Z'
+  - - +48m
+    - '2026-10-07T10:48:00Z'
+  - - +49m
+    - '2026-10-07T10:49:00Z'
+  - - +50m
+    - '2026-10-07T10:50:00Z'
+  - - +51m
+    - '2026-10-07T10:51:00Z'
+  - - +52m
+    - '2026-10-07T10:52:00Z'
+  - - +53m
+    - '2026-10-07T10:53:00Z'
+  - - +54m
+    - '2026-10-07T10:54:00Z'
+  - - +55m
+    - '2026-10-07T10:55:00Z'
+  - - +56m
+    - '2026-10-07T10:56:00Z'
+  - - +57m
+    - '2026-10-07T10:57:00Z'
+  - - +58m
+    - '2026-10-07T10:58:00Z'
+  - - +59m
+    - '2026-10-07T10:59:00Z'
+  - - +60m
+    - '2026-10-07T11:00:00Z'
+- signal: integration_health
+  key: metric.node_filesystem_avail_bytes
+  labels:
+    mountpoint: /var
+    endpoint: metrics-endpoint-a
+  steps:
+  - - +0m
+    - 5000000000
+  - - +1m
+    - 5000000000
+  - - +2m
+    - 5000000000
+  - - +3m
+    - 5000000000
+  - - +4m
+    - 5000000000
+  - - +5m
+    - 5000000000
+  - - +6m
+    - 5000000000
+  - - +7m
+    - 5000000000
+  - - +8m
+    - 5000000000
+  - - +9m
+    - 5000000000
+  - - +10m
+    - 500000000
+  - - +11m
+    - 500000000
+  - - +12m
+    - 500000000
+  - - +13m
+    - 500000000
+  - - +14m
+    - 500000000
+  - - +15m
+    - 500000000
+  - - +16m
+    - 500000000
+  - - +17m
+    - 500000000
+  - - +18m
+    - 500000000
+  - - +19m
+    - 500000000
+  - - +20m
+    - 5000000000
+  - - +21m
+    - 5000000000
+  - - +22m
+    - 5000000000
+  - - +23m
+    - 5000000000
+  - - +24m
+    - 5000000000
+  - - +25m
+    - 5000000000
+  - - +26m
+    - 5000000000
+  - - +27m
+    - 5000000000
+  - - +28m
+    - 5000000000
+  - - +29m
+    - 5000000000
+  - - +30m
+    - 500000000
+  - - +31m
+    - 500000000
+  - - +32m
+    - 500000000
+  - - +33m
+    - 500000000
+  - - +34m
+    - 500000000
+  - - +35m
+    - 500000000
+  - - +36m
+    - 500000000
+  - - +37m
+    - 500000000
+  - - +38m
+    - 500000000
+  - - +39m
+    - 500000000
+  - - +40m
+    - 500000000
+  - - +41m
+    - 500000000
+  - - +42m
+    - 500000000
+  - - +43m
+    - 500000000
+  - - +44m
+    - 500000000
+  - - +45m
+    - 500000000
+  - - +46m
+    - 500000000
+  - - +47m
+    - 500000000
+  - - +48m
+    - 500000000
+  - - +49m
+    - 500000000
+  - - +50m
+    - 500000000
+  - - +51m
+    - 500000000
+  - - +52m
+    - 500000000
+  - - +53m
+    - 500000000
+  - - +54m
+    - 500000000
+  - - +55m
+    - 500000000
+  - - +56m
+    - 500000000
+  - - +57m
+    - 500000000
+  - - +58m
+    - 500000000
+  - - +59m
+    - 500000000
+  - - +60m
+    - 500000000
+- signal: integration_health
+  key: metric.node_filesystem_avail_bytes
+  labels:
+    mountpoint: /
+    endpoint: metrics-endpoint-a
+  steps:
+  - - +0s
+    - 100000000
+- signal: integration_health
+  key: metric.node_filesystem_avail_bytes
+  labels:
+    mountpoint: /var
+    endpoint: metrics-endpoint-b
+  steps:
+  - - +0s
+    - 5000000000
+expect:
+- at: +5m
+  rule: ingest.vector-disk-low
+  eval: false
+  state: inactive
+  group: *id003
+  note: / is filtered out
+- at: +10m
+  rule: ingest.vector-disk-low
+  eval: true
+  state: firing
+  group: *id003
+  incident: A
+- at: +10m
+  rule: ingest.vector-disk-low
+  eval: false
+  state: inactive
+  group: *id004
+- at: +20m
+  rule: ingest.vector-disk-low
+  eval: false
+  state: inactive
+  group: *id003
+  note: back above
+- at: +30m
+  rule: ingest.vector-disk-low
+  eval: true
+  state: firing
+  group: *id003
+  incident: C
+- at: +44m45s
+  rule: ingest.vector-disk-low
+  eval: true
+  state: firing
+  group: *id003
+  incident: C
+  note: last read 4 min 45 s ago
+- at: +45m
+  rule: ingest.vector-disk-low
+  eval: false
+  state: inactive
+  group: *id003
+  note: 'stale: the guard is false, the stored value still low'
+- at: +60m
+  rule: ingest.vector-disk-low
+  eval: false
+  state: inactive
+  group: *id004
+  note: B still fresh
+- at: +10m
+  rule: ingest.vector-disk-low-by-mount
+  eval: unknown
+  state: inactive
+  group:
+    endpoint: metrics-endpoint-a
+    mountpoint: /var
+  note: 'collected_at doesn''t carry mountpoint: shared, two series'
+incidents:
+  A:
+    rule: ingest.vector-disk-low
+    active_since: +10m
+    opened_at: +10m
+    resolving_since: +20m
+    resolved_at: +20m
+    reason: cleared
+    group: *id003
+    routed_at: +10m
+  C:
+    rule: ingest.vector-disk-low
+    active_since: +30m
+    opened_at: +30m
+    resolving_since: +45m
+    resolved_at: +45m
+    reason: cleared
+    group: *id003
+    routed_at: +30m
