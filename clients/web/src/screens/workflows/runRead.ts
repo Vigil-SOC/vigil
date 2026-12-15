@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { workflowApi } from '../../services/api'
 import { exitCodeIn, failedKindIn } from './runReadFrozen'
+import { isFailureOwner, type FailureOwner } from '../../shared/sharedFacts.generated'
 
 export function errMsg(e: unknown): string {
   const r = e as { response?: { data?: { detail?: string | { msg?: string }[] | { message?: string } } }; message?: string }
@@ -327,6 +328,8 @@ interface HuntCall {
   exit_code?: number
   /** Rows the call returned, when the record says. */
   rows?: number
+  /** A failed call's owner, only where the ledger recorded one; read through callOwner. */
+  owner?: unknown
 }
 interface HuntBudgets {
   max_iterations: number
@@ -605,6 +608,12 @@ const fields = (call: unknown): RecordedFields => (typeof call === 'object' && c
 export function callFailure(call: unknown): CallFailure | null | undefined {
   const { failure, result } = fields(call)
   return typeof failure === 'string' ? failure : failure === null ? null : failedKindIn(result)
+}
+
+/** A failed call's recorded owner; null when none is recorded or this build does not know it (no attribution). */
+export function callOwner(call: unknown): FailureOwner | null {
+  const owner = typeof call === 'object' && call !== null ? (call as { owner?: unknown }).owner : undefined
+  return isFailureOwner(owner) ? owner : null
 }
 
 /** The exit code a shell tool's command reported: the call itself is ok, only the command it ran

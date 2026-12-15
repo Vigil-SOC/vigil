@@ -2559,9 +2559,15 @@ function MergedChecked({ runs, labels }: { runs: CaseRun[]; labels: Record<strin
   )
 }
 
+/** Calls the run could not read, or an operator or policy stopped: what the BlindSpots panel lists. */
+const hasBlindSpots = (fold: RunFold | null) => {
+  const { groups, stopped } = blindSpotsOf(fold)
+  return groups.length > 0 || stopped.length > 0
+}
+
 /** Nothing for the Memory tab to show of this run. */
 const memoryEmpty = (fold: RunFold | null) =>
-  !fold?.recall && recallEntityCalls(fold).length === 0 && visibilityGaps(fold).length === 0 && leftOpen(fold).length === 0 && blindSpotsOf(fold).groups.length === 0
+  !fold?.recall && recallEntityCalls(fold).length === 0 && visibilityGaps(fold).length === 0 && leftOpen(fold).length === 0 && !hasBlindSpots(fold)
 
 /** One run's recall and blind spots. */
 function Memory({ fold, phase, runId }: { fold: RunFold | null; phase: Phase; runId: string | null }) {
@@ -2613,7 +2619,7 @@ function MemoryCards({ parts }: { parts: MemoryPart[] }) {
     const recall = part.fold?.recall
     return { ...part, recall, opened: recall && !recall.unavailable ? recall : null, recalled: recallEntityCalls(part.fold), gaps: visibilityGaps(part.fold), open: leftOpen(part.fold) }
   })
-  const none = each.every((part) => part.gaps.length === 0 && !part.recall?.gaps.length && part.open.length === 0)
+  const none = each.every((part) => part.gaps.length === 0 && !part.recall?.gaps.length && part.open.length === 0 && !hasBlindSpots(part.fold))
   return (
     <>
       <section className="case-mem-card" aria-label="Recalled">
@@ -2687,14 +2693,13 @@ function MemoryCards({ parts }: { parts: MemoryPart[] }) {
                 {open.map((q) => <MemoryRow key={q.question_id} tone="poor" run={tag} tag="Open question" text={q.question} />)}
               </div>
             ) : null}
-            {blindSpotsOf(fold).groups.length > 0 ? (
-              <BlindSpots fold={fold} runId={runId} tag={tag} />
-            ) : gaps.length > 0 && (
+            {blindSpotsOf(fold).groups.length === 0 && gaps.length > 0 && (
               // A run whose calls do not say which failed: its gaps as it wrote them.
               <div className="case-mem-rows">
                 {gaps.map((gap) => <MemoryRow key={gap.id} tone="poor" run={tag} tag="Visibility" text={gap.text} />)}
               </div>
             )}
+            {hasBlindSpots(fold) && <BlindSpots fold={fold} runId={runId} tag={tag} />}
           </Fragment>
         ))}
       </section>

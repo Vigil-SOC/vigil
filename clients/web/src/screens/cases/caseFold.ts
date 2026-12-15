@@ -1,7 +1,7 @@
 // What the case page reads off GET /workflows/runs/{id}. Hunt-like runs arrive
 // under `hunt`; every other kind arrives under `projection`.
 import { sourceBadge } from '../../config/sourceBadges'
-import { GAP_PROVENANCE, isHypothesisStatus, RUN_STATUSES, RUN_STATUS_PROPS, type HypothesisStatus } from '../../shared/sharedFacts.generated'
+import { GAP_PROVENANCE, isFailureOwner, isHypothesisStatus, type FailureOwner, RUN_STATUSES, RUN_STATUS_PROPS, type HypothesisStatus } from '../../shared/sharedFacts.generated'
 import { endingNote, runEnding, type RunEnding } from '../../shared/runEnding'
 import { stopCauseOf, type StopRead } from '../../shared/stopCause'
 import type { Phase } from './useCases'
@@ -32,6 +32,10 @@ export interface CallRow {
   failed?: string | null
   /** The exit code a shell call's command reported, when it says one. */
   exit_code?: number
+  /** A failed call's owner, only where the ledger recorded one: absent means no attribution. */
+  owner?: FailureOwner
+  /** The source a failed call was tried against, when it resolved to one. */
+  source_system?: string
   /** The tool in words, as the server names it ("Looked up in threat intel"). */
   tool_words: string
 }
@@ -618,6 +622,9 @@ function callsOf(raw: unknown): CallRow[] {
       ...(typeof o.reasoning === 'string' && o.reasoning !== '' ? { reasoning: o.reasoning } : {}),
       ...(typeof o.failed === 'string' || o.failed === null ? { failed: o.failed } : {}),
       ...(typeof o.exit_code === 'number' ? { exit_code: o.exit_code } : {}),
+      // an owner this build does not know is dropped: no attribution rather than a wrong one
+      ...(isFailureOwner(o.owner) ? { owner: o.owner } : {}),
+      ...(typeof o.source_system === 'string' && o.source_system ? { source_system: o.source_system } : {}),
     }]
   })
 }
