@@ -11,7 +11,7 @@ import { errorFields, logger } from "./core/log.js";
 import { failed, initTracing, shutdownTracing, traced } from "./core/tracing.js";
 import type { ToolPrincipal } from "./contracts/tool.js";
 import { spendOf } from "./contracts/budget.js";
-import { FRESH } from "./core/budget.js";
+import { FRESH, wallUsedMs } from "./core/budget.js";
 import { nullMemory, recalling } from "./core/memory.js";
 import type { Memory, State } from "./core/seams.js";
 import { assembleSpec, loadArch, parseConfig, parsePlaybook, SpecError, type Playbook, type RunSpec } from "./core/spec.js";
@@ -312,7 +312,12 @@ async function foldedBy(state: State, runId: string, view: "projection" | "disti
   if (project === undefined) return null;
   // A judge's or subagent's frames are on its own ledger; only a kernel run has any.
   try {
-    return await project(runId, events, view === "projection" && isAgentRun(events) ? { ...options, children: await childLedgers(state, runId, events) } : options);
+    const folded = await project(runId, events, view === "projection" && isAgentRun(events) ? { ...options, children: await childLedgers(state, runId, events) } : options);
+    // The supervisor's runtime backstop reads the wall the worker counts, off the record,
+    // for every kind: a fold that already carries it (a hunt's) keeps its own.
+    if (view !== "projection" || folded === null || typeof folded !== "object" || "wall_used_ms" in folded) return folded;
+    const wall = wallUsedMs(events, (folded as { status?: unknown }).status === "terminal");
+    return wall === null ? folded : { ...folded, wall_used_ms: wall };
   } catch (error) {
     // A run ended before any worker opened it (a stop, or no worker took it) holds only
     // its terminal, which a hunt's fold cannot open. Its reader needs the ending, and
