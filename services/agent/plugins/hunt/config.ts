@@ -1,4 +1,4 @@
-import { DEFAULT_BUDGETS, HUNT_ALLOWANCE, type Budgets, type Entity } from "./types.js";
+import { DEFAULT_BUDGETS, HUNT_ALLOWANCE, type Budgets, type Entity, type RefusedSubject } from "./types.js";
 import { fromText, key, parseSubject } from "./entities.js";
 import { SpecError, type Allowance, type Counts, type RunSpec } from "../../core/spec.js";
 import { checkpointsFrom, DEFAULT_CHECKPOINTS, type Checkpoints } from "./checkpoints.js";
@@ -141,7 +141,12 @@ export interface HuntSpec extends RunSpec {
   operator_hypotheses: string[];
   // Their subjects, by statement. Parsed here so an unusable key is refused where
   // the spec is built, rather than reaching the ledger as an entity nothing means.
+  // A statement whose every subject was refused maps to [], which is not the same as a
+  // statement with no entry: that one is about nobody and is hunted, this one is not.
   operator_hypothesis_subjects: Record<string, Entity[]>;
+  // What was refused, by statement, with the reason. Absent when nothing was, so a spec
+  // journaled before this field reads unchanged.
+  refused_subjects?: Record<string, RefusedSubject[]>;
   data_domains: string[];
   // The site-declared telemetry among data_domains (#5291), with what each covers.
   site_telemetry: SiteTelemetry[];
@@ -201,32 +206,38 @@ function validateCeilings(termination: Termination, budgets: Budgets): void {
     throw new SpecError(`thresholds.hard_max_wall_ms is below budgets.max_wall_ms (${budgets.max_wall_ms})`);
 }
 
-// Silently dropping an unparseable key would leave a Verdict about nothing and no
-// trace of why. The caller is told instead: a subject they meant to name is the
-// whole reason the claim can be recalled later.
-export function subjectsOf(held: unknown): Record<string, Entity[]> {
-  if (held === undefined || held === null) return {};
+// An unreadable key is skipped and recorded with its reason rather than failing the start:
+// the hunt goes on with what it can read, and the refusal reaches the ledger so the
+// subject the caller meant to name is never silently lost. Only a malformed map throws.
+export function subjectsOf(held: unknown): { subjects: Record<string, Entity[]>; refused: Record<string, RefusedSubject[]> } {
+  const out = { subjects: {} as Record<string, Entity[]>, refused: {} as Record<string, RefusedSubject[]> };
+  if (held === undefined || held === null) return out;
   if (typeof held !== "object" || Array.isArray(held)) {
     throw new SpecError("operator_hypothesis_subjects must map a statement to its subject keys");
   }
 
-  const parsed: Record<string, Entity[]> = {};
   for (const [statement, keys] of Object.entries(held as Record<string, unknown>)) {
     if (!Array.isArray(keys)) throw new SpecError(`the subjects of "${statement}" are not a list`);
     const subjects: Entity[] = [];
+    const refused: RefusedSubject[] = [];
     for (const raw of keys) {
-      const parsed = parseSubject(String(raw));
-      if ("refused" in parsed) throw new SpecError(`${String(raw)} is not a usable subject: ${parsed.refused}`);
-      const entity = parsed.entity;
-      if (!subjects.some((held) => held.type === entity.type && held.value === entity.value)) subjects.push(entity);
+      const read = parseSubject(String(raw));
+      if ("refused" in read) {
+        if (!refused.some((one) => one.key === String(raw))) refused.push({ key: String(raw), reason: read.refused });
+        continue;
+      }
+      const entity = read.entity;
+      if (!subjects.some((one) => one.type === entity.type && one.value === entity.value)) subjects.push(entity);
     }
-    if (subjects.length > 0) parsed[statement] = subjects;
+    if (refused.length > 0) out.refused[statement] = refused;
+    if (subjects.length > 0 || refused.length > 0) out.subjects[statement] = subjects;
   }
-  return parsed;
+  return out;
 }
 
 export function huntSpec(spec: RunSpec): HuntSpec {
   const held = spec.sections;
+  const { subjects, refused } = subjectsOf(held["operator_hypothesis_subjects"]);
   validateThresholds(spec.thresholds);
   const budgets = budgetsOf(spec);
   validateCeilings(terminationOf(spec), budgets);
@@ -238,7 +249,8 @@ export function huntSpec(spec: RunSpec): HuntSpec {
     hypothesis_loop: held["hypothesis_loop"] === true,
     hypotheses: Array.isArray(held["hypotheses"]) ? (held["hypotheses"] as string[]) : [],
     operator_hypotheses: Array.isArray(held["operator_hypotheses"]) ? (held["operator_hypotheses"] as string[]) : [],
-    operator_hypothesis_subjects: subjectsOf(held["operator_hypothesis_subjects"]),
+    operator_hypothesis_subjects: subjects,
+    ...(Object.keys(refused).length === 0 ? {} : { refused_subjects: refused }),
     data_domains: Array.isArray(held["data_domains"]) ? (held["data_domains"] as string[]) : [],
     site_telemetry: siteTelemetryOf(held["site_telemetry"]),
     enrichment: { ...DEFAULT_ENRICHMENT, ...(held["enrichment"] as object | undefined) },
@@ -247,6 +259,11 @@ export function huntSpec(spec: RunSpec): HuntSpec {
     unbound_sources: unboundSourcesOf(held["unbound_sources"]),
     ...(typeof held["zone"] === "object" && held["zone"] !== null ? { zone: held["zone"] as ZoneScope } : {}),
   };
+}
+
+// The operator's statements the hunt takes up: all but those whose every subject was refused.
+export function huntedStatements(spec: HuntSpec): string[] {
+  return spec.operator_hypotheses.filter((statement) => spec.operator_hypothesis_subjects[statement]?.length !== 0);
 }
 
 // The keys a hunt names, for its declared-only opening read (#5212): what its statements
@@ -277,7 +294,8 @@ export function declaredKeysOf(spec: HuntSpec): readonly string[] {
 // look at, can never move a verdict.
 export function recallKeysOf(spec: HuntSpec): readonly string[] {
   const declared = spec.operator_hypotheses.flatMap((statement) => spec.operator_hypothesis_subjects[statement] ?? []);
-  const named = () => [...spec.operator_hypotheses, ...spec.hypotheses].flatMap((statement) => fromText(statement));
+  // A refused statement is not read for keys either: that would hunt it unscoped by another road.
+  const named = () => [...huntedStatements(spec), ...spec.hypotheses].flatMap((statement) => fromText(statement));
   const held = declared.length > 0 ? declared : named();
   return [...new Set(held.map(key))].sort();
 }

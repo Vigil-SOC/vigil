@@ -6,7 +6,7 @@ import { workflowApi, type ReplayDigest } from '../../services/api'
 import { Cost, fmtCost, fmtOver } from '../../shared/cost'
 import { Markdown } from '../../shared/Markdown'
 import { explanationColor, explanationWord, wordDisplay } from '../cases/caseFold'
-import { OpenCheckpoint, bearings, liveGap, provenanceTag } from './huntParts'
+import { OpenCheckpoint, RefusedSubjects, bearings, liveGap, provenanceTag } from './huntParts'
 import type { HuntEvidence, HuntStanding, HuntView, RootCauseBudgets, RootCauseEntry, WfRunDetail } from './runRead'
 
 export function Heading({ children }: { children: ReactNode }) {
@@ -170,7 +170,8 @@ export function HuntExplanations({ hunt, iteration, at, last, recorded }: { hunt
         const forN = last && h.row?.supports !== undefined ? h.row.supports : (seen?.supports ?? 0)
         const against = last && h.row?.weakens !== undefined ? h.row.weakens : (seen?.weakens ?? 0)
         // the case page's words and colours, so a belief reads the same here and there
-        const word = explanationWord(h.status, forN, against)
+        const unhunted = h.row?.unhunted === true
+        const word = explanationWord(h.status, forN, against, unhunted)
         const color = explanationColor(word)
         const tag = provenanceTag(h.row?.provenance)
         return (
@@ -182,9 +183,10 @@ export function HuntExplanations({ hunt, iteration, at, last, recorded }: { hunt
               >
                 {h.statement}
               </span>
-              <span className="text-[12px] font-bold whitespace-nowrap" style={{ color }}>{wordDisplay(word)}{h.status === 'handed_off' && <span className="font-normal text-[var(--tx2)]"> · handed off</span>}{blind > 0 && <span className="font-normal text-[var(--tx2)]"> · {blind} blind spot{blind === 1 ? '' : 's'}</span>}</span>
+              <span className="text-[12px] font-bold whitespace-nowrap" style={{ color }}>{wordDisplay(word)}{h.status === 'handed_off' && <span className="font-normal text-[var(--tx2)]"> · handed off</span>}{blind > 0 && !unhunted && <span className="font-normal text-[var(--tx2)]"> · {blind} blind spot{blind === 1 ? '' : 's'}</span>}</span>
             </span>
-            <Bar pct={forN + against === 0 ? 0 : Math.max(4, share(forN, forN + against))} color={color} size={6} />
+            {!unhunted && <Bar pct={forN + against === 0 ? 0 : Math.max(4, share(forN, forN + against))} color={color} size={6} />}
+            <RefusedSubjects subjects={h.row?.refused_subjects} unhunted={unhunted} />
             <span className="flex justify-between gap-2 text-[11px] text-[var(--tx2)]">
               <span className="whitespace-nowrap">{forN} for · {against} against</span>
               {tag && <span className="font-bold text-[var(--vio)] text-right" title={tag.title}>{tag.text}</span>}

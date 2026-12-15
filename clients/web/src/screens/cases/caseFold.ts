@@ -66,6 +66,10 @@ export interface HypothesisRow {
   neither: number | null
   resolution_reason: string | null
   provenance: string
+  /** Subjects the start named that no entity could be read from, with why; absent when none, and on older runs. */
+  refused?: { key: string; reason: string }[]
+  /** Every subject was refused: still on the board, never hunted. */
+  unhunted?: boolean
 }
 
 /**
@@ -374,7 +378,9 @@ const STATUS_WORD: Record<HypothesisStatus, 'proven' | 'ruled out' | null> = {
  *  A hand-off is proven with a next step; an abandoned explanation is ruled out; one the hunt ended on
  *  unresolved (inconclusive) still reads off its bearing, since unresolved is not cleared. A status this
  *  build does not know, from a newer agent, reads as unrecognised with its raw word, never as a standing. */
-export function explanationWord(status: string, supports: number, weakens: number): string {
+export function explanationWord(status: string, supports: number, weakens: number, unhunted = false): string {
+  // Every subject was refused: the claim stays active but was never looked at, so no bearing is read off it.
+  if (unhunted) return 'not hunted'
   if (status !== '' && !isHypothesisStatus(status)) return `unrecognised (${status.length > 40 ? `${status.slice(0, 40)}…` : status})`
   const fixed = isHypothesisStatus(status) ? STATUS_WORD[status] : null
   if (fixed) return fixed
@@ -709,6 +715,16 @@ function evidenceRowsOf(raw: unknown): EvidenceRow[] {
     : []
 }
 
+function refusedOf(o: Record<string, unknown>): Pick<HypothesisRow, 'refused' | 'unhunted'> {
+  const refused = Array.isArray(o.refused_subjects)
+    ? o.refused_subjects.flatMap((one) => {
+        const r = one && typeof one === 'object' ? (one as Record<string, unknown>) : {}
+        return str(r.key) ? [{ key: str(r.key), reason: str(r.reason) }] : []
+      })
+    : []
+  return refused.length === 0 ? {} : { refused, ...(o.unhunted === true ? { unhunted: true } : {}) }
+}
+
 /** The record rows a hunt projection carries, and a kernel investigation's carries in the same shapes. */
 function recordOf(raw: Record<string, unknown>): RunRecord {
   const hypotheses: HypothesisRow[] = Array.isArray(raw.hypotheses)
@@ -724,6 +740,7 @@ function recordOf(raw: Record<string, unknown>): RunRecord {
           neither: num(o.neither),
           resolution_reason: typeof o.resolution_reason === 'string' ? o.resolution_reason : null,
           provenance: str(o.provenance),
+          ...refusedOf(o),
         }]
       })
     : []
@@ -1062,7 +1079,7 @@ export function endedRun(fold: RunFold | null, row: RunMeta | null = null): Ende
   }
   const tally = new Map<string, number>()
   for (const row of record.hypotheses) {
-    const word = explanationWord(row.status, row.supports, row.weakens)
+    const word = explanationWord(row.status, row.supports, row.weakens, row.unhunted === true)
     tally.set(word, (tally.get(word) ?? 0) + 1)
   }
   const rank = (word: string) => (ENDED_ORDER.indexOf(word) < 0 ? ENDED_ORDER.length : ENDED_ORDER.indexOf(word))

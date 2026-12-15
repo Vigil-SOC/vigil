@@ -6,7 +6,7 @@ import { newId } from "./ids.js";
 import { drain, grantOf, journalNote } from "./inbox.js";
 import type { Journal } from "./journal.js";
 import { checkTechnique } from "./attack.js";
-import { boundBy, boundReason, standingOf } from "./opening.js";
+import { boundBy, boundReason, standingOf, unhunted } from "./opening.js";
 import { buildReport, renderCaseFile } from "./report.js";
 import type { CallPayload } from "../../contracts/events.js";
 import type { ToolFailure } from "../../contracts/tool.js";
@@ -704,7 +704,8 @@ export class HuntBook {
     if (outcome === "completed" && huntStarved(this.projection, this.ledger.log, this.verdicts, this.optional)) outcome = "data_starved";
     if (hunt.outcome !== null && OUTCOME_PRECEDENCE[hunt.outcome] >= OUTCOME_PRECEDENCE[outcome]) return;
     for (const hypothesis of this.projection.hypotheses.values()) {
-      if (hypothesis.status !== "active") continue;
+      // A refused claim was never looked at, so there is nothing to call unresolved.
+      if (hypothesis.status !== "active" || unhunted(hypothesis)) continue;
       // An ending that could not look keeps the status the rulings earned and says what
       // was out of reach; overwriting it with inconclusive would read as evidence turning.
       const gaps = evidenceStrength(this.projection, hypothesis.hypothesis_id).open_gaps;

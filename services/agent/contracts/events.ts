@@ -422,6 +422,8 @@ export interface HypothesisPayload {
   status: HypothesisStatus;
   provenance: string;
   resolution_reason: string | null;
+  // The subjects a start named that could not be read, with the reason for each.
+  refused_subjects?: { key: string; reason: string }[];
 }
 
 // Evidence bearing on a hypothesis. evidence_id is a call ref in a plain run and

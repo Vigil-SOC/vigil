@@ -1,4 +1,4 @@
-import { BASE_RATE_PROVENANCE } from "./opening.js";
+import { BASE_RATE_PROVENANCE, unhunted } from "./opening.js";
 import { scoredFrontier } from "./frontier.js";
 import type { Projection } from "./ledger.js";
 import { DEFAULT_VERDICTS, type Termination, type Verdicts } from "./config.js";
@@ -33,7 +33,7 @@ function gapLocked(projection: Projection, hypothesis: Hypothesis, verdicts: Ver
 
 function blockingActive(projection: Projection, verdicts: Verdicts): TerminationVerdict | null {
   const blocking = [...projection.hypotheses.values()].filter(
-    (hypothesis) => hypothesis.status === "active" && !gapLocked(projection, hypothesis, verdicts),
+    (hypothesis) => hypothesis.status === "active" && !unhunted(hypothesis) && !gapLocked(projection, hypothesis, verdicts),
   );
   const active = blocking[0];
   if (active === undefined) return null;
@@ -48,13 +48,13 @@ function dominates(projection: Projection, hypotheses: readonly Hypothesis[], ve
 
   const active = hypotheses.filter((hypothesis) => hypothesis.status === "active");
   const contenders = active.filter(
-    (hypothesis) => hypothesis.provenance !== BASE_RATE_PROVENANCE && !gapLocked(projection, hypothesis, verdicts),
+    (hypothesis) => hypothesis.provenance !== BASE_RATE_PROVENANCE && !unhunted(hypothesis) && !gapLocked(projection, hypothesis, verdicts),
   );
   if (contenders.length === 0) return null;
 
   // Every claim that could still have beaten the null is blind, so no further
   // query changes the answer. Saying so is the point; guessing instead is the failure.
-  if (hypotheses.filter((h) => h.provenance !== BASE_RATE_PROVENANCE).every((h) => gapLocked(projection, h, verdicts))) return null;
+  if (hypotheses.filter((h) => h.provenance !== BASE_RATE_PROVENANCE && !unhunted(h)).every((h) => gapLocked(projection, h, verdicts))) return null;
 
   const first = contenders[0]!;
   return { outcome: null, blocked_by: `${first.hypothesis_id} is still active: ${first.statement}`, blocking: contenders };
