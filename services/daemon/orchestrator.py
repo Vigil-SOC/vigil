@@ -23,6 +23,7 @@ import httpx
 from sqlalchemy import func, select
 
 from core.agents.builtins import ORCHESTRATOR_ACTOR
+from core.agents.lost_reports import deliver_lost_reports
 from core.agents.lost_runs import Cursor, end_lost_start_jobs
 from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
 from core.auth import sign_ins
@@ -130,6 +131,7 @@ from core.workflows.routing import (
     FALLBACK_WORKFLOW,
     SHADOW_WORKFLOW_ID,
 )
+from core.workflows.run_status import StatusWrite, write_investigation_status
 from core.workflows.workflow_run_service import WorkflowRunService
 from core.workflows.workflows_service import AGENT_RUN_PREFIX, WorkflowsService
 from services.daemon.plan_generator import (
@@ -196,19 +198,6 @@ ASSIGNED_INVESTIGATION_STATUSES = ("assigned",)
 SUPERVISED_INVESTIGATION_STATUSES = tuple(
     s for s in LIVE_INVESTIGATION_STATUSES if s != "assigned"
 )
-# What a completion may claim: a live row, or one a pre-#2324 daemon left behind.
-COMPLETABLE_INVESTIGATION_STATUSES = LIVE_INVESTIGATION_STATUSES + ("review_submitted",)
-
-
-class StatusWrite(NamedTuple):
-    """How a status write ended: landed, refused (the row moved on) or not_read."""
-
-    outcome: str
-    was: Optional[str] = None  # the status the row held, when it was read
-
-    @property
-    def landed(self) -> bool:
-        return self.outcome == "landed"
 
 
 def _count_investigations_running() -> int:
@@ -1414,6 +1403,7 @@ class Orchestrator:
         # Where the last look for lost start jobs stopped, and when it ran.
         self._lost_cursor: Optional[Cursor] = None
         self._lost_checked_at = 0.0
+        self._reports_checked_at = 0.0
 
     @property
     def enabled(self) -> bool:
@@ -2646,6 +2636,18 @@ class Orchestrator:
                     except Exception:  # noqa: BLE001 - must not skip the checks below
                         logger.exception("ending lost start jobs failed")
 
+                # A run whose worker sealed its terminal in the record but whose
+                # report never reached the bridge: delivered from the record.
+                if (
+                    not dry_run
+                    and time.monotonic() - self._reports_checked_at >= LOST_CHECK_EVERY
+                ):
+                    self._reports_checked_at = time.monotonic()
+                    try:
+                        await deliver_lost_reports()
+                    except Exception:  # noqa: BLE001 - must not skip the checks below
+                        logger.exception("delivering lost reports failed")
+
                 executing = self._get_investigations_by_status("executing")
                 now = utcnow()
                 stale_threshold = self._stale_threshold()  # one value per pass
@@ -3570,9 +3572,14 @@ class Orchestrator:
         That outcome is the review (#1085); there is no second one. The status
         is claimed first so a later reconcile of the same run does nothing.
         """
-        if not self._claim_completion(
-            inv_id, notes, COMPLETABLE_INVESTIGATION_STATUSES
-        ):
+        # A live row, or one a pre-#2324 daemon left in review_submitted (not a
+        # declared status: the owner moves it on this `replaces` alone).
+        if not self._update_investigation_status(
+            inv_id,
+            "completed",
+            (*LIVE_INVESTIGATION_STATUSES, "review_submitted"),
+            notes,
+        ).landed:
             return
 
         state = self.workdir.read_state(inv_id)
@@ -3973,11 +3980,9 @@ class Orchestrator:
             inv_id, f"Agent stuck: {inv_id}", f"Agent {detail}, terminated."
         )
 
-    # Writes only if the row still holds one of `replaces`, checked under the row
-    # lock, so a decision made on a stale read never undoes a Kill or a finish.
-    # Returns what happened: landed (and the status it replaced), refused (the row
-    # moved on, nothing changed) or not read (no row, or the database failed).
-    # Activity is the park reason a paused row shows; any other status clears it.
+    # The write is core's (write_investigation_status: the row lock, `replaces`
+    # and the declared moves); the daemon keeps what only it counts, on a landed
+    # write that ended the row, never on a repeat or a row already finished.
     def _update_investigation_status(
         self,
         inv_id: str,
@@ -3987,88 +3992,26 @@ class Orchestrator:
         activity: Optional[str] = None,
         started: bool = False,
     ) -> StatusWrite:
-        try:
-            from core.storage.connection import get_db_manager
-            from core.storage.models import Investigation
-
-            with get_db_manager().session_scope() as session:
-                # Locked so two writers cannot both see the row unfinished.
-                inv = (
-                    session.query(Investigation)
-                    .filter_by(investigation_id=inv_id)
-                    .with_for_update()
-                    .first()
-                )
-                if inv is None:
-                    logger.error("Failed to update %s: row not found", inv_id)
-                    return StatusWrite("not_read")
-                was = inv.status
-                if was not in replaces:
-                    return StatusWrite("refused", was)
-                inv.status = status
-                inv.current_activity = activity
-                if notes:
-                    inv.master_review_notes = notes
-                    # A failed row's reason is its last_error too, as the API reads it.
-                    if status == "failed":
-                        inv.last_error = notes
-                # On the transition only, so a second fail keeps the first end time.
-                if (
-                    status in FINISHED_INVESTIGATION_STATUSES
-                    and was not in FINISHED_INVESTIGATION_STATUSES
-                ):
-                    inv.completed_at = utcnow()
-                # First enqueue only: a re-enqueue or resume keeps the run's clock,
-                # as the worker's wall budget does.
-                if started and inv.started_at is None:
-                    inv.started_at = utcnow()
-                # Counted on the transition only, so a second kill of the same
-                # row (stale and budget in one tick) adds nothing.
-                newly_failed = (
-                    status == "failed" and was not in FINISHED_INVESTIGATION_STATUSES
-                )
-                cost = inv.cost_usd or 0.0
-        except Exception as e:
-            logger.error(f"Failed to update investigation status: {e}")
-            return StatusWrite("not_read")
-        if newly_failed:
-            self.stats["investigations_failed"] += 1
-            self.stats["total_cost_usd"] += cost
-            if _inv_failed is not None:
-                _inv_failed.add(1)
-        return StatusWrite("landed", was)
-
-    def _claim_completion(
-        self, inv_id: str, notes: Optional[str], replaces: Tuple[str, ...]
-    ) -> bool:
-        """Move a row from `replaces` to ``completed`` in one locked step.
-
-        False if it held another status (finished or killed) or was not read.
-        """
-        try:
-            from core.storage.connection import get_db_manager
-            from core.storage.models import Investigation
-
-            with get_db_manager().session_scope() as session:
-                inv = (
-                    session.query(Investigation)
-                    .filter_by(investigation_id=inv_id)
-                    .with_for_update()
-                    .first()
-                )
-                if inv is None or inv.status not in replaces:
-                    return False
-                inv.status = "completed"
-                inv.current_activity = None
-                inv.completed_at = utcnow()
-                if notes:
-                    inv.master_review_notes = notes
-                cost = inv.cost_usd or 0.0
-        except Exception as e:
-            logger.error(f"Failed to complete investigation {inv_id}: {e}")
-            return False
-        self.stats["total_cost_usd"] += cost
-        return True
+        write = write_investigation_status(
+            inv_id,
+            status,
+            replaces,
+            notes=notes,
+            activity=activity,
+            started=started,
+        )
+        if (
+            write.landed
+            and not write.repeat
+            and write.was not in FINISHED_INVESTIGATION_STATUSES
+            and status in FINISHED_INVESTIGATION_STATUSES
+        ):
+            self.stats["total_cost_usd"] += write.cost_usd
+            if status == "failed":
+                self.stats["investigations_failed"] += 1
+                if _inv_failed is not None:
+                    _inv_failed.add(1)
+        return write
 
     def get_cost_summary(self) -> Dict[str, Any]:
         """Get cost breakdown across all investigations."""

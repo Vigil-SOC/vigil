@@ -7,7 +7,7 @@ export const PREFIX = 'custom-'
 export const STARTER_BASE = 'investigate'
 
 /** Where the last save came from, in words. */
-export const VIA_LABEL: Record<string, string> = { console: 'console', api: 'API', mcp: 'MCP' }
+export const VIA_LABEL: Record<string, string> = { console: 'console', api: 'API', mcp: 'MCP', supervisory: 'Supervisory model' }
 
 export type Doc = Record<string, unknown>
 export const asText = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : String(v))

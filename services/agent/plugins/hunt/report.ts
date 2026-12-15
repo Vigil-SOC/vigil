@@ -6,6 +6,7 @@ import type { Projection } from "./ledger.js";
 import { citedTechniques, isGap, sensorAttested, unruledObservations } from "./strength.js";
 import { renderNarrative, type Narrative } from "./narrative.js";
 import { isRecalled, recalledNotes, type RecallPayload } from "../../contracts/memory.js";
+import { firstTerminal } from "../../ledger/terminal.js";
 import type {
   Budgets,
   EvidenceRecord,
@@ -371,8 +372,7 @@ export function headerFromRun(
   events: readonly { seq: number; ts: string; kind: string; payload: unknown }[],
   report: { cost_usd: number; terminated_at: string | null },
 ): { cost_usd: number; ended: string | null } {
-  let terminal: { seq: number; ts: string; payload: unknown } | undefined;
-  for (const event of events) if (event.kind === "terminal") terminal = event;
+  const terminal = firstTerminal(events);
   const spent = events.some((event) => event.kind === "spend" && (terminal === undefined || event.seq <= terminal.seq));
   return {
     cost_usd: spent ? roundCost(costOf(events, terminal?.seq)) : report.cost_usd,

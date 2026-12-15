@@ -1,4 +1,5 @@
 import type { SpendPayload } from "../../contracts/budget.js";
+import { firstTerminal } from "../../ledger/terminal.js";
 import { modelCallsByTurn, modelRows, type ModelRow } from "../../core/agent-view.js";
 import {
   openCheckpoint,
@@ -57,7 +58,7 @@ export function rootCauseProjection(runId: string, events: readonly AgentEvent<R
   const searches: SearchView[] = [];
   const raised: CheckpointPayload[] = [];
   const answered = new Set<string>();
-  let terminal: TerminalPayload | null = null;
+  const terminal = (firstTerminal(events)?.payload as TerminalPayload | undefined) ?? null;
   let cost: number | null = null;
   let ceiling: number | null = null;
 
@@ -88,9 +89,6 @@ export function rootCauseProjection(runId: string, events: readonly AgentEvent<R
         break;
       case "resolution":
         answered.add((event.payload as ResolutionPayload).checkpoint_id);
-        break;
-      case "terminal":
-        terminal = event.payload as TerminalPayload;
         break;
     }
   }

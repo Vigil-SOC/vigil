@@ -18,6 +18,7 @@ import {
 } from "../contracts/events.js";
 import { recalledPayloadOf, type RecallPayload } from "../contracts/memory.js";
 import { deniedPark, heldBecause, REVIEW_ROLE } from "./agent.js";
+import { firstTerminal } from "../ledger/terminal.js";
 import { childRunId } from "./frames.js";
 import { replayFrames, type FrameReplay } from "./replay.js";
 
@@ -83,7 +84,7 @@ export function agentProjection(runId: string, events: readonly Envelope[]): Age
   const raised: CheckpointPayload[] = [];
   const answered = new Set<string>();
   let run: Partial<RunPayload> | null = null;
-  let terminal: TerminalPayload | null = null;
+  const terminal = (firstTerminal(events)?.payload as TerminalPayload | undefined) ?? null;
   let conclusion: ConclusionPayload | null = null;
   let review: ReviewPayload | null = null;
   let cost: number | null = null;
@@ -115,9 +116,6 @@ export function agentProjection(runId: string, events: readonly Envelope[]): Age
         break;
       case "review":
         review = event.payload as ReviewPayload;
-        break;
-      case "terminal":
-        terminal = event.payload as TerminalPayload;
         break;
     }
   }

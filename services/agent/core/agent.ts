@@ -39,6 +39,7 @@ import { childRunId, Framer } from "./frames.js";
 import { bridgeHeaders } from "./principal.js";
 import { citedBy, claimCount, classify, measuredBy, LINK_TOOL, recordBoard, classOf, servedBy, declaredGaps, grounded, guideItems, kernelRecord, RECORD_GUIDANCE, recordTools, optionalTools, SKILL_TOOL, starved, type RecordBackend } from "./record.js";
 import { CONFIDENCES, type RunEventKind, type StopCause } from "../contracts/events.js";
+import { firstTerminal } from "../ledger/terminal.js";
 
 // The kernel: streamTurn's loop driven by a plugin, adding what every plugin needs: calls
 // journaled and resumed from, its answer shape, a second look, a stop honoured mid-call, one end.
@@ -1185,7 +1186,7 @@ export async function runChild<T>(ctx: ParentRun, key: string, turn: TurnConfig)
     ({ run_id: child, run_kind: CHILD_KIND, kind, payload }) as unknown as Event;
 
   const held = await harness.state.read(child);
-  const ended = lastPayload<TerminalPayload>(held, "terminal");
+  const ended = (firstTerminal(held)?.payload as TerminalPayload | undefined) ?? null;
   if (ended !== null) {
     await linkChild(ctx, child, turn.role, key, ended.outcome, ended.reason, held);
     return { ...storedOutcome<T>(held, ended), child_run_id: child };

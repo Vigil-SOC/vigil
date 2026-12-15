@@ -20,12 +20,12 @@ from core.cases.combined_state import combined_state as _combined_state
 from core.storage.models import (
     LIVE_CASE_STATES,
     LIVE_INVESTIGATION_STATUSES,
-    RUN_LIVE_STATE,
     CaseClosureInfo,
     Investigation,
     Principal,
     WorkflowRun,
 )
+from core.workflows.run_status import RUN_CASE_STATE
 
 
 def combined_state(
@@ -157,7 +157,7 @@ def run_ref(run: WorkflowRun, steps: int = 0) -> dict:
     A hunt's iteration is what it last reported; a run that reports none, compose,
     reads its ``steps``, the phases it has recorded.
     """
-    state = RUN_LIVE_STATE.get(run.status)
+    state = RUN_CASE_STATE.get(run.status)
     cost = float(run.total_cost_usd or 0)
     cap = run_cap(run)
     return {
@@ -277,7 +277,7 @@ def case_run_refs(
         (
             run.started_at or datetime.min,
             run_ref(run, steps.get(run.run_id, 0)),
-            RUN_LIVE_STATE.get(run.status, run.status),
+            RUN_CASE_STATE.get(run.status, run.status),
         )
         for run in runs
         if run.run_id not in seen

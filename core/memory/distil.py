@@ -50,6 +50,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from core.agents.projections import read_distil
+from core.agents.run_record import FIRST_TERMINAL
 from core.memory.entity_keys import entity_key, entity_keys
 from core.memory.recall_contract import (
     VERDICT_SUBJECT_CAP,
@@ -150,7 +151,7 @@ BUDGET_TERMINATED = "budget_terminated"
 # refusal could never be read. Comparing what the failure recorded is what makes
 # the later conclusions re-derive -- the same comparison, against the same
 # column, that the marker makes.
-_CANDIDATES = text("""
+_CANDIDATES = text(f"""
     SELECT DISTINCT ON (e.run_id) e.run_id AS run_id, e.seq AS seq
     FROM agent_events e
     LEFT JOIN episodic_distil_markers m
@@ -161,7 +162,7 @@ _CANDIDATES = text("""
           AND f.failure_key = e.run_id::text
           AND f.distil_version = :version
           AND f.origin_seq >= e.seq
-    WHERE e.kind = 'terminal'
+    WHERE {FIRST_TERMINAL}
       AND e.run_kind = ANY(:kinds)
       AND (f.failure_key IS NULL OR f.next_attempt_at <= now())
       AND (m.investigation_id IS NULL OR m.origin_seq < e.seq)

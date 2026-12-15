@@ -18,6 +18,7 @@ from sqlalchemy import BigInteger, String, bindparam, select, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
 
+from core.agents.run_record import FIRST_TERMINAL
 from core.auth import trail_events
 from core.cases.case_sla_service import case_title, open_case
 from core.storage.database_data_service import DatabaseDataService
@@ -49,10 +50,10 @@ _DRAWN = text("""
     WHERE b.status = 'complete' OR b.status LIKE 'stopped:%'
     """)
 
-_TERMINALS = text("""
+_TERMINALS = text(f"""
     SELECT e.run_id::text AS run_id, e.payload
     FROM agent_events e
-    WHERE e.kind = 'terminal' AND e.run_id::text = ANY(:ids)
+    WHERE {FIRST_TERMINAL} AND e.run_id::text = ANY(:ids)
     """).bindparams(bindparam("ids", type_=ARRAY(String())))
 
 _TOOL_CALLS = text("""

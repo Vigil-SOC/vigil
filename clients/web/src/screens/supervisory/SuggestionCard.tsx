@@ -6,9 +6,20 @@ import { DISMISS_REASONS, type DismissReason, type HistoryEntry, type EvidenceCe
 import { useModelUndo } from './modelUndo'
 import { FN_LABEL, ago, changeWords, factRead, isFacts, keyWords, since } from './words'
 
-/** "Apply 0.90 → 0.93", "Apply · turn on" for a switch, "Apply · add the fact read" for a binding. */
+/** agent_need.<agent>.<need>: a need in an operator agent's manifest (an agent id holds no dot). */
+function agentNeed(key: string): { agent: string; need: string } | null {
+  if (!key.startsWith('agent_need.')) return null
+  const rest = key.slice('agent_need.'.length)
+  const dot = rest.indexOf('.')
+  return dot < 0 ? null : { agent: rest.slice(0, dot), need: rest.slice(dot + 1) }
+}
+
+/** "Apply 0.90 → 0.93", "Apply · turn on" for a switch, "Apply · add the fact read" for a binding,
+ *  "Apply · take out <need>" for an agent's need. */
 function applyLabel(s: Suggestion): string {
   if (isFacts(s.key)) return 'Apply · add the fact read'
+  const an = agentNeed(s.key)
+  if (an) return `Apply · take out ${an.need}`
   return /^turn /i.test(s.verb) ? `Apply · ${s.verb.toLowerCase()}` : `Apply ${s.from} → ${s.to}`
 }
 
@@ -103,6 +114,7 @@ export function SuggestionCard({
   const applying = busy === 'apply' || busy === 'dismiss'
   const back = useModelUndo(applied)
   const blocked = !s.apply.possible
+  const need = agentNeed(s.key)
   return (
     <article className={`spv-card spv-sugg${s.widens_autonomy ? ' widens' : ''}`} aria-label={`${s.verb} ${keyWords(s.key)} ${changeWords(s.key, s.from, s.to).replace('→', 'to')}`}>
       <div className="spv-sugg-body">
@@ -116,12 +128,17 @@ export function SuggestionCard({
           <span className="spv-quiet" title={utcDayClock(s.suggested_at) ?? undefined}>Suggested {ago(s.suggested_at)}</span>
         </div>
         <h3 className="spv-change">
-          {s.verb} <code>{keyWords(s.key)}</code> <span className="spv-mono spv-fromto">{changeWords(s.key, s.from, s.to)}</span>
+          {need
+            ? <>Take <code>{need.need}</code> out of <code>{need.agent}</code></>
+            : <>{s.verb} <code>{keyWords(s.key)}</code> <span className="spv-mono spv-fromto">{changeWords(s.key, s.from, s.to)}</span></>}
         </h3>
         <p className="spv-why">{s.why}</p>
         <div className="spv-facts">
           <div className="spv-fact"><span>Evidence</span><b>{s.evidence}</b></div>
           <div className="spv-fact"><span>Replay on your history</span><b>{s.replay}</b></div>
+          {need && (
+            <div className="spv-fact"><span>It would hold</span><b className="spv-mono">{s.to}</b></div>
+          )}
           {s.check && (
             <div className="spv-fact">
               <span>30-case check</span>

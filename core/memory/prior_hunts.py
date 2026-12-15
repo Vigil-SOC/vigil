@@ -42,11 +42,8 @@ from core.storage.models import Case, WorkflowRun
 from core.storage.models.episodic import EpisodicDistilMarker
 from core.storage.unit_of_work import unit_of_work
 from core.threat_intel.mitre_lookup import TECHNIQUE_ID
-from core.workflows.workflow_run_service import (
-    IN_FLIGHT_STATUSES,
-    LIST_RUNS_MAX,
-    WorkflowRunService,
-)
+from core.workflows.run_status import LIVE_RUN_STATUSES
+from core.workflows.workflow_run_service import LIST_RUNS_MAX, WorkflowRunService
 
 Row = Dict[str, Any]
 
@@ -232,7 +229,7 @@ def _in_flight(
     runs: WorkflowRunService, keys: Sequence[str], techniques: Sequence[str]
 ) -> List[Row]:
     hits: List[Row] = []
-    for status in IN_FLIGHT_STATUSES:
+    for status in LIVE_RUN_STATUSES:
         for run in runs.list_runs(
             workflow_id=THREAT_HUNT_WORKFLOW_ID,
             status=status,

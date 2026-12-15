@@ -22,6 +22,7 @@ import { pluginFor } from "./plugins/registry.js";
 import { IN_MEMORY_KINDS, runInMemory, type InMemoryKind, type ReplayCall } from "./replay-investigation.js";
 import { toolsFrom } from "./tools/remote.js";
 import { resolveSpec } from "./worker.js";
+import { firstTerminal } from "./ledger/terminal.js";
 
 // Beside this module in the repo and in the image (dist/scenarios, Dockerfile.agent).
 const SCENARIOS = fileURLToPath(new URL("./scenarios/", import.meta.url));
@@ -383,7 +384,7 @@ export async function runScenario(scenario: Scenario, request: ScenarioRequest):
   const said = (run.events.findLast((event) => event.kind === "conclusion")?.payload as ConclusionPayload | undefined)?.value["disposition"];
   const asked = typeof said === "string" ? said : null;
   const hunt = scenario.run_kind === "hunt" ? foldOf(run.events) : null;
-  const terminal = run.events.findLast((event) => event.kind === "terminal")?.payload as TerminalPayload | undefined;
+  const terminal = firstTerminal(run.events)?.payload as TerminalPayload | undefined;
   // A compose terminal carries no summary (its hooks send it to the mirror): its phases' answers are the conclusion.
   const summary =
     scenario.run_kind === "compose"
