@@ -9,6 +9,9 @@ const KIND_WORD: Record<FailureKind, string> = {
   refused: 'refused',
   denied: 'denied',
   invalid_args: 'invalid arguments',
+  not_found: 'not found',
+  // no handler typed it: counted as a possible gap, never as the source's error
+  undetermined: 'undetermined, counted as a possible gap',
 }
 
 const OWNER_WORD: Record<FailureOwner, string> = {

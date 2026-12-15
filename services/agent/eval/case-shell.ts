@@ -26,7 +26,7 @@ async function caseShell(one: EvalCase, args: Record<string, unknown>): Promise<
   const command = String(args["command"] ?? "");
   if (!command.trim()) return { failure: "invalid_args", detail: "read_case_shell needs a command" };
   // The eval holds one case; as in production, another id is not found and names the run's.
-  if (caseId !== ownCase(one)) return { failure: "invalid_args", detail: `case ${caseId} not found; this run's case is ${ownCase(one)}` };
+  if (caseId !== ownCase(one)) return { failure: "not_found", detail: `no such case: ${caseId}; this run's case is ${ownCase(one)}` };
   // Picked by the case id alone, so the command's words cannot choose the case's notes.
   const response = responseFor(one, SHELL, { case_id: caseId });
   if (response.failure !== undefined) return response;

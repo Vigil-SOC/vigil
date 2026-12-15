@@ -82,7 +82,8 @@ def _families() -> list[dict]:
             }
         )
     # A string property named for a family takes that family's values: failure_kind's
-    # owner is a failure_owner, and must be one. Any other property is typed from its values.
+    # owner is a failure_owner, and must be one, or null where the value declares none
+    # (undetermined has no owner). Any other property is typed from its values.
     by_single = {f["snake"]: f for f in families}
     for f in families:
         f["types"] = {}
@@ -92,11 +93,11 @@ def _families() -> list[dict]:
             if named is None or named is f:
                 f["types"][p] = _ts_type(f["values"], p)
                 continue
-            if any(x not in named["values"] for x in seen):
+            if any(x is not None and x not in named["values"] for x in seen):
                 raise SystemExit(
-                    f"{f['key']}.{p}: every value names a {named['snake']}"
+                    f"{f['key']}.{p}: every value names a {named['snake']} or is null"
                 )
-            f["types"][p] = named["type"]
+            f["types"][p] = named["type"] + (" | null" if None in seen else "")
     return families
 
 
