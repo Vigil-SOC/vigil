@@ -16,7 +16,7 @@ import httpx
 
 from core.federation.error_kind import kind_of
 from core.integrations._base.proxy import integration_proxy
-from core.integrations._base.search_params import validate_index
+from core.integrations._base.search_params import multi_match_query, validate_index
 from core.integrations._base.tls import tls_verify
 
 logger = logging.getLogger(__name__)
@@ -175,14 +175,7 @@ class OpenSearchService:
         self, ip: str, index: Optional[str] = None, hours: int = 24
     ) -> Optional[Dict[str, Any]]:
         return await self.search(
-            query={
-                "bool": {
-                    "must": [{"multi_match": {"query": ip, "fields": ["*"]}}],
-                    "filter": [
-                        {"range": {"@timestamp": {"gte": f"now-{int(hours)}h"}}}
-                    ],
-                }
-            },
+            query=multi_match_query(ip, ["*"], hours),
             index=index or LOG_INDICES,
         )
 
@@ -190,14 +183,7 @@ class OpenSearchService:
         self, file_hash: str, index: Optional[str] = None, hours: int = 24
     ) -> Optional[Dict[str, Any]]:
         return await self.search(
-            query={
-                "bool": {
-                    "must": [{"multi_match": {"query": file_hash, "fields": ["*"]}}],
-                    "filter": [
-                        {"range": {"@timestamp": {"gte": f"now-{int(hours)}h"}}}
-                    ],
-                }
-            },
+            query=multi_match_query(file_hash, ["*"], hours),
             index=index or LOG_INDICES,
         )
 
@@ -205,25 +191,11 @@ class OpenSearchService:
         self, username: str, index: Optional[str] = None, hours: int = 24
     ) -> Optional[Dict[str, Any]]:
         return await self.search(
-            query={
-                "bool": {
-                    "must": [
-                        {
-                            "multi_match": {
-                                "query": username,
-                                "fields": [
-                                    "user.name",
-                                    "user.id",
-                                    "winlog.event_data.TargetUserName",
-                                ],
-                            }
-                        }
-                    ],
-                    "filter": [
-                        {"range": {"@timestamp": {"gte": f"now-{int(hours)}h"}}}
-                    ],
-                }
-            },
+            query=multi_match_query(
+                username,
+                ["user.name", "user.id", "winlog.event_data.TargetUserName"],
+                hours,
+            ),
             index=index or LOG_INDICES,
         )
 
@@ -231,26 +203,11 @@ class OpenSearchService:
         self, hostname: str, index: Optional[str] = None, hours: int = 24
     ) -> Optional[Dict[str, Any]]:
         return await self.search(
-            query={
-                "bool": {
-                    "must": [
-                        {
-                            "multi_match": {
-                                "query": hostname,
-                                "fields": [
-                                    "host.name",
-                                    "host.hostname",
-                                    "agent.hostname",
-                                    "agent.name",
-                                ],
-                            }
-                        }
-                    ],
-                    "filter": [
-                        {"range": {"@timestamp": {"gte": f"now-{int(hours)}h"}}}
-                    ],
-                }
-            },
+            query=multi_match_query(
+                hostname,
+                ["host.name", "host.hostname", "agent.hostname", "agent.name"],
+                hours,
+            ),
             index=index or LOG_INDICES,
         )
 

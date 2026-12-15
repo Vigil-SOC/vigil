@@ -9,7 +9,7 @@ import httpx
 
 from core.federation.error_kind import kind_of
 from core.integrations._base.proxy import integration_proxy
-from core.integrations._base.search_params import validate_index
+from core.integrations._base.search_params import multi_match_query, validate_index
 from core.integrations._base.tls import tls_verify
 
 logger = logging.getLogger(__name__)
@@ -232,14 +232,7 @@ class ElasticService:
         self, ip: str, index: Optional[str] = None, hours: int = 24
     ) -> Optional[Dict[str, Any]]:
         return await self.search(
-            query={
-                "bool": {
-                    "must": [{"multi_match": {"query": ip, "fields": ["*"]}}],
-                    "filter": [
-                        {"range": {"@timestamp": {"gte": f"now-{int(hours)}h"}}}
-                    ],
-                }
-            },
+            query=multi_match_query(ip, ["*"], hours),
             index=index,
         )
 
@@ -247,14 +240,7 @@ class ElasticService:
         self, file_hash: str, index: Optional[str] = None, hours: int = 24
     ) -> Optional[Dict[str, Any]]:
         return await self.search(
-            query={
-                "bool": {
-                    "must": [{"multi_match": {"query": file_hash, "fields": ["*"]}}],
-                    "filter": [
-                        {"range": {"@timestamp": {"gte": f"now-{int(hours)}h"}}}
-                    ],
-                }
-            },
+            query=multi_match_query(file_hash, ["*"], hours),
             index=index,
         )
 
@@ -262,29 +248,18 @@ class ElasticService:
         self, username: str, index: Optional[str] = None, hours: int = 24
     ) -> Optional[Dict[str, Any]]:
         return await self.search(
-            query={
-                "bool": {
-                    "must": [
-                        {
-                            "multi_match": {
-                                "query": username,
-                                "fields": [
-                                    "user.name",
-                                    "user.id",
-                                    "winlog.event_data.TargetUserName",
-                                    # Wazuh indexer (wazuh-alerts-4.x-*)
-                                    "data.srcuser",
-                                    "data.dstuser",
-                                    "data.win.eventdata.targetUserName",
-                                ],
-                            }
-                        }
-                    ],
-                    "filter": [
-                        {"range": {"@timestamp": {"gte": f"now-{int(hours)}h"}}}
-                    ],
-                }
-            },
+            query=multi_match_query(
+                username,
+                [
+                    "user.name",
+                    "user.id",
+                    "winlog.event_data.TargetUserName",
+                    "data.srcuser",
+                    "data.dstuser",
+                    "data.win.eventdata.targetUserName",
+                ],
+                hours,
+            ),
             index=index,
         )
 
@@ -292,28 +267,17 @@ class ElasticService:
         self, hostname: str, index: Optional[str] = None, hours: int = 24
     ) -> Optional[Dict[str, Any]]:
         return await self.search(
-            query={
-                "bool": {
-                    "must": [
-                        {
-                            "multi_match": {
-                                "query": hostname,
-                                "fields": [
-                                    "host.name",
-                                    "host.hostname",
-                                    "agent.hostname",
-                                    # Wazuh indexer: its pipeline drops `host`
-                                    "agent.name",
-                                    "data.win.system.computer",
-                                ],
-                            }
-                        }
-                    ],
-                    "filter": [
-                        {"range": {"@timestamp": {"gte": f"now-{int(hours)}h"}}}
-                    ],
-                }
-            },
+            query=multi_match_query(
+                hostname,
+                [
+                    "host.name",
+                    "host.hostname",
+                    "agent.hostname",
+                    "agent.name",
+                    "data.win.system.computer",
+                ],
+                hours,
+            ),
             index=index,
         )
 
