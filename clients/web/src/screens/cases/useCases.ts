@@ -316,8 +316,7 @@ export function useCaseDetail(id: string | null) {
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
-  const ticket = useRef(0) // one per load; a refresh made before it is stale
-  const quiet = useRef(0)
+  const active = useRef<{ id: string; refresh?: AbortController } | null>(null)
 
   const apply = useCallback((data: CaseDetailBody) => {
     setRow(mapApiCase(data))
@@ -333,7 +332,8 @@ export function useCaseDetail(id: string | null) {
 
   useEffect(() => {
     if (!id) return
-    const mine = ++ticket.current
+    const controller = new AbortController()
+    const current: NonNullable<typeof active.current> = { id }
     setPhase('loading')
     setError(null)
     setRow(null)
@@ -345,28 +345,36 @@ export function useCaseDetail(id: string | null) {
     setRecheck(null)
     setReviewersDiffer(false)
     casesApi
-      .getById(id)
+      .getById(id, controller.signal)
       .then((res) => {
-        if (mine !== ticket.current) return
+        if (controller.signal.aborted) return
         apply(res.data as CaseDetailBody)
+        active.current = current
         setPhase('ready')
       })
       .catch((e) => {
-        if (mine !== ticket.current) return
+        if (controller.signal.aborted) return
         setError((e as { message?: string })?.message || 'Failed to load case')
         setPhase('error')
       })
+    return () => {
+      controller.abort()
+      current.refresh?.abort()
+      active.current = null
+    }
   }, [id, reloadKey, apply])
 
   /** Re-read the case in place: the old data stays until the new arrives, and a failed read changes nothing. */
   const refresh = useCallback(() => {
-    if (!id) return
-    const base = ticket.current
-    const mine = ++quiet.current
+    const current = active.current
+    if (!current || current.id !== id) return
+    current.refresh?.abort()
+    const controller = new AbortController()
+    current.refresh = controller
     casesApi
-      .getById(id)
+      .getById(id, controller.signal)
       .then((res) => {
-        if (base === ticket.current && mine === quiet.current) apply(res.data as CaseDetailBody)
+        if (!controller.signal.aborted) apply(res.data as CaseDetailBody)
       })
       .catch(() => undefined)
   }, [id, apply])
