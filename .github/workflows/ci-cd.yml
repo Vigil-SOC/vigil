@@ -598,6 +598,74 @@ jobs:
         if: steps.changed.outputs.run == 'true'
         run: python scripts/check_entity_key_agreement.py
 
+  # The subject rule (what a start may name as a hypothesis subject, epic #6271) has
+  # a copy in Python, one in the hunt harness and one in the console's run form; this
+  # runs all three and fails when they disagree. Always reports and decides from the
+  # changed files, as the job above does.
+  check-subject-agreement:
+    name: Subject Agreement
+    if: github.repository == 'Vigil-SOC/vigil'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Did a file the check reads change?
+        id: changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -z "$PR" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Both sides of a rename count as changed.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
+            --jq '.[] | .filename, (.previous_filename // empty)' > changed.txt
+          if grep -qxE -f - changed.txt <<'PATHS'; then
+          core/workflows/hypothesis_subjects\.py
+          core/memory/(entity_keys|recall_contract)\.py
+          core/storage/defang\.py
+          services/agent/plugins/hunt/(entities|config|types)\.ts
+          clients/web/src/screens/workflows/subjects\.ts
+          clients/web/src/shared/sharedFacts\.generated\.ts
+          scripts/check_subject_agreement\.py
+          scripts/subject_agreement_driver\.mts
+          infra/docker/Dockerfile\.agent
+          \.python-version
+          PATHS
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No file the subject check reads changed; skipping it."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Python
+        if: steps.changed.outputs.run == 'true'
+        uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+
+      - name: Set up Node.js
+        if: steps.changed.outputs.run == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: services/agent/package-lock.json
+
+      - name: Install agent dependencies
+        if: steps.changed.outputs.run == 'true'
+        working-directory: services/agent
+        run: npm ci
+
+      - name: Python, the harness and the console accept the same subjects
+        if: steps.changed.outputs.run == 'true'
+        run: python scripts/check_subject_agreement.py
+
   # The eval's read_case_shell (TypeScript) is a copy of production's (Python); this
   # runs both on the same calls and fails when they fail in another kind or answer
   # with another row (#6278). Always reports and decides from the changed files, as

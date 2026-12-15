@@ -42,6 +42,7 @@ from core.auth.permissions import RUN_CONTENT_GATES, permission_gate
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.storage.models import User
 from core.workflows.enablement import disabled_message, is_enabled
+from core.workflows.hypothesis_subjects import SubjectsRefused
 from core.workflows.redecision_hold import NOT_STARTED_HERE, WORKFLOW_ID
 from core.workflows.workflow_run_service import WorkflowRunService, run_hidden
 
@@ -251,24 +252,32 @@ async def start_run(
             status_code=503, detail="the action could not be recorded"
         ) from exc
 
-    job = build_start_job(
-        run_id=run_id,
-        run_kind=request.run_kind,
-        # The skills an operator added ride the job, not the trail entry.
-        request={**payload, **await asyncio.to_thread(added_request, request.run_kind)},
-        enqueued_by=user.username,
-        principal=tool_principal.mint(
-            user.username,
-            person_id=person_id,
-            agent_id=actor,
+    try:
+        job = build_start_job(
             run_id=run_id,
+            run_kind=request.run_kind,
+            # The skills an operator added ride the job, not the trail entry.
+            request={
+                **payload,
+                **await asyncio.to_thread(added_request, request.run_kind),
+            },
+            enqueued_by=user.username,
+            principal=tool_principal.mint(
+                user.username,
+                person_id=person_id,
+                agent_id=actor,
+                run_id=run_id,
+                origin="person",
+                ttl=tool_principal.RUN_TTL,
+                sid=sid,
+            ),
+            actor=actor,
             origin="person",
-            ttl=tool_principal.RUN_TTL,
-            sid=sid,
-        ),
-        actor=actor,
-        origin="person",
-    )
+        )
+    except SubjectsRefused as exc:  # the row made above must not stay running
+        WorkflowRunService().finalize_run(run_id, status="failed", error=str(exc))
+        note_terminal(run_id, "failed", "")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
         job_id = await enqueue_run(job)
     except Exception as exc:  # the queue is the only thing this endpoint can fail on

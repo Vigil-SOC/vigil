@@ -34,7 +34,7 @@ import { explanationColor, explanationWord } from '../cases/caseFold'
 import { HypothesisWord, KeepGoing, OpenCheckpoint, bearings, liveGap, provenanceTag, type Bearing } from './huntParts'
 import { pickId } from './runTarget'
 import { withoutHeader } from '../../shared/reportMarkdown'
-import { ENTITY_TYPES, isEntityType } from '../../shared/sharedFacts.generated'
+import { subjectRefusal } from './subjects'
 import {
   IN_FLIGHT, callLine, errMsg, fmtDuration, investigationOf, runStatusColor, useInvestigateReplay, useRunDetail, verdictOf,
   type HuntCheckpoint, type HuntEvidence, type HuntGap, type HuntHandoff, type HuntMove,
@@ -771,16 +771,14 @@ function looksUnfinished(line: string): boolean {
 }
 
 /** `type:value`, comma separated — the form the hunt already writes an entity in.
- *  Split on the first colon, because a url value carries its own. */
+ *  The rule is `subjectRefusal`; `bad` is each refused piece with its reason. */
 function parsedSubjects(raw: string): { keys: string[]; bad: string[] } {
   const keys: string[] = []
   const bad: string[] = []
   for (const piece of raw.split(',').map((one) => one.trim()).filter((one) => one !== '')) {
-    const at = piece.indexOf(':')
-    const kind = at < 1 ? '' : piece.slice(0, at).trim().toLowerCase()
-    const value = at < 1 ? '' : piece.slice(at + 1).trim()
-    if (value !== '' && isEntityType(kind)) keys.push(`${kind}:${value}`)
-    else bad.push(piece)
+    const why = subjectRefusal(piece)
+    if (why === undefined) keys.push(piece)
+    else bad.push(`${piece} — ${why}`)
   }
   return { keys, bad }
 }
@@ -837,7 +835,7 @@ function HypothesisPreview({
                 />
                 {bad.length > 0 && (
                   <span className="hyp-preview-bad">
-                    {bad.join(', ')} — each subject is type:value, where type is one of {ENTITY_TYPES.join(', ')}.
+                    {bad.join('; ')}
                   </span>
                 )}
               </span>
@@ -1250,7 +1248,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
     // Refused rather than dropped: a subject that does not reach the run is a
     // verdict nobody can recall later, and silence about it is the worst outcome.
     if (malformed.length > 0) {
-      setError(`Not an entity key: ${malformed.join(', ')}. Each subject is type:value — host:dev-830, ip:45.77.53.176.`)
+      setError(`Fix or remove these subjects before running: ${malformed.join('; ')}.`)
       return
     }
     // The fields invite a title, host or user; the run needs an id. The server takes any

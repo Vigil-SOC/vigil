@@ -1,5 +1,5 @@
 import { DEFAULT_BUDGETS, HUNT_ALLOWANCE, type Budgets, type Entity } from "./types.js";
-import { fromText, key, parseKey } from "./entities.js";
+import { fromText, key, parseSubject } from "./entities.js";
 import { SpecError, type Allowance, type Counts, type RunSpec } from "../../core/spec.js";
 import { checkpointsFrom, DEFAULT_CHECKPOINTS, type Checkpoints } from "./checkpoints.js";
 import type { ZoneScope } from "../../contracts/job.js";
@@ -204,7 +204,7 @@ function validateCeilings(termination: Termination, budgets: Budgets): void {
 // Silently dropping an unparseable key would leave a Verdict about nothing and no
 // trace of why. The caller is told instead: a subject they meant to name is the
 // whole reason the claim can be recalled later.
-function subjectsOf(held: unknown): Record<string, Entity[]> {
+export function subjectsOf(held: unknown): Record<string, Entity[]> {
   if (held === undefined || held === null) return {};
   if (typeof held !== "object" || Array.isArray(held)) {
     throw new SpecError("operator_hypothesis_subjects must map a statement to its subject keys");
@@ -215,8 +215,9 @@ function subjectsOf(held: unknown): Record<string, Entity[]> {
     if (!Array.isArray(keys)) throw new SpecError(`the subjects of "${statement}" are not a list`);
     const subjects: Entity[] = [];
     for (const raw of keys) {
-      const entity = parseKey(String(raw));
-      if (entity === undefined) throw new SpecError(`${String(raw)} is not a type:value entity key`);
+      const parsed = parseSubject(String(raw));
+      if ("refused" in parsed) throw new SpecError(`${String(raw)} is not a usable subject: ${parsed.refused}`);
+      const entity = parsed.entity;
       if (!subjects.some((held) => held.type === entity.type && held.value === entity.value)) subjects.push(entity);
     }
     if (subjects.length > 0) parsed[statement] = subjects;
