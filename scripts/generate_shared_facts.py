@@ -105,9 +105,10 @@ def _py(families: list[dict]) -> str:
     for f in families:
         names = list(f["values"])
         out += [f"# {f['doc']}"] if f["doc"] else []
-        out.append(
-            f"{f['plural']} = ({', '.join(json.dumps(n) for n in names)}{',' if len(names) == 1 else ''})"
-        )
+        # One name per line with a trailing comma: the shape black keeps as written.
+        out.append(f"{f['plural']} = (")
+        out += [f"    {json.dumps(n)}," for n in names]
+        out.append(")")
         if f["props"]:
             out.append(f"{f['const']}_PROPS = {{")
             for n, v in f["values"].items():

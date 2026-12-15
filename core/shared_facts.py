@@ -6,7 +6,14 @@ Do not edit: change the definition and run the script. CI fails when this file i
 from __future__ import annotations
 
 # How a tool call failed. never_ran: the call was refused before the tool ran (denied and invalid_args are not marked: rootcause counts them as ran today, and its reader keeps that). visibility_gap: the estate did not answer, so the failure is a gap and never a defect in the call.
-FAILURE_KINDS = ("invalid_args", "refused", "denied", "timeout", "unavailable", "backend_error")
+FAILURE_KINDS = (
+    "invalid_args",
+    "refused",
+    "denied",
+    "timeout",
+    "unavailable",
+    "backend_error",
+)
 FAILURE_KIND_PROPS = {
     "invalid_args": {"never_ran": False, "visibility_gap": False},
     "refused": {"never_ran": True, "visibility_gap": False},
@@ -22,7 +29,11 @@ def is_failure_kind(value: object) -> bool:
 
 
 # What a tool result was: served (an answer, empty or not), visibility_gap (the estate did not answer: a blind spot) or defect (the call was wrong: never recorded as a gap).
-CALL_CLASSES = ("served", "visibility_gap", "defect")
+CALL_CLASSES = (
+    "served",
+    "visibility_gap",
+    "defect",
+)
 
 
 def is_call_class(value: object) -> bool:
@@ -30,7 +41,14 @@ def is_call_class(value: object) -> bool:
 
 
 # Why the model path stopped a run, beside the outcome and never instead of it. own_reason: core/supervisory/failures.py reports the cause under its own name rather than as a model error.
-STOP_CAUSES = ("rate_limited", "provider_auth_refused", "model_unavailable", "gateway_budget_refused", "output_truncated", "unknown")
+STOP_CAUSES = (
+    "rate_limited",
+    "provider_auth_refused",
+    "model_unavailable",
+    "gateway_budget_refused",
+    "output_truncated",
+    "unknown",
+)
 STOP_CAUSE_PROPS = {
     "rate_limited": {"own_reason": True},
     "provider_auth_refused": {"own_reason": True},
