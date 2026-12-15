@@ -3461,9 +3461,18 @@ def get_supervisory() -> str:
     evidence and whether the caller can apply them, why runs failed, the
     history of applies, undos and dismissals with each follow-up verdict and
     note, and the settings it watches. Read only."""
+    from core.response.config import applied_intent
+    from core.supervisory import fact_binding
     from core.supervisory.page import page
 
-    return _call(page, may_change_models=permission_refusal("platform.write") is None)
+    # An /mcp caller holds a token, and a token never binds a tool: no
+    # facts.<tool> card is applied or undone from here.
+    binding = fact_binding.checker(None, {}, applied_intent(fresh=True), machine=True)
+    return _call(
+        page,
+        may_change_models=permission_refusal("platform.write") is None,
+        binding=binding,
+    )
 
 
 @tool("Use case check", reads=True)

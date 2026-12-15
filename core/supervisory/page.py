@@ -16,11 +16,14 @@ from core.supervisory.feedback import feedback
 from core.supervisory.settings import settings
 
 
-def page(may_change_models: bool) -> dict[str, Any]:
+def page(
+    may_change_models: bool, binding: store.BindingCheck | None = None
+) -> dict[str, Any]:
     """Its status, suggestions, held cards, history and the settings it watches.
 
     ``may_change_models``: the reader holds platform.write, which applying or
-    undoing a model change needs on top of ai_autonomy.write.
+    undoing a model change needs on top of ai_autonomy.write. ``binding``: why
+    the binding save would refuse a ``facts.<tool>`` card for the reader.
     """
     read = feedback()
     # One INTENT.md read for the settings list and every card and undo checked against it.
@@ -31,6 +34,7 @@ def page(may_change_models: bool) -> dict[str, Any]:
         {row["key"]: row for row in watched},
         applied,
         validator(config.orchestrator),
+        binding,
     )
     held_by = medic_hold.open_related()
     return {
