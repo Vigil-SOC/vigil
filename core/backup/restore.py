@@ -1429,13 +1429,10 @@ def _end_restored_sessions(
     and tell the holders of ``sessions.manage`` once; returns (sign-ins ended,
     runs stopped).
 
-    The runs stop through ``sign_in_runs._stop`` (the abort directive, the
-    cancelled row, "stopped: sign-in ended"). This host process may have no
-    workers or Redis, and ``stop_run``'s escalation timer dies with it, so each
-    stopped run also gets its terminal in the ledger now.
+    This host process may have no workers, Redis or orchestrator, so the runs are
+    contained (``sign_in_runs.contain``): each gets its terminal in the ledger now,
+    and its row follows.
     """
-    from core.workflows.run_cancel import force_terminal
-
     try:
         runs = sign_in_runs.in_flight_runs()
         with unit_of_work() as session:
@@ -1447,9 +1444,7 @@ def _end_restored_sessions(
             f"{exc}; API token reminders were not paused after the restore, so "
             "they may count a reminder sent before it"
         ) from exc
-    stopped = sign_in_runs._stop(runs)
-    for run_id in stopped:
-        force_terminal(run_id, sign_in_runs.STOP_REASON)
+    stopped = sign_in_runs.contain(runs, sign_in_runs.STOP_REASON)
     _tell_session_holders(
         created_at, ended, len(stopped), apps_cleared, resets_needed, live_erased
     )

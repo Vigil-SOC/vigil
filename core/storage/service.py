@@ -1099,6 +1099,9 @@ class DatabaseService:
                 )
             if top_ips:
                 for facet, keys in IP_FACET_KEYS.items():
+                    if not summary["total"]:
+                        summary[facet] = {}
+                        continue
                     top, distinct = _top_ips(session, criteria, keys, top_ips)
                     summary[facet] = top
                     if distinct > len(top):

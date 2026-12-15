@@ -17,7 +17,7 @@ import AttackTechniqueFindings from './AttackTechniqueFindings'
 import { SEV_COLOR, TL_MONTHS, type TimelineEvent } from './attackData'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { useToast } from '../../shell/toast'
-import { downloadFindingsCsv, fetchAllFindingsForExport } from './findingsExport'
+import { csvCell, downloadFindingsCsv, fetchAllFindingsForExport } from './findingsExport'
 import {
   isFindingsSeverityFilter,
   loadFindingsViewPreferences,
@@ -731,7 +731,7 @@ function TimelineTab() {
   const dateEnd = calendarDayIso(dateTo, true)
   const validDateRange = !dateFrom || !dateTo || dateFrom <= dateTo
   const hasDateFilter = Boolean(dateFrom || dateTo)
-  const { events: tlEvents, phase: tlPhase, error: tlError, reload: reloadTimeline } = useTimeline(dateStart, dateEnd, validDateRange)
+  const { events: tlEvents, hasMore, phase: tlPhase, error: tlError, reload: reloadTimeline } = useTimeline(dateStart, dateEnd, validDateRange)
   const events = useMemo(() => tlEvents.filter((e) => filter === 'all' || e.kind === 'finding'), [tlEvents, filter])
   const eventCountLabel = `${events.length} event${events.length === 1 ? '' : 's'}`
   const layout = useMemo(() => computeLayout(events, zoom, containerW), [events, zoom, containerW])
@@ -867,7 +867,7 @@ function TimelineTab() {
       ['id', 'severity', 'technique', 'kind', 'timestamp'],
       ...events.map((e) => [e.id, e.sev, e.tech, e.kind, new Date(e.t).toISOString()]),
     ]
-    const csv = rows.map((r) => r.join(',')).join('\n')
+    const csv = rows.map((row) => row.map(csvCell).join(',')).join('\n')
     const blob = new Blob([csv], { type: 'text/csv' })
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
@@ -929,6 +929,11 @@ function TimelineTab() {
         </div>
         <button className="tl-iconbtn" title="Export visible events (CSV)" onClick={exportCsv}><Icon name="download" /></button>
       </div>
+      {hasMore && (
+        <div className="exclusions-banner" role="status">
+          Timeline shows the latest {tlEvents.length} events. The CSV includes only visible events. Narrow the date range to see earlier activity.
+        </div>
+      )}
       <div className="tl-hint">Drag anywhere to scrub · click a bar to investigate · scroll to pan</div>
       {tlPhase === 'error' && (
         <EmptyState error icon="alert" title="Couldn’t load the timeline" body={tlError} primary={{ label: 'Retry', onClick: () => { resetTimelineState(); reloadTimeline() }, icon: 'refresh' }} />

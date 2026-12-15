@@ -585,15 +585,19 @@ def delete_case(session: Session, case_id: str) -> Optional[List[str]]:
 
 
 def kill_live_case_investigations(
-    session: Session, case_ids: Any = None
+    session: Session, case_ids: Any = None, actor: str = "operator"
 ) -> List[Investigation]:
-    """Fail every live Case-bearing Investigation. Hunts are not selected.
+    """Ask the run of every live Case-bearing Investigation to stop. Hunts are not
+    selected.
 
-    ``status=failed`` drops the row out of the supervision loop, which
-    reconciles only executing and waiting_approval rows, so nothing puts it
-    back. The workdir sidecar the kill endpoint also writes is the caller's:
-    ``core`` cannot import the daemon that owns it.
+    The run stops itself (its report included) or is ended for it, and the row
+    finishes when that ending is delivered: nothing here waits for it or writes the
+    row first. A row whose run has no record to follow is failed here, as nothing
+    else would. A run that had already ended is not counted as killed.
     """
+    from core.agents.projections import run_id_for
+    from core.workflows.run_cancel import stop_run
+
     query = session.query(Investigation).filter(
         Investigation.case_id.isnot(None),
         Investigation.status.in_(LIVE_INVESTIGATION_STATUSES),
@@ -602,18 +606,22 @@ def kill_live_case_investigations(
         query = query.filter(Investigation.case_id.in_(case_ids))
     killed: List[Investigation] = []
     for inv in query.all():
-        # In the caller's transaction (a purge deletes the cases in it). A row
-        # that finished since the read is refused, and is not counted as killed.
-        write = write_investigation_status(
-            inv.investigation_id,
-            "failed",
-            LIVE_INVESTIGATION_STATUSES,
-            notes=RESET_KILL_REASON,
-            record_error=False,
-            session=session,
-        )
-        if write.landed:
-            killed.append(inv)
+        stopped = stop_run(run_id_for(inv.investigation_id), RESET_KILL_REASON, actor)
+        if stopped["already_ended"]:
+            continue
+        if not stopped["recorded"]:
+            # In the caller's transaction (a purge deletes the cases in it).
+            write = write_investigation_status(
+                inv.investigation_id,
+                "failed",
+                LIVE_INVESTIGATION_STATUSES,
+                notes=RESET_KILL_REASON,
+                record_error=False,
+                session=session,
+            )
+            if not write.landed:
+                continue
+        killed.append(inv)
     session.flush()
     return killed
 
@@ -632,7 +640,7 @@ def _clear_replayed_cases(session: Session, ids: set[str]) -> None:
             row.false_close = closes
 
 
-def purge_all_cases(session: Session) -> PurgeResult:
+def purge_all_cases(session: Session, actor: str = "operator") -> PurgeResult:
     """Delete every case the caller may read and its derived records, killing
     live runs first.
 
@@ -648,7 +656,8 @@ def purge_all_cases(session: Session) -> PurgeResult:
     ids = [row[0] for row in session.execute(select(Case.case_id).where(readable))]
     kept = session.query(Case).filter(~readable).count()
     killed = [
-        inv.investigation_id for inv in kill_live_case_investigations(session, ids)
+        inv.investigation_id
+        for inv in kill_live_case_investigations(session, ids, actor)
     ]
 
     for model in _CASE_OWNED_MODELS:

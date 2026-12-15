@@ -44,9 +44,13 @@ export interface TurnConfig {
   // Asked once when the model stops calling tools with turns left: what the plugin
   // says is still open, as the next call's tail, or null when nothing is.
   unsettled?: () => Promise<string | null>;
-  // The run's record as it stands, read before every tool-loop call and put in the
-  // tail; "" for a run that keeps no kernel record.
-  board?: () => Promise<string>;
+  // The one record reader: the run's record as it stands, read before every call the brief is
+  // rendered for (core/brief.ts). Absent for a run that keeps no kernel record.
+  record?: () => Promise<string>;
+  // "turns": the brief is the turns line alone (a conversation, a compose phase). Absent adds the run's limits.
+  brief?: "turns";
+  // The turn cap is this step's own, not the run's: a subturn or a child run.
+  own_cap?: true;
   // Experimental (core/guards.ts): estate results go to a guarded reader,
   // and the model sees its findings; handles in arguments are filled at dispatch.
   guards?: {

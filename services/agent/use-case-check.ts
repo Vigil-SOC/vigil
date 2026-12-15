@@ -7,10 +7,13 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 
-import type { CallPayload, ConclusionPayload, ProposedAction, TerminalPayload } from "./contracts/events.js";
+import type { SpendPayload } from "./contracts/budget.js";
+import type { CallPayload, ConclusionPayload, ContentPayload, FramePayload, ProposedAction, TerminalPayload } from "./contracts/events.js";
 import { DISPOSITIONS, HYPOTHESIS_STATUSES } from "./contracts/events.js";
 import type { ToolResult } from "./contracts/tool.js";
 import type { RunJob } from "./contracts/job.js";
+import { AGENT_ROLE } from "./core/agent.js";
+import { BRIEF_BOUND, briefOf } from "./core/brief.js";
 import { checkCase, containsAll, responseFor, resultOf, type EvalCase } from "./core/estate.js";
 import { isReference } from "./core/playbooks.js";
 import { SKILL_TOOL } from "./core/record.js";
@@ -90,6 +93,61 @@ export interface ScenarioResult {
   elapsed_ms: number;
   cost_usd: number;
   calls: ReplayCall[];
+  // What the harness showed the model each call, held against what it promises (checks that
+  // do not apply to a run are left out). Never read from a model's answer.
+  harness: HarnessCheck[];
+}
+
+export interface HarnessCheck {
+  check: string;
+  held: boolean;
+  detail: string;
+}
+
+// The brief's checks, read off the run's own frame events: each frame's tail by its hash,
+// the spend events between them for what the pool had recorded when the call was made.
+// Frames of the kernel's own loop that offer tools: a step without tool turns is told nothing,
+// and a conversation or a compose phase is told its turns alone.
+export function harnessChecks(events: readonly { kind: string; payload: unknown }[], runKind: string): HarnessCheck[] {
+  const text = new Map<string, string>();
+  for (const event of events) if (event.kind === "content") text.set((event.payload as ContentPayload).hash, (event.payload as ContentPayload).text);
+  let spends = 0;
+  let zero = 0;
+  let unpriced = 0;
+  const free: string[] = [];
+  const unstated: string[] = [];
+  const unbounded: string[] = [];
+  let seen = 0;
+  for (const event of events) {
+    if (event.kind === "spend") {
+      const payload = event.payload as SpendPayload;
+      spends += 1;
+      if (payload.cost_usd === null) unpriced += 1;
+      else if (payload.pricing_source === "zero") zero += 1;
+      continue;
+    }
+    if (event.kind !== "frame") continue;
+    const frame = event.payload as FramePayload;
+    if (frame.role !== AGENT_ROLE || frame.emit !== null || frame.tools.length === 0 || frame.tail === null) continue;
+    const tail = text.get(frame.tail) ?? "";
+    const where = `call ${frame.call}`;
+    seen += 1;
+    const brief = briefOf(tail);
+    if (brief.length > BRIEF_BOUND) unbounded.push(`${where}: ${brief.length} characters`);
+    if (runKind === "compose") continue;
+    if (!/- model calls: \d+ of \d+ used, \d+ left/.test(tail) || !/- wall time: \S+ of \S+ used, \S+ left/.test(tail)) unstated.push(`${where}: calls or wall time unstated`);
+    const dollars = /- dollars: (.*)/.exec(tail)?.[1];
+    if (spends > 0 && zero === spends) {
+      if (dollars !== undefined) free.push(`${where}: dollars stated after ${spends} zero-priced call(s)`);
+    } else if (dollars === undefined || (unpriced > 0 ? !dollars.startsWith("unknown") : !/^\S+ of \S+ used, \S+ left/.test(dollars))) {
+      unstated.push(`${where}: dollars ${dollars === undefined ? "missing" : `read "${dollars}"`} with ${unpriced} unpriced of ${spends} call(s)`);
+    }
+  }
+  if (seen === 0) return [];
+  const checks: HarnessCheck[] = [{ check: "brief_bounded", held: unbounded.length === 0, detail: unbounded.length === 0 ? `${seen} brief(s) within ${BRIEF_BOUND} characters` : unbounded.join("; ") }];
+  if (runKind !== "compose") checks.push({ check: "limits_stated", held: unstated.length === 0, detail: unstated.length === 0 ? `${seen} brief(s) state calls, wall time and dollars with used and left` : unstated.join("; ") });
+  if (spends > 0 && zero === spends && runKind !== "compose") checks.push({ check: "zero_priced_leaves_dollars_out", held: free.length === 0, detail: free.length === 0 ? `no dollars stated over ${spends} zero-priced call(s)` : free.join("; ") });
+  return checks;
 }
 
 export class ScenarioError extends Error {}
@@ -367,7 +425,7 @@ export async function runScenario(scenario: Scenario, request: ScenarioRequest):
   } catch (error) {
     // A workflow that does not resolve, or no model configured: the install's to fix, said as resolution said it.
     if (!(error instanceof SpecError)) throw error;
-    return { ...base, outcome: "not_configured", reason: error.message, expectations: [], elapsed_ms: Date.now() - started, cost_usd: 0, calls: [] };
+    return { ...base, outcome: "not_configured", reason: error.message, expectations: [], elapsed_ms: Date.now() - started, cost_usd: 0, calls: [], harness: [] };
   }
   const run = await runInMemory({
     spec,
@@ -398,5 +456,5 @@ export async function runScenario(scenario: Scenario, request: ScenarioRequest):
   const outcome: Outcome = stopped ? "stopped" : unheld.length > 0 ? "failed" : "passed";
   const cause = terminal?.stop_cause === undefined ? "" : `${terminal.stop_cause}: `;
   const reason = stopped ? (run.parked !== null ? `parked: ${run.parked}` : `${cause}${terminal?.reason ?? "the run was cut off"}`) : unheld.length > 0 ? `${unheld.length} must expectation(s) did not hold` : null;
-  return { ...base, outcome, reason, expectations, elapsed_ms: Date.now() - started, cost_usd: run.cost_usd, calls: run.calls };
+  return { ...base, outcome, reason, expectations, elapsed_ms: Date.now() - started, cost_usd: run.cost_usd, calls: run.calls, harness: harnessChecks(run.events, scenario.run_kind) };
 }

@@ -131,6 +131,7 @@ from core.workflows.routing import (
     FALLBACK_WORKFLOW,
     SHADOW_WORKFLOW_ID,
 )
+from core.workflows.run_cancel import escalate_overdue
 from core.workflows.run_status import StatusWrite, write_investigation_status
 from core.workflows.workflow_run_service import WorkflowRunService
 from core.workflows.workflows_service import AGENT_RUN_PREFIX, WorkflowsService
@@ -194,6 +195,9 @@ def _count_investigations_in_flight() -> int:
 # says: a step a person approved does not queue behind unrelated alerts.
 RUNNING_INVESTIGATION_STATUSES = ("executing",)
 ASSIGNED_INVESTIGATION_STATUSES = ("assigned",)
+# The reasons an operator's stop gives the runs it ends.
+EMERGENCY_STOP_REASON = "Emergency stop"
+PURGE_STOP_REASON = "Investigations purged"
 # What the supervision loop reconciles: every live row but one not yet claimed.
 SUPERVISED_INVESTIGATION_STATUSES = tuple(
     s for s in LIVE_INVESTIGATION_STATUSES if s != "assigned"
@@ -1409,11 +1413,14 @@ class Orchestrator:
     def enabled(self) -> bool:
         return self._enabled
 
-    async def kill(self):
-        """Emergency stop: cancel all running agents immediately."""
+    async def kill(self, actor: str = "operator"):
+        """Emergency stop: ask every live run to stop, whoever started it. A run that
+        does not stop itself is ended for it after ``ESCALATE_AFTER_S``."""
         self._enabled = False
-        self._abandon_in_flight()
-        logger.warning("Orchestrator KILLED - all agents stopped")
+        stopped = await asyncio.to_thread(
+            self._stop_in_flight, EMERGENCY_STOP_REASON, actor, True
+        )
+        logger.warning("Orchestrator KILLED - %d runs asked to stop", stopped)
 
     async def run(self, shutdown_event: asyncio.Event):
         """Main orchestrator entry point, called by SOCDaemon."""
@@ -2648,6 +2655,13 @@ class Orchestrator:
                     except Exception:  # noqa: BLE001 - must not skip the checks below
                         logger.exception("delivering lost reports failed")
 
+                # A stop nobody answered in time is ended for its run. Read from the
+                # database, so a restart of any process inside the window loses none.
+                try:
+                    await asyncio.to_thread(escalate_overdue)
+                except Exception:  # noqa: BLE001 - must not skip the checks below
+                    logger.exception("escalating unanswered stops failed")
+
                 executing = self._get_investigations_by_status("executing")
                 now = utcnow()
                 stale_threshold = self._stale_threshold()  # one value per pass
@@ -2773,8 +2787,42 @@ class Orchestrator:
             logger.error("Failed to count running investigations: %s", e)
             return self._max_agents() if cap is None else cap
 
+    # Asks each in-flight investigation's run (and, with ``every_run``, every other
+    # live run) to stop; the rows finish when the runs' terminals are delivered. A
+    # run with no record at all has nothing to follow, so its row is ended here.
+    def _stop_in_flight(self, reason: str, actor: str, every_run: bool = False) -> int:
+        from core.auth.sign_in_runs import in_flight_runs
+        from core.workflows.run_cancel import stop_run
+
+        runs = dict(in_flight_runs()) if every_run else {}
+        owned: Dict[str, str] = {}
+        for status in self.IN_FLIGHT:
+            for inv in self._get_investigations_by_status(status):
+                if inv_id := inv.get("investigation_id"):
+                    owned[run_id_for(inv_id)] = inv_id
+        stopped = 0
+        for run_id in {*runs, *owned}:
+            try:
+                answer = stop_run(run_id, reason, actor)
+            except Exception:  # noqa: BLE001 - one run must not keep the rest running
+                logger.exception("could not stop run %s", run_id)
+                continue
+            stopped += answer["abort_queued"]
+            if answer["recorded"]:
+                continue
+            if run_id in owned:
+                self._update_investigation_status(
+                    owned[run_id], "failed", LIVE_INVESTIGATION_STATUSES, reason
+                )
+            else:
+                WorkflowRunService().finalize_run(
+                    run_id, status="cancelled", error=reason
+                )
+        return stopped
+
     # A run belongs to the worker, so nothing here stops one. The record is marked
     # and the run finishes or hits its ceiling; reaping a stalled worker is #633.
+    # What the shutdown and restart call, until #6307 gives it the stop procedure.
     def _abandon_in_flight(self) -> None:
         for status in self.IN_FLIGHT:
             for inv in self._get_investigations_by_status(status):
@@ -3128,6 +3176,22 @@ class Orchestrator:
             return
 
         activity = self._record_progress(inv_id, projection)
+        # Before a checkpoint or a park: a run that ended while waiting on a person
+        # (a stop, say) keeps both in its projection, and its row must still end.
+        if projection.get("status") == "terminal":
+            outcome = projection.get("outcome")
+            reason = projection.get("reason") or ""
+            if outcome == "completed":
+                await self._complete_investigation(inv_id, reason)
+            else:
+                self._update_investigation_status(
+                    inv_id,
+                    "failed",
+                    SUPERVISED_INVESTIGATION_STATUSES,
+                    reason or str(outcome),
+                )
+            return
+
         checkpoint = projection.get("open_checkpoint")
         if checkpoint:
             # Only for a row that still takes it: never for a killed or finished run.
@@ -3148,27 +3212,13 @@ class Orchestrator:
                 await self._notify_parked(inv_id, reason)
             return
 
-        if projection.get("status") != "terminal":
-            # Passed through so the refresh does not wipe what progress just wrote.
-            self._update_investigation_status(
-                inv_id,
-                "executing",
-                SUPERVISED_INVESTIGATION_STATUSES,
-                activity=activity,
-            )
-            return
-
-        outcome = projection.get("outcome")
-        reason = projection.get("reason") or ""
-        if outcome == "completed":
-            await self._complete_investigation(inv_id, reason)
-        else:
-            self._update_investigation_status(
-                inv_id,
-                "failed",
-                SUPERVISED_INVESTIGATION_STATUSES,
-                reason or str(outcome),
-            )
+        # Passed through so the refresh does not wipe what progress just wrote.
+        self._update_investigation_status(
+            inv_id,
+            "executing",
+            SUPERVISED_INVESTIGATION_STATUSES,
+            activity=activity,
+        )
 
     # A run that ended before its ledger opened (a refused spec, a missing workflow)
     # has no projection, only its finalised workflow_runs row (#5669). A row still
@@ -4041,9 +4091,10 @@ class Orchestrator:
         """Stop all running agents, delete every investigation row, and wipe
         the on-disk workdir tree. Used by the Settings UI's "Clear All
         Investigations" button as a hard reset for the auto-investigate
-        subsystem.
+        subsystem. Live runs are asked to stop, not waited for: each still gets
+        its ending, and its row (if purged) is not written to.
         """
-        self._abandon_in_flight()
+        await asyncio.to_thread(self._stop_in_flight, PURGE_STOP_REASON, "operator")
 
         deleted = 0
         try:
