@@ -3,6 +3,7 @@ import { InfoTip } from '../../shared/InfoTip'
 import { figureOf, share, type Figure } from './ProductionFigures'
 import { sinceLine, sinceOf } from './PairingSection'
 import { reportStamp } from './stamp'
+import { pct } from './format'
 
 // One Parallel Run's independent investigation agreement on a workflow's Cases.
 type RunAgreement = { cases: number; counted: number; apart: number; figures: Figure[] } | null
@@ -58,12 +59,6 @@ function text(value: unknown): string | null {
 
 function num(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
-}
-
-function pct(value: number): string {
-  const shown = value * 100
-  const rounded = Math.round(shown)
-  return Math.abs(shown - rounded) < 0.05 ? `${rounded}%` : `${shown.toFixed(1)}%`
 }
 
 function workflowOf(value: unknown): Workflow | null {

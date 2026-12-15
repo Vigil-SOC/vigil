@@ -4,6 +4,7 @@
 import type { BudgetLimits, SpendPayload } from "./budget.js";
 import type { FactsPayload } from "./facts.js";
 import type { RecallPayload } from "./memory.js";
+import type { CallClass, StopCause } from "./sharedFacts.generated.js";
 
 // Adding a kind is never a migration: kind is text in the table and validated here
 // against a closed union. Changing an existing kind's payload bumps this.
@@ -65,9 +66,8 @@ export const RUN_OUTCOMES = ["completed", "failed", "aborted", "budget_exhausted
 export type RunOutcome = (typeof RUN_OUTCOMES)[number];
 
 // Why the model path stopped a run, beside the outcome and never instead of it. Named once,
-// where the call failed. Restated in the console's stopCause.ts, which must match.
-export const STOP_CAUSES = ["rate_limited", "provider_auth_refused", "model_unavailable", "gateway_budget_refused", "output_truncated", "unknown"] as const;
-export type StopCause = (typeof STOP_CAUSES)[number];
+// where the call failed. The set is generated from contracts/facts.json.
+export { STOP_CAUSES, type StopCause } from "./sharedFacts.generated.js";
 
 // seq 0. Carries the resolved spec so resume needs no configuration file and
 // editing an arch mid-run cannot change a run already in flight.
@@ -261,10 +261,8 @@ export interface ProposedAction {
   reason: string;
 }
 
-// What a tool result was: served (an answer, empty or not), visibility_gap (the estate did
-// not answer: a blind spot) or defect (the call was wrong: never recorded as a gap).
-export const CALL_CLASSES = ["served", "visibility_gap", "defect"] as const;
-export type CallClass = (typeof CALL_CLASSES)[number];
+// What a tool result was: served, visibility_gap or defect. Generated from contracts/facts.json.
+export { CALL_CLASSES, type CallClass } from "./sharedFacts.generated.js";
 
 // One tool call, journaled the moment its result is in: what a resume rebuilds the
 // transcript from and what a reader cites. ref is the id the model was shown.

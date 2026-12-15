@@ -24,7 +24,7 @@ from core.response.config import applied_intent, settle_pending
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
 from core.storage.unit_of_work import unit_of_work
-from core.supervisory import store
+from core.supervisory import store, tool_record
 from core.supervisory.model_change import ModelChangeRefused, change_model
 from core.supervisory.page import (
     first_error,
@@ -39,8 +39,10 @@ from services.api.routers.config import save_orchestrator_config
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
-router.dependencies.append(permission_gate("ai_autonomy.read"))
+# The page and its writes need ai_autonomy.read; the tool record needs only
+# platform.read, as its /mcp tool does. Both mount through ``router`` below.
+_autonomy = APIRouter(dependencies=[permission_gate("ai_autonomy.read")])
+_platform = APIRouter(dependencies=[permission_gate("platform.read")])
 
 ROUTER_META = RouterMeta(
     prefix="/api",
@@ -73,7 +75,7 @@ class HistoryEntryResponse(BaseModel):
 
 
 # Plain def: the read is synchronous, so FastAPI runs it in its threadpool.
-@router.get("/supervisory")
+@_autonomy.get("/supervisory")
 def get_supervisory(current_user: Annotated[User, Depends(get_current_user)]):
     """What Proposed calibrations has to learn from, its suggestions, the
     settings it watches, and why agent runs stopped early. Also the /mcp tool
@@ -85,12 +87,20 @@ def get_supervisory(current_user: Annotated[User, Depends(get_current_user)]):
     return JSONResponse(page(_may_change_models(current_user)))
 
 
+@_platform.get("/supervisory/tool-record")
+def get_tool_record():
+    """Each workflow's tools over the run judge's window: runs that held each,
+    calls, failed calls, cited calls and median time, and the calls of turns
+    1-3 by entity kind. Also the /mcp tool ``get_tool_record``."""
+    return JSONResponse(tool_record.record())
+
+
 def _may_change_models(user: User) -> bool:
     """Whether ``user`` holds platform.write, which a model change needs."""
     return missing_permission(user.user_id, _MODEL_WRITE) is None
 
 
-@router.post(
+@_autonomy.post(
     "/supervisory/suggestions/{suggestion_id}/dismiss",
     dependencies=_WRITE,
     response_model=HistoryEntryResponse,
@@ -121,7 +131,7 @@ def dismiss_suggestion(
         raise HTTPException(status_code=refusal.status, detail=refusal.detail) from None
 
 
-@router.post(
+@_autonomy.post(
     "/supervisory/suggestions/{suggestion_id}/apply",
     dependencies=_WRITE,
     response_model=HistoryEntryResponse,
@@ -148,7 +158,7 @@ def apply_suggestion(
     return HistoryEntryResponse.model_validate(entry)
 
 
-@router.post(
+@_autonomy.post(
     "/supervisory/history/{history_id}/undo",
     dependencies=_WRITE,
     response_model=HistoryEntryResponse,
@@ -269,3 +279,8 @@ def _flag(value: str) -> bool:
         return flag(value)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+router = APIRouter()
+router.include_router(_autonomy)
+router.include_router(_platform)

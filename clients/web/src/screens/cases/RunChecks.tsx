@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { workflowApi } from '../../services/api'
 import { Link } from 'react-router-dom'
+import { CALL_CLASS, FAILURE_KIND, FAILURE_KIND_PROPS, isCallClass, isFailureKind, type FailureKind } from '../../shared/sharedFacts.generated'
 import { integrationsHref, toolShown, type CallRow, type GapSource, type RunFold } from './caseFold'
 import { RunTag } from './RunTag'
 
@@ -96,7 +97,7 @@ export function CallDetail({ runId, callRef, label }: { runId: string; callRef: 
       <div className="call-meta">
         <span className="mono">{call.ref}</span>
         <span>{label}</span>
-        <span className={`call-class ${call.class ?? ''}`}>{call.ok ? call.class === 'visibility_gap' ? 'could not look' : 'answered' : 'failed'}</span>
+        <span className={`call-class ${call.class ?? ''}`}>{call.ok ? call.class === CALL_CLASS.visibility_gap ? 'could not look' : unrecognisedClass(call) ?? 'answered' : 'failed'}</span>
         {typeof call.duration_ms === 'number' && <span>{call.duration_ms < 1000 ? `${call.duration_ms} ms` : `${(call.duration_ms / 1000).toFixed(1)} s`}</span>}
       </div>
       <div className="call-section">
@@ -143,9 +144,17 @@ function latency(ms?: number): string {
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`
 }
 
+/** A class or failure kind a newer agent wrote, shown raw rather than as an answer or a plain refusal. */
+function unrecognisedClass(call: { class?: string | null; failed?: string | null }): string | null {
+  if (call.class && !isCallClass(call.class)) return `unrecognised class: ${call.class}`
+  return call.failed && !isFailureKind(call.failed) ? `unrecognised kind: ${call.failed}` : null
+}
+
 function outcome(call: CallRow): string {
-  if (call.class === 'visibility_gap') return 'could not look'
-  if (call.class === 'defect') return 'refused'
+  const unrecognised = unrecognisedClass(call)
+  if (unrecognised) return unrecognised
+  if (call.class === CALL_CLASS.visibility_gap) return 'could not look'
+  if (call.class === CALL_CLASS.defect) return 'refused'
   if (typeof call.rows === 'number') return `${call.rows.toLocaleString()} ${call.rows === 1 ? 'row' : 'rows'}`
   if (call.failed) return 'failed'
   return `${call.result_length.toLocaleString()} chars`
@@ -222,7 +231,7 @@ export function CheckedList({ runId, calls, focusRef, tag, answer = null }: { ru
                     <span className="mono ref">{call.ref ?? DASH}</span>
                     <span className="tool">{toolShown(call)}</span>
                     <span className="mono query" title={call.query}>{call.query || DASH}</span>
-                    <span className={`num ${call.class === 'served' || (!call.class && !call.failed) ? '' : 'poor'}`}>{outcome(call)}</span>
+                    <span className={`num ${call.class === CALL_CLASS.served || (!call.class && !call.failed) ? '' : 'poor'}${unrecognisedClass(call) ? ' raw' : ''}`}>{outcome(call)}</span>
                     <span className="num">{latency(call.duration_ms)}</span>
                     <span className="chev" aria-hidden="true">{expandable ? (isOpen ? '▾' : '▸') : ''}</span>
                   </button>
@@ -246,12 +255,13 @@ export function CheckedList({ runId, calls, focusRef, tag, answer = null }: { ru
   )
 }
 
-const FAILED_WORD: Record<string, string> = {
-  timeout: 'timed out',
-  unavailable: 'unreachable',
-  backend_error: 'errored',
-  visibility_gap: 'could not answer',
+// What a gap kind is called; a kind added to the definition as a gap shows as the generic one until named here.
+const GAP_WORD: Partial<Record<FailureKind, string>> = {
+  [FAILURE_KIND.timeout]: 'timed out',
+  [FAILURE_KIND.unavailable]: 'unreachable',
+  [FAILURE_KIND.backend_error]: 'errored',
 }
+const GAP_GENERIC = 'could not answer'
 
 // The words a hunt files a failed call under: the call row already says it, and better.
 const GENERIC_GAP = 'a query the hunt wanted could not be run' // compared case-blind: older runs wrote it lower-case
@@ -276,8 +286,16 @@ export function blindSpotsOf(fold: RunFold | null): { groups: GapGroup[]; unconn
   if (!fold) return { groups: [], unconnected: [] }
   const groups = new Map<string, GapGroup>()
   for (const call of fold.calls) {
-    if (call.class !== 'visibility_gap' && !(call.failed && FAILED_WORD[call.failed])) continue
-    const why = FAILED_WORD[call.failed ?? ''] ?? FAILED_WORD.visibility_gap
+    // A kind or class this build does not know is a possible gap, shown with its raw value, never dropped.
+    const unknownClass = !!call.class && !isCallClass(call.class)
+    const unknownKind = !!call.failed && !isFailureKind(call.failed)
+    const gapKind = !!call.failed && isFailureKind(call.failed) && FAILURE_KIND_PROPS[call.failed].visibility_gap
+    if (call.class !== CALL_CLASS.visibility_gap && !unknownClass && !unknownKind && !gapKind) continue
+    const why = unknownKind
+      ? `failed with an unrecognised kind: ${call.failed}`
+      : unknownClass && !gapKind
+        ? `has an unrecognised class: ${call.class}`
+        : (isFailureKind(call.failed) && GAP_WORD[call.failed]) || GAP_GENERIC
     const source = toolShown(call)
     const key = `${source}|${why}`
     const group = groups.get(key) ?? { key, source, why, calls: [], note: null }
@@ -303,7 +321,7 @@ export function blindSpotsOf(fold: RunFold | null): { groups: GapGroup[]; unconn
   // The run's own account of what it could not reach, kept once, on the source it lost most to.
   const note = [...new Set(notes)].join(' ')
   if (list[0] && note) list[0].note = note
-  if (list.length === 0 && note) list.push({ key: 'note', source: 'Telemetry', why: 'could not answer', calls: [], note })
+  if (list.length === 0 && note) list.push({ key: 'note', source: 'Telemetry', why: GAP_GENERIC, calls: [], note })
   return { groups: list, unconnected }
 }
 

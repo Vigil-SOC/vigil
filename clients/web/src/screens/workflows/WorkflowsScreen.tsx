@@ -24,7 +24,7 @@ import { useAuth } from '../../contexts/AuthContext'
 import { ReaderPicker, useReaderNames } from '../cases/RestrictCase'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { Cost, fmtOver } from '../../shared/cost'
-import { STOP_CAUSES, stopCauseOf } from '../../shared/stopCause'
+import { stopCauseOf } from '../../shared/stopCause'
 import { StopLine } from '../../shared/StopLine'
 import { COMMANDS, LIVE_COMMANDS, useAgentCommands, type LiveCommand } from '../../shell/commandBarModel'
 import { WatchRun } from './WatchRun'
@@ -1435,7 +1435,7 @@ const OUTCOME_BADGE: Record<string, string> = {
 
 function OutcomeBadge({ outcome, reason, cause }: { outcome?: string | null; reason?: string | null; cause?: string | null }) {
   const named = stopCauseOf(cause)
-  const label = named ? STOP_CAUSES[named].badge : outcome ? OUTCOME_BADGE[outcome] : undefined
+  const label = named ? named.badge : outcome ? OUTCOME_BADGE[outcome] : undefined
   if (!label) return null
   return (
     <span className="status ml-2" style={{ background: 'transparent', color: 'var(--tx-2)', border: '1px solid var(--line)' }} title={reason || undefined}>{label}</span>

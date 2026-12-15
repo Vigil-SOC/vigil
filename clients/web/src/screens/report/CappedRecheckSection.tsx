@@ -4,6 +4,7 @@ import type { Schema } from '../../services/apiTypes'
 import { useAuth } from '../../contexts/AuthContext'
 import { errorText } from '../../shared/errorText'
 import { spanText } from '../../shared/duration'
+import { pct } from './format'
 
 // Day 1 and Proof records both carry these four fields.
 type Report = Pick<Schema<'Day1Report'>, 'id' | 'modules' | 'withheld' | 'history_capped_recheck'>
@@ -15,12 +16,6 @@ type GroupName = Group['group']
 type Cost = Schema<'CappedCost'>
 type Ticket = Schema<'CappedTicket'>
 type Projection = Schema<'Projection'>
-
-function pct(value: number): string {
-  const shown = value * 100
-  const rounded = Math.round(shown)
-  return Math.abs(shown - rounded) < 0.05 ? `${rounded}%` : `${shown.toFixed(1)}%`
-}
 
 function money(value: number): string {
   return `$${value.toFixed(2)}`

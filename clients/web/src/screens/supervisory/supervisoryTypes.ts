@@ -143,3 +143,42 @@ export interface SupervisoryRead {
   settings: CurrentSetting[] | null
   learns_from: { days: number; items: LearnsFrom[] }
 }
+
+/** One tool of a workflow in the tool record (GET /supervisory/tool-record). */
+export interface ToolRow {
+  /** a compose run's phase id; null for every other kind */
+  phase: string | null
+  tool: string
+  /** the capability its binding answers, else the tool itself */
+  need: string
+  /** runs whose own frames offered it */
+  held: number
+  calls: number
+  failed: number
+  /** served calls the review cited; null for a kind that writes no review.cited */
+  cited: number | null
+  median_ms: number | null
+}
+
+/** Calls of turns 1–early_turns by tool and opening entity kind (null: no kind). */
+export interface EarlyLookup {
+  tool: string
+  entity_kind: string | null
+  calls: number
+  runs: number
+}
+
+export interface WorkflowTools {
+  workflow_id: string
+  name: string
+  kind: string
+  runs: number
+  tools: ToolRow[]
+  early: EarlyLookup[]
+}
+
+export interface ToolRecord {
+  days: number
+  early_turns: number
+  workflows: WorkflowTools[]
+}

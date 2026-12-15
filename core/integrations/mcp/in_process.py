@@ -47,8 +47,9 @@ _cached_tools: Optional[List[Dict[str, Any]]] = None
 # agents read rules and coverage through search_detections and analyze_coverage,
 # gaps through identify_gaps and what to emulate next through emulate_next.
 # The Day 1, Production Start and Proof Reports, the use case check and the
-# model comparison read, the model record and the Supervisory model page are for
-# outside callers (#5046, #6038, #6050, #6059, #6060, #6061), and so is importing
+# model comparison read, the model record, the tool record and the Supervisory
+# model page are for outside callers (#5046, #6038, #6050, #6059, #6060, #6061,
+# #6225), and so is importing
 # rule libraries (#5116). Approving a held repo rule is a person's statement about
 # data Vigil cannot see (#5118).
 _MCP_ONLY = frozenset(
@@ -68,6 +69,7 @@ _MCP_ONLY = frozenset(
         "get_proof_report",
         "compare_model_results",
         "get_model_record",
+        "get_tool_record",
         "get_supervisory",
         "start_day1_report",
         "get_use_case_check",

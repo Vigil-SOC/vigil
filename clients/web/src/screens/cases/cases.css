@@ -1982,6 +1982,8 @@
 .case-page .checked-call .query { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .case-page .checked-call .num { font-family: var(--font-mono); font-size: 12px; text-align: right; white-space: nowrap; }
 .case-page .checked-call .num.poor { color: var(--sev-high); }
+/* a class or kind this build does not know, shown raw: wraps in the column rather than running over the chevron */
+.case-page .checked-call .num.raw { white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
 .case-page .checked-call .chev { color: var(--tx3); }
 /* the card's own width, so the case drawer (outside .main) narrows it too */
 @container (max-width: 720px) {

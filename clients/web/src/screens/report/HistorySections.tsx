@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom'
 import type { Schema } from '../../services/apiTypes'
 import { CappedRecheckSection } from './CappedRecheckSection'
 import { reportStamp } from './stamp'
+import { kindWord, pct } from './format'
 
 type Before = Schema<'HistoryBefore'>
 type Recheck = Schema<'HistoryRecheck'>
@@ -17,7 +18,6 @@ type WindowRow = Schema<'HistoryWindow'>
 type RecheckEntry = Schema<'HistoryRecheckEntry'>
 type TuningEntry = Schema<'HistoryTuningEntry'>
 type Report = Schema<'Day1Report'>
-type Kind = Figure['kind']
 type Group = TuningEntry['group']
 
 const REASON: Record<string, string> = {
@@ -26,19 +26,6 @@ const REASON: Record<string, string> = {
   thin_notes: 'Thin notes',
   later_true_positive: 'Same host, user or IP on a later true positive',
   undetermined: 'Closed undetermined',
-}
-
-function kindWord(kind: Kind): string {
-  switch (kind) {
-    case 'measured':
-      return 'Measured'
-    case 'estimated':
-      return 'Estimated'
-    default: {
-      const never: never = kind
-      return never
-    }
-  }
 }
 
 function groupWord(group: Group): string {
@@ -54,12 +41,6 @@ function groupWord(group: Group): string {
       return never
     }
   }
-}
-
-function pct(value: number): string {
-  const shown = value * 100
-  const rounded = Math.round(shown)
-  return Math.abs(shown - rounded) < 0.05 ? `${rounded}%` : `${shown.toFixed(1)}%`
 }
 
 function share(figure: Figure): string {

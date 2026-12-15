@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { FAILURE_KIND_PROPS } from "../contracts/sharedFacts.generated.js";
 import type { ToolFailure, ToolResult } from "../contracts/tool.js";
 
 // Tool output reaches a model inside a delimited block so it cannot read as
@@ -149,7 +150,7 @@ export interface Wrapped {
 // timeout, unavailable and a backend error are gaps: the estate did not answer. refused
 // and invalid_args are defects in the call and are never recorded as gaps.
 export function isVisibilityGap(failure: ToolFailure): boolean {
-  return failure.kind === "timeout" || failure.kind === "unavailable" || failure.kind === "backend_error";
+  return FAILURE_KIND_PROPS[failure.kind].visibility_gap;
 }
 
 // The one place a ToolResult becomes text a model reads. Rows serialise here and

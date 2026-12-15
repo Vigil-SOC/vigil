@@ -1,7 +1,7 @@
 // What the case page reads off GET /workflows/runs/{id}. Hunt-like runs arrive
 // under `hunt`; every other kind arrives under `projection`.
 import { sourceBadge } from '../../config/sourceBadges'
-import { STOP_CAUSES, stopCauseOf, type StopCause } from '../../shared/stopCause'
+import { stopCauseOf, type StopRead } from '../../shared/stopCause'
 import type { Phase } from './useCases'
 import { headingsToH3, withoutHeader } from '../../shared/reportMarkdown'
 
@@ -184,7 +184,7 @@ export interface RunMeta {
   reason: string
   /** The hunt's own status (`parked`, ...); empty for a run that is not a hunt. */
   huntStatus: string
-  stopCause: StopCause | null
+  stopCause: StopRead | null
   /** The run's own name, for its moves that name no worker: the workflow's, else its kind's. */
   agent: string
 }
@@ -988,7 +988,7 @@ export interface StoppedRun {
   /** A hunt parked at one of its own limits (turns, time or budget), not on a question: Keep going lifts it. */
   atLimit: boolean
   /** A model call is why it stopped: the line is the table's sentence, and the table holds the next step. */
-  cause: StopCause | null
+  cause: StopRead | null
 }
 
 const ENDED = ['failed', 'cancelled', 'canceled']
@@ -1004,7 +1004,7 @@ export function stoppedRun(fold: RunFold | null, row: RunMeta | null = null): St
   const raw = stopped ? error || said || (fold ? '' : reason) : said || reason
   const first = raw.split(' | ')[0].trim()
   const line = cause
-    ? STOP_CAUSES[cause].sentence
+    ? cause.sentence
     : first
       ? `${first.charAt(0).toUpperCase()}${first.slice(1)}${/[.!?]$/.test(first) ? '' : '.'}`
       : stopped ? 'The run ended without concluding and did not say why.' : 'The run is paused and did not say why.'
@@ -1021,7 +1021,7 @@ export interface EndedRun {
   reason: string
   question: OpenQuestionRow | null
   /** A model call is why it ended here (a gateway budget refusal keeps its report): said beside the line. */
-  cause: StopCause | null
+  cause: StopRead | null
 }
 
 // The termination predicate's refusal names the question it would not conclude past.
@@ -1033,14 +1033,14 @@ export function endedRun(fold: RunFold | null, row: RunMeta | null = null): Ende
   if (!fold) {
     // A run whose row says it completed, with no ledger to report from: ended, and nothing more to say.
     if (row?.status !== 'completed') return null
-    const said = row.stopCause ? STOP_CAUSES[row.stopCause].sentence : null
+    const said = row.stopCause ? row.stopCause.sentence : null
     return { line: 'The run recorded nothing.', reason: said ?? 'run concluded', question: null, cause: row.stopCause }
   }
   if (ENDED.includes(fold.run.status)) return null
   if (fold.run.status !== 'completed' && fold.run.huntStatus !== 'terminal') return null
   const concluded = `${fold.kind === 'hunt' ? 'hunt' : 'run'} concluded`
   const cause = fold.run.stopCause
-  const said = cause ? STOP_CAUSES[cause].sentence : null
+  const said = cause ? cause.sentence : null
   const record = foldRecord(fold)
   if (!record) {
     const line = plural(fold.kind === 'lead' ? fold.findings.length : 0, 'finding')

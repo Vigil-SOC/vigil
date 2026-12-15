@@ -479,7 +479,6 @@ function decisionsOf(raw: unknown[]): InvestigateDecisionView[] {
   })
 }
 
-const FAILURES: readonly string[] = ['timeout', 'unavailable', 'backend_error', 'refused', 'denied', 'invalid_args']
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 
 /** Unknown entry kinds are dropped, so a newer agent service cannot break the page. */
@@ -494,7 +493,7 @@ export function entriesOf(raw: unknown[]): RootCauseEntry[] {
 
 function entryOf(row: Record<string, unknown>, recorded_at: string): RootCauseEntry[] {
   if (row.kind === 'search') {
-    const failure = FAILURES.includes(str(row.failure)) ? (row.failure as CallFailure) : undefined
+    const failure = str(row.failure) || undefined
     return [{
       kind: 'search', recorded_at, tool: str(row.tool) || 'search', args: str(row.args),
       ...(typeof row.rows === 'number' ? { rows: row.rows } : {}), failed: row.failed === true, ...(failure ? { failure } : {}),
@@ -578,10 +577,11 @@ export function callLine(call: unknown): { tool: string; rest: string } {
   return { tool, rest }
 }
 
-/** How a journaled call failed, if it did. No status is stored: a failed call's
- *  result is the wrapped text `failed: <kind> -- <detail>` (core/security.ts). */
-export type CallFailure = 'timeout' | 'unavailable' | 'backend_error' | 'refused' | 'denied' | 'invalid_args'
-const FAILED_CALL = /^(?:<vigil:tool_result[^>]*>\s*)?failed: (timeout|unavailable|backend_error|refused|denied|invalid_args) -- /
+/** How a journaled call failed, if it did: a FailureKind, or the word a newer agent wrote, which is
+ *  kept raw and shown as unrecognised. No status is stored here: a failed call's result is the
+ *  wrapped text `failed: <kind> -- <detail>` (core/security.ts). */
+export type CallFailure = string
+const FAILED_CALL = /^(?:<vigil:tool_result[^>]*>\s*)?failed: (\w+) -- /
 
 export function callFailure(call: unknown): CallFailure | null {
   const result = (call as { result?: unknown } | null)?.result
