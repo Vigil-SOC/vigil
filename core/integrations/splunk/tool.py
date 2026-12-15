@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -152,6 +153,17 @@ _ALL_TIME_HOURS = 876_000
 
 _summary_cache: Optional[str] = None
 
+# Index and sourcetype names come from whoever sends events (a HEC token holder can pick
+# any sourcetype), and this description is read as Vigil's own documentation. Only names
+# shaped like identifiers are written into it -- no spaces, so no sentences; the rest are
+# counted, not named.
+_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:\-/@]{0,79}", re.ASCII)
+
+
+def _plain(name: object) -> Optional[str]:
+    name = str(name or "")
+    return name if _NAME.fullmatch(name) else None
+
 
 # tstats reads the index rather than the events, so its totals are right about which
 # sourcetype is large and wrong about how large. Rounded and marked approximate,
@@ -176,7 +188,7 @@ def _day(value: object) -> Optional[str]:
 def _fold_by_index(rows: list) -> dict:
     held: dict = {}
     for row in rows:
-        index = row.get("index")
+        index = _plain(row.get("index"))
         if not index:
             continue
         at = held.setdefault(index, {"count": 0, "types": [], "days": []})
@@ -185,7 +197,7 @@ def _fold_by_index(rows: list) -> dict:
         except (TypeError, ValueError):
             count = 0
         at["count"] += count
-        at["types"].append((count, str(row.get("sourcetype") or "?")))
+        at["types"].append((count, _plain(row.get("sourcetype")) or "?"))
         edges = (_day(row.get("earliest")), _day(row.get("latest")))
         at["days"] += [day for day in edges if day]
     return held
@@ -199,10 +211,14 @@ def _render_index(index: str, held: dict) -> str:
         span = days[0]
     else:
         span = f"{days[0]}..{days[-1]}"
-    named = sorted(held["types"], reverse=True)[:_TYPES_NAMED]
-    rest = len(held["types"]) - len(named)
+    plain = [t for t in held["types"] if t[1] != "?"]
+    withheld = len(held["types"]) - len(plain)
+    named = sorted(plain, reverse=True)[:_TYPES_NAMED]
+    rest = len(plain) - len(named)
     types = " ".join(f"{name}:{_approx(count)}" for count, name in named)
     more = f" +{rest} more sourcetypes" if rest > 0 else ""
+    if withheld:
+        more += f" +{withheld} sourcetypes with unusual names (not shown)"
     return f"  index={index} events={_approx(held['count'])} {span}\n    {types}{more}"
 
 

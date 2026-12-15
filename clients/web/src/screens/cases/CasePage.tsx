@@ -1081,8 +1081,9 @@ function StoppedCard({ stopped, runId, fold, watch, onRunAgain, onTab }: { stopp
   return (
     <section className="case-stopped" aria-label="Run state">
       <div className="stopped-line">
-        <b>{wordDisplay(stopped.state)}</b>
+        <b>{stopped.word}</b>
         <span className="clamp2" title={stopped.raw || stopped.line}>{stopped.line}</span>
+        {stopped.note && <span className="clamp2">{stopped.note}</span>}
         {stopped.raw && <InfoTip label="What the run reported" text={stopped.raw} align="start" />}
         {watch}
       </div>
@@ -1127,6 +1128,7 @@ function OutcomeCard({ ended, watch, onAsk }: { ended: EndedRun; watch: ReactNod
         <div className="stopped-line">
           <b>Ended</b>
           <span className="clamp2" title={ended.line}>{ended.line}</span>
+          {ended.note && <span className="clamp2">{ended.note}</span>}
           {watch}
         </div>
         {ended.cause && (
@@ -2078,7 +2080,7 @@ export function CasePage({
             )}
             <div className="case-state-line">
               <SeverityMark level={c.prio} />
-              <StatePill state={pillState} needs={needsShown > 0} />
+              <StatePill state={pillState} needs={needsShown > 0} label={stopped?.word} />
               {reason && <span className="case-reason clamp2" title={reason}>{reason}</span>}
               {c.ownerCannotRead && <span className="owner-note">{OWNER_CANNOT_READ_NOTE}</span>}
               {c.restricted && <RestrictedMark names={readerNames(c.readers, c.readerTeams)} />}

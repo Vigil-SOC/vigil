@@ -5,7 +5,7 @@ Do not edit: change the definition and run the script. CI fails when this file i
 
 from __future__ import annotations
 
-# How a tool call failed. never_ran: the call was refused before the tool ran (denied and invalid_args are not marked: rootcause counts them as ran today, and its reader keeps that). visibility_gap: the estate did not answer, so the failure is a gap and never a defect in the call.
+# How a tool call failed. owner: whose it is by default (failure_owners). never_ran: the call was refused before the tool ran (denied and invalid_args are not marked: rootcause counts them as ran today, and its reader keeps that). visibility_gap: the estate did not answer, so the failure is a gap and never a defect in the call.
 FAILURE_KINDS = (
     "invalid_args",
     "refused",
@@ -15,17 +15,30 @@ FAILURE_KINDS = (
     "backend_error",
 )
 FAILURE_KIND_PROPS = {
-    "invalid_args": {"never_ran": False, "visibility_gap": False},
-    "refused": {"never_ran": True, "visibility_gap": False},
-    "denied": {"never_ran": False, "visibility_gap": False},
-    "timeout": {"never_ran": False, "visibility_gap": True},
-    "unavailable": {"never_ran": False, "visibility_gap": True},
-    "backend_error": {"never_ran": False, "visibility_gap": True},
+    "invalid_args": {"never_ran": False, "visibility_gap": False, "owner": "model"},
+    "refused": {"never_ran": True, "visibility_gap": False, "owner": "model"},
+    "denied": {"never_ran": False, "visibility_gap": False, "owner": "operator"},
+    "timeout": {"never_ran": False, "visibility_gap": True, "owner": "source"},
+    "unavailable": {"never_ran": False, "visibility_gap": True, "owner": "source"},
+    "backend_error": {"never_ran": False, "visibility_gap": True, "owner": "source"},
 }
 
 
 def is_failure_kind(value: object) -> bool:
     return isinstance(value, str) and value in FAILURE_KINDS
+
+
+# Whose a tool call's failure is: the model's argument, the source it was sent to, Vigil's own code, or an operator act or policy. Each failure kind names its default owner; a failure states one only where its kind's default is wrong. A call journaled with none shows no attribution.
+FAILURE_OWNERS = (
+    "model",
+    "source",
+    "vigil",
+    "operator",
+)
+
+
+def is_failure_owner(value: object) -> bool:
+    return isinstance(value, str) and value in FAILURE_OWNERS
 
 
 # What a tool result was: served (an answer, empty or not), visibility_gap (the estate did not answer: a blind spot) or defect (the call was wrong: never recorded as a gap).

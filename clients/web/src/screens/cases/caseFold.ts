@@ -1,7 +1,8 @@
 // What the case page reads off GET /workflows/runs/{id}. Hunt-like runs arrive
 // under `hunt`; every other kind arrives under `projection`.
 import { sourceBadge } from '../../config/sourceBadges'
-import { GAP_PROVENANCE, isHypothesisStatus, type HypothesisStatus } from '../../shared/sharedFacts.generated'
+import { GAP_PROVENANCE, isHypothesisStatus, RUN_STATUSES, RUN_STATUS_PROPS, type HypothesisStatus } from '../../shared/sharedFacts.generated'
+import { endingNote, runEnding, type RunEnding } from '../../shared/runEnding'
 import { stopCauseOf, type StopRead } from '../../shared/stopCause'
 import type { Phase } from './useCases'
 import { headingsToH3, withoutHeader } from '../../shared/reportMarkdown'
@@ -193,6 +194,8 @@ export interface RunMeta {
   /** The hunt's own status (`parked`, ...); empty for a run that is not a hunt. */
   huntStatus: string
   stopCause: StopRead | null
+  /** How it ended: the record's terminal when the ledger has one, else the row's own columns; null while it has not ended. */
+  ending: RunEnding | null
   /** The run's own name, for its moves that name no worker: the workflow's, else its kind's. */
   agent: string
 }
@@ -978,7 +981,8 @@ function asLead(raw: Record<string, unknown>, run: RunMeta): LeadFold {
 export function readRun(body: unknown): RunMeta | null {
   if (!body || typeof body !== 'object') return null
   const row = body as Record<string, unknown>
-  return { status: str(row.status), error: str(row.error), reason: str(row.reason), huntStatus: '', stopCause: stopCauseOf(row.stop_cause), agent: str(row.workflow_name) }
+  const status = str(row.status)
+  return { status, error: str(row.error), reason: str(row.reason), huntStatus: '', stopCause: stopCauseOf(row.stop_cause), ending: runEnding(status, null, row), agent: str(row.workflow_name) }
 }
 
 export function readFold(body: unknown): RunFold | null {
@@ -992,7 +996,9 @@ export function readFold(body: unknown): RunFold | null {
   const kind = str(folded.run_kind)
   const meta = readRun(body)!
   // A run row with no workflow name goes by its kind: a lead ledger (investigate, or legacy with none) is an investigation.
-  const run = { ...meta, huntStatus: str(hunt?.status), agent: meta.agent || (!kind || kind === 'investigate' ? 'Investigation' : kind.replace(/_/g, ' ')) }
+  // The record's ending and its stop cause replace the row's; the row's cause stands only while the record has not ended.
+  const ending = runEnding(meta.status, folded, row)
+  const run = { ...meta, ending, stopCause: ending ? ending.cause : meta.stopCause, huntStatus: str(hunt?.status), agent: meta.agent || (!kind || kind === 'investigate' ? 'Investigation' : kind.replace(/_/g, ' ')) }
   if (kind === 'root_cause') return asHead(folded, run)
   if (kind === 'hunt' || (!kind && hunt)) return asHunt(folded, { ...run, huntStatus: str(folded.status) })
   return asLead(folded, run)
@@ -1020,16 +1026,30 @@ export interface StoppedRun {
   atLimit: boolean
   /** A model call is why it stopped: the line is the table's sentence, and the table holds the next step. */
   cause: StopRead | null
+  /** The state in the run's own ending words: "Stopped at budget", "Failed", "Paused". */
+  word: string
+  /** What the ending adds beside the word (the record's disagreement with the row, an outcome not recognised); null when nothing. */
+  note: string | null
 }
 
-const ENDED = ['failed', 'cancelled', 'canceled']
+// The finished statuses other than completed, from the declared set.
+const ENDED: readonly string[] = RUN_STATUSES.filter((status) => !RUN_STATUS_PROPS[status].live && status !== 'completed')
+
+/** Whether the run ended without concluding. The record's outcome decides when the fold has one, so a completed row beside an
+ *  aborted record is stopped; with only the row, its finished status does. */
+function endedShort({ ending, status }: RunMeta): boolean {
+  if (ending?.from === 'record') return ending.kind !== 'concluded'
+  return ENDED.includes(status) || (ending !== null && ending.kind !== 'concluded')
+}
+
+const capital = (word: string) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`
 
 /** `row` is the run row, read when the ledger has no fold: a run that ended before its ledger opened. */
 export function stoppedRun(fold: RunFold | null, row: RunMeta | null = null): StoppedRun | null {
   const run = fold?.run ?? row
   if (!run) return null
-  const { status, error, reason, huntStatus, stopCause: cause } = run
-  const stopped = ENDED.includes(status)
+  const { status, error, reason, huntStatus, stopCause: cause, ending } = run
+  const stopped = endedShort(run)
   if (!stopped && huntStatus !== 'parked' && status !== 'paused') return null
   const said = fold?.reason ?? ''
   const raw = stopped ? error || said || (fold ? '' : reason) : said || reason
@@ -1040,7 +1060,7 @@ export function stoppedRun(fold: RunFold | null, row: RunMeta | null = null): St
       ? `${first.charAt(0).toUpperCase()}${first.slice(1)}${/[.!?]$/.test(first) ? '' : '.'}`
       : stopped ? 'The run ended without concluding and did not say why.' : 'The run is paused and did not say why.'
   const atLimit = !stopped && fold?.kind === 'hunt' && huntStatus === 'parked' && fold.openCheckpoint === null
-  return { state: stopped ? 'stopped' : 'paused', line, raw, atLimit, cause }
+  return { state: stopped ? 'stopped' : 'paused', line, raw, atLimit, cause, word: stopped ? (ending ? capital(ending.word) : 'Stopped') : 'Paused', note: stopped && ending ? endingNote(ending) : null }
 }
 
 /** A run that ended for good without failing: what it found, in one statement read off the ledger's own
@@ -1053,6 +1073,8 @@ export interface EndedRun {
   question: OpenQuestionRow | null
   /** A model call is why it ended here (a gateway budget refusal keeps its report): said beside the line. */
   cause: StopRead | null
+  /** What the ending adds beside the line: the record's disagreement with the row; null when nothing. */
+  note: string | null
 }
 
 // The termination predicate's refusal names the question it would not conclude past.
@@ -1063,19 +1085,20 @@ const ENDED_ORDER = ['proven', 'standing', 'weakened', 'forming', 'ruled out']
 export function endedRun(fold: RunFold | null, row: RunMeta | null = null): EndedRun | null {
   if (!fold) {
     // A run whose row says it completed, with no ledger to report from: ended, and nothing more to say.
-    if (row?.status !== 'completed') return null
+    if (row?.status !== 'completed' || endedShort(row)) return null
     const said = row.stopCause ? row.stopCause.sentence : null
-    return { line: 'The run recorded nothing.', reason: said ?? 'run concluded', question: null, cause: row.stopCause }
+    return { line: 'The run recorded nothing.', reason: said ?? 'run concluded', question: null, cause: row.stopCause, note: row.ending && endingNote(row.ending) }
   }
-  if (ENDED.includes(fold.run.status)) return null
+  if (endedShort(fold.run)) return null
   if (fold.run.status !== 'completed' && fold.run.huntStatus !== 'terminal') return null
+  const note = fold.run.ending && endingNote(fold.run.ending)
   const concluded = `${fold.kind === 'hunt' ? 'hunt' : 'run'} concluded`
   const cause = fold.run.stopCause
   const said = cause ? cause.sentence : null
   const record = foldRecord(fold)
   if (!record) {
     const line = plural(fold.kind === 'lead' ? fold.findings.length : 0, 'finding')
-    return { line, reason: said ?? `${concluded} · ${line}`, question: null, cause }
+    return { line, reason: said ?? `${concluded} · ${line}`, question: null, cause, note }
   }
   const tally = new Map<string, number>()
   for (const row of record.hypotheses) {
@@ -1093,13 +1116,15 @@ export function endedRun(fold: RunFold | null, row: RunMeta | null = null): Ende
     reason: said ?? (handedOff ? `${concluded}, handed to IR` : `${concluded} · ${line}`),
     question: cited ? record.openQuestions.find((q) => q.question_id === cited) ?? null : null,
     cause,
+    note,
   }
 }
 
 /** What the latest concluded run reported, as the server wrote it ('' when it has not concluded or said nothing).
  *  Unlike endedRun it does not depend on the case's state, so a closed case still has its report. */
 export function runReport(fold: RunFold | null): string {
-  if (!fold || ENDED.includes(fold.run.status)) return ''
+  // A hunt stopped at its ceiling keeps its report, like a gateway budget refusal.
+  if (!fold || (endedShort(fold.run) && fold.run.ending?.kind !== 'ceiling')) return ''
   if (fold.run.status !== 'completed' && fold.run.huntStatus !== 'terminal') return ''
   return (fold.kind === 'hunt' && huntReport(fold)) || fold.reason.trim()
 }

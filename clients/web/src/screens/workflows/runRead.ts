@@ -41,6 +41,9 @@ export interface WfRun {
   step_score?: Record<string, unknown> | null
 }
 
+/** The record a run's detail holds: a hunt's, or the projection of any other kind. Absent on a list row. */
+export const recordOf = (d: WfRunDetail) => (d.hunt ?? d.projection ?? null) as { outcome?: unknown; stop_cause?: unknown } | null
+
 export function fmtDuration(ms?: number | null): string {
   if (!ms) return '—'
   if (ms < 1000) return `${ms}ms`
@@ -339,6 +342,8 @@ export interface HuntView {
   /** Why it ended, which is not whether it succeeded: a hunt stopped at its ceiling
    *  finalises as completed. */
   outcome?: string | null
+  /** The model call that stopped it, from the same terminal as `outcome`; absent when none did. */
+  stop_cause?: string | null
   /** Which arm of the budget bound, or what an operator did. Not an error. */
   reason?: string | null
   iteration: number

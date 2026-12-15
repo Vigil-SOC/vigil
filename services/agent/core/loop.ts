@@ -51,6 +51,8 @@ export interface TurnConfig {
   brief?: "turns";
   // The turn cap is this step's own, not the run's: a subturn or a child run.
   own_cap?: true;
+  // A run limit parks the run for an operator to extend (a hunt) rather than ending it.
+  parks?: true;
   // Experimental (core/guards.ts): estate results go to a guarded reader,
   // and the model sees its findings; handles in arguments are filled at dispatch.
   guards?: {

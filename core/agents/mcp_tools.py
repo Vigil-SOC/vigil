@@ -27,10 +27,12 @@ BACKEND_ERROR = "backend_error"
 
 
 class MCPFailure(Exception):
-    def __init__(self, kind: str, detail: str) -> None:
+    # owner: whose failure it is, only where the kind's default in facts.json is wrong.
+    def __init__(self, kind: str, detail: str, owner: Optional[str] = None) -> None:
         super().__init__(detail)
         self.kind = kind
         self.detail = detail
+        self.owner = owner
 
 
 # Tool names arrive flattened as {server}_{tool}, which registry.get_all_tools
