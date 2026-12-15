@@ -56,6 +56,7 @@ _PLATFORM_WRITE = [permission_gate("platform.write"), *_AREA_READ]
 _RUN_AGENTS = [permission_gate("ai_chat.use"), *_AREA_READ]
 # Stopping one investigation is a decision, like resuming or cancelling a run.
 _KILL = [permission_gate("ai_decisions.approve"), *_AREA_READ]
+KILL_REASON = "Manually killed by user"
 _STOP = [permission_gate("ai_autonomy.stop")]
 
 
@@ -347,14 +348,15 @@ def disable_orchestrator(
 async def kill_orchestrator(
     current_user: User = Depends(get_current_active_user),
 ):
-    """Stop: set the autonomy ceiling stopped, disable the orchestrator, and
-    fail in-flight investigation records.
+    """Emergency stop: set the autonomy ceiling stopped, disable the orchestrator,
+    and ask every live run to stop.
 
     Effective act flags are off while stopped. The stored act flags stay so
     resume can restore them. The daemon learns of the orchestrator switch
     through the persisted ``enabled`` flag, written the same way ``/disable``
-    writes it. A run already executing on the agent worker is not cancelled;
-    it stops at its own ceiling (#633).
+    writes it. A run stops itself and writes its report; one still running
+    30 seconds later is ended for it. Each run's row finishes when its ending
+    is recorded.
     """
     try:
         await asyncio.to_thread(
@@ -366,14 +368,14 @@ async def kill_orchestrator(
         await asyncio.to_thread(stop_ceiling, str(current_user.user_id))
         orch = _get_orchestrator()
         if orch:
-            await orch.kill()
+            await orch.kill(current_user.username)
         return {
             "success": True,
             "enabled": False,
             "stopped": True,
             "message": (
-                "Orchestrator disabled and in-flight investigations marked failed; "
-                "runs already executing stop at their own ceiling"
+                "Orchestrator disabled and every live run asked to stop; a run "
+                "that has not stopped after 30 seconds is ended for it"
             ),
         }
     except Exception as e:
@@ -567,8 +569,14 @@ def wake_investigation(
 
 
 @router.post("/investigations/{investigation_id}/kill", dependencies=_KILL)
-def kill_investigation(investigation_id: str):
-    """Fail one live investigation; a finished or unknown one is left as it is."""
+def kill_investigation(investigation_id: str, user: User = Depends(get_current_user)):
+    """Ask one live investigation's run to stop; a finished or unknown one is left as it is.
+
+    The run stops itself (its report included) or is ended for it after
+    ``ESCALATE_AFTER_S``; the row finishes when that ending is delivered.
+    """
+    from core.agents.projections import run_id_for
+    from core.workflows.run_cancel import stop_run
     from core.workflows.run_status import write_investigation_status
 
     _require_readable(investigation_id)
@@ -576,31 +584,38 @@ def kill_investigation(investigation_id: str):
     if not orch:
         raise HTTPException(status_code=404, detail="Orchestrator not available")
 
-    # Live set as `replaces`: a finished row is refused, so a repeat kill reports none.
-    write = write_investigation_status(
-        investigation_id,
-        "failed",
-        LIVE_INVESTIGATION_STATUSES,
-        notes="Manually killed by user",
-        record_error=False,
-    )
-    if not write.landed:
-        if write.outcome == "not_read":
-            raise HTTPException(
-                status_code=404, detail=f"Investigation not found: {investigation_id}"
-            )
+    inv = orch.get_investigation(investigation_id)
+    if not inv:
         raise HTTPException(
-            status_code=409, detail=f"Cannot kill investigation in status '{write.was}'"
+            status_code=404, detail=f"Investigation not found: {investigation_id}"
+        )
+    status = inv.get("status")
+    if status not in LIVE_INVESTIGATION_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot kill investigation in status '{status}': it has already finished",
         )
 
-    # The run belongs to the agent worker, so this marks the record and the
-    # run stops at its own ceiling. Reaping one mid-flight is #633.
-    state = orch.workdir.read_state(investigation_id)
-    state["status"] = "failed"
-    state["failure_reason"] = "Manually killed by user"
-    orch.workdir.write_state(investigation_id, state)
-
-    return {"success": True, "message": f"Investigation {investigation_id} killed"}
+    stopped = stop_run(run_id_for(investigation_id), KILL_REASON, user.username)
+    if stopped["already_ended"]:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Investigation {investigation_id} has already finished",
+        )
+    if not stopped["recorded"]:
+        # No record of a run to follow: nothing else will finish the row.
+        write_investigation_status(
+            investigation_id,
+            "failed",
+            LIVE_INVESTIGATION_STATUSES,
+            notes=KILL_REASON,
+            record_error=False,
+        )
+    return {
+        "success": True,
+        "message": f"Investigation {investigation_id} is being stopped",
+        **stopped,
+    }
 
 
 @router.post("/investigations", dependencies=_RUN_AGENTS)

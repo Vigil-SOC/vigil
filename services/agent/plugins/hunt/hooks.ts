@@ -222,7 +222,7 @@ export function huntHooks(ports: HuntPorts): PluginHooks {
         book.reconcile();
         if (book.ended()) {
           await book.ledger.flush();
-          return { kind: "end", ...(await ending(ctx, book)) };
+          return { kind: "end", ...(await ending(ctx, book)), ...(book.stoppedByOperator ? { stop_cause: "operator_stop" as const } : {}) };
         }
         // Every claim's subjects were refused and none stands beside them: no hunting is
         // done, and the run ends failed with the refusals already on its record.

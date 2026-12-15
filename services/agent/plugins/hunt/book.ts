@@ -529,8 +529,12 @@ export class HuntBook {
     return this.expireParked();
   }
 
+  // Whether an operator's stop ended the hunt, which the run's terminal names as its cause.
+  stoppedByOperator = false;
+
   // An operator's stop, journaled with who stopped it and why so the case Record carries the answer.
   stopBy(directive: Pick<Directive, "actor" | "text">): void {
+    this.stoppedByOperator = true;
     const why = directive.text.trim();
     const line = why ? `${directive.actor} stopped the hunt: ${why}` : `${directive.actor} stopped the hunt`;
     journalNote(this.ledger, /[.!?]$/.test(line) ? line : `${line}.`);

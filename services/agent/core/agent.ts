@@ -1385,7 +1385,7 @@ async function stopped(ctx: PluginContext, directive: DirectivePayload): Promise
   const text = directive.text.trim();
   const reason = text === "" ? "an operator stopped the run" : `an operator stopped the run: ${text}`;
   const summary = await ctx.options.hooks?.stopped?.(ctx, directive);
-  return end(ctx, "aborted", reason, { summary });
+  return end(ctx, "aborted", reason, { summary, stop_cause: "operator_stop" });
 }
 
 // --- review --------------------------------------------------------------

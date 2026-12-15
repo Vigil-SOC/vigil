@@ -830,18 +830,22 @@ async def cancel_workflow_run(
     if run.get("status") == "paused" and pending:
         return await resume_run(run_id, pending[0].action_id, rejected_by)
 
-    # Ask the run to stop, then make sure it does: the abort lets a hunt settle itself
-    # and write a report, and the escalation behind it covers a worker that cannot.
+    # Ask the run to stop: the abort lets a hunt settle itself and write a report, and
+    # the supervision pass ends one that cannot. The row finishes when the run's ending
+    # is delivered, not before.
     stopped = stop_run(run_id, request.reason, rejected_by)
-
-    run_service.finalize_run(
-        run_id,
-        status="cancelled",
-        error=f"Cancelled: {request.reason}",
-    )
+    if stopped["already_ended"]:
+        raise HTTPException(
+            status_code=409, detail=f"Run {run_id} has already finished"
+        )
+    if not stopped["recorded"]:
+        # Not an agent run: no record to follow, so nothing else will finish the row.
+        run_service.finalize_run(
+            run_id, status="cancelled", error=f"Cancelled: {request.reason}"
+        )
     return {
         "success": True,
-        "status": "cancelled",
+        "status": "stopping",
         "run_id": run_id,
         "rejection_reason": request.reason,
         **stopped,

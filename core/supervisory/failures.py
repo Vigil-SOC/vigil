@@ -123,6 +123,8 @@ LABELS = {
     "model_unavailable": "Model did not answer",
     "output_truncated": "Model output was cut off",
     "nothing_left_to_hunt": "Nothing left to hunt: every subject was refused",
+    "operator_stop": "Stopped by an operator",
+    "containment": "Ended by containment (a key emergency or a restore)",
     "model_error": "A model call failed",
     "unrecognised_cause": "Stopped on a cause this version does not recognise",
     "unrecognised_outcome": "Ended, outcome not recognised",

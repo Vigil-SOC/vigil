@@ -269,7 +269,7 @@ async function open(options: V3Options, adapter: SourceAdapter, invoke: Invoke, 
 
 async function halted(
   signal: AbortSignal,
-  end: (outcome: RunOutcome, reason: string, summary?: string) => Promise<V3Report>,
+  end: (outcome: RunOutcome, reason: string, summary?: string, stop_cause?: StopCause) => Promise<V3Report>,
   state: State3,
   runId: string,
   event: (kind: string, payload: unknown) => NewEvent<V3Kinds>,
@@ -279,7 +279,7 @@ async function halted(
   if (!(why instanceof Stopped)) return { status: "lost", reason: String(why) };
   await state.append(runId, [event("directive", why.directive)]);
   const text = why.directive.text.trim();
-  return end("aborted", text === "" ? "an operator stopped the run" : `an operator stopped the run: ${text}`, summary);
+  return end("aborted", text === "" ? "an operator stopped the run" : `an operator stopped the run: ${text}`, summary, "operator_stop");
 }
 
 // What the console shows as the run's deliverable: the investigator's own conclusion,
