@@ -435,7 +435,6 @@ def _deliver(
         stop_cause=update.stop_cause,
         finished_at=_parse_finished_at(update.finished_at),
         facts=update.facts(),
-        from_bridge_terminal=True,
     )
     if write.refused:
         # The run already ended another way: its ending is final, and what this

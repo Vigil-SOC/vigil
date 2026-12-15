@@ -973,26 +973,12 @@ def inventory() -> list[tuple]:
 EMERGENCY_REASON = "emergency key change"
 
 
-def _stop_runs(operator: str) -> int:
-    """Stop every in-flight run through ``stop_run``. This process has no workers
-    and ``stop_run``'s escalation timer dies with it, so each also gets its
-    terminal now, as a restore does."""
+def _stop_runs() -> int:
+    """End every in-flight run now: this process has no workers, and the orchestrator
+    may be down, so each gets its terminal (containment) rather than a request."""
     from core.auth import sign_in_runs
-    from core.workflows.run_cancel import force_terminal, stop_run
-    from core.workflows.workflow_run_service import WorkflowRunService
 
-    service = WorkflowRunService()
-    stopped = 0
-    for run_id in sign_in_runs.in_flight_runs():
-        try:
-            stop_run(run_id, EMERGENCY_REASON, operator)
-            sign_in_runs._reject_pending(run_id)
-            service.finalize_run(run_id, status="cancelled", error=EMERGENCY_REASON)
-            force_terminal(run_id, EMERGENCY_REASON)
-            stopped += 1
-        except Exception:  # noqa: BLE001 - one run must not keep the rest running
-            logger.exception("could not stop run %s", run_id)
-    return stopped
+    return len(sign_in_runs.contain(sign_in_runs.in_flight_runs(), EMERGENCY_REASON))
 
 
 def emergency(purposes: list[str], operator: str) -> int:
@@ -1011,7 +997,7 @@ def emergency(purposes: list[str], operator: str) -> int:
             operator=operator,
             exposed=purpose == "pepper",
         )
-    stopped = _stop_runs(operator)
+    stopped = _stop_runs()
     with unit_of_work() as session:
         reset = people_with_unreadable_hash(session) if "pepper" in purposes else 0
     with unit_of_work() as session:

@@ -15,7 +15,6 @@ import logging
 from datetime import datetime
 from typing import Any, Callable, NamedTuple, Optional, Tuple
 
-from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -38,8 +37,6 @@ RUN_CASE_STATE = {
 
 # duration_ms columns are int4; a longer duration (~24.8 days) is stored as NULL.
 DURATION_MS_MAX = 2_147_483_647
-
-_UUID = "^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$"
 
 
 class StatusWrite(NamedTuple):
@@ -74,20 +71,6 @@ class StatusWrite(NamedTuple):
         return self.landed
 
 
-def _record_ended(session: Any, run_id: str) -> bool:
-    """Whether the run's record in ``agent_events`` holds a terminal."""
-    return bool(
-        session.execute(
-            text(
-                "SELECT 1 FROM agent_events WHERE kind = 'terminal' "
-                "AND run_id = CASE WHEN :run_id ~* :uuid THEN CAST(:run_id AS uuid) END "
-                "LIMIT 1"
-            ),
-            {"run_id": run_id, "uuid": _UUID},
-        ).first()
-    )
-
-
 def write_run_status(
     run_id: str,
     status: str,
@@ -96,7 +79,6 @@ def write_run_status(
     outcome: Optional[str] = None,
     finished_at: Optional[datetime] = None,
     precondition: Optional[Callable[[Any], bool]] = None,
-    from_bridge_terminal: bool = False,
 ) -> StatusWrite:
     """Move a run to ``status`` if the declared moves allow it.
 
@@ -118,17 +100,7 @@ def write_run_status(
             if precondition is not None and not precondition(session):
                 return StatusWrite("refused", was)
             finished = was in FINISHED_RUN_STATUSES
-            # A row finished ahead of its record's terminal yields to the bridge's
-            # delivery of that terminal: a hunt's truthful ending after a cancel.
-            # Only the bridge writes outcome, so a NULL one is an ending by anyone
-            # else. #6305 (stop procedure) deletes this.
-            yields = (
-                from_bridge_terminal
-                and finished
-                and row.outcome is None
-                and _record_ended(session, run_id)
-            )
-            if finished and not yields and status == was:
+            if finished and status == was:
                 if (
                     outcome is None
                     or row.outcome is None
@@ -137,7 +109,7 @@ def write_run_status(
                     return StatusWrite("landed", was, repeat=True)
                 move = False
             else:
-                move = yields or status == was or status in RUN_STATUS_PROPS[was]["to"]
+                move = status == was or status in RUN_STATUS_PROPS[was]["to"]
             if not move:
                 level = (
                     logging.WARNING if status in FINISHED_RUN_STATUSES else logging.INFO

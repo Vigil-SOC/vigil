@@ -1,5 +1,5 @@
 /* Why a run stopped, and the one thing to do next. The agent layer names the cause where a model
-   call failed or a hunt had nothing left to hunt; every surface reads the words and the action from this table. */
+   call failed, a hunt had nothing left to hunt or a run was stopped; every surface reads the words and the action from this table. */
 
 import { isStopCause, type StopCause } from './sharedFacts.generated'
 
@@ -43,6 +43,16 @@ const STOP_CAUSES: Record<StopCause, StopEntry> = {
     badge: 'nothing to hunt',
     sentence: 'Every subject this hunt was given was refused, and it had no hypotheses of its own, so it did no hunting.',
     action: { label: 'Fix or remove the subjects', to: '/workflows' },
+  },
+  operator_stop: {
+    badge: 'operator stop',
+    sentence: 'A person or the system stopped this run before it finished.',
+    action: NEW_RUN,
+  },
+  containment: {
+    badge: 'contained',
+    sentence: 'This run was ended at once because keys were rotated in an emergency or a backup was restored.',
+    action: NEW_RUN,
   },
   unknown: {
     badge: 'model error',

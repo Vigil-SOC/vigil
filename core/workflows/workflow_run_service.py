@@ -266,7 +266,6 @@ class WorkflowRunService:
         stop_cause: Optional[str] = None,
         finished_at: Optional[datetime] = None,
         facts: Optional[Mapping[str, Any]] = None,
-        from_bridge_terminal: bool = False,
     ) -> StatusWrite:
         """Mark a run terminal. ``status`` must be one of the check-
         constrained values: completed | failed | cancelled.
@@ -289,8 +288,6 @@ class WorkflowRunService:
         ``facts`` is what the report stands on (``capped``, ``citation_count``,
         ``grounded``), from the bridge's terminal. When given, all three follow it,
         None included; a caller that finalizes the run itself leaves them as they are.
-
-        ``from_bridge_terminal`` is the bridge's delivery of the run's own terminal.
         """
         if status not in FINISHED_RUN_STATUSES:
             logger.error("finalize_run: invalid status %r", status)
@@ -311,9 +308,6 @@ class WorkflowRunService:
                 row.result_summary = result_summary[:50_000]
             if error is not None:
                 row.error = str(error)[:5_000]
-            elif from_bridge_terminal and was in FINISHED_RUN_STATUSES:
-                # The truthful ending replaces the stop's, error included.
-                row.error = None
             if outcome is not None:
                 row.outcome = str(outcome)[:80]
             if reason is not None:
@@ -325,8 +319,10 @@ class WorkflowRunService:
                 row.grounded = facts.get("grounded")
             if cost_usd is not None:
                 row.total_cost_usd = cost_usd
-            if from_bridge_terminal:
-                # In the same write as the ending, so a delivery cut short is found.
+            if outcome is not None:
+                # The bridge's delivery of the run's terminal, the only writer of an
+                # outcome: marked in the same write as the ending, so a delivery cut
+                # short is found.
                 row.delivery = "pending"
 
         write = write_run_status(
@@ -335,10 +331,9 @@ class WorkflowRunService:
             apply,
             outcome=outcome,
             finished_at=now,
-            from_bridge_terminal=from_bridge_terminal,
         )
         # After the commit, so a write that fails is not counted as an outcome; and
-        # once per run, on the move from live (a repeat or a yielded ending is not one).
+        # once per run, on the move from live (a repeat is not one).
         if write.landed and not write.repeat and write.was in LIVE_RUN_STATUSES:
             _runs_finished_counter().add(
                 1, {"run_kind": str(run_kind), "status": status}
