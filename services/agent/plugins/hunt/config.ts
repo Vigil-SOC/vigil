@@ -3,6 +3,7 @@ import { fromText, key, parseSubject } from "./entities.js";
 import { SpecError, type Allowance, type Counts, type RunSpec } from "../../core/spec.js";
 import { checkpointsFrom, DEFAULT_CHECKPOINTS, type Checkpoints } from "./checkpoints.js";
 import type { ZoneScope } from "../../contracts/job.js";
+import { sanitizeQuestion } from "./sanitize.js";
 
 // The core spec carries domain config as untyped numeric bags, so what a
 // threshold means is stated here rather than in a harness the hunt shares.
@@ -235,9 +236,28 @@ export function subjectsOf(held: unknown): { subjects: Record<string, Entity[]>;
   return out;
 }
 
+// A statement is one board line and a map key, so it is normalised once, here, the way
+// propose and raise treat the same text. Statements that collapse to one are one statement.
+const statementsOf = (held: unknown): string[] =>
+  Array.isArray(held) ? [...new Set((held as string[]).map(sanitizeQuestion))] : [];
+
+// Re-keys a subject map the same way; collapsed statements pool their subjects.
+function rekeyed<T>(by: Record<string, T[]>, same: (one: T, other: T) => boolean): Record<string, T[]> {
+  const out: Record<string, T[]> = {};
+  for (const [statement, held] of Object.entries(by)) {
+    const key = sanitizeQuestion(statement);
+    const pooled = out[key] ?? [];
+    for (const one of held) if (!pooled.some((other) => same(one, other))) pooled.push(one);
+    out[key] = pooled;
+  }
+  return out;
+}
+
 export function huntSpec(spec: RunSpec): HuntSpec {
   const held = spec.sections;
-  const { subjects, refused } = subjectsOf(held["operator_hypothesis_subjects"]);
+  const read = subjectsOf(held["operator_hypothesis_subjects"]);
+  const subjects = rekeyed(read.subjects, (one, other) => one.type === other.type && one.value === other.value);
+  const refused = rekeyed(read.refused, (one, other) => one.key === other.key);
   validateThresholds(spec.thresholds);
   const budgets = budgetsOf(spec);
   validateCeilings(terminationOf(spec), budgets);
@@ -247,8 +267,8 @@ export function huntSpec(spec: RunSpec): HuntSpec {
     digest: { ...DIGEST_BOUNDS, ...spec.digest },
     budgets,
     hypothesis_loop: held["hypothesis_loop"] === true,
-    hypotheses: Array.isArray(held["hypotheses"]) ? (held["hypotheses"] as string[]) : [],
-    operator_hypotheses: Array.isArray(held["operator_hypotheses"]) ? (held["operator_hypotheses"] as string[]) : [],
+    hypotheses: statementsOf(held["hypotheses"]),
+    operator_hypotheses: statementsOf(held["operator_hypotheses"]),
     operator_hypothesis_subjects: subjects,
     ...(Object.keys(refused).length === 0 ? {} : { refused_subjects: refused }),
     data_domains: Array.isArray(held["data_domains"]) ? (held["data_domains"] as string[]) : [],
