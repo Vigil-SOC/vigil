@@ -242,7 +242,7 @@ repository ("default") moves to <registry>/<path> when global.imageRegistry is
 set, with any registry host stripped and Docker Hub's implied library/ written
 out; unset, it renders unchanged. A repository an operator sets is verbatim.
 A Vigil image's tag defaults to the appVersion; a set digest replaces the tag. The pinned
-third-party tags carry their digest ("16-alpine@sha256:..."), so an operator's
+third-party tags carry their digest ("19-alpine@sha256:..."), so an operator's
 tag replaces the pin. The "llmWorker" component reuses the backend image.
 */}}
 {{- define "vigil.image" -}}

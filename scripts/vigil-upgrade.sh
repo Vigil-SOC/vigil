@@ -20,7 +20,8 @@
 #   1 preflight  target tag exists upstream, no downgrade, 0.7.0+ (docs/upgrading.md),
 #                API healthy now, disk, record row counts and alembic state.
 #   2 backup     vigil-backup.sh: verified snapshot + dump. No backup, no upgrade.
-#   3 stop       maintenance window starts. Postgres/Redis/Bifrost containers stay up.
+#   3 stop       maintenance window starts. Postgres/Redis/Bifrost containers stay up
+#                (start.sh's `up` replaces a Postgres 16 one in step 6, migrating its data).
 #   4 code       stash local edits (also saved as a patch), check out the tag.
 #   5 deps       pip install -r requirements.lock, npm ci.
 #   6 start      start.sh runs `core.upgrade`, which takes its own pre-upgrade
