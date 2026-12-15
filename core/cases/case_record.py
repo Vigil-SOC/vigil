@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Mapping, Optional, Sequence
 
 from core.auth import principals
+from core.call_view_frozen import rows_in
 from core.shared_facts import GAP_PROVENANCES, HYPOTHESIS_STATUSES
 from core.storage.models import CaseAuditLog
 from core.workflows.handoff_cases import filed_case
@@ -324,32 +325,6 @@ def _quoted(text: str, limit: int = 120) -> str:
     return f"“{flat if len(flat) <= limit else flat[: limit - 3] + '...'}”"
 
 
-# "N row(s) from <source>" opens every rendered tool result.
-_ROWS = re.compile(r"^(?:<vigil:tool_result[^>]*>\s*)?(\d+) rows?\b")
-_BODY = re.compile(r"^<vigil:tool_result[^>]*>\n?(.*?)\n?</vigil:tool_result>$", re.S)
-
-
-def _rows_in(result: str) -> Optional[int]:
-    """Rows a call got back. A tool that wraps its answer ({success, query,
-    results: [...]}, as the Splunk tools do) says one row, the wrapper."""
-    said = _ROWS.match(result)
-    if not said:
-        return None
-    count = int(said.group(1))
-    if count != 1:
-        return count
-    found = _BODY.match(result)
-    body = found.group(1) if found else result
-    try:
-        parsed = json.loads(body.split("\n", 1)[1])
-    except (IndexError, ValueError):
-        return count
-    only = parsed[0] if isinstance(parsed, list) and len(parsed) == 1 else None
-    if isinstance(only, Mapping) and isinstance(only.get("results"), list):
-        return len(only["results"])
-    return count
-
-
 def _verb(tool: str) -> str:
     if tool in _ASKED:
         return _ASKED[tool]
@@ -387,7 +362,8 @@ def _call_text(body: Mapping[str, Any], context: RecordContext) -> Optional[str]
     text = f"{verb}: {_listed(subject)}" if subject else verb
     if not ok:
         return _join(f"Refused — {text}", _failure(body.get("failure")))
-    count = _rows_in(str(body.get("result") or ""))
+    # The call's own count; only a run recorded before it was journaled is read back out of the text.
+    count = body["count"] if "count" in body else rows_in(str(body.get("result") or ""))
     if count is not None and subject:
         return f"{text} → {count:,} {'row' if count == 1 else 'rows'}"
     return text

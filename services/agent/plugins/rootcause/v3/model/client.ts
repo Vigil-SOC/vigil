@@ -294,7 +294,7 @@ export class KernelModelClient implements ModelClient {
           this.answered.push({ key: JSON.stringify(args), ok: r.ok, output: r.ok ? r.data ?? "" : r.error ?? "" });
           if (!r.ok) {
             const detail = r.error ?? "";
-            return { ok: false, failure: /^timed out/.test(detail) ? { kind: "timeout", timeoutMs: cfg.toolTimeoutMs } : /^bad input/.test(detail) ? { kind: "invalid_args", detail } : { kind: "backend_error", detail } };
+            return { ok: false, failure: r.kind === "timeout" ? { kind: "timeout", timeoutMs: cfg.toolTimeoutMs } : { kind: r.kind ?? "backend_error", detail } };
           }
           const max = cfg.rawOutputMaxChars;
           const data = r.data ?? "";
@@ -380,7 +380,7 @@ export class KernelModelClient implements ModelClient {
       // The kernel journals a search it refused before the tool ran too, which the tool never answered.
       const mine = this.answered[at]?.key === JSON.stringify(input) ? this.answered[at++] : undefined;
       const text = mine?.output ?? call.result;
-      this.d.tools.note(call.ref, input, mine?.ok ? mine.output : "", !neverRan(call));
+      this.d.tools.note(call.ref, input, mine?.ok ? mine.output : "", neverRan(call) === false);
       req.trace.write("query", { toolCallId: call.ref, tool: call.tool, input });
       const traceId = req.trace.write("tool-output", { toolCallId: call.ref, ok: call.ok, output: text, ...(typeof call.count === "number" ? { count: call.count } : {}) });
       out.push({ id: call.ref, tool: call.tool, input, ok: call.ok, traceId, text });
