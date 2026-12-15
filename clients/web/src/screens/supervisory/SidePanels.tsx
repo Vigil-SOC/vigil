@@ -3,7 +3,7 @@ import { Icon } from '../../shared/icons'
 import { NotMeasured } from '../../shared/NotMeasured'
 import type { CurrentSetting, FailureReason, HistoryEntry, LearnsFrom } from './supervisoryTypes'
 import { useModelUndo } from './modelUndo'
-import { ago } from './words'
+import { ago, changeWords } from './words'
 
 const HISTORY_SHOWN = 3
 const SHORT_DAY = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' })
@@ -69,7 +69,7 @@ export function HistoryPanel({ items, canUndo, onUndo }: { items: HistoryEntry[]
         const o = outcomeLine(h)
         return (
           <div key={h.id} className="spv-hist">
-            <span><span className="spv-quiet" title={h.at}>{SHORT_DAY.format(new Date(h.at))}</span> · <code>{h.key} {h.from} → {h.to}</code></span>
+            <span><span className="spv-quiet" title={h.at}>{SHORT_DAY.format(new Date(h.at))}</span> · <code>{h.key} {changeWords(h.key, h.from, h.to)}</code></span>
             <span className={`spv-outcome ${o.tone}`}>
               {o.text}
               {canUndo && h.undoable && <UndoButton entry={h} onUndo={onUndo} />}
