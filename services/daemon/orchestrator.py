@@ -19,18 +19,16 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
-import httpx
 from sqlalchemy import func, select
 
 from core.agents.builtins import ORCHESTRATOR_ACTOR
 from core.agents.lost_runs import Cursor, end_lost_start_jobs
 from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
 from core.auth import sign_ins
+from core.cases import slack_thread
 from core.cases.case_sla_service import case_title, open_case_holding
 from core.config import get_settings, is_integration_enabled
 from core.daemon_config import OrchestratorConfig
-from core.integrations._base.config import resolve
-from core.integrations.slack.descriptor import SLACK
 from core.storage.case_insert import insert_case
 from core.storage.intake_queue import SEVERITY_BANDS, intake_severity_band
 from core.time import utcnow
@@ -2624,7 +2622,7 @@ class Orchestrator:
                             "ai_decisions.approve",
                             priority="high",
                         )
-                        await self._send_slack_for_notification(
+                        await self._send_chat_for_notification(
                             w_inv_id,
                             f"Approval required: {w_inv_id}",
                             f"Investigation {w_inv_id} is paused pending human approval.",
@@ -3191,7 +3189,7 @@ class Orchestrator:
         await self._send_notification(
             inv_id, "run_paused", title, body, "ai_decisions.approve", priority="high"
         )
-        await self._send_slack_for_notification(inv_id, title, body)
+        await self._send_chat_for_notification(inv_id, title, body)
 
     # The heartbeat. A failure here is logged loudly on purpose (#147): swallowed
     # quietly, last_activity_at stops moving and the supervisor stale-kills a run
@@ -3684,52 +3682,24 @@ class Orchestrator:
         except Exception as e:
             logger.error(f"Failed to create notification for {inv_id}: {e}")
 
-    async def _send_slack_for_notification(
-        self, inv_id: str, title: str, message: str, severity: str = "high"
-    ):
-        """Optionally forward urgent notifications to Slack."""
+    async def _send_chat_for_notification(self, inv_id: str, title: str, message: str):
+        """Forward an urgent notice to Slack and Teams through their MCP tools (#6224)."""
         try:
-            if get_settings().daemon_slack_enabled is not True:
+            slack = get_settings().daemon_slack_enabled is True
+            teams = is_integration_enabled("microsoft-teams")
+            if not (slack or teams):
                 return
             # No reader check is possible on a channel: a restricted case's
             # notices stay on its readers' bell (#4357).
             if await asyncio.to_thread(_on_restricted_case, inv_id):
                 return
-            # resolve returns secrets even when the integration is disabled.
-            if not is_integration_enabled("slack"):
-                return
-
-            config = resolve(SLACK)
-            token = config.get("bot_token")
-            channel = config.get("default_channel") or "#soc-alerts"
-            if not token:
-                return
-
-            color_map = {"critical": "#ff0000", "high": "#ff9900", "medium": "#ffcc00"}
-            payload = {
-                "channel": channel,
-                "attachments": [
-                    {
-                        "color": color_map.get(severity, "#36a64f"),
-                        "title": title,
-                        "text": message,
-                        "footer": "AI SOC Orchestrator",
-                    }
-                ],
-            }
-            await asyncio.to_thread(
-                httpx.post,
-                "https://slack.com/api/chat.postMessage",
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-                timeout=10,
-                follow_redirects=True,
-            )
+            slack = slack and is_integration_enabled("slack")
+            if slack or teams:
+                await slack_thread.send(
+                    inv_id, title, message, slack=slack, teams=teams
+                )
         except Exception as e:
-            logger.debug(f"Slack notification failed: {e}")
+            logger.warning(f"Chat notification for {inv_id} failed: {e}")
 
     # -------------------------------------------------------------------------
     # Database Helpers
@@ -3967,7 +3937,7 @@ class Orchestrator:
             "ai_decisions.approve",
             priority="high",
         )
-        await self._send_slack_for_notification(
+        await self._send_chat_for_notification(
             inv_id, f"Agent stuck: {inv_id}", f"Agent {detail}, terminated."
         )
 

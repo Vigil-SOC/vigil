@@ -39,6 +39,10 @@ async def handle_list_tools():
                 "properties": {
                     "title": {"type": "string"},
                     "message": {"type": "string"},
+                    "link": {
+                        "type": "string",
+                        "description": "URL shown as an Open in Vigil button",
+                    },
                     "severity": {
                         "type": "string",
                         "enum": ["low", "medium", "high", "critical"],
@@ -89,6 +93,19 @@ async def handle_call_tool(name: str, arguments: dict | None):
                             ],
                         }
                     ],
+                    **(
+                        {
+                            "potentialAction": [
+                                {
+                                    "@type": "OpenUri",
+                                    "name": "Open in Vigil",
+                                    "targets": [{"os": "default", "uri": args["link"]}],
+                                }
+                            ]
+                        }
+                        if args.get("link")
+                        else {}
+                    ),
                 },
                 timeout=30,
             )
