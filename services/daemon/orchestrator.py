@@ -23,6 +23,7 @@ import httpx
 from sqlalchemy import func, select
 
 from core.agents.builtins import ORCHESTRATOR_ACTOR
+from core.agents.lost_reports import deliver_lost_reports
 from core.agents.lost_runs import Cursor, end_lost_start_jobs
 from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
 from core.auth import sign_ins
@@ -1414,6 +1415,7 @@ class Orchestrator:
         # Where the last look for lost start jobs stopped, and when it ran.
         self._lost_cursor: Optional[Cursor] = None
         self._lost_checked_at = 0.0
+        self._reports_checked_at = 0.0
 
     @property
     def enabled(self) -> bool:
@@ -2645,6 +2647,18 @@ class Orchestrator:
                         )
                     except Exception:  # noqa: BLE001 - must not skip the checks below
                         logger.exception("ending lost start jobs failed")
+
+                # A run whose worker sealed its terminal in the record but whose
+                # report never reached the bridge: delivered from the record.
+                if (
+                    not dry_run
+                    and time.monotonic() - self._reports_checked_at >= LOST_CHECK_EVERY
+                ):
+                    self._reports_checked_at = time.monotonic()
+                    try:
+                        await deliver_lost_reports()
+                    except Exception:  # noqa: BLE001 - must not skip the checks below
+                        logger.exception("delivering lost reports failed")
 
                 executing = self._get_investigations_by_status("executing")
                 now = utcnow()

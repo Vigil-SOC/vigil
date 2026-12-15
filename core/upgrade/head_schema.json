@@ -5641,6 +5641,11 @@
   "nullable": true,
   "type": "timestamp without time zone"
  },
+ "column workflow_runs.delivery": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
  "column workflow_runs.duration_ms": {
   "default": null,
   "nullable": true,
