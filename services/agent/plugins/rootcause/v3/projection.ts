@@ -1,5 +1,6 @@
 import type { AgentEvent, CallPayload, TerminalPayload } from "../../../contracts/events.js";
 import { SKILL_TOOL } from "../../../core/agent.js";
+import { firstTerminal } from "../../../ledger/terminal.js";
 import { rowsIn } from "../../../core/call-view-frozen.js";
 import type { SpendPayload } from "../../../core/seams.js";
 import type { RootCauseProjection, SearchView } from "../projection.js";
@@ -88,7 +89,7 @@ function queryOf(raw: string): string {
 export function rootCauseV3Projection(runId: string, events: readonly AgentEvent<Record<never, never>>[]): V3Projection {
   const ledger = events as readonly AgentEvent<V3Kinds>[];
   const folded = fold(ledger);
-  let terminal: TerminalPayload | null = null;
+  const terminal = (firstTerminal(events)?.payload as TerminalPayload | undefined) ?? null;
   let cost: number | null = null;
   let ceiling: number | null = null;
   const searches: SearchView[] = [];
@@ -108,8 +109,6 @@ export function rootCauseV3Projection(runId: string, events: readonly AgentEvent
         const rows = !call.ok ? undefined : call.count !== undefined ? (call.count ?? undefined) : rowsIn(call.result);
         searches.push({ tool: call.tool, args: queryOf(call.arguments).slice(0, 500), ...(rows === undefined ? {} : { rows }), failed: !call.ok });
       }
-    } else if (event.kind === "terminal") {
-      terminal = event.payload as TerminalPayload;
     }
   }
   const g = folded.graph === null ? null : forReport(folded.graph);

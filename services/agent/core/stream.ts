@@ -24,6 +24,7 @@ import { assemble, canonical, DEFAULT_FOLD, maskedMessage, prefixOf, renderFacts
 import { createHash } from "node:crypto";
 import { reasoned, redactCredentials, scannerFor, scrub, wrap } from "./security.js";
 import type { State } from "./seams.js";
+import { firstTerminal } from "../ledger/terminal.js";
 
 // Journaled from record without a checkpoint. An approvals entry would park
 // the run before the check runs; the dispatch id is the call's, not an approval id.
@@ -945,7 +946,9 @@ class Folder<Kinds extends Record<string, unknown>> {
   constructor(private readonly state: State<Kinds>, private readonly runId: string) {}
 
   async advance(): Promise<Fold> {
-    for (const event of await this.state.read(this.runId, { since: this.next })) {
+    const batch = await this.state.read(this.runId, { since: this.next });
+    this.terminal ??= (firstTerminal(batch)?.payload as TerminalPayload | undefined) ?? null;
+    for (const event of batch) {
       this.next = Math.max(this.next, event.seq + 1);
       if (event.kind === "resolution") {
         const payload = event.payload as ResolutionPayload;
@@ -964,7 +967,6 @@ class Folder<Kinds extends Record<string, unknown>> {
         const payload = event.payload as DispatchPayload;
         if (payload.result !== undefined) this.executed.set(payload.dispatch_id, payload.result as ToolResult);
       }
-      if (event.kind === "terminal") this.terminal = event.payload as TerminalPayload;
     }
 
     return {

@@ -15,6 +15,7 @@ import uuid
 from typing import Any, Dict, Optional, Set
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from core.agents.directives import RunAlreadyEnded, UnknownRun, enqueue_directive
 from core.storage.connection import get_db_session
@@ -30,6 +31,10 @@ ESCALATE_AFTER_S = 30.0
 _pending: Set["asyncio.Task[None]"] = set()
 
 EVENT_SCHEMA_VERSION = 1
+
+# The SQLSTATE agent_events_one_terminal raises for a terminal, or an opening, on a run
+# that has ended.
+RUN_ENDED = "VR001"
 
 
 def _is_run_id(run_id: str) -> bool:
@@ -57,9 +62,11 @@ def request_stop(run_id: str, reason: str, actor: str) -> bool:
     return False
 
 
-# The backstop. Idempotent by the terminal's own index, so a run that settled itself
-# keeps its outcome and its report. Given ``parked_reason``, a hunt nobody holds the
-# lease on gets that instead: it was waiting, not wedged, so the stop is no fault.
+# The backstop. The record refuses a second terminal (migration 0166), so a run that
+# settled itself keeps its outcome and its report, whoever wrote the other one. Given
+# ``parked_reason``, a hunt nobody holds the lease on gets that instead: it was waiting,
+# not wedged, so the stop is no fault. A run not yet opened takes its kind from the row
+# and gets its terminal at seq 0; one with neither gets nothing.
 def force_terminal(
     run_id: str, reason: str, parked_reason: Optional[str] = None
 ) -> bool:
@@ -71,22 +78,25 @@ def force_terminal(
                 text(
                     "INSERT INTO agent_events "
                     "(run_id, run_kind, seq, kind, payload, schema_version) "
-                    "SELECT CAST(:run_id AS uuid), opening.run_kind, "
+                    "SELECT CAST(:run_id AS uuid), kinds.run_kind, "
                     "  coalesce((SELECT max(seq) FROM agent_events "
                     "            WHERE run_id = CAST(:run_id AS uuid)), -1) + 1, "
                     "  'terminal', jsonb_build_object('outcome', 'aborted', 'reason', "
                     "    CASE WHEN CAST(:parked AS text) IS NOT NULL "
-                    "          AND opening.run_kind = 'hunt' "
+                    "          AND kinds.run_kind = 'hunt' "
                     "          AND EXISTS (SELECT 1 FROM agent_run_leases "
                     "                      WHERE run_id = CAST(:run_id AS uuid) "
                     "                        AND owner IS NULL) "
                     "         THEN CAST(:parked AS text) "
                     "         ELSE CAST(:reason AS text) END), "
                     "  :version "
-                    "FROM (SELECT run_kind FROM agent_events "
-                    "      WHERE run_id = CAST(:run_id AS uuid) "
-                    "      ORDER BY seq LIMIT 1) AS opening "
-                    "WHERE NOT EXISTS (SELECT 1 FROM agent_events "
+                    "FROM (SELECT coalesce("
+                    "  (SELECT run_kind FROM agent_events "
+                    "   WHERE run_id = CAST(:run_id AS uuid) ORDER BY seq LIMIT 1), "
+                    "  (SELECT trigger_context->>'run_kind' FROM workflow_runs "
+                    "   WHERE run_id = :run_id)) AS run_kind) AS kinds "
+                    "WHERE kinds.run_kind IS NOT NULL "
+                    "  AND NOT EXISTS (SELECT 1 FROM agent_events "
                     "                  WHERE run_id = CAST(:run_id AS uuid) "
                     "                    AND kind = 'terminal') "
                     "RETURNING seq"
@@ -102,6 +112,13 @@ def force_terminal(
         if written is not None:
             logger.info("wrote a terminal for %s: it did not stop itself", run_id)
         return written is not None
+    except DBAPIError as exc:
+        # The loser of a race with another writer's terminal: the run has ended.
+        if getattr(exc.orig, "pgcode", None) == RUN_ENDED:
+            logger.info("no terminal written for %s: it had already ended", run_id)
+        else:
+            logger.warning("could not write a terminal for %s: %s", run_id, exc)
+        return False
     except Exception as exc:  # noqa: BLE001
         logger.warning("could not write a terminal for %s: %s", run_id, exc)
         return False

@@ -2,6 +2,7 @@ import type { BudgetLimits, SpendPayload } from "../../../contracts/budget.js";
 import { openCheckpoint, type AgentEvent, type CheckpointPayload, type DispatchPayload, type OpenCheckpoint, type ResolutionPayload, type RunPayload, type TerminalPayload, type UnboundPayload } from "../../../contracts/events.js";
 import { recalledPayloadOf, type RecallPayload } from "../../../contracts/memory.js";
 import { callViews, type CallView } from "../../../core/call-view.js";
+import { firstTerminal } from "../../../ledger/terminal.js";
 import { toolWords } from "../../hunt/words.js";
 import type { DecisionPayload, FindingPayload, LeadKinds } from "./vocabulary.js";
 
@@ -53,7 +54,7 @@ export function leadProjection(runId: string, events: readonly AgentEvent<LeadKi
   const raised: CheckpointPayload[] = [];
   const answered = new Set<string>();
   let dispatched = 0;
-  let terminal: TerminalPayload | null = null;
+  const terminal = (firstTerminal(events)?.payload as TerminalPayload | undefined) ?? null;
   // Null until a gateway prices something. A run that has spent nothing yet and
   // one whose provider reports no cost are different claims.
   let cost: number | null = null;
@@ -98,9 +99,6 @@ export function leadProjection(runId: string, events: readonly AgentEvent<LeadKi
         if (spent !== null) cost = (cost ?? 0) + spent;
         break;
       }
-      case "terminal":
-        terminal = event.payload as TerminalPayload;
-        break;
     }
   }
 

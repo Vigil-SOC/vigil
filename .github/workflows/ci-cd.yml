@@ -61,6 +61,8 @@ jobs:
 
       # A call's failure kind, exit code and count are read from the call's own
       # fields, never back out of the text the model saw (#6277).
+      # A run's ending is its first terminal, through firstTerminal, never the
+      # last (#6303).
       - name: Run call-text gate
         run: python scripts/check_call_text.py
 

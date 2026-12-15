@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-# Gates what a run's calls say: a call's failure kind, exit code and row count are
-# journaled as structure (failure, exit_code, count on the call), so a reader of a run
-# recorded now reads those fields and never the rendered text the model saw.
+# Gates how a run's record is read, in two rules.
 #
-# Detects the reading, not the names: a regex (a literal, new RegExp, or re.* in Python)
-# that matches the `failed: <kind> -- ` header, the `"exit_code"` row opening, or the
-# `N row(s)` header. Writers build that text and do not match it, so they pass.
+# Calls: a call's failure kind, exit code and row count are journaled as structure
+# (failure, exit_code, count on the call), so a reader of a run recorded now reads those
+# fields and never the rendered text the model saw. Detects the reading, not the names: a
+# regex (a literal, new RegExp, or re.* in Python) that matches the `failed: <kind> -- `
+# header, the `"exit_code"` row opening, or the `N row(s)` header. Writers build that text
+# and do not match it, so they pass.
+#
+# Terminals (#6303): a run's ending is its first terminal, since a record written before
+# migration 0166 can hold two. A TypeScript reader takes it through firstTerminal in
+# services/agent/ledger/terminal.ts, so one that takes the last (findLast, .at(-1),
+# reverse(), a last*-named reader, or a terminal variable overwritten in a fold) fails.
+# .find(...) and .some(...) of a terminal pass.
 
 from __future__ import annotations
 
@@ -39,6 +46,27 @@ EXEMPT = {
     "core/reporting/proof_pairing.py": "finds the record a proof cites in the rows the model saw",
     "clients/web/src/screens/cases/RunChecks.tsx": "display of the shown text: rewrites its row-count header",
 }
+
+# The one place that names the first terminal.
+TERMINAL_HELPER = "services/agent/ledger/terminal.ts"
+TS_ROOTS = ("services/agent/", "clients/web/src/")
+LAST_OF = re.compile(r"\.findLast(?:Index)?\(|\.at\(\s*-1\s*\)|\.reverse\(\)|\blast\w*(?:<[^>]*>)?\([^)]*[\"']terminal[\"']")
+OVERWRITE = re.compile(r"(?<![\w.])(?:this\.)?terminal\s*=(?!=)")
+DECLARES = re.compile(r"\b(?:const|let|var|private|readonly)\b")
+
+
+def terminal_readers(text: str) -> list[tuple[int, str]]:
+    found = []
+    for number, line in enumerate(text.splitlines(), 1):
+        code = line.strip()
+        if code.startswith(("//", "*", "/*")):
+            continue
+        if re.search(r"terminal", code, re.I) and LAST_OF.search(code):
+            found.append((number, "takes the last terminal"))
+        elif OVERWRITE.search(code) and not DECLARES.search(code):
+            found.append((number, "overwrites a terminal on each one it meets"))
+    return found
+
 
 # A regex literal: after a character that cannot end an operand, up to the closing slash.
 TS_LITERAL = re.compile(r"""(?<![\w)\]}"'`/<])/(?![/*])((?:[^/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*\])+)/[dgimsuy]*""")
@@ -83,9 +111,13 @@ def main() -> int:
     scanned = files()
     for path in scanned:
         rel = path.relative_to(ROOT).as_posix()
+        text = path.read_text(errors="ignore")
+        # EXEMPT is for the call-text rule only; no file is exempt from the terminal rule.
+        if rel.startswith(TS_ROOTS) and rel != TERMINAL_HELPER:
+            for line, what in terminal_readers(text):
+                violations.append(f"{rel}:{line}: {what}; use firstTerminal")
         if rel in EXEMPT:
             continue
-        text = path.read_text(errors="ignore")
         for line, source in py_patterns(text) if path.suffix == ".py" else ts_patterns(text):
             for what, banned in BANNED:
                 if banned.search(source):
@@ -93,7 +125,7 @@ def main() -> int:
 
     stale = sorted(rel for rel in EXEMPT if not (ROOT / rel).is_file())
     if violations or stale:
-        print("call-text gate: a reader recovers what a call recorded from the text the model saw\n")
+        print("call-text gate: a reader recovers what a call recorded from the text the model saw, or takes a run's last terminal\n")
         for violation in violations:
             print(f"  {violation}")
         for rel in stale:
@@ -102,10 +134,11 @@ def main() -> int:
             "\nRead the call's own field instead: failure, exit_code or count on the call (CallPayload)."
             "\nA reader of runs recorded before them belongs in core/call-view-frozen.ts. One that reads"
             "\nwhat the model saw, not what the call recorded, goes in EXEMPT here with its reason."
+            "\nA run's ending is firstTerminal(events) from services/agent/ledger/terminal.ts."
         )
         return 1
 
-    print(f"call-text gate: no call's kind, exit code or count is read from text in {len(scanned)} files")
+    print(f"call-text gate: no call's kind, exit code or count is read from text, and no terminal is read last, in {len(scanned)} files")
     return 0
 
 

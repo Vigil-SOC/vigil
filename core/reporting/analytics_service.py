@@ -15,6 +15,7 @@ from sqlalchemy import column, func, literal, literal_column, select, text, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
+from core.agents.run_record import FIRST_TERMINAL
 from core.auth.permissions import CaseReader, case_read_clause
 from core.cases.closure import closed_by_person, closure_says_real
 from core.config import get_settings
@@ -970,7 +971,7 @@ def _call_row(r: Any) -> Dict[str, Any]:
 # so the close is cast rather than read in the server's zone. A run id that is not
 # a uuid has no ledger rows, and is cast to NULL rather than failing the query.
 # A Case opened from a re-check carries cases.recheck_mark and is left out.
-_CLOSURE_VERDICTS = text("""
+_CLOSURE_VERDICTS = text(f"""
     SELECT ci.case_id, ci.closure_category, ci.close_channel,
            ci.closed_at, ci.sampled_at, ci.evidence_opened,
            t.run_id, t.workflow_id, t.disposition, t.confidence, t.step_score
@@ -983,11 +984,11 @@ _CLOSURE_VERDICTS = text("""
         FROM workflow_runs r
         JOIN agent_events e
           ON e.run_id = CAST(substring(r.run_id FROM
-                 '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+                 '^[0-9a-fA-F]{{8}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{12}}$'
              ) AS uuid)
         WHERE r.trigger_context->>'case_id' = ci.case_id
           AND r.deleted_at IS NULL
-          AND e.kind = 'terminal'
+          AND {FIRST_TERMINAL}
           AND e.run_kind = 'investigate'
           AND coalesce(e.payload->>'disposition', '') <> ''
           AND e.ts <= (ci.closed_at AT TIME ZONE 'UTC')

@@ -17,6 +17,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from core.agents.projections import PROJECTION_READ_CONCURRENCY, read_spend
+from core.agents.run_record import FIRST_TERMINAL
 from core.auth.permissions import missing_permission
 from core.detections.inventory.accurate import MIN_JUDGED
 from core.memory.imported_history import list_imports
@@ -311,14 +312,12 @@ def _terminals(session: Session, run_ids: list[str]) -> dict[str, tuple[str, str
     if not run_ids:
         return {}
     rows = session.execute(
-        text("""
-            SELECT DISTINCT ON (run_id)
-                   run_id::text AS run_id,
-                   payload->>'outcome' AS outcome,
-                   coalesce(payload->>'disposition', '') AS disposition
-            FROM agent_events
-            WHERE kind = 'terminal' AND run_id = ANY(:ids)
-            ORDER BY run_id, seq DESC
+        text(f"""
+            SELECT e.run_id::text AS run_id,
+                   e.payload->>'outcome' AS outcome,
+                   coalesce(e.payload->>'disposition', '') AS disposition
+            FROM agent_events e
+            WHERE {FIRST_TERMINAL} AND e.run_id = ANY(:ids)
             """),
         {"ids": [uuid.UUID(run_id) for run_id in run_ids]},
     ).all()
