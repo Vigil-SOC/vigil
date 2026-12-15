@@ -25,6 +25,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session, selectinload
 
+from core.shared_facts import RUN_STATUS_PROPS
 from core.storage.case_read_hook import read_clause as case_read_clause
 from core.storage.models import (
     Case,
@@ -45,7 +46,6 @@ from core.storage.models.workflow import (
     PARKED_INVESTIGATION_STATUSES,
 )
 from core.time import utcnow
-from core.workflows.run_status import RUN_CASE_STATE
 
 # A live run an agent is working, as opposed to one parked on a person.
 _AGENT_WORKING = ("assigned", "executing")
@@ -194,7 +194,11 @@ def _case_runs():
             0.0,
         ).label("max_cost_usd"),
         case(
-            *((WorkflowRun.status == k, v) for k, v in RUN_CASE_STATE.items()),
+            *(
+                (WorkflowRun.status == k, p["case_state"])
+                for k, p in RUN_STATUS_PROPS.items()
+                if p["case_state"]
+            ),
             else_=WorkflowRun.status,
         ).label("state"),
         WorkflowRun.started_at.label("created_at"),
