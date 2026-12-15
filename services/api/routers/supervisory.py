@@ -19,12 +19,15 @@ from core.api.v1.autonomy_router import CeilingBody, write_ceiling
 from core.auth.current_user import get_current_user
 from core.auth.permissions import deny_unless, missing_permission, permission_gate
 from core.daemon_config import DaemonConfig
+from core.deps import provide_mcp_registry
+from core.integrations.mcp.registry import MCPRegistry
 from core.orchestrator_settings import OrchestratorSettingsConfig
 from core.response.config import applied_intent, settle_pending
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
 from core.storage.unit_of_work import unit_of_work
 from core.supervisory import store, tool_record
+from core.supervisory.checks import agent_needs
 from core.supervisory.model_change import ModelChangeRefused, change_model
 from core.supervisory.page import (
     first_error,
@@ -84,7 +87,9 @@ def get_supervisory(current_user: Annotated[User, Depends(get_current_user)]):
     The state and the check times come from the daemon's scheduled check
     (``core.supervisory.worker``).
     """
-    return JSONResponse(page(_may_change_models(current_user)))
+    return JSONResponse(
+        page(_may_change_models(current_user), _may_save_agents(current_user))
+    )
 
 
 @_platform.get("/supervisory/tool-record")
@@ -98,6 +103,12 @@ def get_tool_record():
 def _may_change_models(user: User) -> bool:
     """Whether ``user`` holds platform.write, which a model change needs."""
     return missing_permission(user.user_id, _MODEL_WRITE) is None
+
+
+def _may_save_agents(user: User) -> bool:
+    """Whether ``user`` holds the Agents screen's save permission, which taking
+    a need out of an operator agent needs."""
+    return missing_permission(user.user_id, agent_needs.SAVE_PERMISSION) is None
 
 
 @_autonomy.post(
@@ -141,6 +152,7 @@ def dismiss_suggestion(
 def apply_suggestion(
     suggestion_id: str,
     current_user: Annotated[User, Depends(get_current_active_user)],
+    registry: Annotated[MCPRegistry, Depends(provide_mcp_registry)],
 ) -> HistoryEntryResponse:
     """Change the setting to the suggested value, when it still has the value the
     suggestion started from. Returns the history entry."""
@@ -149,7 +161,12 @@ def apply_suggestion(
         if row.setting_key.startswith("investigate."):
             store.lock_orchestrator_row(locked)
         written = _change(
-            row.setting_key, row.from_value, row.to_value, locked, current_user
+            row.setting_key,
+            row.from_value,
+            row.to_value,
+            locked,
+            current_user,
+            registry,
         )
         entry = _record(locked, row, "applied", current_user)
     settle_pending(written, str(current_user.user_id))
@@ -168,6 +185,7 @@ def apply_suggestion(
 def undo_apply(
     history_id: str,
     current_user: Annotated[User, Depends(get_current_active_user)],
+    registry: Annotated[MCPRegistry, Depends(provide_mcp_registry)],
 ) -> HistoryEntryResponse:
     """Put the setting back to its value before an apply, when nothing has
     changed it since. Returns the new history entry.
@@ -179,7 +197,12 @@ def undo_apply(
         if row.setting_key.startswith("investigate."):
             store.lock_orchestrator_row(locked)
         written = _change(
-            row.setting_key, row.to_value, row.from_value, locked, current_user
+            row.setting_key,
+            row.to_value,
+            row.from_value,
+            locked,
+            current_user,
+            registry,
         )
         entry = _record(locked, row, "undone", current_user)
     settle_pending(written, str(current_user.user_id))
@@ -193,6 +216,8 @@ def _undo_possible(entry: dict, user: User) -> bool:
         config = DaemonConfig.from_env()
         rows = settings(applied, config, _may_change_models(user))
         current = {r["key"]: r for r in rows}
+        if entry["key"].startswith(store.AGENT_NEED):
+            current.update(agent_needs.current([entry["key"]], _may_save_agents(user)))
         return store.can_undo(
             entry["key"],
             entry["to"],
@@ -230,11 +255,22 @@ _CEILING_FIELDS = {
 _MODEL_WRITE = "platform.write"
 
 
-def _change(key: str, expected: str, value: str, session, user: User) -> dict:
+def _change(
+    key: str, expected: str, value: str, session, user: User, registry=None
+) -> dict:
     """Write ``value`` to ``key`` in ``session`` through Settings' own code, if
     it is ``expected`` now. Returns what to settle in INTENT.md once committed."""
-    if key not in store.APPLICABLE:
+    if not store.applicable(key):
         raise HTTPException(status_code=409, detail=f"Vigil can't change {key}")
+    if key.startswith(store.AGENT_NEED):
+        # The Agents screen's save, in its own transaction: the manifest is
+        # saved before the history row, which a failure after it leaves out.
+        deny_unless(user.user_id, agent_needs.SAVE_PERMISSION)
+        try:
+            agent_needs.write(key, expected, value, user, registry)
+        except agent_needs.NeedChangeRefused as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+        return {}
     if key.startswith("model."):
         # The one model write the tick's automatic changes use too.
         deny_unless(user.user_id, _MODEL_WRITE)

@@ -3461,9 +3461,14 @@ def get_supervisory() -> str:
     evidence and whether the caller can apply them, why runs failed, the
     history of applies, undos and dismissals with each follow-up verdict and
     note, and the settings it watches. Read only."""
+    from core.supervisory.checks.agent_needs import SAVE_PERMISSION
     from core.supervisory.page import page
 
-    return _call(page, may_change_models=permission_refusal("platform.write") is None)
+    return _call(
+        page,
+        may_change_models=permission_refusal("platform.write") is None,
+        may_save_agents=permission_refusal(SAVE_PERMISSION) is None,
+    )
 
 
 @tool("Use case check", reads=True)
