@@ -13,7 +13,10 @@ MCP runner over stdio, with its connection entered in Settings → Integrations
 → **agentgateway**. It carries the `block_agent` act (docs/acts.md): a run or
 a person proposes it on a declared agent's key, and once approved, or
 released by the ceiling, Vigil denies one of that agent's declared
-identities here; the case reads *blocked*, and Unblock removes the hold. Its
+identities here; the case reads *blocked*, and Unblock removes the hold. It
+carries `block_tool` the same way, on `tool:<server>/<tool>` or
+`tool:<server>/*`, optionally scoped to one declared agent with
+`@agent:<name>`, through `agw_block_tool`. Its
 tools are also callable from chat like any other MCP tool, gated by their
 classes.
 

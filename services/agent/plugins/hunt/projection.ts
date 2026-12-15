@@ -13,6 +13,7 @@ import { alignReport, headerFromRun, renderReport, type HuntReport } from "./rep
 import { stepsOf, type Narrative } from "./narrative.js";
 import { toolWords } from "./words.js";
 import { isGapSource, type GapSource } from "./config.js";
+import { unhunted } from "./opening.js";
 import type {
   Budgets,
   DecisionRecord,
@@ -22,6 +23,7 @@ import type {
   HuntState,
   HuntStatus,
   OpenQuestion,
+  RefusedSubject,
   RestsOn,
   Salience,
 } from "./types.js";
@@ -194,6 +196,11 @@ export interface HypothesisStanding extends RecordStanding {
   attack_technique: string | null;
   // What evidence bearing on this belief actually cited: earned rather than asserted.
   techniques_cited: string[];
+  // The subjects the caller named that no entity could be read from, with why. Absent on
+  // a hypothesis that had none refused, and on every run written before they were kept.
+  refused_subjects?: RefusedSubject[];
+  // True when every subject was refused: the claim stays active but the hunt never took it up.
+  unhunted?: true;
 }
 
 // A reader may ask for more than EVIDENCE_SHOWN rows, to page back through a long hunt.
@@ -384,6 +391,8 @@ function reviewView(record: EvidenceRecord): ReviewView {
 
 function standing(row: RecordStanding, view: Projection): HypothesisStanding {
   const { hypothesis_id, statement, status, resolution_reason, provenance, supports, weakens, neither } = row;
+  const held = view.hypotheses.get(hypothesis_id);
+  const refused = held?.refused_subjects;
   return {
     hypothesis_id,
     statement,
@@ -395,5 +404,7 @@ function standing(row: RecordStanding, view: Projection): HypothesisStanding {
     supports,
     weakens,
     neither,
+    ...(refused === undefined ? {} : { refused_subjects: refused }),
+    ...(held !== undefined && unhunted(held) ? { unhunted: true as const } : {}),
   };
 }

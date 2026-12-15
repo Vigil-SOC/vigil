@@ -22,13 +22,14 @@
   },
   "stop_causes": {
     "singular": "stop_cause",
-    "doc": "Why the model path stopped a run, beside the outcome and never instead of it. own_reason: core/supervisory/failures.py reports the cause under its own name rather than as a model error.",
+    "doc": "Why a run stopped, a model call or the hunt's own subjects, beside the outcome and never instead of it. own_reason: core/supervisory/failures.py reports the cause under its own name rather than as a model error.",
     "values": {
       "rate_limited": { "own_reason": true },
       "provider_auth_refused": { "own_reason": true },
       "model_unavailable": { "own_reason": true },
       "gateway_budget_refused": { "own_reason": false },
       "output_truncated": { "own_reason": true },
+      "nothing_left_to_hunt": { "own_reason": true },
       "unknown": { "own_reason": false }
     }
   },
