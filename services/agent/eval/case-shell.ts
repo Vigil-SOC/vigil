@@ -24,7 +24,9 @@ async function caseShell(one: EvalCase, args: Record<string, unknown>): Promise<
   // As in production, an omitted case_id is the run's case: here the eval's one case.
   const caseId = String(args["case_id"] ?? "").trim() || ownCase(one);
   const command = String(args["command"] ?? "");
-  if (!command.trim()) return { failure: "backend_error", detail: "read_case_shell needs a command" };
+  if (!command.trim()) return { failure: "invalid_args", detail: "read_case_shell needs a command" };
+  // The eval holds one case; as in production, another id is not found and names the run's.
+  if (caseId !== ownCase(one)) return { failure: "invalid_args", detail: `case ${caseId} not found; this run's case is ${ownCase(one)}` };
   // Picked by the case id alone, so the command's words cannot choose the case's notes.
   const response = responseFor(one, SHELL, { case_id: caseId });
   if (response.failure !== undefined) return response;
@@ -35,7 +37,7 @@ async function caseShell(one: EvalCase, args: Record<string, unknown>): Promise<
     writeFileSync(join(dir, "case.json"), JSON.stringify({ case_id: caseId, records: response.rows ?? [] }, null, 2) + "\n");
     const ran = await bash(command, dir);
     // As the backend reports a sidecar timeout: unavailable, not an answer.
-    if (ran === null) return { failure: "timeout" };
+    if (ran === null) return { failure: "unavailable", detail: `the command passed its ${SHELL_TIMEOUT_MS} ms limit and was killed` };
     return { rows: [{ case_id: caseId, ...ran }] };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -83,9 +85,11 @@ function bash(command: string, cwd: string): Promise<Record<string, unknown> | n
       exit_code: code,
       stdout: Buffer.concat(out).subarray(0, STDOUT_CAP).toString("utf8"),
       stderr: Buffer.concat(err).subarray(0, STDERR_CAP).toString("utf8"),
+      // The full length of stdout, as the sidecar reports it.
+      stdout_bytes: outBytes,
       truncated,
     });
-    child.on("error", (caught) => finish({ exit_code: null, stdout: "", stderr: `bash could not start: ${caught.message}`, truncated: false }));
+    child.on("error", (caught) => finish({ exit_code: null, stdout: "", stderr: `bash could not start: ${caught.message}`, stdout_bytes: 0, truncated: false }));
     child.on("exit", (code) => setTimeout(() => finish(answer(code)), 200));
     child.on("close", (code) => finish(answer(code)));
   });

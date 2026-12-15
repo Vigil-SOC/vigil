@@ -18,7 +18,8 @@ The case shell (`read_case_shell`) builds a directory per call holding `case.jso
 the case id (the eval's own case when the call names none, as a run on a case
 defaults to it) and the rows of the response matched on that id, and runs the command
 there with bash on this host, with no environment, a 10s limit and the sidecar's
-output caps.
+output caps. It fails in the kinds production's tool does, and `scripts/check_case_shell_agreement.py`
+runs both on the same calls in CI to keep it so.
 The other tools answer with the first response whose `match` terms all appear in
 the call's arguments. Anything a case does not mention answers with nothing, which
 is what an empty search looks like. Nothing reaches a real system; addresses are
