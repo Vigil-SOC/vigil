@@ -450,8 +450,8 @@ class SearchRequest(BaseModel):
     mitre_techniques: Optional[List[str]] = None
     created_after: Optional[datetime] = None
     created_before: Optional[datetime] = None
-    limit: int = 100
-    offset: int = 0
+    limit: int = Field(100, ge=1, le=1000)
+    offset: int = Field(0, ge=0)
 
 
 def _team_ids(values: Optional[List[str]]) -> Optional[List[str]]:
