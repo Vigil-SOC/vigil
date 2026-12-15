@@ -4,7 +4,7 @@ name: Medic pack refresh
 # main under services/medic/packs/bundled/. When that file is within 75 days of
 # expiring, this opens a PR that edits only pack.yaml: PATCH version up, created_at
 # now, expires_at 180 days out (scripts/medic/pack_refresh.sh). Merging it is the
-# release: medic-pack-release.yml tags it and opens the bundled-file PR. This never
+# release: medic-pack-release.yml tags it and opens or updates the bundled-file PR. This never
 # pushes to main and does nothing when a refresh is already in flight.
 # Only the canonical repo: forks lack the release-please App vars/secrets.
 on:
