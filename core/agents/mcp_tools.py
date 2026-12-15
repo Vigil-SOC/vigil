@@ -80,6 +80,23 @@ def rows_from(result: Dict[str, Any]) -> List[Any]:
     return rows
 
 
+def _returned_error(result: Dict[str, Any]) -> Optional[str]:
+    """The text of a lone ``{"error": "..."}`` object the tool returned, if any."""
+    import json
+
+    content = result.get("content")
+    if not isinstance(content, list) or len(content) != 1:
+        return None
+    part = content[0]
+    text = part.get("text") if isinstance(part, dict) else None
+    try:
+        parsed = json.loads(text)
+    except (ValueError, TypeError):
+        return None
+    error = parsed.get("error") if isinstance(parsed, dict) else None
+    return error if isinstance(error, str) and error else None
+
+
 def row_error(rows: Optional[List[Any]]) -> Optional[str]:
     """The failure a tool's rows are carrying, or None when they are data.
 
@@ -249,6 +266,13 @@ async def execute_mcp_tool(
         from core.integrations.mcp import in_process
 
         result = await in_process.call_tool(tool, args, timeout=timeout_s)
+        # Vigil's tools report a failure as a returned {"error": "..."} object,
+        # which the error flag misses. Only a lone object counts: a list of
+        # records, or a run's own error field inside one, is data.
+        if not result.get("error"):
+            detail = _returned_error(result)
+            if detail:
+                raise MCPFailure(BACKEND_ERROR, detail)
     else:
         from core.integrations.mcp.client import process_mcp_client
 
