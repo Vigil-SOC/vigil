@@ -126,6 +126,7 @@ LABELS = {
     "operator_stop": "Stopped by an operator",
     "containment": "Ended by containment (a key emergency or a restore)",
     "no_worker": "No worker took it",
+    "runtime_backstop": "Ran past its runtime limit and was ended",
     "model_error": "A model call failed",
     "unrecognised_cause": "Stopped on a cause this version does not recognise",
     "unrecognised_outcome": "Ended, outcome not recognised",

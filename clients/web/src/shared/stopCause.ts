@@ -59,6 +59,11 @@ const STOP_CAUSES: Record<StopCause, StopEntry> = {
     sentence: 'No worker took this run in time, though workers were running, so it was ended.',
     action: { label: 'Check the agent service', to: '/health' },
   },
+  runtime_backstop: {
+    badge: 'runtime limit',
+    sentence: 'This run kept going past its runtime limit and its worker did not stop it, so it was ended.',
+    action: { label: 'Check the agent service', to: '/health' },
+  },
   unknown: {
     badge: 'model error',
     sentence: 'A model call failed and Vigil could not tell why.',

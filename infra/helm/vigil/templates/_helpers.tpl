@@ -144,6 +144,19 @@ read-only on the runner. Nothing when detectionRules.volume is unset.
 {{- end }}
 {{- end -}}
 
+{{/*
+In-chart Postgres major, from postgresql.image.tag's leading digits ("0" when it
+has none). 18 and up switch the StatefulSet to the new data layout.
+*/}}
+{{- define "vigil.postgres.major" -}}
+{{- regexFind "^[0-9]+" (toString .Values.postgresql.image.tag) | default "0" -}}
+{{- end -}}
+
+{{/* Where pg-export.sh leaves the old cluster's dump for pg-load.sh. */}}
+{{- define "vigil.postgres.dumpFile" -}}
+/var/lib/postgresql/migrate/pg_dumpall.sql
+{{- end -}}
+
 {{- define "vigil.postgres.fullname" -}}
 {{- printf "%s-postgres" (include "vigil.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}

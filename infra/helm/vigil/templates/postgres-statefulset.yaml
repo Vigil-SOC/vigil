@@ -1,5 +1,9 @@
 {{- /* MVP in-chart Postgres. Suppressed when Bitnami subchart is active. */ -}}
 {{- if and .Values.postgresql.enabled (not .Values.postgresql.bitnami.enabled) }}
+{{- /* Postgres 18+ images keep data at /var/lib/postgresql/<major>/docker; the
+       older layout sits at <pvc>/pgdata and is exported for the new one to load. */ -}}
+{{- $major := include "vigil.postgres.major" . | atoi }}
+{{- $migrate := ge $major 18 }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -22,6 +26,34 @@ spec:
       {{- include "vigil.imagePullSecrets" . | nindent 6 }}
       securityContext:
         fsGroup: 999
+      {{- if $migrate }}
+      initContainers:
+        - name: pg-export
+          image: {{ include "vigil.image" (dict "context" . "component" "postgresql" "image" .Values.postgresql.previousImage "default" "library/postgres") | quote }}
+          imagePullPolicy: {{ include "vigil.imagePullPolicy" (dict "context" . "component" "postgresql" "image" .Values.postgresql.previousImage) }}
+          command: ["/bin/sh", "/scripts/pg-export.sh"]
+          env:
+            - name: PG_ROOT
+              value: /var/lib/postgresql
+            - name: OLD_PGDATA
+              value: /var/lib/postgresql/pgdata
+            - name: NEW_PGDATA
+              value: /var/lib/postgresql/{{ $major }}/docker
+            - name: DUMP_FILE
+              value: {{ include "vigil.postgres.dumpFile" . }}
+            - name: POSTGRES_USER
+              value: {{ .Values.postgresql.auth.username | quote }}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vigil.postgres.passwordSecret" . }}
+                  key: {{ include "vigil.postgres.passwordSecretKey" . }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+            - name: migrate
+              mountPath: /scripts
+      {{- end }}
       containers:
         - name: postgres
           image: {{ include "vigil.image" (dict "context" . "component" "postgresql" "default" "library/postgres") | quote }}
@@ -41,11 +73,22 @@ spec:
                   key: {{ include "vigil.postgres.passwordSecretKey" . }}
             - name: POSTGRES_INITDB_ARGS
               value: "-E UTF8"
+            {{- if $migrate }}
+            - name: DUMP_FILE
+              value: {{ include "vigil.postgres.dumpFile" . }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+            - name: migrate
+              mountPath: /docker-entrypoint-initdb.d/pg-load.sh
+              subPath: pg-load.sh
+            {{- else }}
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
+            {{- end }}
           readinessProbe:
             exec:
               command:
@@ -66,6 +109,13 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.postgresql.resources | nindent 12 }}
+      {{- if $migrate }}
+      volumes:
+        - name: migrate
+          configMap:
+            name: {{ include "vigil.postgres.fullname" . }}-migrate
+            defaultMode: 0755
+      {{- end }}
   {{- if .Values.postgresql.persistence.enabled }}
   volumeClaimTemplates:
     - metadata:
@@ -80,4 +130,19 @@ spec:
           requests:
             storage: {{ .Values.postgresql.persistence.size }}
   {{- end }}
+{{- if $migrate }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "vigil.postgres.fullname" . }}-migrate
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vigil.componentLabels" (dict "context" . "component" "postgres") | nindent 4 }}
+data:
+  pg-export.sh: |
+    {{- .Files.Get "files/postgres/pg-export.sh" | nindent 4 }}
+  pg-load.sh: |
+    {{- .Files.Get "files/postgres/pg-load.sh" | nindent 4 }}
+{{- end }}
 {{- end }}
