@@ -160,3 +160,6 @@
 /* a model change's undo: what going back does to Act workflows, before the undo */
 .spv-undo-preview { display: block; margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--tx2); overflow-wrap: anywhere; }
 .spv-undo-preview.drops { color: var(--fair); }
+
+/* tool record: one block per workflow inside the section card */
+.spv-tool-wf { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--ln0); min-width: 0; }

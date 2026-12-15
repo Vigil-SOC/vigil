@@ -1,0 +1,294 @@
+"""Each workflow's tools in one read (#6225): held, called, failed, cited, time.
+
+Read-only, stores nothing. Over the last ``run_judge.WINDOW_DAYS`` it reads the
+runs the run judge reads (:func:`core.supervisory.checks.run_judge.selection`)
+and, per workflow (``workflow_runs.workflow_id``), per phase for compose runs,
+and per tool:
+
+- held: runs one of whose own frames offered the tool, by the role rule of
+  :mod:`core.supervisory.run_model`: investigate and hunt frames of role
+  ``agent``; for the rest every role but the reader's (a compose phase's frames
+  carry its id).
+- calls: the model's own calls by the run judge's role rule, Vigil's
+  bookkeeping tools (``_OWN_TOOLS``) left out.
+- failed: calls whose class is not ``served``. A call journaled before calls
+  carried their class is read by the agent layer's ``classOf``.
+- cited: served calls whose ref the run's review cited. Only investigate writes
+  ``review.cited``, so it is null, never 0, for every other kind.
+- median_ms: the calls' median ``duration_ms``.
+
+Each tool names the need it answers: its binding's capability in force, else
+the tool itself (as ``playbook_resolver.candidates_for`` names a need that is no
+capability).
+
+Per workflow it also counts calls in turns 1-``EARLY_TURNS`` by tool and entity
+kind. A call's entity kind is that of an opening entity key (the run's ``facts``
+event ``keys``, ``kind:value``) whose value is one of the call's argument
+values, compared without case. A call matching keys of two kinds counts under
+each; one matching none counts under no kind (``entity_kind`` null).
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import (
+    Float,
+    Integer,
+    and_,
+    case,
+    cast,
+    func,
+    literal,
+    literal_column,
+    select,
+    true,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+
+from core.integrations import bindings
+from core.storage.models.workflow import WorkflowRun
+from core.storage.unit_of_work import unit_of_work
+from core.supervisory.checks.run_judge import (
+    _OWN_TOOLS,
+    WINDOW_DAYS,
+    models_call,
+    run_kind,
+    selection,
+)
+from core.supervisory.feedback import _naive
+from core.supervisory.run_model import AGENT_ONLY, SIDE_ROLES
+from core.supervisory.run_model import events as _events
+from core.supervisory.run_model import ledger_of
+
+EARLY_TURNS = 3
+# classOf (services/agent/core/record.ts): a failure the estate caused.
+_GAP_FAILURES = ("timeout", "unavailable", "backend_error")
+
+
+def record(now: datetime | None = None, days: int = WINDOW_DAYS) -> dict[str, Any]:
+    """The tool record: per workflow, its runs, tools and early lookups."""
+    end = _naive(now or datetime.now(UTC))
+    runs = (
+        selection(
+            end - timedelta(days=days),
+            end,
+            WorkflowRun.workflow_id.label("workflow_id"),
+            WorkflowRun.workflow_name.label("workflow_name"),
+            run_kind().label("kind"),
+            ledger_of(WorkflowRun.run_id).label("ledger"),
+        )
+        .where(ledger_of(WorkflowRun.run_id).isnot(None))
+        .cte("tool_runs")
+    )
+    key = (runs.c.workflow_id, runs.c.kind)
+
+    # Held: one row per run, phase and tool its own frames offered.
+    frame = _events.alias("frame")
+    frame_role = frame.c.payload["role"].astext
+    offered = (
+        func.jsonb_array_elements(frame.c.payload["tools"])
+        .table_valued("value", joins_implicitly=True)
+        .render_derived()
+    )
+    offered_id = offered.c.value.op("->>")("id")
+    compose = runs.c.kind == "compose"
+    frame_phase = case((compose, frame_role))
+    held = (
+        select(
+            *key,
+            frame_phase.label("phase"),
+            offered_id.label("tool"),
+            func.count(func.distinct(runs.c.ledger)).label("held"),
+        )
+        .select_from(runs)
+        .join(frame, and_(frame.c.run_id == runs.c.ledger, frame.c.kind == "frame"))
+        .join(offered, true())
+        .where(
+            case(
+                (runs.c.kind.in_(AGENT_ONLY), frame_role == "agent"),
+                else_=frame_role.notin_(SIDE_ROLES),
+            ),
+            offered_id.notin_(_OWN_TOOLS),
+        )
+        .group_by(*key, frame_phase, offered_id)
+    )
+
+    # Calls: the model's own, each with its class and whether it was cited.
+    call = _events.alias("call")
+    payload = call.c.payload
+    tool = payload["tool"].astext
+    served = (
+        func.coalesce(
+            payload["class"].astext,
+            case(
+                (payload["ok"].as_boolean().is_(True), "served"),
+                (payload["failure"].astext.in_(_GAP_FAILURES), "visibility_gap"),
+                else_="defect",
+            ),
+        )
+        == "served"
+    )
+    review = _events.alias("review")
+    cited = (
+        select(literal(1))
+        .where(
+            review.c.run_id == call.c.run_id,
+            review.c.kind == "review",
+            review.c.payload["cited"].has_key(payload["ref"].astext),
+        )
+        .exists()
+    )
+    calls = (
+        select(
+            *key,
+            runs.c.ledger,
+            case((compose, payload["role"].astext)).label("phase"),
+            tool.label("tool"),
+            served.label("served"),
+            and_(served, cited).label("cited"),
+            cast(payload["duration_ms"].astext, Float).label("duration_ms"),
+            cast(payload["turn"].astext, Integer).label("turn"),
+            payload["arguments"].astext.label("arguments"),
+        )
+        .select_from(runs)
+        .join(call, and_(call.c.run_id == runs.c.ledger, call.c.kind == "call"))
+        .where(models_call(call, runs.c.kind), tool.notin_(_OWN_TOOLS))
+        .cte("tool_calls")
+    )
+    c = calls.c
+    called = select(
+        c.workflow_id,
+        c.kind,
+        c.phase,
+        c.tool,
+        func.count().label("calls"),
+        func.count().filter(~c.served).label("failed"),
+        func.count().filter(c.cited).label("cited"),
+        func.percentile_cont(0.5).within_group(c.duration_ms).label("median_ms"),
+    ).group_by(c.workflow_id, c.kind, c.phase, c.tool)
+
+    # Early lookups: which opening entity kinds each early call's arguments name.
+    args = case(
+        (
+            func.pg_input_is_valid(c.arguments, "jsonb"),
+            cast(c.arguments, JSONB),
+        )
+    )
+    value = (
+        func.jsonb_path_query(args, literal_column("'strict $.**'::jsonpath"))
+        .table_valued("value", joins_implicitly=True)
+        .render_derived()
+        .alias("arg")
+    )
+    facts = _events.alias("facts")
+    opening = (
+        func.jsonb_array_elements_text(facts.c.payload["keys"])
+        .table_valued("value", joins_implicitly=True)
+        .render_derived()
+        .alias("opening")
+    )
+    entity_kind = func.split_part(opening.c.value, ":", 1)
+    matched = (
+        select(entity_kind.label("entity_kind"))
+        .distinct()
+        .select_from(facts)
+        .join(opening, true())
+        .join(value, true())
+        .where(
+            facts.c.run_id == c.ledger,
+            facts.c.kind == "facts",
+            func.jsonb_typeof(value.c.value).in_(("string", "number")),
+            # Keys of most kinds are case-folded where they are made.
+            func.lower(
+                func.substr(opening.c.value, func.strpos(opening.c.value, ":") + 1)
+            )
+            == func.lower(value.c.value.op("#>>")(literal_column("'{}'::text[]"))),
+        )
+        .lateral("matched")
+    )
+    early = (
+        select(
+            c.workflow_id,
+            c.kind,
+            c.tool,
+            matched.c.entity_kind,
+            func.count().label("calls"),
+            func.count(func.distinct(c.ledger)).label("runs"),
+        )
+        .select_from(calls)
+        .outerjoin(matched, true())
+        .where(c.turn <= EARLY_TURNS)
+        .group_by(c.workflow_id, c.kind, c.tool, matched.c.entity_kind)
+    )
+
+    per_run = select(*key, func.max(runs.c.workflow_name), func.count()).group_by(*key)
+
+    with unit_of_work() as session:
+        workflow_rows = session.execute(per_run).all()
+        held_rows = session.execute(held).all()
+        called_rows = session.execute(called).all()
+        early_rows = session.execute(early).all()
+    return _shape(days, workflow_rows, held_rows, called_rows, early_rows)
+
+
+def _shape(days, workflow_rows, held_rows, called_rows, early_rows) -> dict[str, Any]:
+    in_force = bindings.merged()
+
+    def need(tool: str) -> str:
+        binding = in_force.get(tool)
+        return binding.capability if binding and binding.capability else tool
+
+    workflows: dict[tuple, dict[str, Any]] = {
+        (wid, kind): {
+            "workflow_id": wid,
+            "name": name,
+            "kind": kind,
+            "runs": n,
+            "tools": {},
+            "early": [],
+        }
+        for wid, kind, name, n in workflow_rows
+    }
+
+    def row(wid, kind, phase, tool):
+        tools = workflows[(wid, kind)]["tools"]
+        return tools.setdefault(
+            (phase, tool),
+            {
+                "phase": phase,
+                "tool": tool,
+                "need": need(tool),
+                "held": 0,
+                "calls": 0,
+                "failed": 0,
+                # Only investigate writes review.cited.
+                "cited": 0 if kind == "investigate" else None,
+                "median_ms": None,
+            },
+        )
+
+    for wid, kind, phase, tool, n in held_rows:
+        row(wid, kind, phase, tool)["held"] = n
+    for wid, kind, phase, tool, n, failed, cited, median in called_rows:
+        r = row(wid, kind, phase, tool)
+        r.update(
+            calls=n, failed=failed, median_ms=None if median is None else round(median)
+        )
+        if r["cited"] is not None:
+            r["cited"] = cited
+    for wid, kind, tool, entity_kind, n, n_runs in early_rows:
+        workflows[(wid, kind)]["early"].append(
+            {"tool": tool, "entity_kind": entity_kind, "calls": n, "runs": n_runs}
+        )
+
+    out = []
+    for w in sorted(workflows.values(), key=lambda w: (-w["runs"], w["workflow_id"])):
+        w["tools"] = sorted(
+            w["tools"].values(),
+            key=lambda r: (r["phase"] or "", -r["calls"], -r["held"], r["tool"]),
+        )
+        w["early"].sort(key=lambda e: (-e["calls"], e["tool"], e["entity_kind"] or "~"))
+        out.append(w)
+    return {"days": days, "early_turns": EARLY_TURNS, "workflows": out}

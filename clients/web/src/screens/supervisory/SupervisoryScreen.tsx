@@ -10,6 +10,7 @@ import { EmptyState } from '../../shared/ui'
 import { UtcTime } from '../../shared/UtcTime'
 import { FailuresPanel, HistoryPanel, LearnsPanel, SettingsPanel } from './SidePanels'
 import { HeldCard, SuggestionCard } from './SuggestionCard'
+import { ToolRecordSection } from './ToolRecord'
 import type { FunctionEvidence, HistoryEntry, Suggestion, SupervisorStatus } from './supervisoryTypes'
 import { useSupervisory } from './useSupervisory'
 import { FN_LABEL, ago } from './words'
@@ -181,6 +182,8 @@ export default function SupervisoryScreen({ go, openCase }: ConsoleScreenProps) 
         {error
           ? <EmptyState error icon="alert" title="Couldn't load Proposed calibrations" body="Vigil could not read its suggestions. Try again in a moment." primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} />
           : <EmptyState loading icon="clock" title="Loading Proposed calibrations…" />}
+        {/* under platform.read alone, so it reads even when the page's own read is refused */}
+        {error && <ToolRecordSection />}
       </div>
     )
   }
@@ -248,6 +251,7 @@ export default function SupervisoryScreen({ go, openCase }: ConsoleScreenProps) 
           <LearnsPanel days={data.learns_from.days} items={data.learns_from.items} />
         </aside>
       </div>
+      <ToolRecordSection />
     </div>
   )
 }

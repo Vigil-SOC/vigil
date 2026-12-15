@@ -196,19 +196,59 @@ def _vigil_writes() -> list[str]:
     )
 
 
+def run_kind():
+    return WorkflowRun.trigger_context["run_kind"].astext
+
+
+def models_call(e, kind=None):
+    """Whether call event ``e`` is one the model chose, on a run of ``kind`` (by
+    default the run in :func:`selection`): the run's own agent's for investigate
+    and hunt, and not one the engine made itself for the rest."""
+    role = e.c.payload["role"].astext
+    return case(
+        (
+            (run_kind() if kind is None else kind).in_(_AGENT_ONLY),
+            or_(role.is_(None), role == "agent"),
+        ),
+        else_=role.is_distinct_from(_ENGINE_ROLE),
+    )
+
+
+def selection(start: datetime, end: datetime, *columns):
+    """``select(*columns)`` over the runs the judge reads: answered runs of KINDS
+    that ended in [start, end), not removed, not on sample or probe data. Also
+    read by :mod:`core.supervisory.tool_record`."""
+    kind = run_kind()
+    answered = or_(
+        *(
+            and_(kind == k, WorkflowRun.outcome.in_(outcomes))
+            for k, outcomes in _ANSWERED.items()
+        )
+    )
+    return (
+        select(*columns)
+        .select_from(WorkflowRun)
+        .outerjoin(
+            Investigation,
+            Investigation.investigation_id
+            == WorkflowRun.trigger_context["investigation_id"].astext,
+        )
+        .where(
+            WorkflowRun.started_at < end,
+            WorkflowRun.finished_at >= start,
+            WorkflowRun.finished_at < end,
+            WorkflowRun.deleted_at.is_(None),
+            kind.in_(KINDS),
+            answered,
+            ~_not_real_data(),
+        )
+    )
+
+
 def _judged_runs(start: datetime, end: datetime, writes: list[str]):
     """One row per judged run: its kind, model, how many models, and its flags."""
-    kind = WorkflowRun.trigger_context["run_kind"].astext
+    kind = run_kind()
     ledger = ledger_of(WorkflowRun.run_id)
-
-    def models_call(e):
-        """A call the model chose: the run's own agent's for investigate and hunt,
-        and not one the engine made itself for the rest."""
-        role = e.c.payload["role"].astext
-        return case(
-            (kind.in_(_AGENT_ONLY), or_(role.is_(None), role == "agent")),
-            else_=role.is_distinct_from(_ENGINE_ROLE),
-        )
 
     def events(alias: str, event_kind: str):
         e = _events.alias(alias)
@@ -258,38 +298,17 @@ def _judged_runs(start: datetime, end: datetime, writes: list[str]):
         ),
     )
     capped = and_(reports, func.coalesce(WorkflowRun.capped.is_(True), False))
-    answered = or_(
-        *(
-            and_(kind == k, WorkflowRun.outcome.in_(outcomes))
-            for k, outcomes in _ANSWERED.items()
-        )
-    )
-    return (
-        select(
-            kind.label("kind"),
-            model.label("model"),
-            models.label("models"),
-            thin.label("thin_evidence"),
-            gave_up.label("gave_up"),
-            skipped.label("skipped_steps"),
-            capped.label("out_of_turns"),
-        )
-        .outerjoin(
-            Investigation,
-            Investigation.investigation_id
-            == WorkflowRun.trigger_context["investigation_id"].astext,
-        )
-        .where(
-            WorkflowRun.started_at < end,
-            WorkflowRun.finished_at >= start,
-            WorkflowRun.finished_at < end,
-            WorkflowRun.deleted_at.is_(None),
-            kind.in_(KINDS),
-            answered,
-            ~_not_real_data(),
-        )
-        .subquery("judged_runs")
-    )
+    return selection(
+        start,
+        end,
+        kind.label("kind"),
+        model.label("model"),
+        models.label("models"),
+        thin.label("thin_evidence"),
+        gave_up.label("gave_up"),
+        skipped.label("skipped_steps"),
+        capped.label("out_of_turns"),
+    ).subquery("judged_runs")
 
 
 def _ok(e):

@@ -3438,6 +3438,21 @@ async def get_model_record() -> str:
     return await _acall(model_record.public)
 
 
+@tool("Tool record", reads=True)
+@requires("platform.read")
+def get_tool_record() -> str:
+    """Each workflow's tools, as the Supervisory model page shows them and GET
+    /api/supervisory/tool-record returns them: over the run judge's window and
+    runs, per workflow and (for compose) phase, each tool with the need it
+    answers, runs whose frames held it, the model's calls, failed calls, served
+    calls the review cited (null for a kind that writes no review.cited) and
+    median call time; and the calls of turns 1-3 by tool and opening entity
+    kind. Read only."""
+    from core.supervisory import tool_record
+
+    return _call(tool_record.record)
+
+
 @tool("Supervisory model", reads=True)
 @requires("ai_autonomy.read")
 def get_supervisory() -> str:
