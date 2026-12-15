@@ -644,7 +644,7 @@ def resolve(
 
 
 # What the threathunt arch asks for, by capability. Duplicated across the language
-# boundary for the same reason RUN_KINDS is, and must match it.
+# boundary, and must match the agent's.
 HUNT_CAPABILITIES = (
     "findings_search",
     # One alert's whole record, its raw source evidence included. A page of findings
@@ -1074,9 +1074,9 @@ def resolve_root_cause(
     return _dump(playbook), _dump(config)
 
 
-# The policies the agent layer understands. Stated rather than imported, like
-# RUN_KINDS: the class list is CHECKPOINT_CLASSES in the agent's checkpoints.ts,
-# and only the two words are needed to tell a policy from a typo.
+# The policies the agent layer understands. Stated rather than imported: the class list
+# is CHECKPOINT_CLASSES in the agent's checkpoints.ts, and only the two words are needed
+# to tell a policy from a typo.
 CHECKPOINT_POLICIES = ("ask", "auto")
 
 # The four moments a hunt may stop and ask, and what each does unless a definition

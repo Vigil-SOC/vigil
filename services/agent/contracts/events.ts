@@ -4,12 +4,9 @@
 import type { BudgetLimits, SpendPayload } from "./budget.js";
 import type { FactsPayload } from "./facts.js";
 import type { RecallPayload } from "./memory.js";
-import type { CallClass, StopCause } from "./sharedFacts.generated.js";
+import { HYPOTHESIS_STATUSES, RUN_KINDS, type CallClass, type HypothesisStatus, type RunKind, type StopCause } from "./sharedFacts.generated.js";
 
-// Adding a kind is never a migration: kind is text in the table and validated here
-// against a closed union. Changing an existing kind's payload bumps this.
-export const EVENT_SCHEMA_VERSION = 1;
-
+// The kinds and statuses are defined once in facts.json; importers keep reading them here.
 // tally is the conformance workflow, not a product surface: it keeps the harness
 // boundary exercised by something that is not a real domain.
 // root-cause reuses the hunt loop (its arch entry declares workflow: "hunt"): a
@@ -17,11 +14,13 @@ export const EVENT_SCHEMA_VERSION = 1;
 // one to how it got there. Same machinery, its own kind so it is never mislabelled.
 // adjudicate is the same loop again, framed as a shadow second opinion on a finding
 // intake already admitted: it proposes a workflow and executes nothing.
-
 // subagent is a child run: a judge or helper a run started under its own prompt,
 // journaled on a ledger of its own and linked to its parent. Never enqueued.
-export const RUN_KINDS = ["hunt", "root_cause", "adjudicate", "investigate", "compose", "chat", "tally", "subagent"] as const;
-export type RunKind = (typeof RUN_KINDS)[number];
+export { HYPOTHESIS_STATUSES, RUN_KINDS, type HypothesisStatus, type RunKind };
+
+// Adding a kind is never a migration: kind is text in the table and validated here
+// against a closed union. Changing an existing kind's payload bumps this.
+export const EVENT_SCHEMA_VERSION = 1;
 
 // Domain-free, so the harness never imports a workflow's vocabulary.
 // A workflow declares its own kinds and the ledger repository is generic over them.
@@ -414,12 +413,6 @@ export interface ChildPayload {
   reason: string;
   cost_usd: number;
 }
-
-// handed_off is terminal for a hunt's belief but not an ending of it: the claim now
-// belongs to incident response. Restated in core/cases/case_record.py and the console's
-// caseFold.ts, which must match this.
-export const HYPOTHESIS_STATUSES = ["active", "proven", "disproven", "inconclusive", "parked", "handed_off"] as const;
-export type HypothesisStatus = (typeof HYPOTHESIS_STATUSES)[number];
 
 // The hypothesis record's kernel shape. A plugin may write a richer one under the
 // same kind (the hunt's carries its verdict machinery); every field here is in it.

@@ -40,3 +40,45 @@ export const STOP_CAUSE_PROPS: Readonly<Record<StopCause, { readonly own_reason:
 export function isStopCause(value: unknown): value is StopCause {
   return typeof value === "string" && (STOP_CAUSES as readonly string[]).includes(value);
 }
+
+// What a run is. queueable: a kind the agent-runs API may start; tally (the conformance workflow) and subagent (a child run a parent starts under its own ledger) are never enqueued.
+export const RUN_KINDS = ["hunt", "root_cause", "adjudicate", "investigate", "compose", "chat", "tally", "subagent"] as const;
+export type RunKind = (typeof RUN_KINDS)[number];
+export const RUN_KIND = { hunt: "hunt", root_cause: "root_cause", adjudicate: "adjudicate", investigate: "investigate", compose: "compose", chat: "chat", tally: "tally", subagent: "subagent" } as const;
+export const RUN_KIND_PROPS: Readonly<Record<RunKind, { readonly queueable: boolean }>> = {
+  hunt: { queueable: true },
+  root_cause: { queueable: true },
+  adjudicate: { queueable: true },
+  investigate: { queueable: true },
+  compose: { queueable: true },
+  chat: { queueable: true },
+  tally: { queueable: false },
+  subagent: { queueable: false },
+};
+export function isRunKind(value: unknown): value is RunKind {
+  return typeof value === "string" && (RUN_KINDS as readonly string[]).includes(value);
+}
+
+// Where a hypothesis stands. handed_off is terminal for a hunt's belief but not an ending of it: the claim now belongs to incident response.
+export const HYPOTHESIS_STATUSES = ["active", "proven", "disproven", "inconclusive", "parked", "handed_off"] as const;
+export type HypothesisStatus = (typeof HYPOTHESIS_STATUSES)[number];
+export const HYPOTHESIS_STATUS = { active: "active", proven: "proven", disproven: "disproven", inconclusive: "inconclusive", parked: "parked", handed_off: "handed_off" } as const;
+export function isHypothesisStatus(value: unknown): value is HypothesisStatus {
+  return typeof value === "string" && (HYPOTHESIS_STATUSES as readonly string[]).includes(value);
+}
+
+// The provenances of an evidence row that records a blind spot rather than an observation: a tool that failed, a capability this deployment binds no tool to, or a gap an operator declared. Other provenances (hunt_spec, operator, base_rate, null_check) are not gaps.
+export const GAP_PROVENANCES = ["tool_failure", "deployment_gap", "operator_gap"] as const;
+export type GapProvenance = (typeof GAP_PROVENANCES)[number];
+export const GAP_PROVENANCE = { tool_failure: "tool_failure", deployment_gap: "deployment_gap", operator_gap: "operator_gap" } as const;
+export function isGapProvenance(value: unknown): value is GapProvenance {
+  return typeof value === "string" && (GAP_PROVENANCES as readonly string[]).includes(value);
+}
+
+// The kinds an Entity Key can carry: what the hunt extracts and so what a Sighting can hold. Closed, so a typo in an extraction pattern or a Case IOC typed `mutex` cannot mint a key no reader will query.
+export const ENTITY_TYPES = ["ip", "domain", "host", "url", "email", "hash", "arn", "aws_key", "user", "process", "agent"] as const;
+export type EntityType = (typeof ENTITY_TYPES)[number];
+export const ENTITY_TYPE = { ip: "ip", domain: "domain", host: "host", url: "url", email: "email", hash: "hash", arn: "arn", aws_key: "aws_key", user: "user", process: "process", agent: "agent" } as const;
+export function isEntityType(value: unknown): value is EntityType {
+  return typeof value === "string" && (ENTITY_TYPES as readonly string[]).includes(value);
+}

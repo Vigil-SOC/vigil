@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { workflowApi } from '../../services/api'
 import { Cost } from '../../shared/cost'
 import { Icon } from '../../shared/icons'
-import { isFailureKind, type FailureKind } from '../../shared/sharedFacts.generated'
+import { isFailureKind, type FailureKind, type RunKind as AgentRunKind } from '../../shared/sharedFacts.generated'
 import { stopCauseOf } from '../../shared/stopCause'
 import { UtcTime } from '../../shared/UtcTime'
 import {
@@ -361,10 +361,14 @@ function ModelFacts({ model, cost, after }: { model: ModelRow; cost: boolean; af
   )
 }
 
-// agent run kinds (services/agent/contracts/events.ts RUN_KINDS), then the router's callers
-export const CALLER_LABEL: Record<string, string> = {
+// The agent's run kinds (RUN_KINDS in services/agent/contracts/facts.json: a kind added there fails the
+// typecheck until it has a label), then the router's callers, which are not run kinds.
+const RUN_KIND_LABEL: Record<AgentRunKind, string> = {
   investigate: 'Investigations', hunt: 'Hunts', chat: 'Chat', compose: 'Compose', root_cause: 'Root cause',
   adjudicate: 'Adjudication', tally: 'Tally', subagent: 'Sub-agents',
+}
+export const CALLER_LABEL: Record<string, string> = {
+  ...RUN_KIND_LABEL,
   triage: 'Triage', ai_insights: 'AI insights', condense: 'Condense', hunt_claim: 'Hunt claims',
   skill_test: 'Skill tests', detection_drafting: 'Detection drafting', agent_generator: 'Agent generator',
   workflow_generator: 'Workflow generator', skill_generator: 'Skill generator', integration_generator: 'Integration generator',

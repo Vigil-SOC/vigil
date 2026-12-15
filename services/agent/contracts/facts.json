@@ -31,5 +31,57 @@
       "output_truncated": { "own_reason": true },
       "unknown": { "own_reason": false }
     }
+  },
+  "run_kinds": {
+    "singular": "run_kind",
+    "doc": "What a run is. queueable: a kind the agent-runs API may start; tally (the conformance workflow) and subagent (a child run a parent starts under its own ledger) are never enqueued.",
+    "values": {
+      "hunt": { "queueable": true },
+      "root_cause": { "queueable": true },
+      "adjudicate": { "queueable": true },
+      "investigate": { "queueable": true },
+      "compose": { "queueable": true },
+      "chat": { "queueable": true },
+      "tally": { "queueable": false },
+      "subagent": { "queueable": false }
+    }
+  },
+  "hypothesis_statuses": {
+    "singular": "hypothesis_status",
+    "doc": "Where a hypothesis stands. handed_off is terminal for a hunt's belief but not an ending of it: the claim now belongs to incident response.",
+    "values": {
+      "active": {},
+      "proven": {},
+      "disproven": {},
+      "inconclusive": {},
+      "parked": {},
+      "handed_off": {}
+    }
+  },
+  "gap_provenances": {
+    "singular": "gap_provenance",
+    "doc": "The provenances of an evidence row that records a blind spot rather than an observation: a tool that failed, a capability this deployment binds no tool to, or a gap an operator declared. Other provenances (hunt_spec, operator, base_rate, null_check) are not gaps.",
+    "values": {
+      "tool_failure": {},
+      "deployment_gap": {},
+      "operator_gap": {}
+    }
+  },
+  "entity_types": {
+    "singular": "entity_type",
+    "doc": "The kinds an Entity Key can carry: what the hunt extracts and so what a Sighting can hold. Closed, so a typo in an extraction pattern or a Case IOC typed `mutex` cannot mint a key no reader will query.",
+    "values": {
+      "ip": {},
+      "domain": {},
+      "host": {},
+      "url": {},
+      "email": {},
+      "hash": {},
+      "arn": {},
+      "aws_key": {},
+      "user": {},
+      "process": {},
+      "agent": {}
+    }
   }
 }

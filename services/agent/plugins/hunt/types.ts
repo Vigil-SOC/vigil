@@ -1,5 +1,6 @@
 import { DEFAULT_PARK_MS, type BudgetLimits, type Refusal } from "../../contracts/budget.js";
 import type { HypothesisStatus } from "../../contracts/events.js";
+import { ENTITY_TYPES, type EntityType } from "../../contracts/sharedFacts.generated.js";
 import type { Allowance } from "../../core/spec.js";
 // Type-only, so the cycle with the spec loader is erased at compile time.
 import type { HuntSpec } from "./config.js";
@@ -89,23 +90,9 @@ export const DEFAULT_BUDGETS: Budgets = {
   max_park_ms: DEFAULT_PARK_MS,
 };
 
-// Closed, so a typo in an extraction key pattern cannot invent a type, and a
-// seed entity lands in the same namespace as everything the graph extracts.
-export const ENTITY_TYPES = [
-  "ip",
-  "domain",
-  "host",
-  "url",
-  "email",
-  "hash",
-  "arn",
-  "aws_key",
-  "user",
-  "process",
-  "agent",
-] as const;
-
-export type EntityType = (typeof ENTITY_TYPES)[number];
+// Closed, so a typo in an extraction key pattern cannot invent a type, and a seed entity
+// lands in the same namespace as everything the graph extracts. Defined in facts.json.
+export { ENTITY_TYPES, type EntityType };
 
 export interface Entity {
   type: EntityType;
