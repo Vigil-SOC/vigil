@@ -63,6 +63,8 @@ STOP_CAUSES = (
     "nothing_left_to_hunt",
     "operator_stop",
     "containment",
+    "no_worker",
+    "runtime_backstop",
     "unknown",
 )
 STOP_CAUSE_PROPS = {
@@ -74,6 +76,8 @@ STOP_CAUSE_PROPS = {
     "nothing_left_to_hunt": {"own_reason": True},
     "operator_stop": {"own_reason": True},
     "containment": {"own_reason": True},
+    "no_worker": {"own_reason": True},
+    "runtime_backstop": {"own_reason": True},
     "unknown": {"own_reason": False},
 }
 

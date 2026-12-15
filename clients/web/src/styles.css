@@ -8911,6 +8911,10 @@
    }
 }
 
+/* a case opens in a drawer narrower than .main, so its notice wraps on its own width, not the container's */
+.case-page .autoops-off { flex-wrap: wrap; }
+.case-page .autoops-off > span { flex: 1 1 240px; }
+
 /* Triage queue: the verdict the daemon's triage saved */
 .tq-verdict {
    display: inline-flex;

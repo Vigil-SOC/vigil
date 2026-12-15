@@ -1942,11 +1942,11 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
         {SCRUB_ROWS.map((r) => row(r.title, r.hint, r.field, scrub(r)))}
         {idle &&
           row(
-            'Idle cut-off',
-            'Time without progress before an agent is stopped',
+            'Untaken or overrun cut-off',
+            `How long a run may wait with no worker taking it, and how far past its runtime limit it may run, before it is ended. At least ${formatDuration(idle.min / 3600)}: a worker's claim on a run lasts a minute and is checked every 30 seconds, so a shorter time would end runs that are only between claims.`,
             'stale_threshold',
             <DurationPicker
-              label="Idle cut-off"
+              label="Untaken or overrun cut-off"
               value={config.stale_threshold / 3600}
               minMinutes={idle.min / 60}
               maxMinutes={idle.max / 60}

@@ -9,6 +9,7 @@ import { actsByDefault, agreementText, falseCloseText, uncheckedText, workflowTi
 import { AUTONOMY_CHANGED, notifyAutonomyChanged } from '../settings/useSettings'
 import { FilterChip } from '../../shared/FilterChip'
 import { InfoTip } from '../../shared/InfoTip'
+import { RecordOutageBanner } from '../../shared/AutoOpsOffBanner'
 import { IN_FLIGHT, extendRun, useRunDetail, type Grant, type WfRunDetail } from '../workflows/runRead'
 import { KeepGoing, RefusedSubjects, provenanceTag } from '../workflows/huntParts'
 import { LevelBadge, slaLevel, type Level } from '../../shared/LevelBadge'
@@ -2069,6 +2070,7 @@ export function CasePage({
                 {canWrite && !closed && <button type="button" className="btn primary" onClick={() => setClosing(true)}>Close case</button>}
               </div>
             </div>
+            <RecordOutageBanner />
             {recheck && (
               <p className="case-recheck">
                 Opened from a re-check of a ticket closed on {utcDay(recheck.closed_at) || recheck.closed_at} in {recheck.source}.{' '}
