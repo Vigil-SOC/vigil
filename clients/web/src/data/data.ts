@@ -44,6 +44,7 @@ export interface Finding {
   id: string
   sev: 'Critical' | 'High' | 'Medium' | 'Low' | 'Unrated'
   tech: string
+  mitrePredictions?: Record<string, number | null>
   /** top technique confidence, 0–100; null when no source or model gave one */
   conf: number | null
   tactic: string

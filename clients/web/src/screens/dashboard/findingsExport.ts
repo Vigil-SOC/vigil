@@ -114,6 +114,7 @@ const FIXED_HEADERS = [
   'timestamp',
   'anomaly_score',
   'status',
+  'mitre_predictions',
 ]
 
 export function csvCell(value: string | number | null): string {
@@ -171,6 +172,7 @@ export function buildFindingsCsv(findings: Finding[]): string {
       timestamp(finding),
       finding.score,
       finding.status ? stateWord(finding.status, finding.caseId, finding.caseRestricted) : '',
+      finding.mitrePredictions && Object.keys(finding.mitrePredictions).length ? JSON.stringify(finding.mitrePredictions) : '',
       ...extraKeys.map((key) => finding.extra?.[key] ?? ''),
     ]),
   ]

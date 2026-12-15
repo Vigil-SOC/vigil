@@ -268,6 +268,7 @@ export function mapApiFinding(f: ApiFinding): Finding {
     id: f.finding_id,
     sev: findingSev(f.severity),
     tech,
+    mitrePredictions: f.mitre_predictions,
     conf,
     tactic: techniqueTactic(tech),
     src: f.data_source || DASH,
