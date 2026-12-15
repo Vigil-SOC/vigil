@@ -369,7 +369,7 @@ function evidenceView(record: EvidenceRecord, bearsOn: RecordRows["bears_on"]): 
 // A deployment gap in words even on a ledger written before it was (#2287): the
 // capability it names is on the payload either way. A gap journalled before #6212
 // carries no source, so it keeps the sentence it was written with.
-function summaryOf(record: EvidenceRecord): string {
+export function summaryOf(record: EvidenceRecord): string {
   const capability = record.payload["capability"];
   if (record.provenance !== GAP_PROVENANCE.deployment_gap || typeof capability !== "string") return record.summary;
   return unboundInWords(capability, gapSourceOf(record));
