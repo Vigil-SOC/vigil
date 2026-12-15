@@ -38,7 +38,7 @@ _UUID = "^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$"
 
 
 def _candidates() -> List[Tuple[str, Any, Any]]:
-    """(run_id, first terminal's payload, the row's cost), oldest terminal first."""
+    """(run_id, first terminal's payload, the row's cost), in no fixed order, so a run that never completes cannot starve the rest."""
     with get_db_manager().session_scope() as session:
         rows = session.execute(
             text(
@@ -49,7 +49,7 @@ def _candidates() -> List[Tuple[str, Any, Any]]:
                 "WHERE r.deleted_at IS NULL "
                 "  AND (r.status = ANY(:live) OR r.delivery = 'pending') "
                 "  AND e.ts < now() - make_interval(secs => :grace) "
-                "ORDER BY e.ts LIMIT :limit"
+                "ORDER BY random() LIMIT :limit"
             ),
             {
                 "uuid": _UUID,

@@ -331,13 +331,14 @@ def _delivering(run_id: str) -> Iterator[bool]:
     try-lock held for the whole delivery, so the loser (False) skips."""
     key = {"k": f"run-delivery:{run_id}"}
     with get_db_manager().engine.connect() as conn:
-        got = bool(
-            conn.execute(
-                text("SELECT pg_try_advisory_lock(hashtext(:k)::bigint)"), key
-            ).scalar()
-        )
-        conn.commit()  # the lock is the session's; no transaction is held open
+        got = False
         try:
+            got = bool(
+                conn.execute(
+                    text("SELECT pg_try_advisory_lock(hashtext(:k)::bigint)"), key
+                ).scalar()
+            )
+            conn.commit()  # the lock is the session's; no transaction is held open
             yield got
         finally:
             if got:
@@ -754,7 +755,9 @@ def _add_activity(
             **activity_actor(),
         }
     )
-    data.update_case(case_id, activities=activities)
+    if not data.update_case(case_id, activities=activities):
+        # Not written: a caller that retries (the delivery) must hear of it.
+        raise RuntimeError(f"could not write {activity_type} on case {case_id}")
 
 
 # Raises when the case cannot be written: the delivery stays pending and tries again.
