@@ -2,6 +2,7 @@
 // The ledger it writes is in memory. Nothing here reaches remoteDispatch, posts
 // a terminal, or inserts a workflow run.
 
+import { OPENING_HEADING } from "./core/brief.js";
 import { randomUUID } from "node:crypto";
 
 import type { SpendPayload } from "./contracts/budget.js";
@@ -84,7 +85,8 @@ function openingTask(events: readonly { kind: string; payload: unknown }[]): str
   }
   if (hash === null) return null;
   const text = content.get(hash);
-  return text === undefined ? null : text;
+  // The fixed facts are rendered again by the run this feeds.
+  return text === undefined ? null : text.split(`\n\n${OPENING_HEADING}`)[0]!;
 }
 
 function argumentKey(tool: string, args: unknown): string {

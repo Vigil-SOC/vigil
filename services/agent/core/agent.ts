@@ -19,6 +19,7 @@ import type {
   TerminalPayload,
   UnboundPayload,
 } from "../contracts/events.js";
+import { renderOpening, type OpeningFacts } from "./brief.js";
 import { isStructured, recordModeOf, type GuardSpec, type PluginManifest, type SkillSpec } from "../contracts/plugin.js";
 import { journalAnswers, noAnswers, type Answers } from "./answers.js";
 import { GatewayExhausted } from "./limiter.js";
@@ -115,6 +116,8 @@ export interface PluginHooks {
   before?(ctx: PluginContext): Promise<Early | null>;
   // What the run is about, rendered each time it is picked up. Absent renders the playbook.
   brief?(ctx: PluginContext): Promise<string>;
+  // The run's fixed facts that only the plugin's record holds, for its opening message. Absent reads the spec.
+  opening?(ctx: PluginContext): Promise<Omit<OpeningFacts, "approvals">>;
   // The run's tool-turn allowance, read each time it is picked up, for a plugin
   // whose allowance lives in its own record and an operator can extend.
   turns?(ctx: PluginContext): Promise<number>;
@@ -639,7 +642,9 @@ async function* work(ctx: PluginContext, held: Ledger, clock: { turn: number }):
   const linked = link(options.signal, watch.signal, halt.signal);
   const task = options.conversation?.task ?? (await (options.hooks?.brief?.(ctx) ?? Promise.resolve(briefOf(options.spec))));
   const allowance = await options.hooks?.turns?.(ctx);
-  const base = turnFor(options, calls, used, task, linked.signal, allowance);
+  // The run's fixed facts follow its brief in the opening message; a conversation and a compose phase get none.
+  const fixed = options.conversation !== undefined || options.run_kind === "compose" ? "" : renderOpening({ ...(await (options.hooks?.opening?.(ctx) ?? openingOf(options))), approvals: options.origin !== undefined && options.origin !== "person" ? null : [...approvalsFor(options)] });
+  const base = turnFor(options, calls, used, fixed === "" ? task : `${task}\n\n${fixed}`, linked.signal, allowance);
   const unsettled = options.hooks?.unsettled;
   if (unsettled !== undefined) base.unsettled = () => unsettled(ctx);
   // The tail shows the record the run's tools write to, the kernel's or the plugin's own.
@@ -959,6 +964,18 @@ export function briefOf(spec: RunSpec): string {
     spec.narrative,
   ];
   return parts.filter((part) => part).join("\n\n");
+}
+
+// What a kernel run's spec fixes: its case, its data domains, and the needs no tool answers (the same
+// call open() journals as unbound events), read again at each pick-up.
+function openingOf(options: AgentOptions): Omit<OpeningFacts, "approvals"> {
+  const refs = options.spec.sections["refs"] as { case_id?: unknown } | undefined;
+  const domains = options.spec.sections["data_domains"];
+  return {
+    subjects: typeof refs?.case_id === "string" && refs.case_id !== "" ? [`Case ${refs.case_id}`] : [],
+    data_domains: Array.isArray(domains) ? domains.filter((one): one is string => typeof one === "string") : [],
+    unbound: unboundNeeds(options.plugin, options.spec.tools).map((capability) => ({ capability, words: `no tool in this deployment answers ${capability}` })),
+  };
 }
 
 // An investigation opened on findings reads its trigger entities' facts (#4742): the

@@ -20,6 +20,9 @@ import type { EntityFacts } from "../../contracts/facts.js";
 import { hardStop } from "../../core/stream.js";
 import { expandFrom } from "./expand.js";
 import { citedFindings } from "./findings.js";
+import type { OpeningFacts } from "../../core/brief.js";
+import { GAP_PROVENANCE } from "../../contracts/sharedFacts.generated.js";
+import { summaryOf } from "./projection.js";
 import { Journal, type HuntKinds } from "./journal.js";
 import type { HuntEvent, Projection } from "./ledger.js";
 import { narrativeInput, type Narrative } from "./narrative.js";
@@ -263,6 +266,7 @@ export function huntHooks(ports: HuntPorts): PluginHooks {
       }),
 
     brief: async (ctx) => withBook(ctx, ports, (book) => briefOf(book.projection)),
+    opening: async (ctx) => withBook(ctx, ports, (book) => openingOf(book.projection)),
 
     observe: async (ctx, seen): Promise<void | "halt" | Parked> => {
       if (seen.type !== "tool_result") return;
@@ -476,17 +480,30 @@ function outcomeOf(outcome: HuntOutcome | null): Ending["outcome"] {
 export function briefOf(projection: Projection): string {
   const hunt = projection.hunt;
   const operator = operatorOf(projection);
-  const domains = hunt.spec.data_domains.length === 0 ? "" : `Declared data domains (name one as source_system): ${hunt.spec.data_domains.join(", ")}`;
   return [
     `Hunt: ${hunt.name}`,
     hunt.narrative,
-    domains,
     telemetryOf(hunt.spec.site_telemetry),
     zoneOf(hunt.scope),
     operator.length === 0 ? "" : `## From the operator and the hunt's own rules\n${operator.join("\n")}`,
   ]
     .filter((part) => part)
     .join("\n\n");
+}
+
+// The hunt's fixed facts for its opening message: what its claims are about, the data it may read, and the
+// capabilities its opening journalled as unbound (read back from those rows, in the words they were written in).
+export function openingOf(projection: Projection): Omit<OpeningFacts, "approvals"> {
+  const { spec } = projection.hunt;
+  return {
+    subjects: Object.entries(spec.operator_hypothesis_subjects)
+      .filter(([, entities]) => entities.length > 0)
+      .map(([statement, entities]) => `${operatorLine(statement)} (about ${entities.map((one) => `${one.type}:${one.value}`).join(", ")})`),
+    data_domains: spec.data_domains,
+    unbound: [...projection.evidence.values()]
+      .filter((record) => record.provenance === GAP_PROVENANCE.deployment_gap && typeof record.payload["capability"] === "string")
+      .map((record) => ({ capability: record.payload["capability"] as string, words: summaryOf(record) })),
+  };
 }
 
 // The telemetry the operator's site declares (#5291), fenced as data and scrubbed.

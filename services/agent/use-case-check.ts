@@ -21,6 +21,7 @@ import { DEFAULT_BUDGETS, EFFORTS, SpecError, type Effort, type RunSpec, type To
 import type { PhasePayload } from "./plugins/compose/vocabulary.js";
 import { fold, type HuntEvent, type Projection } from "./plugins/hunt/ledger.js";
 import { OPERATOR_HYPOTHESIS_PROVENANCE } from "./plugins/hunt/opening.js";
+import { GAP_PROVENANCE } from "./contracts/sharedFacts.generated.js";
 import { pluginFor } from "./plugins/registry.js";
 import { IN_MEMORY_KINDS, runInMemory, type InMemoryKind, type ReplayCall } from "./replay-investigation.js";
 import { toolsFrom } from "./tools/remote.js";
@@ -121,7 +122,15 @@ export function harnessChecks(events: readonly { kind: string; payload: unknown 
   const unbounded: string[] = [];
   const unrecorded: string[] = [];
   let seen = 0;
+  // What the run could not bind, by capability: a kernel run's unbound events, a hunt's gap evidence.
+  const unbound = new Set<string>();
+  let opening: string | null = null;
   for (const [at, event] of events.entries()) {
+    if (event.kind === "unbound") unbound.add((event.payload as { capability: string }).capability);
+    if (event.kind === "evidence") {
+      const gap = event.payload as { provenance?: string; payload?: { capability?: unknown } };
+      if (gap.provenance === GAP_PROVENANCE.deployment_gap && typeof gap.payload?.capability === "string") unbound.add(gap.payload.capability);
+    }
     if (event.kind === "spend") {
       const payload = event.payload as SpendPayload;
       spends += 1;
@@ -135,6 +144,7 @@ export function harnessChecks(events: readonly { kind: string; payload: unknown 
     const tail = text.get(frame.tail) ?? "";
     const where = `call ${frame.call}`;
     seen += 1;
+    opening ??= text.get(frame.task) ?? "";
     const brief = briefOf(tail);
     if (brief.length > BRIEF_BOUND) unbounded.push(`${where}: ${brief.length} characters`);
     if (runKind === "compose") continue;
@@ -156,6 +166,11 @@ export function harnessChecks(events: readonly { kind: string; payload: unknown 
   }
   if (seen === 0) return [];
   const checks: HarnessCheck[] = [{ check: "brief_bounded", held: unbounded.length === 0, detail: unbounded.length === 0 ? `${seen} brief(s) within ${BRIEF_BOUND} characters` : unbounded.join("; ") }];
+  // A conversation and a compose phase are told no fixed facts; a run that bound everything has nothing to name.
+  if (runKind !== "compose" && unbound.size > 0) {
+    const unnamed = [...unbound].filter((capability) => !(opening ?? "").includes(`- ${capability}: `));
+    checks.push({ check: "unbound_named", held: unnamed.length === 0, detail: unnamed.length === 0 ? `the opening message names ${unbound.size} unbound capabilit${unbound.size === 1 ? "y" : "ies"}` : `the opening message does not name ${unnamed.join(", ")}` });
+  }
   if (runKind !== "compose") checks.push({ check: "limits_stated", held: unstated.length === 0, detail: unstated.length === 0 ? `${seen} brief(s) state calls, wall time and dollars with used and left` : unstated.join("; ") });
   if (HUNT_KINDS.includes(runKind)) checks.push({ check: "record_in_every_frame", held: unrecorded.length === 0, detail: unrecorded.length === 0 ? `${seen} frame(s) carry the hunt's record with every hypothesis on its ledger` : unrecorded.join("; ") });
   if (spends > 0 && zero === spends && runKind !== "compose") checks.push({ check: "zero_priced_leaves_dollars_out", held: free.length === 0, detail: free.length === 0 ? `no dollars stated over ${spends} zero-priced call(s)` : free.join("; ") });
