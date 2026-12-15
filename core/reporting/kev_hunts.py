@@ -16,7 +16,6 @@ from sqlalchemy import select, text
 
 from core.detections.inventory.catalog import cve_covered
 from core.memory.entity_keys import entity_key
-from core.workflows.hypothesis_subjects import subject_refusal
 from core.memory.hunt_coverage import RETRY, due_at
 from core.storage.config_service import get_config_service
 from core.storage.models import (
@@ -30,6 +29,7 @@ from core.storage.models import (
 )
 from core.storage.models.episodic import EpisodicCoverageEntry
 from core.storage.unit_of_work import unit_of_work
+from core.workflows.hypothesis_subjects import subject_refusal
 
 PER_DAY_KEY = "kev.hunts.per_day"
 PASS_KEY = "kev.hunts.pass"

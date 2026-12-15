@@ -17,10 +17,10 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 import requests.auth
 
 from core.memory.entity_keys import entity_key, text_entity_keys
-from core.workflows.hypothesis_subjects import subject_refusal
 from core.memory.recall_contract import ENTITY_KEY_TYPES
 from core.storage.defang import defang, trim_edges
 from core.time import utcnow
+from core.workflows.hypothesis_subjects import subject_refusal
 
 logger = logging.getLogger(__name__)
 
