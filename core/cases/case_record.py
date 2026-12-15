@@ -750,8 +750,12 @@ def merge_record(
         principal = entry.get("actor")
         # An unset caller is recorded as ``agent`` with no principal. A copied
         # case-audit row nobody could be linked to stays a person's, as it read.
+        # A person outside Vigil (a Jira user) has no principal but is a person.
+        outside = (
+            payload.get("source") == "jira" or payload.get("closed_as") == "person"
+        )
         kind = (principal or {}).get("kind") or (
-            principals.PERSON if legacy is not None else "agent"
+            principals.PERSON if legacy is not None or outside else "agent"
         )
         index = _journaled(entry, activities)
         if index is None:

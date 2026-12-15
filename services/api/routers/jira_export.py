@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from core.audit import outside, trail
 from core.auth.permissions import deny_unless, may_read_case
 from core.cases import case_trail
+from core.cases.jira_readback import add_link
 from core.integrations._base.config import resolve
 from core.integrations.jira.descriptor import JIRA
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
@@ -232,6 +233,8 @@ def export_case_to_jira(
         issue_key = result_data.get("key")
         if not issue_key:
             raise RuntimeError("Jira did not return an issue key")
+        # Kept so the daemon reads the issue back (#6223); commits with the request.
+        add_link(session, case_id, issue_key)
 
         # Create subtasks for findings if requested
         subtasks_created = 0

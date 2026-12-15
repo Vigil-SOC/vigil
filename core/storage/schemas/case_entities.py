@@ -92,6 +92,8 @@ class CaseCommentSchema(ORMSchema):
     attachment_ids: IntList = Field(default_factory=list)
     is_edited: Optional[bool] = None
     is_deleted: Optional[bool] = None
+    # Null for Vigil's own comments; "jira" for one read back from the issue.
+    source: Optional[str] = None
     created_at: OptDateTime = None
     updated_at: OptDateTime = None
 
