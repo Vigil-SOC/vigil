@@ -9,6 +9,7 @@ import asyncio
 import io
 import json
 import logging
+import uuid
 from datetime import timedelta
 from typing import Any, Dict, List, Optional
 
@@ -207,6 +208,19 @@ class InvestigationCreateRequest(BaseModel):
 # ---- Status & Control ----
 
 
+async def _fleet_state() -> tuple[Optional[int], bool]:
+    """Workers running, and whether the record can be read. A read of a run that
+    does not exist is an answer (404) when the service is up, so it tests the same
+    path the orchestrator reads by and keeps _read_failing current."""
+    from core.agents import projections
+    from core.agents.queue import workers_running
+
+    workers, _ = await asyncio.gather(
+        workers_running(), projections.read_projection(str(uuid.uuid4()))
+    )
+    return workers, projections._read_failing is True
+
+
 @router.get("/status", dependencies=_AREA_READ)
 def get_orchestrator_status():
     """Get orchestrator status: enabled state, active agents, stats, cost."""
@@ -265,8 +279,15 @@ def get_orchestrator_status():
             .scalar()
         )
 
+    workers, unreadable = asyncio.run(_fleet_state())
+
     return {
         "enabled": enabled,
+        # How many workers ticked lately; null when Redis could not be asked, which
+        # says nothing about workers. 0 is the degraded state: runs wait.
+        "workers_running": workers,
+        # The agent service's record could not be read: no run changes status until it can.
+        "record_unreadable": unreadable,
         "active_agents": len(active),
         "max_concurrent_agents": max_agents,
         "queued": queued,

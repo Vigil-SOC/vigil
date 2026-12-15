@@ -33,6 +33,7 @@ ESCALATE_AFTER_S = 30.0
 # The stop causes this module writes (STOP_CAUSES in facts.json).
 OPERATOR_STOP = "operator_stop"
 CONTAINMENT = "containment"
+NO_WORKER = "no_worker"
 
 EVENT_SCHEMA_VERSION = 1
 
@@ -52,13 +53,18 @@ def _is_run_id(run_id: str) -> bool:
 # The backstop. The record refuses a second terminal (migration 0166), so a run that
 # settled itself keeps its outcome and its report, whoever wrote the other one. Given
 # ``parked_reason``, a hunt nobody holds the lease on gets that instead: it was waiting,
-# not wedged, so the stop is no fault. A run not yet opened takes its kind from the row
-# and gets its terminal at seq 0; one with neither gets nothing.
+# not wedged, so the stop is no fault. ``outcome`` is how the run ended: a stop is
+# ``aborted``, a run no worker took ``failed``. A run not yet opened takes its kind from the row
+# and gets its terminal at seq 0; one with neither gets nothing. Given ``unheld_s``, the
+# terminal is written only if nobody has held the run for that long, on the database
+# clock that stamped the run and its lease, in the same statement as the write.
 def force_terminal(
     run_id: str,
     reason: str,
     parked_reason: Optional[str] = None,
     cause: str = OPERATOR_STOP,
+    outcome: str = "aborted",
+    unheld_s: Optional[float] = None,
 ) -> bool:
     if not _is_run_id(run_id):
         return False
@@ -71,8 +77,8 @@ def force_terminal(
                     "SELECT CAST(:run_id AS uuid), kinds.run_kind, "
                     "  coalesce((SELECT max(seq) FROM agent_events "
                     "            WHERE run_id = CAST(:run_id AS uuid)), -1) + 1, "
-                    "  'terminal', jsonb_build_object('outcome', 'aborted', 'stop_cause', "
-                    "    CAST(:cause AS text), 'reason', "
+                    "  'terminal', jsonb_build_object('outcome', CAST(:outcome AS text), "
+                    "    'stop_cause', CAST(:cause AS text), 'reason', "
                     "    CASE WHEN CAST(:parked AS text) IS NOT NULL "
                     "          AND kinds.run_kind = 'hunt' "
                     "          AND EXISTS (SELECT 1 FROM agent_run_leases "
@@ -90,12 +96,23 @@ def force_terminal(
                     "  AND NOT EXISTS (SELECT 1 FROM agent_events "
                     "                  WHERE run_id = CAST(:run_id AS uuid) "
                     "                    AND kind = 'terminal') "
+                    "  AND (CAST(:unheld AS double precision) IS NULL OR ("
+                    "    NOT EXISTS (SELECT 1 FROM agent_run_leases "
+                    "                WHERE run_id = CAST(:run_id AS uuid) "
+                    "                  AND claim_until >= now() "
+                    "                      - make_interval(secs => :unheld)) "
+                    "    AND EXISTS (SELECT 1 FROM workflow_runs "
+                    "                WHERE run_id = :run_id "
+                    "                  AND started_at < timezone('utc', now()) "
+                    "                      - make_interval(secs => :unheld)))) "
                     "RETURNING seq"
                 ),
                 {
                     "run_id": run_id,
                     "reason": reason,
                     "cause": cause,
+                    "outcome": outcome,
+                    "unheld": unheld_s,
                     "parked": parked_reason,
                     "version": EVENT_SCHEMA_VERSION,
                 },

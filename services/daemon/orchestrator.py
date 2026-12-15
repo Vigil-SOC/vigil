@@ -96,9 +96,10 @@ from core.agents.projections import (
     read_projection,
     run_id_for,
 )
-from core.agents.queue import RUN_KINDS, build_start_job, enqueue_run
+from core.agents.queue import RUN_KINDS, build_start_job, enqueue_run, workers_running
 from core.findings.exclusions import cached_active_ips, excluded_ips_of
 from core.memory.entity_keys import finding_entity_keys, normalise_keys
+from core.orchestrator_settings import STALE_THRESHOLD_FLOOR
 from core.reporting.kev_hunts import TRIGGER as KEV_TRIGGER
 from core.response.checkpoints import raise_for_checkpoint
 from core.storage.connection import get_db_manager
@@ -131,7 +132,7 @@ from core.workflows.routing import (
     FALLBACK_WORKFLOW,
     SHADOW_WORKFLOW_ID,
 )
-from core.workflows.run_cancel import escalate_overdue
+from core.workflows.run_cancel import NO_WORKER, escalate_overdue, force_terminal
 from core.workflows.run_status import StatusWrite, write_investigation_status
 from core.workflows.workflow_run_service import WorkflowRunService
 from core.workflows.workflows_service import AGENT_RUN_PREFIX, WorkflowsService
@@ -1408,6 +1409,9 @@ class Orchestrator:
         self._lost_cursor: Optional[Cursor] = None
         self._lost_checked_at = 0.0
         self._reports_checked_at = 0.0
+        # When workers were last seen running, continuously (monotonic): a run is
+        # unheld only after workers have run, and not taken it, for a full bound.
+        self._workers_live_since: Optional[float] = None
 
     @property
     def enabled(self) -> bool:
@@ -2662,9 +2666,16 @@ class Orchestrator:
                 except Exception:  # noqa: BLE001 - must not skip the checks below
                     logger.exception("escalating unanswered stops failed")
 
-                executing = self._get_investigations_by_status("executing")
-                now = utcnow()
                 stale_threshold = self._stale_threshold()  # one value per pass
+                await self._note_workers()
+                # With the record unreadable last_activity_at is not being stamped, so
+                # an idle or never-reported run is not evidence of anything: no status
+                # changes until reads recover (the outage is shown on the status).
+                reading = _projections._read_failing is False
+                executing = (
+                    self._get_investigations_by_status("executing") if reading else []
+                )
+                now = utcnow()
 
                 for inv_dict in executing:
                     inv_id = inv_dict.get("investigation_id")
@@ -2694,14 +2705,9 @@ class Orchestrator:
                             )
                             continue
                     # A run that never reported: nothing ever moved last_activity_at.
+                    # Ended only if it is unheld; with no worker running it waits.
                     elif age > stale_threshold:
-                        await self._kill_stuck(
-                            inv_dict,
-                            "never_reported",
-                            "Stale: no activity since start",
-                            f"never reported in {age:.0f}s since start",
-                            age_s=age,
-                        )
+                        await self._end_if_unheld(inv_dict, stale_threshold, dry_run)
                         continue
                     # The reconcile heartbeat keeps a hung ledgered run "fresh";
                     # its runtime ceiling is what catches it.
@@ -2740,12 +2746,72 @@ class Orchestrator:
                             "Cost budget exceeded",
                         )
 
+                # A parked run nobody will take is unheld too.
+                if reading:
+                    for status in ("waiting_approval", "paused"):
+                        for inv_dict in self._get_investigations_by_status(status):
+                            if inv_dict.get("investigation_id"):
+                                await self._end_if_unheld(
+                                    inv_dict, stale_threshold, dry_run
+                                )
+
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 logger.error(f"Supervision loop error: {e}", exc_info=True)
 
             await self._sleep(shutdown_event, self._loop_interval() // 2)
+
+    # Workers running, from the presence keys. Unreadable is unknown: it changes nothing.
+    async def _note_workers(self) -> None:
+        running = await workers_running()
+        if running is None:
+            return
+        if not running:
+            self._workers_live_since = None
+        elif self._workers_live_since is None:
+            self._workers_live_since = time.monotonic()
+
+    # A run no worker took: with workers running for a full bound and the run still
+    # neither held nor reserved by any of them, its terminal is written as failed
+    # (cause no_worker) and its rows follow it. With no worker running nothing is
+    # unheld: the run waits. The terminal is refused unless the database clock agrees.
+    async def _end_if_unheld(
+        self, inv_dict: Dict, stale_threshold: int, dry_run: bool
+    ) -> None:
+        since = self._workers_live_since
+        if dry_run or since is None or time.monotonic() - since <= stale_threshold:
+            return
+        inv_id = inv_dict["investigation_id"]
+        reason = (
+            f"No worker took this run within {stale_threshold}s, "
+            "though workers were running"
+        )
+        written = await asyncio.to_thread(
+            force_terminal,
+            run_id_for(inv_id),
+            reason,
+            None,
+            NO_WORKER,
+            "failed",
+            float(stale_threshold),
+        )
+        if not written:
+            return
+        logger.warning(
+            "supervisor.unheld inv_id=%s stale_threshold=%s", inv_id, stale_threshold
+        )
+        self.stats["stuck_agents_killed"] += 1
+        if _stuck_agents is not None:
+            _stuck_agents.add(1)
+        await self._send_notification(
+            inv_id,
+            "agent_stuck",
+            f"No worker took: {inv_id}",
+            f"Investigation {inv_id} was not taken by any worker and has been ended.",
+            "ai_decisions.approve",
+            priority="high",
+        )
 
     # -------------------------------------------------------------------------
     # The run: enqueued here, driven by the agent worker, read back as a projection
@@ -3382,7 +3448,11 @@ class Orchestrator:
         return self._live_setting("dry_run", bool, self.config.dry_run)
 
     def _stale_threshold(self) -> int:
-        return self._live_setting("stale_threshold", int, self.config.stale_threshold)
+        # A value saved below the floor before it existed is read at the floor.
+        return max(
+            self._live_setting("stale_threshold", int, self.config.stale_threshold),
+            STALE_THRESHOLD_FLOOR,
+        )
 
     def _loop_interval(self) -> int:
         return self._live_setting("loop_interval", int, self.config.loop_interval)
