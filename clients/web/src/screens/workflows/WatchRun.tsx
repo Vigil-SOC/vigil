@@ -10,7 +10,7 @@ import {
   IN_FLIGHT, moveWord, useInvestigateReplay,
   type HuntView, type InvestigateDecisionView, type RootCauseBudgets, type RootCauseEntry, type WfRunDetail,
 } from './runRead'
-import { Heading, HuntPanels, InvestigatePanels, OtherPanels, PlaybookReport, RootCausePanels } from './WatchPanels'
+import { Heading, HuntExplanations, HuntPanels, InvestigatePanels, OtherPanels, PlaybookReport, RootCausePanels } from './WatchPanels'
 import {
   StepCard, haltCaption, haltOf, huntSteps, investigateSteps, markOf, rootCauseSteps, runKindOf, type Halt, type Step,
 } from './runSteps'
@@ -218,7 +218,20 @@ function HuntReplay({ d, hunt, live, halt }: { d: WfRunDetail; hunt: HuntView | 
   // the run row is there before the projection is: a hunt just started is a hunt, not yet with moves
   if (!hunt) return <OneLine>{halt ? haltCaption(halt) : 'Starting…'}</OneLine>
   const steps = huntSteps(hunt)
-  if (steps.length === 0) return <NoSteps live={live} halt={halt} />
+  if (steps.length === 0) {
+    // A hunt that refused its subjects may have taken no step: the refusals are still its record.
+    const refused = hunt.hypotheses.some((h) => h.refused_subjects?.length)
+    return (
+      <>
+        <NoSteps live={live} halt={halt} />
+        {refused && (
+          <div className="flex flex-col gap-2.5" aria-label="Explanations">
+            <HuntExplanations hunt={hunt} iteration={hunt.iteration} at={null} last recorded={undefined} />
+          </div>
+        )}
+      </>
+    )
+  }
   // moves are capped at the newest few; a shorter list than the iteration count is a prefix cut off
   const cut = steps.length < hunt.iteration
   const panels = (at: number) => (

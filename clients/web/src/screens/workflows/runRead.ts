@@ -75,6 +75,10 @@ export interface HuntStanding {
   /** Techniques cited by evidence bearing on this belief — earned, not declared. */
   techniques_cited?: string[]
   resolution_reason?: string | null
+  /** Subjects the start named that no entity could be read from, with why; absent when none were refused or the run predates them. */
+  refused_subjects?: { key: string; reason: string }[]
+  /** Every subject was refused, so the claim stays on the board but the hunt never took it up. */
+  unhunted?: boolean
   /** hunt_spec, operator or base_rate — which belief the operator put up themselves. */
   provenance?: string
   /** Counted from the full link set; absent on a run the projection predates. */

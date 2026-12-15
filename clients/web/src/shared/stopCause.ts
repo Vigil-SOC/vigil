@@ -1,5 +1,5 @@
-/* Why the model path stopped a run, and the one thing to do next. The agent layer names the
-   cause where the call failed; every surface reads the words and the action from this table. */
+/* Why a run stopped, and the one thing to do next. The agent layer names the cause where a model
+   call failed or a hunt had nothing left to hunt; every surface reads the words and the action from this table. */
 
 import { isStopCause, type StopCause } from './sharedFacts.generated'
 
@@ -38,6 +38,11 @@ const STOP_CAUSES: Record<StopCause, StopEntry> = {
     badge: 'output cut off',
     sentence: 'The model reached its output limit before it finished answering.',
     action: { label: 'Review the model for this agent', to: '/settings?section=ai-config&tab=assignment' },
+  },
+  nothing_left_to_hunt: {
+    badge: 'nothing to hunt',
+    sentence: 'Every subject this hunt was given was refused, and it had no hypotheses of its own, so it did no hunting.',
+    action: { label: 'Fix or remove the subjects', to: '/workflows' },
   },
   unknown: {
     badge: 'model error',

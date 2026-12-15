@@ -34,7 +34,10 @@ async function main(): Promise<void> {
 
   // The reader the hunt itself runs on a run's subjects, not a function beside it.
   const { subjectsOf } = modules["services/agent/plugins/hunt/config.ts"] as {
-    subjectsOf(held: unknown): Record<string, { type: string; value: string }[]>;
+    subjectsOf(held: unknown): {
+      subjects: Record<string, { type: string; value: string }[]>;
+      refused: Record<string, { key: string; reason: string }[]>;
+    };
   };
   const { subjectRefusal } = modules["clients/web/src/screens/workflows/subjects.ts"] as {
     subjectRefusal(raw: string): string | undefined;
@@ -46,15 +49,11 @@ async function main(): Promise<void> {
       missing,
       // Each as {key} or {refused}; the console copy only says whether and why.
       harness: input.subjects.map((raw) => {
-        try {
-          const [entity] = subjectsOf({ claim: [raw] })["claim"] ?? [];
-          return { key: `${entity?.type}:${entity?.value}` };
-        } catch (error) {
-          // SpecError says "<subject> is not a usable subject: <reason>"; any other
-          // message is kept whole so a reader that refuses for its own reason shows.
-          const message = error instanceof Error ? error.message : String(error);
-          return { refused: message.replace(/^.*? is not a usable subject: /s, "") };
-        }
+        // A refusal is returned beside the subjects, not thrown.
+        const read = subjectsOf({ claim: [raw] });
+        const [entity] = read.subjects["claim"] ?? [];
+        const [refusal] = read.refused["claim"] ?? [];
+        return refusal === undefined ? { key: `${entity?.type}:${entity?.value}` } : { refused: refusal.reason };
       }),
       console: input.subjects.map((raw) => {
         const refused = subjectRefusal(raw);

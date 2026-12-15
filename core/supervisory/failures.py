@@ -110,6 +110,7 @@ LABELS = {
     "provider_auth_refused": "Model provider refused the key",
     "model_unavailable": "Model did not answer",
     "output_truncated": "Model output was cut off",
+    "nothing_left_to_hunt": "Nothing left to hunt: every subject was refused",
     "model_error": "A model call failed",
     "unrecognised_cause": "Stopped on a cause this version does not recognise",
     "stalled": "Stopped advancing",
@@ -119,8 +120,8 @@ LABELS = {
     "stale": "Went quiet and was stopped",
     "other": "Failed for another reason",
 }
-# The causes reported under their own name; the rest of the generated set has its own
-# branch (gateway_budget_refused) or reads as a model error (unknown).
+# The causes reported under their own name (a model's, and a hunt's own); the rest of the
+# generated set has its own branch (gateway_budget_refused) or reads as a model error (unknown).
 _MODEL_CAUSES = tuple(c for c, p in STOP_CAUSE_PROPS.items() if p["own_reason"])
 
 _agent_events = table(

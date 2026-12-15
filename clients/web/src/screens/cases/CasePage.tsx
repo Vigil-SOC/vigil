@@ -10,7 +10,7 @@ import { AUTONOMY_CHANGED, notifyAutonomyChanged } from '../settings/useSettings
 import { FilterChip } from '../../shared/FilterChip'
 import { InfoTip } from '../../shared/InfoTip'
 import { IN_FLIGHT, extendRun, useRunDetail, type Grant, type WfRunDetail } from '../workflows/runRead'
-import { KeepGoing, provenanceTag } from '../workflows/huntParts'
+import { KeepGoing, RefusedSubjects, provenanceTag } from '../workflows/huntParts'
 import { LevelBadge, slaLevel, type Level } from '../../shared/LevelBadge'
 import { NotMeasured } from '../../shared/NotMeasured'
 import { LATER_RELEASE } from '../../shared/later'
@@ -201,7 +201,8 @@ function NoteCites({ ids, open, cites, onCite }: { ids: string[]; open: boolean;
 /** One explanation: the title stops at a line and the justification at two; the full text is on hover and when the row is opened. */
 function ExplanationRow({ row, rootCauseRunId, cites, onCite, tag }: { row: HypothesisRow; rootCauseRunId: string | null; cites: ReadonlyMap<string, Citation>; onCite: (cite: Citation) => void; tag?: string }) {
   const [open, setOpen] = useState(false)
-  const word = explanationWord(row.status, row.supports, row.weakens)
+  const unhunted = row.unhunted === true
+  const word = explanationWord(row.status, row.supports, row.weakens, unhunted)
   const by = addedBy(row.provenance)
   const title = row.statement || row.hypothesis_id
   const note = row.resolution_reason ? evidenceInNote(row.resolution_reason) : null
@@ -215,6 +216,7 @@ function ExplanationRow({ row, rootCauseRunId, cites, onCite, tag }: { row: Hypo
           <span className={`case-expl-text${word === 'ruled out' ? ' struck' : ''}`} title={title}>{title}</span>
         </div>
         {tag && <div className="case-expl-run"><RunTag label={tag} /></div>}
+        {row.refused && <div className="case-expl-note"><RefusedSubjects subjects={row.refused} unhunted={unhunted} /></div>}
         {note && (
           <div className="case-expl-note" title={note.text}>
             {note.text}
@@ -223,9 +225,11 @@ function ExplanationRow({ row, rootCauseRunId, cites, onCite, tag }: { row: Hypo
         )}
       </div>
       <div className="case-expl-side">
-        <div>
-          <span className="for">{row.supports} for</span> · <span className="against">{row.weakens} against</span>
-        </div>
+        {!unhunted && (
+          <div>
+            <span className="for">{row.supports} for</span> · <span className="against">{row.weakens} against</span>
+          </div>
+        )}
         {by && <div className="case-expl-by">Added by {by}</div>}
         {/* what happened after it was proven, never a status of its own */}
         {row.status === 'handed_off' && (
@@ -825,7 +829,7 @@ function doorLines(folds: (RunFold | null)[], foldPhase: Phase, hasRun: boolean,
   const record = records.length ? records[0] : null
   for (const kept of records) {
     for (const row of kept.hypotheses) {
-      const word = explanationWord(row.status, row.supports, row.weakens)
+      const word = explanationWord(row.status, row.supports, row.weakens, row.unhunted === true)
       tally.set(word, (tally.get(word) ?? 0) + 1)
     }
   }
@@ -2482,7 +2486,7 @@ function RunExplanations({ runs, labels, primaryId, rootCauseRunId, cites, onCit
     .sort((a, b) => (b.ref.created_at ?? '').localeCompare(a.ref.created_at ?? ''))
     .flatMap((one) => foldRecord(one.fold)?.hypotheses.map((row) => ({ run: one, row })) ?? [])
   const keeps = read.some((one) => foldRecord(one.fold))
-  const rows = kept.sort((a, b) => doorRank(explanationWord(a.row.status, a.row.supports, a.row.weakens)) - doorRank(explanationWord(b.row.status, b.row.supports, b.row.weakens)))
+  const rows = kept.sort((a, b) => doorRank(explanationWord(a.row.status, a.row.supports, a.row.weakens, a.row.unhunted === true)) - doorRank(explanationWord(b.row.status, b.row.supports, b.row.weakens, b.row.unhunted === true)))
   return (
     <>
       {keeps && (
@@ -2791,7 +2795,7 @@ function FindingList({ fold }: { fold: RunFold | null }) {
       </ShowAll>
       <ShowAll total={ranked.length}>
         {(shown) => ranked.slice(0, shown).map((row) => {
-          const word = explanationWord(row.status, row.supports, row.weakens)
+          const word = explanationWord(row.status, row.supports, row.weakens, row.unhunted === true)
           return (
             <FindingRow key={row.hypothesis_id}
               lead={<span className={`case-expl-pill ${EXPLANATION_TONE[word] ?? 'neutral'}`}>{wordDisplay(word)}</span>}
