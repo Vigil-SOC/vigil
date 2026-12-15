@@ -44,6 +44,7 @@ from core.response.proposal_targets import (
     UNDO_VERBS,
     UNDONE_LOOKUP,
     UNDONE_STATE,
+    tool_target,
 )
 from core.time import utcnow
 
@@ -214,14 +215,25 @@ def _offered(kind: str, registry) -> List[Dict[str, Any]]:
 
 
 def _candidate(
-    entry: Dict[str, Any], action: PendingAction, vendor_id: Any, name: Any, state
+    entry: Dict[str, Any],
+    action: PendingAction,
+    vendor_id: Any,
+    name: Any,
+    state,
+    scope: Optional[str] = None,
 ) -> Dict[str, Any]:
+    args = {entry["id_arg"]: vendor_id, entry["note_arg"]: _note(action)}
+    if scope is not None:
+        # A scoped block_tool (#6229): the identity goes beside the tool's key,
+        # and the vendor ID names both so each identity is its own candidate.
+        args[entry["scope_arg"]] = scope
+        vendor_id = f"{vendor_id}@{scope}"
     return {
         "id": f"{entry['server']}:{vendor_id}",
         "vendor": entry["server"],
         "carrier": entry["carrier"],
         "tool": _flat(entry, "tool"),
-        "args": {entry["id_arg"]: vendor_id, entry["note_arg"]: _note(action)},
+        "args": args,
         "vendor_id": vendor_id,
         "name": name,
         "state": state,
@@ -285,18 +297,27 @@ _AGENT_EXITS = (
 )
 
 
-def agent_identities(target: str) -> Tuple[List[Tuple[str, str]], Optional[str]]:
+_TOOL_EXITS = (
+    "declare the agent with a literal user: identity in site/*.md, use "
+    "disable_user or revoke_session on its account, or block_tool without the agent"
+)
+
+
+def agent_identities(
+    target: str, exits: str = _AGENT_EXITS
+) -> Tuple[List[Tuple[str, str]], Optional[str]]:
     """The declared agent's literal identities as (identity, name) for
-    ``block_agent`` (#5815), or ([], the sentence saying why there are none).
-    The identity drops ``user:``; the name says which agents share it."""
+    ``block_agent`` (#5815) and a scoped ``block_tool`` (#6229), or ([], the
+    sentence saying why there are none, ending in ``exits``). The identity
+    drops ``user:``; the name says which agents share it."""
     from core import site
 
     row = site.applied_site()
     if not site.declared(row):
-        return [], f"No site is declared, so {target} has no identities: {_AGENT_EXITS}"
+        return [], f"No site is declared, so {target} has no identities: {exits}"
     agents = [m for m in site.match([target], row) if m["kind"] == "agents"]
     if not agents:
-        return [], f"{target} is not a declared agent: {_AGENT_EXITS}"
+        return [], f"{target} is not a declared agent: {exits}"
     names = ", ".join(dict.fromkeys(a["name"] for a in agents))
     declared = list(dict.fromkeys(i for a in agents for i in a.get("identities") or []))
     literal = [i for i in declared if "*" not in i]
@@ -306,7 +327,7 @@ def agent_identities(target: str) -> Tuple[List[Tuple[str, str]], Optional[str]]
             if declared
             else "no identities"
         )
-        return [], f"{names} declares {why}: {_AGENT_EXITS}"
+        return [], f"{names} declares {why}: {exits}"
     mine = {a["name"] for a in agents}
     every = (row.get("items") or {}).get("agents") or []
     out = []
@@ -351,6 +372,27 @@ async def resolve(action: PendingAction, registry) -> PendingAction:
                 refusals += [why] if why else []
                 candidates += [
                     _candidate(entry, action, identity, name, None)
+                    for identity, name in found
+                ]
+            elif action.action_type == "block_tool":
+                parts = tool_target(action.target)
+                if parts is None:
+                    refusals.append(f"{action.target} is not a tool's key")
+                    continue
+                server, tool, agent = parts
+                key = f"{server}/{tool}"
+                if agent is None:
+                    # Every caller: no scope argument at all.
+                    candidates.append(
+                        _candidate(entry, action, key, action.target, None)
+                    )
+                    continue
+                found, why = await asyncio.to_thread(
+                    agent_identities, agent, _TOOL_EXITS
+                )
+                refusals += [why] if why else []
+                candidates += [
+                    _candidate(entry, action, key, f"{key} for {name}", None, identity)
                     for identity, name in found
                 ]
             else:
@@ -816,6 +858,13 @@ def _lift(original: PendingAction, offered: set) -> Any:
             entry["note_arg"]: f"Vigil: {verb} {original.target}, undoing "
             f"{original.action_id}"[:500],
         }
+        # A scoped block_tool's undo takes the tool's key and identity it ran with.
+        ran = _args_of(original.parameters or {})
+        scope = ran.get(entry["scope_arg"]) if entry.get("scope_arg") else None
+        if scope not in (None, ""):
+            args.update(
+                {entry["id_arg"]: ran.get(entry["id_arg"]), entry["scope_arg"]: scope}
+            )
     stored = (original.parameters or {}).get("containment") or {}
     name = next(
         (

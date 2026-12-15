@@ -633,6 +633,7 @@ PROPOSAL_TITLES = {
     "disable_user": "Disable user",
     "revoke_session": "Revoke sessions of",
     "block_agent": "Block agent",
+    "block_tool": "Block tool",
     "custom": "Act on",
 }
 

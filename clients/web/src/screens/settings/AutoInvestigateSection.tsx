@@ -221,7 +221,7 @@ const carrierText = (t: ToolClass, tools: ToolClass[]) => {
 }
 // BindingBody's carrier parts: the server ignores any other key, so a misspelt optional part would vanish
 const CARRIER_KEYS = new Set([
-  'act', 'carrier', 'id_arg', 'note_arg', 'lookup', 'lookup_arg', 'address_arg', 'rows', 'id', 'name',
+  'act', 'carrier', 'id_arg', 'note_arg', 'scope_arg', 'lookup', 'lookup_arg', 'address_arg', 'rows', 'id', 'name',
   'state', 'takes', 'act_state', 'state_read', 'read_state', 'undo', 'undo_from',
 ])
 // A 422's detail: the carrier or fact read check's sentence, or pydantic's list of wrong-typed fields

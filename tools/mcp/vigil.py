@@ -1536,7 +1536,9 @@ async def create_approval_action(
     quarantine_file, disable_user, revoke_session (end an account's sessions;
     the account stays usable), block_agent (deny a declared AI agent at
     agentgateway; the target is its key, ``agent:<name>``, with no ``*``),
-    custom.
+    block_tool (deny one MCP tool, ``tool:<server>/<tool>``, or every tool on
+    a server, ``tool:<server>/*``, for every caller, or only for one declared
+    agent with ``@agent:<name>`` after it), custom.
 
     The row waits in the queue for a person, unless a run no person
     started proposed a kind Vigil carries and the autonomy ceiling lets that
