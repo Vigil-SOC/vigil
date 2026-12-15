@@ -42,6 +42,18 @@ const entityRows = (ctx: Record<string, unknown> | null | undefined, prefix = ''
   return rows.slice(0, 16)
 }
 
+function techniqueChip([id, conf]: [string, number | null]) {
+  const name = techniqueName(id)
+  const score = conf === null ? NO_CONFIDENCE : `${Math.round(conf * 100)}%`
+  const label = [id, name !== id && name, score].filter(Boolean).join(' · ')
+  if (!/^T\d{4}(?:\.\d{3})?$/.test(id)) return <span key={id} className="chip">{label}</span>
+  return (
+    <a key={id} className="chip" href={`https://attack.mitre.org/techniques/${id.replace('.', '/')}/`} target="_blank" rel="noreferrer">
+      {label}
+    </a>
+  )
+}
+
 const FindingDetails = ({ findingId }: { findingId: string }) => {
   const [finding, setFinding] = useState<FullFinding | null>(null)
 
@@ -60,7 +72,7 @@ const FindingDetails = ({ findingId }: { findingId: string }) => {
   }, [findingId])
 
   if (!finding) return null
-  const techniques = rankTechniques(finding.mitre_predictions).slice(0, 4)
+  const techniques = rankTechniques(finding.mitre_predictions)
   const entities = entityRows(finding.entity_context)
   const guide = ruleGuideOf(finding.entity_context?.rule_guide)
   if (techniques.length === 0 && entities.length === 0 && !guide) return null
@@ -70,16 +82,13 @@ const FindingDetails = ({ findingId }: { findingId: string }) => {
       {techniques.length > 0 && (
         <section className="fd-sec">
           <h4>ATT&amp;CK</h4>
-          <div className="fd-chips">
-            {techniques.map(([id, conf]) => {
-              const name = techniqueName(id)
-              return (
-                <a key={id} className="chip" href={`https://attack.mitre.org/techniques/${id.replace('.', '/')}/`} target="_blank" rel="noreferrer">
-                  {id}{name && name !== id ? ` · ${name}` : ''} · {conf === null ? NO_CONFIDENCE : `${Math.round(conf * 100)}%`}
-                </a>
-              )
-            })}
-          </div>
+          <div className="fd-chips">{techniques.slice(0, 4).map(techniqueChip)}</div>
+          {techniques.length > 4 && (
+            <details>
+              <summary>More ATT&amp;CK mappings ({techniques.length - 4})</summary>
+              <div className="fd-chips">{techniques.slice(4).map(techniqueChip)}</div>
+            </details>
+          )}
         </section>
       )}
 
