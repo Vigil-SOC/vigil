@@ -24,7 +24,12 @@ from core.frontmatter import FrontmatterError, split_frontmatter
 from core.threat_intel.mitre_lookup import iter_techniques, rank_by_confidence
 from core.workflows.custom_workflow_service import CustomWorkflowService
 from core.workflows.enablement import disabled_message, is_enabled
-from core.workflows.hypothesis_subjects import kept_subjects
+from core.workflows.hypothesis_subjects import (
+    SubjectsRefused,
+    check_subjects,
+    kept_subjects,
+    statements_of,
+)
 from core.workflows.redecision_hold import NOT_STARTED_HERE, WORKFLOW_ID
 from core.workflows.workflow_run_service import WorkflowRunService
 
@@ -124,8 +129,7 @@ def _omit_unset(request: Dict[str, Any]) -> Dict[str, Any]:
 # One statement per line, so an operator can put up more than one belief without a
 # second field. Blank lines are spacing rather than an empty hypothesis.
 def _asked_hypotheses(parameters: Optional[Dict[str, Any]]) -> List[str]:
-    stated = (parameters or {}).get("hypothesis") or ""
-    return [line.strip() for line in str(stated).splitlines() if line.strip()]
+    return statements_of(str((parameters or {}).get("hypothesis") or ""))
 
 
 # None rather than an empty map, because this one goes through `_omit_unset`:
@@ -801,6 +805,14 @@ class WorkflowsService:
                 ),
             }
 
+        # Before a run record exists, so a bad subject leaves none. A subject for a
+        # statement no longer asked is dropped, not read: the run never carries it.
+        asked = _asked_hypotheses(parameters)
+        try:
+            check_subjects(_asked_hypothesis_subjects(parameters, asked))
+        except SubjectsRefused as exc:
+            return {"success": False, "error": str(exc), "refused": True}
+
         # Resolved before a run record exists, so a refused zone leaves none.
         zoned = None
         if zone:
@@ -913,7 +925,6 @@ class WorkflowsService:
             trial=trial,
         )
         origin_value = _origin_value(resolved_origin, person_id, origin_id)
-        asked = _asked_hypotheses(parameters)
         spec = _omit_unset(
             {
                 # A reference, not a path: the layers resolve at run start, so an
@@ -965,18 +976,23 @@ class WorkflowsService:
             note_terminal(run_id, "failed", "")
             return {"success": False, "error": str(exc), "run_id": run_id}
 
-        job = build_start_job(
-            run_id=run_id,
-            # The definition's run_kind, so both entry points queue the same loop.
-            run_kind=workflow.run_kind,
-            # A custom agent's manifest and skills ride the job, not the trail entry.
-            request={**spec, **operator},
-            enqueued_by=actor or triggered_by or "api",
-            principal=principal,
-            actor=actor_principal,
-            origin=resolved_origin,
-            case_id=context.get("case_id"),
-        )
+        try:
+            job = build_start_job(
+                run_id=run_id,
+                # The definition's run_kind, so both entry points queue the same loop.
+                run_kind=workflow.run_kind,
+                # A custom agent's manifest and skills ride the job, not the trail entry.
+                request={**spec, **operator},
+                enqueued_by=actor or triggered_by or "api",
+                principal=principal,
+                actor=actor_principal,
+                origin=resolved_origin,
+                case_id=context.get("case_id"),
+            )
+        except SubjectsRefused as exc:  # the row must not stay running
+            run_service.finalize_run(run_id, status="failed", error=str(exc))
+            note_terminal(run_id, "failed", "")
+            return {"success": False, "error": str(exc), "run_id": run_id}
         try:
             job_id = await enqueue_run(job)
         except Exception as exc:  # noqa: BLE001

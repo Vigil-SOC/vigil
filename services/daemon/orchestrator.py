@@ -3091,17 +3091,17 @@ class Orchestrator:
                     error="the action could not be recorded",
                 )
                 raise
-        job = build_start_job(
-            shadow_id,
-            "adjudicate",
-            # The skills an operator added ride the job, not the trail entry.
-            {**shadow, **await asyncio.to_thread(added_request, "adjudicate")},
-            enqueued_by=started_by or "orchestrator",
-            principal=token,
-            actor=actor,
-            origin=origin,
-        )
         try:
+            job = build_start_job(
+                shadow_id,
+                "adjudicate",
+                # The skills an operator added ride the job, not the trail entry.
+                {**shadow, **await asyncio.to_thread(added_request, "adjudicate")},
+                enqueued_by=started_by or "orchestrator",
+                principal=token,
+                actor=actor,
+                origin=origin,
+            )
             await enqueue_run(job, job_id=shadow_id)
         except Exception as exc:
             # Otherwise the row reads as running forever with no job behind it.

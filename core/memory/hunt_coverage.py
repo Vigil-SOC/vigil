@@ -48,6 +48,7 @@ from core.storage.models import Case
 from core.storage.models.episodic import EpisodicCoverageEntry
 from core.storage.unit_of_work import unit_of_work
 from core.threat_intel.threat_feed_service import parse_report
+from core.workflows.hypothesis_subjects import check_subjects
 
 EXECUTE_PATH = "/api/workflows/threat-hunt/execute"
 EXTEND_PATH = "/api/agent-runs/{run_id}/directives"
@@ -249,6 +250,11 @@ def check_coverage(
     Raises ``ValueError`` when there is nothing to ask about: an empty report
     with no keys is a caller mistake, not a coverage answer.
     """
+    # Only the keys the caller supplied: those parsed out of the report are already
+    # well-formed. A hunt proposed from a key the subject rule refuses would stop at
+    # huntSpec, so the caller hears it here.
+    if isinstance(entity_keys, (list, tuple)):
+        check_subjects({"entity_keys": [str(k) for k in entity_keys]})
     parsed = parse_report(report) if report else {"entity_keys": [], "techniques": []}
     keys = normalise_keys([*parsed["entity_keys"], *entity_keys])
     t_ids = normalise_techniques([*parsed["techniques"], *techniques])
