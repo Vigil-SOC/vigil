@@ -41,6 +41,7 @@ import { TuningProgressSection } from './TuningProgressSection'
 import { reportStamp, windowLength } from './stamp'
 import { residencyLabel, type ResidencyClass } from '../../shared/residency'
 import './report.css'
+import { outcomeTone, outcomeWord, pct } from './format'
 
 type Report = Schema<'Day1Report'>
 type ProductionReport = Schema<'ProductionReport'>
@@ -274,44 +275,6 @@ const COVERAGE_GROUPS: { id: string; title: string }[] = [
   { id: 'coverage.noisy', title: 'Noisy' },
   { id: 'coverage.silent', title: 'Silent' },
 ]
-
-function outcomeWord(outcome: Outcome): string {
-  switch (outcome) {
-    case 'pass':
-      return 'Pass'
-    case 'fail':
-      return 'Fail'
-    case 'not_checked':
-      return 'Not checked'
-    case 'needs_a_person':
-      return 'Needs a person'
-    case 'no_value':
-      return 'No cited value'
-    default: {
-      const never: never = outcome
-      return never
-    }
-  }
-}
-
-function outcomeTone(outcome: Outcome): string {
-  switch (outcome) {
-    case 'pass':
-      return 'good'
-    case 'fail':
-      return 'needs'
-    case 'not_checked':
-      return 'idle'
-    case 'needs_a_person':
-      return 'needs'
-    case 'no_value':
-      return 'idle'
-    default: {
-      const never: never = outcome
-      return never
-    }
-  }
-}
 
 function triggerWord(trigger: Trigger, name: string | null): string {
   switch (trigger) {
@@ -990,12 +953,6 @@ function moduleBody(report: ProductionReport | ProofReport, id: string): Record<
 
 function noted(body: Record<string, unknown>): string | null {
   return typeof body.not_checked === 'string' && body.not_checked ? body.not_checked : null
-}
-
-function pct(value: number): string {
-  const shown = value * 100
-  const rounded = Math.round(shown)
-  return Math.abs(shown - rounded) < 0.05 ? `${rounded}%` : `${shown.toFixed(1)}%`
 }
 
 /** Under 20 the share is the count, and a zero adds its upper bound. At 20 or above, the count and the range. */

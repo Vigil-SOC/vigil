@@ -1,5 +1,6 @@
 import { InfoTip } from '../../shared/InfoTip'
 import { reportStamp } from './stamp'
+import { kindWord } from './format'
 
 type Band = { label: string; count: number }
 type LeftOut = { restricted?: number; sample?: number; probe?: number }
@@ -47,19 +48,6 @@ const TIP = {
     'Time to first verdict is the source time to the first recorded verdict. Time to close is the source time to the earliest case close in the window. Median and p90 from 20 timed alerts; under 20, counts in three bands.',
   limit:
     'Hidden without findings.read. A verdict from before this column existed reads not recorded. Defender, Splunk, CrowdStrike, Elastic, Security Hub, OpenSearch, Sentinel and Cloudflare store the fetch time, and those alerts cannot be told apart. A short window over-represents quick closes.',
-}
-
-function kindWord(kind: Kind): string {
-  switch (kind) {
-    case 'measured':
-      return 'Measured'
-    case 'estimated':
-      return 'Estimated'
-    default: {
-      const never: never = kind
-      return never
-    }
-  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
