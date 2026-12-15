@@ -129,3 +129,13 @@ So the prompt changed, and nothing else.
   - `ben-10`, the reported phish with no payload, was escalated twice and held once.
   - The agent answered `inconclusive` or `needs_review` itself on four other runs.
 - **The kernel is cheaper and faster than the baseline here.** It costs 10% less per case, makes 40% fewer model calls and takes 45% less wall time. Detection is equal within noise.
+
+# 15 December 2026: the eval's case shell fails as production's does
+
+No cases were rerun, and the results above stand as written. `read_case_shell` in `eval/case-shell.ts` differed from the backend's tool in three ways, so the agent saw failures in the eval that production never gives it:
+
+- **An empty command** failed `backend_error`; production fails `invalid_args`.
+- **A command past the limit** failed `timeout`; production fails `unavailable`.
+- **A case id other than the run's** was answered from the default rows; production fails `invalid_args` and names the run's case.
+
+The row also now carries `stdout_bytes`, as production's does. All shipped cases read their own case, so none changes. `scripts/check_case_shell_agreement.py` now runs the eval's tool and production's on the same calls in CI and fails when they differ.
