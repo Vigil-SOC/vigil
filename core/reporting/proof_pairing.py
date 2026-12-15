@@ -30,6 +30,7 @@ from typing import Any, Callable, Iterable, Optional
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from core.agents.run_record import FIRST_TERMINAL
 from core.audit import trail
 from core.auth.permissions import case_reader_for, may_read_case, missing_permission
 from core.call_view_frozen import BODY
@@ -143,7 +144,7 @@ _INVESTIGATION = text(f"""
           ON e.run_id = CAST(substring(r.run_id FROM {_UUID}) AS uuid)
         WHERE r.trigger_context->>'case_id' = c.case_id
           AND r.deleted_at IS NULL
-          AND e.kind = 'terminal'
+          AND {FIRST_TERMINAL}
           AND e.run_kind = 'investigate'
           AND coalesce(e.payload->>'disposition', '') <> ''
           AND e.ts <= (CAST(:bound AS timestamp) AT TIME ZONE 'UTC')

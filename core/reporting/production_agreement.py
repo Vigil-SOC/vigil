@@ -14,6 +14,7 @@ from typing import Any, Optional
 from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.orm import Session
 
+from core.agents.run_record import FIRST_TERMINAL
 from core.detections.inventory.accurate import MIN_JUDGED
 from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE
 from core.reporting.analytics_service import (
@@ -60,7 +61,7 @@ _MONTHS = (
     "Nov",
     "Dec",
 )
-_CENSUS = text("""
+_CENSUS = text(f"""
     SELECT
         CASE
             WHEN payload->>'confidence' IN ('low', 'medium', 'high')
@@ -72,8 +73,8 @@ _CENSUS = text("""
             WHERE lower(btrim(coalesce(payload->>'disposition', '')))
                  IN ('inconclusive', 'needs_review')
         )::int AS abstained
-    FROM agent_events
-    WHERE kind = 'terminal'
+    FROM agent_events e
+    WHERE {FIRST_TERMINAL}
       AND run_kind = 'investigate'
       AND ts >= (:start AT TIME ZONE 'UTC')
       AND ts <= (:end AT TIME ZONE 'UTC')

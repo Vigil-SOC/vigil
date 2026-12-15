@@ -1,5 +1,6 @@
 import type { AgentEvent, CheckpointPayload, PatchPayload, ResolutionPayload } from "../../contracts/events.js";
 import type { Narrative } from "./narrative.js";
+import { firstTerminal } from "../../ledger/terminal.js";
 import type {
   DecisionRecord,
   Directive,
@@ -91,6 +92,7 @@ export function fold(events: readonly HuntEvent[]): Projection {
   }
 
   const view = opened((first.payload as unknown as { hunt: HuntState }).hunt);
+  const ending = firstTerminal(events);
   for (const event of events.slice(1)) {
     switch (event.kind) {
       case "run":
@@ -138,7 +140,7 @@ export function fold(events: readonly HuntEvent[]): Projection {
         view.handoffs.push(structuredClone(event.payload));
         break;
       case "terminal":
-        Object.assign(view.hunt, { status: "terminal", outcome: event.payload.outcome });
+        if (event === ending) Object.assign(view.hunt, { status: "terminal", outcome: event.payload.outcome });
         break;
       case "patch":
         applyPatch(view, event.payload, event.seq);

@@ -1,5 +1,6 @@
 import { EVENT_SCHEMA_VERSION, type AgentEvent, type NewEvent, type TerminalPayload } from "../contracts/events.js";
 import type { ReadOptions, State } from "./seams.js";
+import { firstTerminal } from "../ledger/terminal.js";
 
 // The State seam without Postgres. It reproduces rather than approximates the
 // composite key's guarantees, so a caller cannot tell the two implementations apart.
@@ -47,7 +48,7 @@ export class InProcessState<Kinds extends Record<string, unknown> = Record<never
 
   async terminal(runId: string): Promise<TerminalPayload | null> {
     const events = await this.read(runId);
-    const found = events.find((event) => event.kind === "terminal");
+    const found = firstTerminal(events);
     return found === undefined ? null : (found.payload as TerminalPayload);
   }
 }

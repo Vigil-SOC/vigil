@@ -18,7 +18,7 @@ import { errorFields, logger } from "./core/log.js";
 import { stopCauseOf } from "./core/provider.js";
 import { failed, initTracing, shutdownTracing, traced } from "./core/tracing.js";
 import { jobIdFor, RUN_QUEUE, JOB_SCHEMA_VERSION, type RunJob } from "./contracts/job.js";
-import type { AgentEvent, CheckpointPayload, ResolutionPayload, RunPayload } from "./contracts/events.js";
+import type { AgentEvent, CheckpointPayload, ResolutionPayload, RunPayload, TerminalPayload } from "./contracts/events.js";
 import { costOf, roundCost } from "./contracts/budget.js";
 import {
   LEASE_TTL_MS,
@@ -32,7 +32,7 @@ import { seedFrom } from "./core/budget.js";
 import type { State } from "./core/seams.js";
 import { httpPlaybooks, isReference, workflowIdOf, type PlaybookResolver } from "./core/playbooks.js";
 import { assembleSpec, buildSpec, DEFAULT_BUDGETS, loadArch, parseConfig, parsePlaybook, SpecError, withOverrides, type RunSpec } from "./core/spec.js";
-import { LedgerRepository } from "./ledger/repository.js";
+import { LedgerRepository, RunEnded } from "./ledger/repository.js";
 import { httpMirror, nullMirror, type Mirror, type StatusUpdate, type TerminalResult } from "./plugins/compose/mirror.js";
 import { runCompose } from "./plugins/compose/workflow.js";
 import type { ComposeKinds } from "./plugins/compose/vocabulary.js";
@@ -428,9 +428,7 @@ async function stopBecauseItCannotSucceed(
   // for a spec error whose cause is that open checkpoint.
   if (error instanceof GatewayExhausted) {
     const reason = error.message;
-    await state.append(job.run_id, [
-      { run_id: job.run_id, run_kind: job.run_kind, kind: "terminal", payload: { outcome: "budget_exhausted", reason, stop_cause: error.kind } },
-    ]);
+    await endRecord(state, job, { outcome: "budget_exhausted", reason, stop_cause: error.kind });
     // abandon() does not report this error, so every kind, compose included, hears
     // budget_exhausted once. The spec-error path leaves compose to abandon().
     await report(job, principal, { outcome: "budget_exhausted", reason, stop_cause: error.kind, summary: "" });
@@ -451,9 +449,7 @@ async function stopBecauseItCannotSucceed(
   if (parkedFor(await state.read(job.run_id)) !== null) return false;
 
   const reason = `its spec cannot be built: ${error.message}`;
-  await state.append(job.run_id, [
-    { run_id: job.run_id, run_kind: job.run_kind, kind: "terminal", payload: { outcome: "failed", reason } },
-  ]);
+  await endRecord(state, job, { outcome: "failed", reason });
   // abandon() already told the mirror for compose; every other kind is told off the
   // terminal in settle, which this path returns before reaching.
   if (job.run_kind !== "compose") {
@@ -463,15 +459,24 @@ async function stopBecauseItCannotSucceed(
   return true;
 }
 
+// The worker's own ending of a run. The record refuses a second terminal; a refusal means
+// something else ended the run first, and that ending stands.
+async function endRecord(state: State, job: RunJob, payload: TerminalPayload): Promise<void> {
+  try {
+    await state.append(job.run_id, [{ run_id: job.run_id, run_kind: job.run_kind, kind: "terminal", payload }]);
+  } catch (error) {
+    if (!(error instanceof RunEnded)) throw error;
+    log.info("not ending a run that has ended", { run_id: job.run_id, wanted: payload.outcome });
+  }
+}
+
 // A run that can no longer carry its principal: ended as failed on the ledger,
 // told to the console, and taken off the list, as abandonIfParkedOut ends one.
 async function endFailed(state: State, leases: Leases, job: RunJob, principal: string | undefined, reason: string, tellIt = true): Promise<void> {
   log.warn("ending a run that cannot continue", { run_id: job.run_id, reason });
   // A refusal can land after the workflow journaled its own end; that end stands.
   if ((await state.terminal(job.run_id)) === null) {
-    await state.append(job.run_id, [
-      { run_id: job.run_id, run_kind: job.run_kind, kind: "terminal", payload: { outcome: "failed", reason } },
-    ]);
+    await endRecord(state, job, { outcome: "failed", reason });
   }
   if (tellIt) await report(job, principal, { outcome: "failed", reason, summary: "" });
   told.delete(job.run_id);
@@ -574,9 +579,7 @@ async function abandonIfParkedOut(state: State, leases: Leases, job: RunJob, spe
 
   const days = (waited / 86_400_000).toFixed(1);
   const reason = `parked ${days} days without an answer`;
-  await state.append(job.run_id, [
-    { run_id: job.run_id, run_kind: job.run_kind, kind: "terminal", payload: { outcome: "abandoned", reason } },
-  ]);
+  await endRecord(state, job, { outcome: "abandoned", reason });
   // This path returns before settle, so nobody reported it: the console showed the
   // run paused forever and its question stayed in the approvals queue for good.
   await report(job, principal, { outcome: "abandoned", reason, summary: "" });
@@ -607,9 +610,7 @@ async function abandonIfStalled(state: State, leases: Leases, job: RunJob, princ
   if (resumes < MAX_STALLED_RESUMES) return false;
 
   const reason = `picked up ${resumes} times without advancing; something upstream is failing without saying so`;
-  await state.append(job.run_id, [
-    { run_id: job.run_id, run_kind: job.run_kind, kind: "terminal", payload: { outcome: "abandoned", reason } },
-  ]);
+  await endRecord(state, job, { outcome: "abandoned", reason });
   await report(job, principal, { outcome: "abandoned", reason, summary: "" });
   await leases.finish(job.run_id);
   return true;

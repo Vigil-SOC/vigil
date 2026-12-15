@@ -8,6 +8,14 @@ import {
 } from "../contracts/events.js";
 import type { ReadOptions } from "../core/seams.js";
 
+// The run's record already holds its ending, so a second terminal, or the event that
+// opens a record, is refused. Not a SeqConflict and not retried: the run is over.
+export class RunEnded extends Error {
+  constructor(readonly runId: string) {
+    super(`run ${runId} has already ended`);
+  }
+}
+
 // Two writers reached the same ledger position. Retried once inside append, so
 // reaching a caller means the run is genuinely being driven twice.
 export class SeqConflict extends Error {
@@ -17,6 +25,8 @@ export class SeqConflict extends Error {
 }
 
 const UNIQUE_VIOLATION = "23505";
+// The SQLSTATE agent_events_one_terminal raises (migration 0166).
+const RUN_ENDED = "VR001";
 
 const FOLD_COLUMNS = "run_id, run_kind, seq, ts, kind, payload, schema_version";
 const SNAPSHOT_COLUMNS = `${FOLD_COLUMNS}, snapshot`;
@@ -55,6 +65,7 @@ export class LedgerRepository<Kinds extends Record<string, unknown> = Record<nev
       try {
         return await this.transact(runId, events);
       } catch (error) {
+        if (sqlState(error) === RUN_ENDED) throw new RunEnded(runId);
         if (!isUniqueViolation(error)) throw error;
         if (attempt >= 1) throw new SeqConflict(runId, ((await this.latestSeq(runId)) ?? -1) + 1);
       }
@@ -83,6 +94,7 @@ export class LedgerRepository<Kinds extends Record<string, unknown> = Record<nev
 
   // One of the two queries Python is permitted against this table; it lives
   // here too so the worker and the API agree on what terminal means.
+  // The first, as firstTerminal reads events in hand, without loading the whole run.
   async terminal(runId: string): Promise<TerminalPayload | null> {
     const result = await this.pool.query<{ payload: TerminalPayload }>(
       "SELECT payload FROM agent_events WHERE run_id = $1 AND kind = 'terminal' ORDER BY seq LIMIT 1",
@@ -135,6 +147,10 @@ function rowToEvent(row: Record<string, unknown>): AgentEvent<Record<never, neve
   } as AgentEvent<Record<never, never>>;
 }
 
+function sqlState(error: unknown): string | undefined {
+  return typeof error === "object" && error !== null ? (error as { code?: string }).code : undefined;
+}
+
 function isUniqueViolation(error: unknown): boolean {
-  return typeof error === "object" && error !== null && (error as { code?: string }).code === UNIQUE_VIOLATION;
+  return sqlState(error) === UNIQUE_VIOLATION;
 }
