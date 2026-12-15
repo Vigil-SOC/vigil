@@ -86,6 +86,70 @@ def _readable_investigations(status: Optional[str] = None) -> List[Dict]:
         )
 
 
+def _with_endings(investigations: List[Dict]) -> List[Dict]:
+    """Say how each run ended, from the run's record: its first terminal. With no
+    record, from the investigation's workflow row, and ``outcome_source`` says so.
+    The row's own status is never rewritten; ``status_disagrees`` marks a finished
+    one that the outcome would not have ended that way."""
+    from sqlalchemy import String, bindparam, text
+    from sqlalchemy.dialects.postgresql import ARRAY
+
+    from core.agents.projections import run_id_for
+    from core.agents.run_record import FIRST_TERMINAL
+    from core.shared_facts import RUN_OUTCOME_PROPS
+    from core.storage.connection import get_db_manager
+
+    ids = [i["investigation_id"] for i in investigations]
+    if not ids:
+        return investigations
+    run_ids = {run_id_for(i): i for i in ids}
+    ids_param = bindparam("ids", type_=ARRAY(String()))
+    with get_db_manager().session_scope() as session:
+        record = {
+            run_ids[r]: (o, c)
+            for r, o, c in session.execute(
+                text(
+                    "SELECT e.run_id::text, e.payload->>'outcome', "
+                    f"e.payload->>'stop_cause' FROM agent_events e WHERE {FIRST_TERMINAL} "
+                    "AND e.run_id::text = ANY(:ids)"
+                ).bindparams(ids_param),
+                {"ids": list(run_ids)},
+            )
+        }
+        # The latest run row of each investigation with no record of its ending.
+        rows = {
+            i: (o, c)
+            for i, o, c in session.execute(
+                text(
+                    "SELECT DISTINCT ON (trigger_context->>'investigation_id') "
+                    "trigger_context->>'investigation_id', outcome, stop_cause "
+                    "FROM workflow_runs WHERE trigger_context->>'investigation_id' = ANY(:ids) "
+                    "ORDER BY trigger_context->>'investigation_id', started_at DESC"
+                ).bindparams(ids_param),
+                {"ids": [i for i in ids if i not in record]},
+            )
+        }
+    for inv in investigations:
+        iid = inv["investigation_id"]
+        source, (outcome, cause) = (
+            ("record", record[iid])
+            if iid in record
+            else ("row", rows[iid]) if iid in rows else (None, (None, None))
+        )
+        props = RUN_OUTCOME_PROPS.get(outcome)
+        inv["outcome"] = outcome
+        inv["stop_cause"] = cause
+        inv["outcome_source"] = source if outcome else None
+        # An outcome this version does not list: shown as unrecognised, never mapped.
+        inv["outcome_recognised"] = None if outcome is None else props is not None
+        inv["status_disagrees"] = bool(
+            props
+            and inv.get("status") in FINISHED_INVESTIGATION_STATUSES
+            and inv["status"] != props["investigation_status"]
+        )
+    return investigations
+
+
 def _require_readable(investigation_id: str) -> None:
     """Not found, as one that isn't there, when its case is hidden from the caller."""
     from core.storage.connection import get_db_manager
@@ -359,7 +423,7 @@ def list_investigations(status: Optional[str] = Query(None)):
     if not orch:
         return {"investigations": [], "count": 0}
 
-    investigations = _readable_investigations(status)
+    investigations = _with_endings(_readable_investigations(status))
     return {
         "investigations": investigations,
         "count": len(investigations),
@@ -384,7 +448,7 @@ def get_investigation(investigation_id: str):
     log = orch.workdir.get_log(investigation_id, tail=20)
 
     return {
-        **inv,
+        **_with_endings([inv])[0],
         "files": files,
         "recent_log": log,
     }
