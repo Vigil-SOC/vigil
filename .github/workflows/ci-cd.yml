@@ -165,6 +165,25 @@ jobs:
           git add -A -- clients/web/src/services/generated
           git diff --cached --exit-code -- clients/web/src/services/generated
 
+  # The agent, the console and Python each carry a generated copy of the harness's
+  # closed value sets (failure kinds, call classes, stop causes). The definition is
+  # services/agent/contracts/facts.json; the script is standard library only, so
+  # this job installs nothing.
+  check-shared-facts:
+    name: Shared Facts
+    if: github.repository == 'Vigil-SOC/vigil'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+
+      - name: Generated copies match the definition
+        run: python scripts/generate_shared_facts.py --check
+
   lint-docker:
     name: Lint Dockerfiles
     if: github.repository == 'Vigil-SOC/vigil'

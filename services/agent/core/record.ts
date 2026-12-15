@@ -11,6 +11,7 @@ import type {
   QuestionPayload,
 } from "../contracts/events.js";
 import { JOIN_KEYS } from "../contracts/events.js";
+import { FAILURE_KIND_PROPS, isFailureKind } from "../contracts/sharedFacts.generated.js";
 import { isEmptyResult } from "./call-view.js";
 import { isVisibilityGap, scrub } from "./security.js";
 import type { PluginManifest } from "../contracts/plugin.js";
@@ -105,7 +106,7 @@ export function servedBy(result: ToolResult): { source_system?: string; definiti
 export function classOf(call: CallPayload): CallClass {
   if (call.class !== undefined) return call.class;
   if (call.ok) return "served";
-  return call.failure === "timeout" || call.failure === "unavailable" || call.failure === "backend_error" ? "visibility_gap" : "defect";
+  return isFailureKind(call.failure) && FAILURE_KIND_PROPS[call.failure].visibility_gap ? "visibility_gap" : "defect";
 }
 
 // Cited refs by what they name: a served call, a call that failed (it supports nothing), or no call at all.

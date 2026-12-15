@@ -15,7 +15,6 @@ import { LevelBadge, slaLevel, type Level } from '../../shared/LevelBadge'
 import { NotMeasured } from '../../shared/NotMeasured'
 import { LATER_RELEASE } from '../../shared/later'
 import { SeverityMark } from '../../shared/SeverityMark'
-import { STOP_CAUSES } from '../../shared/stopCause'
 import { StopAction } from '../../shared/StopLine'
 import { StatePill, statePill } from '../../shared/StatePill'
 import { TabStrip } from '../../shared/TabStrip'
@@ -1127,7 +1126,7 @@ function OutcomeCard({ ended, watch, onAsk }: { ended: EndedRun; watch: ReactNod
         </div>
         {ended.cause && (
           <>
-            <span className="clamp2">{STOP_CAUSES[ended.cause].sentence}</span>
+            <span className="clamp2">{ended.cause.sentence}</span>
             <div className="needs-actions needs-keep-going">
               <StopAction cause={ended.cause} className="btn neutral" />
             </div>

@@ -1,0 +1,35 @@
+{
+  "failure_kinds": {
+    "singular": "failure_kind",
+    "doc": "How a tool call failed. never_ran: the call was refused before the tool ran (denied and invalid_args are not marked: rootcause counts them as ran today, and its reader keeps that). visibility_gap: the estate did not answer, so the failure is a gap and never a defect in the call.",
+    "values": {
+      "invalid_args": { "never_ran": false, "visibility_gap": false },
+      "refused": { "never_ran": true, "visibility_gap": false },
+      "denied": { "never_ran": false, "visibility_gap": false },
+      "timeout": { "never_ran": false, "visibility_gap": true },
+      "unavailable": { "never_ran": false, "visibility_gap": true },
+      "backend_error": { "never_ran": false, "visibility_gap": true }
+    }
+  },
+  "call_classes": {
+    "singular": "call_class",
+    "doc": "What a tool result was: served (an answer, empty or not), visibility_gap (the estate did not answer: a blind spot) or defect (the call was wrong: never recorded as a gap).",
+    "values": {
+      "served": {},
+      "visibility_gap": {},
+      "defect": {}
+    }
+  },
+  "stop_causes": {
+    "singular": "stop_cause",
+    "doc": "Why the model path stopped a run, beside the outcome and never instead of it. own_reason: core/supervisory/failures.py reports the cause under its own name rather than as a model error.",
+    "values": {
+      "rate_limited": { "own_reason": true },
+      "provider_auth_refused": { "own_reason": true },
+      "model_unavailable": { "own_reason": true },
+      "gateway_budget_refused": { "own_reason": false },
+      "output_truncated": { "own_reason": true },
+      "unknown": { "own_reason": false }
+    }
+  }
+}

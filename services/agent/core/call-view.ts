@@ -1,4 +1,3 @@
-import type { ToolFailure } from "../contracts/tool.js";
 
 // One row of the Checked tab. cost_usd is the dispatch's spend, repeated on each
 // of its calls: a call has no dollar cost of its own. Absent when nothing priced
@@ -14,7 +13,8 @@ export interface CallView {
   cost_usd?: number;
   duration_ms?: number;
   iteration?: number;
-  failed?: ToolFailure["kind"];
+  // A FailureKind, or the word a newer agent wrote: kept raw so a reader shows it as unrecognised.
+  failed?: string;
   // The exit code a shell tool's command reported in its result, when it says one: a command
   // that failed is a finding about the case, not a failed call (#5711).
   exit_code?: number;
@@ -136,8 +136,7 @@ interface DispatchCalls {
 
 // A failed call's result is `failed: <kind> -- <detail>` (renderFailure in core/security.ts),
 // after the wrapper's opener. Anchored at the start so rows that merely contain the words do not match.
-const FAILURE_KINDS: Record<ToolFailure["kind"], true> = { invalid_args: true, refused: true, denied: true, timeout: true, unavailable: true, backend_error: true };
-const FAILED_CALL = new RegExp(`^(?:<vigil:tool_result[^>]*>\\s*)?failed: (${Object.keys(FAILURE_KINDS).join("|")}) -- `);
+const FAILED_CALL = new RegExp(`^(?:<vigil:tool_result[^>]*>\\s*)?failed: (\\w+) -- `);
 
 export function callViews(dispatches: Iterable<DispatchCalls>, words: (tool: string) => string = nameInWords): CallView[] {
   const rows: CallView[] = [];
@@ -150,7 +149,7 @@ export function callViews(dispatches: Iterable<DispatchCalls>, words: (tool: str
       const record = call as { tool?: unknown; result?: unknown; duration_ms?: unknown; ref?: unknown; arguments?: unknown; class?: unknown; thought?: unknown; reasoning?: unknown };
       const result = typeof record.result === "string" ? record.result : "";
       const duration_ms = typeof record.duration_ms === "number" ? record.duration_ms : undefined;
-      const failed = FAILED_CALL.exec(result)?.[1] as ToolFailure["kind"] | undefined;
+      const failed = FAILED_CALL.exec(result)?.[1];
       const exit_code = exitCodeIn(result);
       rows.push({
         question,

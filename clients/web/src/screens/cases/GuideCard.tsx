@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { RuleGuide } from '../../shared/RuleGuide'
+import { CALL_CLASS } from '../../shared/sharedFacts.generated'
 import { toolShown, type CallRow, type GuideRow, type RunFold } from './caseFold'
 import { CallDetail } from './RunChecks'
 import type { CaseLinkedFinding } from './useCases'
@@ -9,7 +10,7 @@ import type { CaseLinkedFinding } from './useCases'
 // conclusion carries no guide (one from before the field) shows nothing about guides.
 
 const DASH = '—'
-const served = (call: CallRow) => call.class === 'served' || (!call.class && !call.failed)
+const served = (call: CallRow) => call.class === CALL_CLASS.served || (!call.class && !call.failed)
 
 /** The calls an answered question cites, each opening as the Checked tab opens it. */
 function CitedCalls({ runId, refs, fold }: { runId: string | null; refs: string[]; fold: RunFold }) {

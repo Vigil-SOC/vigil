@@ -1,5 +1,6 @@
 // One of the four Phase-0 contracts. Consumed by the registry and dispatch, the
 // query port and its SIEM adapters, and the hunt workflow's tools.
+import type { FailureKind } from "./sharedFacts.generated.js";
 
 export interface ToolBounds {
   readonly maxRows: number;
@@ -14,13 +15,8 @@ export type ToolPrincipal = string;
 // are defects and must never be recorded as one (CONTEXT.md, Visibility gap).
 // denied is neither: the call was sound, and whom it runs as may not make it now
 // -- the autonomy ceiling, or a person's live role. A run parks on its detail (#3306).
-export type ToolFailure =
-  | { kind: "invalid_args"; detail: string }
-  | { kind: "refused"; detail: string }
-  | { kind: "denied"; detail: string }
-  | { kind: "timeout"; timeoutMs: number }
-  | { kind: "unavailable"; detail: string }
-  | { kind: "backend_error"; detail: string };
+// The kinds come from contracts/facts.json; a timeout states its limit, the rest a detail.
+export type ToolFailure = { kind: Exclude<FailureKind, "timeout">; detail: string } | { kind: "timeout"; timeoutMs: number };
 
 // definitionHash: the SHA-256 of the definition an MCP server's tool ran against, the
 // same hash its class row pins. Absent for whatever Vigil or this process answers.
