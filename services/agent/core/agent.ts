@@ -37,7 +37,7 @@ import { unboundCapabilities, type RunSpec, type ToolSpec } from "./spec.js";
 import { conform, hardStop, persistAsk, streamTurn, type StreamEvent } from "./stream.js";
 import { childRunId, Framer } from "./frames.js";
 import { bridgeHeaders } from "./principal.js";
-import { citedBy, claimCount, classify, measuredBy, LINK_TOOL, recordBoard, classOf, servedBy, declaredGaps, grounded, guideItems, kernelRecord, RECORD_GUIDANCE, recordTools, optionalTools, SKILL_TOOL, starved, type RecordBackend } from "./record.js";
+import { citedBy, claimCount, classify, measuredBy, LINK_TOOL, classOf, servedBy, declaredGaps, grounded, guideItems, kernelRecord, RECORD_GUIDANCE, recordTools, optionalTools, SKILL_TOOL, starved, type RecordBackend } from "./record.js";
 import { CONFIDENCES, type RunEventKind, type StopCause } from "../contracts/events.js";
 import { firstTerminal } from "../ledger/terminal.js";
 
@@ -576,18 +576,22 @@ function alternativesAsk(guard: GuardSpec | undefined, events: readonly { kind: 
   );
 }
 
-// The record's tools (core/record.ts), unless the plugin keeps none.
-function recordToolsFor(ctx: PluginContext): RegisteredTool[] {
-  if (recordModeOf(ctx.options.plugin) === "off") return [];
-  const backend =
+// Where the run's record lives: the plugin's own backend, else the kernel's. One for the tools and the tail's reader.
+function backendOf(ctx: PluginContext): RecordBackend {
+  return (
     ctx.options.hooks?.record?.(ctx) ??
     kernelRecord({
       read: () => ctx.harness.state.read(ctx.options.run_id),
       write: async (kind, payload) => {
         await ctx.harness.state.append(ctx.options.run_id, [event(ctx.options, kind, payload)]);
       },
-    });
-  return recordTools(backend);
+    })
+  );
+}
+
+// The record's tools (core/record.ts), unless the plugin keeps none.
+function recordToolsFor(ctx: PluginContext): RegisteredTool[] {
+  return recordModeOf(ctx.options.plugin) === "off" ? [] : recordTools(backendOf(ctx));
 }
 
 // The harness's own registry with the run's in-process tools added to the agent's
@@ -638,9 +642,10 @@ async function* work(ctx: PluginContext, held: Ledger, clock: { turn: number }):
   const base = turnFor(options, calls, used, task, linked.signal, allowance);
   const unsettled = options.hooks?.unsettled;
   if (unsettled !== undefined) base.unsettled = () => unsettled(ctx);
-  // Only the kernel's own record: a plugin with its own backend shows its own (the hunt's brief).
-  if (recordModeOf(options.plugin) !== "off" && options.hooks?.record === undefined) {
-    base.record = async () => recordBoard(await harness.state.read(options.run_id));
+  // The tail shows the record the run's tools write to, the kernel's or the plugin's own.
+  if (recordModeOf(options.plugin) !== "off") {
+    const backend = backendOf(ctx);
+    base.record = () => backend.board();
   }
   const quarantine = guardsOn() ? options.plugin.quarantine : undefined;
   const cfg = quarantine === undefined ? base : { ...base, system: `${base.system}\n\n${quarantine.guidance}`, guards: guardsFor(ctx, base, held, calls, quarantine.reader) };
@@ -857,6 +862,8 @@ function turnFor(
     ...(options.conversation === undefined || spec.context_window === undefined ? {} : { context_window: spec.context_window }),
     // Only a conversation has a reader waiting on the words.
     ...(options.conversation === undefined ? {} : { live: true }),
+    // A hunt parks at a limit for an operator to extend; everything else ends.
+    ...(options.run_kind === "hunt" || options.run_kind === "adjudicate" ? { parks: true as const } : {}),
     // Ask and compose are told their turns and not the run's limits.
     ...(options.conversation !== undefined || options.run_kind === "compose" ? { brief: "turns" as const } : {}),
     // A conversation stops whenever the person's question is answered.
