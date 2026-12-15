@@ -1,4 +1,5 @@
 import { format } from 'date-fns'
+import { findingIps } from './findingIps'
 import {
   MISSING_FINDING_SCORE,
   MISSING_FINDING_SEVERITY,
@@ -281,6 +282,7 @@ export function mapApiFinding(f: ApiFinding): Finding {
     caseRestricted: f.case_restricted ?? false,
     extra: extraEntities(ec),
     excludedIps: f.excluded_ips ?? [],
+    ips: findingIps(ec),
   }
 }
 
