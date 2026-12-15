@@ -19,6 +19,7 @@ import AiModelsPanel from './AiModelsPanel'
 import AiBudgetsPanel, { SPENDING_CARD_ID } from './AiBudgetsPanel'
 import AiSpendPanel, { SPEND_CARD_ID } from './AiSpendPanel'
 import AiModelsOverview, { AGENT_MODEL_TABLE_ID } from './AiModelsOverview'
+import RouteProfilesCard from './RouteProfilesCard'
 import {
   AI_OPS_DEFAULTS,
   useAiOperations,
@@ -63,6 +64,7 @@ export default function AiConfigSection({ notify }: SectionProps) {
       />
       <div ref={page} className="settings-content-inner flex flex-col gap-4">
         <AiModelsOverview notify={notify} />
+        <RouteProfilesCard notify={notify} />
         <AiProvidersPanel notify={notify} addProviderRequested={addProvider} onAddProviderOpened={opened} />
         <AiBudgetsPanel notify={notify} />
         <AiSpendPanel />

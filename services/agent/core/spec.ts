@@ -8,7 +8,7 @@ export const EFFORTS = ["low", "medium", "high"] as const;
 export type Effort = (typeof EFFORTS)[number];
 
 // One kind of request shape in a route's effective profile: its value and the layer
-// (shipped or default) it came from. Only Python matches routes; the agent reads values.
+// (site, shipped or default) it came from. Only Python matches routes; the agent reads values.
 export interface ProfileShape {
   value: unknown;
   layer: string;
