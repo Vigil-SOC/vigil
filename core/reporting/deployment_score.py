@@ -236,7 +236,7 @@ def _kind(mode: str) -> str:
 # Compose services whose data only the image's own uid can read: its entrypoint
 # re-owns the data to it, so any other uid fails.
 _COMPOSE_ROOT = {
-    "postgres": 'set `user: "70:70"` (the postgres:16-alpine image\'s own ids, which its entrypoint re-owns the data to; any other uid cannot read that data)',
+    "postgres": 'set `user: "70:70"` (the postgres:19-alpine image\'s own ids, which its entrypoint re-owns the data to; any other uid cannot read that data)',
     "redis": 'set `user: "999:1000"` (the redis image\'s own ids, which its entrypoint re-owns the data to; any other uid cannot read that data)',
 }
 # Helm workloads whose security context the chart hard-codes: no value reaches it.

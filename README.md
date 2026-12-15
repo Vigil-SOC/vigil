@@ -241,7 +241,7 @@ Grafana's login is the user `admin` and the `GRAFANA_PASSWORD` in `.env`, which 
 ./shutdown_all.sh -d --full  # stop everything and PERMANENTLY DELETE all data volumes
 ```
 
-`-d --full` runs `docker compose down -v`, which deletes every named volume in the compose file: `postgres_data` (database), `bifrost_data` (Bifrost config and keys), `vigil_home` (the Compose State Directory, including `master.key`), `vigil_investigations`, `redis_data`, `backup_repo` (the default on-box backup repository), `upgrade_state` (pre-upgrade restore points and upgrade history), and any optional-profile volumes. Keep backups outside the compose volumes (`VIGIL_BACKUP_REPO`) first. See `./shutdown_all.sh --help`.
+`-d --full` runs `docker compose down -v`, which deletes every named volume in the compose file: `postgres_db` (database), `postgres_data` (the database from before Postgres 19), `bifrost_data` (Bifrost config and keys), `vigil_home` (the Compose State Directory, including `master.key`), `vigil_investigations`, `redis_data`, `backup_repo` (the default on-box backup repository), `upgrade_state` (pre-upgrade restore points and upgrade history), and any optional-profile volumes. Keep backups outside the compose volumes (`VIGIL_BACKUP_REPO`) first. See `./shutdown_all.sh --help`.
 
 <details>
 <summary>Manual install (separate terminals)</summary>
@@ -330,7 +330,7 @@ Compose can run a release's images with nothing built on the host. Every image c
 | `VIGIL_MEDIC_IMAGE` | `medic` | `vigil-medic:local` |
 | `VIGIL_MEDIC_GATEWAY_IMAGE` | `medic-gateway` | `vigil-medic-gateway:local` |
 | `VIGIL_MEDIC_DOCKERPROXY_IMAGE` | `medic-dockerproxy` | `vigil-medic-dockerproxy:local` |
-| `VIGIL_POSTGRES_IMAGE` | `postgres` | `postgres:16-alpine@sha256:…` (pinned) |
+| `VIGIL_POSTGRES_IMAGE` | `postgres` | `postgres:19-alpine@sha256:…` (pinned; must be a 19 image) |
 | `VIGIL_REDIS_IMAGE` | `redis` | `redis:7-alpine@sha256:…` (pinned) |
 | `VIGIL_BIFROST_IMAGE` | `bifrost` | `maximhq/bifrost:${BIFROST_IMAGE_TAG:-v2.2.1@sha256:…}` (pinned) |
 

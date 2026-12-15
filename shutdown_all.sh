@@ -23,7 +23,8 @@ Usage: ./shutdown_all.sh [-d|--docker] [--full  DELETES ALL DATA]
 down -v removes every named volume declared in the compose file, including
 optional-profile volumes:
 
-  postgres_data           database contents and settings (cases, findings, users)
+  postgres_db             database contents and settings (cases, findings, users)
+  postgres_data           the database as it was before Postgres 19
   bifrost_data            Bifrost config and keys
   vigil_home              Compose State Directory (/home/vigil/.vigil),
                           including master.key (secrets.enc cannot be decrypted)

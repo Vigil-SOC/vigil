@@ -225,6 +225,29 @@ Afterwards the old release serves the database as it was at the restore point. E
 - **Argo CD.** It runs the chart's pre-install and pre-upgrade hooks as `PreSync` on every sync, not only on a new version. Each sync scales the release to 0 and takes a restore point, and a retried sync does both again. Turn automated sync and self-heal off for this release, or accept the stop on every sync.
 - **Flux.** A HelmRelease runs the hooks as Helm does, on each upgrade it performs.
 
+## Postgres 19: the bundled database migrates on upgrade (1.4.0)
+
+From 1.4.0 the bundled Postgres is `postgres:19-alpine` (Compose, the desktop app, `start.sh`/systemd, and the chart's in-chart StatefulSet). A 19 server cannot open 16's data, so the first start of the new release carries the database across. It runs automatically; there is nothing to run by hand.
+
+**What happens.** The pinned 16 image exports the old cluster with `pg_dumpall`, and the 19 server loads that dump on its first start, before it takes connections. Roles, their passwords, and every row come across. Then the upgrade one-shot (or the Helm Jobs) runs as usual. The old data is never changed or removed:
+
+- **Compose, desktop, `start.sh`.** The 16 data stays in the `postgres_data` volume; 19 uses a new `postgres_db` volume. The export is the `postgres-export` one-shot (`deeptempo-postgres-export`), which `postgres` waits on. `docker compose up` (and so `./start.sh`, `vigil-upgrade.sh` and the desktop app) stops the 16 container before the export starts; the export refuses if a server on the old data still answers.
+- **Helm, in-chart Postgres.** The same PVC; 19 lives in `<pvc>/19/docker` and the old `<pvc>/pgdata` stays. The `pg-export` init container runs before the server. `helm upgrade --reuse-values` keeps your previous `postgresql.image.tag`, and with it 16: set the tag or use `--reset-then-reuse-values` to move.
+
+**Disk space.** The export needs free space about the size of the database on the volume (Compose: where Docker keeps its volumes; Helm: the PVC). With less it refuses, logs both numbers, and changes nothing: the stack (or the pod, in `Init`) stays down until you free space and start again.
+
+**Time.** The maintenance window grows with the database: a dump and a load of the whole of it. Postgres reports healthy only once the load is done, and `./start.sh` waits for that. Under systemd, a large database can outlast the unit's start timeout (300 s by default; `vigil-upgrade.sh` raises it to `HEALTH_WAIT`, 900 s): raise `HEALTH_WAIT`, or run the first start of the new release by hand. A start that is cut off mid-load loads again on the next one.
+
+**Rolling back** is running the previous release. It reads the untouched 16 data, which is exactly the pre-upgrade state, so no restore is needed. Anything written on 19 is not in it. Upgrading again later carries the 16 data across again: the 19 directory from the earlier attempt is moved aside as `19/docker.stale-<UTC time>` (the log says so), never deleted.
+
+**Removing the old data** is yours to do, once you are satisfied; Vigil never does it. Compose and `start.sh`: `docker volume rm docker_postgres_data` (the desktop app's is `vigil_postgres_data`), after which rolling back to a 16 release starts an empty database, and upgrading from that again would carry the empty database across (your 19 data is then the `19/docker.stale-*` directory). Helm: `kubectl exec` into the postgres pod and remove `/var/lib/postgresql/pgdata`. Remove any `19/docker.stale-*` directories the same way (on Compose they are in the `postgres_db` volume).
+
+**`VIGIL_POSTGRES_IMAGE`** must now name a 19 image (a mirror of the pinned one). The export always runs the pinned 16 image, `postgres:16-alpine@sha256:f2f98726…`, so air-gapped installs load or mirror both.
+
+**External and managed databases** are unaffected: nothing is exported, and they keep whatever server they run. Backups work against servers 16 through 19.
+
+**The Bitnami subchart** (`postgresql.bitnami.enabled=true`) reads `postgresql.image.tag` too, so this release would move it to 19 with nothing to migrate its data. Before upgrading, pin `postgresql.image.tag` to the major it runs now (for example `16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d`).
+
 ## Adopting a 0.7.0 or 0.8.0 database
 
 A database that has Vigil's tables but no `alembic_version` table was installed by 0.7.0 or 0.8.0. It is not rebuilt. In one transaction the command:
@@ -563,14 +586,14 @@ From this release `global.imageRegistry` moves every image the chart renders, no
 
 **An install that sets `global.imageRegistry` must mirror the third-party images first**, at these paths, with Docker Hub's implied `library/` written out:
 
-- `<registry>/library/postgres:16-alpine` and `<registry>/library/redis:7-alpine`
+- `<registry>/library/postgres:19-alpine`, `<registry>/library/postgres:16-alpine` (the one-time export, `postgresql.previousImage`) and `<registry>/library/redis:7-alpine`
 - `<registry>/maximhq/bifrost:v2.2.1`
 - `<registry>/dpage/pgadmin4` and `<registry>/splunk/splunk`, if enabled
 - `<registry>/otel/opentelemetry-collector-contrib`, if `otelCollector.enabled`
 
 Or set that component's `image.repository` to a full reference; it is used as written (the Bitnami and OpenTelemetry subcharts still put the registry in front of theirs). Until then those pods cannot pull.
 
-Postgres, Redis and Bifrost are pinned by digest, the same references as both Compose files, so the upgrade restarts their StatefulSets on the pinned image. Nodes that can't reach Docker Hub need it loaded or mirrored first. The digest is part of the default tag (`16-alpine@sha256:…`), so a mirror must keep it: copy the multi-arch index (`docker buildx imagetools create` or `crane copy`), not one platform. A tag you set replaces the pin, and `image.digest`, if set, replaces the tag.
+Postgres, Redis and Bifrost are pinned by digest, the same references as both Compose files, so the upgrade restarts their StatefulSets on the pinned image. Nodes that can't reach Docker Hub need it loaded or mirrored first. The digest is part of the default tag (`19-alpine@sha256:…`), so a mirror must keep it: copy the multi-arch index (`docker buildx imagetools create` or `crane copy`), not one platform. A tag you set replaces the pin, and `image.digest`, if set, replaces the tag.
 
 `helm test` now runs from the backend image, which ships curl. `tests.image` is gone and `curlimages/curl` is no longer pulled; remove `tests:` from your values.
 

@@ -6,6 +6,8 @@
 #   NEW_PGDATA  the new major's data directory
 #   DUMP_FILE   pg_dumpall output, on the volume, outside both data directories
 #   POSTGRES_USER (and POSTGRES_PASSWORD, if local auth wants one)
+#   OLD_HOST    optional (Compose, where servers may run beside this): where the
+#               old server would answer
 set -eu
 : "${PG_ROOT:?}" "${OLD_PGDATA:?}" "${NEW_PGDATA:?}" "${DUMP_FILE:?}" "${POSTGRES_USER:?}"
 log() { echo "pg-export: $*"; }
@@ -13,11 +15,28 @@ log() { echo "pg-export: $*"; }
 # The one place that decides whether the new major is already in place. A dump
 # still present means pg-load.sh never finished (it removes the dump last), so a
 # cluster next to one is half-loaded: empty it and export again.
+# An old cluster written after the new one was made (a rollback, then this
+# upgrade again) holds data the new one lacks: move the new one aside, never
+# delete it, and export again. The export's own server stops before the new
+# cluster's initdb, so a first migration never trips this.
 new_cluster_exists() {
   [ -s "$NEW_PGDATA/PG_VERSION" ] || return 1
-  [ -e "$DUMP_FILE" ] || return 0
-  log "$NEW_PGDATA was not fully loaded from $DUMP_FILE; emptying it to load again"
-  find "$NEW_PGDATA" -mindepth 1 -delete
+  if [ -e "$DUMP_FILE" ] && [ -n "${OLD_HOST:-}" ] && [ -e "$NEW_PGDATA/postmaster.pid" ]; then
+    # Compose runs this on every `up`, beside a new server that may be loading
+    # now; that server's own start reloads a partial cluster (docker-compose.yml).
+    log "$NEW_PGDATA is being loaded by its server; leaving it"
+    return 0
+  fi
+  if [ -e "$DUMP_FILE" ]; then
+    log "$NEW_PGDATA was not fully loaded from $DUMP_FILE; emptying it to load again"
+    find "$NEW_PGDATA" -mindepth 1 -delete
+    return 1
+  fi
+  [ "$OLD_PGDATA/global/pg_control" -nt "$NEW_PGDATA/PG_VERSION" ] || return 0
+  stale="$NEW_PGDATA.stale-$(date -u +%Y%m%dT%H%M%SZ)"
+  log "$OLD_PGDATA was written after $NEW_PGDATA was created (a rollback?);" \
+      "moving $NEW_PGDATA to $stale and migrating again"
+  mv "$NEW_PGDATA" "$stale" || { log "could not move $NEW_PGDATA; nothing changed"; exit 1; }
   return 1
 }
 
@@ -54,6 +73,17 @@ mkdir -p "$dump_dir"
 # The new image's postgres user may not share this one's uid (alpine 70, Debian
 # 999), and pg-load.sh must be able to remove the dump.
 chmod 0777 "$dump_dir"
+# `docker compose up` stops the old server before this starts. Its lock file
+# would not stop a second postmaster from another container, so refuse if a
+# server on the old cluster still answers (2: nothing does).
+if [ -n "${OLD_HOST:-}" ] && [ -e "$OLD_PGDATA/postmaster.pid" ]; then
+  rc=0; pg_isready -q -t 5 -h "$OLD_HOST" || rc=$?
+  if [ "$rc" != 2 ]; then
+    log "refusing: a server at $OLD_HOST still runs on $OLD_PGDATA; stop it and start again. Old data is untouched."
+    exit 1
+  fi
+fi
+
 sock=$(mktemp -d)
 [ "$(id -u)" = 0 ] && chown postgres:postgres "$sock"
 
