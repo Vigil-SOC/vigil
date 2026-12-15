@@ -1504,7 +1504,7 @@ class Orchestrator:
             except Exception as e:
                 logger.error(f"Intake loop error: {e}", exc_info=True)
 
-            await self._sleep(shutdown_event, self.config.loop_interval)
+            await self._sleep(shutdown_event, self._loop_interval())
 
     async def _drain_intake(self, shutdown_event: asyncio.Event):
         """Merge and expire every queued row, then, with AutoOps on, launch in rank order while a slot is free."""
@@ -2543,13 +2543,13 @@ class Orchestrator:
                     inv_record["case_id"], finding, open_links or []
                 )
 
-        if not self.config.dry_run and not shutting_down:
+        if not self._dry_run() and not shutting_down:
             await self._enqueue_investigation(inv_record)
         return inv_record
 
     async def _pickup_assigned_investigations(self, shutdown_event: asyncio.Event):
         """Re-enqueue assigned investigations after a restart."""
-        if self.config.dry_run or self._hourly_budget_exhausted():
+        if self._dry_run() or self._hourly_budget_exhausted():
             return
 
         for inv in self._get_investigations_by_status("assigned"):
@@ -2610,8 +2610,9 @@ class Orchestrator:
                 # A run whose start job was lost has no lease for the worker's
                 # sweeper to find: ended here, as a failed enqueue is. About once a
                 # minute, since it scans the runs table.
+                dry_run = self._dry_run()  # one value per pass
                 if (
-                    not self.config.dry_run
+                    not dry_run
                     and time.monotonic() - self._lost_checked_at >= LOST_CHECK_EVERY
                 ):
                     self._lost_checked_at = time.monotonic()
@@ -2624,6 +2625,7 @@ class Orchestrator:
 
                 executing = self._get_investigations_by_status("executing")
                 now = utcnow()
+                stale_threshold = self._stale_threshold()  # one value per pass
 
                 for inv_dict in executing:
                     inv_id = inv_dict.get("investigation_id")
@@ -2640,10 +2642,10 @@ class Orchestrator:
                     if max_runtime is None:
                         max_runtime = self._max_runtime()
                     # Grace lets the worker's own wall refusal end the run first.
-                    ceiling = max_runtime + self.config.stale_threshold
+                    ceiling = max_runtime + stale_threshold
                     if last_activity:
                         idle_seconds = (now - last_activity).total_seconds()
-                        if idle_seconds > self.config.stale_threshold:
+                        if idle_seconds > stale_threshold:
                             await self._kill_stuck(
                                 inv_dict,
                                 "stale",
@@ -2653,7 +2655,7 @@ class Orchestrator:
                             )
                             continue
                     # A run that never reported: nothing ever moved last_activity_at.
-                    elif age > self.config.stale_threshold:
+                    elif age > stale_threshold:
                         await self._kill_stuck(
                             inv_dict,
                             "never_reported",
@@ -2701,7 +2703,7 @@ class Orchestrator:
             except Exception as e:
                 logger.error(f"Supervision loop error: {e}", exc_info=True)
 
-            await self._sleep(shutdown_event, self.config.loop_interval // 2)
+            await self._sleep(shutdown_event, self._loop_interval() // 2)
 
     # -------------------------------------------------------------------------
     # The run: enqueued here, driven by the agent worker, read back as a projection
@@ -3262,6 +3264,15 @@ class Orchestrator:
             self.config.max_runtime_per_investigation,
         )
 
+    def _dry_run(self) -> bool:
+        return self._live_setting("dry_run", bool, self.config.dry_run)
+
+    def _stale_threshold(self) -> int:
+        return self._live_setting("stale_threshold", int, self.config.stale_threshold)
+
+    def _loop_interval(self) -> int:
+        return self._live_setting("loop_interval", int, self.config.loop_interval)
+
     def _hourly_budget_exhausted(self) -> bool:
         """Gate intake on the rolling hour; logs once per pause/resume transition.
 
@@ -3336,14 +3347,14 @@ class Orchestrator:
                 # looked at also reads as.
                 logger.error(f"Distil loop error: {e}", exc_info=True)
 
-            await self._sleep(shutdown_event, self.config.loop_interval)
+            await self._sleep(shutdown_event, self._loop_interval())
 
     async def _run_retry_loop(self, shutdown_event: asyncio.Event):
         """Run again each case investigation that failed for a passing reason."""
         while not shutdown_event.is_set():
             try:
                 # A dry run opens no runs, so a retry would never stop being due.
-                if self._enabled and not self.config.dry_run:
+                if self._enabled and not self._dry_run():
                     settings = get_settings()
                     await self._run_retry_tick(
                         timedelta(seconds=settings.case_run_retry_after_seconds),
@@ -3354,7 +3365,7 @@ class Orchestrator:
             except Exception as e:
                 logger.error(f"Run retry loop error: {e}", exc_info=True)
 
-            await self._sleep(shutdown_event, self.config.loop_interval)
+            await self._sleep(shutdown_event, self._loop_interval())
 
     async def _indicator_catchup_loop(self, shutdown_event: asyncio.Event):
         """Reconcile existing, hand-opened and drifted Cases into the shared IOC index (#4734).
@@ -3380,7 +3391,7 @@ class Orchestrator:
             except Exception as e:
                 logger.error(f"Indicator catch-up loop error: {e}", exc_info=True)
 
-            await self._sleep(shutdown_event, self.config.loop_interval)
+            await self._sleep(shutdown_event, self._loop_interval())
 
     async def _run_retry_tick(self, after: timedelta, attempts: int) -> int:
         """Launch again each case investigation that failed for a passing reason
@@ -3868,7 +3879,7 @@ class Orchestrator:
             inv_dict.get("iteration_count"),
             inv_dict.get("current_activity"),
             inv_dict.get("cost_usd") or 0.0,
-            self.config.stale_threshold,
+            self._stale_threshold(),
         )
         # Ended by someone else since the row was read: not ours to stop.
         if self._update_investigation_status(inv_id, "failed", reason) != "executing":
