@@ -291,12 +291,20 @@ export function recordRows(
 export const BOARD_HYPOTHESES = 8;
 const BOARD_QUESTIONS = 5;
 const BOARD_LINE = 200;
+const EVIDENCE_IDS_SHOWN = 5;
 
 // The kernel's record as the model sees it each turn, in the tail: ids it can name,
 // and what a fold would otherwise drop. Statements are model-written, so fenced and scrubbed.
 export function recordBoard(events: readonly { kind: string; payload: unknown }[]): string {
   const { hypotheses, open_questions } = recordRows(recordOf(events), []);
-  return boardOf(hypotheses, open_questions);
+  // The refs link_evidence takes, from each call's own fields: served, with rows, and not the record's own.
+  const bookkeeping = new Set<string>([SKILL_TOOL, ...RECORD_TOOLS]);
+  const refs = callsOf(events)
+    .filter((call) => call.role === undefined && !bookkeeping.has(call.tool) && classOf(call) === "served" && call.count !== 0)
+    .map((call) => call.ref);
+  const shown = refs.slice(-EVIDENCE_IDS_SHOWN);
+  const evidence = refs.length === 0 ? "Evidence ids: none yet" : `Evidence ids (newest last): ${shown.join(", ")}${shown.length < refs.length ? `; ${refs.length - shown.length} older, any served ref still links` : ""}`;
+  return boardOf(hypotheses, open_questions, [evidence]);
 }
 
 // The board's one formatter. A backend that knows more says it in `note` (appended to a

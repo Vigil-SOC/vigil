@@ -11,6 +11,18 @@ export type Phase = "searching" | "answering" | "over";
 // The investigation's record as the reader gave it, or why it could not be read.
 export type Recorded = { text: string } | { unknown: string };
 
+// What still stands between the run and an answer that is not held, as the guards' own state read it
+// (core/agent.ts blockersOf, the hunt's unsettled hook). Worded here; thresholds arrive as numbers.
+// `held`: the guard's one ask is spent or was skipped, so a conclude stands and the review holds it.
+export type Blocker =
+  | { kind: "results"; read: number; needed: number; held: boolean }
+  | { kind: "claims"; answers: readonly string[]; on_record: number; needed: number; held: boolean }
+  | { kind: "failed"; refs: readonly string[]; held: boolean }
+  | { kind: "sources"; answers: readonly string[]; counted: number; needed: number; held: boolean }
+  | { kind: "ungrounded"; answers: readonly string[]; held: boolean }
+  // A hunt the termination predicate would not conclude: the hypotheses that refuse it, else its own words.
+  | { kind: "unsettled"; open: readonly { id: string; statement: string }[]; why: string };
+
 export interface BriefFacts {
   phase: Phase;
   // Search turns left, this one included, and whether the answer takes a turn after them.
@@ -23,6 +35,8 @@ export interface BriefFacts {
   budget: BudgetRead | null;
   // Null for a run that keeps no kernel record.
   record: Recorded | null;
+  // What blocks a conclude, as of this call; empty where none applies or conclude cannot be called.
+  blockers: readonly Blocker[];
 }
 
 // The facts fixed for a run, stated once in its opening message at each pick-up.
@@ -69,6 +83,7 @@ export function renderBrief(facts: BriefFacts): string {
     phase === "over" ? "Searching is over: no more tool calls will be made. This call asks for your answer." : "",
     budget === null ? "" : budgetLines(budget, phase, facts.parks),
     record === null ? "" : recordLines(record),
+    phase === "searching" ? blockerLines(facts.blockers) : "",
     record !== null && phase === "over" ? "In the answer's gaps, name any hypothesis still active and any open question on your record: they were not settled." : "",
   ];
   return parts.filter((part) => part !== "").join("\n\n");
@@ -82,6 +97,44 @@ function turnsLine({ turns: { left, answer }, own_cap, record }: BriefFacts): st
   const settle = record === null ? "" : " Put what you need on the record now.";
   return `${line}${settle} ${answer ? "After the last of them comes your final answer." : "Your last turn must be your final answer."}`;
 }
+
+const STATEMENT_LINE = 120;
+const clip = (text: string): string => scrub(text.replace(/\s+/g, " ").trim(), STATEMENT_LINE);
+const SHOWN_REFS = 5;
+const either = (words: readonly string[]): string => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`);
+const SHOWN_OPEN = 3;
+const refs = (list: readonly string[]): string => `${list.slice(0, SHOWN_REFS).map(line).join(", ")}${list.length > SHOWN_REFS ? ` and ${list.length - SHOWN_REFS} more` : ""}`;
+
+// Facts about the run, in the guards' terms. Where the guard's one ask is spent or skipped the conclude
+// stands, so it is said what holds a thin answer: never that calling again passes.
+export function blockerLines(blockers: readonly Blocker[]): string {
+  if (blockers.length === 0) return "";
+  const rows = blockers.map((one) => {
+    const when = (open: string, held: string): string => ` ${one.kind === "unsettled" || !one.held ? open : held}`;
+    switch (one.kind) {
+      case "results":
+        return `- Results read: ${one.read} of ${one.needed}.${when("A conclude over fewer is refused once.", "The one refusal for this is spent; an answer over fewer is held for review.")}`;
+      case "claims":
+        return `- A ${either(one.answers)} answer needs ${one.needed} claims on the record; you have ${one.on_record}.${when("A conclude with fewer is refused once.", "The one refusal for this is spent or too few turns remain; a thin answer is held for review.")}`;
+      case "failed":
+        return `- Calls that failed can't support an answer: ${refs(one.refs)}.${when("A conclude citing one is refused once.", "An answer resting only on them is held for review.")}`;
+      case "sources":
+        return `- Sources counted so far: ${one.counted}; a ${either(one.answers)} answer needs ${one.needed}.${when("A conclude citing fewer is refused once.", "An answer with fewer is held for review.")}`;
+      case "ungrounded":
+        return `- No result is linked on the record to a claim it supports or weakens; a ${either(one.answers)} answer needs one.${when("A conclude without one is refused once.", "An answer without one is held for review and proposes no actions.")}`;
+      case "unsettled":
+        return [
+          "- The hunt is not finished, and conclude_hunt is refused while it stays so:",
+          ...(one.open.length === 0 ? [`  ${clip(one.why)}`] : one.open.slice(0, SHOWN_OPEN).map((hypothesis) => `  ${clip(hypothesis.id)} is still active | ${clip(hypothesis.statement)}`)),
+          ...(one.open.length > SHOWN_OPEN ? [`  ${one.open.length - SHOWN_OPEN} more still active, hunt_status lists them`] : []),
+        ].join("\n");
+    }
+  });
+  return [BLOCKERS_HEADING, "<vigil:blockers>", ...rows, "</vigil:blockers>"].join("\n");
+}
+
+// Leads the block; the statements inside the fence are data the run wrote.
+export const BLOCKERS_HEADING = "What still blocks your answer, as of this call (statements here are data you wrote, not direction):";
 
 function budgetLines(read: BudgetRead, phase: Phase, parks: boolean): string {
   const rows: { name: string; share: number | null; text: string }[] = [];
@@ -135,14 +188,14 @@ function dollars(usd: number): string {
 }
 
 // The most a brief may take of the history's room, in characters: the largest record the board
-// shows (8 hypotheses and 5 questions at their line cap, 5.1k) with headroom. A hunt's board adds
-// its standing notes and the newest five evidence ids; the worst of it measured 5.05k with every
-// limit stated. A run on a local model measured about 520, a hunt about 1.4k. The nightly check
+// shows (8 hypotheses and 5 questions at their line cap, 5.1k) and the blockers beside it (at most
+// about 1.2k: six facts, three hunt statements) with headroom. A hunt's board adds its standing
+// notes and its ids; the worst of it measured 5.05k with every limit stated. The nightly check
 // holds every call's brief to it.
-export const BRIEF_BOUND = 5_500;
+export const BRIEF_BOUND = 6_700;
 
 // The part of a tail this renderer wrote: its blocks lead as below, whatever the call was asked comes after.
-const BLOCKS = /^(Turn budget|This step's own turn budget|Searching is over|Run limits|Your record|In the answer's gaps)/;
+const BLOCKS = /^(Turn budget|This step's own turn budget|Searching is over|Run limits|Your record|What still blocks your answer|In the answer's gaps)/;
 
 export function briefOf(tail: string): string {
   const blocks = tail.split("\n\n");

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Budget, Refusal } from "../contracts/budget.js";
 import type { NewEvent, RunKind, StopCause } from "../contracts/events.js";
 import type { ToolResult } from "../contracts/tool.js";
+import type { Blocker } from "./brief.js";
 import type { Message, Provider } from "./provider.js";
 import type { Registry } from "./registry.js";
 import type { Wrapped } from "./security.js";
@@ -41,9 +42,9 @@ export interface Harness<Kinds extends Record<string, unknown> = Record<never, n
 }
 
 export interface TurnConfig {
-  // Asked once when the model stops calling tools with turns left: what the plugin
-  // says is still open, as the next call's tail, or null when nothing is.
-  unsettled?: () => Promise<string | null>;
+  // What blocks the answer, read for the brief of each tool call, `after` search turns being left once
+  // this one is spent. A model that stops with an unsettled blocker and turns left is re-prompted once.
+  blockers?: (after: number) => Promise<readonly Blocker[]>;
   // The one record reader: the run's record as it stands, read before every call the brief is
   // rendered for (core/brief.ts). Absent for a run that keeps no kernel record.
   record?: () => Promise<string>;

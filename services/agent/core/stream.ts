@@ -364,18 +364,15 @@ class Run<T, Kinds extends Record<string, unknown>> {
       if (asked.length === 0) {
         if (this.stoppedEarly()) {
           this.nudged = true;
-          this.nudge = persistAsk(turn.content, this.gathered(), this.searches - this.turns, submitted && SUBMIT_TOOL);
+          this.nudge = stopped(turn.content);
           continue;
         }
-        // The plugin's own word on whether the work is settled: asked once, and only
-        // with turns left. A plugin with nothing open says nothing and the loop stops.
-        if (!this.nudged && this.cfg.unsettled !== undefined && this.turns < this.searches) {
-          const ask = await this.cfg.unsettled();
-          if (ask !== null) {
-            this.nudged = true;
-            this.nudge = ask;
-            continue;
-          }
+        // The plugin's own word on whether the work is settled, once, and only with turns left: the
+        // run is shown the brief again, which states what is open. Nothing open and the loop stops.
+        if (!this.nudged && this.turns < this.searches && (await this.cfg.blockers?.(this.searches - this.turns - 1))?.some((one) => one.kind === "unsettled") === true) {
+          this.nudged = true;
+          this.nudge = stopped(turn.content);
+          continue;
         }
         return submitted === undefined ? null : this.accepted(submitted);
       }
@@ -429,6 +426,8 @@ class Run<T, Kinds extends Record<string, unknown>> {
           parks: this.cfg.parks === true,
           budget: this.cfg.brief === "turns" ? null : this.harness.budget.read(),
           record: await this.recordRead(),
+          // Only a call that can still call conclude is told what blocks it.
+          blockers: phase === "searching" ? ((await this.cfg.blockers?.(this.searches - this.turns - 1)) ?? []) : [],
         });
     const joined = [brief, ask].filter((part) => part !== "").join("\n\n");
     return joined === "" ? null : mask(joined);
@@ -1015,16 +1014,9 @@ const FOLD_LADDER: readonly FoldPolicy[] = [
 const LOOKUPS_SPENT =
   "You have used all your lookups and may not call another tool. Answer now, from what you gathered, without calling a tool, and say what you could not check.";
 
-// What a run that stopped early is asked, quoting its own words; its next answer stands.
-// When the answer comes by tool (`by`), the ask is that tool's refusal instead.
-export function persistAsk(said: string, gathered: number, left: number | null, by?: string): string {
-  return [
-    said.trim() === "" ? "You stopped without saying anything." : `You stopped here, saying:\n\n${said.trim()}`,
-    `You have ${gathered} tool result(s)${left === null ? "" : ` and ${left} turn(s) left`}. Your answer will be final and acted on.`,
-    by === undefined
-      ? "If a question you raised is still open and a tool you hold could answer it, keep investigating. Otherwise reply without calling a tool, and your answer will be asked for."
-      : `If a question you raised is still open and a tool you hold could answer it, keep investigating. Otherwise call ${by} again with your answer, and it stands.`,
-  ].join("\n\n");
+// The re-prompt of a run that stopped with turns left: its own words, quoted, beside the brief that states what is open.
+function stopped(said: string): string {
+  return said.trim() === "" ? "You stopped without saying anything." : `You stopped here, saying:\n\n${said.trim()}`;
 }
 
 // A model call's input rebuilt from its parts, as assembled() built it: what a
