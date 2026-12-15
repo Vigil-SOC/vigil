@@ -1,10 +1,10 @@
-import { ENTITY_TYPES } from './entityTypes'
+import { isEntityType } from '../../shared/sharedFacts.generated'
 
 /** What a start may name as a subject: the console's copy of the rule in
  *  core/workflows/hypothesis_subjects.py and the harness's `parseSubject`.
  *  `scripts/check_subject_agreement.py` runs all three on the same inputs. Only
  *  the verdict matters here (the server mints the key), so there is no case-fold.
- *  No imports beyond entityTypes, so that check can load it under Node. */
+ *  No imports beyond the generated shared facts, so that check can load it under Node. */
 const HASH_LENGTHS = [32, 40, 56, 64, 96, 128]
 // JS `trim` plus U+001C-U+001F and U+0085, the edge the other two halves trim.
 const EXTRA_EDGE = '\x1c\x1d\x1e\x1f\x85'
@@ -30,7 +30,7 @@ export function subjectRefusal(raw: string): string | undefined {
   const at = raw.indexOf(':')
   const kind = at < 1 ? '' : trim(raw.slice(0, at)).toLowerCase()
   if (kind === '') return 'not a type:value key'
-  if (!ENTITY_TYPES.includes(kind)) return `unknown type ${kind}`
+  if (!isEntityType(kind)) return `unknown type ${kind}`
 
   // An ARN and an AWS key id keep their case in the key, so `NULL` is a value there.
   const kept = trim(defang(raw.slice(at + 1)))

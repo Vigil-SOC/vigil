@@ -13,6 +13,7 @@ from weakref import WeakKeyDictionary
 from bullmq import Queue
 
 from core.redis_client import effective_redis_url
+from core.shared_facts import RUN_KIND_PROPS
 from core.telemetry import get_meter, inject_traceparent
 from core.workflows.hypothesis_subjects import check_subjects
 
@@ -24,7 +25,8 @@ RUN_QUEUE = "agent-runs"
 
 JOB_SCHEMA_VERSION = 1
 
-RUN_KINDS = ("hunt", "root_cause", "adjudicate", "investigate", "compose", "chat")
+# The kinds a run may be enqueued as: tally and subagent are never queued (facts.json).
+RUN_KINDS = tuple(kind for kind, props in RUN_KIND_PROPS.items() if props["queueable"])
 
 # BullMQ defaults to one attempt, so a job that throws is permanently failed and
 # nothing rescues it: the watchdog sweeps lapsed lease rows, and a job that died on

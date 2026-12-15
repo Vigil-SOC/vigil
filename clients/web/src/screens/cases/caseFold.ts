@@ -1,6 +1,7 @@
 // What the case page reads off GET /workflows/runs/{id}. Hunt-like runs arrive
 // under `hunt`; every other kind arrives under `projection`.
 import { sourceBadge } from '../../config/sourceBadges'
+import { GAP_PROVENANCE, isHypothesisStatus, type HypothesisStatus } from '../../shared/sharedFacts.generated'
 import { stopCauseOf, type StopRead } from '../../shared/stopCause'
 import type { Phase } from './useCases'
 import { headingsToH3, withoutHeader } from '../../shared/reportMarkdown'
@@ -25,8 +26,11 @@ export interface CallRow {
   thought?: string
   /** What a reasoning model reasoned on that turn, as its ledger kept it. Shown, never sent back. */
   reasoning?: string
-  /** The kind a failed call reported: timeout, unavailable, refused... */
-  failed?: string
+  /** The kind a failed call reported: timeout, unavailable, refused... Null when it did not
+   *  fail; absent when the record says neither (not recorded). */
+  failed?: string | null
+  /** The exit code a shell call's command reported, when it says one. */
+  exit_code?: number
   /** The tool in words, as the server names it ("Looked up in threat intel"). */
   tool_words: string
 }
@@ -113,7 +117,7 @@ interface EvidenceRow {
   /** The systems its rows came from (a cited alert's data_source, or the integration that answered); empty when none is known. */
   origins: string[]
   bears_on: { hypothesis_id: string; relation: string }[]
-  /** worker, tool_failure, deployment_gap, operator_gap, null_check... */
+  /** worker, a gap provenance (GAP_PROVENANCES), null_check... */
   provenance: string
   /** When the row was captured, as the server stamped it; "" when the view carries none. */
   captured_at: string
@@ -355,16 +359,25 @@ export function honestLine(): string {
   return HONEST
 }
 
-// The hypothesis statuses explanationWord maps: HYPOTHESIS_STATUSES in services/agent
-// contracts/events.ts.
-export const EXPLAINED_STATUSES = ['active', 'proven', 'disproven', 'inconclusive', 'parked', 'handed_off'] as const
+/** A status the word is fixed by; null when it reads off the bearing. One entry per status in
+ *  services/agent/contracts/facts.json: a status added there fails the typecheck until it has one. */
+const STATUS_WORD: Record<HypothesisStatus, 'proven' | 'ruled out' | null> = {
+  active: null,
+  proven: 'proven',
+  handed_off: 'proven',
+  disproven: 'ruled out',
+  parked: 'ruled out',
+  inconclusive: null,
+}
 
 /** The design's word for a hypothesis: forming, standing, weakened, ruled out or proven, never a ledger status.
  *  A hand-off is proven with a next step; an abandoned explanation is ruled out; one the hunt ended on
- *  unresolved (inconclusive) still reads off its bearing, since unresolved is not cleared. */
+ *  unresolved (inconclusive) still reads off its bearing, since unresolved is not cleared. A status this
+ *  build does not know, from a newer agent, reads as unrecognised with its raw word, never as a standing. */
 export function explanationWord(status: string, supports: number, weakens: number): string {
-  if (status === 'proven' || status === 'handed_off') return 'proven'
-  if (status === 'disproven' || status === 'parked') return 'ruled out'
+  if (status !== '' && !isHypothesisStatus(status)) return `unrecognised (${status.length > 40 ? `${status.slice(0, 40)}…` : status})`
+  const fixed = isHypothesisStatus(status) ? STATUS_WORD[status] : null
+  if (fixed) return fixed
   if (weakens > 0) return 'weakened'
   if (supports > 0) return 'standing'
   return 'forming'
@@ -447,7 +460,7 @@ const ADDED_BY: Record<string, string> = {
   hunt_spec: 'the hunt definition',
   operator: 'you',
   base_rate: 'the base rate',
-  deployment_gap: 'the deployment-gap check',
+  [GAP_PROVENANCE.deployment_gap]: 'the deployment-gap check',
 }
 
 /** "Added by" words for a hypothesis provenance; the raw token when unknown, '' when absent. */
@@ -594,7 +607,8 @@ function callsOf(raw: unknown): CallRow[] {
       ...(typeof o.class === 'string' ? { class: o.class } : {}),
       ...(typeof o.thought === 'string' ? { thought: o.thought } : {}),
       ...(typeof o.reasoning === 'string' && o.reasoning !== '' ? { reasoning: o.reasoning } : {}),
-      ...(typeof o.failed === 'string' ? { failed: o.failed } : {}),
+      ...(typeof o.failed === 'string' || o.failed === null ? { failed: o.failed } : {}),
+      ...(typeof o.exit_code === 'number' ? { exit_code: o.exit_code } : {}),
     }]
   })
 }

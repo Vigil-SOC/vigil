@@ -1,8 +1,10 @@
-# agentgateway: denying one agent's identity
+# agentgateway: denying one agent's identity, or one MCP tool
 
 Vigil can stop one AI agent at an [agentgateway](https://agentgateway.dev)
 on Kubernetes by adding a Deny for that agent's JWT identity to **one**
-`AgentgatewayPolicy` that you create for Vigil, and removing it again. Vigil
+`AgentgatewayPolicy` that you create for Vigil, and removing it again. In the
+same policy it can deny one MCP tool, or every tool on one MCP target, for
+every caller or for one identity. Vigil
 never creates, deletes or reads another policy, and never writes the policy's
 `jwtAuthentication` or `targetRefs`.
 
@@ -38,10 +40,34 @@ has(jwt.sub) && jwt.sub.lowerAscii() == 'agent-a'
 - With nothing denied the list is `["false"]`, which matches nothing (the
   CRD refuses an empty list).
 
+A tool block (`agw_block_tool`) writes one of three shapes:
+
+```
+has(mcp.tool) && mcp.tool.target == 'files' && mcp.tool.name == 'delete_file'
+has(mcp.tool) && mcp.tool.target == 'files'
+has(mcp.tool) && mcp.tool.target == 'files' && mcp.tool.name == 'delete_file' && has(jwt.sub) && jwt.sub.lowerAscii() == 'agent-a'
+```
+
+- One tool for every caller (`files/delete_file`), every tool on one target
+  for every caller (`files/*`), or either of those for one identity: the
+  identity's clause is appended, checked and lower-cased as above. The
+  scoped form of `files/*` is the second line followed by the identity's
+  clause.
+- `<server>` is the target name in the `AgentgatewayBackend`
+  (`spec.mcp.targets[].name`), which is what `mcp.tool.target` holds.
+  `<tool>` is the upstream tool's own name. Behind a backend with several
+  targets the agent sees `<target>_<tool>` (`files_delete_file`), but
+  `mcp.tool.name` holds the bare `delete_file`: block `files/delete_file`.
+- Server and tool parts are 1-128 of `A-Z a-z 0-9 _ . -`, case kept, since
+  `mcp.tool.name` compares exactly. `*` is allowed only as the whole tool
+  part. The argument must hold exactly one `/`. Anything else is refused,
+  never escaped.
+
 Each block adds a **hold** to the annotation `vigil.deeptempo.ai/holds` on
-the policy: `{hold id: {identity, claim, note, at}}`. Two blocks on one
-identity make two holds and one expression; the expression goes only when its
-last hold is removed.
+the policy: `{hold id: {identity, claim, note, at}}`, and a tool hold adds
+`server` and `tool` (its `identity` and `claim` only when scoped). Two blocks
+that build the same expression make two holds and one expression; the
+expression goes only when its last hold is removed.
 
 Every write is a JSON merge patch of
 `spec.traffic.authorization.policy.matchExpressions` and that annotation only,
@@ -52,9 +78,14 @@ between, the API server answers 409 and Vigil reports it; it does not retry.
 
 | Tool | Class | Answers |
 |---|---|---|
-| `agw_block_identity` (`identity`, `note`) | irreversible | `requested`, with `hold`, the `identity` and the other identities the policy `also_denied` |
+| `agw_block_identity` (`identity`, `note`) | irreversible | `requested`, with `hold`, the `identity` and what else the policy `also_denied` |
+| `agw_block_tool` (`tool`, optional `identity`, `note`) | irreversible | `requested`, with `hold`, the `server`, `tool` and `identity` (when scoped) and what else the policy `also_denied` |
 | `agw_unblock_identity` (`hold`) | irreversible | `unblocked` or `failed`, with `entry_present` (whether the Deny was still there) and `still_denied` (another hold keeps it) |
 | `agw_read_block` (`hold`) | read_unverified | `blocked`, `failed` or `requested`, with the conditions read |
+
+`tool` is `<server>/<tool>` or `<server>/*`. Unblock and read take the hold
+id of either kind of block. `also_denied` lists an identity as itself and a
+tool deny as `files/delete_file` or `files/delete_file for agent-a`.
 
 A block is refused, and nothing written, unless the policy carries
 `spec.traffic.jwtAuthentication`, its `authorization.action` is `Deny`, and
@@ -66,7 +97,8 @@ reason `Valid` and `Attached` is True. It reads **failed** when `Accepted` is
 False or reason `PartiallyValid` at the current generation, and **requested**
 otherwise (the controller has not caught up, or the hold is gone).
 
-The classes are seeded by schema revision `0151_agentgateway_classes`.
+The classes are seeded by schema revisions `0151_agentgateway_classes` and
+`0165_agentgateway_block_tool`.
 
 ## Setup in the gateway's repository
 
@@ -215,3 +247,23 @@ after it:
   both conditions at the current generation, and Vigil refuses to write a
   policy holding an expression it did not build.
 - `matchExpressions: []` is refused by the CRD; `["false"]` matches nothing.
+
+### Tool denies
+
+With an `AgentgatewayBackend` serving `read_file` and `delete_file` on
+target `files` and the same two on target `notes`, and the customer policy
+above:
+
+- **A tool deny refuses only the call.** The blocked `tools/call` is 403
+  (`authorization failed`); the caller's other tools, `initialize` and
+  `tools/list` stay 200, and `tools/list` still lists the blocked tool.
+- **Scoped**, agent A's `delete_file` is 403 while agent B's is 200.
+  **Unscoped**, every caller's is 403 and `read_file` is 200. **Server-wide**
+  (`files/*`), every tool on `files` is 403 and every tool on `notes` 200.
+- **Behind two targets**, the agent sees `files_delete_file` and
+  `notes_delete_file`; `mcp.tool.target == 'files' && mcp.tool.name ==
+  'delete_file'` refuses the first and passes the second.
+- **A non-MCP route on the same Gateway passes** a tool deny: it does not
+  fail closed on other traffic.
+- **An identity deny and a tool deny in one list both apply**, and either
+  hold lifts on its own.
