@@ -49,6 +49,16 @@ export function seedFrom(events: readonly SpentEvent[], now = Date.now()): Seed 
   return { spent, started: opened === 0 ? 0 : opened + waitedMs(events, now), unpriced, zero };
 }
 
+// Wall time used as the budget counts it against max_wall_ms: waits on a person excused. A
+// finished run reads to its last event, so the figure stops when the run did. Null before
+// the ledger has a run event to count from.
+export function wallUsedMs(events: readonly SpentEvent[], terminal: boolean, now = Date.now()): number | null {
+  const last = Date.parse(events.at(-1)?.ts ?? "");
+  const end = terminal && Number.isFinite(last) ? last : now;
+  const { started } = seedFrom(events, end);
+  return started === 0 ? null : Math.max(0, end - started);
+}
+
 interface Wait {
   from: number;
   to: number;

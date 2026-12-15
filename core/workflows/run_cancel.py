@@ -34,6 +34,7 @@ ESCALATE_AFTER_S = 30.0
 OPERATOR_STOP = "operator_stop"
 CONTAINMENT = "containment"
 NO_WORKER = "no_worker"
+RUNTIME_BACKSTOP = "runtime_backstop"
 
 EVENT_SCHEMA_VERSION = 1
 

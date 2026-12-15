@@ -6,7 +6,8 @@ Here, not in the config router, so the supervisory page read
 
 from pydantic import BaseModel, Field
 
-# stale_threshold bounds an idle run and a run no worker has taken. It must clear the
+# stale_threshold bounds a run no worker has taken, and is the grace past a run's runtime
+# limit before the supervisor ends it. It must clear the
 # 60 s lease a worker's claim lasts plus the 30 s sweep that reclaims a lapsed one
 # (services/agent/core/leases.ts), or a run that is only between claims reads as
 # unheld. Two minutes, on the setting's 60 s step.
