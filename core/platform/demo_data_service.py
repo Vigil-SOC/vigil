@@ -200,8 +200,8 @@ class DemoDataService:
         ]
         logger.info("Demo data generated successfully")
 
-    def get_findings(self, limit: int = 10000) -> List[Dict]:
-        return DemoDataService._findings[:limit]
+    def get_findings(self, limit: int = 10000, offset: int = 0) -> List[Dict]:
+        return DemoDataService._findings[offset : offset + limit]
 
     def get_finding(self, finding_id: str) -> Optional[Dict]:
         for f in DemoDataService._findings:
