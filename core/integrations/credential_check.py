@@ -764,8 +764,8 @@ async def _agentgateway(iid: Optional[str] = None) -> Outcome:
         )
     ids = agw.denied(agw.expressions(policy))
     return True, (
-        f"agentgateway can block: policy {where} denies {len(ids)} identit"
-        f"{'y' if len(ids) == 1 else 'ies'}; {agw.conditions_line(policy)}"
+        f"agentgateway can block: policy {where} holds {len(ids)} Vigil "
+        f"Deny{'' if len(ids) == 1 else 's'}; {agw.conditions_line(policy)}"
     )
 
 
