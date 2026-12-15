@@ -97,16 +97,16 @@ The `integration_health` sensor emits every metrics endpoint's kept samples
 (#5653) as `metric.<name>`, labelled with their Prometheus labels and
 `endpoint`, plus `metrics_endpoint.collected_at` and
 `metrics_endpoint.consecutive_failures` per endpoint. The encoding and what is
-not carried (names with capitals or colons, label names Medic can't carry,
-samples with more than 7 labels or their own `endpoint`, label values outside
-the label pattern, which arrive hashed) are in `contracts/ENGINE_API.md` §3.1.
+not carried (names with capitals or colons or over 64 characters, label names
+Medic can't carry, samples with more than 7 labels or their own `endpoint`;
+label values outside the label pattern arrive hashed) are in `contracts/ENGINE_API.md` §3.1.
 A name ending in `_timestamp_seconds` arrives as a timestamp, so `age` works on
 it; anything else is a gauge, and `increase` over a counter can be wrong across
 a restart of the system being read.
 
 medic-core ships one generic rule, `ingest.metrics-endpoint-failing`: three
 failed reads in a row of one endpoint open an incident for it, which clears
-once a read succeeds. Rules on a particular system's metrics belong in that
+5 minutes after a read succeeds. Rules on a particular system's metrics belong in that
 system's pack, which carries medic-core's rules plus its own (Medic runs one
 pack).
 
@@ -114,8 +114,10 @@ The samples are the last ones stored, and keep arriving while the endpoint is
 down. So each rule guards on `metrics_endpoint.collected_at`: without it, it
 judges a value from before the endpoint stopped answering. With the guard, it
 goes false once the last read is older than the limit. A guarded rule groups by
-`endpoint` alone and filters the metric to one series per endpoint (vector v41
-shows why). Neither rule names an endpoint, so renaming one doesn't break it.
+`endpoint` alone and filters the metric to one series per endpoint: grouped by
+`endpoint` and a sample label as well, the guard is shared across endpoints and
+quietly reads another endpoint's freshness (ENGINE_API.md §3.1). Neither rule
+names an endpoint, so renaming one doesn't break it.
 
 A metric selected by name with a label filter:
 

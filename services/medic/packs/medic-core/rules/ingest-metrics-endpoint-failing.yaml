@@ -27,4 +27,4 @@ advice:
     Open Settings, Integrations and read this endpoint's error on its row. Check
     that the URL is right and reachable from the Vigil backend, that the token
     is still valid if one is set, and that the endpoint itself is up and serving
-    Prometheus text. The incident clears once a read succeeds.
+    Prometheus text. The incident clears 5 minutes after a read succeeds.
