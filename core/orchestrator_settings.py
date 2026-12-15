@@ -6,6 +6,12 @@ Here, not in the config router, so the supervisory page read
 
 from pydantic import BaseModel, Field
 
+# stale_threshold bounds an idle run and a run no worker has taken. It must clear the
+# 60 s lease a worker's claim lasts plus the 30 s sweep that reclaims a lapsed one
+# (services/agent/core/leases.ts), or a run that is only between claims reads as
+# unheld. Two minutes, on the setting's 60 s step.
+STALE_THRESHOLD_FLOOR = 120
+
 
 class OrchestratorSettingsConfig(BaseModel):
     """Orchestrator configuration for autonomous investigations.
@@ -33,7 +39,9 @@ class OrchestratorSettingsConfig(BaseModel):
         20.0, ge=1, le=500, json_schema_extra={"step": 1}
     )
     loop_interval: int = Field(60, ge=10, le=600, json_schema_extra={"step": 10})
-    stale_threshold: int = Field(300, ge=60, le=86400, json_schema_extra={"step": 60})
+    stale_threshold: int = Field(
+        300, ge=STALE_THRESHOLD_FLOOR, le=86400, json_schema_extra={"step": 60}
+    )
     # Findings of one detection per UTC hour that launch alone; 0 turns storms off.
     storm_threshold: int = Field(20, ge=0, le=1000, json_schema_extra={"step": 1})
     workdir_base: str = Field("data/investigations", min_length=1)

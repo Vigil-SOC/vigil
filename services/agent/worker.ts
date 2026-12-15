@@ -870,6 +870,7 @@ export function startWorker(build: HarnessFactory = harnessFor): Running {
     .then(() => worker.run())
     .catch((error: unknown) => log.error("worker error", errorFields(error)));
   const sweeping = setInterval(() => {
+    void announcePresence(producer);
     void sweepOnce(leases, producer).catch((error: unknown) => {
       // A sweep that could not read the table tries again next tick. Throwing here
       // would take the process down with every run on it. Said out loud because a
@@ -877,6 +878,9 @@ export function startWorker(build: HarnessFactory = harnessFor): Running {
       log.warn("sweep failed", errorFields(error));
     });
   }, SWEEP_EVERY_MS);
+  // Said at once, not a sweep from now: the orchestrator reads the key to tell a
+  // worker outage from a run nobody took.
+  void announcePresence(producer);
 
   return { worker, ledger, leases, close: async () => {
     clearInterval(sweeping);
@@ -884,6 +888,21 @@ export function startWorker(build: HarnessFactory = harnessFor): Running {
     await producer.close();
     await pool.end();
   } };
+}
+
+// A short-lived key per worker, renewed on each sweeper tick: the orchestrator
+// counts them (core/agents/queue.py) to tell "no worker is running", where runs
+// wait, from "workers are running and none took this run". Through the queue's own
+// Redis connection. A failure is logged, never thrown: the tick must not take the
+// process down, and a missed write only lets the key lapse until the next tick.
+export const PRESENCE_PREFIX = "vigil:agent-workers:";
+export async function announcePresence(queue: Queue<RunJob>): Promise<void> {
+  try {
+    const client = await queue.client;
+    await client.set(`${PRESENCE_PREFIX}${workerName()}`, "1", { EX: Math.ceil(LEASE_TTL_MS / 1000) });
+  } catch (error) {
+    log.warn("presence write failed", errorFields(error));
+  }
 }
 
 // Whether this worker is worth sending work to. `status` rather than a ping:

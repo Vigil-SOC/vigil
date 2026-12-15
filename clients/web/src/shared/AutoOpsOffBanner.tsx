@@ -73,6 +73,43 @@ function ParkedBanner({ status }: { status: OrchestratorStatus }) {
   )
 }
 
+/** No worker is running: runs wait, and nothing is failed for it. */
+function NoWorkersBanner() {
+  return (
+    <div className="autoops-off poor" role="status">
+      <Icon name="alert" size={17} />
+      <span>
+        <b>No agent worker is running.</b> Runs wait in the queue and start when a worker is back. Nothing is failed for the wait.{' '}
+        <InfoTip
+          label="How running workers are counted"
+          source="Each agent worker marks itself present every 30 seconds, for 60 seconds."
+          calculation="The number of workers present now. None means runs wait; it is not a failure of any run."
+        />
+      </span>
+      <Link className="btn primary no-underline" to="/health">Open Health →</Link>
+    </div>
+  )
+}
+
+/** The record of runs cannot be read: no run changes status until it can. */
+function RecordOutageNotice() {
+  return (
+    <div className="autoops-off poor" role="status">
+      <Icon name="alert" size={17} />
+      <span>
+        <b>The record of runs cannot be read.</b> Run statuses shown here may be out of date, and no run is ended until it can be read again.
+      </span>
+      <Link className="btn primary no-underline" to="/health">Open Health →</Link>
+    </div>
+  )
+}
+
+/** The same notice for a screen that does not show the intake banners, such as a case. */
+export function RecordOutageBanner() {
+  const status = useOrchestratorStatus()
+  return status?.record_unreadable ? <RecordOutageNotice /> : null
+}
+
 /** Every reason alerts are not moving, on one surface. A failed read claims nothing. */
 export function IntakeBanners({ autoOpsOff, goSettings }: { autoOpsOff: boolean | null; goSettings: GoSettings }) {
   const status = useOrchestratorStatus()
@@ -80,6 +117,8 @@ export function IntakeBanners({ autoOpsOff, goSettings }: { autoOpsOff: boolean 
     <>
       {autoOpsOff && <AutoOpsOffBanner goSettings={goSettings} />}
       {!autoOpsOff && status?.cost?.hourly_paused && <HourlyPauseBanner cost={status.cost} goSettings={goSettings} />}
+      {status?.workers_running === 0 && <NoWorkersBanner />}
+      {status?.record_unreadable && <RecordOutageNotice />}
       {status && status.waiting_approval + status.paused > 0 && <ParkedBanner status={status} />}
     </>
   )

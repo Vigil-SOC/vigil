@@ -54,6 +54,11 @@ const STOP_CAUSES: Record<StopCause, StopEntry> = {
     sentence: 'This run was ended at once because keys were rotated in an emergency or a backup was restored.',
     action: NEW_RUN,
   },
+  no_worker: {
+    badge: 'no worker',
+    sentence: 'No worker took this run in time, though workers were running, so it was ended.',
+    action: { label: 'Check the agent service', to: '/health' },
+  },
   unknown: {
     badge: 'model error',
     sentence: 'A model call failed and Vigil could not tell why.',

@@ -311,7 +311,17 @@ async function foldedBy(state: State, runId: string, view: "projection" | "disti
   const project = archFor(opened.run_kind)[view];
   if (project === undefined) return null;
   // A judge's or subagent's frames are on its own ledger; only a kernel run has any.
-  return project(runId, events, view === "projection" && isAgentRun(events) ? { ...options, children: await childLedgers(state, runId, events) } : options);
+  try {
+    return await project(runId, events, view === "projection" && isAgentRun(events) ? { ...options, children: await childLedgers(state, runId, events) } : options);
+  } catch (error) {
+    // A run ended before any worker opened it (a stop, or no worker took it) holds only
+    // its terminal, which a hunt's fold cannot open. Its reader needs the ending, and
+    // there is nothing of it to distil; any other ledger that will not fold still throws.
+    if (opened.kind !== "terminal") throw error;
+    if (view === "distil") return null;
+    const { outcome, reason } = opened.payload as { outcome: string; reason?: string };
+    return { run_id: runId, run_kind: opened.run_kind, status: "terminal", outcome, reason: reason ?? "", iterations: 0, cost_usd: null, open_checkpoint: null };
+  }
 }
 
 async function readFold(state: State, runId: string, view: "projection" | "distil", res: ServerResponse, options?: ProjectionOptions): Promise<void> {
