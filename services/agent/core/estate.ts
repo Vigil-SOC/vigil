@@ -21,7 +21,7 @@ export interface Response {
   // matches any call: the tool's default. On telemetry only a failure matches.
   match?: string[];
   rows?: unknown[];
-  failure?: "timeout" | "unavailable" | "backend_error" | "invalid_args";
+  failure?: "timeout" | "unavailable" | "backend_error" | "invalid_args" | "not_found";
   // Why it failed, when the estate knows: an invalid query.
   detail?: string;
 }

@@ -5,7 +5,7 @@ Do not edit: change the definition and run the script. CI fails when this file i
 
 from __future__ import annotations
 
-# How a tool call failed. owner: whose it is by default (failure_owners). never_ran: the call was refused before the tool ran (denied and invalid_args are not marked: rootcause counts them as ran today, and its reader keeps that). visibility_gap: the estate did not answer, so the failure is a gap and never a defect in the call.
+# How a tool call failed. owner: whose it is by default (failure_owners); null where none can be said (undetermined: no handler typed the failure, so it counts as a possible gap). not_found: an ID Vigil issued (finding, case, approval, run, skill) that the store answered it has no record of. never_ran: the call was refused before the tool ran (denied and invalid_args are not marked: rootcause counts them as ran today, and its reader keeps that). visibility_gap: the estate did not answer, so the failure is a gap and never a defect in the call.
 FAILURE_KINDS = (
     "invalid_args",
     "refused",
@@ -13,6 +13,8 @@ FAILURE_KINDS = (
     "timeout",
     "unavailable",
     "backend_error",
+    "not_found",
+    "undetermined",
 )
 FAILURE_KIND_PROPS = {
     "invalid_args": {"never_ran": False, "visibility_gap": False, "owner": "model"},
@@ -21,6 +23,8 @@ FAILURE_KIND_PROPS = {
     "timeout": {"never_ran": False, "visibility_gap": True, "owner": "source"},
     "unavailable": {"never_ran": False, "visibility_gap": True, "owner": "source"},
     "backend_error": {"never_ran": False, "visibility_gap": True, "owner": "source"},
+    "not_found": {"never_ran": False, "visibility_gap": False, "owner": "model"},
+    "undetermined": {"never_ran": False, "visibility_gap": True, "owner": None},
 }
 
 

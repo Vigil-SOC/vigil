@@ -48,6 +48,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 
 from core.integrations import bindings
+from core.shared_facts import FAILURE_KIND_PROPS
 from core.storage.models.workflow import WorkflowRun
 from core.storage.unit_of_work import unit_of_work
 from core.supervisory.checks.run_judge import (
@@ -63,8 +64,8 @@ from core.supervisory.run_model import events as _events
 from core.supervisory.run_model import ledger_of
 
 EARLY_TURNS = 3
-# classOf (services/agent/core/record.ts): a failure the estate caused.
-_GAP_FAILURES = ("timeout", "unavailable", "backend_error")
+# classOf (services/agent/core/record.ts): a failure the estate caused, or might have (undetermined).
+_GAP_FAILURES = tuple(k for k, v in FAILURE_KIND_PROPS.items() if v["visibility_gap"])
 
 
 def record(now: datetime | None = None, days: int = WINDOW_DAYS) -> dict[str, Any]:

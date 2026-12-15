@@ -347,6 +347,8 @@ async def handle_call_tool(name: str, arguments: dict | None):
         splunk = get_splunk_service()
         if not splunk:
             return result({"error": "Splunk not configured"})
+        from core.integrations.splunk.client import SplunkSearchTimeout
+
         try:
             # search() polls the job with time.sleep; keep it off the MCP loop.
             found = await asyncio.to_thread(
@@ -367,9 +369,11 @@ async def handle_call_tool(name: str, arguments: dict | None):
             if found.warnings:
                 payload["warnings"] = found.warnings
             return result(payload)
+        except SplunkSearchTimeout as e:
+            # Typed, so it reads as the timeout it is (run_tool carries the kind).
+            return result({"error": str(e), "kind": "timeout"})
         except Exception as e:
-            # The SPL is not echoed: mcp_tools._failure_kind scans this text
-            # for "timeout", and a query that contains it is not a timeout.
+            # The SPL is not echoed: the error is the failure's reason, not the query.
             return result({"error": str(e)})
 
     elif name == "splunk_search_ip":

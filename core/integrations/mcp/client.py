@@ -440,7 +440,7 @@ class PersistentServerSession:
                     f"Session not connected for {self.server_name}, attempting to reconnect..."
                 )
                 if not await self._reconnect_internal():
-                    raise RuntimeError(f"Failed to connect to {self.server_name}")
+                    raise ConnectionError(f"Failed to connect to {self.server_name}")
 
             # Read now: a reconnect above has a new session id.
             _annotate_span(span, self.url, self.mcp_session_id)
@@ -460,9 +460,17 @@ class PersistentServerSession:
                     else:
                         content_list.append({"type": "text", "text": str(content_item)})
 
+                # A typed failure's {kind, owner?, detail} (#6340); read only from
+                # servers whose kinds Vigil trusts (mcp_tools._typed).
+                structured = getattr(result, "structured_content", None)
                 return {
                     "error": result.is_error,
                     "content": content_list,
+                    **(
+                        {"structuredContent": structured}
+                        if result.is_error and structured
+                        else {}
+                    ),
                 }
 
             except Exception as e:
@@ -951,6 +959,7 @@ class MCPClient:
             return {
                 "error": f"Unknown server: {server_name}",
                 "content": [{"type": "text", "text": f"Unknown server: {server_name}"}],
+                "observed": "unavailable",
             }
 
         # Read from the shared file on every call: a switch-off saved by another
@@ -961,6 +970,7 @@ class MCPClient:
             return {
                 "error": True,
                 "content": [{"type": "text", "text": f"{server_name} is disabled"}],
+                "observed": "unavailable",
             }
 
         # OTEL span for transport-level MCP call
@@ -1010,6 +1020,7 @@ class MCPClient:
                             ),
                         }
                     ],
+                    "observed": "unavailable",
                 }
                 try:
                     if _mcp_span is not None:
@@ -1036,6 +1047,7 @@ class MCPClient:
                         + (self.last_errors.get(server_name) or "connect failed"),
                     }
                 ],
+                "observed": "unavailable",
             }
 
         persistent_session = self.persistent_sessions[server_name]
@@ -1099,6 +1111,7 @@ class MCPClient:
                         "text": f"Tool call timed out after {timeout} seconds. The MCP server may not be responding.",
                     }
                 ],
+                "observed": "timeout",
             }
         except Exception as e:
             logger.error(f"Error calling tool {tool_name} on {server_name}: {e}")
@@ -1108,9 +1121,16 @@ class MCPClient:
                     _mcp_span.end()
             except Exception:
                 pass
+            # Only a session that could not be (re)connected is observed; any
+            # other raise says nothing of whose it is (#6340).
             return {
                 "error": True,
                 "content": [{"type": "text", "text": f"Error: {str(e)}"}],
+                **(
+                    {"observed": "unavailable"}
+                    if isinstance(e, ConnectionError)
+                    else {}
+                ),
             }
 
     async def disconnect_from_server(self, server_name: str) -> bool:
