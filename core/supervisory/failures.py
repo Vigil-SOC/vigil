@@ -18,6 +18,8 @@ by the time it ended, so a run retried after a stop can count more than once:
   parked at a limit and that an operator then concluded, or a trace the pool cut
   off;
 - a model call failed, by the cause the agent layer named;
+- it failed on a stop cause this version does not know (from a newer agent),
+  kept apart from a model error;
 - it was abandoned: picked up again and again without advancing, or parked on a
   question nobody answered;
 - it had no data to look at (``data_starved``);
@@ -71,6 +73,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Session
 
 from core.cases.closure import PERSON_CHANNELS, ClosureCategory, closure_says_real
+from core.shared_facts import STOP_CAUSE_PROPS, STOP_CAUSES
 from core.storage.models import Finding
 from core.storage.models.base import case_findings
 from core.storage.models.case_entities import CaseClosureInfo
@@ -108,6 +111,7 @@ LABELS = {
     "model_unavailable": "Model did not answer",
     "output_truncated": "Model output was cut off",
     "model_error": "A model call failed",
+    "unrecognised_cause": "Stopped on a cause this version does not recognise",
     "stalled": "Stopped advancing",
     "unanswered": "Its question went unanswered",
     "parked": "Parked, then timed out with no decision",
@@ -115,12 +119,9 @@ LABELS = {
     "stale": "Went quiet and was stopped",
     "other": "Failed for another reason",
 }
-_MODEL_CAUSES = (
-    "rate_limited",
-    "provider_auth_refused",
-    "model_unavailable",
-    "output_truncated",
-)
+# The causes reported under their own name; the rest of the generated set has its own
+# branch (gateway_budget_refused) or reads as a model error (unknown).
+_MODEL_CAUSES = tuple(c for c, p in STOP_CAUSE_PROPS.items() if p["own_reason"])
 
 _agent_events = table(
     "agent_events",
@@ -253,6 +254,11 @@ def _run_reason():
         (and_(budget, reason.contains("wall_exhausted", autoescape=True)), "wall"),
         (and_(or_(budget, failed), cause == "gateway_budget_refused"), "gateway"),
         (and_(failed, cause.in_(_MODEL_CAUSES)), cause),
+        # A word from a newer agent is not a model error: say so, and keep it apart.
+        (
+            and_(failed, cause != "", cause.notin_(STOP_CAUSES)),
+            "unrecognised_cause",
+        ),
         (and_(failed, cause.isnot(None)), "model_error"),
         (
             and_(

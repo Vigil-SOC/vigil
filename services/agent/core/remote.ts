@@ -1,4 +1,5 @@
 import { SpanStatusCode } from "@opentelemetry/api";
+import { isFailureKind } from "../contracts/sharedFacts.generated.js";
 import type { RegisteredTool, ToolPrincipal, ToolResult } from "../contracts/tool.js";
 import type { SkillBodies } from "./loop.js";
 import type { CallApproval, ToolDispatch } from "./seams.js";
@@ -16,8 +17,6 @@ export interface RemoteOptions {
   fetch?: typeof globalThis.fetch;
 }
 
-const FAILURE_KINDS = new Set(["invalid_args", "refused", "denied", "timeout", "unavailable", "backend_error"]);
-
 function unavailable(detail: string): ToolResult {
   return { ok: false, failure: { kind: "unavailable", detail } };
 }
@@ -29,7 +28,7 @@ function resultOf(body: unknown): ToolResult {
   const value = body as Record<string, unknown>;
   if (value["ok"] === true && Array.isArray(value["rows"])) return value as unknown as ToolResult;
   const failure = value["failure"];
-  if (typeof failure === "object" && failure !== null && FAILURE_KINDS.has(String((failure as Record<string, unknown>)["kind"]))) {
+  if (typeof failure === "object" && failure !== null && isFailureKind((failure as Record<string, unknown>)["kind"])) {
     return { ok: false, failure } as ToolResult;
   }
   return unavailable("the endpoint answered with neither rows nor a known failure");

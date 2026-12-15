@@ -3,6 +3,7 @@
 // model makes, and this registry for one the code makes, and both are journaled as `call` events.
 import { CALL_REF } from "../../../../core/agent.js";
 import type { CallPayload } from "../../../../contracts/events.js";
+import { FAILURE_KIND_PROPS, isFailureKind } from "../../../../contracts/sharedFacts.generated.js";
 import { conform, refusalOf } from "../../../../core/stream.js";
 import type { Domain } from "../types.js";
 
@@ -42,7 +43,7 @@ const REF = new RegExp(`^${CALL_REF}(\\d+)$`);
 // A call that never ran: the kernel refused it (a tool never granted), or the tool did before running (the SPL guard).
 // Both are on the ledger as failed calls; this is the one reading of them, live, on resume and in the projection.
 export function neverRan(call: Pick<CallPayload, "failure" | "result">): boolean {
-  return call.failure === "refused" || /^<vigil:tool_result[^>]*>\nfailed: \w+ -- refused:/.test(call.result);
+  return (isFailureKind(call.failure) && FAILURE_KIND_PROPS[call.failure].never_ran) || /^<vigil:tool_result[^>]*>\nfailed: \w+ -- refused:/.test(call.result);
 }
 
 // A ref is citable when the run has issued it (positions 1..callCount) and the call ran.

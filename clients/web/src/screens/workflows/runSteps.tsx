@@ -4,7 +4,8 @@ import { useEffect, useState } from 'react'
 import { workflowApi } from '../../services/api'
 import { Cost } from '../../shared/cost'
 import { Icon } from '../../shared/icons'
-import { STOP_CAUSES, stopCauseOf } from '../../shared/stopCause'
+import { isFailureKind, type FailureKind } from '../../shared/sharedFacts.generated'
+import { stopCauseOf } from '../../shared/stopCause'
 import { UtcTime } from '../../shared/UtcTime'
 import {
   callFailure, callLine, exitCodeOf, fmtDuration, moveWord, shownStatus,
@@ -51,7 +52,7 @@ export const HUNT_LIKE_RUN_KINDS = ['hunt', 'adjudicate']
 export function haltOf(d: WfRunDetail): Halt | null {
   const cause = stopCauseOf(d.stop_cause)
   if (shownStatus(d) === 'rejected') return { kind: 'rejected', reason: d.error || d.reason || '' }
-  if (d.status === 'failed' || d.status === 'cancelled') return { kind: d.status, reason: cause ? STOP_CAUSES[cause].badge : d.error || d.hunt?.reason || d.reason || '' }
+  if (d.status === 'failed' || d.status === 'cancelled') return { kind: d.status, reason: cause ? cause.badge : d.error || d.hunt?.reason || d.reason || '' }
   if (d.hunt?.open_checkpoint) return { kind: 'needs_you', reason: '' }
   if (d.status === 'paused' || d.hunt?.status === 'parked') return { kind: 'paused', reason: d.hunt?.reason || d.reason || '' }
   return null
@@ -213,7 +214,7 @@ export function StepMark({ mark }: { mark: Mark }) {
   )
 }
 
-const FAILURE_TEXT: Record<CallFailure, string> = {
+const FAILURE_TEXT: Record<FailureKind, string> = {
   timeout: 'timed out',
   unavailable: 'failed · unavailable',
   backend_error: 'failed · backend error',
@@ -235,7 +236,7 @@ export function CallLine({ call }: { call: CallRow }) {
       <span className="min-w-0 break-words">
         <span className="font-mono">{call.tool}</span>
         {meta.filter(Boolean).map((m) => <span key={m} className="text-[var(--tx2)]"> · {m}</span>)}
-        {call.failure !== null && <span style={{ color }}> · {FAILURE_TEXT[call.failure]}</span>}
+        {call.failure !== null && <span style={{ color }}> · {isFailureKind(call.failure) ? FAILURE_TEXT[call.failure] : `failed · unrecognised: ${call.failure}`}</span>}
         {command && <span style={{ color }}> · exit {call.exitCode}</span>}
       </span>
     </span>

@@ -1,14 +1,7 @@
 /* Why the model path stopped a run, and the one thing to do next. The agent layer names the
    cause where the call failed; every surface reads the words and the action from this table. */
 
-/** Restates STOP_CAUSES in services/agent/contracts/events.ts, which must match. */
-export type StopCause =
-  | 'rate_limited'
-  | 'provider_auth_refused'
-  | 'model_unavailable'
-  | 'gateway_budget_refused'
-  | 'output_truncated'
-  | 'unknown'
+import { isStopCause, type StopCause } from './sharedFacts.generated'
 
 const NEW_RUN = { label: 'Start a new run', to: '/workflows' }
 
@@ -19,7 +12,8 @@ interface StopEntry {
   action: { label: string; to: string }
 }
 
-export const STOP_CAUSES: Record<StopCause, StopEntry> = {
+/** One entry per cause in services/agent/contracts/facts.json: a cause added there fails the typecheck until it has one. */
+const STOP_CAUSES: Record<StopCause, StopEntry> = {
   rate_limited: {
     badge: 'rate limited',
     sentence: 'The model provider rate limited this run, so it stopped.',
@@ -52,9 +46,26 @@ export const STOP_CAUSES: Record<StopCause, StopEntry> = {
   },
 }
 
+/** A stop cause as read: the table's entry, or an unrecognised one carrying its raw word. */
+export interface StopRead extends StopEntry {
+  /** What the record said. */
+  raw: string
+  /** False for a word this build has no entry for, from a newer agent. */
+  known: boolean
+}
+
 /** Null reads as today: a run a model call did not stop, or one that ended before causes were recorded.
- *  A word this build has no entry for, from a newer agent, is still a model stop. */
-export function stopCauseOf(raw: unknown): StopCause | null {
+ *  A word this build has no entry for is shown as unrecognised with its raw value, never as a model
+ *  error: `unknown` is a cause the agent named, and this is not that. */
+export function stopCauseOf(raw: unknown): StopRead | null {
   if (typeof raw !== 'string' || raw === '') return null
-  return Object.keys(STOP_CAUSES).includes(raw) ? (raw as StopCause) : 'unknown'
+  if (isStopCause(raw)) return { ...STOP_CAUSES[raw], raw, known: true }
+  const shown = raw.length > 40 ? `${raw.slice(0, 40)}…` : raw
+  return {
+    badge: 'unrecognised',
+    sentence: `“${shown}” is a stop cause this version of Vigil does not recognise.`,
+    action: NEW_RUN,
+    raw,
+    known: false,
+  }
 }
