@@ -1,0 +1,68 @@
+#!/bin/sh
+# Export an older-major Postgres cluster for the next major to load on first
+# start (pg-load.sh). Runs on the previous-major image, before the server.
+#   PG_ROOT     volume root; free space is checked here
+#   OLD_PGDATA  old cluster (left exactly as it is)
+#   NEW_PGDATA  the new major's data directory
+#   DUMP_FILE   pg_dumpall output, on the volume, outside both data directories
+#   POSTGRES_USER (and POSTGRES_PASSWORD, if local auth wants one)
+set -eu
+: "${PG_ROOT:?}" "${OLD_PGDATA:?}" "${NEW_PGDATA:?}" "${DUMP_FILE:?}" "${POSTGRES_USER:?}"
+log() { echo "pg-export: $*"; }
+
+# The one place that decides whether the new major is already in place. A dump
+# still present means pg-load.sh never finished (it removes the dump last), so a
+# cluster next to one is half-loaded: empty it and export again.
+new_cluster_exists() {
+  [ -s "$NEW_PGDATA/PG_VERSION" ] || return 1
+  [ -e "$DUMP_FILE" ] || return 0
+  log "$NEW_PGDATA was not fully loaded from $DUMP_FILE; emptying it to load again"
+  find "$NEW_PGDATA" -mindepth 1 -delete
+  return 1
+}
+
+if new_cluster_exists; then
+  log "$NEW_PGDATA already initialised; nothing to do"; exit 0
+fi
+if [ ! -s "$OLD_PGDATA/PG_VERSION" ]; then
+  log "no cluster at $OLD_PGDATA; nothing to migrate"; exit 0
+fi
+
+old_major=$(cat "$OLD_PGDATA/PG_VERSION")
+this_major=$(postgres --version | sed -E 's/[^0-9]*([0-9]+).*/\1/')
+if [ "$old_major" != "$this_major" ]; then
+  log "refusing: $OLD_PGDATA is Postgres $old_major but this exporter is Postgres $this_major;" \
+      "upgrade it to $this_major first. Old data is untouched."
+  exit 1
+fi
+
+free_kb=$(df -Pk "$PG_ROOT" | awk 'NR==2 {print $4}')
+used_kb=$(du -sk "$OLD_PGDATA" | awk '{print $1}')
+if [ "$free_kb" -lt "$used_kb" ]; then
+  log "refusing: $PG_ROOT has ${free_kb} KiB free but $OLD_PGDATA uses ${used_kb} KiB;" \
+      "grow the volume and restart the pod. Old data is untouched."
+  exit 1
+fi
+
+# Run as the image's postgres user, like its entrypoint does.
+as_pg() { if [ "$(id -u)" = 0 ]; then
+  if command -v su-exec >/dev/null; then su-exec postgres "$@"; else gosu postgres "$@"; fi
+else "$@"; fi; }
+
+dump_dir=$(dirname "$DUMP_FILE")
+mkdir -p "$dump_dir"
+# The new image's postgres user may not share this one's uid (alpine 70, Debian
+# 999), and pg-load.sh must be able to remove the dump.
+chmod 0777 "$dump_dir"
+sock=$(mktemp -d)
+[ "$(id -u)" = 0 ] && chown postgres:postgres "$sock"
+
+log "exporting Postgres $old_major from $OLD_PGDATA to $DUMP_FILE"
+# Socket only: nothing can reach the old cluster while it is being exported.
+trap 'as_pg pg_ctl -D "$OLD_PGDATA" -m fast -w stop >/dev/null 2>&1 || true' EXIT
+# Generous timeout: an old pod killed mid-write leaves crash recovery to do first.
+as_pg pg_ctl -D "$OLD_PGDATA" -w -t 3600 -o "-c listen_addresses='' -c unix_socket_directories=$sock" start
+# Written under a temp name so a half-written dump is never loaded.
+PGPASSWORD="${POSTGRES_PASSWORD:-}" as_pg pg_dumpall -h "$sock" -U "$POSTGRES_USER" -f "$DUMP_FILE.partial"
+mv "$DUMP_FILE.partial" "$DUMP_FILE"
+log "export done ($(du -k "$DUMP_FILE" | awk '{print $1}') KiB)"
