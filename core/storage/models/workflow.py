@@ -18,6 +18,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from core.shared_facts import INVESTIGATION_STATUS_PROPS
 from core.storage.models.base import Base
 from core.time import utcnow
 
@@ -27,11 +28,8 @@ from core.time import utcnow
 # lets it. Neither is the slot rule: only an ``executing`` run holds an agent slot
 # (RUNNING_INVESTIGATION_STATUSES in the orchestrator). A completed run no longer
 # waits in review (#2324).
-LIVE_INVESTIGATION_STATUSES = (
-    "assigned",
-    "executing",
-    "waiting_approval",
-    "paused",
+LIVE_INVESTIGATION_STATUSES = tuple(
+    s for s, p in INVESTIGATION_STATUS_PROPS.items() if p["live"]
 )
 IN_FLIGHT_INVESTIGATION_STATUSES = (
     "assigned",
@@ -40,7 +38,9 @@ IN_FLIGHT_INVESTIGATION_STATUSES = (
 )
 # A run waiting on a person: for an answer to its checkpoint, or to be let go on.
 PARKED_INVESTIGATION_STATUSES = ("waiting_approval", "paused")
-FINISHED_INVESTIGATION_STATUSES = ("completed", "failed")
+FINISHED_INVESTIGATION_STATUSES = tuple(
+    s for s, p in INVESTIGATION_STATUS_PROPS.items() if not p["live"]
+)
 # What a case's combined state may take from a run or an investigation.
 LIVE_CASE_STATES = LIVE_INVESTIGATION_STATUSES
 
