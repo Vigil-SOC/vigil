@@ -14,7 +14,8 @@ name: Use case check nightly
 # Red only for a harness failure: the bring-up, the model not answering, a refused
 # start (503/409), a check that ends with no record or never ends, a scenario the
 # install could not run (not_configured), or a harness check not held (what the model
-# was shown each call, from the run's own frames). A failed `must` or a stopped scenario is
+# was shown each call, from the run's own frames, or the route refused a shape the harness
+# asked for and the call went through on a lower one). A failed `must` or a stopped scenario is
 # reported and leaves it green.
 
 on:
