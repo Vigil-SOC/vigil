@@ -121,7 +121,7 @@ export function blockerLines(blockers: readonly Blocker[]): string {
       case "sources":
         return `- Sources counted so far: ${one.counted}; a ${either(one.answers)} answer needs ${one.needed}.${when("A conclude citing fewer is refused once.", "An answer with fewer is held for review.")}`;
       case "ungrounded":
-        return `- No result is linked on the record to a claim it supports or weakens; a ${either(one.answers)} answer needs one.${when("A conclude without one is refused once.", "An answer without one is held for review and proposes no actions.")}`;
+        return `- No result is linked on the record to a claim it supports or weakens; a ${either(one.answers)} answer needs one.${when("A conclude without one is refused while turns remain to link it.", "An answer without one is held for review and proposes no actions.")}`;
       case "unsettled":
         return [
           "- The hunt is not finished, and conclude_hunt is refused while it stays so:",
