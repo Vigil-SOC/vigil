@@ -1,7 +1,7 @@
 import { AGENT_ROLE } from "../../core/agent.js";
 import { agentProjection, agentReplay, dispositionOf, endedTrailing, heldOf, modelCallsByTurn, modelMs, modelRows, trailingKey, type AgentProjection, type AgentReplay, type ChildLedger, type Held, type ModelCall, type ModelRow } from "../../core/agent-view.js";
 import { RECORD_TOOLS } from "../../core/record.js";
-import { callViews } from "../../core/call-view.js";
+import { callViews, recordedOf } from "../../core/call-view.js";
 import { HUNT_TOOLS, operatorOf } from "./hooks.js";
 import { recalledNotesOf } from "../../contracts/memory.js";
 import { replayFrames } from "../../core/replay.js";
@@ -58,6 +58,7 @@ export function huntView(
               result: call.result,
               ref: call.ref,
               arguments: call.arguments,
+              ...recordedOf(call),
               ...(call.class === undefined ? {} : { class: call.class }),
               ...(turn.thought ? { thought: turn.thought } : {}),
               // The Checked tab's alone: never a move's rationale (#5664).

@@ -21,7 +21,9 @@ export type ToolFailure = { kind: Exclude<FailureKind, "timeout">; detail: strin
 // definitionHash: the SHA-256 of the definition an MCP server's tool ran against, the
 // same hash its class row pins. Absent for whatever Vigil or this process answers.
 export type ToolResult =
-  | { ok: true; rows: readonly unknown[]; rowCount: number; capped: boolean; sourceSystem: string; definitionHash?: string }
+  // count: how many results the tool found, when that is not rowCount (a tool that answers one wrapper row);
+  // null when it has none to state. Absent means rowCount (or a single wrapper's own results) is the count.
+  | { ok: true; rows: readonly unknown[]; rowCount: number; capped: boolean; sourceSystem: string; definitionHash?: string; count?: number | null }
   | { ok: false; failure: ToolFailure };
 
 // What an adapter author writes. Receives the bounds and must enforce them at

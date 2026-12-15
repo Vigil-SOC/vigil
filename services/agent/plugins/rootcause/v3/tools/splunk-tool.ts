@@ -105,16 +105,16 @@ export function splunkTool(backend: SearchBackend, index: string): EvidenceTool<
       if (!REPORTING.test(scoped.spl)) {
         const n = await backend.count(q, ctx.timeoutMs);
         if (n > PREFLIGHT_MAX) {
-          const top = await backend.search({ ...q, spl: `${scoped.spl} | head 5000 | fieldsummary maxvals=5 | where distinct_count>1 AND distinct_count<=200 | sort - count | head 10 | table field distinct_count values` }, ctx.timeoutMs);
+          const { text: top } = await backend.search({ ...q, spl: `${scoped.spl} | head 5000 | fieldsummary maxvals=5 | where distinct_count>1 AND distinct_count<=200 | sort - count | head 10 | table field distinct_count values` }, ctx.timeoutMs);
           return { ok: false, error: `refused: ${n.toLocaleString("en-US")} events match, over the ${PREFLIGHT_MAX} limit for raw events. Aggregate (| stats count ... by <field>) or add field filters. Top values of its fields:\n${top}\n${head}` };
         }
       }
-      const text = await backend.search(q, ctx.timeoutMs);
+      const { text, count } = await backend.search(q, ctx.timeoutMs);
       const wild = [...scoped.spl.split("|")[0]!.matchAll(/\b([\w.{}@-]+)\s*=\s*"?\*([^\s"*)]+)\*?"?/g)].map((m) => m[2]!);
       const hint = wild.length ? `\nNOTE: leading-wildcard field filters (${wild.slice(0, 3).map((w) => `*${w}*`).join(", ")}) make Splunk parse every event in the window. A plain keyword ("${wild[0]}") uses the index and is much faster.` : "";
       if (text.startsWith("ERROR:") || text.startsWith("refused:")) return { ok: false, error: `${text.replace(/^ERROR:\s*/, "")}\n${head}` };
       const empty = /^0 events matched, 0 results/.test(text) ? "\nNOTE: nothing matched. Against your stated expectation this is evidence, if the search names the right fields and window and the source records this host or entity at all; otherwise it is a coverage gap." : "";
-      return { ok: true, data: `${head}\n${text}${empty}${hint}` };
+      return { ok: true, data: `${head}\n${text}${empty}${hint}`, ...(count === undefined ? {} : { count }) };
     },
   };
 }
