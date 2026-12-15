@@ -993,10 +993,10 @@ class IngestionService:
         timestamp = _first_present(flat, ENTITY_FIELD_ALIASES["timestamp"])
         event_ts = self.parse_timestamp(timestamp) if timestamp is not None else None
 
-        # No id column: content identity, as the parquet path does, so a
-        # re-upload of the same file dedupes instead of duplicating.
+        # Whitespace-only IDs would collapse unrelated rows into one finding.
+        # Keep nonblank IDs verbatim and use content identity for missing ones.
         finding_id = flat.get("finding_id")
-        if not finding_id:
+        if not finding_id or finding_id.isspace():
             finding_id = _content_finding_id(
                 row_identity_key(flat, tuple(sorted(flat))), event_ts
             )
