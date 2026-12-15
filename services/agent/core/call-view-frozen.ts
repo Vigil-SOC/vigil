@@ -10,6 +10,12 @@ const FAILED_CALL = new RegExp(`^(?:<vigil:tool_result[^>]*>\\s*)?failed: (\\w+)
 
 export const failedKindIn = (result: string): string | undefined => FAILED_CALL.exec(result)?.[1];
 
+// A refusal the SPL guard made, journaled before refusals had their own kind: failure backend_error, and
+// "refused:" opening the detail. Such a call never ran; later ones say so by their kind (rootcause's neverRan).
+const REFUSED_CALL = /^<vigil:tool_result[^>]*>\nfailed: \w+ -- refused:/;
+
+export const neverRanIn = (result: string): boolean => REFUSED_CALL.test(result);
+
 // "N row(s) from <source>" opens every rendered result (core/security.ts).
 const ROWS = /^(?:<vigil:tool_result[^>]*>\s*)?(\d+) rows?\b/;
 // The header of a result cut at the cap: "..., cut at 20,000 of 68,312 characters: ...".

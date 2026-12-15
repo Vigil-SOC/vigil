@@ -164,7 +164,7 @@ async function drive(
       arguments: JSON.stringify(call.input),
       result: shown.length > CALL_RESULT_CHARS ? `${shown.slice(0, CALL_RESULT_CHARS)}…` : shown,
       ok: call.result.ok,
-      failure: call.result.ok ? null : "backend_error",
+      failure: call.result.ok ? null : call.result.kind ?? "backend_error",
       class: call.result.ok ? "served" : /^timed out/.test(shown) ? "visibility_gap" : "defect",
       role: "code",
       duration_ms: call.ms,
@@ -190,7 +190,7 @@ async function drive(
   const source = bound.adapter.open(invoke, { index, range });
   registry.register(source.evidenceTool());
   // The calls a resumed run already made stay citable, and a new one never reuses a ref.
-  for (const call of prior.filter((e) => e.kind === "call").map((e) => e.payload as CallPayload)) registry.note(call.ref, argsOf(call.arguments), call.ok && call.tool !== SKILL_TOOL ? call.result : "", call.tool !== SKILL_TOOL && !neverRan(call));
+  for (const call of prior.filter((e) => e.kind === "call").map((e) => e.payload as CallPayload)) registry.note(call.ref, argsOf(call.arguments), call.ok && call.tool !== SKILL_TOOL ? call.result : "", call.tool !== SKILL_TOOL && neverRan(call) === false);
   const trace = new MemoryTrace(run_id, () => new Date(), folded.entries);
   // The pool's own spend, which a resume was seeded with off the ledger.
   const budget = { get usd() { return harness.budget.spent.cost_usd; } };

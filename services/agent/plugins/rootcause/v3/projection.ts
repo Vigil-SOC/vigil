@@ -104,7 +104,7 @@ export function rootCauseV3Projection(runId: string, events: readonly AgentEvent
       const call = event.payload as CallPayload;
       // Only the model's searches that ran: not the code's own, and not a call refused before it ran.
       if (call.role === "code") codeSearches += 1;
-      else if (call.tool !== SKILL_TOOL && !neverRan(call)) {
+      else if (call.tool !== SKILL_TOOL && neverRan(call) === false) {
         const rows = !call.ok ? undefined : call.count !== undefined ? (call.count ?? undefined) : rowsIn(call.result);
         searches.push({ tool: call.tool, args: queryOf(call.arguments).slice(0, 500), ...(rows === undefined ? {} : { rows }), failed: !call.ok });
       }
