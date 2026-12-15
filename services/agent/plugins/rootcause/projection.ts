@@ -8,6 +8,7 @@ import {
   type DispatchPayload,
   type OpenCheckpoint,
   type ResolutionPayload,
+  type StopCause,
   type TerminalPayload,
 } from "../../contracts/events.js";
 import type { ToolResult } from "../../contracts/tool.js";
@@ -21,6 +22,8 @@ export interface RootCauseProjection {
   run_kind: "root_cause";
   status: "running" | "waiting_approval" | "terminal";
   outcome: TerminalPayload["outcome"] | null;
+  // What stopped the run, from its first terminal; absent when no model call did (or the ledger predates causes).
+  stop_cause?: StopCause;
   reason: string;
   // Null until a gateway prices something, as the lead projection reports it.
   cost_usd: number | null;
@@ -109,6 +112,7 @@ export function rootCauseProjection(runId: string, events: readonly AgentEvent<R
     run_kind: "root_cause",
     status: terminal !== null ? "terminal" : open !== null ? "waiting_approval" : "running",
     outcome: terminal?.outcome ?? null,
+    ...(terminal?.stop_cause === undefined ? {} : { stop_cause: terminal.stop_cause }),
     reason: terminal?.reason ?? "",
     cost_usd: cost,
     max_cost_usd: ceiling,

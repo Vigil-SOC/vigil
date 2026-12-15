@@ -24,7 +24,7 @@ import { useAuth } from '../../contexts/AuthContext'
 import { ReaderPicker, useReaderNames } from '../cases/RestrictCase'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { Cost, fmtOver } from '../../shared/cost'
-import { stopCauseOf } from '../../shared/stopCause'
+import { endingText, runEnding } from '../../shared/runEnding'
 import { StopLine } from '../../shared/StopLine'
 import { COMMANDS, LIVE_COMMANDS, useAgentCommands, type LiveCommand } from '../../shell/commandBarModel'
 import { WatchRun } from './WatchRun'
@@ -40,7 +40,7 @@ import {
   type HuntCheckpoint, type HuntEvidence, type HuntGap, type HuntHandoff, type HuntMove,
   type HuntQuestion, type HuntRecall, type HuntStanding, type HuntStrength, type HuntView,
   type InvestigateDecisionView, type RecalledFrom, type RecalledWindow,
-  type WfRun, type WfRunDetail, PHASE_WORD, shownPhaseStatus, shownStatus,
+  type WfRun, type WfRunDetail, PHASE_WORD, recordOf, shownPhaseStatus, shownStatus,
 } from './runRead'
 
 /** The body of POST /workflows/custom for a draft, so the server checks it as it would any other. */
@@ -1422,21 +1422,18 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
   )
 }
 
-/** A secondary badge for the terminals the three-value status folds together.
- *  completed and failed already say what they are. */
-const OUTCOME_BADGE: Record<string, string> = {
-  budget_exhausted: 'stopped at budget',
-  data_starved: 'could not look',
-  abandoned: 'abandoned',
-  aborted: 'aborted',
-}
-
-function OutcomeBadge({ outcome, reason, cause }: { outcome?: string | null; reason?: string | null; cause?: string | null }) {
-  const named = stopCauseOf(cause)
-  const label = named ? named.badge : outcome ? OUTCOME_BADGE[outcome] : undefined
+/** A secondary badge for how the run ended, read as the case page reads it (shared/runEnding). The record's outcome wins; a list row
+ *  carries none, so it shows the row's own words, labelled as the row's. completed and failed already say what they are. */
+function OutcomeBadge({ run, record }: { run: WfRun; record?: ReturnType<typeof recordOf> }) {
+  const e = runEnding(run.status, record, run)
+  if (!e) return null
+  const text = endingText(e)
+  const label = !e.disagrees && e.kind !== 'unrecognised' && e.cause ? e.cause.badge : text !== run.status ? text : null
   if (!label) return null
+  const alarm = e.disagrees !== null || e.kind === 'unrecognised'
+  const title = [e.from === 'row' ? 'From the run’s row' : null, run.reason].filter(Boolean).join(': ')
   return (
-    <span className="status ml-2" style={{ background: 'transparent', color: 'var(--tx-2)', border: '1px solid var(--line)' }} title={reason || undefined}>{label}</span>
+    <span className="status ml-2" style={{ background: 'transparent', color: alarm ? 'var(--high)' : 'var(--tx-2)', border: `1px solid ${alarm ? 'var(--high)' : 'var(--line)'}` }} title={title || undefined}>{label}</span>
   )
 }
 
@@ -1855,7 +1852,7 @@ function RunRow({ run, onRemoved, onWatch }: { run: WfRun; onRemoved: () => void
         <td style={{ width: 24 }}><span className="caret" style={{ transform: open ? 'rotate(90deg)' : 'none' }}><Icon name="chevR" size={13} /></span></td>
         <td>
           <span className="status" style={{ background: 'transparent', color: runStatusColor(status), border: `1px solid ${runStatusColor(status)}55` }}>{status}</span>
-          <OutcomeBadge outcome={run.outcome} reason={run.reason} cause={run.stop_cause} />
+          <OutcomeBadge run={run} />
           {run.error && status !== 'rejected' && <span className="ml-2" style={{ color: 'var(--crit)' }} title={run.error}>⚠</span>}
         </td>
         <td className="muted">{fmtStarted(run.started_at)}</td>
@@ -1980,15 +1977,12 @@ function RunBar({ d, hunt, trace, onSteered }: { d: WfRunDetail; hunt: HuntView 
     : null
   const over = typeof cost === 'number' ? fmtOver(cost, ceiling) : ''
   const verdict = verdictOf(d, trace?.reason ?? null)
-  const cause = stopCauseOf(d.stop_cause)
+  const cause = runEnding(d.status, recordOf(d), d)?.cause ?? null
   return (
     <>
       <div className="run-bar">
         <span className="pill" style={{ color: runStatusColor(shownStatus(d)) }}><span className="dot" />{shownStatus(d)}</span>
-        {hunt?.outcome && !IN_FLIGHT.includes(d.status) && !cause && (
-          <span className="muted text-[11.5px]" title={hunt.reason ?? undefined}>{hunt.outcome}</span>
-        )}
-        {(!hunt || cause) && <OutcomeBadge outcome={d.outcome} reason={d.reason} cause={d.stop_cause} />}
+        <OutcomeBadge run={d} record={recordOf(d)} />
         <span className="mono text-[11.5px] text-tx-3">{d.run_id.slice(0, 13)}</span>
         <span className="flex-1" />
         <div className="meta">

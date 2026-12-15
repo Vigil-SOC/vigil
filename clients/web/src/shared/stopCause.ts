@@ -51,6 +51,9 @@ const STOP_CAUSES: Record<StopCause, StopEntry> = {
   },
 }
 
+/** A raw word from the record, cut at 40 for display. */
+export const shortRaw = (raw: string) => (raw.length > 40 ? `${raw.slice(0, 40)}…` : raw)
+
 /** A stop cause as read: the table's entry, or an unrecognised one carrying its raw word. */
 export interface StopRead extends StopEntry {
   /** What the record said. */
@@ -65,7 +68,7 @@ export interface StopRead extends StopEntry {
 export function stopCauseOf(raw: unknown): StopRead | null {
   if (typeof raw !== 'string' || raw === '') return null
   if (isStopCause(raw)) return { ...STOP_CAUSES[raw], raw, known: true }
-  const shown = raw.length > 40 ? `${raw.slice(0, 40)}…` : raw
+  const shown = shortRaw(raw)
   return {
     badge: 'unrecognised',
     sentence: `“${shown}” is a stop cause this version of Vigil does not recognise.`,
