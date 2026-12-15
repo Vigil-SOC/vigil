@@ -3,6 +3,7 @@
    WorkflowsScreen.tsx so the page can import them without importing the screen. */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { workflowApi } from '../../services/api'
+import { exitCodeIn, failedKindIn } from './runReadFrozen'
 
 export function errMsg(e: unknown): string {
   const r = e as { response?: { data?: { detail?: string | { msg?: string }[] | { message?: string } } }; message?: string }
@@ -313,10 +314,12 @@ interface HuntCall {
   cost_usd: number
   duration_ms?: number
   iteration?: number
-  /** How the call failed; absent when it did not, and from an older agent service. */
-  failed?: CallFailure
-  /** The exit code a shell tool's command reported; absent when the result says none. */
+  /** How the call failed; null when it did not; absent when the record says neither. */
+  failed?: CallFailure | null
+  /** The exit code a shell tool's command reported; absent when the record says none. */
   exit_code?: number
+  /** Rows the call returned, when the record says. */
+  rows?: number
 }
 interface HuntBudgets {
   max_iterations: number
@@ -578,26 +581,34 @@ export function callLine(call: unknown): { tool: string; rest: string } {
 }
 
 /** How a journaled call failed, if it did: a FailureKind, or the word a newer agent wrote, which is
- *  kept raw and shown as unrecognised. No status is stored here: a failed call's result is the
- *  wrapped text `failed: <kind> -- <detail>` (core/security.ts). */
+ *  kept raw and shown as unrecognised. */
 export type CallFailure = string
-const FAILED_CALL = /^(?:<vigil:tool_result[^>]*>\s*)?failed: (\w+) -- /
 
-export function callFailure(call: unknown): CallFailure | null {
-  const result = (call as { result?: unknown } | null)?.result
-  return typeof result === 'string' ? ((FAILED_CALL.exec(result)?.[1] as CallFailure | undefined) ?? null) : null
+/** A call as its record states it. failure is a kind, null (it did not fail) or absent (not
+ *  recorded); exit_code and count are a number, null (not applicable) or absent (not recorded).
+ *  Absent fields are read from the text only for a run recorded before they were journaled
+ *  (runReadFrozen.ts). */
+interface RecordedFields { failure?: unknown; result?: unknown; exit_code?: unknown; count?: unknown }
+const fields = (call: unknown): RecordedFields => (typeof call === 'object' && call !== null ? call : {}) as RecordedFields
+
+/** The call's failure kind; null when the record says it did not fail; undefined when it says
+ *  nothing either way, which a reader shows as not recorded, never as done. */
+export function callFailure(call: unknown): CallFailure | null | undefined {
+  const { failure, result } = fields(call)
+  return typeof failure === 'string' ? failure : failure === null ? null : failedKindIn(result)
 }
 
-/** The exit code a shell tool's command reported, when the journaled result says one: the call
- *  itself is ok, only the command it ran may have failed. read_case_shell answers one row that
- *  opens {"case_id": ..., "exit_code": ...} (core/agents/tool_registry.py), rendered under the
- *  "N row(s) from" header (core/security.ts); the match reads that opening, so a result cut at
- *  the cap still says it. Null when the record says none, or is not a shell result. */
-const EXIT_CODE = /^(?:<vigil:tool_result[^>]*>\s*)?1 rows?\b[^\n]*\n\[\{"case_id":"(?:[^"\\]|\\.)*","exit_code":(-?\d+)[,}]/
+/** The exit code a shell tool's command reported: the call itself is ok, only the command it ran
+ *  may have failed. Null when the record says none, or the call is not a shell call. */
 export function exitCodeOf(call: unknown): number | null {
-  const result = (call as { result?: unknown } | null)?.result
-  const code = typeof result === 'string' ? EXIT_CODE.exec(result)?.[1] : undefined
-  return code === undefined ? null : Number(code)
+  const { exit_code, result } = fields(call)
+  return typeof exit_code === 'number' ? exit_code : exit_code === null ? null : exitCodeIn(result)
+}
+
+/** How many rows the call returned, when the record says. */
+export function countOf(call: unknown): number | undefined {
+  const { count } = fields(call)
+  return typeof count === 'number' ? count : undefined
 }
 
 /** What a run reads as: a step a person rejected ends it failed, which is a decision, not a fault. */

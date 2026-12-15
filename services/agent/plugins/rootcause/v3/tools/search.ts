@@ -5,7 +5,8 @@ import type { JobRunner, Row } from "./job.js";
 export interface QueryInput { spl: string; earliest?: string; latest?: string }
 
 export interface SearchBackend {
-  search(input: QueryInput, timeoutMs?: number): Promise<string>;
+  // text is what the model reads; count is the search's results, stated here so no one re-reads it from the text.
+  search(input: QueryInput, timeoutMs?: number): Promise<{ text: string; count?: number }>;
   count(input: QueryInput, timeoutMs?: number): Promise<number>; // events the search matches; -1 if unknown
 }
 
@@ -146,14 +147,14 @@ export class LiveSearch implements SearchBackend {
     return fields.map((field, k) => ({ field, missing: total - Number(row[`f${k}`] ?? 0), total })).filter((d) => d.missing > 0 && d.missing >= d.total * 0.1);
   }
 
-  async search({ spl, earliest, latest }: QueryInput, timeoutMs?: number): Promise<string> {
-    if (writes(spl)) return "refused: read-only, write commands are blocked";
+  async search({ spl, earliest, latest }: QueryInput, timeoutMs?: number): Promise<{ text: string; count?: number }> {
+    if (writes(spl)) return { text: "refused: read-only, write commands are blocked" };
     const e = Date.parse(earliest ?? this.range[0]), l = Date.parse(latest ?? this.range[1]);
-    if (Number.isNaN(e) || Number.isNaN(l)) return "refused: earliest and latest must be ISO 8601 times";
+    if (Number.isNaN(e) || Number.isNaN(l)) return { text: "refused: earliest and latest must be ISO 8601 times" };
     try {
       const job = await this.client.runJob(spl, { earliest: e / 1000, latest: l / 1000, limit: FETCH, timeoutMs });
       const shown = job.rows.slice(0, REPORTING.test(spl) ? ROWS : RAW_ROWS);
-      // The count line below is read back by resultCountIn (core/call-view.ts): keep its wording.
+      // The count line below is for the model: the count itself is returned beside the text.
       const lines = [`${job.events.toLocaleString("en-US")} events matched, ${job.results.toLocaleString("en-US")} results (showing ${shown.length} of ${job.results.toLocaleString("en-US")})${job.finalized ? " — timed out, counts partial" : ""}`];
       for (const m of job.errors) lines.push(`ERROR: ${m}`);
       for (const m of job.warnings) lines.push(`WARNING: ${m}`);
@@ -170,9 +171,9 @@ export class LiveSearch implements SearchBackend {
       const r = rare(job.rows, shown.length);
       if (r) lines.push(r);
       const text = lines.join("\n");
-      return text.length > RESULT_CHARS ? text.slice(0, RESULT_CHARS) + `\n…[result cut at ${RESULT_CHARS} of ${text.length} chars: aggregate or narrow the search]` : text;
+      return { text: text.length > RESULT_CHARS ? text.slice(0, RESULT_CHARS) + `\n…[result cut at ${RESULT_CHARS} of ${text.length} chars: aggregate or narrow the search]` : text, count: job.results };
     } catch (err: any) {
-      return `ERROR: ${err.message}`;
+      return { text: `ERROR: ${err.message}` };
     }
   }
 }

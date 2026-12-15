@@ -45,7 +45,7 @@ function searcher(d: RareDeps) {
     rec.catch(() => {}); // stopped while queued: handled below, once the searches before it are traced
     const out = traced.then(() => rec).then((rec) => {
       d.trace.write("query", { toolCallId: rec.toolCallId, tool: "splunk_query", input, rare: true });
-      d.trace.write("tool-output", { toolCallId: rec.toolCallId, ok: rec.result.ok, output: rec.result.ok ? rec.result.data : rec.result.error });
+      d.trace.write("tool-output", { toolCallId: rec.toolCallId, ok: rec.result.ok, output: rec.result.ok ? rec.result.data : rec.result.error, ...(rec.result.count === undefined ? {} : { count: rec.result.count }) });
       return { id: rec.toolCallId, ok: rec.result.ok, rows: rows(rec.result.data) };
     });
     traced = out.catch(() => {});

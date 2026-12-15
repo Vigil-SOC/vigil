@@ -16,7 +16,8 @@ export interface ToolContext {
   beforeMs?: number; // how far back the default window reaches from focusTime
   minCount?: number; // mapping mode: only stats rows seen at least this often come back
 }
-export interface ToolResult { ok: boolean; data?: string; error?: string }
+// count: how many results a search found, stated by the tool so no reader parses it back out of data.
+export interface ToolResult { ok: boolean; data?: string; error?: string; count?: number }
 
 export interface EvidenceTool<I = any> {
   name: string;

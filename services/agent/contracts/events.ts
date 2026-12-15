@@ -277,6 +277,12 @@ export interface CallPayload {
   result: string;
   ok: boolean;
   failure: string | null;
+  // What the structured result said, never the wrapped text. Absent means not recorded (a run from
+  // before these were written); null means not applicable. exit_code: a shell tool's command, null for
+  // any other tool or a shell that reported none. count: rows the call returned (a single wrapper's own
+  // results, or the count the tool stated), null on a failed call or a tool with none to state.
+  exit_code?: number | null;
+  count?: number | null;
   // Absent only on ledgers written before calls were classified; classOf reads those.
   class?: CallClass;
   // What the model said before asking, on the first call of its turn only.

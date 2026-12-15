@@ -1,5 +1,5 @@
 import type { AgentEvent } from "../../../contracts/events.js";
-import { resultCountIn } from "../../../core/call-view.js";
+import { resultCountIn } from "../../../core/call-view-frozen.js";
 import type { AgentConfig } from "./config.js";
 import type { Move } from "./frontier.js";
 import { applyPatch, createGraph, getChildren, type Graph, type GraphPatch } from "./graph.js";
@@ -83,18 +83,19 @@ export interface Folded {
 function stepOf(turn: number, entries: readonly TraceEntry[]): V3Step | null {
   const decision = entries.find((e) => e.type === "decision")?.payload as { move: Move; targetId: string; reason?: string } | undefined;
   if (decision === undefined) return null;
-  const outputs = new Map<string, { ok: boolean; text: string }>();
+  const outputs = new Map<string, { ok: boolean; text: string; count?: number }>();
   for (const e of entries) {
     if (e.type !== "tool-output") continue;
-    const p = e.payload as { toolCallId: string; ok?: boolean; output?: unknown };
-    outputs.set(p.toolCallId, { ok: p.ok !== false, text: typeof p.output === "string" ? p.output : "" });
+    const p = e.payload as { toolCallId: string; ok?: boolean; output?: unknown; count?: unknown };
+    outputs.set(p.toolCallId, { ok: p.ok !== false, text: typeof p.output === "string" ? p.output : "", ...(typeof p.count === "number" ? { count: p.count } : {}) });
   }
   const queries = entries
     .filter((e) => e.type === "query")
     .map((e) => {
       const p = e.payload as { toolCallId: string; input?: { spl?: string; purpose?: string } };
       const out = outputs.get(p.toolCallId);
-      const rows = out?.ok ? resultCountIn(out.text) : undefined;
+      // The count the entry recorded; the frozen text reading only for an entry written before it did.
+      const rows = out?.ok ? (out.count ?? resultCountIn(out.text)) : undefined;
       return {
         ref: p.toolCallId,
         query: p.input?.spl ?? "",

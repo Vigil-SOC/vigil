@@ -25,8 +25,11 @@ export interface CallRow {
   thought?: string
   /** What a reasoning model reasoned on that turn, as its ledger kept it. Shown, never sent back. */
   reasoning?: string
-  /** The kind a failed call reported: timeout, unavailable, refused... */
-  failed?: string
+  /** The kind a failed call reported: timeout, unavailable, refused... Null when it did not
+   *  fail; absent when the record says neither (not recorded). */
+  failed?: string | null
+  /** The exit code a shell call's command reported, when it says one. */
+  exit_code?: number
   /** The tool in words, as the server names it ("Looked up in threat intel"). */
   tool_words: string
 }
@@ -594,7 +597,8 @@ function callsOf(raw: unknown): CallRow[] {
       ...(typeof o.class === 'string' ? { class: o.class } : {}),
       ...(typeof o.thought === 'string' ? { thought: o.thought } : {}),
       ...(typeof o.reasoning === 'string' && o.reasoning !== '' ? { reasoning: o.reasoning } : {}),
-      ...(typeof o.failed === 'string' ? { failed: o.failed } : {}),
+      ...(typeof o.failed === 'string' || o.failed === null ? { failed: o.failed } : {}),
+      ...(typeof o.exit_code === 'number' ? { exit_code: o.exit_code } : {}),
     }]
   })
 }

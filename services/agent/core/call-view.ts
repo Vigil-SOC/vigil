@@ -1,11 +1,14 @@
 
+import type { CallPayload } from "../contracts/events.js";
+import { exitCodeIn, failedKindIn, rowsIn } from "./call-view-frozen.js";
+
 // One row of the Checked tab. cost_usd is the dispatch's spend, repeated on each
 // of its calls: a call has no dollar cost of its own. Absent when nothing priced
 // the dispatch, which a reader shows as not recorded rather than as $0. duration_ms is absent when
 // the ledger predates timing, or the attempt never reached invoke. iteration is the
 // dispatch's, so a reader can tie a call to the move that asked for it; absent on a
-// dispatch that carries none. failed is the kind a failed call reports, read off the
-// journaled text (nothing else records it); absent when the call succeeded.
+// dispatch that carries none. failed is the kind a failed call reports, as the call journaled it:
+// null when it did not fail, absent when nothing recorded either way (no failure field and no text).
 export interface CallView {
   question: string;
   tool: string;
@@ -14,7 +17,7 @@ export interface CallView {
   duration_ms?: number;
   iteration?: number;
   // A FailureKind, or the word a newer agent wrote: kept raw so a reader shows it as unrecognised.
-  failed?: string;
+  failed?: string | null;
   // The exit code a shell tool's command reported in its result, when it says one: a command
   // that failed is a finding about the case, not a failed call (#5711).
   exit_code?: number;
@@ -62,56 +65,6 @@ export function queryOf(args: unknown): string {
   return key === undefined ? JSON.stringify(record) : (record[key] as string);
 }
 
-// "N row(s) from <source>" opens every rendered result (core/security.ts).
-const ROWS = /^(?:<vigil:tool_result[^>]*>\s*)?(\d+) rows?\b/;
-// The header of a result cut at the cap: "..., cut at 20,000 of 68,312 characters: ...".
-const CUT = /^(?:<vigil:tool_result[^>]*>\s*)?\d+ rows?\b[^\n]*, cut at [\d,]+ of [\d,]+ characters:/;
-
-// The search tool's count line, "N events matched, M results (showing ...)" (rootcause/v3/tools/search.ts
-// writes it; it lives here because core cannot import a plugin). M is the count; a purpose or window line may open
-// the text first. Undefined when the text has no such line.
-const COUNT_LINE = /^[\d,]+ events matched, ([\d,]+) results \(showing /m;
-
-export function resultCountIn(text: string): number | undefined {
-  const said = COUNT_LINE.exec(text)?.[1];
-  return said === undefined ? undefined : Number(said.replaceAll(",", ""));
-}
-
-// A shell tool's success still says whether the command it ran failed: read_case_shell answers
-// one row that opens {"case_id": ..., "exit_code": ...} (core/agents/tool_registry.py). The
-// opening is matched rather than the body parsed, so a result cut at the cap still says it.
-// Other tools' results, failed calls, and a null exit_code say none.
-const EXIT_CODE = /^(?:<vigil:tool_result[^>]*>\s*)?1 rows?\b[^\n]*\n\[\{"case_id":"(?:[^"\\]|\\.)*","exit_code":(-?\d+)[,}]/;
-
-export function exitCodeIn(result: string): number | undefined {
-  const code = EXIT_CODE.exec(result)?.[1];
-  return code === undefined ? undefined : Number(code);
-}
-
-// How many rows came back. A tool that wraps its answer ({success, query, results: [...]},
-// as the Splunk tools do) reports one row, the wrapper; the rows are its results. The v3 search
-// tool wraps its text as [{output}]: the count is the one its text states, none if it does not.
-export function rowsIn(result: string): number | undefined {
-  const said = ROWS.exec(result);
-  if (said === null) return undefined;
-  const count = Number(said[1]);
-  if (count !== 1) return count;
-  // A cut wrapper's "1" is the wrapper, not its rows, and what it held is unknown.
-  if (CUT.test(result)) return undefined;
-  const body = /^<vigil:tool_result[^>]*>\n?([\s\S]*?)\n?<\/vigil:tool_result>$/.exec(result)?.[1] ?? result;
-  const split = body.indexOf("\n");
-  try {
-    const parsed: unknown = JSON.parse(body.slice(split + 1));
-    const only = Array.isArray(parsed) && parsed.length === 1 ? (parsed[0] as Record<string, unknown> | null) : null;
-    if (only === null || typeof only !== "object") return count;
-    if (Array.isArray(only["results"])) return only["results"].length;
-    return typeof only["output"] === "string" ? resultCountIn(only["output"]) : count;
-  } catch {
-    // A body that does not parse (a ledger from before the cut was stated) counts nothing.
-    return undefined;
-  }
-}
-
 // A served result that found nothing: no rows, or one summary row whose total is 0 (search_findings'
 // {query, total, findings: []}). A count it cannot read (a cut wrapper) is not empty.
 export function isEmptyResult(result: string): boolean {
@@ -127,16 +80,24 @@ export function isEmptyResult(result: string): boolean {
   }
 }
 
+// The structured fields of a journaled call, as a view hands them to callViews: what the call wrote, and
+// nothing for what it did not (absent stays absent, so callViews knows to read the frozen text).
+export function recordedOf(call: Pick<CallPayload, "failure" | "exit_code" | "count">): { failure?: string | null; exit_code?: number | null; count?: number | null } {
+  return {
+    ...(call.failure === undefined ? {} : { failure: call.failure }),
+    ...(call.exit_code === undefined ? {} : { exit_code: call.exit_code }),
+    ...(call.count === undefined ? {} : { count: call.count }),
+  };
+}
+
+// A call as a ledger recorded it. failure, exit_code and count are the structured fields: absent on a
+// run recorded before they were journaled, which call-view-frozen.ts still reads from the text.
 interface DispatchCalls {
   iteration?: number;
   query_intent?: string;
   cost_usd?: number;
   calls?: readonly unknown[];
 }
-
-// A failed call's result is `failed: <kind> -- <detail>` (renderFailure in core/security.ts),
-// after the wrapper's opener. Anchored at the start so rows that merely contain the words do not match.
-const FAILED_CALL = new RegExp(`^(?:<vigil:tool_result[^>]*>\\s*)?failed: (\\w+) -- `);
 
 export function callViews(dispatches: Iterable<DispatchCalls>, words: (tool: string) => string = nameInWords): CallView[] {
   const rows: CallView[] = [];
@@ -146,11 +107,13 @@ export function callViews(dispatches: Iterable<DispatchCalls>, words: (tool: str
     const iteration = typeof dispatch.iteration === "number" ? dispatch.iteration : undefined;
     for (const call of dispatch.calls ?? []) {
       if (typeof call !== "object" || call === null) continue;
-      const record = call as { tool?: unknown; result?: unknown; duration_ms?: unknown; ref?: unknown; arguments?: unknown; class?: unknown; thought?: unknown; reasoning?: unknown };
+      const record = call as { tool?: unknown; result?: unknown; duration_ms?: unknown; ref?: unknown; arguments?: unknown; class?: unknown; thought?: unknown; reasoning?: unknown; failure?: unknown; exit_code?: unknown; count?: unknown };
       const result = typeof record.result === "string" ? record.result : "";
       const duration_ms = typeof record.duration_ms === "number" ? record.duration_ms : undefined;
-      const failed = FAILED_CALL.exec(result)?.[1];
-      const exit_code = exitCodeIn(result);
+      // Structure first; the frozen text reading only for a call that does not carry the field.
+      const failed = typeof record.failure === "string" ? record.failure : record.failure === null ? null : typeof record.result === "string" ? (failedKindIn(result) ?? null) : undefined;
+      const exit_code = typeof record.exit_code === "number" ? record.exit_code : record.exit_code === null ? undefined : exitCodeIn(result);
+      const count = typeof record.count === "number" ? record.count : record.count === null ? undefined : rowsIn(result);
       rows.push({
         question,
         tool: typeof record.tool === "string" ? record.tool : "",
@@ -163,7 +126,7 @@ export function callViews(dispatches: Iterable<DispatchCalls>, words: (tool: str
         ...(exit_code === undefined ? {} : { exit_code }),
         ...(typeof record.ref === "string" ? { ref: record.ref } : {}),
         ...(queryOf(record.arguments ?? "") === "" || queryOf(record.arguments ?? "") === "{}" ? {} : { query: queryOf(record.arguments) }),
-        ...(rowsIn(result) === undefined ? {} : { rows: rowsIn(result) as number }),
+        ...(count === undefined ? {} : { rows: count }),
         ...(typeof record.class === "string" ? { class: record.class } : {}),
         ...(typeof record.thought === "string" && record.thought !== "" ? { thought: record.thought } : {}),
         ...(typeof record.reasoning === "string" && record.reasoning !== "" ? { reasoning: record.reasoning } : {}),

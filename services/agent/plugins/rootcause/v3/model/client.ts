@@ -55,7 +55,7 @@ export async function runTool(d: ClientDeps, req: TurnRequest, tool: string, inp
   const rec = await d.tools.call(tool, input, { allowedDomains: req.allowedDomains, allDomains: d.domains, timeoutMs: d.cfg.toolTimeoutMs, range: d.range, focusTime: req.focusTime, beforeMs: req.beforeMs, minCount: req.minCount });
   req.trace.write("query", { toolCallId: rec.toolCallId, tool, input });
   const text = rec.result.ok ? rec.result.data : rec.result.error;
-  const traceId = req.trace.write("tool-output", { toolCallId: rec.toolCallId, ok: rec.result.ok, output: text });
+  const traceId = req.trace.write("tool-output", { toolCallId: rec.toolCallId, ok: rec.result.ok, output: text, ...(rec.result.count === undefined ? {} : { count: rec.result.count }) });
   return { id: rec.toolCallId, tool, input, ok: rec.result.ok, traceId, text };
 }
 
@@ -298,7 +298,7 @@ export class KernelModelClient implements ModelClient {
           }
           const max = cfg.rawOutputMaxChars;
           const data = r.data ?? "";
-          return { ok: true, rows: [{ output: data.length > max ? `${data.slice(0, max)}\n…[cut at ${max} chars: aggregate or narrow the search]` : data }], rowCount: 1, capped: false, sourceSystem: t.name };
+          return { ok: true, rows: [{ output: data.length > max ? `${data.slice(0, max)}\n…[cut at ${max} chars: aggregate or narrow the search]` : data }], rowCount: 1, capped: false, sourceSystem: t.name, count: r.count ?? null };
         },
       },
       { maxRows: 1, timeoutMs: cfg.toolTimeoutMs + 60_000 },
@@ -382,7 +382,7 @@ export class KernelModelClient implements ModelClient {
       const text = mine?.output ?? call.result;
       this.d.tools.note(call.ref, input, mine?.ok ? mine.output : "", !neverRan(call));
       req.trace.write("query", { toolCallId: call.ref, tool: call.tool, input });
-      const traceId = req.trace.write("tool-output", { toolCallId: call.ref, ok: call.ok, output: text });
+      const traceId = req.trace.write("tool-output", { toolCallId: call.ref, ok: call.ok, output: text, ...(typeof call.count === "number" ? { count: call.count } : {}) });
       out.push({ id: call.ref, tool: call.tool, input, ok: call.ok, traceId, text });
     }
     return out;
