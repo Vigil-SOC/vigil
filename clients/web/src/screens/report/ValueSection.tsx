@@ -16,6 +16,9 @@ type TakenOff = {
   notChecked: string | null
 }
 type Cost = {
+  label: string
+  // Triage calls counted with the runs; null on a report stored before they were
+  triage: { calls: number; priced: number; unpriced: number; failed: number; unfound: number; unfoundRuns: number } | null
   definition: string
   floor: string
   alerts: number
@@ -64,7 +67,7 @@ const TIP = {
   calculation:
     'A share is of all alerts received. Under 20 it is k of n, and from 20 it is that count with a 95% range. Cost per alert is investigation spend over the alerts given a first verdict in the window.',
   limit:
-    'Nothing is typed in or projected. A person\'s dismissal is not counted as Vigil\'s. Triage spend is not recorded, so the cost is a floor. Alerts on restricted Cases are left out and counted. Speed is a ratio only between two closes of the same alert, from a Parallel Run.',
+    'Nothing is typed in or projected. A person\'s dismissal is not counted as Vigil\'s. Alerts on restricted Cases are left out and counted. Speed is a ratio only between two closes of the same alert, from a Parallel Run.',
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -110,6 +113,18 @@ function takenOffOf(value: unknown): TakenOff | null {
 function costOf(value: unknown): Cost | null {
   if (!isRecord(value)) return null
   return {
+    label: text(value.label) ?? 'Investigation spend per alert, a floor',
+    triage:
+      num(value.triage_calls) === null
+        ? null
+        : {
+            calls: num(value.triage_calls) ?? 0,
+            priced: num(value.priced_triage_calls) ?? 0,
+            unpriced: num(value.unpriced_triage_calls) ?? 0,
+            failed: num(value.uncosted_failed_triage_calls) ?? 0,
+            unfound: num(value.unfound_triage_calls) ?? 0,
+            unfoundRuns: num(value.unfound_runs) ?? 0,
+          },
     definition: text(value.definition) ?? '',
     floor: text(value.floor) ?? '',
     alerts: num(value.alerts) ?? 0,
@@ -269,26 +284,41 @@ function CostBlock({ body }: { body: Cost }) {
   const dollars = priced
     ? body.zero
       ? `priced at $0${body.local ? ' (local model)' : ''}`
-      : `${money(body.dollars! / Math.max(body.alerts, 1))} per alert on ${noun(body.pricedRuns, 'priced run', 'priced runs')}`
+      : `${money(body.dollars! / Math.max(body.alerts, 1))} per alert on ${noun(body.pricedRuns, 'priced run', 'priced runs')}${
+          body.triage ? ` and ${noun(body.triage.priced, 'priced triage call', 'priced triage calls')}` : ''
+        }`
     : 'unpriced'
   return (
     <>
-      <p className="d1-sub">Investigation spend per alert, a floor</p>
+      <p className="d1-sub">{body.label}</p>
       <p>
-        {noun(body.runs, 'investigation run', 'investigation runs')} in the window, {alerts} given a verdict.
+        {noun(body.runs, 'investigation run', 'investigation runs')}
+        {body.triage ? ` and ${noun(body.triage.calls, 'triage call', 'triage calls')}` : ''} in the window, {alerts} given a verdict.
       </p>
       {body.alerts === 0 && <p className="d1-quiet">No alert was given a verdict in the window, so there is no per-alert figure.</p>}
       {body.alerts > 0 && (
         <div className="d1-rows">
           <div className="d1-row">
             <p>
-              Per alert: {perAlert(body.runs, body.alerts)} runs, {perAlert(body.calls, body.alerts)} calls
-              {body.wallMs != null ? `, ${spanText(body.wallMs / body.alerts / 1000)} of run time` : ', run time not recorded'}.
+              Per alert: {perAlert(body.runs, body.alerts)} {body.triage ? 'investigation runs' : 'runs'}, {perAlert(body.calls, body.alerts)} calls
+              {body.wallMs != null ? `, ${spanText(body.wallMs / body.alerts / 1000)} of ${body.triage ? 'investigation run time' : 'run time'}` : ', run time not recorded'}.
               Measured.
             </p>
             <p>Money: {dollars}. Measured.</p>
             {body.unpricedRuns > 0 && (
               <p className="d1-facts">{noun(body.unpricedRuns, 'run', 'runs')} unpriced, so without a dollar figure.</p>
+            )}
+            {body.triage && body.triage.unpriced + body.triage.failed > 0 && (
+              <p className="d1-facts">
+                {noun(body.triage.unpriced, 'triage call', 'triage calls')} unpriced or with no reported usage,{' '}
+                {noun(body.triage.failed, 'failed or stopped triage call', 'failed or stopped triage calls')} with no cost: counted, without a dollar figure.
+              </p>
+            )}
+            {body.triage && body.triage.unfound + body.triage.unfoundRuns > 0 && (
+              <p className="d1-facts">
+                {noun(body.triage.unfound, 'triage call', 'triage calls')} and {noun(body.triage.unfoundRuns, 'investigation run', 'investigation runs')} on
+                alerts that can&apos;t be found, left out.
+              </p>
             )}
             {body.wallMs != null && body.wallUnrecorded > 0 && (
               <p className="d1-facts">{noun(body.wallUnrecorded, 'run', 'runs')} with no recorded run time.</p>
