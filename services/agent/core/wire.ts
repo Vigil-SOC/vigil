@@ -15,7 +15,7 @@ import {
   type Turn,
   type TurnRequest,
 } from "./provider.js";
-import type { Effort } from "./spec.js";
+import type { Effort, Profile } from "./spec.js";
 import { logger } from "./log.js";
 import { capture, traced, traceHeaders } from "./tracing.js";
 import { noVirtualKey, type VirtualKey } from "./vk.js";
@@ -221,23 +221,15 @@ function tally(): Tally {
   };
 }
 
-// Where a component's reasoning effort rides, per provider: OpenRouter's
-// `reasoning` object, Anthropic's `output_config`. Nothing for the rest, or when
-// unset, so the model keeps its own default. Mirrors core/llm/defaults.effort_kwargs.
-export function effortFields(provider_type: string, effort: Effort | undefined): object {
+// Where a component's reasoning effort rides, as the route's profile places it: OpenRouter's
+// `reasoning` object or Anthropic's `output_config`. Nothing when unplaced or unset, so the
+// model keeps its own default. Python reads the same placement (core/llm/router/router.py).
+function effortOf(profile: Profile | undefined, effort: Effort | undefined): object {
   if (effort === undefined) return {};
-  if (provider_type === "openrouter") return { reasoning: { effort } };
-  if (provider_type === "anthropic") return { output_config: { effort } };
+  const placement = profile?.["effort"]?.value;
+  if (placement === "reasoning") return { reasoning: { effort } };
+  if (placement === "output_config") return { output_config: { effort } };
   return {};
-}
-
-// Whether a model takes Anthropic's `cache_control` marker through the gateway: a Claude
-// behind the Anthropic-family providers, or OpenRouter's `anthropic/` ids. Vertex also
-// serves Gemini, so the model id decides, not the provider alone. Everyone else is sent
-// exactly what it always was.
-export function takesCacheMarker(provider_type: string, model: string): boolean {
-  if (provider_type === "openrouter") return model.startsWith("anthropic/");
-  return (provider_type === "anthropic" || provider_type === "vertex" || provider_type === "bedrock") && /claude/i.test(model);
 }
 
 // One breakpoint on the system message. Anthropic's cache key runs tools, system,
@@ -259,8 +251,9 @@ export function openAiSurface(
   wire_model: string = model,
   vk: VirtualKey = noVirtualKey,
   effort?: Effort,
+  profile?: Profile,
 ): Provider {
-  return new OpenAiSurface(client, model, limiter, provider_type, wire_model, vk, effort);
+  return new OpenAiSurface(client, model, limiter, provider_type, wire_model, vk, effort, profile);
 }
 
 // The one surface built. The gateway routes to either provider family behind a
@@ -280,6 +273,9 @@ class OpenAiSurface implements Provider {
     private readonly wire_model: string = model,
     private readonly vk: VirtualKey = noVirtualKey,
     private readonly effort?: Effort,
+    // The route's request shapes, resolved by the API. Absent (an older API) runs on the
+    // default, and the frames carry no profile: not recorded.
+    private readonly profile?: Profile,
   ) {}
 
   // What every call is sent with besides its messages. No temperature is set, so
@@ -288,7 +284,8 @@ class OpenAiSurface implements Provider {
     return {
       wire_model: this.wire_model,
       max_output_tokens: maxOutputTokens(),
-      ...effortFields(this.provider_type, this.effort),
+      ...effortOf(this.profile, this.effort),
+      ...(this.profile === undefined ? {} : { profile: this.profile }),
     };
   }
 
@@ -515,7 +512,7 @@ class OpenAiSurface implements Provider {
     // Before the limiter, not only inside the request: a call still queued behind
     // a rate limit is the cheapest one to give up on.
     signal?.throwIfAborted();
-    if (takesCacheMarker(this.provider_type, this.model)) body = { ...body, messages: cacheable(body.messages) };
+    if (this.profile?.["cache_marker"]?.value === true) body = { ...body, messages: cacheable(body.messages) };
     try {
       return await this.capped(body, signal, heard, mode);
     } catch (error) {
@@ -621,7 +618,7 @@ class OpenAiSurface implements Provider {
         // run, and a key changed in Settings has to reach the next call.
         const vk = await this.vk();
         const stream = await this.client.chat.completions.create(
-          { ...limit, ...body, ...effortFields(this.provider_type, this.effort), stream: true, stream_options: { include_usage: true } },
+          { ...limit, ...body, ...effortOf(this.profile, this.effort), stream: true, stream_options: { include_usage: true } },
           // traceparent from this chat span, so the gateway can join its record to it; {} untraced.
           { ...(signal ? { signal } : {}), headers: { ...traceHeaders(), ...(vk === null ? {} : { "x-bf-vk": vk }) } },
         );

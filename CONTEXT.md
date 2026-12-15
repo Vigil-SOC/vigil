@@ -908,7 +908,7 @@ _Avoid_: page, tab, view
 - **`platform` was absorbing LLM config.** `defaults.py` and `runtime_config.py`
   read as "central config" but their content is model/thinking/AI-ops settings.
   Resolved: they're **LLM-slice** files (#485), not `platform`. `defaults.py`
-  (`DEFAULT_MODEL`, `build_thinking_kwargs`) now lives at `core/llm/defaults.py`
+  (`DEFAULT_MODEL`, `EFFORT_LEVELS`) now lives at `core/llm/defaults.py`
   — moved with the worker slice (#508), which also killed the `core/llm/gateway`
   → `services.defaults` inversion. **Amended (R9):** `runtime_config.py` cannot
   "stay in `services/`" — `services/` now means deployables only (`api`, `daemon`,

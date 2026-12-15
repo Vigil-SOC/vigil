@@ -79,7 +79,7 @@ export function harnessFor<K extends Record<string, unknown>>(
     // a different account entirely. The same provider is handed to pricing: the
     // gateway bills nothing of its own, and a catalog left to guess from the
     // model's name priced a paid "llama" on a commercial host at $0.
-    provider: openAiSurface(client, spec.model, limiter, spec.provider ?? "bifrost", wireModel(spec), vk, spec.effort),
+    provider: openAiSurface(client, spec.model, limiter, spec.provider ?? "bifrost", wireModel(spec), vk, spec.effort, spec.profile),
     // Grants nobody here: every run is a plugin on the kernel, which registers the
     // deployment's tools itself and grants them by the plugin's needs.
     registry: registryOf(toolsFrom(spec.tools), {}),

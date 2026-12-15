@@ -6,8 +6,13 @@ provider claims it first, so the pair has to travel together.
 
 from __future__ import annotations
 
+import fnmatch
+import functools
 import logging
-from typing import TYPE_CHECKING, Dict, Optional, Set, Tuple
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
+
+import yaml
 
 if TYPE_CHECKING:
     from core.llm.router.router import ProviderSpec
@@ -210,3 +215,124 @@ def resolve_effort(component: str) -> Optional[str]:
     except Exception as exc:  # noqa: BLE001
         logger.warning("effort lookup failed for %s: %s", component, exc)
         return None
+
+
+# ---- route profiles (#6328) --------------------------------------------------
+# The request shapes a gateway route takes, from route_profiles.yaml (the
+# shipped layer) over the default. Read once per process; no database here.
+
+_PROFILE_FILE = Path(__file__).with_name("route_profiles.yaml")
+
+# Each kind's allowed values, the default first.
+PROFILE_KINDS: Dict[str, Tuple[Any, ...]] = {
+    "structured_answer": ("schema", "tool", "prompt"),
+    "forced_tool": ("tool_choice", "only_tool", "prompt"),
+    "answer_tools": ("tool_choice_none", "tools_offered"),
+    "output_cap": ("max_tokens", "max_completion_tokens"),
+    "effort": ("none", "reasoning", "output_config"),
+    "cache_marker": (False, True),
+    "thinking_flag": (False, True),
+}
+
+
+class RouteProfileError(ValueError):
+    """route_profiles.yaml does not follow the profile format."""
+
+
+def _specificity(pattern: str) -> Tuple[int, int]:
+    """One model beats any glob; a glob with more literal characters beats one
+    with fewer; ``*`` (every model) comes last."""
+    if not any(c in pattern for c in "*?["):
+        return (2, len(pattern))
+    return (1, sum(c not in "*?[]" for c in pattern))
+
+
+def _load_profiles(text: str, source: str) -> List[Dict[str, Any]]:
+    raw = yaml.safe_load(text) or []
+    if not isinstance(raw, list):
+        raise RouteProfileError(f"{source}: the top level must be a list of entries")
+    entries: List[Dict[str, Any]] = []
+    seen: Set[Tuple[str, str]] = set()
+    for i, entry in enumerate(raw):
+        where = f"{source}[{i}]"
+        if not isinstance(entry, dict) or set(entry) - {"provider", "model", "shapes"}:
+            raise RouteProfileError(f"{where}: an entry has provider, model and shapes")
+        provider, model, shapes = (
+            entry.get("provider"),
+            entry.get("model"),
+            entry.get("shapes"),
+        )
+        if not isinstance(provider, str) or not provider.strip():
+            raise RouteProfileError(f"{where}: provider must be a name")
+        if not isinstance(model, str) or not model.strip():
+            raise RouteProfileError(f"{where}: model must be a model id or pattern")
+        if not isinstance(shapes, dict) or not shapes:
+            raise RouteProfileError(f"{where}: shapes must declare at least one kind")
+        # Provider names match exactly, as Bifrost's do; models case-insensitively.
+        key = (provider.strip(), model.strip().lower())
+        if key in seen:
+            raise RouteProfileError(f"{where}: {provider}/{model} is declared twice")
+        seen.add(key)
+        declared: Dict[str, Dict[str, Any]] = {}
+        for kind, shape in shapes.items():
+            if kind not in PROFILE_KINDS:
+                raise RouteProfileError(f"{where}: unknown kind {kind!r}")
+            if not isinstance(shape, dict) or set(shape) != {"value", "claim"}:
+                raise RouteProfileError(
+                    f"{where}.{kind}: a shape has a value and a claim"
+                )
+            value, claim = shape["value"], shape["claim"]
+            # `type(...) is` so True never passes for a string kind's value.
+            if not any(
+                type(value) is type(v) and value == v for v in PROFILE_KINDS[kind]
+            ):
+                raise RouteProfileError(
+                    f"{where}.{kind}: {value!r} is not one of "
+                    f"{', '.join(map(str, PROFILE_KINDS[kind]))}"
+                )
+            if not isinstance(claim, str) or not claim.strip():
+                raise RouteProfileError(f"{where}.{kind}: the claim must say why")
+            declared[kind] = {"value": value, "claim": claim.strip()}
+        entries.append({"provider": key[0], "model": key[1], "shapes": declared})
+    # Patterns can overlap, so a provider whose entries declare both a thinking
+    # flag and an effort placement may land both on one route: refused whole.
+    for provider in {e["provider"] for e in entries}:
+        mine = [e["shapes"] for e in entries if e["provider"] == provider]
+        thinks = any(s.get("thinking_flag", {}).get("value") is True for s in mine)
+        places = any(s.get("effort", {}).get("value", "none") != "none" for s in mine)
+        if thinks and places:
+            raise RouteProfileError(
+                f"{source}: {provider} declares both the thinking flag and an effort "
+                "placement, which would send two contradicting reasoning fields"
+            )
+    # Most specific first, so the first match per kind wins.
+    entries.sort(key=lambda e: _specificity(e["model"]), reverse=True)
+    return entries
+
+
+@functools.lru_cache(maxsize=1)
+def _shipped_profiles() -> Tuple[Dict[str, Any], ...]:
+    path = _PROFILE_FILE
+    return tuple(_load_profiles(path.read_text(encoding="utf-8"), path.name))
+
+
+def route_profile(provider_type: Optional[str], model: Optional[str]) -> Dict[str, Any]:
+    """The effective profile for the route ``<provider_type>/<model>``: every kind,
+    each saying its value and the layer it came from (shipped or default)."""
+    provider = (provider_type or "").strip()
+    name = (model or "").strip().lower()
+    profile: Dict[str, Any] = {
+        kind: {"value": values[0], "layer": "default"}
+        for kind, values in PROFILE_KINDS.items()
+    }
+    taken: Set[str] = set()
+    for entry in _shipped_profiles():
+        if entry["provider"] != provider or not fnmatch.fnmatchcase(
+            name, entry["model"]
+        ):
+            continue
+        for kind, shape in entry["shapes"].items():
+            if kind not in taken:
+                taken.add(kind)
+                profile[kind] = {**shape, "layer": "shipped"}
+    return profile
