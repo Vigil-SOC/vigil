@@ -11,6 +11,7 @@ import { httpAnswers, journalAnswers, noAnswers, type Answers } from "./core/ans
 import { httpAnnounce, noAnnounce, type Announce } from "./core/checkpoints.js";
 import { harnessFor, internalToken, type HarnessFactory } from "./harness.js";
 import { poolConfig, redisConfig } from "./core/db.js";
+import { setStepDownStore } from "./core/wire.js";
 import { bindHost, healthPort, healthServer } from "./core/health.js";
 import { GatewayExhausted } from "./core/limiter.js";
 import { claimsOf, LIFE_MARGIN_MS, OUTLIVED, REFUSED, RunRefused } from "./core/principal.js";
@@ -828,6 +829,7 @@ export interface Running {
 // queue, the ledger and the leases real, which is what the seam is made of.
 export function startWorker(build: HarnessFactory = harnessFor): Running {
   const pool = new pg.Pool(poolConfig());
+  setStepDownStore(pool, workerName());
   const ledger = new LedgerRepository(pool);
   const leases = new LeaseRepository(pool);
   const connection = redisConfig();
