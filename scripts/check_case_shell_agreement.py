@@ -110,6 +110,9 @@ def main() -> int:
     os.environ["SHELL_URL"] = f"http://127.0.0.1:{server.server_port}"
     os.environ.pop("SHELL_SOCKET", None)
     os.environ.pop("SHELL_TOKEN", None)
+    # Importing the tool loads auth, which fails closed without the key ring's secret;
+    # a throwaway one keeps it from reaching the secret store or a real key.
+    os.environ.setdefault("JWT_SECRET_KEY", "case-shell-agreement-check-not-a-secret")
     try:
         from core.auth.tool_principal import current_claims
 
