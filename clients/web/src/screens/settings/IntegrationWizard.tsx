@@ -163,7 +163,7 @@ export default function IntegrationWizard({
     }
     // a secret-backed text field (splunk-mcp's URL) comes back redacted like a password
     return (
-      <Field key={f.name} label={f.label} hint={f.helpText}>
+      <Field key={f.name} label={f.label} hint={f.helpText} error={fieldValueError(f, value)}>
         <TextInput value={String(value)} placeholder={secretsSet[f.name] ? 'saved — leave blank to keep' : f.placeholder} onChange={(e) => set(f.name, e.target.value)} />
       </Field>
     )

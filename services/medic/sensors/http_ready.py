@@ -26,8 +26,6 @@ Medic couldn't make the read: `outcome: error` (these back off after 3):
 
 from __future__ import annotations
 
-import socket
-import ssl
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -35,6 +33,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from services.medic.sensors._http import connect_error
 from services.medic.sensors.base import ReadError, Reading, SensorContext, Value
 
 _RESULTS = {200: "ready", 503: "not_ready"}
@@ -108,15 +107,6 @@ def ready_reading(
     return Reading(signal, service, values=values, instance=instance)
 
 
-def _cause(exc: BaseException, kind: type[BaseException]) -> bool:
-    seen: BaseException | None = exc
-    while seen is not None:
-        if isinstance(seen, kind):
-            return True
-        seen = seen.__cause__ or seen.__context__
-    return False
-
-
 def failure(exc: httpx.HTTPError) -> str | ReadError:
     """A failed GET: the result it says (the target is down) or the read error.
 
@@ -126,13 +116,8 @@ def failure(exc: httpx.HTTPError) -> str | ReadError:
     if isinstance(exc, httpx.ReadTimeout | httpx.WriteTimeout | httpx.PoolTimeout):
         return "timeout"
     if isinstance(exc, httpx.ConnectError):
-        if _cause(exc, ConnectionRefusedError):
-            return "refused"
-        if _cause(exc, socket.gaierror):
-            return ReadError("dns")
-        if _cause(exc, ssl.SSLError):
-            return ReadError("tls")
-        return ReadError("other", detail=type(exc).__name__)
+        error = connect_error(exc)
+        return "refused" if error.cls == "refused" else error
     if isinstance(exc, httpx.RemoteProtocolError | httpx.ReadError):
         return "no_response"
     # Type only: the message can quote a response body.

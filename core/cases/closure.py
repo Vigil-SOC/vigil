@@ -86,12 +86,14 @@ CLOSURE_OUTCOMES: Mapping[ClosureCategory, VerdictOutcome] = {
 # ``close_channel`` values. Trust is derived; the client cannot send either.
 CHANNEL_COOKIE = "cookie"
 CHANNEL_AGENT = "agent"
+# A Jira resolution the operator mapped: a person's close made outside Vigil (#6223).
+CHANNEL_JIRA = "jira"
 # The channels that read as a person; the SQL filters match this same set.
-PERSON_CHANNELS = (CHANNEL_COOKIE,)
+PERSON_CHANNELS = (CHANNEL_COOKIE, CHANNEL_JIRA)
 
 
 def trust_word(channel: str | None) -> str:
-    """``analyst`` only when the close was a person's console cookie."""
+    """``analyst`` for a person's console cookie or a mapped Jira resolution."""
     if channel in PERSON_CHANNELS:
         return ClosedByKind.ANALYST.value
     return ClosedByKind.AGENT.value
@@ -118,6 +120,7 @@ def closure_says_real(category: str | None) -> bool | None:
 __all__: Sequence[str] = (
     "CHANNEL_AGENT",
     "CHANNEL_COOKIE",
+    "CHANNEL_JIRA",
     "CLOSURE_OUTCOMES",
     "ClosedByKind",
     "ClosureCategory",

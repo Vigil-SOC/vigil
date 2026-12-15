@@ -1,4 +1,3 @@
-/* Technique isn't in the range payload, so `tech` is left blank. */
 import { useCallback, useEffect, useState } from 'react'
 import { timelineApi } from '../../services/api'
 import type { TimelineEvent, TimelineKind } from './attackData'
@@ -9,7 +8,7 @@ interface RangeEvent {
   start?: string
   type?: string
   severity?: string
-  metadata?: { finding_id?: string }
+  metadata?: { finding_id?: string; technique?: string | null }
 }
 
 const sevOf = (s?: string): TimelineEvent['sev'] => {
@@ -49,7 +48,7 @@ export function useTimeline(start?: string, end?: string, enabled = true) {
           .map((ev) => ({
             id: ev.metadata?.finding_id || ev.id,
             sev: sevOf(ev.severity),
-            tech: '',
+            tech: ev.metadata?.technique ?? '',
             t: ev.start ? Date.parse(ev.start) : NaN,
             kind: kindOf(ev.type),
           }))
