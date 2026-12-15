@@ -17,7 +17,7 @@ import time
 import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any, Callable, Dict, List, NamedTuple, Optional
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 import httpx
 from sqlalchemy import func, select
@@ -104,6 +104,7 @@ from core.storage.connection import get_db_manager
 from core.storage.models import (
     FINISHED_INVESTIGATION_STATUSES,
     IN_FLIGHT_INVESTIGATION_STATUSES,
+    LIVE_INVESTIGATION_STATUSES,
     IntakeTrigger,
     Investigation,
 )
@@ -190,6 +191,24 @@ def _count_investigations_in_flight() -> int:
 # stop new alerts being looked at. An answer resumes the run whatever this count
 # says: a step a person approved does not queue behind unrelated alerts.
 RUNNING_INVESTIGATION_STATUSES = ("executing",)
+ASSIGNED_INVESTIGATION_STATUSES = ("assigned",)
+# What the supervision loop reconciles: every live row but one not yet claimed.
+SUPERVISED_INVESTIGATION_STATUSES = tuple(
+    s for s in LIVE_INVESTIGATION_STATUSES if s != "assigned"
+)
+# What a completion may claim: a live row, or one a pre-#2324 daemon left behind.
+COMPLETABLE_INVESTIGATION_STATUSES = LIVE_INVESTIGATION_STATUSES + ("review_submitted",)
+
+
+class StatusWrite(NamedTuple):
+    """How a status write ended: landed, refused (the row moved on) or not_read."""
+
+    outcome: str
+    was: Optional[str] = None  # the status the row held, when it was read
+
+    @property
+    def landed(self) -> bool:
+        return self.outcome == "landed"
 
 
 def _count_investigations_running() -> int:
@@ -2562,7 +2581,11 @@ class Orchestrator:
             if not self._enabled or self._running(cap) >= cap:
                 return
 
-            self._update_investigation_status(inv_id, "assigned")
+            # Killed since the read: nothing to queue.
+            if not self._update_investigation_status(
+                inv_id, "assigned", ASSIGNED_INVESTIGATION_STATUSES
+            ).landed:
+                continue
             await self._enqueue_investigation(inv)
 
     # -------------------------------------------------------------------------
@@ -2695,7 +2718,10 @@ class Orchestrator:
                         # The budget seam refuses the next call at the same
                         # ceiling; this is the record catching up, not the kill.
                         self._update_investigation_status(
-                            inv_id, "failed", "Cost budget exceeded"
+                            inv_id,
+                            "failed",
+                            RUNNING_INVESTIGATION_STATUSES,
+                            "Cost budget exceeded",
                         )
 
             except asyncio.CancelledError:
@@ -2714,7 +2740,10 @@ class Orchestrator:
     def _fail_lost_investigation(self, inv_id: str) -> None:
         try:
             self._update_investigation_status(
-                inv_id, "failed", "Could not enqueue: the start job is no longer queued"
+                inv_id,
+                "failed",
+                LIVE_INVESTIGATION_STATUSES,
+                "Could not enqueue: the start job is no longer queued",
             )
         except Exception:  # noqa: BLE001 - the run is ended either way
             logger.exception("could not fail investigation %s", inv_id)
@@ -2752,6 +2781,7 @@ class Orchestrator:
                     self._update_investigation_status(
                         inv_id,
                         "failed",
+                        LIVE_INVESTIGATION_STATUSES,
                         "Orchestrator stopped while the run was in flight",
                     )
 
@@ -2858,7 +2888,16 @@ class Orchestrator:
             logger.warning("could not read the sign-in of %s", inv_id)
             refused = False
         if refused:
-            self._update_investigation_status(inv_id, "failed", sign_ins.STOP_REASON)
+            self._update_investigation_status(
+                inv_id, "failed", ASSIGNED_INVESTIGATION_STATUSES, sign_ins.STOP_REASON
+            )
+            return
+        # Claimed before anything is queued: a stop issued after queueing cannot
+        # reach a run this new. A Kill before the claim keeps its reason, and a
+        # claim that could not be read queues nothing; the next pickup tries again.
+        if not self._update_investigation_status(
+            inv_id, "executing", ASSIGNED_INVESTIGATION_STATUSES, started=True
+        ).landed:
             return
         try:
             run_kind = self._declared_run_kind(inv_record["workflow_id"])
@@ -2937,11 +2976,13 @@ class Orchestrator:
 
                 note_terminal(run_id, "failed", "")
             self._update_investigation_status(
-                inv_id, "failed", f"Could not enqueue: {exc}"
+                inv_id,
+                "failed",
+                RUNNING_INVESTIGATION_STATUSES,
+                f"Could not enqueue: {exc}",
             )
             return
 
-        self._update_investigation_status(inv_id, "executing", started=True)
         logger.info("enqueued investigation %s as run %s", inv_id, run_id)
 
         # After the real run is queued and its row says so: a shadow that fails
@@ -3085,22 +3126,32 @@ class Orchestrator:
         activity = self._record_progress(inv_id, projection)
         checkpoint = projection.get("open_checkpoint")
         if checkpoint:
-            self._raise_run_approval(inv_id, checkpoint)
-            self._update_investigation_status(inv_id, "waiting_approval")
+            # Only for a row that still takes it: never for a killed or finished run.
+            if self._update_investigation_status(
+                inv_id, "waiting_approval", SUPERVISED_INVESTIGATION_STATUSES
+            ).landed:
+                self._raise_run_approval(inv_id, checkpoint)
             return
 
         # A hunt parked without a checkpoint (out of turns or budget) waits on a
         # person: paused, holding no slot, and announced once per park.
         if _parked_on_a_person(projection):
             reason = projection.get("reason") or "Parked"
-            was = self._update_investigation_status(inv_id, "paused", activity=reason)
-            if was is not None and was != "paused":
+            write = self._update_investigation_status(
+                inv_id, "paused", SUPERVISED_INVESTIGATION_STATUSES, activity=reason
+            )
+            if write.landed and write.was != "paused":
                 await self._notify_parked(inv_id, reason)
             return
 
         if projection.get("status") != "terminal":
             # Passed through so the refresh does not wipe what progress just wrote.
-            self._update_investigation_status(inv_id, "executing", activity=activity)
+            self._update_investigation_status(
+                inv_id,
+                "executing",
+                SUPERVISED_INVESTIGATION_STATUSES,
+                activity=activity,
+            )
             return
 
         outcome = projection.get("outcome")
@@ -3108,7 +3159,12 @@ class Orchestrator:
         if outcome == "completed":
             await self._complete_investigation(inv_id, reason)
         else:
-            self._update_investigation_status(inv_id, "failed", reason or str(outcome))
+            self._update_investigation_status(
+                inv_id,
+                "failed",
+                SUPERVISED_INVESTIGATION_STATUSES,
+                reason or str(outcome),
+            )
 
     # A run that ended before its ledger opened (a refused spec, a missing workflow)
     # has no projection, only its finalised workflow_runs row (#5669). A row still
@@ -3125,7 +3181,9 @@ class Orchestrator:
         if status == "completed":
             await self._complete_investigation(inv_id, reason or None)
         else:
-            self._update_investigation_status(inv_id, "failed", reason or status)
+            self._update_investigation_status(
+                inv_id, "failed", SUPERVISED_INVESTIGATION_STATUSES, reason or status
+            )
 
     async def _notify_parked(self, inv_id: str, reason: str) -> None:
         title = f"Run paused: {inv_id}"
@@ -3153,6 +3211,7 @@ class Orchestrator:
                 inv = (
                     session.query(Investigation)
                     .filter_by(investigation_id=inv_id)
+                    .with_for_update()
                     .first()
                 )
                 if inv is None:
@@ -3163,7 +3222,8 @@ class Orchestrator:
                 inv.iteration_count = (
                     projection.get("iteration", 0) if counted is None else counted
                 )
-                if not (
+                # What a run spent is true on any row; "now doing" only on a live one.
+                if inv.status in LIVE_INVESTIGATION_STATUSES and not (
                     _parked_on_a_person(projection) or projection.get("open_checkpoint")
                 ):
                     inv.last_activity_at = utcnow()
@@ -3508,7 +3568,9 @@ class Orchestrator:
         That outcome is the review (#1085); there is no second one. The status
         is claimed first so a later reconcile of the same run does nothing.
         """
-        if not self._claim_completion(inv_id, notes):
+        if not self._claim_completion(
+            inv_id, notes, COMPLETABLE_INVESTIGATION_STATUSES
+        ):
             return
 
         state = self.workdir.read_state(inv_id)
@@ -3882,7 +3944,9 @@ class Orchestrator:
             self._stale_threshold(),
         )
         # Ended by someone else since the row was read: not ours to stop.
-        if self._update_investigation_status(inv_id, "failed", reason) != "executing":
+        if not self._update_investigation_status(
+            inv_id, "failed", RUNNING_INVESTIGATION_STATUSES, reason
+        ).landed:
             return
         from core.workflows.run_cancel import stop_run
 
@@ -3907,16 +3971,20 @@ class Orchestrator:
             inv_id, f"Agent stuck: {inv_id}", f"Agent {detail}, terminated."
         )
 
-    # Returns the status the row had, or None when it was not read. Activity is
-    # the park reason a paused row shows; any other status clears it.
+    # Writes only if the row still holds one of `replaces`, checked under the row
+    # lock, so a decision made on a stale read never undoes a Kill or a finish.
+    # Returns what happened: landed (and the status it replaced), refused (the row
+    # moved on, nothing changed) or not read (no row, or the database failed).
+    # Activity is the park reason a paused row shows; any other status clears it.
     def _update_investigation_status(
         self,
         inv_id: str,
         status: str,
+        replaces: Tuple[str, ...],
         notes: Optional[str] = None,
         activity: Optional[str] = None,
         started: bool = False,
-    ) -> Optional[str]:
+    ) -> StatusWrite:
         try:
             from core.storage.connection import get_db_manager
             from core.storage.models import Investigation
@@ -3930,8 +3998,11 @@ class Orchestrator:
                     .first()
                 )
                 if inv is None:
-                    return None
+                    logger.error("Failed to update %s: row not found", inv_id)
+                    return StatusWrite("not_read")
                 was = inv.status
+                if was not in replaces:
+                    return StatusWrite("refused", was)
                 inv.status = status
                 inv.current_activity = activity
                 if notes:
@@ -3957,16 +4028,21 @@ class Orchestrator:
                 cost = inv.cost_usd or 0.0
         except Exception as e:
             logger.error(f"Failed to update investigation status: {e}")
-            return None
+            return StatusWrite("not_read")
         if newly_failed:
             self.stats["investigations_failed"] += 1
             self.stats["total_cost_usd"] += cost
             if _inv_failed is not None:
                 _inv_failed.add(1)
-        return was
+        return StatusWrite("landed", was)
 
-    def _claim_completion(self, inv_id: str, notes: Optional[str]) -> bool:
-        """Move a row to ``completed`` in one locked step; False if already there."""
+    def _claim_completion(
+        self, inv_id: str, notes: Optional[str], replaces: Tuple[str, ...]
+    ) -> bool:
+        """Move a row from `replaces` to ``completed`` in one locked step.
+
+        False if it held another status (finished or killed) or was not read.
+        """
         try:
             from core.storage.connection import get_db_manager
             from core.storage.models import Investigation
@@ -3978,7 +4054,7 @@ class Orchestrator:
                     .with_for_update()
                     .first()
                 )
-                if inv is None or inv.status == "completed":
+                if inv is None or inv.status not in replaces:
                     return False
                 inv.status = "completed"
                 inv.current_activity = None

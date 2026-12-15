@@ -59,6 +59,11 @@ jobs:
       - name: Run one-loop gate
         run: python scripts/check_one_loop.py
 
+      # A daemon status write names the statuses it may replace (#6260): a write
+      # decided on a stale read must not undo a person's Kill.
+      - name: Run status-write gate
+        run: python scripts/check_status_writes.py
+
       # The Claude Code client declares its `vigil` MCP server in plugin.json.
       # Gates, because a plugin without the entry still installs and validates.
       - name: Run Claude Code client gate
