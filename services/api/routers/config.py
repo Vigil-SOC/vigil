@@ -73,6 +73,11 @@ from core.integrations.integration_secrets import (
     split_secrets,
     unstorable_secret_fields,
 )
+from core.integrations.jira.descriptor import JIRA
+from core.integrations.jira.resolution_map import FIELD as RESOLUTION_MAP
+from core.integrations.jira.resolution_map import (
+    field_refusal as resolution_map_refusal,
+)
 from core.integrations.metrics_endpoint import client as metrics_client
 from core.integrations.metrics_endpoint.descriptor import METRICS_ENDPOINT
 from core.integrations.readiness import evaluate, sources_settled
@@ -1546,6 +1551,13 @@ def set_integrations_config(
                     raise HTTPException(
                         status_code=400, detail=f"HTTP Push: {field} {why}."
                     )
+        if JIRA.id in (integration_id, base_of(integration_id)):
+            if why := resolution_map_refusal(
+                RESOLUTION_MAP, (raw_config or {}).get(RESOLUTION_MAP)
+            ):
+                raise HTTPException(
+                    status_code=400, detail=f"Jira: {RESOLUTION_MAP} {why}."
+                )
         missing = credentials_to_resupply(
             integration_id, stored.get("config") or {}, raw_config or {}
         )

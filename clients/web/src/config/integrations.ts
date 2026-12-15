@@ -19,6 +19,27 @@ import slackLogo from '../assets/vendors/slack.svg'
 import splunkLogo from '../assets/vendors/splunk.svg'
 import virustotalLogo from '../assets/vendors/virustotal.svg'
 
+// core/cases/closure.py ClosureCategory, less "unspecified" (not a determination).
+const JIRA_CATEGORIES = ['resolved', 'false_positive', 'duplicate', 'unable_to_resolve']
+
+/** The server's resolution_map rule (core/integrations/jira/resolution_map.py), shown before saving. */
+function jiraResolutionMapRefusal(value: string): string | null {
+  const seen = new Set<string>()
+  for (const raw of value.split(';').map((p) => p.trim()).filter(Boolean)) {
+    const at = raw.indexOf('=')
+    const name = at < 0 ? '' : raw.slice(0, at).trim()
+    if (!name) return `“${raw}” is not Name=category.`
+    const category = raw.slice(at + 1).trim()
+    if (!JIRA_CATEGORIES.includes(category)) {
+      return `“${raw}” names “${category}”; a resolution maps to one of ${JIRA_CATEGORIES.join(', ')}.`
+    }
+    const key = name.toLowerCase()
+    if (seen.has(key)) return `The resolution “${name}” is named twice.`
+    seen.add(key)
+  }
+  return null
+}
+
 const INTEGRATIONS: IntegrationMetadata[] = [
   {
     id: 'github',
@@ -1572,6 +1593,15 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         required: false,
         placeholder: 'SEC',
         helpText: 'Optional: Default project for creating issues',
+      },
+      {
+        name: 'resolution_map',
+        label: 'Resolution Map',
+        type: 'text',
+        required: false,
+        placeholder: "Won't Do=false_positive; Done=resolved",
+        helpText: `Which resolutions of an exported issue close its case as a person's determination: Name=category pairs separated by ";". Categories: ${JIRA_CATEGORIES.join(', ')}. An unmapped resolution goes on the case trail only. Empty: nothing closes a case.`,
+        refusal: jiraResolutionMapRefusal,
       },
     ],
     docs_url: 'https://developer.atlassian.com/cloud/jira/platform/rest/v3/intro/',

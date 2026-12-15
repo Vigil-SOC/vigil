@@ -24,6 +24,8 @@ DETECTION_GAPS_INTERVAL = 86400
 SITE_REFRESH_INTERVAL = 86400
 # Often enough that a comparison stops within a minute of its window's end.
 SCHEDULED_COMPARISON_INTERVAL = 60
+# Jira read-back (#6223): fixed, never faster than once a minute.
+JIRA_READBACK_INTERVAL = 120
 
 
 def _sandbox_poll_enabled() -> bool:
@@ -202,6 +204,15 @@ class TaskScheduler:
                 name="detection_rules_sync",
                 func=self._run_detection_rules_sync,
                 interval=DETECTION_RULES_SYNC_INTERVAL,
+            )
+        )
+
+        # Fixed, no setting (#6223): each tick returns at once with Jira unset.
+        self._tasks.append(
+            ScheduledTask(
+                name="jira_readback",
+                func=self._run_jira_readback,
+                interval=JIRA_READBACK_INTERVAL,
             )
         )
 
@@ -502,6 +513,14 @@ class TaskScheduler:
 
         if await asyncio.to_thread(record_daily):
             logger.info("Recorded today's count of people without MFA")
+
+    async def _run_jira_readback(self):
+        """Read back the Jira issues exported cases have (#6223)."""
+        from core.cases.jira_readback import poll
+
+        read = await asyncio.to_thread(poll)
+        if read:
+            logger.info("Read back %d Jira issue(s)", read)
 
     async def _run_breached_list(self):
         """Record, once per stale period, that the breached-password list is over 90 days old."""

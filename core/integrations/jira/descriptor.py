@@ -16,6 +16,8 @@ JIRA = register_descriptor(
             IntegrationField("username"),
             IntegrationField("api_token", secret=True),
             IntegrationField("project_key"),
+            # "Name=category; ..." (resolution_map.py); refused at save if wrong.
+            IntegrationField("resolution_map"),
         ),
     )
 )

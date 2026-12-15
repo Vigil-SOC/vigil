@@ -10,7 +10,7 @@ from typing import Any, Iterator, Optional
 from sqlalchemy.orm import Session
 
 from core.audit import trail
-from core.cases.closure import CHANNEL_AGENT, CHANNEL_COOKIE
+from core.cases.closure import CHANNEL_AGENT, CHANNEL_COOKIE, closed_by_person
 from core.integrations.mcp.surface import current_caller
 from core.storage.connection import get_db_session
 from core.time import utcnow
@@ -24,6 +24,11 @@ CLOSE_ACTION = "case.close"
 _http: ContextVar[Optional["HttpActor"]] = ContextVar("vigil_http_actor", default=None)
 _credential: ContextVar[Optional[str]] = ContextVar(
     "vigil_close_credential", default=None
+)
+# A channel Vigil's own code binds for a close it makes on a person's behalf
+# outside Vigil (the Jira poll). Never a request's or a tool's argument.
+_bound_channel: ContextVar[Optional[str]] = ContextVar(
+    "vigil_close_channel", default=None
 )
 
 
@@ -80,13 +85,27 @@ def current_credential_id() -> Optional[str]:
     return _credential.get()
 
 
+@contextmanager
+def bound_close_channel(channel: str) -> Iterator[None]:
+    """Close as ``channel`` inside this block; the Jira poll binds ``jira``."""
+    token = _bound_channel.set(channel)
+    try:
+        yield
+    finally:
+        _bound_channel.reset(token)
+
+
 def close_channel() -> str:
     """``cookie`` only when the access cookie authenticated a person.
 
     A bearer token, a credential, a verified tool principal, an unset caller,
     and the dev-mode bypass are ``agent``. The cookie wins when a bearer is
     also present, because that is the door ``get_current_user`` already took.
+    A channel bound by ``bound_close_channel`` wins over all of them.
     """
+    bound = _bound_channel.get()
+    if bound is not None:
+        return bound
     actor = _http.get()
     if actor is not None and actor.via == "cookie" and actor.person:
         return CHANNEL_COOKIE
@@ -274,7 +293,7 @@ def record_close(
     ``sampled`` is whether the row is in the dismissal sample.
     ``evidence_opened`` is the flag stored on this close, null included.
     ``closed_as`` is ``model`` when the close passed the autonomy check
-    (``by_model``), ``person`` for a console close, else ``api``.
+    (``by_model``), ``person`` for a console or mapped Jira close, else ``api``.
     ``step_score`` is an investigation dismissal's quoted score (#5275).
     """
     if not _trail_ready(session):
@@ -287,7 +306,7 @@ def record_close(
             CLOSED_AS_MODEL
             if by_model
             else (
-                CLOSED_AS_PERSON if close_channel() == CHANNEL_COOKIE else CLOSED_AS_API
+                CLOSED_AS_PERSON if closed_by_person(close_channel()) else CLOSED_AS_API
             )
         ),
         "sampled": sampled,

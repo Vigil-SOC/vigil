@@ -13397,6 +13397,8 @@ export interface components {
             mentions?: string[];
             /** Parent Comment Id */
             parent_comment_id?: number | null;
+            /** Source */
+            source?: string | null;
             /** Updated At */
             updated_at?: string | null;
         };

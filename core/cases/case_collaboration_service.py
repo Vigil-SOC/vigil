@@ -138,6 +138,7 @@ class CaseCollaborationService:
         parent_comment_id: Optional[int] = None,
         session: Optional[Session] = None,
         notice_ids: Optional[List[int]] = None,
+        source: Optional[str] = None,
     ) -> Optional[CaseComment]:
         """
         Add a comment to a case.
@@ -150,6 +151,9 @@ class CaseCollaborationService:
             session: Database session (optional)
             notice_ids: With a joined session, receives the ids of the notices
                 written, for the caller to ``send_notices`` once it commits
+            source: Where a comment not written in Vigil came from (``jira``).
+                Its author is that system's name for the person, so the trail
+                names it ``<source>:<author>`` and never resolves it to an account.
 
         Returns:
             Created CaseComment or None
@@ -174,20 +178,23 @@ class CaseCollaborationService:
                     mentions=mentions,
                     is_edited=False,
                     is_deleted=False,
+                    source=source,
                 )
 
                 session.add(comment)
 
-                sent = self._notify_comment(session, case, author, content, mentions)
+                # From outside Vigil, the author is never taken for an account.
+                actor = f"{source}:{author}" if source else author
+                sent = self._notify_comment(session, case, actor, content, mentions)
 
                 # No CaseAuditLog today. The trail row, when there is one,
                 # commits with the comment or not at all.
                 case_trail.append_or_legacy(
                     session,
                     action=case_trail.COMMENT,
-                    signed_in=author,
+                    signed_in=actor,
                     case_id=case_id,
-                    ids=lambda: {"comment_id": comment.comment_id},
+                    ids=lambda: {"comment_id": comment.comment_id, "source": source},
                 )
 
                 logger.info(f"Added comment to case {case_id} by {author}")

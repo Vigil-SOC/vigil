@@ -13,6 +13,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -153,6 +154,37 @@ class CaseSLA(Base):
     )
 
 
+class CaseExternalLink(Base):
+    """Where a case is outside Vigil: a Jira issue key, polled until resolved (#6223)."""
+
+    __tablename__ = "case_external_links"
+
+    link_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    case_id: Mapped[str] = mapped_column(
+        String(50), ForeignKey("cases.case_id", ondelete="CASCADE"), nullable=False
+    )
+    system: Mapped[str] = mapped_column(Text, nullable=False)
+    external_ref: Mapped[str] = mapped_column(Text, nullable=False)
+    # What the poll has already read, as the poller writes it.
+    cursor: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=utcnow, server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+        default=utcnow,
+        onupdate=utcnow,
+        server_default=text("now()"),
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "case_id", "system", "external_ref", name="uq_case_external_links"
+        ),
+    )
+
+
 class CaseComment(Base):
     """
     Case Comment - Discussion threads for cases.
@@ -192,6 +224,8 @@ class CaseComment(Base):
     # Metadata
     is_edited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Null for a comment written in Vigil; else where it came from ("jira").
+    source: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(
