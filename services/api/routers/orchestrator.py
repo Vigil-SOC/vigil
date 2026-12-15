@@ -505,46 +505,28 @@ def wake_investigation(
 @router.post("/investigations/{investigation_id}/kill", dependencies=_KILL)
 def kill_investigation(investigation_id: str):
     """Fail one live investigation; a finished or unknown one is left as it is."""
-    from core.storage.connection import get_db_manager
-    from core.storage.models import Investigation
+    from core.workflows.run_status import write_investigation_status
 
     _require_readable(investigation_id)
     orch = _get_orchestrator()
     if not orch:
         raise HTTPException(status_code=404, detail="Orchestrator not available")
 
-    with get_db_manager().session_scope() as session:
-        killed = (
-            session.query(Investigation)
-            .filter(
-                Investigation.investigation_id == investigation_id,
-                Investigation.status.in_(LIVE_INVESTIGATION_STATUSES),
-            )
-            .update(
-                {
-                    "status": "failed",
-                    "current_activity": None,
-                    "master_review_notes": "Manually killed by user",
-                    "completed_at": utcnow(),
-                },
-                synchronize_session=False,
-            )
-        )
-        status = (
-            None
-            if killed
-            else session.query(Investigation.status)
-            .filter_by(investigation_id=investigation_id)
-            .scalar()
-        )
-
-    if not killed:
-        if status is None:
+    # Live set as `replaces`: a finished row is refused, so a repeat kill reports none.
+    write = write_investigation_status(
+        investigation_id,
+        "failed",
+        LIVE_INVESTIGATION_STATUSES,
+        notes="Manually killed by user",
+        record_error=False,
+    )
+    if not write.landed:
+        if write.outcome == "not_read":
             raise HTTPException(
                 status_code=404, detail=f"Investigation not found: {investigation_id}"
             )
         raise HTTPException(
-            status_code=409, detail=f"Cannot kill investigation in status '{status}'"
+            status_code=409, detail=f"Cannot kill investigation in status '{write.was}'"
         )
 
     # The run belongs to the agent worker, so this marks the record and the

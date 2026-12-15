@@ -51,7 +51,7 @@ from core.storage.models import (
     WorkflowRunPhase,
     case_findings,
 )
-from core.workflows.run_status import RUN_CASE_STATE
+from core.workflows.run_status import RUN_CASE_STATE, write_investigation_status
 
 logger = logging.getLogger(__name__)
 
@@ -600,12 +600,22 @@ def kill_live_case_investigations(
     )
     if case_ids is not None:
         query = query.filter(Investigation.case_id.in_(case_ids))
-    live = query.all()
-    for inv in live:
-        inv.status = "failed"
-        inv.master_review_notes = RESET_KILL_REASON
+    killed: List[Investigation] = []
+    for inv in query.all():
+        # In the caller's transaction (a purge deletes the cases in it). A row
+        # that finished since the read is refused, and is not counted as killed.
+        write = write_investigation_status(
+            inv.investigation_id,
+            "failed",
+            LIVE_INVESTIGATION_STATUSES,
+            notes=RESET_KILL_REASON,
+            record_error=False,
+            session=session,
+        )
+        if write.landed:
+            killed.append(inv)
     session.flush()
-    return live
+    return killed
 
 
 def _clear_replayed_cases(session: Session, ids: set[str]) -> None:
