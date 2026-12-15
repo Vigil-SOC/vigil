@@ -107,6 +107,10 @@ export interface HarnessCheck {
 
 const HUNT_KINDS: readonly string[] = ["hunt", "adjudicate"];
 
+// The statuses a gateway answers a shape it will not take with: the harness steps down a rung on them.
+const REFUSAL_STATUSES: readonly number[] = [400, 404, 422, 501];
+const MESSAGE_CUT = 200;
+
 // The brief's checks, read off the run's own frame events: each frame's tail by its hash,
 // the spend events between them for what the pool had recorded when the call was made.
 // Frames of the kernel's own loop that offer tools: a step without tool turns is told nothing,
@@ -122,6 +126,7 @@ export function harnessChecks(events: readonly { kind: string; payload: unknown 
   const unbounded: string[] = [];
   const unrecorded: string[] = [];
   let seen = 0;
+  const refused: string[] = [];
   // What the run could not bind, by capability: a kernel run's unbound events, a hunt's gap evidence.
   const unbound = new Set<string>();
   let opening: string | null = null;
@@ -136,6 +141,10 @@ export function harnessChecks(events: readonly { kind: string; payload: unknown 
       spends += 1;
       if (payload.cost_usd === null) unpriced += 1;
       else if (payload.pricing_source === "zero") zero += 1;
+      // A refusal: a request failed on a refusal status and a later one in the same call went through.
+      const attempts = payload.attempts ?? [];
+      const refusal = attempts.find((one, index) => one.outcome === "failed" && one.status !== undefined && REFUSAL_STATUSES.includes(one.status) && attempts.slice(index + 1).some((later) => later.outcome === "ok"));
+      if (refusal) refused.push(`${payload.provider_type}/${payload.model_id} refused call ${spends} with ${refusal.status}${refusal.message ? `: ${refusal.message.slice(0, MESSAGE_CUT)}` : ""}`);
       continue;
     }
     if (event.kind !== "frame") continue;
@@ -164,7 +173,9 @@ export function harnessChecks(events: readonly { kind: string; payload: unknown 
       unstated.push(`${where}: dollars ${dollars === undefined ? "missing" : `read "${dollars}"`} with ${unpriced} unpriced of ${spends} call(s)`);
     }
   }
-  if (seen === 0) return [];
+  // Over every call of every run kind, so it stands even when no brief was read.
+  const route: HarnessCheck[] = spends === 0 ? [] : [{ check: "route_refusal_free", held: refused.length === 0, detail: refused.length === 0 ? `no refusal in ${spends} call(s)` : refused.join("; ") }];
+  if (seen === 0) return route;
   const checks: HarnessCheck[] = [{ check: "brief_bounded", held: unbounded.length === 0, detail: unbounded.length === 0 ? `${seen} brief(s) within ${BRIEF_BOUND} characters` : unbounded.join("; ") }];
   // A conversation and a compose phase are told no fixed facts; a run that bound everything has nothing to name.
   if (runKind !== "compose" && unbound.size > 0) {
@@ -174,7 +185,7 @@ export function harnessChecks(events: readonly { kind: string; payload: unknown 
   if (runKind !== "compose") checks.push({ check: "limits_stated", held: unstated.length === 0, detail: unstated.length === 0 ? `${seen} brief(s) state calls, wall time and dollars with used and left` : unstated.join("; ") });
   if (HUNT_KINDS.includes(runKind)) checks.push({ check: "record_in_every_frame", held: unrecorded.length === 0, detail: unrecorded.length === 0 ? `${seen} frame(s) carry the hunt's record with every hypothesis on its ledger` : unrecorded.join("; ") });
   if (spends > 0 && zero === spends && runKind !== "compose") checks.push({ check: "zero_priced_leaves_dollars_out", held: free.length === 0, detail: free.length === 0 ? `no dollars stated over ${spends} zero-priced call(s)` : free.join("; ") });
-  return checks;
+  return [...checks, ...route];
 }
 
 export class ScenarioError extends Error {}
