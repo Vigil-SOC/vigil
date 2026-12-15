@@ -558,10 +558,12 @@ jobs:
             --jq '.[] | .filename, (.previous_filename // empty)' > changed.txt
           if grep -qxE -f - changed.txt <<'PATHS'; then
           services/agent/plugins/hunt/(entities|types|tlds)\.ts
-          services/agent/contracts/memory\.ts
+          services/agent/contracts/(memory\.ts|facts\.json|sharedFacts\.generated\.ts)
           core/memory/(entity_keys|recall_contract|tlds)\.py
+          core/shared_facts\.py
           core/storage/defang\.py
-          clients/web/src/screens/workflows/entityTypes\.ts
+          clients/web/src/shared/sharedFacts\.generated\.ts
+          scripts/generate_shared_facts\.py
           scripts/check_entity_key_agreement\.py
           scripts/entity_key_agreement_driver\.mts
           infra/docker/Dockerfile\.agent

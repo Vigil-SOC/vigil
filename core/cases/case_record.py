@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Mapping, Optional, Sequence
 
 from core.auth import principals
+from core.shared_facts import GAP_PROVENANCES, HYPOTHESIS_STATUSES
 from core.storage.models import CaseAuditLog
 from core.workflows.handoff_cases import filed_case
 
@@ -190,9 +191,13 @@ _STATUS_WORD = {
     "active": "back in play",
 }
 
-_STANCE_WORD = {"supports": "Supports", "weakens": "Goes against"}
+# A status added to facts.json needs its word here: caught at import, not in a case page.
+if set(_STATUS_WORD) != set(HYPOTHESIS_STATUSES):
+    raise RuntimeError(
+        "every hypothesis status in facts.json needs a word in _STATUS_WORD"
+    )
 
-_GAP_PROVENANCES = frozenset({"tool_failure", "deployment_gap", "operator_gap"})
+_STANCE_WORD = {"supports": "Supports", "weakens": "Goes against"}
 
 
 # Ids the hunt mints (newId in services/agent/plugins/hunt/ids.ts) and may quote in
@@ -487,7 +492,7 @@ def _event_text(kind: str, payload: Any, known: RecordContext) -> Optional[str]:
         return _patch_text(body, known)
     if kind == "evidence":
         summary = body.get("summary") or body.get("evidence_id")
-        if body.get("provenance") in _GAP_PROVENANCES:
+        if body.get("provenance") in GAP_PROVENANCES:
             return _join("Blind spot", summary)
         return str(summary or kind)
     if kind == "hypothesis":

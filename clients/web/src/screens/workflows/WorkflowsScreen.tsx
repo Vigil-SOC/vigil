@@ -34,7 +34,7 @@ import { explanationColor, explanationWord } from '../cases/caseFold'
 import { HypothesisWord, KeepGoing, OpenCheckpoint, bearings, liveGap, provenanceTag, type Bearing } from './huntParts'
 import { pickId } from './runTarget'
 import { withoutHeader } from '../../shared/reportMarkdown'
-import { ENTITY_TYPES } from './entityTypes'
+import { ENTITY_TYPES, isEntityType } from '../../shared/sharedFacts.generated'
 import {
   IN_FLIGHT, callLine, errMsg, fmtDuration, investigationOf, runStatusColor, useInvestigateReplay, useRunDetail, verdictOf,
   type HuntCheckpoint, type HuntEvidence, type HuntGap, type HuntHandoff, type HuntMove,
@@ -779,7 +779,7 @@ function parsedSubjects(raw: string): { keys: string[]; bad: string[] } {
     const at = piece.indexOf(':')
     const kind = at < 1 ? '' : piece.slice(0, at).trim().toLowerCase()
     const value = at < 1 ? '' : piece.slice(at + 1).trim()
-    if (value !== '' && ENTITY_TYPES.includes(kind)) keys.push(`${kind}:${value}`)
+    if (value !== '' && isEntityType(kind)) keys.push(`${kind}:${value}`)
     else bad.push(piece)
   }
   return { keys, bad }

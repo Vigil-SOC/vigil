@@ -8,7 +8,8 @@ import { newId } from "./ids.js";
 import { Journal, type HuntKinds } from "./journal.js";
 import type { DirectiveQueue } from "./ports.js";
 import { narrativeOf, operatorLine } from "./render.js";
-import { DEPLOYMENT_GAP_PROVENANCE, OPERATOR_GAP_PROVENANCE, unboundInWords } from "./strength.js";
+import { GAP_PROVENANCE } from "../../contracts/sharedFacts.generated.js";
+import { unboundInWords } from "./strength.js";
 import type { HuntState } from "./types.js";
 
 // How a hunt opens and is picked back up, and the names its record is written in, so
@@ -58,10 +59,6 @@ export const DEPLOYMENT_SOURCE = "deployment";
 export const OPERATOR_HYPOTHESIS_PROVENANCE = "operator";
 
 export class HuntAlreadyTerminal extends Error {}
-
-// Named because two places have to agree: the record is written in one and its
-// entities are refused in the other.
-export const TOOL_FAILURE = "tool_failure";
 
 // Which arm of the budget stopped the run, or null while both have room. Named, so
 // "budget exhausted" is never reported beside a cost ceiling with room left in it.
@@ -255,7 +252,7 @@ export async function startHunt(
         payload: { capability, hypothesis_id: null, ...(source === undefined ? {} : { source }) },
         salience: "notable",
         why_notable: "the roles that need it run without it, so no query can close this",
-        provenance: DEPLOYMENT_GAP_PROVENANCE,
+        provenance: GAP_PROVENANCE.deployment_gap,
         attacker_influenceable: false,
         instruction_like: false,
         entities: [],
@@ -283,7 +280,7 @@ export async function startHunt(
         payload: { hypothesis_id: null, what: spot.what, selectors: [...spot.selectors], file: spot.file, line: spot.line, revision: spot.revision },
         salience: "notable",
         why_notable: "the operator declares Vigil blind here, and no query will tell the hunt so",
-        provenance: OPERATOR_GAP_PROVENANCE,
+        provenance: GAP_PROVENANCE.operator_gap,
         attacker_influenceable: false,
         instruction_like: false,
         entities: [],
