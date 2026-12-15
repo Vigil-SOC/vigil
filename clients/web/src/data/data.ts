@@ -70,6 +70,7 @@ export interface Finding {
   excludedIps?: string[]
   /** Addresses from the finding's structured IP fields, before array values become table text. */
   ips?: string[]
+  volume?: string
 }
 
 export const MISSING_FINDING_SCORE = 'Not provided' as const
