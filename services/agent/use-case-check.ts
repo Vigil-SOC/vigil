@@ -16,7 +16,7 @@ import { AGENT_ROLE } from "./core/agent.js";
 import { BRIEF_BOUND, briefOf } from "./core/brief.js";
 import { checkCase, containsAll, responseFor, resultOf, type EvalCase } from "./core/estate.js";
 import { isReference } from "./core/playbooks.js";
-import { SKILL_TOOL } from "./core/record.js";
+import { BOARD_HYPOTHESES, SKILL_TOOL } from "./core/record.js";
 import { DEFAULT_BUDGETS, EFFORTS, SpecError, type Effort, type RunSpec, type ToolSpec } from "./core/spec.js";
 import type { PhasePayload } from "./plugins/compose/vocabulary.js";
 import { fold, type HuntEvent, type Projection } from "./plugins/hunt/ledger.js";
@@ -105,6 +105,8 @@ export interface HarnessCheck {
   detail: string;
 }
 
+const HUNT_KINDS: readonly string[] = ["hunt", "adjudicate"];
+
 // The brief's checks, read off the run's own frame events: each frame's tail by its hash,
 // the spend events between them for what the pool had recorded when the call was made.
 // Frames of the kernel's own loop that offer tools: a step without tool turns is told nothing,
@@ -118,11 +120,12 @@ export function harnessChecks(events: readonly { kind: string; payload: unknown 
   const free: string[] = [];
   const unstated: string[] = [];
   const unbounded: string[] = [];
+  const unrecorded: string[] = [];
   let seen = 0;
   // What the run could not bind, by capability: a kernel run's unbound events, a hunt's gap evidence.
   const unbound = new Set<string>();
   let opening: string | null = null;
-  for (const event of events) {
+  for (const [at, event] of events.entries()) {
     if (event.kind === "unbound") unbound.add((event.payload as { capability: string }).capability);
     if (event.kind === "evidence") {
       const gap = event.payload as { provenance?: string; payload?: { capability?: unknown } };
@@ -145,6 +148,14 @@ export function harnessChecks(events: readonly { kind: string; payload: unknown 
     const brief = briefOf(tail);
     if (brief.length > BRIEF_BOUND) unbounded.push(`${where}: ${brief.length} characters`);
     if (runKind === "compose") continue;
+    if (HUNT_KINDS.includes(runKind)) {
+      // The hunt's own ledger as it stood at this call: its newest hypotheses must be in the record block the model was shown.
+      const block = /<vigil:board>([\s\S]*?)<\/vigil:board>/.exec(tail)?.[1];
+      const held = [...(foldOf(events.slice(0, at))?.hypotheses.keys() ?? [])].slice(-BOARD_HYPOTHESES);
+      const missing = block === undefined ? [] : held.filter((id) => !block.includes(`- ${id} |`));
+      if (block === undefined) unrecorded.push(`${where}: no record in the tail`);
+      else if (missing.length > 0) unrecorded.push(`${where}: ${missing.join(", ")} on the ledger, not in the record`);
+    }
     if (!/- model calls: \d+ of \d+ used, \d+ left/.test(tail) || !/- wall time: \S+ of \S+ used, \S+ left/.test(tail)) unstated.push(`${where}: calls or wall time unstated`);
     const dollars = /- dollars: (.*)/.exec(tail)?.[1];
     if (spends > 0 && zero === spends) {
@@ -161,6 +172,7 @@ export function harnessChecks(events: readonly { kind: string; payload: unknown 
     checks.push({ check: "unbound_named", held: unnamed.length === 0, detail: unnamed.length === 0 ? `the opening message names ${unbound.size} unbound capabilit${unbound.size === 1 ? "y" : "ies"}` : `the opening message does not name ${unnamed.join(", ")}` });
   }
   if (runKind !== "compose") checks.push({ check: "limits_stated", held: unstated.length === 0, detail: unstated.length === 0 ? `${seen} brief(s) state calls, wall time and dollars with used and left` : unstated.join("; ") });
+  if (HUNT_KINDS.includes(runKind)) checks.push({ check: "record_in_every_frame", held: unrecorded.length === 0, detail: unrecorded.length === 0 ? `${seen} frame(s) carry the hunt's record with every hypothesis on its ledger` : unrecorded.join("; ") });
   if (spends > 0 && zero === spends && runKind !== "compose") checks.push({ check: "zero_priced_leaves_dollars_out", held: free.length === 0, detail: free.length === 0 ? `no dollars stated over ${spends} zero-priced call(s)` : free.join("; ") });
   return checks;
 }

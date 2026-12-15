@@ -4,7 +4,7 @@ import { recalledPayloadOf } from "../../contracts/memory.js";
 import { isStructured } from "../../contracts/plugin.js";
 import { defineTool, type RegisteredTool, type ToolResult } from "../../contracts/tool.js";
 import { agentCalls, callsIn, childOrdinal, requiredNeeds, runChild, SKILL_TOOL, type Early, type Ending, type Parked, type PluginContext, type PluginHooks } from "../../core/agent.js";
-import { classOf, notProposed, okWith, optionalTools, RECORD_TOOLS, refusedWith, resolved, statementsOf, type ProposedLink, type RecordBackend } from "../../core/record.js";
+import { boardOf, classOf, notProposed, okWith, optionalTools, RECORD_TOOLS, recordRows, refusedWith, resolved, statementsOf, type ProposedLink, type RecordBackend } from "../../core/record.js";
 import type { Harness } from "../../core/loop.js";
 import { errorFields, logger } from "../../core/log.js";
 import type { State } from "../../core/seams.js";
@@ -26,11 +26,11 @@ import { summaryOf } from "./projection.js";
 import { Journal, type HuntKinds } from "./journal.js";
 import type { HuntEvent, Projection } from "./ledger.js";
 import { narrativeInput, type Narrative } from "./narrative.js";
-import { nothingLeftToHunt, startHunt, unhunted } from "./opening.js";
+import { BASE_RATE_PROVENANCE, nothingLeftToHunt, startHunt, unhunted } from "./opening.js";
 import type { DirectiveQueue } from "./ports.js";
 import { buildReport, renderReport, sealReport } from "./report.js";
 import { operatorLine } from "./render.js";
-import { sensorAttested } from "./strength.js";
+import { NULL_CHECK_PROVENANCE, sensorAttested } from "./strength.js";
 import type { Handoff, HuntOutcome } from "./types.js";
 import { HuntBook } from "./book.js";
 import { RunRefused } from "../../core/principal.js";
@@ -104,12 +104,33 @@ function adapters(ctx: PluginContext): AdapterOptions {
   };
 }
 
+// The hunt's board in the kernel's format (core/record.ts), with what only the hunt knows: which claim
+// is the benign explanation, which were refused every subject, and the newest evidence ids.
+const EVIDENCE_IDS_SHOWN = 5;
+
+function huntBoard(projection: Projection): string {
+  const counted = [...projection.evidence.values()].filter((one) => one.provenance !== NULL_CHECK_PROVENANCE).map((one) => one.evidence_id);
+  const { hypotheses, open_questions } = recordRows(projection, counted);
+  const noted = hypotheses.map((one) => {
+    const held = projection.hypotheses.get(one.hypothesis_id);
+    return { ...one, note: `${one.provenance === BASE_RATE_PROVENANCE ? ", the benign explanation" : ""}${held !== undefined && unhunted(held) ? ", subjects refused: not hunted" : ""}` };
+  });
+  const newest = counted.slice(-EVIDENCE_IDS_SHOWN);
+  const evidence =
+    counted.length === 0
+      ? "Evidence ids: none yet"
+      : `Evidence ids (newest last): ${newest.join(", ")}${newest.length < counted.length ? `; ${counted.length - newest.length} older, hunt_status lists them` : ""}`;
+  return boardOf(noted, open_questions, [evidence]);
+}
+
 // The kernel's record tools on the hunt's record: a proposal joins the board, a link is a
 // ruling on an evidence id record_evidence returned, a question joins the frontier.
 function huntRecord(ctx: PluginContext, ports: HuntPorts): RecordBackend {
   return {
     stances: ["supports", "weakens", "neither"],
     evidence: "an evidence id record_evidence returned",
+    // A read: the book is opened for its projection and nothing is flushed.
+    board: async () => withBook(ctx, ports, (book) => huntBoard(book.projection)),
     propose: async (statement) => withBook(ctx, ports, (book) => okWith([{ hypothesis_id: book.propose(statement) }])),
     check: async (links) => withBook(ctx, ports, (book) => huntProblems(book, links)),
     // Proposed and ruled in one book, flushed only when the call is not refused.
@@ -454,25 +475,17 @@ function outcomeOf(outcome: HuntOutcome | null): Ending["outcome"] {
   return "completed";
 }
 
-// The board: every hypothesis with its id and standing, and the open questions. Rendered
-// at each pick-up, so the agent works from the record rather than its memory of it.
+// What a hunt is picked up on: its name, narrative and the operator's declarations. The board and the
+// budget are not here: the tail carries the record and every limit, fresh on each call (core/brief.ts).
 export function briefOf(projection: Projection): string {
   const hunt = projection.hunt;
   const operator = operatorOf(projection);
-  const hypotheses = [...projection.hypotheses.values()].map(
-    (one) => `- ${one.hypothesis_id} [${one.status}${one.provenance === "base_rate" ? ", the benign explanation" : ""}${unhunted(one) ? ", subjects refused: not hunted" : ""}] ${one.statement}`,
-  );
-  const questions = [...projection.questions.values()].filter((one) => one.status === "open").map((one) => `- ${one.question_id} ${one.question}`);
   return [
     `Hunt: ${hunt.name}`,
     hunt.narrative,
-    `## Hypotheses\n${hypotheses.join("\n") || "- none"}`,
-    questions.length === 0 ? "" : `## Open questions\n${questions.join("\n")}`,
     telemetryOf(hunt.spec.site_telemetry),
     zoneOf(hunt.scope),
     operator.length === 0 ? "" : `## From the operator and the hunt's own rules\n${operator.join("\n")}`,
-    `Budget: turn ${hunt.iteration} of ${hunt.budgets.max_iterations}, $${hunt.cost_usd.toFixed(4)} of $${hunt.budgets.max_cost_usd.toFixed(2)}.`,
-    "Call hunt_status whenever you need the board again.",
   ]
     .filter((part) => part)
     .join("\n\n");

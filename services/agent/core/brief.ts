@@ -17,6 +17,8 @@ export interface BriefFacts {
   turns: { left: number; answer: boolean };
   // The turn cap belongs to this step rather than the run (a subturn, a child run).
   own_cap: boolean;
+  // A limit parks the run for an operator to extend (a hunt) rather than ending it.
+  parks: boolean;
   // Null where the budget is not told: a conversation or a compose phase keeps its turns line alone.
   budget: BudgetRead | null;
   // Null for a run that keeps no kernel record.
@@ -65,7 +67,7 @@ export function renderBrief(facts: BriefFacts): string {
     phase === "searching" ? turnsLine(facts) : "",
     phase === "answering" ? "Searching is over: your search turns are spent. This turn is your final answer." : "",
     phase === "over" ? "Searching is over: no more tool calls will be made. This call asks for your answer." : "",
-    budget === null ? "" : budgetLines(budget, phase),
+    budget === null ? "" : budgetLines(budget, phase, facts.parks),
     record === null ? "" : recordLines(record),
     record !== null && phase === "over" ? "In the answer's gaps, name any hypothesis still active and any open question on your record: they were not settled." : "",
   ];
@@ -81,7 +83,7 @@ function turnsLine({ turns: { left, answer }, own_cap, record }: BriefFacts): st
   return `${line}${settle} ${answer ? "After the last of them comes your final answer." : "Your last turn must be your final answer."}`;
 }
 
-function budgetLines(read: BudgetRead, phase: Phase): string {
+function budgetLines(read: BudgetRead, phase: Phase, parks: boolean): string {
   const rows: { name: string; share: number | null; text: string }[] = [];
   const row = (name: string, limit: LimitRead, show: (value: number) => string): void => {
     if (!Number.isFinite(limit.limit)) return;
@@ -103,11 +105,11 @@ function budgetLines(read: BudgetRead, phase: Phase): string {
     rows.push({ name: "dollars", share: null, text: `- dollars: unknown, ${read.unpriced} call${read.unpriced === 1 ? "" : "s"} could not be priced${priced}${limit}` });
   }
   if (read.unpriced_left !== null) {
-    rows.push({ name: "unpriced calls", share: null, text: `- unpriced calls: the run stops once ${UNPRICED_TOLERANCE} calls since this pick-up could not be priced; ${read.unpriced_left} more allowed` });
+    rows.push({ name: "unpriced calls", share: null, text: `- unpriced calls: ${parks ? "the hunt parks" : "the run ends"} once ${UNPRICED_TOLERANCE} calls since this pick-up could not be priced; ${read.unpriced_left} more allowed` });
   }
   const worst = rows.filter((one) => one.share !== null).sort((a, b) => (b.share ?? 0) - (a.share ?? 0))[0];
   return [
-    phase === "searching" ? "Run limits (reaching any one stops the run, and your final answer takes a call too):" : "Run limits at this call:",
+    phase === "searching" ? `Run limits (reaching any one ${parks ? "parks the hunt for an operator to extend" : "ends the run"}, and your final answer takes a call too):` : "Run limits at this call:",
     ...rows.map((one) => one.text),
     worst === undefined ? "" : `Largest share used: ${worst.name}, ${Math.round((worst.share ?? 0) * 100)}%.`,
   ]
@@ -133,8 +135,10 @@ function dollars(usd: number): string {
 }
 
 // The most a brief may take of the history's room, in characters: the largest record the board
-// shows (8 hypotheses and 5 questions at their line cap, 5.1k) with headroom. A run on a local model
-// measured about 520. The nightly check holds every call's brief to it.
+// shows (8 hypotheses and 5 questions at their line cap, 5.1k) with headroom. A hunt's board adds
+// its standing notes and the newest five evidence ids; the worst of it measured 5.05k with every
+// limit stated. A run on a local model measured about 520, a hunt about 1.4k. The nightly check
+// holds every call's brief to it.
 export const BRIEF_BOUND = 5_500;
 
 // The part of a tail this renderer wrote: its blocks lead as below, whatever the call was asked comes after.
