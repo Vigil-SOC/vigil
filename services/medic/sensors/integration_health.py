@@ -111,18 +111,14 @@ def _metrics(row: Mapping[str, Any]) -> Reading:
     facts = record.get("facts") if isinstance(record.get("facts"), dict) else {}
     samples = facts.get("samples") if isinstance(facts.get("samples"), list) else []
     at = {"endpoint": source_id}
+    # Switched off, its failures are stale, as Integration Health judges them.
+    on = row.get("switched_on") is not False
+    failures = _int(record.get("consecutive_failures")) if on else None
     values = [
         Value.timestamp(
             "metrics_endpoint.collected_at", _timestamp(facts.get("collected_at")), at
         ),
-        Value.gauge(
-            "metrics_endpoint.consecutive_failures",
-            # Switched off, its failures are stale, as Integration Health judges them.
-            _int(record.get("consecutive_failures"))
-            if row.get("switched_on") is not False
-            else None,
-            at,
-        ),
+        Value.gauge("metrics_endpoint.consecutive_failures", failures, at),
     ]
     values += [v for s in samples if (v := _sample(s, source_id)) is not None]
     return Reading(SIGNAL, "backend", values=values, instance=source_id)
