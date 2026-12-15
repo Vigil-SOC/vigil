@@ -15,7 +15,7 @@ from typing import Iterable, Optional
 from sqlalchemy import text
 
 from core.auth import sign_ins
-from core.workflows.workflow_run_service import IN_FLIGHT_STATUSES
+from core.workflows.run_status import LIVE_RUN_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +61,7 @@ def _tree(seed: str, params: dict) -> dict[str, str]:
                 ") SELECT t.run_id, w.workflow_name FROM tree t"
                 " LEFT JOIN workflow_runs w ON w.run_id = t.run_id"
             ),
-            {**params, "live": list(IN_FLIGHT_STATUSES)},
+            {**params, "live": list(LIVE_RUN_STATUSES)},
         ).all()
     return {run_id: name or "child run" for run_id, name in rows}
 

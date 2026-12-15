@@ -6,10 +6,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from core.agents.attribution import note_child, note_terminal
 from core.agents.internal_auth import authorise_run
@@ -29,6 +29,7 @@ from core.response.checkpoints import (
 )
 from core.response.step_confidence import BLOCKED_ATTEMPT, DISMISSAL
 from core.routing import Auth, RouterMeta
+from core.shared_facts import RUN_OUTCOME_PROPS
 from core.storage.connection import get_db_session
 from core.storage.schemas.base import _iso_utc
 from core.time import utcnow
@@ -38,6 +39,7 @@ from core.workflows.handoff_cases import (
     handoff_keys,
     resolve_cases,
 )
+from core.workflows.run_status import LIVE_RUN_STATUSES
 from core.workflows.workflow_run_service import WorkflowRunService
 
 # The agent layer writes a run's outputs onto its case, restricted or not: the
@@ -56,24 +58,6 @@ ROUTER_META = RouterMeta(
 logger = logging.getLogger(__name__)
 
 WAITING = "pending_approval"
-
-# What a run's status becomes when a phase reports one. A step that is waiting is
-# the only one that says anything about the run as a whole.
-RUN_STATUS = {WAITING: "paused", "running": "running", "completed": "running"}
-
-# A run nobody stopped and nothing broke. Aborted and abandoned both read as
-# crashes under "failed", and only one of the three is worth paging over.
-# budget_exhausted is the same mistake one step along: a hunt that stopped at the
-# ceiling its operator set did what it was told. data_starved (#3248) answered but
-# could not look: completed, with outcome saying so, and the outcome == "completed"
-# gates below keep it from proposing, raising priority or closing the case.
-TERMINAL_STATUS = {
-    "completed": "completed",
-    "budget_exhausted": "completed",
-    "data_starved": "completed",
-    "aborted": "cancelled",
-    "abandoned": "cancelled",
-}
 
 
 class PhaseUpdate(BaseModel):
@@ -187,9 +171,17 @@ class ChildStart(BaseModel):
 
 
 class StatusUpdate(BaseModel):
-    status: Literal["running", "paused"]
+    status: str
     reason: Optional[str] = None
     cost_usd: Optional[float] = None
+
+    @field_validator("status")
+    @classmethod
+    def _live(cls, value: str) -> str:
+        # Only a live status: an ending is /terminal's to write.
+        if value not in LIVE_RUN_STATUSES:
+            raise ValueError(f"status must be one of {', '.join(LIVE_RUN_STATUSES)}")
+        return value
 
 
 class ProgressUpdate(BaseModel):
@@ -249,7 +241,8 @@ def record_phase(
         started_at=now if update.status == "running" else None,
         finished_at=now if update.status in ("completed", "failed") else None,
     )
-    run_service.set_status(run_id, RUN_STATUS.get(update.status, "running"))
+    # A step that is waiting is the only one that says anything about the run as a whole.
+    run_service.set_status(run_id, "paused" if update.status == WAITING else "running")
 
     if update.status == WAITING and update.checkpoint_id:
         _raise_approval(run_id, update, approvals)
@@ -326,27 +319,42 @@ def record_terminal(
         "run outcome", run_id, x_vigil_run_principal, authorization=authorization
     )
 
-    withdraw_for_run(
-        run_id,
-        f"the run ended before this was answered: {update.reason or update.outcome}",
-        approvals,
-    )
-
-    status = TERMINAL_STATUS.get(update.outcome, "failed")
-    run_service.finalize_run(
+    # The declared mapping (run_outcomes in facts.json). An outcome it does not
+    # list ends the run failed, with the raw word stored and no error stated: a
+    # word this side has no entry for is not a reason, and opens no completed gate.
+    known = RUN_OUTCOME_PROPS.get(update.outcome)
+    status = known["run_status"] if known else "failed"
+    write = run_service.finalize_run(
         run_id,
         status=status,
         result_summary=update.summary or None,
         # Only a failure writes the error column, which the console renders under a
         # red heading. Every outcome still stores its reason beside the status: a
         # run stopped at its ceiling has a reason, not an error.
-        error=update.reason if status == "failed" else None,
+        error=update.reason if known and status == "failed" else None,
         cost_usd=update.cost_usd,
         outcome=update.outcome,
         reason=update.reason or None,
         stop_cause=update.stop_cause,
         finished_at=_parse_finished_at(update.finished_at),
         facts=update.facts(),
+        from_bridge_terminal=True,
+    )
+    if write.refused:
+        # The run already ended another way: its ending is final, and what this
+        # terminal carries (report, proposals, handoffs) is not delivered.
+        logger.warning(
+            "run %s: terminal %r refused, the run is already %s",
+            run_id,
+            update.outcome,
+            write.was,
+        )
+        return
+
+    withdraw_for_run(
+        run_id,
+        f"the run ended before this was answered: {update.reason or update.outcome}",
+        approvals,
     )
 
     # The case the run was started from, so its report reaches the case rather than

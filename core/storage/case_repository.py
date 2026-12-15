@@ -43,9 +43,9 @@ from core.storage.models.workflow import (
     LIVE_CASE_STATES,
     LIVE_INVESTIGATION_STATUSES,
     PARKED_INVESTIGATION_STATUSES,
-    RUN_LIVE_STATE,
 )
 from core.time import utcnow
+from core.workflows.run_status import RUN_CASE_STATE
 
 # A live run an agent is working, as opposed to one parked on a person.
 _AGENT_WORKING = ("assigned", "executing")
@@ -194,7 +194,7 @@ def _case_runs():
             0.0,
         ).label("max_cost_usd"),
         case(
-            *((WorkflowRun.status == k, v) for k, v in RUN_LIVE_STATE.items()),
+            *((WorkflowRun.status == k, v) for k, v in RUN_CASE_STATE.items()),
             else_=WorkflowRun.status,
         ).label("state"),
         WorkflowRun.started_at.label("created_at"),

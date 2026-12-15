@@ -82,3 +82,50 @@ export const ENTITY_TYPE = { ip: "ip", domain: "domain", host: "host", url: "url
 export function isEntityType(value: unknown): value is EntityType {
   return typeof value === "string" && (ENTITY_TYPES as readonly string[]).includes(value);
 }
+
+// The status of a workflow_runs row. live: not finished. case_state: the word the case reads a live run as (a finished run has none). to: the statuses a write may move the row to; a finished status moves nowhere, and the same status again is a repeat, not a move. The database check holds the finished three (completed, failed, cancelled).
+export const RUN_STATUSES = ["running", "paused", "completed", "failed", "cancelled"] as const;
+export type RunStatus = (typeof RUN_STATUSES)[number];
+export const RUN_STATUS = { running: "running", paused: "paused", completed: "completed", failed: "failed", cancelled: "cancelled" } as const;
+export const RUN_STATUS_PROPS: Readonly<Record<RunStatus, { readonly live: boolean; readonly case_state: string | null; readonly to: readonly string[] }>> = {
+  running: { live: true, case_state: "executing", to: ["paused", "completed", "failed", "cancelled"] },
+  paused: { live: true, case_state: "paused", to: ["running", "completed", "failed", "cancelled"] },
+  completed: { live: false, case_state: null, to: [] },
+  failed: { live: false, case_state: null, to: [] },
+  cancelled: { live: false, case_state: null, to: [] },
+};
+export function isRunStatus(value: unknown): value is RunStatus {
+  return typeof value === "string" && (RUN_STATUSES as readonly string[]).includes(value);
+}
+
+// The status of an investigations row, declared beside the run statuses so one owner can govern both. live: not finished. to: the statuses a write may move the row to.
+export const INVESTIGATION_STATUSES = ["assigned", "executing", "waiting_approval", "paused", "completed", "failed"] as const;
+export type InvestigationStatus = (typeof INVESTIGATION_STATUSES)[number];
+export const INVESTIGATION_STATUS = { assigned: "assigned", executing: "executing", waiting_approval: "waiting_approval", paused: "paused", completed: "completed", failed: "failed" } as const;
+export const INVESTIGATION_STATUS_PROPS: Readonly<Record<InvestigationStatus, { readonly live: boolean; readonly to: readonly string[] }>> = {
+  assigned: { live: true, to: ["executing", "failed"] },
+  executing: { live: true, to: ["waiting_approval", "paused", "completed", "failed"] },
+  waiting_approval: { live: true, to: ["executing", "paused", "completed", "failed"] },
+  paused: { live: true, to: ["executing", "waiting_approval", "completed", "failed"] },
+  completed: { live: false, to: [] },
+  failed: { live: false, to: [] },
+};
+export function isInvestigationStatus(value: unknown): value is InvestigationStatus {
+  return typeof value === "string" && (INVESTIGATION_STATUSES as readonly string[]).includes(value);
+}
+
+// How a run ended, as the agent layer's terminal says it. run_status and investigation_status: what each store's status becomes. A run nobody stopped and nothing broke reads completed (budget_exhausted is a hunt that stopped at the ceiling its operator set; data_starved answered but could not look, and its outcome says so); aborted and abandoned read cancelled, not as crashes. An investigation completes only on completed. An outcome not listed here ends the run failed.
+export const RUN_OUTCOMES = ["completed", "failed", "aborted", "budget_exhausted", "abandoned", "data_starved"] as const;
+export type RunOutcome = (typeof RUN_OUTCOMES)[number];
+export const RUN_OUTCOME = { completed: "completed", failed: "failed", aborted: "aborted", budget_exhausted: "budget_exhausted", abandoned: "abandoned", data_starved: "data_starved" } as const;
+export const RUN_OUTCOME_PROPS: Readonly<Record<RunOutcome, { readonly run_status: string; readonly investigation_status: string }>> = {
+  completed: { run_status: "completed", investigation_status: "completed" },
+  failed: { run_status: "failed", investigation_status: "failed" },
+  aborted: { run_status: "cancelled", investigation_status: "failed" },
+  budget_exhausted: { run_status: "completed", investigation_status: "failed" },
+  abandoned: { run_status: "cancelled", investigation_status: "failed" },
+  data_starved: { run_status: "completed", investigation_status: "failed" },
+};
+export function isRunOutcome(value: unknown): value is RunOutcome {
+  return typeof value === "string" && (RUN_OUTCOMES as readonly string[]).includes(value);
+}

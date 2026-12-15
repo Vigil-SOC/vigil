@@ -521,7 +521,7 @@ def _case_outcomes(
     from core.storage.models import Investigation, WorkflowRun
     from core.storage.models.episodic import EpisodicCoverageEntry as E
     from core.storage.models.workflow import LIVE_INVESTIGATION_STATUSES
-    from core.workflows.workflow_run_service import IN_FLIGHT_STATUSES
+    from core.workflows.run_status import LIVE_RUN_STATUSES
 
     if not case_ids:
         return {}
@@ -530,7 +530,7 @@ def _case_outcomes(
     running = set(
         session.scalars(
             select(run_case).where(
-                run_case.in_(case_ids), WorkflowRun.status.in_(IN_FLIGHT_STATUSES)
+                run_case.in_(case_ids), WorkflowRun.status.in_(LIVE_RUN_STATUSES)
             )
         )
     ) | set(

@@ -31,6 +31,32 @@ def _pascal(snake: str) -> str:
     return "".join(part.capitalize() for part in snake.split("_"))
 
 
+def _ts_type(values: dict, prop: str) -> str:
+    """The TypeScript type of a property, from the values it takes."""
+    names = {
+        bool: "boolean",
+        str: "string",
+        type(None): "null",
+        list: "readonly string[]",
+    }
+    order = list(names.values())
+    kinds = {names[type(v[prop])] for v in values.values()}
+    return " | ".join(sorted(kinds, key=order.index))
+
+
+def _py_lit(x: object) -> str:
+    """A scalar as black writes it: double-quoted strings, True, False, None."""
+    return json.dumps(x) if isinstance(x, str) else repr(x)
+
+
+def _py_tuple(items: list, indent: str) -> str:
+    """A list as a tuple, one item per line with a trailing comma: the shape black keeps."""
+    if not items:
+        return "()"
+    body = "".join(f"\n{indent}    {json.dumps(i)}," for i in items)
+    return f"({body}\n{indent})"
+
+
 def _families() -> list[dict]:
     """The definition's families, in file order, with the names derived from each."""
     families = []
@@ -73,7 +99,9 @@ def _ts(families: list[dict]) -> str:
             f"export const {f['const']} = {{ {', '.join(f'{n}: {json.dumps(n)}' for n in names)} }} as const;",
         ]
         if f["props"]:
-            shape = "; ".join(f"readonly {p}: boolean" for p in f["props"])
+            shape = "; ".join(
+                f"readonly {p}: {_ts_type(f['values'], p)}" for p in f["props"]
+            )
             out.append(
                 f"export const {f['const']}_PROPS: Readonly<Record<{f['type']}, {{ {shape} }}>> = {{"
             )
@@ -112,7 +140,21 @@ def _py(families: list[dict]) -> str:
         if f["props"]:
             out.append(f"{f['const']}_PROPS = {{")
             for n, v in f["values"].items():
-                items = ", ".join(f"{json.dumps(p)}: {x!r}" for p, x in v.items())
+                if any(isinstance(x, list) for x in v.values()):
+                    # Exploded, with trailing commas: the shape black keeps for long lines.
+                    out.append(f"    {json.dumps(n)}: {{")
+                    for p, x in v.items():
+                        lit = (
+                            _py_tuple(x, "        ")
+                            if isinstance(x, list)
+                            else _py_lit(x)
+                        )
+                        out.append(f"        {json.dumps(p)}: {lit},")
+                    out.append("    },")
+                    continue
+                items = ", ".join(
+                    f"{json.dumps(p)}: {_py_lit(x)}" for p, x in v.items()
+                )
                 out.append(f"    {json.dumps(n)}: {{{items}}},")
             out.append("}")
         out += [

@@ -83,5 +83,40 @@
       "process": {},
       "agent": {}
     }
+  },
+  "run_statuses": {
+    "singular": "run_status",
+    "doc": "The status of a workflow_runs row. live: not finished. case_state: the word the case reads a live run as (a finished run has none). to: the statuses a write may move the row to; a finished status moves nowhere, and the same status again is a repeat, not a move. The database check holds the finished three (completed, failed, cancelled).",
+    "values": {
+      "running": { "live": true, "case_state": "executing", "to": ["paused", "completed", "failed", "cancelled"] },
+      "paused": { "live": true, "case_state": "paused", "to": ["running", "completed", "failed", "cancelled"] },
+      "completed": { "live": false, "case_state": null, "to": [] },
+      "failed": { "live": false, "case_state": null, "to": [] },
+      "cancelled": { "live": false, "case_state": null, "to": [] }
+    }
+  },
+  "investigation_statuses": {
+    "singular": "investigation_status",
+    "doc": "The status of an investigations row, declared beside the run statuses so one owner can govern both. live: not finished. to: the statuses a write may move the row to.",
+    "values": {
+      "assigned": { "live": true, "to": ["executing", "failed"] },
+      "executing": { "live": true, "to": ["waiting_approval", "paused", "completed", "failed"] },
+      "waiting_approval": { "live": true, "to": ["executing", "paused", "completed", "failed"] },
+      "paused": { "live": true, "to": ["executing", "waiting_approval", "completed", "failed"] },
+      "completed": { "live": false, "to": [] },
+      "failed": { "live": false, "to": [] }
+    }
+  },
+  "run_outcomes": {
+    "singular": "run_outcome",
+    "doc": "How a run ended, as the agent layer's terminal says it. run_status and investigation_status: what each store's status becomes. A run nobody stopped and nothing broke reads completed (budget_exhausted is a hunt that stopped at the ceiling its operator set; data_starved answered but could not look, and its outcome says so); aborted and abandoned read cancelled, not as crashes. An investigation completes only on completed. An outcome not listed here ends the run failed.",
+    "values": {
+      "completed": { "run_status": "completed", "investigation_status": "completed" },
+      "failed": { "run_status": "failed", "investigation_status": "failed" },
+      "aborted": { "run_status": "cancelled", "investigation_status": "failed" },
+      "budget_exhausted": { "run_status": "completed", "investigation_status": "failed" },
+      "abandoned": { "run_status": "cancelled", "investigation_status": "failed" },
+      "data_starved": { "run_status": "completed", "investigation_status": "failed" }
+    }
   }
 }
