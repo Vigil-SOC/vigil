@@ -24,13 +24,10 @@ import logging
 from typing import Any, Dict, Optional
 
 import httpx
-import mcp.server.stdio
 import mcp.types as types
-from mcp.server import NotificationOptions, Server
-from mcp.server.models import InitializationOptions
 
 from core.integrations._base.config import resolve
-from core.integrations._base.tool_result import run_tool
+from core.integrations._base.stdio import serve_stdio, tool_server
 from core.integrations.cloudflare.descriptor import CLOUDFLARE
 
 logger = logging.getLogger(__name__)
@@ -478,35 +475,11 @@ def _lookup_domain_threat(
     }
 
 
-async def _on_list_tools(_ctx, _params):
-    return types.ListToolsResult(tools=await handle_list_tools())
-
-
-async def _on_call_tool(_ctx, params):
-    return await run_tool(handle_call_tool, params)
-
-
-server = Server(
-    "cloudflare",
-    on_list_tools=_on_list_tools,
-    on_call_tool=_on_call_tool,
-)
+server = tool_server("cloudflare", handle_list_tools, handle_call_tool)
 
 
 async def main():
-    async with mcp.server.stdio.stdio_server() as (read, write):
-        await server.run(
-            read,
-            write,
-            InitializationOptions(
-                server_name="cloudflare",
-                server_version="0.1.0",
-                capabilities=server.get_capabilities(
-                    notification_options=NotificationOptions(),
-                    experimental_capabilities={},
-                ),
-            ),
-        )
+    await serve_stdio(server)
 
 
 if __name__ == "__main__":

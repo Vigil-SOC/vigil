@@ -20,13 +20,10 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-import mcp.server.stdio
 import mcp.types as types
-from mcp.server import NotificationOptions, Server
-from mcp.server.models import InitializationOptions
 
 from core.integrations._base.config import resolve
-from core.integrations._base.tool_result import run_tool
+from core.integrations._base.stdio import serve_stdio, tool_server
 from core.integrations.amazon_security_lake import lake
 from core.integrations.amazon_security_lake.descriptor import AMAZON_SECURITY_LAKE
 
@@ -352,36 +349,12 @@ async def handle_call_tool(name: str, arguments: Optional[dict]):
     )
 
 
-async def _on_list_tools(_ctx, _params):
-    return types.ListToolsResult(tools=await handle_list_tools())
-
-
-async def _on_call_tool(_ctx, params):
-    return await run_tool(handle_call_tool, params)
-
-
-server = Server(
-    "amazon-security-lake",
-    on_list_tools=_on_list_tools,
-    on_call_tool=_on_call_tool,
-)
+server = tool_server("amazon-security-lake", handle_list_tools, handle_call_tool)
 
 
 async def main():
     _start_discovery()
-    async with mcp.server.stdio.stdio_server() as (read, write):
-        await server.run(
-            read,
-            write,
-            InitializationOptions(
-                server_name="amazon-security-lake",
-                server_version="0.1.0",
-                capabilities=server.get_capabilities(
-                    notification_options=NotificationOptions(),
-                    experimental_capabilities={},
-                ),
-            ),
-        )
+    await serve_stdio(server)
 
 
 if __name__ == "__main__":
