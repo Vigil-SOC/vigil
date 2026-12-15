@@ -4,7 +4,7 @@
 import type { BudgetLimits, SpendPayload } from "./budget.js";
 import type { FactsPayload } from "./facts.js";
 import type { RecallPayload } from "./memory.js";
-import { HYPOTHESIS_STATUSES, RUN_KINDS, type CallClass, type HypothesisStatus, type RunKind, type StopCause } from "./sharedFacts.generated.js";
+import { HYPOTHESIS_STATUSES, RUN_KINDS, type CallClass, type FailureOwner, type HypothesisStatus, type RunKind, type StopCause } from "./sharedFacts.generated.js";
 
 // The kinds and statuses are defined once in facts.json; importers keep reading them here.
 // tally is the conformance workflow, not a product surface: it keeps the harness
@@ -304,10 +304,14 @@ export interface CallPayload {
   // In a conversation, the question it was made for, counted from 1. Each question
   // restarts turn, so this is what files a call under the answer it grounded.
   exchange?: number;
-  // An MCP-served call only: the server that answered and the hash of the tool
-  // definition it ran against, which joins the call to the class row's pin.
+  // An MCP-served call: the server that answered and the hash of the tool definition
+  // it ran against, which joins the call to the class row's pin. A failed call: the
+  // source it was tried against, when it resolved to one, and no hash.
   source_system?: string;
   definition_hash?: string;
+  // A failed call only: whose it is, where its kind's default owner (facts.json) is wrong.
+  // Absent otherwise, as on every call journaled before owners were.
+  owner?: FailureOwner;
 }
 
 // The answer the run ends on, in the shape its plugin declared.

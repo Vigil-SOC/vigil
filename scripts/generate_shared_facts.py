@@ -55,7 +55,27 @@ def _families() -> list[dict]:
                 "props": props,
             }
         )
+    # A string property names a value of the family it is named for: failure_kind's
+    # owner is a failure_owner. A boolean is a boolean.
+    by_single = {f["snake"]: f for f in families}
+    for f in families:
+        f["types"] = {}
+        for p in f["props"]:
+            seen = [v[p] for v in f["values"].values()]
+            if all(isinstance(x, bool) for x in seen):
+                f["types"][p] = "boolean"
+                continue
+            named = by_single.get(f"{f['snake'].rsplit('_', 1)[0]}_{p}")
+            if named is None or any(x not in named["values"] for x in seen):
+                raise SystemExit(
+                    f"{f['key']}.{p}: a property is boolean or a value of the family it names"
+                )
+            f["types"][p] = named["type"]
     return families
+
+
+def _py_value(value: object) -> str:
+    return json.dumps(value) if isinstance(value, str) else repr(value)
 
 
 def _ts(families: list[dict]) -> str:
@@ -73,7 +93,7 @@ def _ts(families: list[dict]) -> str:
             f"export const {f['const']} = {{ {', '.join(f'{n}: {json.dumps(n)}' for n in names)} }} as const;",
         ]
         if f["props"]:
-            shape = "; ".join(f"readonly {p}: boolean" for p in f["props"])
+            shape = "; ".join(f"readonly {p}: {f['types'][p]}" for p in f["props"])
             out.append(
                 f"export const {f['const']}_PROPS: Readonly<Record<{f['type']}, {{ {shape} }}>> = {{"
             )
@@ -112,7 +132,9 @@ def _py(families: list[dict]) -> str:
         if f["props"]:
             out.append(f"{f['const']}_PROPS = {{")
             for n, v in f["values"].items():
-                items = ", ".join(f"{json.dumps(p)}: {x!r}" for p, x in v.items())
+                items = ", ".join(
+                    f"{json.dumps(p)}: {_py_value(x)}" for p, x in v.items()
+                )
                 out.append(f"    {json.dumps(n)}: {{{items}}},")
             out.append("}")
         out += [

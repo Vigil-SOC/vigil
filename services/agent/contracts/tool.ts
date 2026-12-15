@@ -1,6 +1,6 @@
 // One of the four Phase-0 contracts. Consumed by the registry and dispatch, the
 // query port and its SIEM adapters, and the hunt workflow's tools.
-import type { FailureKind } from "./sharedFacts.generated.js";
+import type { FailureKind, FailureOwner } from "./sharedFacts.generated.js";
 
 export interface ToolBounds {
   readonly maxRows: number;
@@ -16,7 +16,10 @@ export type ToolPrincipal = string;
 // denied is neither: the call was sound, and whom it runs as may not make it now
 // -- the autonomy ceiling, or a person's live role. A run parks on its detail (#3306).
 // The kinds come from contracts/facts.json; a timeout states its limit, the rest a detail.
-export type ToolFailure = { kind: Exclude<FailureKind, "timeout">; detail: string } | { kind: "timeout"; timeoutMs: number };
+// owner: whose it is, set only where the kind's own default (facts.json) is wrong.
+export type ToolFailure =
+  | { kind: Exclude<FailureKind, "timeout">; detail: string; owner?: FailureOwner }
+  | { kind: "timeout"; timeoutMs: number; owner?: FailureOwner };
 
 // definitionHash: the SHA-256 of the definition an MCP server's tool ran against, the
 // same hash its class row pins. Absent for whatever Vigil or this process answers.
@@ -24,7 +27,8 @@ export type ToolResult =
   // count: how many results the tool found, when that is not rowCount (a tool that answers one wrapper row);
   // null when it has none to state. Absent means rowCount (or a single wrapper's own results) is the count.
   | { ok: true; rows: readonly unknown[]; rowCount: number; capped: boolean; sourceSystem: string; definitionHash?: string; count?: number | null }
-  | { ok: false; failure: ToolFailure };
+  // sourceSystem on a failure: the server or integration the call was tried against, when it resolved to one.
+  | { ok: false; failure: ToolFailure; sourceSystem?: string };
 
 // What an adapter author writes. Receives the bounds and must enforce them at
 // the source: capping a serialised result afterwards yields malformed data.

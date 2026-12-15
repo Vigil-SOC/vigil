@@ -23,15 +23,20 @@ function unavailable(detail: string): ToolResult {
 
 // The far side owns the discrimination, so anything that does not arrive as a
 // ToolResult is this hop failing rather than the tool, and reads as unavailable.
+// A failure whose kind this build does not know (a newer backend's) keeps its raw
+// kind, never renamed: isVisibilityGap reads it as a possible gap.
 function resultOf(body: unknown): ToolResult {
   if (typeof body !== "object" || body === null) return unavailable("the endpoint did not answer with a result");
   const value = body as Record<string, unknown>;
   if (value["ok"] === true && Array.isArray(value["rows"])) return value as unknown as ToolResult;
   const failure = value["failure"];
-  if (typeof failure === "object" && failure !== null && isFailureKind((failure as Record<string, unknown>)["kind"])) {
-    return { ok: false, failure } as ToolResult;
-  }
-  return unavailable("the endpoint answered with neither rows nor a known failure");
+  const kind = typeof failure === "object" && failure !== null ? (failure as Record<string, unknown>)["kind"] : undefined;
+  if (typeof kind !== "string") return unavailable("the endpoint answered with neither rows nor a failure");
+  const raw = failure as Record<string, unknown>;
+  const source = typeof value["sourceSystem"] === "string" ? { sourceSystem: value["sourceSystem"] } : {};
+  if (isFailureKind(kind)) return { ok: false, failure: raw, ...source } as ToolResult;
+  const detail = typeof raw["detail"] === "string" ? raw["detail"] : "";
+  return { ok: false, failure: { ...raw, kind, detail }, ...source } as ToolResult;
 }
 
 // One signal for a call that must end on whichever comes first: its own deadline

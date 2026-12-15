@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional
 from opentelemetry import trace
 
 from core.integrations.mcp.surface import VIGIL_SERVER
+from core.llm.agent_schema import closed
 
 logger = logging.getLogger(__name__)
 
@@ -95,12 +96,14 @@ def list_tools() -> List[Dict[str, Any]]:
     if _cached_tools is None:
         # The manager's Tool carries the JSON schema as ``parameters``; the
         # protocol Tool that a connected server would have sent calls the same
-        # thing ``input_schema``, which is the name the registry stores.
+        # thing ``input_schema``, which is the name the registry stores. Closed
+        # for the agent's check only, on a copy: outside /mcp callers keep the
+        # frozen schemas (tools/mcp/frozen_tools.snapshot.json) as declared.
         _cached_tools = [
             {
                 "name": tool.name,
                 "description": tool.description or "",
-                "input_schema": tool.parameters or {},
+                "input_schema": closed(tool.parameters or {}),
             }
             for tool in _server()._tool_manager.list_tools()
         ]
