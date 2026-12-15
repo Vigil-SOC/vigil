@@ -16,7 +16,8 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 import requests.auth
 
-from core.memory.entity_keys import entity_key, text_entity_keys, well_formed
+from core.memory.entity_keys import entity_key, text_entity_keys
+from core.workflows.hypothesis_subjects import subject_refusal
 from core.memory.recall_contract import ENTITY_KEY_TYPES
 from core.storage.defang import defang, trim_edges
 from core.time import utcnow
@@ -587,15 +588,16 @@ def _recent_indicators(limit: int) -> List[Dict[str, Any]]:
 _logged_unreadable: set = set()
 
 
-def _note_unreadable(key: str, row: Dict[str, Any]) -> None:
+def _note_unreadable(key: str, row: Dict[str, Any], why: str) -> None:
     """Log a feed key left out of the hunt, once, when its indicator first arrives."""
     if row.get("first_seen") != row.get("last_seen") or key in _logged_unreadable:
         return
     _logged_unreadable.add(key)
     logger.info(
-        "feed indicator %s from %s not offered to a hunt: not a well-formed entity key",
+        "feed indicator %s from %s not offered to a hunt: %s",
         key,
         row.get("source"),
+        why,
     )
 
 
@@ -610,7 +612,8 @@ def propose_hunts_from_recent_indicators(
     batch -- one in-flight hunt would otherwise make every indicator
     ``running``. Rows whose key is ``running`` or ``concluded`` (covered by a
     recent coverage entry, #5294) are counted and omitted; types with no Entity
-    Key type are skipped rather than minted off-vocabulary.
+    Key type are skipped rather than minted off-vocabulary. A key the subject
+    rule refuses is counted under ``refused`` and logged with its reason.
 
     A ``concluded`` key whose newest STIX object time postdates the check
     covering it, with no reopen inside its window (``reopen_for``), is proposed
@@ -626,6 +629,7 @@ def propose_hunts_from_recent_indicators(
     counts = {
         "read": len(rows),
         "skipped": 0,
+        "refused": 0,
         "running": 0,
         "concluded": 0,
         "reopened": 0,
@@ -641,11 +645,11 @@ def propose_hunts_from_recent_indicators(
         if not key:
             counts["skipped"] += 1
             continue
-        # A key the hunt cannot read would refuse the whole run (#5668): left
-        # out and not covered, so it is offered once it reads (a TLD update).
-        if not well_formed(*key.partition(":")[::2]):
-            counts["skipped"] += 1
-            _note_unreadable(key, row)
+        # A key the start would refuse (#5668): counted apart from `skipped`, left
+        # out and not covered, so it is offered once the feed publishes it readable.
+        if (why := subject_refusal(key)) is not None:
+            counts["refused"] += 1
+            _note_unreadable(key, row, why)
             continue
         by_key.setdefault(key, row)
         at = _at(row.get("object_time"))

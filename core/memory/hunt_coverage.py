@@ -29,6 +29,7 @@ route call this.
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
@@ -48,7 +49,9 @@ from core.storage.models import Case
 from core.storage.models.episodic import EpisodicCoverageEntry
 from core.storage.unit_of_work import unit_of_work
 from core.threat_intel.threat_feed_service import parse_report
-from core.workflows.hypothesis_subjects import check_subjects
+from core.workflows.hypothesis_subjects import check_subjects, subject_refusal
+
+logger = logging.getLogger(__name__)
 
 EXECUTE_PATH = "/api/workflows/threat-hunt/execute"
 EXTEND_PATH = "/api/agent-runs/{run_id}/directives"
@@ -250,16 +253,32 @@ def check_coverage(
     Raises ``ValueError`` when there is nothing to ask about: an empty report
     with no keys is a caller mistake, not a coverage answer.
     """
-    # Only the keys the caller supplied: those parsed out of the report are already
-    # well-formed. A hunt proposed from a key the subject rule refuses would stop at
-    # huntSpec, so the caller hears it here.
+    # A hunt proposed from a key the subject rule refuses would stop at huntSpec. The
+    # caller's own keys are refused outright, so the caller hears it here; those
+    # parsed out of the report (a STIX indicator mints whatever it holds) are left
+    # out, counted, and named in the result.
     if isinstance(entity_keys, (list, tuple)):
         check_subjects({"entity_keys": [str(k) for k in entity_keys]})
     parsed = parse_report(report) if report else {"entity_keys": [], "techniques": []}
-    keys = normalise_keys([*parsed["entity_keys"], *entity_keys])
+    reported = normalise_keys(parsed["entity_keys"])
+    refused = {k: why for k in reported if (why := subject_refusal(k)) is not None}
+    if refused:
+        logger.info(
+            "coverage check: %d report keys left out: %s",
+            len(refused),
+            "; ".join(f"{k}: {why}" for k, why in refused.items()),
+        )
+    keys = normalise_keys([*(k for k in reported if k not in refused), *entity_keys])
     t_ids = normalise_techniques([*parsed["techniques"], *techniques])
     if not keys and not t_ids:
-        raise ValueError("nothing to check: no entity keys or techniques were found")
+        raise ValueError(
+            "nothing to check: no entity keys or techniques were found"
+            + (
+                "; refused: " + "; ".join(f"{k}: {why}" for k, why in refused.items())
+                if refused
+                else ""
+            )
+        )
 
     # An asked technique is also covered by a covered sub-technique under it
     # (#5292): T1078 by T1078.004, AML.T0051 by AML.T0051.000.
@@ -295,6 +314,9 @@ def check_coverage(
         "matched_techniques": [t for t in t_ids if t in covered],
         "unmatched_techniques": [t for t in t_ids if t not in covered],
         "coverage": coverage,
+        # Report keys the subject rule left out, and why; the count is its length.
+        "refused": [{"key": k, "reason": why} for k, why in refused.items()],
+        "refused_count": len(refused),
     }
     if status == "running":
         result["in_flight"] = in_flight

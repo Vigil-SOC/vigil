@@ -15,7 +15,8 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 from sqlalchemy import select, text
 
 from core.detections.inventory.catalog import cve_covered
-from core.memory.entity_keys import entity_key, well_formed
+from core.memory.entity_keys import entity_key
+from core.workflows.hypothesis_subjects import subject_refusal
 from core.memory.hunt_coverage import RETRY, due_at
 from core.storage.config_service import get_config_service
 from core.storage.models import (
@@ -174,10 +175,15 @@ class Due(NamedTuple):
     cases: Dict[str, str]
 
 
+def host_refusal(host: str) -> Optional[str]:
+    """Why ``host`` cannot be a hunt subject, or None. A stored "-" or "null"
+    would be refused at the start and fail the run (#5668)."""
+    return subject_refusal(f"host:{host}")
+
+
 def host_key(host: str) -> str:
-    """The host's Entity Key, or "" when it names no usable host. A stored "-" or
-    "null" would be refused by the hunt's claim reader and fail the run (#5668)."""
-    return entity_key("host", host) if well_formed("host", host) else ""
+    """The host's Entity Key, or "" when it names no usable host."""
+    return "" if host_refusal(host) else entity_key("host", host)
 
 
 def _context(session, rows: List[Row]):

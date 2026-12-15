@@ -24,8 +24,9 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from core.memory.entity_keys import finding_entity_keys, well_formed
+from core.memory.entity_keys import finding_entity_keys
 from core.memory.hunt_coverage import EXECUTE_PATH, build_proposal
+from core.workflows.hypothesis_subjects import subject_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -57,38 +58,50 @@ def _claim(key: str, finding_id: str) -> str:
     )
 
 
-def _keys(finding: Dict[str, Any], kind: str, lead: str) -> List[str]:
-    """The finding's well-formed ``kind`` Entity Keys, in the order it names them.
+def _keys(
+    finding: Dict[str, Any], kind: str, lead: str, refused: Optional[List[str]] = None
+) -> List[str]:
+    """The finding's ``kind`` Entity Keys the subject rule takes, in the order it
+    names them.
 
-    One the hunt cannot read (``user:-``) would refuse the whole run (#5668), so
-    it is left out and logged.
+    One the start would refuse (``user:-``) would fail the whole run (#5668), so
+    it is left out, logged with its reason, and appended to ``refused`` if given.
     """
     keys = []
     for key in finding_entity_keys([finding]):
         if not key.startswith(f"{kind}:"):
             continue
-        if well_formed(kind, key[len(kind) + 1 :]):
+        if (why := subject_refusal(key)) is None:
             keys.append(key)
         else:
+            if refused is not None:
+                refused.append(f"{key}: {why}")
             logger.info(
-                "Finding %s: %s left out of the %s lead, not a well-formed entity key",
+                "Finding %s: %s left out of the %s lead: %s",
                 finding.get("finding_id", "unknown"),
                 key,
                 lead,
+                why,
             )
     return keys
 
 
-def account_keys(finding: Dict[str, Any]) -> List[str]:
-    """The finding's well-formed ``user`` Entity Keys; none left is a finding
-    that names no account."""
-    return _keys(finding, "user", "insider")
+def account_keys(
+    finding: Dict[str, Any], refused: Optional[List[str]] = None
+) -> List[str]:
+    """The finding's ``user`` Entity Keys the subject rule takes; none left is a
+    finding that names no account."""
+    return _keys(finding, "user", "insider", refused)
 
 
-def decoy_subjects(finding: Dict[str, Any]) -> List[str]:
-    """Who read the decoy: the finding's well-formed ``agent:`` keys, else its
-    well-formed ``user`` keys (#5863 decision 1)."""
-    return _keys(finding, "agent", "decoy") or _keys(finding, "user", "decoy")
+def decoy_subjects(
+    finding: Dict[str, Any], refused: Optional[List[str]] = None
+) -> List[str]:
+    """Who read the decoy: the finding's ``agent:`` keys, else its ``user`` keys
+    (#5863 decision 1), those the subject rule takes."""
+    return _keys(finding, "agent", "decoy", refused) or _keys(
+        finding, "user", "decoy", refused
+    )
 
 
 def _one_line(text: str) -> str:
@@ -207,8 +220,9 @@ def lead_for(
     """The execute body for an already-read finding; ``LeadRefused`` 400 when it
     names no key the kind can hunt. ``entry`` is the matched ``{kind, by,
     value}``, carried on a decoy body."""
+    refused: List[str] = []  # `key: reason`, for what the rule left out
     if kind == "decoy":
-        keys = decoy_subjects(finding)
+        keys = decoy_subjects(finding, refused)
         if not keys:
             raise LeadRefused(400, f"Finding {finding_id} {NO_READER_KEY}")
         return {
@@ -217,17 +231,19 @@ def lead_for(
             "by": (entry or {}).get("by"),
             "value": (entry or {}).get("value"),
             "subjects": keys,
+            "refused": refused,
             "proposal": _proposal(
                 finding_id,
                 [(k, c) for k in keys for c in _decoy_claims(k, finding_id)],
             ),
         }
-    keys = account_keys(finding)
+    keys = account_keys(finding, refused)
     if not keys:
         raise LeadRefused(400, f"Finding {finding_id} {NO_ACCOUNT}")
     return {
         "execute_path": EXECUTE_PATH,
         "accounts": keys,
+        "refused": refused,
         "proposal": _proposal(finding_id, [(k, _claim(k, finding_id)) for k in keys]),
     }
 

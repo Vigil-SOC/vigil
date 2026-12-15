@@ -97,7 +97,7 @@ from core.agents.projections import (
 )
 from core.agents.queue import RUN_KINDS, build_start_job, enqueue_run
 from core.findings.exclusions import cached_active_ips, excluded_ips_of
-from core.memory.entity_keys import finding_entity_keys, normalise_keys, well_formed
+from core.memory.entity_keys import finding_entity_keys, normalise_keys
 from core.reporting.kev_hunts import TRIGGER as KEV_TRIGGER
 from core.response.checkpoints import raise_for_checkpoint
 from core.storage.connection import get_db_manager
@@ -124,7 +124,7 @@ from core.threat_intel.mitre_lookup import (
     top_technique,
 )
 from core.workflows.enablement import is_enabled
-from core.workflows.hypothesis_subjects import kept_subjects
+from core.workflows.hypothesis_subjects import kept_subjects, subject_refusal
 from core.workflows.routing import (
     EMULATE_WORKFLOW,
     FALLBACK_WORKFLOW,
@@ -3035,18 +3035,19 @@ class Orchestrator:
         )
         shadow["hypotheses"] = [hypothesis]
         # Stated, not guessed: the claim names these very entities.
-        # Only keys the hunt can read: one it cannot would refuse the whole run
+        # Only keys the start accepts: one it refuses would fail the whole run
         # (#5668). recall_keys keeps them all.
-        keys = []
+        keys, refused = [], []
         for key in request.get("recall_keys") or []:
-            if well_formed(*key.partition(":")[::2]):
+            if (why := subject_refusal(key)) is None:
                 keys.append(key)
             else:
+                refused.append(key)
                 logger.info(
-                    "shadow run for %s: %s left out of its subjects, "
-                    "not a well-formed entity key",
+                    "shadow run for %s: %s left out of its subjects: %s",
                     inv_id,
                     key,
+                    why,
                 )
         shadow["hypothesis_subjects"] = {hypothesis: keys} if keys else {}
 
@@ -3068,6 +3069,7 @@ class Orchestrator:
                 "run_kind": "adjudicate",
                 "investigation_id": inv_id,
                 "intake_workflow_id": intake_workflow,
+                "refused_subjects": len(refused),
             },
             triggered_by="orchestrator",
             triggered_by_principal_id=_principal_of(started_by, principal),
