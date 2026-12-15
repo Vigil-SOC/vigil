@@ -25,6 +25,7 @@ import { renderBrief, type Phase, type Recorded } from "./brief.js";
 import { createHash } from "node:crypto";
 import { reasoned, redactCredentials, scannerFor, scrub, wrap } from "./security.js";
 import type { State } from "./seams.js";
+import { errorFields, logger } from "./log.js";
 import { firstTerminal } from "../ledger/terminal.js";
 
 // Journaled from record without a checkpoint. An approvals entry would park
@@ -389,7 +390,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
         const gate = this.gate(tool, call.args, fold);
         if (gate.kind === "park") return await this.park(gate.checkpoint_id, tool.id, call.args, turn.reasoning);
         if (gate.kind === "rejected") {
-          yield* this.record(call, refused("a reviewer rejected this call"));
+          yield* this.record(call, { ok: false, failure: { kind: "refused", detail: "a reviewer rejected this call", owner: "operator" } });
           continue;
         }
         // Served from the ledger rather than run again: a resume replays the turn
@@ -519,19 +520,21 @@ class Run<T, Kinds extends Record<string, unknown>> {
     if (parsed === null) {
       return finish({ ok: false, failure: { kind: "invalid_args", detail: "arguments were not valid JSON" } });
     }
-    // A local tool's arguments are held to the schema it declares, with whatever else the
-    // tool checks before it writes, in one refusal. A server owns its own schema, so an
-    // MCP tool's go as sent.
+    // Every tool's arguments are held to the schema the model was shown, before anything
+    // runs, and a local tool's with whatever else it checks before it writes, in one refusal.
+    // A schema that will not compile leaves its tool's calls unchecked rather than refused.
     let args = parsed;
     let dropped: string[] = [];
-    if (tool.local) {
-      const held = conform(tool.parameters, parsed);
-      let more: string[];
-      try {
-        more = (await tool.check?.(held.value)) ?? [];
-      } catch (error) {
-        // The tool's own reads failing is the estate not answering, as it would be inside the call.
-        return finish({ ok: false, failure: { kind: "backend_error", detail: error instanceof Error ? error.message : String(error) } });
+    const held = checkable(tool) ? conform(tool.parameters, parsed) : null;
+    if (held !== null) {
+      let more: string[] = [];
+      if (tool.local) {
+        try {
+          more = (await tool.check?.(held.value)) ?? [];
+        } catch (error) {
+          // The tool's own reads failing is the estate not answering, as it would be inside the call.
+          return finish({ ok: false, failure: { kind: "backend_error", detail: error instanceof Error ? error.message : String(error) } });
+        }
       }
       if (held.problems.length + more.length > 0) {
         const kind = more.length > 0 ? "refused" : "invalid_args";
@@ -1158,6 +1161,24 @@ function fenceless(content: string): string {
 // verbose: a required field's own schema is read off the error, to list what it may be.
 const ajv = new Ajv({ allErrors: true, strict: false, verbose: true });
 const compiled = new Map<string, ValidateFunction>();
+
+// Whether a tool's schema compiles, so conform can hold its calls. One that does not
+// (a server's unresolvable $ref) is said once per tool, and its calls go unchecked:
+// the model and the ledger are not told, and the tool is not broken by it.
+// A missing schema is no such case: nothing to hold the call to, and nothing to say.
+const uncompilable = new Set<string>();
+const schemaLog = logger("agent.stream");
+function checkable(tool: RegisteredTool): boolean {
+  if (typeof tool.parameters !== "object" || tool.parameters === null || uncompilable.has(tool.id)) return false;
+  try {
+    compile(tool.parameters);
+    return true;
+  } catch (error) {
+    uncompilable.add(tool.id);
+    schemaLog.warn("tool schema does not compile; its calls go unchecked", { tool: tool.id, ...errorFields(error) });
+    return false;
+  }
+}
 
 function compile(schema: Record<string, unknown>): ValidateFunction {
   const key = JSON.stringify(schema);

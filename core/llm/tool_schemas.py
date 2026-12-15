@@ -7,6 +7,7 @@ Defines all tools available to Claude via function calling
 # (#729) rather than transcribed here: a schema that drifts from the handler's
 # arguments fails as "no history", which reads as an entity nobody has looked at.
 from core.cases.case_status import CASE_STATUSES
+from core.llm.agent_schema import closed
 from core.memory.recall_contract import RECALL_PARAMETERS, RECALL_TOOL
 from core.skills.skill_library import READ_SKILL_TOOL
 
@@ -1434,3 +1435,8 @@ INTEGRATION_TOOLS = [
         },
     },
 ]
+
+# Closed in place, so every list above and every reader of them (MANIFEST, chat's
+# declarations, the playbook catalogue) hands the agent the same checked schema.
+for _tool in (*ALL_TOOLS, *INTEGRATION_TOOLS):
+    _tool["input_schema"] = closed(_tool.get("input_schema") or {}, blank_enums=True)

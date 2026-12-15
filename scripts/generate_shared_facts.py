@@ -81,6 +81,22 @@ def _families() -> list[dict]:
                 "props": props,
             }
         )
+    # A string property named for a family takes that family's values: failure_kind's
+    # owner is a failure_owner, and must be one. Any other property is typed from its values.
+    by_single = {f["snake"]: f for f in families}
+    for f in families:
+        f["types"] = {}
+        for p in f["props"]:
+            seen = [v[p] for v in f["values"].values()]
+            named = by_single.get(f"{f['snake'].rsplit('_', 1)[0]}_{p}")
+            if named is None or named is f:
+                f["types"][p] = _ts_type(f["values"], p)
+                continue
+            if any(x not in named["values"] for x in seen):
+                raise SystemExit(
+                    f"{f['key']}.{p}: every value names a {named['snake']}"
+                )
+            f["types"][p] = named["type"]
     return families
 
 
@@ -100,7 +116,7 @@ def _ts(families: list[dict]) -> str:
         ]
         if f["props"]:
             shape = "; ".join(
-                f"readonly {p}: {_ts_type(f['values'], p)}" for p in f["props"]
+                f"readonly {p}: {f['types'][p]}" for p in f["props"]
             )
             out.append(
                 f"export const {f['const']}_PROPS: Readonly<Record<{f['type']}, {{ {shape} }}>> = {{"
