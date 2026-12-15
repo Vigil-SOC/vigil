@@ -32,6 +32,7 @@ sys.path.insert(0, str(ROOT))
 ENTRY_POINTS = {
     "core.memory.entity_keys": ["entity_key", "normalise_key", "text_entity_keys"],
     "core.memory.recall_contract": ["ENTITY_KEY_TYPES", "KEY_CASE_SENSITIVE_TYPES"],
+    "core.shared_facts": ["ENTITY_TYPES"],
     "core.memory.tlds": ["TLDS"],
     "core.storage.defang": ["defang"],
 }
@@ -271,7 +272,7 @@ def main() -> int:
     # Lists, by value.
     lists = ts["lists"]
     py_lists = {
-        "entity_types": set(py["ENTITY_KEY_TYPES"]),
+        "entity_types": set(py["ENTITY_TYPES"]),
         "case_sensitive_types": set(py["KEY_CASE_SENSITIVE_TYPES"]),
         "tlds": set(py["TLDS"]),
     }
@@ -324,7 +325,7 @@ def main() -> int:
         print(
             "\nThe harness (services/agent/plugins/hunt/entities.ts, types.ts, tlds.ts, contracts/memory.ts),"
             "\nmemory (core/memory/entity_keys.py, recall_contract.py, tlds.py, core/storage/defang.py) and the"
-            "\nconsole (clients/web/src/screens/workflows/entityTypes.ts) must build the same Entity Key."
+            "\nconsole (clients/web/src/shared/sharedFacts.generated.ts) must build the same Entity Key."
             "\nMake the same change in each half. If the difference is intended, declare it in"
             "\nREFUSED_BY_DESIGN here, with its reason. A difference that shows on non-ASCII text and"
             "\nnames both runtimes' versions above may be Unicode tables, not a rule (V4)."

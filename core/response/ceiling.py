@@ -1776,6 +1776,15 @@ def _string_values(value: Any) -> Iterable[str]:
             yield from _string_values(item)
 
 
+def _act_values(args: Any) -> list[str]:
+    """An act's string values, plus the agent key a scoped block_tool target
+    names (#6229): the identity alone may not be the declared crown jewel."""
+    from core.response.proposal_targets import tool_scope
+
+    values = list(_string_values(args))
+    return values + [k for k in map(tool_scope, values) if k]
+
+
 def unattended_refusal(
     tool: str,
     *,
@@ -1827,14 +1836,12 @@ def unattended_refusal(
             return "the run's workflow could not be read"
         if effective_act(stored, effect, workflow):
             # Exact selectors only: a name fitted to a pattern can't shield a host.
-            if jewel := crown_jewel_held(
-                lambda: _string_values(args), stored, exact=True
-            ):
+            if jewel := crown_jewel_held(lambda: _act_values(args), stored, exact=True):
                 return jewel
             # A person's undo or rejection of this act on this target holds it (#5273).
             from core.response.reversals import reversal_held
 
-            return reversal_held(tool, _string_values(args))
+            return reversal_held(tool, _string_values(args), args)
     return (
         f"{tool} is {effect or 'unclassified'} and the autonomy ceiling "
         "does not let a run no person started take it"

@@ -44,7 +44,7 @@ export async function presence(v: string, ctx: LoopContext, purpose: string, tag
   const input = { purpose, spl: `index=${ctx.index} sourcetype=* (${quote(v)} OR host=${quote(v)}) | stats count min(_time) as first max(_time) as last by sourcetype`, earliest: ctx.range[0], latest: ctx.range[1] };
   const rec = await ctx.tools.call("splunk_query", input, { allowedDomains: ctx.domains, allDomains: ctx.domains, timeoutMs: ctx.cfg.toolTimeoutMs, range: ctx.range });
   ctx.trace.write("query", { toolCallId: rec.toolCallId, tool: "splunk_query", input, ...tag });
-  ctx.trace.write("tool-output", { toolCallId: rec.toolCallId, ok: rec.result.ok, output: rec.result.ok ? rec.result.data : rec.result.error });
+  ctx.trace.write("tool-output", { toolCallId: rec.toolCallId, ok: rec.result.ok, output: rec.result.ok ? rec.result.data : rec.result.error, ...(rec.result.count === undefined ? {} : { count: rec.result.count }) });
   const data = rec.result.ok ? rec.result.data ?? "" : "";
   const rows = data.split("\n").filter((l) => l.startsWith("{")).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean) as PresenceRow[];
   const counts = COUNTS.exec(data)?.[0];

@@ -84,19 +84,19 @@ export function splunkTool(backend: SearchBackend, index: string): EvidenceTool<
     readOnly: true,
     async run(input, ctx) {
       const scoped = scopeSpl(input.spl, ctx.allowedDomains, ctx.allDomains);
-      if ("refused" in scoped) return { ok: false, error: `refused: ${scoped.refused}` };
+      if ("refused" in scoped) return { ok: false, kind: "refused", error: `refused: ${scoped.refused}` };
       const why = validateSpl(scoped.spl, index);
-      if (why) return { ok: false, error: `refused: ${why}` };
+      if (why) return { ok: false, kind: "refused", error: `refused: ${why}` };
       // Mapping mode (environment scoping): aggregates only, and rows seen fewer than minCount times are cut in
       // code. Rare rows are what an incident looks like; a map of the environment must not carry them.
       let spl = scoped.spl;
       if (ctx.minCount) {
         const stats = spl.split("|").find((seg) => /^\s*(stats|tstats)\b/.test(seg));
-        if (!stats || !/\bcount\b(?!\s*\()/.test(stats) || /\bcount\s+as\b/i.test(stats)) return { ok: false, error: `refused: mapping searches must aggregate with stats count ... by <fields> (a plain count column), so rare rows can be left out` };
+        if (!stats || !/\bcount\b(?!\s*\()/.test(stats) || /\bcount\s+as\b/i.test(stats)) return { ok: false, kind: "refused", error: `refused: mapping searches must aggregate with stats count ... by <fields> (a plain count column), so rare rows can be left out` };
         // A beacon is frequent by nature, so the count floor alone keeps it. Destinations are left out: the map
         // says where activity comes from, never where one host's connections go.
         const by = stats.split(/\bby\b/i)[1] ?? "";
-        if (/\b(id_resp_\w*|resp_\w*|dest\w*|dst\w*|remote\w*|destination\w*)\b/i.test(by)) return { ok: false, error: `refused: mapping searches do not group by destination addresses or ports; map where activity comes from (sources, identities, hosts), not where single connections go` };
+        if (/\b(id_resp_\w*|resp_\w*|dest\w*|dst\w*|remote\w*|destination\w*)\b/i.test(by)) return { ok: false, kind: "refused", error: `refused: mapping searches do not group by destination addresses or ports; map where activity comes from (sources, identities, hosts), not where single connections go` };
         spl = `${spl} | where count >= ${ctx.minCount}`;
       }
       const w = searchWindow(input, ctx);
@@ -105,16 +105,16 @@ export function splunkTool(backend: SearchBackend, index: string): EvidenceTool<
       if (!REPORTING.test(scoped.spl)) {
         const n = await backend.count(q, ctx.timeoutMs);
         if (n > PREFLIGHT_MAX) {
-          const top = await backend.search({ ...q, spl: `${scoped.spl} | head 5000 | fieldsummary maxvals=5 | where distinct_count>1 AND distinct_count<=200 | sort - count | head 10 | table field distinct_count values` }, ctx.timeoutMs);
-          return { ok: false, error: `refused: ${n.toLocaleString("en-US")} events match, over the ${PREFLIGHT_MAX} limit for raw events. Aggregate (| stats count ... by <field>) or add field filters. Top values of its fields:\n${top}\n${head}` };
+          const { text: top } = await backend.search({ ...q, spl: `${scoped.spl} | head 5000 | fieldsummary maxvals=5 | where distinct_count>1 AND distinct_count<=200 | sort - count | head 10 | table field distinct_count values` }, ctx.timeoutMs);
+          return { ok: false, kind: "refused", error: `refused: ${n.toLocaleString("en-US")} events match, over the ${PREFLIGHT_MAX} limit for raw events. Aggregate (| stats count ... by <field>) or add field filters. Top values of its fields:\n${top}\n${head}` };
         }
       }
-      const text = await backend.search(q, ctx.timeoutMs);
+      const { text, count } = await backend.search(q, ctx.timeoutMs);
       const wild = [...scoped.spl.split("|")[0]!.matchAll(/\b([\w.{}@-]+)\s*=\s*"?\*([^\s"*)]+)\*?"?/g)].map((m) => m[2]!);
       const hint = wild.length ? `\nNOTE: leading-wildcard field filters (${wild.slice(0, 3).map((w) => `*${w}*`).join(", ")}) make Splunk parse every event in the window. A plain keyword ("${wild[0]}") uses the index and is much faster.` : "";
-      if (text.startsWith("ERROR:") || text.startsWith("refused:")) return { ok: false, error: `${text.replace(/^ERROR:\s*/, "")}\n${head}` };
+      if (text.startsWith("ERROR:") || text.startsWith("refused:")) return { ok: false, ...(text.startsWith("refused:") ? { kind: "refused" as const } : {}), error: `${text.replace(/^ERROR:\s*/, "")}\n${head}` };
       const empty = /^0 events matched, 0 results/.test(text) ? "\nNOTE: nothing matched. Against your stated expectation this is evidence, if the search names the right fields and window and the source records this host or entity at all; otherwise it is a coverage gap." : "";
-      return { ok: true, data: `${head}\n${text}${empty}${hint}` };
+      return { ok: true, data: `${head}\n${text}${empty}${hint}`, ...(count === undefined ? {} : { count }) };
     },
   };
 }

@@ -1,7 +1,7 @@
 import { agentProjection, agentReplay, dispositionOf, endedTrailing, heldOf, modelCallsByTurn, modelMs, modelRows, type AgentProjection, type AgentReplay, type ChildLedger, type Held, type ModelCall, type ModelRow } from "../../core/agent-view.js";
 import type { CallPayload, JoinKey } from "../../contracts/events.js";
 import { classOf, guideItems, recordOf, recordRows, type GuideItem, type RecordQuestion, type RecordStanding } from "../../core/record.js";
-import { callViews } from "../../core/call-view.js";
+import { callViews, recordedOf } from "../../core/call-view.js";
 import type { EvidenceView } from "../hunt/projection.js";
 import { toolWords } from "../hunt/words.js";
 import type { LeadProjection } from "./legacy/projection.js";
@@ -109,6 +109,7 @@ export function investigateView(
           result: one.result,
           ref: one.ref,
           arguments: one.arguments,
+          ...recordedOf(one),
           ...(one.class === undefined ? {} : { class: one.class }),
           ...(one.duration_ms === undefined ? {} : { duration_ms: one.duration_ms }),
           // The Checked tab's alone: never a decision's rationale (#5664).
@@ -184,7 +185,7 @@ export function investigateKernelReplay(runId: string, events: readonly Envelope
     worker: null,
     ...modelled(models.turns.get(turn.turn) ?? []),
     cost_usd: turn.cost_usd,
-    calls: turn.calls.map((one) => ({ ref: one.ref, tool: one.tool, arguments: one.arguments, result: one.result, ...(one.duration_ms === undefined ? {} : { duration_ms: one.duration_ms }) })),
+    calls: turn.calls.map((one) => ({ ref: one.ref, tool: one.tool, arguments: one.arguments, result: one.result, ...recordedOf(one), ...(one.duration_ms === undefined ? {} : { duration_ms: one.duration_ms }) })),
   }));
   const concluded = events.find((one) => one.kind === "conclusion");
   if (kernel.conclusion !== null && concluded !== undefined) {

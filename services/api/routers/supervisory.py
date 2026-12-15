@@ -11,22 +11,23 @@ transaction: both land, or neither does.
 import logging
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from core.api.v1.autonomy_router import CeilingBody, write_ceiling
-from core.auth.current_user import get_current_user
+from core.api.v1.autonomy_router import CeilingBody, write_binding, write_ceiling
+from core.auth.current_user import get_current_user, is_machine_request
 from core.auth.permissions import deny_unless, missing_permission, permission_gate
 from core.daemon_config import DaemonConfig
 from core.deps import provide_mcp_registry
+from core.integrations import bindings
 from core.integrations.mcp.registry import MCPRegistry
 from core.orchestrator_settings import OrchestratorSettingsConfig
 from core.response.config import applied_intent, settle_pending
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
 from core.storage.unit_of_work import unit_of_work
-from core.supervisory import store, tool_record
+from core.supervisory import fact_binding, store, tool_record
 from core.supervisory.checks import agent_needs
 from core.supervisory.model_change import ModelChangeRefused, change_model
 from core.supervisory.page import (
@@ -79,7 +80,11 @@ class HistoryEntryResponse(BaseModel):
 
 # Plain def: the read is synchronous, so FastAPI runs it in its threadpool.
 @_autonomy.get("/supervisory")
-def get_supervisory(current_user: Annotated[User, Depends(get_current_user)]):
+def get_supervisory(
+    request: Request,
+    current_user: Annotated[User, Depends(get_current_user)],
+    registry: Annotated[MCPRegistry, Depends(provide_mcp_registry)],
+):
     """What Proposed calibrations has to learn from, its suggestions, the
     settings it watches, and why agent runs stopped early. Also the /mcp tool
     ``get_supervisory``.
@@ -87,8 +92,18 @@ def get_supervisory(current_user: Annotated[User, Depends(get_current_user)]):
     The state and the check times come from the daemon's scheduled check
     (``core.supervisory.worker``).
     """
+    binding = fact_binding.checker(
+        str(current_user.user_id),
+        registry.tool_servers(),
+        applied_intent(fresh=True),
+        is_machine_request(current_user, request),
+    )
     return JSONResponse(
-        page(_may_change_models(current_user), _may_save_agents(current_user))
+        page(
+            _may_change_models(current_user),
+            _may_save_agents(current_user),
+            binding=binding,
+        )
     )
 
 
@@ -160,17 +175,19 @@ def apply_suggestion(
         row = _refusing(store.locked_live, locked, suggestion_id)
         if row.setting_key.startswith("investigate."):
             store.lock_orchestrator_row(locked)
+        listed = registry.tool_servers()
         written = _change(
             row.setting_key,
             row.from_value,
             row.to_value,
             locked,
             current_user,
+            listed,
             registry,
         )
         entry = _record(locked, row, "applied", current_user)
     settle_pending(written, str(current_user.user_id))
-    entry["undoable"] = _undo_possible(entry, current_user)
+    entry["undoable"] = _undo_possible(entry, current_user, listed)
     # Shaped after the commit, so nothing here can roll back a recorded change.
     return HistoryEntryResponse.model_validate(entry)
 
@@ -202,6 +219,7 @@ def undo_apply(
             row.from_value,
             locked,
             current_user,
+            registry.tool_servers(),
             registry,
         )
         entry = _record(locked, row, "undone", current_user)
@@ -209,10 +227,15 @@ def undo_apply(
     return HistoryEntryResponse.model_validate(entry)
 
 
-def _undo_possible(entry: dict, user: User) -> bool:
+def _undo_possible(entry: dict, user: User, listed: dict[str, str]) -> bool:
     """Whether the apply just recorded can be put back, read fresh after it landed."""
     try:
         applied = applied_intent(fresh=True)
+        if entry["key"].startswith(store.FACTS):
+            check = fact_binding.checker(str(user.user_id), listed, applied)
+            return store.can_undo(
+                entry["key"], entry["to"], entry["from"], {}, applied, binding=check
+            )
         config = DaemonConfig.from_env()
         rows = settings(applied, config, _may_change_models(user))
         current = {r["key"]: r for r in rows}
@@ -256,12 +279,24 @@ _MODEL_WRITE = "platform.write"
 
 
 def _change(
-    key: str, expected: str, value: str, session, user: User, registry=None
+    key: str,
+    expected: str,
+    value: str,
+    session,
+    user: User,
+    listed: dict[str, str],
+    registry=None,
 ) -> dict:
     """Write ``value`` to ``key`` in ``session`` through Settings' own code, if
-    it is ``expected`` now. Returns what to settle in INTENT.md once committed."""
+    it is ``expected`` now. Returns what to settle in INTENT.md once committed.
+    ``listed`` is the live catalogue, tool name to server."""
     if not store.applicable(key):
         raise HTTPException(status_code=409, detail=f"Vigil can't change {key}")
+    if key.startswith(store.FACTS):
+        _change_binding(
+            fact_binding.tool_of(key), expected, value, session, user, listed
+        )
+        return {}
     if key.startswith(store.AGENT_NEED):
         # The Agents screen's save, in its own transaction: the manifest is
         # saved before the history row, which a failure after it leaves out.
@@ -297,6 +332,39 @@ def _change(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=first_error(exc)) from None
     return save_orchestrator_config(body, user, session)
+
+
+def _change_binding(
+    tool: str, expected: str, value: str, session, user: User, listed: dict[str, str]
+) -> None:
+    """A tool's binding to ``value`` through the class-row binding save, if it is
+    ``expected`` now. A fact read is checked as the save checks it."""
+    classified, now = fact_binding.stored_now(session, tool)
+    try:
+        before, after = fact_binding.parse(expected), fact_binding.parse(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    if now != fact_binding.canonical(before):
+        raise HTTPException(
+            status_code=409,
+            detail=f"{tool}'s binding changed since: it is not the one this change starts from",
+        )
+    if not classified:
+        raise HTTPException(
+            status_code=409, detail=f"{tool} has no class yet; classify it first"
+        )
+    if after and after.get("facts"):
+        server = after.get("server")
+        if server not in set(listed.values()):
+            raise HTTPException(
+                status_code=409,
+                detail=f"{server} is not connected; connect it to read facts from {tool}",
+            )
+        try:
+            bindings.requested_facts(tool, server, after["facts"], listed)
+        except bindings.InvalidBinding as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+    write_binding(session, user, tool, before, after, listed)
 
 
 def _orchestrator_body(key: str, value: str) -> OrchestratorSettingsConfig:

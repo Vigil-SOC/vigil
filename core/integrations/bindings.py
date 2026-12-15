@@ -338,6 +338,13 @@ def carrier(raw: Any, server: str, tool: str) -> Dict[str, Any]:
             raise InvalidBinding(f"{part} must be a bare tool name of {server}")
         return value
 
+    # The act tool's argument for one literal identity: a scoped block_tool
+    # needs it and no other act takes one (#6229).
+    scope_arg = raw.get("scope_arg")
+    if act == "block_tool":
+        scope_arg = need("scope_arg")
+    elif scope_arg is not None:
+        raise InvalidBinding(f"scope_arg goes on a block_tool carrier only, not {act}")
     label = raw.get("carrier")
     if label is not None and (not isinstance(label, str) or not label.strip()):
         raise InvalidBinding("carrier, the label, must be text")
@@ -348,6 +355,7 @@ def carrier(raw: Any, server: str, tool: str) -> Dict[str, Any]:
         "carrier": label,
         "id_arg": need("id_arg"),
         "note_arg": need("note_arg"),
+        "scope_arg": scope_arg,
         "lookup": tool_of("lookup", raw.get("lookup")),
         "act_state": _reading(raw.get("act_state"), "act_state"),
         "state_read": None,
@@ -400,6 +408,10 @@ def carrier(raw: Any, server: str, tool: str) -> Dict[str, Any]:
             raise InvalidBinding("state_read needs tool and arg")
         out["state_read"] = {"tool": tool_read, "arg": state_read["arg"]}
         out["read_state"] = _reading(raw.get("read_state"), "read_state")
+    if act == "block_tool" and out["lookup"]:
+        raise InvalidBinding("block_tool takes its target as is: drop lookup")
+    if scope_arg in (out["id_arg"], out["note_arg"]):
+        raise InvalidBinding("scope_arg must differ from id_arg and note_arg")
     if out["undo"] and act not in UNDO_VERBS:
         raise InvalidBinding(f"{act} has no undo: drop undo")
     if out["undo_from"] and (not out["undo"] or not _name(out["undo_from"])):
@@ -972,6 +984,8 @@ class BindingBody(BaseModel):
     carrier: Optional[str] = None
     id_arg: Optional[str] = None
     note_arg: Optional[str] = None
+    # block_tool only, and required there: the argument for the scoped identity.
+    scope_arg: Optional[str] = None
     lookup: Optional[str] = None
     lookup_arg: Optional[str] = None
     address_arg: Optional[str] = None

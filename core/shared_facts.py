@@ -61,3 +61,77 @@ STOP_CAUSE_PROPS = {
 
 def is_stop_cause(value: object) -> bool:
     return isinstance(value, str) and value in STOP_CAUSES
+
+
+# What a run is. queueable: a kind the agent-runs API may start; tally (the conformance workflow) and subagent (a child run a parent starts under its own ledger) are never enqueued.
+RUN_KINDS = (
+    "hunt",
+    "root_cause",
+    "adjudicate",
+    "investigate",
+    "compose",
+    "chat",
+    "tally",
+    "subagent",
+)
+RUN_KIND_PROPS = {
+    "hunt": {"queueable": True},
+    "root_cause": {"queueable": True},
+    "adjudicate": {"queueable": True},
+    "investigate": {"queueable": True},
+    "compose": {"queueable": True},
+    "chat": {"queueable": True},
+    "tally": {"queueable": False},
+    "subagent": {"queueable": False},
+}
+
+
+def is_run_kind(value: object) -> bool:
+    return isinstance(value, str) and value in RUN_KINDS
+
+
+# Where a hypothesis stands. handed_off is terminal for a hunt's belief but not an ending of it: the claim now belongs to incident response.
+HYPOTHESIS_STATUSES = (
+    "active",
+    "proven",
+    "disproven",
+    "inconclusive",
+    "parked",
+    "handed_off",
+)
+
+
+def is_hypothesis_status(value: object) -> bool:
+    return isinstance(value, str) and value in HYPOTHESIS_STATUSES
+
+
+# The provenances of an evidence row that records a blind spot rather than an observation: a tool that failed, a capability this deployment binds no tool to, or a gap an operator declared. Other provenances (hunt_spec, operator, base_rate, null_check) are not gaps.
+GAP_PROVENANCES = (
+    "tool_failure",
+    "deployment_gap",
+    "operator_gap",
+)
+
+
+def is_gap_provenance(value: object) -> bool:
+    return isinstance(value, str) and value in GAP_PROVENANCES
+
+
+# The kinds an Entity Key can carry: what the hunt extracts and so what a Sighting can hold. Closed, so a typo in an extraction pattern or a Case IOC typed `mutex` cannot mint a key no reader will query.
+ENTITY_TYPES = (
+    "ip",
+    "domain",
+    "host",
+    "url",
+    "email",
+    "hash",
+    "arn",
+    "aws_key",
+    "user",
+    "process",
+    "agent",
+)
+
+
+def is_entity_type(value: object) -> bool:
+    return isinstance(value, str) and value in ENTITY_TYPES

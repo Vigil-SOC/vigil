@@ -1536,7 +1536,9 @@ async def create_approval_action(
     quarantine_file, disable_user, revoke_session (end an account's sessions;
     the account stays usable), block_agent (deny a declared AI agent at
     agentgateway; the target is its key, ``agent:<name>``, with no ``*``),
-    custom.
+    block_tool (deny one MCP tool, ``tool:<server>/<tool>``, or every tool on
+    a server, ``tool:<server>/*``, for every caller, or only for one declared
+    agent with ``@agent:<name>`` after it), custom.
 
     The row waits in the queue for a person, unless a run no person
     started proposed a kind Vigil carries and the autonomy ceiling lets that
@@ -3461,13 +3463,19 @@ def get_supervisory() -> str:
     evidence and whether the caller can apply them, why runs failed, the
     history of applies, undos and dismissals with each follow-up verdict and
     note, and the settings it watches. Read only."""
+    from core.response.config import applied_intent
+    from core.supervisory import fact_binding
     from core.supervisory.checks.agent_needs import SAVE_PERMISSION
     from core.supervisory.page import page
 
+    # An /mcp caller holds a token, and a token never binds a tool: no
+    # facts.<tool> card is applied or undone from here.
+    binding = fact_binding.checker(None, {}, applied_intent(fresh=True), machine=True)
     return _call(
         page,
         may_change_models=permission_refusal("platform.write") is None,
         may_save_agents=permission_refusal(SAVE_PERMISSION) is None,
+        binding=binding,
     )
 
 

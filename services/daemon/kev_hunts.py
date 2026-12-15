@@ -32,6 +32,7 @@ from core.reporting.kev_hunts import (
     due_cves,
     enabled_by,
     host_key,
+    host_refusal,
     kev_rows,
     per_day,
     record_pass,
@@ -63,6 +64,15 @@ class _Stop(Exception):
 async def run_pass() -> Dict[str, Any]:
     """The scheduler task. Blocking reads and the insert run in a worker thread."""
     return await asyncio.to_thread(offer_pass)
+
+
+def _refused_hosts(pairs: List[Dict[str, str]]) -> Dict[str, str]:
+    """``host: reason`` for each distinct host the subject rule refuses."""
+    return {
+        h: why
+        for h in sorted({p["host"] for p in pairs})
+        if (why := host_refusal(h)) is not None
+    }
 
 
 def offer_pass() -> Dict[str, Any]:
@@ -97,9 +107,11 @@ def _offer() -> int:
     pairs = _ranked()
     if not pairs:
         raise _Stop(_why_no_pairs())
-    if bad := sorted({p["host"] for p in pairs if not host_key(p["host"])}):
+    if bad := _refused_hosts(pairs):
         logger.info(
-            "KEV hunt pass: hosts %s left out, not well-formed host names (#5668)", bad
+            "KEV hunt pass: %d hosts left out of the hunt: %s",
+            len(bad),
+            "; ".join(f"{h!r}: {why}" for h, why in bad.items()),
         )
     pricing = pricing_refusal()
     if pricing:
@@ -270,7 +282,14 @@ def panel(with_pairs: bool) -> Dict[str, Any]:
         launched = _launched_since(session, now - DAY)
     if with_pairs:
         ranked = _ranked()
-        pairs = {"covered": 0, "total": 0, "cves": [], "more": 0, "none": None}
+        pairs = {
+            "covered": 0,
+            "total": 0,
+            "cves": [],
+            "more": 0,
+            "refused": len(_refused_hosts(ranked)),  # hosts the hunt leaves out
+            "none": None,
+        }
         if not ranked:
             pairs["none"] = _why_no_pairs()
         else:

@@ -33,6 +33,7 @@ from core.memory.recall_contract import bounded_prose
 from core.reporting.analytics_service import _NOT_REAL, _REAL
 from core.storage.models.history import HistoryAlert, HistoryTicket
 from core.storage.unit_of_work import unit_of_work
+from core.workflows.hypothesis_subjects import SubjectsRefused
 from core.workflows.redecision_hold import MARK, WORKFLOW_ID, as_utc, remember_close
 from core.workflows.workflow_run_service import WorkflowRunService
 from core.workflows.workflows_service import (
@@ -354,24 +355,24 @@ async def start_redecision(
         origin="schedule",
         ttl=tool_principal.RUN_TTL,
     )
-    job = build_start_job(
-        run_id=run_id,
-        run_kind=INVESTIGATE_RUN_KIND,
-        request={**spec, **operator},
-        enqueued_by=triggered_by,
-        principal=principal,
-        actor=actor,
-        origin="schedule",
-    )
     try:
-        job_id = await enqueue_run(job)
-    except Exception as exc:  # noqa: BLE001 — the queue is the only remaining failure
-        logger.error("failed to enqueue re-decision %s: %s", run_id, exc)
-        WorkflowRunService().finalize_run(
-            run_id, status="failed", error="run queue unavailable"
+        job = build_start_job(
+            run_id=run_id,
+            run_kind=INVESTIGATE_RUN_KIND,
+            request={**spec, **operator},
+            enqueued_by=triggered_by,
+            principal=principal,
+            actor=actor,
+            origin="schedule",
         )
+        job_id = await enqueue_run(job)
+    except Exception as exc:  # noqa: BLE001
+        # A refused job or the queue: either way no run, and the row must not stay.
+        logger.error("failed to enqueue re-decision %s: %s", run_id, exc)
+        why = str(exc) if isinstance(exc, SubjectsRefused) else "run queue unavailable"
+        WorkflowRunService().finalize_run(run_id, status="failed", error=why)
         note_terminal(run_id, "failed", "")
-        return _refused("run queue unavailable")
+        return _refused(why)
 
     remember_close(run_id, close)
     return {"success": True, "run_id": run_id, "job_id": job_id}

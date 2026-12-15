@@ -16,13 +16,18 @@ from core.supervisory.feedback import feedback
 from core.supervisory.settings import settings
 
 
-def page(may_change_models: bool, may_save_agents: bool = False) -> dict[str, Any]:
+def page(
+    may_change_models: bool,
+    may_save_agents: bool = False,
+    binding: store.BindingCheck | None = None,
+) -> dict[str, Any]:
     """Its status, suggestions, held cards, history and the settings it watches.
 
     ``may_change_models``: the reader holds platform.write, which applying or
     undoing a model change needs on top of ai_autonomy.write.
     ``may_save_agents``: the reader holds automation.write, which taking a need
-    out of an operator agent, or putting it back, needs.
+    out of an operator agent, or putting it back, needs. ``binding``: why the
+    binding save would refuse a ``facts.<tool>`` card for the reader.
     """
     from core.supervisory.checks import agent_needs
 
@@ -37,6 +42,7 @@ def page(may_change_models: bool, may_save_agents: bool = False) -> dict[str, An
         {**{row["key"]: row for row in watched}, **agents},
         applied,
         validator(config.orchestrator),
+        binding,
     )
     held_by = medic_hold.open_related()
     return {
