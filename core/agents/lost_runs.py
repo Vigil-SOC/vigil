@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 from sqlalchemy import text
 
@@ -29,10 +29,8 @@ from core.agents.attribution import note_terminal
 from core.agents.projections import run_id_for
 from core.agents.queue import _run_queue, close_run_queue
 from core.storage.connection import get_db_manager
-from core.workflows.workflow_run_service import (
-    DURATION_MS_MAX,
-    _runs_finished_counter,
-)
+from core.workflows.run_status import write_run_status
+from core.workflows.workflow_run_service import _runs_finished_counter
 
 logger = logging.getLogger(__name__)
 
@@ -96,33 +94,43 @@ def _candidates(after: Optional[Cursor]) -> List[Cursor]:
         return [(r[0], str(r[1])) for r in rows]
 
 
+def _still_unstarted(run_id: str) -> Callable[[Any], bool]:
+    """Every ``_UNSTARTED`` condition, read again under the row lock the owner holds."""
+
+    def check(session: Any) -> bool:
+        return (
+            session.execute(
+                text(
+                    f"SELECT 1 FROM workflow_runs r WHERE r.run_id = :run_id AND {_UNSTARTED}"
+                ),
+                {"uuid": _UUID, "run_id": run_id},
+            ).first()
+            is not None
+        )
+
+    return check
+
+
 def _claim(run_id: str) -> Optional[Tuple[str, Optional[str]]]:
     """End the run as failed, whole, if it is still unstarted: the status and the
     fields ``finalize_run`` would set go in one write, so the row is never left
-    half-ended. One caller wins: the write re-reads every condition, so two daemons
-    end a run once. Returns its run_kind, or None when the run was not won."""
-    with get_db_manager().session_scope() as session:
-        won = session.execute(
-            text(
-                "UPDATE workflow_runs r SET status = 'failed', error = :reason, "
-                "  finished_at = timezone('utc', now()), "
-                "  duration_ms = CASE "
-                "    WHEN extract(epoch FROM timezone('utc', now()) - r.started_at) "
-                "         * 1000 > :int4_max THEN NULL "
-                "    ELSE (extract(epoch FROM timezone('utc', now()) "
-                "          - r.started_at) * 1000)::int END "
-                f"WHERE r.run_id = :run_id AND {_UNSTARTED} "
-                "RETURNING coalesce(r.trigger_context->>'run_kind', 'unknown'), "
-                "          r.trigger_context->>'investigation_id'"
-            ),
-            {
-                "uuid": _UUID,
-                "run_id": run_id,
-                "reason": REASON,
-                "int4_max": DURATION_MS_MAX,
-            },
-        ).first()
-    return None if won is None else (won[0], won[1])
+    half-ended. One caller wins: the owner re-reads every condition under the row
+    lock, so two daemons end a run once. Returns its run_kind and investigation,
+    or None when the run was not won."""
+    won: dict = {}
+
+    def apply(row: Any, was: str) -> None:
+        row.error = REASON
+        context = row.trigger_context or {}
+        won["run"] = (
+            context.get("run_kind") or "unknown",
+            context.get("investigation_id"),
+        )
+
+    write = write_run_status(
+        run_id, "failed", apply, precondition=_still_unstarted(run_id)
+    )
+    return won.get("run") if write.landed else None
 
 
 async def end_lost_start_jobs(

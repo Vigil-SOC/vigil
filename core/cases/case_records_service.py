@@ -27,7 +27,6 @@ from core.cases import case_trail
 from core.exceptions import NotFoundError
 from core.storage.models import (
     LIVE_INVESTIGATION_STATUSES,
-    RUN_LIVE_STATE,
     AIDecisionLog,
     Case,
     CaseAttachment,
@@ -52,6 +51,7 @@ from core.storage.models import (
     WorkflowRunPhase,
     case_findings,
 )
+from core.workflows.run_status import RUN_CASE_STATE
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +120,7 @@ def run_liveness(session: Session, case_ids: Iterable[str]) -> Dict[str, bool]:
     for case_id, status in session.query(run_case, WorkflowRun.status).filter(
         run_case.in_(ids), WorkflowRun.deleted_at.is_(None)
     ):
-        live[case_id] = live.get(case_id, False) or status in RUN_LIVE_STATE
+        live[case_id] = live.get(case_id, False) or status in RUN_CASE_STATE
     return live
 
 

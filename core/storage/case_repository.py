@@ -25,6 +25,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session, selectinload
 
+from core.shared_facts import RUN_STATUS_PROPS
 from core.storage.case_read_hook import read_clause as case_read_clause
 from core.storage.models import (
     Case,
@@ -43,7 +44,6 @@ from core.storage.models.workflow import (
     LIVE_CASE_STATES,
     LIVE_INVESTIGATION_STATUSES,
     PARKED_INVESTIGATION_STATUSES,
-    RUN_LIVE_STATE,
 )
 from core.time import utcnow
 
@@ -194,7 +194,11 @@ def _case_runs():
             0.0,
         ).label("max_cost_usd"),
         case(
-            *((WorkflowRun.status == k, v) for k, v in RUN_LIVE_STATE.items()),
+            *(
+                (WorkflowRun.status == k, p["case_state"])
+                for k, p in RUN_STATUS_PROPS.items()
+                if p["case_state"]
+            ),
             else_=WorkflowRun.status,
         ).label("state"),
         WorkflowRun.started_at.label("created_at"),

@@ -44,6 +44,7 @@ from core.storage.models import User
 from core.workflows.enablement import disabled_message, is_enabled
 from core.workflows.hypothesis_subjects import SubjectsRefused
 from core.workflows.redecision_hold import NOT_STARTED_HERE, WORKFLOW_ID
+from core.workflows.run_status import FINISHED_RUN_STATUSES
 from core.workflows.workflow_run_service import WorkflowRunService, run_hidden
 
 router = APIRouter()
@@ -331,10 +332,6 @@ def _begin_run_row(
     )
 
 
-# workflow_runs statuses that mean the run ended (its check constraint's terminal set).
-_ENDED = ("completed", "failed", "cancelled")
-
-
 # Reports from state the worker persisted, using only the two permitted reads
 # against agent_events; workflow_runs says whether the run was accepted at all.
 # reason is the run's report, clamped: what the run read.
@@ -368,7 +365,7 @@ def get_run(run_id: str, session: UnitOfWorkSession) -> RunStatusResponse:
         ).one_or_none()
         if row is None:
             raise HTTPException(status_code=404, detail=f"no such run: {run_id}")
-        if row.status in _ENDED:
+        if row.status in FINISHED_RUN_STATUSES:
             return RunStatusResponse(
                 run_id=run_id,
                 status="terminal",

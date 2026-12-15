@@ -64,12 +64,10 @@ from core.workflows.handoff_cases import (
     resolve_narrative,
     resolve_projection,
 )
+from core.workflows.run_status import LIVE_RUN_STATUSES
 from core.workflows.start_case import StartRefused, start_on_case
 from core.workflows.workflow_ai_generator import WorkflowAIGenerator
-from core.workflows.workflow_run_service import (
-    IN_FLIGHT_STATUSES,
-    WorkflowRunService,
-)
+from core.workflows.workflow_run_service import WorkflowRunService
 from core.workflows.workflows_service import (
     AGENT_RUN_PREFIX,
     AGENT_TRY_PREFIX,
@@ -806,7 +804,7 @@ async def cancel_workflow_run(
     run = run_service.get_run(run_id, readable=True)
     if not run:
         raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
-    if run.get("status") not in IN_FLIGHT_STATUSES:
+    if run.get("status") not in LIVE_RUN_STATUSES:
         raise HTTPException(
             status_code=409,
             detail=f"Run {run_id} has already finished (status={run.get('status')})",
@@ -1038,7 +1036,7 @@ async def delete_workflow_run(
     run = run_service.get_run(run_id, readable=True)
     if not run:
         raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
-    if run.get("status") in IN_FLIGHT_STATUSES:
+    if run.get("status") in LIVE_RUN_STATUSES:
         raise HTTPException(
             status_code=409,
             detail="This run has not finished. Cancel it before removing it.",
