@@ -18,8 +18,9 @@ export interface ToolContext {
   minCount?: number; // mapping mode: only stats rows seen at least this often come back
 }
 // count: how many results a search found, stated by the tool so no reader parses it back out of data.
-// kind: how a failed call failed, when it is not a backend_error (the default): "refused" for a search the tool's
-// own guard turned away before running it.
+// kind: how a failed call failed: "refused" for a search the tool's own guard turned away before running it,
+// "backend_error" for a throw or an unknown tool. A tool may leave it unset on a failed search; that is read as
+// backend_error.
 export interface ToolResult { ok: boolean; data?: string; error?: string; count?: number; kind?: FailureKind }
 
 export interface EvidenceTool<I = any> {
@@ -103,20 +104,25 @@ export class Registry implements ToolRegistry {
     for (const st of searchedSourcetypes(input)) this.coverage[st] = (this.coverage[st] ?? 0) + 1;
   }
 
-  // Runs one search: validated, guarded by the tool's timeout. Takes no ref; whoever journaled the call has it.
-  async run(name: string, input: unknown, ctx: ToolContext): Promise<ToolResult> {
+  // Runs one search, guarded by the tool's timeout. Takes no ref; whoever journaled the call has it.
+  // conformed: the kernel's dispatch already held the input to the schema (a model's call), so it is not checked twice.
+  async run(name: string, input: unknown, ctx: ToolContext, conformed = false): Promise<ToolResult> {
     const t = this.tools.get(name);
-    if (!t) return { ok: false, error: `unknown tool ${name}` };
-    const held = conform(t.inputSchema, input);
-    if (held.problems.length > 0) return { ok: false, error: `bad input: ${refusalOf(held)}`, kind: "invalid_args" };
+    if (!t) return { ok: false, error: `unknown tool ${name}`, kind: "backend_error" };
+    let value = input;
+    if (!conformed) {
+      const held = conform(t.inputSchema, input);
+      if (held.problems.length > 0) return { ok: false, error: `bad input: ${refusalOf(held)}`, kind: "invalid_args" };
+      value = held.value;
+    }
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
-        t.run(held.value, ctx),
+        t.run(value, ctx),
         new Promise<ToolResult>((r) => { timer = setTimeout(() => r({ ok: false, error: `timed out after ${ctx.timeoutMs / 1000}s`, kind: "timeout" }), ctx.timeoutMs + 30_000); }),
       ]);
     } catch (e: any) {
-      return { ok: false, error: String(e?.message ?? e) };
+      return { ok: false, error: String(e?.message ?? e), kind: "backend_error" };
     } finally {
       clearTimeout(timer);
     }
@@ -133,7 +139,7 @@ export class Registry implements ToolRegistry {
     const toolCallId = `${CALL_REF}${this.reserved}`;
     const started = Date.now();
     // A throw is a failed call, still journaled at its ref, so no ref is left unused.
-    const ran = this.run(name, input, ctx).catch((e: any): ToolResult => ({ ok: false, error: String(e?.message ?? e) })).then((result) => ({ result, ms: Date.now() - started }));
+    const ran = this.run(name, input, ctx).catch((e: any): ToolResult => ({ ok: false, error: String(e?.message ?? e), kind: "backend_error" })).then((result) => ({ result, ms: Date.now() - started }));
     const done = this.published.then(() => ran).then(async ({ result, ms }) => {
       this.note(toolCallId, input, result.ok ? result.data ?? "" : "", result.kind !== "refused");
       const record = { toolCallId, tool: name, input, result };
