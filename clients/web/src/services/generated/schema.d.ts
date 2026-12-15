@@ -7769,7 +7769,10 @@ export interface paths {
         put?: never;
         /**
          * Kill Investigation
-         * @description Fail one live investigation; a finished or unknown one is left as it is.
+         * @description Ask one live investigation's run to stop; a finished or unknown one is left as it is.
+         *
+         *     The run stops itself (its report included) or is ended for it after
+         *     ``ESCALATE_AFTER_S``; the row finishes when that ending is delivered.
          */
         post: operations["post_api_orchestrator_investigations_investigation_id_kill"];
         delete?: never;
@@ -7815,14 +7818,15 @@ export interface paths {
         put?: never;
         /**
          * Kill Orchestrator
-         * @description Stop: set the autonomy ceiling stopped, disable the orchestrator, and
-         *     fail in-flight investigation records.
+         * @description Emergency stop: set the autonomy ceiling stopped, disable the orchestrator,
+         *     and ask every live run to stop.
          *
          *     Effective act flags are off while stopped. The stored act flags stay so
          *     resume can restore them. The daemon learns of the orchestrator switch
          *     through the persisted ``enabled`` flag, written the same way ``/disable``
-         *     writes it. A run already executing on the agent worker is not cancelled;
-         *     it stops at its own ceiling (#633).
+         *     writes it. A run stops itself and writes its report; one still running
+         *     30 seconds later is ended for it. Each run's row finishes when its ending
+         *     is recorded.
          */
         post: operations["post_api_orchestrator_kill"];
         delete?: never;
