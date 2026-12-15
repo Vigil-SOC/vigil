@@ -10,7 +10,7 @@ from typing import Optional
 
 # "N row(s) from <source>" opens every rendered tool result.
 _ROWS = re.compile(r"^(?:<vigil:tool_result[^>]*>\s*)?(\d+) rows?\b")
-_BODY = re.compile(r"^<vigil:tool_result[^>]*>\n?(.*?)\n?</vigil:tool_result>$", re.S)
+BODY = re.compile(r"^<vigil:tool_result[^>]*>\n?(.*?)\n?</vigil:tool_result>$", re.S)
 
 
 def rows_in(result: str) -> Optional[int]:
@@ -22,7 +22,7 @@ def rows_in(result: str) -> Optional[int]:
     count = int(said.group(1))
     if count != 1:
         return count
-    found = _BODY.match(result)
+    found = BODY.match(result)
     body = found.group(1) if found else result
     try:
         parsed = json.loads(body.split("\n", 1)[1])
