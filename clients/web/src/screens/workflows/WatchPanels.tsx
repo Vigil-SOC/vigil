@@ -239,7 +239,9 @@ export function huntRows(hunt: HuntView, iteration: number, last: boolean, recor
   const used = last ? Math.max(hunt.iteration, iteration) : iteration
   const unread = recorded === undefined ? '…' : 'Not recorded for this step.'
 
-  const budget: LimitRow = spent !== undefined && grant
+  // A run whose every call was free has no dollars to meter, on any step.
+  const budget: LimitRow = hunt.unbilled === true ? { label: 'Budget', value: 'not billed' }
+    : spent !== undefined && grant
     ? {
       label: 'Budget',
       // only the newest step reads the run's spend, so only it can show an overshoot

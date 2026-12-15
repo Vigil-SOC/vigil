@@ -630,11 +630,15 @@ function ParkedFacts({ fold, onTab }: { fold: RunFold | null; onTab: (tab: Tab) 
 function KeepGoingRow({ runId }: { runId: string }) {
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null)
-  // Read once off the run: a run whose calls are not billed gets no dollar grant.
-  const [unbilled, setUnbilled] = useState(false)
+  // Read once off the run: a run whose calls are not billed gets no dollar grant. Until it answers (null)
+  // no grant is offered; a failed read offers turns and time only.
+  const [unbilled, setUnbilled] = useState<boolean | null>(null)
   useEffect(() => {
     let live = true
-    workflowApi.getRun(runId).then((res) => live && setUnbilled((res.data as WfRunDetail)?.hunt?.unbilled === true)).catch(() => {})
+    setUnbilled(null)
+    workflowApi.getRun(runId)
+      .then((res) => live && setUnbilled((res.data as WfRunDetail)?.hunt?.unbilled === true))
+      .catch(() => live && setUnbilled(true))
     return () => { live = false }
   }, [runId])
   const [stopping, setStopping] = useState(false)
@@ -661,7 +665,7 @@ function KeepGoingRow({ runId }: { runId: string }) {
   return (
     <>
       <div className="needs-actions needs-keep-going">
-        <KeepGoing busy={busy} unbilled={unbilled} className="btn neutral" onGrant={grant} />
+        {unbilled !== null && <KeepGoing busy={busy} unbilled={unbilled} className="btn neutral" onGrant={grant} />}
         <button type="button" className="btn neutral" aria-expanded={stopping} disabled={busy} onClick={() => setStopping((open) => !open)}>
           Stop here
         </button>
