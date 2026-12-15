@@ -919,6 +919,17 @@
             ],
             "title": "Rows"
           },
+          "scope_arg": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Arg"
+          },
           "state": {
             "anyOf": [
               {

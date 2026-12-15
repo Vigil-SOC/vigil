@@ -16,6 +16,9 @@ interface CallRecord {
   ok: boolean
   class?: string
   failure?: unknown
+  /** A shell call's command exit code, and the rows the call returned: null where not applicable, absent on an older run. */
+  exit_code?: number | null
+  count?: number | null
   duration_ms?: number
   ts?: string
 }
@@ -28,7 +31,7 @@ function bodyOf(result: string): string {
 }
 
 /** "N row(s) from X" then a JSON array: the rows, when they are flat enough for a table. */
-function tableOf(body: string): { head: string; columns: string[]; rows: Record<string, unknown>[] } | null {
+function tableOf(body: string, count?: number | null): { head: string; columns: string[]; rows: Record<string, unknown>[] } | null {
   const split = body.indexOf('\n')
   if (split < 0) return null
   try {
@@ -41,7 +44,8 @@ function tableOf(body: string): { head: string; columns: string[]; rows: Record<
     if (rows.length === 1 && Array.isArray(rows[0]!.results)) {
       const inner = (rows[0]!.results as unknown[]).filter((row): row is Record<string, unknown> => !!row && typeof row === 'object' && !Array.isArray(row))
       // Its first line counted the wrapper; the count a reader wants is the results'.
-      const head = body.slice(0, split).replace(/^\d+ rows?(\(s\))?/, `${inner.length} ${inner.length === 1 ? 'row' : 'rows'}`)
+      const n = typeof count === 'number' ? count : inner.length
+      const head = body.slice(0, split).replace(/^\d+ rows?(\(s\))?/, `${n} ${n === 1 ? 'row' : 'rows'}`)
       if (inner.length > 0) return { head, columns: [...new Set(inner.flatMap((row) => Object.keys(row)))].slice(0, 14), rows: inner }
     }
     return { head: body.slice(0, split), columns: columns.slice(0, 14), rows }
@@ -90,7 +94,7 @@ export function CallDetail({ runId, callRef, label }: { runId: string; callRef: 
   if (!call) return <div className="call-detail muted">Loading {callRef}…</div>
   const args = argumentsOf(call.arguments)
   const body = bodyOf(call.result)
-  const table = call.ok ? tableOf(body) : null
+  const table = call.ok ? tableOf(body, call.count) : null
   const failure = call.failure && typeof call.failure === 'object' ? cell((call.failure as { detail?: unknown }).detail) : cell(call.failure)
   return (
     <div className="call-detail">
@@ -98,6 +102,7 @@ export function CallDetail({ runId, callRef, label }: { runId: string; callRef: 
         <span className="mono">{call.ref}</span>
         <span>{label}</span>
         <span className={`call-class ${call.class ?? ''}`}>{call.ok ? call.class === CALL_CLASS.visibility_gap ? 'could not look' : unrecognisedClass(call) ?? 'answered' : 'failed'}</span>
+        {typeof call.exit_code === 'number' && <span>exit {call.exit_code}</span>}
         {typeof call.duration_ms === 'number' && <span>{call.duration_ms < 1000 ? `${call.duration_ms} ms` : `${(call.duration_ms / 1000).toFixed(1)} s`}</span>}
       </div>
       <div className="call-section">
@@ -157,6 +162,8 @@ function outcome(call: CallRow): string {
   if (call.class === CALL_CLASS.defect) return 'refused'
   if (typeof call.rows === 'number') return `${call.rows.toLocaleString()} ${call.rows === 1 ? 'row' : 'rows'}`
   if (call.failed) return 'failed'
+  // the record says neither that it failed nor that it did not: never shown as an answer
+  if (call.failed === undefined && !call.class) return 'not recorded'
   return `${call.result_length.toLocaleString()} chars`
 }
 
@@ -231,7 +238,7 @@ export function CheckedList({ runId, calls, focusRef, tag, answer = null }: { ru
                     <span className="mono ref">{call.ref ?? DASH}</span>
                     <span className="tool">{toolShown(call)}</span>
                     <span className="mono query" title={call.query}>{call.query || DASH}</span>
-                    <span className={`num ${call.class === CALL_CLASS.served || (!call.class && !call.failed) ? '' : 'poor'}${unrecognisedClass(call) ? ' raw' : ''}`}>{outcome(call)}</span>
+                    <span className={`num ${call.class === CALL_CLASS.served || (!call.class && call.failed === null) ? '' : 'poor'}${unrecognisedClass(call) ? ' raw' : ''}`}>{outcome(call)}</span>
                     <span className="num">{latency(call.duration_ms)}</span>
                     <span className="chev" aria-hidden="true">{expandable ? (isOpen ? '▾' : '▸') : ''}</span>
                   </button>

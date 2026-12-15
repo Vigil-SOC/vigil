@@ -12998,6 +12998,8 @@ export interface components {
             } | null;
             /** Rows */
             rows?: string | null;
+            /** Scope Arg */
+            scope_arg?: string | null;
             /** State */
             state?: {
                 [key: string]: unknown;

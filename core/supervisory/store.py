@@ -52,6 +52,16 @@ APPLICABLE = frozenset(
         "investigate.max_concurrent_agents",
     }
 )
+# A tool's fact read (#6227): ``facts.<tool>``, written through the class-row
+# binding save. Its values are the stored binding as JSON (core.supervisory.fact_binding).
+FACTS = "facts."
+
+
+def applicable(key: str) -> bool:
+    """Whether one click can change ``key``."""
+    return key in APPLICABLE or key.startswith(FACTS)
+
+
 # The keys set_orchestrator_config checks against INTENT.md on every write.
 _MANAGED_ORCHESTRATOR_KEYS = frozenset(
     {
@@ -77,6 +87,9 @@ _CARD_FIELDS = (
 
 # (setting key, target value) -> why the write path refuses that value itself, or None.
 Validate = Callable[[str, str], "str | None"]
+# (tool, binding it should hold now, binding to write) -> why the binding save
+# refuses, or None: core.supervisory.fact_binding.checker.
+BindingCheck = Callable[[str, str, str], "str | None"]
 
 
 @dataclass(frozen=True)
@@ -86,6 +99,7 @@ class _Ctx:
     current: dict[str, dict[str, Any]]
     applied: dict[str, Any]
     validate: Validate | None
+    binding: BindingCheck | None = None
 
 
 class StoreRefusal(Exception):
@@ -399,6 +413,7 @@ def read(
     current: dict[str, dict[str, Any]] | None = None,
     applied: dict[str, Any] | None = None,
     validate: Validate | None = None,
+    binding: BindingCheck | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Open suggestions, held ones, and the latest history, as the page reads them.
 
@@ -407,12 +422,13 @@ def read(
     Without it, nothing can. ``applied`` is the applied INTENT.md row the
     settings list was built from, read here when not given. ``validate`` says
     why the write path would refuse a value on its own terms (bounds, type),
-    or None.
+    or None. ``binding`` says the same for a ``facts.<tool>`` card; without
+    it none can be applied or undone.
     """
     current = current or {}
     if applied is None:
         applied = applied_intent(fresh=True) if current else {}
-    ctx = _Ctx(current, applied, validate)
+    ctx = _Ctx(current, applied, validate, binding)
     with unit_of_work() as session:
         live = (
             session.execute(
@@ -463,10 +479,15 @@ def can_undo(
     current: dict[str, dict[str, Any]],
     applied: dict[str, Any],
     validate: Validate | None = None,
+    binding: BindingCheck | None = None,
 ) -> bool:
     """Whether an apply that set ``key`` to ``applied_value`` can be put back to
     ``before`` now: the setting still has the applied value and the write path
     would take the old one."""
+    if key.startswith(FACTS):
+        return (
+            binding is not None and binding(_tool(key), applied_value, before) is None
+        )
     now = now_as(current, key, applied_value)
     if now is None or not same_value(now, applied_value):
         return False
@@ -574,6 +595,10 @@ def _undoable(
         return False
     if latest.get(h.suggestion_id) != h.id:
         return False
+    if h.setting_key.startswith(FACTS):
+        return ctx.binding is not None and (
+            ctx.binding(_tool(h.setting_key), h.to_value, h.from_value) is None
+        )
     now = now_as(ctx.current, h.setting_key, h.to_value)
     if now is None or not same_value(now, h.to_value):
         return False
@@ -613,6 +638,12 @@ def _suggestion(s: SupervisorySuggestion, ctx: _Ctx) -> dict[str, Any]:
 
 
 def _apply_state(s: SupervisorySuggestion, ctx: _Ctx) -> dict[str, Any]:
+    if s.setting_key.startswith(FACTS):
+        # Not a setting: the binding save itself says whether it would take it.
+        if ctx.binding is None:
+            return {"possible": False, "reason": _NOT_APPLICABLE}
+        refused = ctx.binding(_tool(s.setting_key), s.from_value, s.to_value)
+        return {"possible": False, "reason": refused} if refused else {"possible": True}
     setting = ctx.current.get(s.setting_key)
     if s.setting_key not in APPLICABLE or setting is None:
         return {"possible": False, "reason": _NOT_APPLICABLE}
@@ -670,6 +701,10 @@ def _write_refusal(key: str, from_value: str, to_value: str, ctx: _Ctx) -> str |
             if refused:
                 return refused
     return None
+
+
+def _tool(key: str) -> str:
+    return key.removeprefix(FACTS)
 
 
 def _loosens(key: str, from_value: str, to_value: str) -> bool:

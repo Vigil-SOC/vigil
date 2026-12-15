@@ -565,6 +565,12 @@ def create_investigation(
 ):
     """Manually create a new investigation."""
     from core.storage.intake_queue import insert_intake_trigger
+    from core.workflows.hypothesis_subjects import (
+        SubjectsRefused,
+        check_subjects,
+        kept_subjects,
+        statements_of,
+    )
     from core.workflows.start_case import StartRefused, check_named
 
     if request.case_id:
@@ -573,6 +579,18 @@ def create_investigation(
             check_named(request.case_id, False)
         except StartRefused as exc:
             raise HTTPException(status_code=exc.status, detail=exc.detail)
+
+    # Before the intake row: the daemon would only fail the run later, where the
+    # caller no longer hears why. Read as the daemon will, a subject for a statement
+    # no longer asked is dropped rather than read.
+    try:
+        check_subjects(
+            kept_subjects(
+                request.hypothesis_subjects, statements_of(request.hypothesis)
+            )
+        )
+    except SubjectsRefused as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
     payload = {
         "workflow_id": request.workflow_id,

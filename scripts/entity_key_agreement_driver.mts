@@ -11,10 +11,10 @@ const ROOT = new URL("../", import.meta.url);
 // Every entry point the check reaches the harness through, by module.
 const ENTRY_POINTS: Record<string, string[]> = {
   "services/agent/plugins/hunt/entities.ts": ["parseKey", "fromText", "defang"],
-  "services/agent/plugins/hunt/types.ts": ["ENTITY_TYPES"],
+  "services/agent/contracts/sharedFacts.generated.ts": ["ENTITY_TYPES"],
   "services/agent/plugins/hunt/tlds.ts": ["TLDS"],
   "services/agent/contracts/memory.ts": ["KEY_CASE_SENSITIVE_TYPES"],
-  "clients/web/src/screens/workflows/entityTypes.ts": ["ENTITY_TYPES"],
+  "clients/web/src/shared/sharedFacts.generated.ts": ["ENTITY_TYPES"],
 };
 
 async function main(): Promise<void> {
@@ -53,8 +53,8 @@ async function main(): Promise<void> {
       node,
       missing,
       lists: {
-        entity_types: list("services/agent/plugins/hunt/types.ts", "ENTITY_TYPES"),
-        console_entity_types: list("clients/web/src/screens/workflows/entityTypes.ts", "ENTITY_TYPES"),
+        entity_types: list("services/agent/contracts/sharedFacts.generated.ts", "ENTITY_TYPES"),
+        console_entity_types: list("clients/web/src/shared/sharedFacts.generated.ts", "ENTITY_TYPES"),
         case_sensitive_types: list("services/agent/contracts/memory.ts", "KEY_CASE_SENSITIVE_TYPES"),
         tlds: list("services/agent/plugins/hunt/tlds.ts", "TLDS"),
       },

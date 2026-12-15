@@ -7,7 +7,8 @@ import type { ChildLedger, ModelRow } from "../../core/agent-view.js";
 import { recordRows, type BearsOn, type RecordQuestion, type RecordRows, type RecordStanding } from "../../core/record.js";
 import { fold, type HuntEvent, type Projection } from "./ledger.js";
 import { findingsCitedBy } from "./findings.js";
-import { citedTechniques, declaredGap, DEPLOYMENT_GAP_PROVENANCE, isGap, NULL_CHECK_PROVENANCE, sensorAttested, unboundInWords } from "./strength.js";
+import { GAP_PROVENANCE } from "../../contracts/sharedFacts.generated.js";
+import { citedTechniques, declaredGap, isGap, NULL_CHECK_PROVENANCE, sensorAttested, unboundInWords } from "./strength.js";
 import { alignReport, headerFromRun, renderReport, type HuntReport } from "./report.js";
 import { stepsOf, type Narrative } from "./narrative.js";
 import { toolWords } from "./words.js";
@@ -358,14 +359,14 @@ function evidenceView(record: EvidenceRecord, bearsOn: RecordRows["bears_on"]): 
 // carries no source, so it keeps the sentence it was written with.
 function summaryOf(record: EvidenceRecord): string {
   const capability = record.payload["capability"];
-  if (record.provenance !== DEPLOYMENT_GAP_PROVENANCE || typeof capability !== "string") return record.summary;
+  if (record.provenance !== GAP_PROVENANCE.deployment_gap || typeof capability !== "string") return record.summary;
   return unboundInWords(capability, gapSourceOf(record));
 }
 
 // The enabled integration a deployment gap names, for the console to link its row.
 function gapSourceOf(record: EvidenceRecord): GapSource | undefined {
   const source = record.payload["source"];
-  return record.provenance === DEPLOYMENT_GAP_PROVENANCE && isGapSource(source) ? { server: source.server, name: source.name } : undefined;
+  return record.provenance === GAP_PROVENANCE.deployment_gap && isGapSource(source) ? { server: source.server, name: source.name } : undefined;
 }
 
 function reviewView(record: EvidenceRecord): ReviewView {

@@ -6,13 +6,14 @@ import { newId } from "./ids.js";
 import { drain, grantOf, journalNote } from "./inbox.js";
 import type { Journal } from "./journal.js";
 import { checkTechnique } from "./attack.js";
-import { boundBy, boundReason, standingOf, TOOL_FAILURE } from "./opening.js";
+import { boundBy, boundReason, standingOf } from "./opening.js";
 import { buildReport, renderCaseFile } from "./report.js";
 import type { CallPayload } from "../../contracts/events.js";
 import type { ToolFailure } from "../../contracts/tool.js";
 import { scrub } from "../../core/security.js";
 import { criticPayload, sanitize, sanitizeQuestion } from "./sanitize.js";
-import { evidenceStrength, isGap, OPERATOR_GAP_PROVENANCE, recordsFailedQuery, unmetPredicates, UNDECLARED_SOURCE, NULL_CHECK_PROVENANCE, CRITIC_SOURCE_SYSTEM } from "./strength.js";
+import { GAP_PROVENANCE } from "../../contracts/sharedFacts.generated.js";
+import { evidenceStrength, isGap, recordsFailedQuery, unmetPredicates, UNDECLARED_SOURCE, NULL_CHECK_PROVENANCE, CRITIC_SOURCE_SYSTEM } from "./strength.js";
 import { huntStarved, terminationVerdict, type TerminationVerdict } from "./termination.js";
 import {
   OUTCOME_PRECEDENCE,
@@ -116,7 +117,7 @@ export class HuntBook {
       const record: WorkerEvidence = gap
         ? {
             ...observed,
-            provenance: TOOL_FAILURE,
+            provenance: GAP_PROVENANCE.tool_failure,
             payload: { ...observed.payload, tool: observed.source_system, kind: "empty", hypothesis_id: this.servedBy(supports, weakens) },
             why_notable: "a blind spot in what this run could see, not a finding",
           }
@@ -129,7 +130,7 @@ export class HuntBook {
         iteration: this.hunt.iteration,
         // A failed call's text is ours, not the estate's: its addresses are the
         // gateway, and a hunt must not investigate its own plumbing.
-        entities: record.provenance === TOOL_FAILURE ? [] : entitiesOf(record, agentsInResults(citedResults(record, calls))),
+        entities: record.provenance === GAP_PROVENANCE.tool_failure ? [] : entitiesOf(record, agentsInResults(citedResults(record, calls))),
         captured_at: new Date().toISOString(),
       };
       this.ledger.append({ kind: "evidence", payload: stored });
@@ -161,7 +162,7 @@ export class HuntBook {
         payload: { tool, kind, gap_key: `${tool}:${kind}:${hypothesisId ?? "-"}`, hypothesis_id: hypothesisId, server, failure_reason: said },
         salience: "routine",
         why_notable: "a blind spot in what this run could see, not a finding",
-        provenance: TOOL_FAILURE,
+        provenance: GAP_PROVENANCE.tool_failure,
         attacker_influenceable: false,
         instruction_like: false,
       },
@@ -582,7 +583,7 @@ export class HuntBook {
         payload: { hypothesis_id: hypothesisId, actor: directive.actor, directive_id: directive.directive_id },
         salience: "notable",
         why_notable: "the hunt cannot see here, and no query will tell it so",
-        provenance: OPERATOR_GAP_PROVENANCE,
+        provenance: GAP_PROVENANCE.operator_gap,
         attacker_influenceable: false,
         instruction_like: false,
       },

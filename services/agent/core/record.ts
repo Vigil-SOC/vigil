@@ -96,6 +96,22 @@ export function classify(result: ToolResult): CallClass {
   return isVisibilityGap(result.failure) ? "visibility_gap" : "defect";
 }
 
+// What a call's result says in structure, for its ledger entry (never read from the wrapped text): the exit
+// code of the one row read_case_shell answers (null when it reports none), and the count of rows returned.
+// A single wrapper row ({results: [...]}, the Splunk tools) counts its results; a tool that states its own
+// count (the v3 search) is believed. A failed call has neither.
+export function measuredBy(tool: string, result: ToolResult): { exit_code: number | null; count: number | null } {
+  if (!result.ok) return { exit_code: null, count: null };
+  const only = result.rows.length === 1 ? (result.rows[0] as Record<string, unknown> | null) : null;
+  const one = typeof only === "object" && only !== null ? only : null;
+  const code = tool === "read_case_shell" ? one?.["exit_code"] : undefined;
+  const wrapped = one?.["results"];
+  return {
+    exit_code: typeof code === "number" ? code : null,
+    count: result.count !== undefined ? result.count : Array.isArray(wrapped) ? wrapped.length : result.rowCount,
+  };
+}
+
 // The server and definition a call ran against, for its ledger entry. Only an
 // MCP-served answer carries a definition hash, so nothing else gets either field.
 export function servedBy(result: ToolResult): { source_system?: string; definition_hash?: string } {

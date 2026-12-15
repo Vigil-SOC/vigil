@@ -100,6 +100,30 @@ export function parseKey(raw: string): Entity | undefined {
   return wellFormed(type, value) ? { type, value } : undefined;
 }
 
+// What a start may name as a subject (epic #6271, Decision 2): looser than `wellFormed`,
+// which reads values out of prose and must guess, because the key was chosen by a person
+// or tool. Only what cannot name an entity is refused, and the reason says which rule.
+// Copies: core/workflows/hypothesis_subjects.py and the console's subjects.ts;
+// scripts/check_subject_agreement.py runs all three on the same inputs.
+const HASH_LENGTHS = [32, 40, 56, 64, 96, 128];
+
+export function parseSubject(raw: string): { entity: Entity } | { refused: string } {
+  const at = raw.indexOf(":");
+  const kind = at < 1 ? "" : trimEdges(raw.slice(0, at)).toLowerCase();
+  if (kind === "") return { refused: "not a type:value key" };
+  if (!(ENTITY_TYPES as readonly string[]).includes(kind)) return { refused: `unknown type ${kind}` };
+
+  const type = kind as EntityType;
+  const value = normalize(type, trimEdges(defang(raw.slice(at + 1))));
+  if (value === "") return { refused: `${type} has no value` };
+  if (value === "-" || value === "null") return { refused: `${type} value ${value} is a placeholder` };
+  if (type === "ip" && isIP(value) === 0) return { refused: "not an IP address (no wildcards)" };
+  if ((type === "domain" || type === "email") && !value.includes(".")) return { refused: `${type} must be dotted` };
+  if (type === "hash" && !(HASH_LENGTHS.includes(value.length) && /^[0-9a-f]+$/.test(value)))
+    return { refused: "hash must be 32, 40, 56, 64, 96 or 128 hex characters" };
+  return { entity: { type, value } };
+}
+
 export function fromText(raw: string): Entity[] {
   const text = defang(raw);
   const found: Entity[] = [];

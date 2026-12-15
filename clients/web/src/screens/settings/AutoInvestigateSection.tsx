@@ -4,6 +4,7 @@ import { parse as parseYaml, stringify as yamlText } from 'yaml'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
 import { DurationPicker } from '../../shared/DurationPicker'
+import { factReadText } from '../../shared/factRead'
 import { formatDuration } from '../../shared/duration'
 import { Icon } from '../../shared/icons'
 import { ScrubField } from '../../shared/ScrubField'
@@ -137,39 +138,10 @@ const factsNote = (t: ToolClass) => {
   const whose = ship && sortedJson(own) === sortedJson(ship) ? 'the shipped fact read' : 'a fact read bound here'
   return `Reads facts as ${String(own.label)}, by ${whose}`
 }
-// The server answers a fact read with every part filled; the editor shows the declared form
-const compactCall = (c: Facts) => {
-  const out: Facts = {}
-  for (const [k, v] of Object.entries(c)) {
-    if (v == null || v === false || (k === 'args' && !Object.keys(v as Facts).length)) continue
-    out[k] = k === 'fields' ? Object.fromEntries(Object.entries(v as Facts).map(([label, f]) => [label, compactField(f as Facts)])) : v
-  }
-  return out
-}
-const compactField = (f: Facts) => {
-  const path = f.path as string[] | undefined
-  const rest = Object.fromEntries(Object.entries(f).filter(([k, v]) => k !== 'path' && v != null))
-  // an empty path list stays, so a resave does not drop the field
-  const p = !path ? undefined : path.length === 1 ? path[0] : path
-  return Object.keys(rest).length ? { ...(p !== undefined ? { path: p } : {}), ...rest } : p
-}
 // The fact read editor's text: the row's own fact read, else the shipped one, else a template (docs/entity-facts.md)
 const factsText = (t: ToolClass) => {
   const own = factsOf(t.binding) ?? factsOf(t.shipped_binding)
-  if (own) {
-    const kinds = Object.fromEntries(
-      Object.entries((own.kinds ?? {}) as Record<string, Facts[]>).map(([k, calls]) => [k, calls.map(compactCall)]),
-    )
-    // The Day 1 listing part (#5426) is kept, so a resave does not drop it
-    const list = own.list as Facts | undefined
-    const listed = list && {
-      ...Object.fromEntries(Object.entries(list).filter(([, v]) => v != null)),
-      calls: ((list.calls ?? []) as Facts[]).map(compactCall),
-    }
-    // The grant marker (#5806) is kept too
-    const grants = own.grants as string[] | undefined
-    return yamlText({ label: own.label, kinds, ...(listed ? { list: listed } : {}), ...(grants ? { grants } : {}) })
-  }
+  if (own) return factReadText(own)
   const { server, tool } = splitTool(t.name)
   return [
     `# How entity facts reads ${tool} (docs/entity-facts.md). Its fields are all that is stored.`,
@@ -221,7 +193,7 @@ const carrierText = (t: ToolClass, tools: ToolClass[]) => {
 }
 // BindingBody's carrier parts: the server ignores any other key, so a misspelt optional part would vanish
 const CARRIER_KEYS = new Set([
-  'act', 'carrier', 'id_arg', 'note_arg', 'lookup', 'lookup_arg', 'address_arg', 'rows', 'id', 'name',
+  'act', 'carrier', 'id_arg', 'note_arg', 'scope_arg', 'lookup', 'lookup_arg', 'address_arg', 'rows', 'id', 'name',
   'state', 'takes', 'act_state', 'state_read', 'read_state', 'undo', 'undo_from',
 ])
 // A 422's detail: the carrier or fact read check's sentence, or pydantic's list of wrong-typed fields

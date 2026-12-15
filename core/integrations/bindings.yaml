@@ -352,3 +352,23 @@ agentgateway:
       default: failed
     undo: agw_unblock_identity
     undo_from: hold
+  # One MCP tool, or every tool on one target, denied in the same policy, for
+  # every caller or one declared agent's identity (#6229). The scoped identity
+  # goes in scope_arg and is left out when unscoped; the hold, read and unblock
+  # are agw_block_identity's.
+  agw_block_tool:
+    act: block_tool
+    carrier: agentgateway
+    takes: [tool]
+    id_arg: tool
+    scope_arg: identity
+    note_arg: note
+    act_state:
+      read: [{field: state, map: {requested: requested, unblocked: unblocked}}]
+      default: failed
+    state_read: {tool: agw_read_block, arg: hold}
+    read_state:
+      read: [{field: state, map: {blocked: blocked, failed: failed, requested: requested}}]
+      default: failed
+    undo: agw_unblock_identity
+    undo_from: hold

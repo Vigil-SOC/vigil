@@ -2,18 +2,11 @@ import type { Projection } from "./ledger.js";
 import type { Verdicts } from "./config.js";
 import { NOT_RULED, type DispatchRecord, type EvidenceRecord, type EvidenceStrength, type LinkRelation } from "./types.js";
 import { DROPPED } from "./sanitize.js";
+import { GAP_PROVENANCE, isGapProvenance } from "../../contracts/sharedFacts.generated.js";
 
 export const NULL_CHECK_PROVENANCE = "null_check";
 export const CRITIC_SOURCE_SYSTEM = "critic";
 export const UNDECLARED_SOURCE = "undeclared";
-
-// A blind spot an operator declared rather than one a tool discovered: "we have
-// no EDR on that subnet" is a fact about visibility that no query would ever
-export const OPERATOR_GAP_PROVENANCE = "operator_gap";
-
-// A capability the arch's roles asked for that this deployment binds no tool to:
-// nothing was installed to fail, and no query will discover it.
-export const DEPLOYMENT_GAP_PROVENANCE = "deployment_gap";
 
 // What a deployment gap reads as, to whoever is shown it (#2287): what is missing and
 // what the hunt could not do for it, never the capability's id.
@@ -44,16 +37,18 @@ export function unboundInWords(capability: string, source?: { name: string }): s
   return `${source.name} is enabled, but its ${tool} was not available when this hunt started, ${words.slice(words.indexOf(", so ") + 2)}`;
 }
 
-// Stated rather than discovered: both name a blind spot no dispatch can close, unlike
+// Stated rather than discovered. operator_gap is a blind spot an operator declared ("we have
+// no EDR on that subnet": no query would ever find it); deployment_gap is a capability the
+// arch's roles asked for that this deployment binds no tool to. Both name a blind spot no dispatch can close, unlike
 // a tool_failure a retry might.
 export function declaredGap(record: EvidenceRecord): boolean {
-  return record.provenance === OPERATOR_GAP_PROVENANCE || record.provenance === DEPLOYMENT_GAP_PROVENANCE;
+  return record.provenance === GAP_PROVENANCE.operator_gap || record.provenance === GAP_PROVENANCE.deployment_gap;
 }
 
 // The one gap reader over evidence, which is why a new kind of blind spot
 // updates exactly this function and the count below it.
 export function isGap(record: EvidenceRecord): boolean {
-  return record.provenance === "tool_failure" || declaredGap(record);
+  return isGapProvenance(record.provenance);
 }
 
 // A worker's observation that says its own query came back empty or never ran. The
@@ -105,12 +100,12 @@ export function openGaps(projection: Projection, hypothesisId: string): number {
     const { tool, gap_key } = record.payload;
     // A kernel hunt's failed call has no dispatch: one blind spot per tool, on the hypothesis
     // it names or every claim, never closed by a later answer, since not looking is a fact.
-    if (record.provenance === "tool_failure" && record.dispatch_id === null && typeof tool === "string") {
+    if (record.provenance === GAP_PROVENANCE.tool_failure && record.dispatch_id === null && typeof tool === "string") {
       const bears = record.payload["hypothesis_id"];
       if (bears === null || bears === undefined || bears === hypothesisId) callGaps.add(`call\0${tool}`);
       continue;
     }
-    if (record.provenance === "tool_failure" && typeof tool === "string" && typeof gap_key === "string") {
+    if (record.provenance === GAP_PROVENANCE.tool_failure && typeof tool === "string" && typeof gap_key === "string") {
       if (record.dispatch_id !== null && latest.get(gap_key) === record.dispatch_id) callGaps.add(`${gap_key}\0${tool}`);
       continue;
     }
