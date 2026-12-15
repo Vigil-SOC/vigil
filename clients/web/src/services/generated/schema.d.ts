@@ -22041,11 +22041,8 @@ export interface components {
             cost_usd?: number | null;
             /** Reason */
             reason?: string | null;
-            /**
-             * Status
-             * @enum {string}
-             */
-            status: "running" | "paused";
+            /** Status */
+            status: string;
         };
         /** SurfaceToggle */
         SurfaceToggle: {
