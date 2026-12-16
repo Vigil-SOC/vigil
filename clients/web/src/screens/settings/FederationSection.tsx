@@ -291,7 +291,9 @@ export default function FederationSection({ notify }: SectionProps) {
                           <span className="text-xs text-tx-3">
                             {s.is_configured ? s.source_id : off ? (
                               <>Switched off: <Link to={INTEGRATIONS_TO}>switch it on in Integrations</Link></>
-                            ) : 'Not configured: add the integration first'}
+                            ) : (
+                              <>Not configured: <Link to={INTEGRATIONS_TO}>add it in Integrations</Link></>
+                            )}
                           </span>
                         </div>
                       </td>
@@ -334,7 +336,7 @@ export default function FederationSection({ notify }: SectionProps) {
                           className="btn ghost"
                           disabled={!s.is_configured}
                           onClick={() => onPollNow(s.source_id)}
-                          title={s.is_configured ? 'Trigger an immediate poll' : off ? 'Switched off: switch it on in Integrations first' : 'Configure the integration first'}
+                          title={s.is_configured ? 'Trigger an immediate poll' : off ? 'Switched off: switch it on in Integrations first' : 'Not configured: add it in Integrations first'}
                         >
                           Poll now
                         </button>
@@ -410,9 +412,8 @@ export default function FederationSection({ notify }: SectionProps) {
 
       {/* mb-36: room under the last row for its ⓘ popover, so it opens without scrolling the pane */}
       <p className="text-xs text-tx-3 m-0 mb-36">
-        Called “federation” in current Vigil. It pulls alerts from other tools on a schedule; it is
-        not Vigil-to-Vigil sharing. Each source starts from now, with no historical backfill, and an
-        alert pulled twice is counted once.
+        Each source starts from now, with no historical backfill, and an alert pulled twice is counted
+        once.
       </p>
     </>
   )

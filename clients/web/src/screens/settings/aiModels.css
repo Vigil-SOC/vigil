@@ -199,3 +199,38 @@ button.aim-model-chip:hover { border-color: var(--ac); color: var(--tx0); }
 .aim-record-id { font-family: var(--font-mono); overflow-wrap: anywhere; }
 .aim-record-table td.aim-record-num { font-family: var(--font-mono); white-space: nowrap; }
 .aim-record-table td.aim-record-flags { white-space: normal; min-width: 160px; }
+
+/* Settings › AI models › Request shapes by route: a block per route, shapes as rows. Tokens only. */
+.rp { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.rp-route {
+  display: flex; flex-direction: column; gap: 10px; min-width: 0;
+  padding: 14px; border-radius: 14px; border: 1px solid var(--ln0); background: var(--bg1);
+}
+.rp-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.rp-name { font-size: 14px; font-weight: 700; color: var(--tx0); overflow-wrap: anywhere; }
+.rp-down {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px;
+  background: var(--bg3); color: var(--fair); font-size: 11px; font-weight: 700;
+}
+.rp-table tbody td { white-space: normal; vertical-align: top; }
+.rp-table :is(th, td) { padding-left: 10px; padding-right: 10px; }
+.rp-what { width: 34%; }
+.rp-value { width: 170px; }
+.rp-kind { font-size: 13px; font-weight: 650; color: var(--tx0); }
+.rp-from { font-size: 13px; color: var(--tx1); overflow-wrap: anywhere; }
+/* prose wraps, then stops at two lines; focus inside the row lifts it (DESIGN.md §7) */
+.rp-note {
+  margin: 2px 0 0; font-size: 11px; line-height: 1.45; color: var(--tx2); overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.rp-table tr:focus-within .rp-note, .rp-route:focus-within > .rp-note { display: block; -webkit-line-clamp: unset; overflow: visible; }
+.rp-differs { color: var(--fair); }
+.rp-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.rp-more { display: flex; }
+.rp-text {
+  width: 100%; min-height: 220px; box-sizing: border-box; resize: vertical; padding: 10px 12px;
+  border-radius: 10px; border: 1px solid var(--ln1); background: var(--bg0); color: var(--tx0);
+  font-family: 'Roboto Mono', monospace; font-size: 12px; line-height: 1.5;
+}
+.rp-reason { margin: 0; font-size: 13px; line-height: 1.45; color: var(--poor); overflow-wrap: anywhere; }
+.rp-note.rp-full { display: block; -webkit-line-clamp: unset; overflow: visible; }

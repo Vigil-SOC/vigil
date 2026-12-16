@@ -31,6 +31,7 @@ except ImportError:
     pass
 
 from core.integrations._base.config import missing, resolve
+from core.integrations._base.failure_kind import typed_error
 from core.integrations._base.stdio import serve_stdio, tool_server
 from core.integrations.splunk.descriptor import SPLUNK, SPLUNK_SELFHOSTED_REQUIRED
 
@@ -346,7 +347,7 @@ async def handle_call_tool(name: str, arguments: dict | None):
             return result({"error": "spl_query required"})
         splunk = get_splunk_service()
         if not splunk:
-            return result({"error": "Splunk not configured"})
+            return result({"error": "Splunk not configured", "kind": "unavailable"})
         from core.integrations.splunk.client import SplunkSearchTimeout
 
         try:
@@ -374,7 +375,8 @@ async def handle_call_tool(name: str, arguments: dict | None):
             return result({"error": str(e), "kind": "timeout"})
         except Exception as e:
             # The SPL is not echoed: the error is the failure's reason, not the query.
-            return result({"error": str(e)})
+            # Typed from the status or transport error it carries (run_tool carries it).
+            return result(typed_error(str(e), e))
 
     elif name == "splunk_search_ip":
         ip = args.get("ip_address")

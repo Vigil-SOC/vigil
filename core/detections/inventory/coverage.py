@@ -345,7 +345,10 @@ LAYER_SOURCE = (
     "reads it through its own "
     "coverage tool, that agent's own run as it stands though unfinished (marked "
     "in_progress, read as of now; a step that ended under 30 minutes ago reads "
-    "unknown). Each step is scored as the coverage report scores it. A step "
+    "unknown). Each step is scored as the coverage report scores it; a step a "
+    "rule cited that also recorded a reason (its runner failed or gave no exit, "
+    "or it ended under 30 minutes ago) reads unknown with that reason unless a "
+    "checked layer other than LogLM credits its own technique. A step "
     "scored unknown counts toward nothing, but each technique row's unknown gives "
     "the steps scored unknown in the newest run that tried it, each with its "
     "host and reason, whether or not that run scored other steps; emulation."
@@ -406,7 +409,8 @@ LAYER_SOURCE = (
     "all (the map's techniques), emulated (those emulated in the window), intel "
     "(those the connected threat intelligence's newest intrusion sets and reports "
     "name), or an explicit techniques list (any ids, including ones the map has "
-    "no row for)."
+    "no row for). With crown_jewel, crown_jewel holds that declared crown "
+    "jewel's paths, read from the same runs and reads (its own source says how)."
 )
 
 
@@ -419,6 +423,17 @@ class _Step:
     order: int = 0  # recorded order (the trace's index), for steps with no time
     reason: Optional[str] = None  # why it was scored unknown
     campaign: Optional[str] = None  # an engagement step's path id (D4)
+    # A caught step's recorded reason, settled by _settle once credit is known.
+    pending: Optional[str] = None
+    # What a crown-jewel path reads (#6437); the map never does.
+    hostname: Optional[str] = None
+    address: Optional[str] = None
+    subject: Optional[str] = None
+    target: Optional[str] = None
+    unlisted_target: Optional[str] = None
+    target_cites: List[Tuple[str, str]] = field(default_factory=list)
+    exit: Any = None
+    exit_reported: bool = False
 
 
 @dataclass
@@ -435,6 +450,8 @@ class _Run:
     # An engagement (#5398): named by its id, never a run id, never restricted.
     engagement_id: Optional[str] = None
     campaign: Optional[str] = None  # set on one engagement path
+    # What could not be read for it: its listed hosts or addresses, a capped answer.
+    unread: List[str] = field(default_factory=list)
 
 
 def _toward(t: str, technique: str) -> bool:
@@ -457,6 +474,14 @@ def _runs(episodes: List[Dict[str, Any]], live: Optional[str] = None) -> List[_R
             unfinished=list(payload.get("unfinished") or []),
             live=str(episode["investigation_id"]) == live,
             engagement_id=episode.get("engagement_id"),
+            unread=[
+                *(payload.get("unread") or []),
+                *(
+                    ["an emulator's answer had more rows than the call allowed"]
+                    if payload.get("capped")
+                    else []
+                ),
+            ],
         )
         seq = 0
 
@@ -469,20 +494,46 @@ def _runs(episodes: List[Dict[str, Any]], live: Optional[str] = None) -> List[_R
             # An engagement step may name only an address (D3).
             host = step.get("hostname") or step.get("address")
             campaign = step.get("campaign")
+            cites, target_cites = (
+                [
+                    (str(c["finding_id"]), str(c.get("data_source") or ""))
+                    for c in step.get(key) or []
+                    if isinstance(c, dict)
+                    and c.get("finding_id")
+                    and c.get("data_source") != PROBE
+                ]
+                for key in ("citations", "target_citations")
+            )
+            made = _Step(
+                technique,
+                host,
+                cites,
+                at,
+                order,
+                None,
+                campaign,
+                **{
+                    k: step.get(k)
+                    for k in (
+                        "hostname",
+                        "address",
+                        "subject",
+                        "target",
+                        "unlisted_target",
+                        "exit",
+                    )
+                },
+                target_cites=target_cites,
+                exit_reported="exit" in step,
+            )
             if step.get("verdict") == "unknown":
-                reason = str(step.get("reason") or "")
-                run.unknown.append(
-                    _Step(technique, host, [], at, order, reason, campaign)
-                )
+                made.reason = str(step.get("reason") or "")
+                run.unknown.append(made)
                 return
-            cites = [
-                (str(c["finding_id"]), str(c.get("data_source") or ""))
-                for c in step.get("citations") or []
-                if isinstance(c, dict)
-                and c.get("finding_id")
-                and c.get("data_source") != PROBE
-            ]
-            run.steps.append(_Step(technique, host, cites, at, order, None, campaign))
+            # A caught step that failed to run, or may still be joined: settled
+            # once credit is known (_settle), as the step rule reads it (#6437).
+            made.pending = step.get("reason") or None
+            run.steps.append(made)
 
         for row in payload.get("techniques") or []:
             technique = str(row["technique_id"]).strip().upper()
@@ -597,13 +648,22 @@ def _judged_real(counts: Dict[str, int]) -> Dict[str, Any]:
     return {"result": result, "reason": reason, **counts}
 
 
-def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
+def _reads(runs: List[_Run], since: datetime, paths: bool = False) -> Dict[str, Any]:
     """Everything the layers are judged on, each read in its own session so one
-    failing leaves the others standing; a failure is kept as its reason."""
+    failing leaves the others standing; a failure is kept as its reason.
+    ``paths`` (a crown jewel's path read) also resolves the findings that only
+    a path reads: target-side citations and those of steps scored unknown."""
     from core.detections.inventory import caught
     from core.workflows.workflow_run_service import run_hidden
 
     cited = {fid: ds for run in runs for s in run.steps for fid, ds in s.cites}
+    # Resolved, never counted: judged_real counts ``cited`` only, as before.
+    resolve = dict(cited)
+    if paths:
+        for run in runs:
+            for s in [*run.steps, *run.unknown]:
+                for fid, ds in [*s.cites, *s.target_cites]:
+                    resolve.setdefault(fid, ds)
     out: Dict[str, Any] = {"errors": {}}
     with get_db_manager().session_scope() as session:
         out["copies"] = session.execute(
@@ -662,20 +722,29 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
                 )
             )
             predicted: Dict[str, Set[str]] = {}
+            # The same labels unparented, for a path's exact reading (#6437).
+            exact_ids: Dict[str, Set[str]] = {}
             # Each cited finding's labels that are not technique ids, normalised
             # as tactic labels are (#5370); a tactic name among them may credit.
             named: Dict[str, Set[str]] = {}
-            if cited:
+            if resolve:
                 for fid, t in session.execute(
                     select(
                         FindingMitrePrediction.finding_id,
                         FindingMitrePrediction.technique_id,
-                    ).where(FindingMitrePrediction.finding_id.in_(set(cited)))
+                    ).where(FindingMitrePrediction.finding_id.in_(set(resolve)))
                 ):
                     predicted.setdefault(fid, set()).add(technique_parent(t))
+                    exact_ids.setdefault(fid, set()).add(str(t).strip().upper())
                     if not TECHNIQUE_ID.match(str(t).strip().upper()):
                         named.setdefault(fid, set()).add(_label(str(t)))
-        out.update(labels=labels, sources=sources, predicted=predicted, named=named)
+        out.update(
+            labels=labels,
+            sources=sources,
+            predicted=predicted,
+            predicted_exact=exact_ids,
+            named=named,
+        )
     except Exception as exc:  # noqa: BLE001 -- those layers read not checked
         out["errors"]["labels"] = f"the findings' labels could not be read: {exc}"
         # The cited sources still get rows, read not checked; none is unlabelled.
@@ -683,6 +752,7 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
             labels={ds: {} for ds in cited.values()},
             sources=set(cited.values()),
             predicted={},
+            predicted_exact={},
             named={},
         )
     try:
@@ -690,12 +760,18 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
             resolved = {
                 fid: r
                 for fid, r in caught.resolve_cited(
-                    session, {f for f, ds in cited.items() if ds != LOGLM}
+                    session, {f for f, ds in resolve.items() if ds != LOGLM}
                 ).items()
                 if r["resolved"] and r["status"] == "active"
             }
+            # Each rule's declared ids at parent level (the map) and as declared.
             rules = {
-                rid: (source, language, {technique_parent(t) for t in techniques or []})
+                rid: (
+                    source,
+                    language,
+                    {technique_parent(t) for t in techniques or []},
+                    {str(t).strip().upper() for t in techniques or []},
+                )
                 for rid, source, language, techniques in session.execute(
                     select(
                         DetectionRule.id,
@@ -708,7 +784,7 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
                 )
             }
         out["fired"] = {
-            fid: (_layer_siem(*rules[r["rule_id"]][:2]), rules[r["rule_id"]][2])
+            fid: (_layer_siem(*rules[r["rule_id"]][:2]), *rules[r["rule_id"]][2:])
             for fid, r in resolved.items()
             if r["rule_id"] in rules
         }
@@ -727,7 +803,7 @@ def _reads(runs: List[_Run], since: datetime) -> Dict[str, Any]:
                 fid: catalog._when(at)
                 for fid, at in session.execute(
                     select(Finding.finding_id, Finding.created_at).where(
-                        Finding.finding_id.in_(set(cited))
+                        Finding.finding_id.in_(set(resolve))
                     )
                 )
             }
@@ -743,27 +819,57 @@ def _tactics(technique: str) -> Set[str]:
 
 
 def _credited(
-    step: _Step, reads: Dict[str, Any], siem_rows: Set[str]
+    step: _Step,
+    reads: Dict[str, Any],
+    siem_rows: Set[str],
+    exact: bool = False,
+    cites: Optional[List[Tuple[str, str]]] = None,
 ) -> Tuple[Set[str], Set[str]]:
     """The layers a step's citations credit, and those of them credited on a
     tactic label alone: a SIEM by Caught's rule; any other source (LogLM
     included) by the cited finding's own label, the technique, else one of its
-    tactics (#5370). A technique-level match by the same layer wins."""
+    tactics (#5370). A technique-level match by the same layer wins.
+
+    The map matches at the parent technique. ``exact`` (a crown jewel's path,
+    #6437) needs the rule's declared id, or the finding's own label, to be the
+    step's technique itself. ``cites`` replaces the step's own citations."""
     parent = technique_parent(step.technique)
     if not parent:  # a step with no technique is cited, never credited
         return set(), set()
+    want = step.technique.strip().upper() if exact else parent
+    labels = reads.get("predicted_exact", {}) if exact else reads["predicted"]
     tactics = _tactics(parent)
     layers, tactic_only = set(), set()
-    for fid, ds in step.cites:
-        siem, declared = reads["fired"].get(fid, (None, set()))
-        if siem in siem_rows and parent in declared:
+    for fid, ds in step.cites if cites is None else cites:
+        siem, *declared = reads["fired"].get(fid, (None, set(), set()))
+        if siem in siem_rows and want in declared[1 if exact else 0]:
             layers.add(siem)
-        elif ds not in SIEMS and parent in reads["predicted"].get(fid, ()):
+        elif ds not in SIEMS and want in labels.get(fid, ()):
             layers.add(ds)
         elif ds not in SIEMS and tactics & reads["named"].get(fid, set()):
             tactic_only.add(ds)
     tactic_only -= layers
     return layers | tactic_only, tactic_only
+
+
+def _settle(
+    runs: List[_Run], reads: Dict[str, Any], siem_set: Set[str], failed: Dict[str, str]
+) -> None:
+    """The step rule with credit in view (#6437): a caught step that recorded a
+    reason (its runner failed, or alerts may still arrive) stays scored only when
+    a checked layer other than LogLM credits its own technique; otherwise it reads
+    unknown with that reason, as it would with no unrelated alert."""
+    for run in runs:
+        kept = []
+        for step in run.steps:
+            if step.pending:
+                credited, tactic = _credited(step, reads, siem_set)
+                if not (credited - tactic) - {LOGLM} - set(failed):
+                    step.reason, step.pending = step.pending, None
+                    run.unknown.append(step)
+                    continue
+            kept.append(step)
+        run.steps = kept
 
 
 def _state(caught: int, scored: int) -> Tuple[str, List[str]]:
@@ -955,10 +1061,12 @@ def _by_layer(
     runs: List[_Run],
     emulation_error: Optional[str],
     since: datetime,
+    crown_jewel: Optional[str] = None,
+    unread: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     from core.detections.inventory import caught as caught_check
 
-    reads = _reads(runs, since)
+    reads = _reads(runs, since, paths=bool(crown_jewel))
     errors = reads["errors"]
     # The age coverage() read, so the map and its layers judge one age.
     max_days = report["caught_max_days"]
@@ -982,6 +1090,7 @@ def _by_layer(
         )
         if reason:
             failed[layer] = reason
+    _settle(runs, reads, siem_set, failed)
 
     copies: Dict[str, List[Any]] = {}
     for copy in reads["copies"]:
@@ -1223,6 +1332,22 @@ def _by_layer(
         "techniques": rows,
         "tactics": [t for t in order if any(r["tactic"] == t for r in rows)],
         "measures": measures,
+        **(
+            {
+                "crown_jewel": _crown_jewel(
+                    crown_jewel,
+                    runs,
+                    reads,
+                    siem_set,
+                    layers,
+                    failed,
+                    max_days,
+                    [*([emulation_error] if emulation_error else []), *(unread or [])],
+                )
+            }
+            if crown_jewel
+            else {}
+        ),
     }
 
 
@@ -1290,6 +1415,596 @@ def _layer_row(
     return row
 
 
+# --- Crown-jewel paths (#6437) ----------------------------------------------
+
+# The ways in from an administrator's host to a Windows server (epic #6434, D2).
+PATH_TECHNIQUES = ("T1021.002", "T1047", "T1021.001")
+PATH_RELATION = "administered_by"
+CAUGHT = "caught"
+PARTLY = "partly_caught"
+NEAR = "alert_seen_technique_not_matched"
+TACTIC = "seen_at_tactic_level"
+MISSED = "missed"
+UNCHECKED = "not_checked"
+COULD_NOT_READ = "not everything could be read"
+NO_TARGET_STEP = (
+    "no step named its target (an emulator step's target, or an engagement "
+    "step's host: or ip: subject)"
+)
+UNLISTED_TARGET_STEP = (
+    "a step's target is not listed for emulation, so it tests no path"
+)
+ACCOUNT_ENTRY = (
+    "the administrator entry is an account, and a step records a host and not "
+    "an account"
+)
+NO_SOURCE_HOST = "no listed emulation host matches the administrator entry"
+NO_JEWEL_HOST = "no listed emulation host matches the crown jewel"
+PATH_SOURCE = (
+    "A path is one crown jewel and one entry of its declared administered_by "
+    "list, as the site declares it; no path is found by observation. Each path is "
+    "read for the techniques listed under techniques, from the same runs, reads "
+    "and window as the map by layer. A compose step tests a path when it ran on "
+    "a host the entry matches (an address listed for the host counts for ip: and "
+    "cidr: entries) toward a target the crown jewel's selectors match that is not "
+    "itself matched by the entry; an engagement step when its hostname or "
+    "address matches the entry and its subject is a host: or ip: key the crown "
+    "jewel's selectors match. A host matching two entries counts for each. Each "
+    "step reads, the first that fits: caught (an alert naming this exact "
+    "technique from a layer that could be judged joined it, on the source or the "
+    "target, whatever the exit; a step with a reason needs a layer other than "
+    "LogLM); not_checked, with the reason (the runner failed or gave no exit, "
+    "alerts may still arrive, a layer that alerted could not be judged); "
+    "alert_seen_technique_not_matched (an alert named only the parent or a "
+    "sibling technique, or a SIEM alert resolving to no active rule is labelled "
+    "with one); seen_at_tactic_level (a layer named one of its tactics only); "
+    "missed. Per technique per path the newest run in the window with a checked "
+    "step decides: all caught reads caught, some partly_caught, else "
+    "alert_seen_technique_not_matched, seen_at_tactic_level or missed in that "
+    "order; no checked step reads not_checked with the reason. unchecked counts "
+    "the steps not checked; newer_unchecked is a newer attempt with no checked "
+    "step. A caught result older than caught_max_days is marked stale. Any read "
+    "that failed or was capped is listed under could_not_read and never reads "
+    "not tested or missed. The summary counts a technique caught only when it "
+    "was caught from every entry tested. Each result says the test ran from the "
+    "source host, under the account the runner uses, toward the host the "
+    "emulator reports; it does not show the administrator's own account was "
+    "used. A match is by host, time and technique, so other activity of the same "
+    "technique on those hosts in those minutes can match too. A miss rests on "
+    "the runner's report that the step ran and on no matching alert; it does not "
+    "show the connection was made, and a control that blocked a step without "
+    "raising an alert reads as missed. Not covered yet: the crown jewel's zone, "
+    "what it depends on, and Linux, hypervisor and OT hosts. test_next lists per "
+    "path what to test next (not checked, then missed, then partly caught), "
+    "each with a listed source and target; needs_person when the crown-jewel "
+    "hold would refuse that call for a run no person started. cannot_test lists "
+    "what a test cannot settle, with what must change first. Nothing here "
+    "starts a run."
+)
+
+
+def _host_keys(host: Optional[str], addresses_of: Any) -> List[str]:
+    """A host's Entity Keys: its name and each address listed for it."""
+    if not host:
+        return []
+    return [f"host:{host}", *(f"ip:{a}" for a in addresses_of(host))]
+
+
+def _path_steps(
+    runs: List[_Run], jewel: Dict[str, Any], row: Dict[str, Any], addresses_of: Any
+) -> Dict[str, List[Tuple[_Run, _Step]]]:
+    """Per administrator entry, the (run, step) pairs that test it, newest run
+    first, each run's steps in order of start."""
+    from core import site
+    from core.memory.entity_keys import normalise_key
+
+    def entries(keys: List[str]) -> Set[str]:
+        return {
+            m["selector"]
+            for m in site.jewel_relations(keys, row, every=True)
+            if m["relation"] == PATH_RELATION and m["name"] == jewel["name"]
+        }
+
+    def is_jewel(keys: List[str]) -> bool:
+        return any(
+            site.selector_matches(s, normalise_key(k))
+            for s in jewel.get("selectors") or []
+            for k in keys
+        )
+
+    out: Dict[str, List[Tuple[_Run, _Step]]] = {}
+    for run in runs:
+        steps = sorted(
+            [*run.steps, *run.unknown],
+            key=lambda s: (s.started_at is None, s.started_at or run.at, s.order),
+        )
+        for step in steps:
+            if run.engagement_id:
+                source = [
+                    *([f"host:{step.hostname}"] if step.hostname else []),
+                    *([f"ip:{step.address}"] if step.address else []),
+                ]
+                subject = str(step.subject or "")
+                target = [subject] if subject.startswith(("host:", "ip:")) else []
+            else:
+                same = (step.target or "").lower() == (step.hostname or "").lower()
+                source = _host_keys(step.hostname, addresses_of)
+                target = [] if same else _host_keys(step.target, addresses_of)
+            if not source or not target or not is_jewel(target):
+                continue
+            for entry in entries(source) - entries(target):
+                out.setdefault(entry, []).append((run, step))
+    return out
+
+
+def _judge_on_path(
+    step: _Step,
+    reads: Dict[str, Any],
+    siem_set: Set[str],
+    checked: Set[str],
+    failed: Dict[str, str],
+    hidden: Set[str],
+    run: _Run,
+) -> Dict[str, Any]:
+    """One step's result on a path, the first that fits (caught, not checked,
+    near, tactic level, missed), with its evidence."""
+    pairs = [*step.cites, *step.target_cites]
+    side = {fid: "target" for fid, _ in step.target_cites}
+    side.update({fid: "source" for fid, _ in step.cites})
+    reason = step.reason or step.pending
+    exact, exact_tactic = _credited(step, reads, siem_set, exact=True, cites=pairs)
+    caught = (exact - exact_tactic) & checked
+    if reason:  # as the map reads it: LogLM alone never settles such a step
+        caught -= {LOGLM}
+    parent, tactic = _credited(step, reads, siem_set, cites=pairs)
+    near = ((parent - tactic) & checked) - (exact - exact_tactic)
+    tactic &= checked
+    fixes: List[str] = []
+    unjudged: List[str] = []
+    alerts = []
+    parent_id = technique_parent(step.technique)
+    for fid, ds in pairs:
+        one = [(fid, ds)]
+        fired = reads["fired"].get(fid)
+        layer = fired[0] if fired and fired[0] else ds
+        if (ds in SIEMS and "siem" in reads["errors"]) or layer in failed:
+            unjudged.append(
+                f"an alert from {layer} could not be judged: "
+                f"{failed.get(layer) or reads['errors'].get('siem')}"
+            )
+        e, et = _credited(step, reads, siem_set, exact=True, cites=one)
+        p, pt = _credited(step, reads, siem_set, cites=one)
+        credit = (
+            "exact"
+            if e - et
+            else "parent_or_sibling" if p - pt else "tactic" if pt else None
+        )
+        if ds in SIEMS and not fired and parent_id in reads["predicted"].get(fid, ()):
+            # A SIEM alert resolving to no active rule, labelled near this technique.
+            credit = credit or "unresolved_label"
+            near.add(ds)
+            fixes.append(
+                f"an active {ds} rule that declares {step.technique}: alert {fid} "
+                "resolves to no active rule"
+            )
+        elif credit == "parent_or_sibling" and fired:
+            fixes.append(
+                f"an active {layer} rule that declares {step.technique} itself: the "
+                f"rule that fired on {fid} declares {', '.join(sorted(fired[2]))}"
+            )
+        elif credit == "parent_or_sibling":
+            labels = sorted(reads.get("predicted_exact", {}).get(fid, ()))
+            fixes.append(
+                f"{ds} to label such alerts {step.technique}: alert {fid} is "
+                f"labelled {', '.join(labels)}"
+            )
+        alerts.append(
+            {
+                "finding_id": fid,
+                "data_source": ds,
+                "seen_on": side[fid],
+                **({"credit": credit} if credit else {}),
+            }
+        )
+    out: Dict[str, Any] = {
+        "technique": step.technique,
+        "source": step.hostname or step.address,
+        "target": step.target or step.subject,
+        "started_at": step.started_at.isoformat() if step.started_at else None,
+        **_ident(run, hidden),
+        "test": "test not named",
+    }
+    if step.exit_reported and step.exit != 0:
+        out["exit"] = step.exit
+    if caught:
+        out.update(result=CAUGHT, layers=sorted(caught))
+        if tactic - caught:  # another layer saw it at tactic level only
+            out["tactic_level_layers"] = sorted(tactic - caught)
+    elif reason or unjudged:
+        out.update(result=UNCHECKED, reason=reason or "; ".join(unjudged))
+    elif near:
+        out.update(result=NEAR, layers=sorted(near), fix=fixes)
+    elif tactic:
+        out.update(result=TACTIC, layers=sorted(tactic))
+    else:
+        out["result"] = MISSED
+    out["alerts"] = alerts
+    return out
+
+
+def _must_change(reason: str, entry: str) -> Optional[str]:
+    """What must change before a test can settle a not-checked result, or None
+    when a test settles it."""
+    from core.detections.reconstruction import lag_reason
+    from core.response.emulation import LIMITS_POINTER
+
+    if reason == ACCOUNT_ENTRY:
+        return (
+            "declare the administrator by host, address or range (host:, ip: or "
+            "cidr:), or the host the account works from: a step records a host"
+        )
+    if reason == NO_SOURCE_HOST:
+        return f"list a host {entry} matches for emulation under {LIMITS_POINTER}"
+    if reason == NO_JEWEL_HOST:
+        return (
+            "list a host the crown jewel's selectors match for emulation under "
+            f"{LIMITS_POINTER}"
+        )
+    if reason == lag_reason():
+        return "wait: alerts may still be arriving for the newest step"
+    if reason.startswith("the runner"):
+        return None  # a run that does run settles it
+    if (
+        reason == COULD_NOT_READ
+        or reason.startswith("an alert from")
+        or "was cut off" in reason
+    ):
+        return f"the read must succeed ({reason})"
+    return None
+
+
+def _path_technique(
+    technique: str,
+    attempts: List[Dict[str, Any]],
+    live: Set[str],
+    max_days: int,
+    lookback: int,
+    no_step: str,
+    incomplete: bool,
+) -> Dict[str, Any]:
+    """One technique's state on one path from its judged steps (newest run
+    first): the newest run with a checked step decides."""
+    mine = [a for a in attempts if _toward(a["technique"], technique)]
+    by_run: Dict[str, List[Dict[str, Any]]] = {}
+    for a in mine:
+        by_run.setdefault(a["_run"], []).append(a)
+    decided = next(
+        (
+            k
+            for k, steps in by_run.items()
+            if any(s["result"] != UNCHECKED for s in steps)
+        ),
+        None,
+    )
+    unchecked = [a for a in mine if a["result"] == UNCHECKED]
+    out: Dict[str, Any] = {"technique": technique, "unchecked": len(unchecked)}
+    if decided is None:
+        reason = unchecked[0]["reason"] if unchecked else no_step
+        if incomplete and not unchecked and no_step != ACCOUNT_ENTRY:
+            reason = COULD_NOT_READ  # an account entry stays what it is
+        out.update(state=UNCHECKED, reason=reason)
+        if unchecked:
+            out["steps"] = [_shown(a) for a in by_run[unchecked[0]["_run"]]]
+        return out
+    steps = by_run[decided]
+    results = [s["result"] for s in steps if s["result"] != UNCHECKED]
+    caught = results.count(CAUGHT)
+    if caught == len(results):
+        state = CAUGHT
+    elif caught:
+        state = PARTLY
+    else:
+        state = next((r for r in (NEAR, TACTIC) if r in results), MISSED)
+    if state == MISSED and incomplete:
+        out.update(state=UNCHECKED, reason=COULD_NOT_READ)
+    else:
+        out["state"] = state
+    out["steps"] = [_shown(s) for s in steps]
+    if decided in live:
+        out["in_progress"] = True
+    beside = sorted(
+        {layer for s in steps for layer in s.get("tactic_level_layers", ())}
+    )
+    if beside and state in (CAUGHT, PARTLY):
+        out["tactic_level_layers"] = beside
+    times = [
+        s["started_at"] for s in steps if s["result"] == CAUGHT and s["started_at"]
+    ]
+    if times and max_days < lookback:
+        newest = max(times)
+        at = catalog._when(newest)
+        if at and at < utcnow().replace(tzinfo=timezone.utc) - timedelta(days=max_days):
+            out["stale"] = {"caught_at": newest, "caught_max_days": max_days}
+    # A newer attempt with no checked step, beside the result.
+    order = list(by_run)
+    newer = order[: order.index(decided)]
+    if newer:
+        out["newer_unchecked"] = {
+            "steps": [_shown(a) for a in by_run[newer[0]]],
+            "reasons": sorted({a["reason"] for k in newer for a in by_run[k]}),
+        }
+    return out
+
+
+def _shown(attempt: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in attempt.items() if not k.startswith("_")}
+
+
+def _crown_jewel(
+    name: str,
+    runs: List[_Run],
+    reads: Dict[str, Any],
+    siem_set: Set[str],
+    layers: List[str],
+    failed: Dict[str, str],
+    max_days: int,
+    unread: List[str],
+) -> Dict[str, Any]:
+    """The crown jewel's declared paths, each technique's state on each, what
+    to test next and what a test cannot settle (#6437). Read, never stored."""
+    from core import site
+    from core.detections.inventory import caught as caught_check
+    from core.response.ceiling import crown_jewel_held, try_read_stored_ceiling
+    from core.response.emulation import DEFAULTS, read_stored
+
+    head: Dict[str, Any] = {
+        "name": name,
+        "relation": PATH_RELATION,
+        "techniques": list(PATH_TECHNIQUES),
+        "source": PATH_SOURCE,
+    }
+    try:
+        row = site.applied_site(strict=True)
+    except Exception as exc:  # noqa: BLE001 -- said, never read as untested
+        return {
+            **head,
+            "could_not_read": [f"the declared site could not be read: {exc}"],
+            "note": "Could not read everything: the declared site could not be "
+            "read, so no path is shown.",
+        }
+    jewels = (row.get("items") or {}).get("crown_jewels") or []
+    if not site.declared(row):
+        return {
+            **head,
+            "note": "No site is declared. Declare one with crown_jewels (name, "
+            "mission, selectors) and each crown jewel's administered_by to read "
+            "its paths.",
+        }
+    if not jewels:
+        return {
+            **head,
+            "note": "The declared site names no crown jewel. Declare crown_jewels "
+            "(name, mission, selectors) and each one's administered_by to read "
+            "its paths.",
+        }
+    jewel = next((j for j in jewels if j.get("name") == name), None) or next(
+        (j for j in jewels if str(j.get("name", "")).lower() == name.lower()), None
+    )
+    if jewel is None:
+        return {
+            **head,
+            "found": False,
+            "declared": [j.get("name") for j in jewels],
+            "note": f"No crown jewel named {name!r} is declared; declared lists "
+            "the ones that are.",
+        }
+    head.update(
+        name=jewel["name"],
+        found=True,
+        selectors=jewel.get("selectors") or [],
+        revision=row.get("revision"),
+    )
+    entries = list(jewel.get(PATH_RELATION) or [])
+    if not entries:
+        return {
+            **head,
+            "administrators": "not declared",
+            "paths": [],
+            "note": f"{jewel['name']} declares no administered_by, so no path is "
+            "declared: this is not a miss. Declare its administrators to read "
+            "its paths.",
+        }
+    could_not = list(dict.fromkeys(unread))
+    try:
+        emulation = read_stored()
+    except Exception as exc:  # noqa: BLE001 -- no listed host is known, said so
+        emulation = DEFAULTS
+        could_not.append(f"the hosts listed for emulation could not be read: {exc}")
+    for key in ("labels", "siem"):
+        if key in reads["errors"]:
+            could_not.append(reads["errors"][key])
+    for run in runs:
+        for note in run.unread:
+            could_not.append(f"{_label_run(run, reads['hidden'])}: {note}")
+    could_not = list(dict.fromkeys(could_not))
+    incomplete = bool(could_not)
+    ceiling = try_read_stored_ceiling()
+    lookback = caught_check.LOOKBACK_DAYS
+    checked = set(layers) - set(failed)
+    by_entry = _path_steps(runs, jewel, row, emulation.addresses_of)
+    live = {run.run_id for run in runs if run.live}
+
+    def matching(selectors: List[str], hosts: Iterable[str]) -> List[str]:
+        from core.memory.entity_keys import normalise_key
+
+        return [
+            h
+            for h in hosts
+            if any(
+                site.selector_matches(s, normalise_key(k))
+                for s in selectors
+                for k in _host_keys(h, emulation.addresses_of)
+            )
+        ]
+
+    targets = matching(jewel.get("selectors") or [], emulation.hosts)
+    paths, test_next, cannot_test = [], [], []
+    tested_entries: List[str] = []
+    tested_hosts: Set[str] = set()
+    newest: Optional[str] = None
+    caught_by_entry: Dict[str, Set[str]] = {}
+    for entry in entries:
+        kind = entry.partition(":")[0]
+        sources = [] if kind == "user" else matching([entry], emulation.hosts)
+        # A host the entry matches too is the jewel administering itself.
+        ends = [t for t in targets if t not in sources]
+        attempts = []
+        for run, step in by_entry.get(entry, []):
+            judged = _judge_on_path(
+                step, reads, siem_set, checked, failed, reads["hidden"], run
+            )
+            judged["_run"] = run.run_id
+            if incomplete and judged["result"] == MISSED:
+                # A gap in the reads is never a miss.
+                judged.update(result=UNCHECKED, reason=COULD_NOT_READ)
+            attempts.append(judged)
+        on_host = [
+            s
+            for r in runs
+            for s in [*r.steps, *r.unknown]
+            if any(_toward(s.technique, t) for t in PATH_TECHNIQUES)
+            and (s.hostname or "").lower() in {h.lower() for h in sources}
+        ]
+        if kind == "user":
+            no_step = ACCOUNT_ENTRY
+        elif not sources:
+            no_step = NO_SOURCE_HOST
+        elif not ends:
+            no_step = NO_JEWEL_HOST
+        elif any(s.unlisted_target for s in on_host):
+            no_step = UNLISTED_TARGET_STEP
+        elif on_host:
+            no_step = NO_TARGET_STEP
+        else:
+            no_step = f"not tested in the last {lookback} days"
+        rows = [
+            _path_technique(
+                t,
+                attempts,
+                live,
+                max_days,
+                lookback,
+                no_step,
+                incomplete,
+            )
+            for t in PATH_TECHNIQUES
+        ]
+        checked_rows = [r for r in rows if r["state"] != UNCHECKED]
+        if checked_rows:
+            tested_entries.append(entry)
+            caught_by_entry[entry] = {
+                r["technique"] for r in rows if r["state"] == CAUGHT
+            }
+            for r in checked_rows:
+                for s in r["steps"]:
+                    if s["result"] != UNCHECKED:
+                        tested_hosts.add(s["source"])
+                        if s["started_at"] and (
+                            newest is None or s["started_at"] > newest
+                        ):
+                            newest = s["started_at"]
+        rank = {UNCHECKED: 0, MISSED: 1, PARTLY: 2}
+        for r in sorted(
+            (r for r in rows if r["state"] in rank), key=lambda r: rank[r["state"]]
+        ):
+            change = (
+                _must_change(r["reason"], entry) if r["state"] == UNCHECKED else None
+            )
+            if not change and not (sources and ends):
+                # Steps ran from hosts no longer listed: listing them comes first.
+                change = _must_change(
+                    NO_JEWEL_HOST if sources else NO_SOURCE_HOST, entry
+                )
+            if change:
+                cannot_test.append(
+                    {
+                        "entry": entry,
+                        "technique": r["technique"],
+                        "reason": r["reason"],
+                        "must_change": change,
+                    }
+                )
+                continue
+            item = {
+                "entry": entry,
+                "technique": r["technique"],
+                "state": r["state"],
+                **({"reason": r["reason"]} if r.get("reason") else {}),
+                "source": sources[0],
+                "target": ends[0],
+            }
+            if ceiling is None:
+                item["needs_person"] = "the autonomy ceiling could not be read"
+            elif held := crown_jewel_held(
+                [sources[0], ends[0], r["technique"]], ceiling[0], exact=True
+            ):
+                item["needs_person"] = held
+            test_next.append(item)
+        for r in rows:
+            if r["state"] == NEAR:
+                cannot_test.append(
+                    {
+                        "entry": entry,
+                        "technique": r["technique"],
+                        "reason": NEAR,
+                        "must_change": sorted(
+                            {f for s in r["steps"] for f in s.get("fix", ())}
+                        ),
+                    }
+                )
+        paths.append(
+            {
+                "entry": entry,
+                "kind": kind,
+                "declared": True,
+                "sources": sources,
+                "targets": ends,
+                "techniques": rows,
+            }
+        )
+    both = set.intersection(*caught_by_entry.values()) if caught_by_entry else set()
+    days = (
+        (utcnow().replace(tzinfo=timezone.utc) - catalog._when(newest)).days
+        if newest and catalog._when(newest)
+        else None
+    )
+    summary = (
+        f"{len(both)} of {len(PATH_TECHNIQUES)} techniques caught, from "
+        f"{len(tested_entries)} of {len(entries)} declared administrator entries"
+        + (f" (tested from {', '.join(sorted(tested_hosts))})" if tested_hosts else "")
+        + (
+            f", newest test {'today' if days == 0 else f'{days} days ago'}"
+            if days is not None
+            else f", no test in the last {lookback} days"
+        )
+    )
+    return {
+        **head,
+        **({"could_not_read": could_not} if could_not else {}),
+        "summary": summary,
+        "paths": paths,
+        "test_next": test_next,
+        "cannot_test": cannot_test,
+    }
+
+
+def _label_run(run: _Run, hidden: Set[str]) -> str:
+    ident = _run_id(run, hidden)
+    if ident.get("engagement_id"):
+        return f"engagement {ident['engagement_id']}"
+    return f"run {ident['run_id']}" if ident.get("run_id") else "a restricted run"
+
+
 def technique_ids(techniques: Iterable[str]) -> List[str]:
     """The ids given, upper-cased, in order, once each; a bad id is refused."""
     out = []
@@ -1316,6 +2031,7 @@ async def by_layer(
     with_emulated: bool = False,
     episodes: Optional[List[Dict[str, Any]]] = None,
     since: Optional[datetime] = None,
+    crown_jewel: Optional[str] = None,
 ) -> Dict[str, Any]:
     """The map by layer for ``scope`` or the ``techniques`` given, from
     ``report`` (``coverage()``) and the window's compose emulation runs, plus
@@ -1323,7 +2039,9 @@ async def by_layer(
     ``with_emulated`` widens scope all by every technique emulated in the window
     that no map row already counts, the body a Day 1 record keeps. ``episodes``
     replaces the window's read: one engagement's episode is its own result;
-    ``since`` (naive UTC) reaches the findings read back further than the window."""
+    ``since`` (naive UTC) reaches the findings read back further than the window.
+    ``crown_jewel`` (a declared name) adds ``crown_jewel``: its declared paths,
+    read from the same runs and reads (#6437); with none, nothing more is read."""
     from core.detections.inventory import caught
     from core.memory.learning_episodes import (
         emulation_as_it_stands,
@@ -1356,10 +2074,12 @@ async def by_layer(
         wanted = sorted(intel)
     end = datetime.now(timezone.utc)
     error = None
+    # What a path read says it could not read; the map is read as before.
+    unread: Optional[List[str]] = [] if crown_jewel else None
     if episodes is None:
         try:
             episodes = await emulation_episodes(
-                end - timedelta(days=caught.LOOKBACK_DAYS), end
+                end - timedelta(days=caught.LOOKBACK_DAYS), end, unread
             )
         except Exception as exc:  # noqa: BLE001 -- every layer reads not checked
             episodes, error = [], f"the emulation runs could not be read: {exc}"
@@ -1370,6 +2090,8 @@ async def by_layer(
         except Exception as exc:  # noqa: BLE001 -- the window reads without it
             logger.warning("Coverage by layer: run %s not read: %s", run_id, exc)
             mine = None
+            if unread is not None:
+                unread.append(f"your own run {run_id} could not be read: {exc}")
         if mine:
             episodes, live = [*episodes, mine], run_id
     runs = _runs(episodes, live)
@@ -1382,7 +2104,9 @@ async def by_layer(
             wanted += [t for t in emulated if not any(_toward(t, w) for w in wanted)]
     window = utcnow() - timedelta(days=caught.LOOKBACK_DAYS)
     since = min(window, since) if since else window
-    body = await asyncio.to_thread(_by_layer, report, wanted, runs, error, since)
+    body = await asyncio.to_thread(
+        _by_layer, report, wanted, runs, error, since, crown_jewel, unread
+    )
     return {**head, **body, "source": LAYER_SOURCE}
 
 
@@ -1467,9 +2191,12 @@ async def read(
     compare_to: Optional[str] = None,
     record_id: Optional[str] = None,
     history: bool = False,
+    crown_jewel: Optional[str] = None,
 ) -> Dict[str, Any]:
     """``coverage()``, with ``by_layer`` added only when asked for (``layers``,
-    a scope other than all, a techniques list, or any of the three below). A
+    a scope other than all, a techniques list, a crown jewel, or any of the
+    three below). ``crown_jewel`` adds ``by_layer.crown_jewel``, its declared
+    paths (#6437); the caller checks who may read names first. A
     bad id raises ValueError before anything is read. ``run_id`` is the calling
     agent's unfinished run, read into ``by_layer``; only the agents' own tool
     passes one.
@@ -1493,9 +2220,20 @@ async def read(
     kept = await asyncio.to_thread(_kept, record_id, compare_to)
     report = await asyncio.to_thread(coverage)
     if not (
-        layers or scope != "all" or techniques or compare_to or record_id or history
+        layers
+        or scope != "all"
+        or techniques
+        or compare_to
+        or record_id
+        or history
+        or crown_jewel
     ):
         return report
+    if crown_jewel and record_id:
+        raise KeptRecordError(
+            "record_id reads a kept body, which keeps no crown-jewel path: "
+            "read the path live"
+        )
     wanted = set(techniques) if techniques else None
     if record_id:
         newer = kept[record_id]
@@ -1513,6 +2251,7 @@ async def read(
             techniques,
             run_id,
             with_emulated=bool(compare_to or history),
+            crown_jewel=crown_jewel,
         )
     rows = [r["technique"] for r in body.get("techniques") or []]
     if compare_to:

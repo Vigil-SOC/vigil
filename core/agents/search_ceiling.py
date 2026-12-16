@@ -4,6 +4,12 @@ One place, called from ``tools_router._run`` before the tool. The tools honor
 the arguments this sets (Splunk ``latest``, Elastic and OpenSearch
 ``time_gte``/``time_lte``, Security Lake ``end``) and otherwise search as they
 always have. Other query text is left alone.
+
+A bound the model gave that reads past the close is refused, never moved: a
+Splunk ``latest``, an Elastic or OpenSearch ``time_lte``, a Security Lake ``end``.
+So is one that cannot be read, since it cannot be held to the close. A bound the
+model left out is filled in (the close for an end), and a ``time_gte`` it gave is
+kept. Every refusal names the close.
 """
 
 from __future__ import annotations
@@ -45,7 +51,8 @@ _SPLUNK_ABS = (
 
 
 class SearchAfterClose(Exception):
-    """An inline Splunk ``latest`` resolves after the close."""
+    """A time bound the model gave (a Splunk ``latest``, an Elastic or OpenSearch
+    ``time_lte``, a Security Lake ``end``) is after the close, or unreadable."""
 
 
 def _leaf(tool: str) -> str:
@@ -145,23 +152,64 @@ def _inline_latest_after(query: str, close: datetime) -> bool:
     return False
 
 
+def _after(name: str, close: datetime) -> SearchAfterClose:
+    return SearchAfterClose(
+        f"{name} is after this run's close ({_iso(close)}); a re-decision reads "
+        f"nothing later. Search up to {_iso(close)} or earlier."
+    )
+
+
+def _unreadable(name: str, close: datetime) -> SearchAfterClose:
+    return SearchAfterClose(
+        f"{name} could not be read, so it cannot be held to this run's close "
+        f"({_iso(close)}). Give an ISO 8601 time at or before it."
+    )
+
+
 def _cap_end(value: Any, close: datetime) -> str:
     # Read the end with the lake's own parser and forward the canonical form,
     # so the value compared to the close is the value the query runs with.
     from core.integrations.amazon_security_lake.lake import LakeError, parse_time
 
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return _iso(close)
     try:
         moment = parse_time(value, "end")
     except LakeError:
-        return _iso(close)
-    return _iso(min(moment, close))
+        raise _unreadable("end", close) from None
+    if moment > close:
+        raise _after("end", close)
+    return _iso(moment)
+
+
+def _bound(value: Any, name: str, close: datetime) -> Optional[datetime]:
+    """An Elastic or OpenSearch bound, read as the tool reads it, held to the close."""
+    from core.agents.mcp_tools import MCPFailure
+    from core.integrations._base.search_params import parse_bound
+
+    try:
+        moment = parse_bound(value, name)
+    except MCPFailure:
+        raise _unreadable(name, close) from None
+    if moment is not None and moment > close:
+        raise _after(name, close)
+    return moment
+
+
+def _cap_window(args: Dict[str, Any], close: datetime) -> Dict[str, Any]:
+    """Keep the bounds the model gave; fill the missing ones from the close."""
+    start = _bound(args.get("time_gte"), "time_gte", close)
+    end = _bound(args.get("time_lte"), "time_lte", close) or close
+    if start is None:
+        start = end - _duration(str(args.get("time_range") or "24h"))
+    return {**args, "time_gte": _iso(start), "time_lte": _iso(end)}
 
 
 def cap_search_args(tool: str, args: Dict[str, Any], close: datetime) -> Dict[str, Any]:
     """The arguments to send, held so the search ends at ``close``.
 
-    Raises ``SearchAfterClose`` when a Splunk query names a ``latest`` after
-    the close. Every other argument is unchanged.
+    Raises ``SearchAfterClose`` when a bound the model gave is after the close
+    or unreadable. Every other argument is unchanged.
     """
     name = _leaf(tool)
     if not name:
@@ -169,14 +217,13 @@ def cap_search_args(tool: str, args: Dict[str, Any], close: datetime) -> Dict[st
     capped = dict(args)
     if name == "splunk_execute":
         if _inline_latest_after(str(capped.get("spl_query") or ""), close):
-            raise SearchAfterClose("latest is after the close")
+            raise SearchAfterClose(
+                f"latest in the SPL is after this run's close ({_iso(close)}) or "
+                f"cannot be read. Use latest at or before {_iso(close)}."
+            )
         capped["latest"] = f"{close.timestamp():.3f}"
         return capped
     if name in ("elastic_search_logs", "opensearch_search_logs"):
-        span = str(capped.get("time_range") or "24h")
-        start = close - _duration(span)
-        capped["time_gte"] = _iso(start)
-        capped["time_lte"] = _iso(close)
-        return capped
+        return _cap_window(capped, close)
     capped["end"] = _cap_end(capped.get("end"), close)
     return capped

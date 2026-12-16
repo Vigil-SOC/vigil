@@ -8,6 +8,7 @@ from urllib.parse import quote
 import httpx
 
 from core.federation.error_kind import kind_of
+from core.integrations._base.failure_kind import failure_kind
 from core.integrations._base.proxy import integration_proxy
 from core.integrations._base.search_params import multi_match_query, validate_index
 from core.integrations._base.tls import tls_verify
@@ -42,7 +43,8 @@ def search_failure(
     """Why a search failed, for the agent: the status and Elasticsearch's own
     ``error.type`` / ``reason``, plus the index tried and the default.
 
-    Shared by the Elastic and OpenSearch tools (same error body shape)."""
+    Shared by the Elastic and OpenSearch tools (same error body shape). ``kind``
+    is the failure's MCP kind where its type says (a 400 is ``invalid_args``)."""
     if isinstance(exc, httpx.HTTPStatusError):
         resp = exc.response
         try:
@@ -61,7 +63,11 @@ def search_failure(
         msg = f"{type(exc).__name__}: {exc}"
     else:
         msg = "Search failed"
-    return {"error": msg, "index": index, "default_index": default_index}
+    out = {"error": msg, "index": index, "default_index": default_index}
+    kind = failure_kind(exc)
+    if kind:
+        out["kind"] = kind
+    return out
 
 
 class ElasticService:

@@ -16,6 +16,10 @@ only (docs/emulators.md), so they correlate on hostname and window alone, plus
 its source or destination joins, and its citation names the ``matched_address``.
 A step's own ``address`` (an engagement step, #5396) joins the same way, and its
 ``subject`` (one Entity Key, #5592) joins a Finding whose entity context mints it.
+A step's ``target`` (the host it acted toward, #6437) joins Findings naming the
+target or its listed addresses, in the same window, into ``target_citations``
+only: verdict, citations, Caught and the map never read it. One whose source
+names neither the step's host nor the target is left out.
 A Finding that stores ``entity_context.event_end_time`` joins by its span (#5372):
 when [timestamp, end] overlaps the step's window, and its citation says ``span``.
 A Finding that stores ``first_activity_at`` / ``last_activity_at`` (a delayed
@@ -148,7 +152,58 @@ def _reconstruct_step(
     hits.sort(key=lambda item: str(item[0].get("finding_id") or ""))
     record["verdict"] = _verdict([finding for finding, _ in hits])
     record["citations"] = [_cite(finding, matched) for finding, matched in hits]
+    target = raw.get("target")
+    if isinstance(target, str) and target.strip():
+        record["target_citations"] = _target_hits(
+            target.strip(), start, end, findings, listed, hits, addresses_of
+        )
     return record
+
+
+def _target_hits(
+    target: str,
+    start: datetime,
+    end: datetime,
+    findings: List[Dict[str, Any]],
+    listed: Set[str],
+    hits: List[Tuple[Dict[str, Any], Optional[str]]],
+    addresses_of: Optional[AddressesOf],
+) -> List[Dict[str, Any]]:
+    """Findings in the step's window naming its target or the target's listed
+    addresses, not already cited on the host side. One naming a source that is
+    neither the host's addresses nor the target's is left out."""
+    mine = {
+        a
+        for a in map(normal_address, addresses_of(target) if addresses_of else ())
+        if a
+    }
+    entities = {
+        "hostnames": [target],
+        "src_ips": [],
+        "users": [],
+        "addresses": [],
+        "subjects": [],
+    }
+    cited = {id(f) for f, _ in hits}
+    out = []
+    for finding in findings:
+        if id(finding) in cited:
+            continue
+        joined, matched = _correlates(finding, start, end, entities, mine)
+        if not joined:
+            continue
+        context = finding.get("entity_context")
+        context = context if isinstance(context, dict) else {}
+        sources = {
+            a
+            for key in ("src_ip", "src_ips")
+            for a in map(normal_address, _as_values(context.get(key)))
+            if a
+        }
+        if sources and not sources & (listed | mine):
+            continue
+        out.append(_cite(finding, matched))
+    return sorted(out, key=lambda c: c["finding_id"])
 
 
 def _correlates(
@@ -442,7 +497,17 @@ _EVIDENCE_KEYS = (
 
 
 # What an emulator's step is read for (docs/emulators.md); the rest is evidence only.
-STEP_FIELDS = ("technique_id", "hostname", "started_at", "ended_at", "exit", "id")
+STEP_FIELDS = (
+    "technique_id",
+    "hostname",
+    "target",
+    "started_at",
+    "ended_at",
+    "exit",
+    "id",
+)
+# A step's target that is not listed now: kept as evidence, it tests no path.
+UNLISTED_TARGET = "unlisted_target"
 
 
 def answer_steps(answer: Any) -> List[Dict[str, Any]]:
@@ -469,6 +534,8 @@ class EmulatedSteps:
     # An answer the row limit cut; a handle whose latest answer said done: false.
     capped: bool = False
     unfinished: List[str] = field(default_factory=list)
+    # Why the listed hosts could not be read, so every host read as unlisted.
+    unread: Optional[str] = None
 
     def notes(self) -> Dict[str, Any]:
         return {
@@ -476,6 +543,7 @@ class EmulatedSteps:
             "outside_hosts": self.outside_hosts,
             "capped": self.capped,
             "unfinished": self.unfinished,
+            **({"unread": [self.unread]} if self.unread else {}),
         }
 
 
@@ -501,14 +569,19 @@ def steps_from_dispatch_results(projection: Any) -> EmulatedSteps:
     as an emulator's, only ``STEP_FIELDS`` of each. A step with no hostname, no
     time, a technique that is not an ATT&CK id or a host not listed now is set
     aside with its reason, never scored; a step reported twice counts once (by
-    ``id``, else technique, host and start), its latest report kept."""
-    from core.response.emulation import read_emulation
+    ``id``, else technique, host, start and target), its latest report kept. A
+    ``target`` not listed now is kept as ``unlisted_target``: evidence only."""
+    from core.response.emulation import DEFAULTS, read_stored
 
     out = EmulatedSteps()
     emulated = projection.get("emulated") if isinstance(projection, dict) else None
     if not isinstance(emulated, list) or not emulated:
         return out
-    emulation = read_emulation()
+    try:
+        emulation = read_stored()
+    except Exception as exc:  # noqa: BLE001 -- every host reads unlisted, said so
+        emulation = DEFAULTS
+        out.unread = f"the hosts listed for emulation could not be read: {exc}"
     kept: Dict[Any, Dict[str, Any]] = {}
     aside: Dict[Tuple[str, str], Dict[str, Any]] = {}
     outside: Dict[str, str] = {}
@@ -536,6 +609,13 @@ def steps_from_dispatch_results(projection: Any) -> EmulatedSteps:
                 }
                 continue
             step["technique_id"] = step["technique_id"].strip().upper()
+            target = step.pop("target", None)
+            target = target.strip() if isinstance(target, str) else ""
+            if target:
+                if emulation.listed(target) is None:
+                    step[UNLISTED_TARGET] = target
+                else:
+                    step["target"] = target
             step_id = step.get("id")
             key = (
                 ("id", str(step_id))
@@ -544,6 +624,7 @@ def steps_from_dispatch_results(projection: Any) -> EmulatedSteps:
                     step["technique_id"],
                     step["hostname"].strip().lower(),
                     _window(step)[0],  # type: ignore[index]
+                    target.lower(),
                 )
             )
             kept[key] = step
@@ -637,7 +718,8 @@ def judge_step(
 ) -> Dict[str, Any]:
     """The step rule: the record as scored, with the step's hostname and times.
 
-    Rule-origin citations make it caught whatever its exit. Otherwise a runner
+    Rule-origin citations make it caught whatever its exit, its ``reason`` still
+    recorded when one applies (the map reads it, #6437). Otherwise a runner
     error, a null or non-zero ``exit`` (only when the step carries ``exit``: a
     hand-written trace has none), an end within ``lag`` of ``now``, a step with no
     time or no host/IP/user/subject to join on, or a cut-off Findings read is unknown.
@@ -649,11 +731,35 @@ def judge_step(
     hosts = _entities_from_step(raw)["hostnames"]
     if hosts:
         out["hostname"] = hosts[0]
+    for key in ("target", UNLISTED_TARGET):
+        if isinstance(raw.get(key), str) and raw[key]:
+            out[key] = raw[key]
+    if "exit" in raw:
+        out["exit"] = raw["exit"]
     window = _window(raw)
     if window is not None:
         out["started_at"], out["ended_at"] = (t.isoformat() for t in window)
+    reason = step_reason(raw, now, lag, cut_off, exit_required)
     if out.get("verdict") in ("rule", "both"):
+        # Caught stays caught; the reason is kept for the map's reading (#6437).
+        if reason:
+            out["reason"] = reason
         return out
+    if reason:
+        out["verdict"] = "unknown"
+        out["reason"] = reason
+    return out
+
+
+def step_reason(
+    raw: Dict[str, Any],
+    now: datetime,
+    lag: timedelta = LAG,
+    cut_off: Optional[str] = None,
+    exit_required: bool = False,
+) -> Optional[str]:
+    """Why a step with no rule citation would read unknown, or None."""
+    window = _window(raw)
     reason = None
     error = raw.get("error")
     if error:
@@ -673,10 +779,7 @@ def judge_step(
         reason = lag_reason(lag)
     elif cut_off:
         reason = cut_off
-    if reason:
-        out["verdict"] = "unknown"
-        out["reason"] = reason
-    return out
+    return reason
 
 
 def _caught_in(steps: List[Dict[str, Any]]) -> List[str]:

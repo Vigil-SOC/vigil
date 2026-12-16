@@ -1160,6 +1160,7 @@ export type ModelRecord = Schema<'ModelRecord'>
 export type ModelRecordFunction = Schema<'FunctionRecord'>
 export type ModelRecordRow = Schema<'ModelRow'>
 export type ModelRecordRate = Schema<'Rate'>
+export type RouteProfiles = Schema<'RouteProfilesView'>
 export type ModelComparisonResponse = Schema<'ModelComparisonResponse'>
 export type ComparisonCandidate = Schema<'ComparisonCandidate'>
 export type SideBySide = Schema<'SideBySideResponse'>
@@ -1194,6 +1195,19 @@ export const aiConfigApi = {
   setComparisonSchedule: (window: string) => api.put<ComparisonSchedule>('/ai/model-comparisons/schedule', { window }),
   // Each model's evidence for investigation and triage (#6060).
   getModelRecord: () => api.get<ModelRecord>('/ai/model-record'),
+  // Each served route's request shapes, the site layer over the shipped one, and what the
+  // agent learned (#6334).
+  getRouteProfiles: (all = false) => api.get<RouteProfiles>('/ai/route-profiles', { params: all ? { all: true } : {} }),
+  validateRouteProfiles: (text: string) => api.post<Schema<'SiteValidation'>>('/ai/route-profiles/validate', { text }),
+  replaceRouteProfiles: (text: string) => api.put('/ai/route-profiles', { text }),
+  setRouteProfile: (entry: { provider: string; model: string; kind: string; value: string | boolean }) =>
+    api.put('/ai/route-profiles/entries', entry),
+  discardRouteProfile: (provider: string, model: string, kind?: string) =>
+    api.delete('/ai/route-profiles/entries', { params: { provider, model, kind } }),
+  promoteLearned: (wire_model: string, kind: string) =>
+    api.post('/ai/route-profiles/learned/promote', { wire_model, kind }),
+  clearLearned: (wire_model: string, kind: string) =>
+    api.delete('/ai/route-profiles/learned', { params: { wire_model, kind } }),
 }
 
 export interface IngestionJob {

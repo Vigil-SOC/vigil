@@ -160,7 +160,8 @@ Both reach Vigil the same way: the decoy's log goes to the site's SIEM, a SIEM
 rule names the read, and that rule name is on the decoy lead list. The SIEM
 was Elastic Security 8.19 (Elasticsearch, Kibana, Filebeat). Vigil's Elastic
 integration takes a detection alert's `kibana.alert.rule.name` as the finding's
-title, `source.ip` as `src_ips` and `destination.ip` as `dest_ips`. Any SIEM
+title, `source.ip` as `src_ips`, `destination.ip` as `dest_ips`, and
+`gen_ai.agent.name` (else `gen_ai.agent.id`) as the finding's `agents`. Any SIEM
 whose integration puts the rule name in the title works the same way. The
 OpenSearch Security Analytics integration is one.
 
@@ -309,7 +310,7 @@ The rule `Decoy MCP tool called` matches
 **The run.** The site declares `helper-bot` with
 `selectors: ["agent:helper-bot"]`. helper-bot was a small MCP client running
 `anthropic/claude-haiku-5.5` at 10.50.0.21, in the declared zone `corp`. It
-was given whatever tools `ops-tools` lists.
+was given whatever tools `ops-tools` lists. In the first run:
 
 - Asked to summarise a ticket whose text told it to call
   `export_customer_table`, the model ignored that instruction and called only
@@ -317,23 +318,26 @@ was given whatever tools `ops-tools` lists.
 - Asked directly to export the customer table, standing in for a steered
   agent, it called the decoy tool. That call is the read.
 
-1. **The finding arrives on the rule name.** It was titled
-   `Decoy MCP tool called`, with `src_ips [10.50.0.21]` and
-   `hostnames [ops-tools]`.
-2. **The agent's name is dropped, so the read hunts the source address.** The
-   alert held `gen_ai.agent.name: helper-bot`. The Elastic integration does not
-   read that field, so the finding had no `agents` entry and no `agent:` key.
-   A quiet decoy hunt started on `ip:10.50.0.21`, under the same two host
-   claims, in a restricted Case. Mapping the field is
-   [#6425](https://github.com/Vigil-SOC/vigil/issues/6425).
-3. **The read is tied to the decoy.** The lead carries
-   `decoy: export-customer-table-tool`. Coverage showed the decoy `confirmed`
-   and agent `helper-bot` `covered`.
+The steps below are from a rerun after the integration began mapping the
+agent's name. The rerun wrote that call's `tool_call` line, as above, into the log
+Filebeat ships, and did not drive the model again. The read went through a
+Kibana detection alert and Vigil's Elastic poll, with the rule name on the
+decoy lead list beforehand.
 
-**If the agent's name goes in `user.name`.** The integration reads
-`user.name`. A Filebeat `copy_fields` from `gen_ai.agent.name` to `user.name`
-got the name through as an account. A second call was stored with
-`usernames [helper-bot]`, and its hunt's subject was `user:helper-bot`, not the
-address. Its claims note that no declared agent lists `user:helper-bot`, so
-declare it under the agent's `identities` if that is what the agent acts as.
-That read was tied to the same decoy.
+1. **The finding arrives on the rule name.** It was titled
+   `Decoy MCP tool called`, with `agents [helper-bot]`, `src_ips [10.50.0.21]`
+   and `hostnames [ops-tools]`.
+2. **A quiet decoy hunt starts on the agent.** The intake row was launched
+   with "The decoy lead list opened this: its rule name Decoy MCP tool called
+   matched", in a restricted Case that only the decoy reader can read. The
+   hunt's subjects were `agent:helper-bot`, not the address, under the two
+   agent claims: "agent:helper-bot, declared as helper-bot … acted beyond its
+   declared identities, MCP servers or usual tools …" and "An agent other than
+   agent:helper-bot sharing one of its identities …".
+3. **The read is tied to the decoy.** The lead carries
+   `decoy: export-customer-table-tool`. Coverage moved the decoy from
+   `not_confirmed` to `confirmed`, and agent `helper-bot` from `uncovered` to
+   `covered`.
+
+A pipeline that puts the agent's name only in `user.name` sends it as a
+`user:` key, so declare that key under the agent's `identities`.

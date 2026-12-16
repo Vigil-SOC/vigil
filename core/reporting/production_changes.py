@@ -39,7 +39,7 @@ _ALERT_KINDS = frozenset({"pulled", "kafka", "receiver"})
 _TIERS = frozenset({"act", "assist"})
 _AUDIT_KINDS = frozenset({"autonomy", "collection", "source"})
 _AUTONOMY_SCREEN = "/settings?section=autoinvestigate"
-_COLLECTION_SCREEN = "/settings?section=federation"
+_COLLECTION_SCREEN = "/settings?section=alert-collection"
 _INTEGRATIONS_SCREEN = "/settings?section=integrations"
 _EXCLUSIONS_SCREEN = "/dashboard"
 _AUDIT_WITHHELD = (

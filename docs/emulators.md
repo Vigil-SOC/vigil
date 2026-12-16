@@ -74,14 +74,15 @@ An answer is either one bare step, or an object holding a list of them:
 | `handle` | string | Optional. Where to read the rest. |
 | `done` | boolean | With a handle: `false` while work is still running, `true` when the answer is complete. |
 
-Each step is read for six fields only:
+Each step is read for seven fields only:
 
 | Field | | |
 |---|---|---|
 | `technique_id` | string | An ATT&CK technique id. A step imported into an engagement may name an ATLAS technique id instead (`AML.T0051`). |
 | `hostname` | string | The host the step ran on. |
+| `target` | string | Optional. The host the step acted toward. Read only by a crown jewel's path read (below); it never changes a step's verdict. |
 | `started_at`, `ended_at` | ISO 8601 time, or epoch seconds or milliseconds | When it ran. One of the two is enough. |
-| `exit` | integer or null | The step's exit code. Null or non-zero leaves the step unknown rather than missed. |
+| `exit` | integer or null | The step's exit code. Null or non-zero leaves the step unknown rather than missed. A step a rule cited stays caught, but the map by layer reads it unknown with that reason unless a layer other than LogLM credits its own technique. |
 | `id` | string | Optional. A step reported again under the same id counts once. |
 
 Anything else on a step or an answer — commands, output, logs — is evidence
@@ -89,8 +90,9 @@ for the analyst to read and is never scored.
 
 ## What the report sets aside
 
-The coverage report scores each step once: by `id`, or else by technique, host
-and start, keeping the latest report. It sets aside, with a reason and never
+The coverage report scores each step once: by `id`, or else by technique, host,
+start and `target`, keeping the latest report; two steps with no id at one time
+toward different targets stay two. It sets aside, with a reason and never
 scored:
 
 - a step with no `hostname` or no time, or whose `technique_id` is not an
@@ -114,11 +116,19 @@ and listing one never widens where an emulator may run. The report names in
 `unaddressed_hosts` each scored host with no listed address, since Findings
 naming it only by address could not join; no count changes on that account.
 
-A step joins on its `hostname` only; `target` is evidence and is never scored.
-For a step that acts toward another host, list addresses for both hosts. A
-network finding about it usually names the source host's address, which joins
-it to the step; the target's addresses join the steps a campaign runs on the
-target, and both are on hand for the analyst reading the finding.
+A step's verdict joins on its `hostname` only. A step's `target` must be a host
+listed now: one that is not is kept on the step as `unlisted_target`, evidence
+only, and the step keeps its place on the map but tests no path. A listed
+`target` joins the Findings in the step's window that name the target or an
+address listed for it into a separate `target_citations` field; one whose
+source (`src_ip`, `src_ips`) names neither an address of the step's host nor of
+the target is left out. Only a crown jewel's path read (`crown_jewel` on
+`GET /api/detection-rules/coverage`, `get_detection_coverage` and
+`analyze_coverage`) reads that field: verdicts, citations, Caught, the gaps run
+and the map never do. For a step that acts toward another host, list addresses
+for both hosts. The redacted learning export (`identified: false`) drops
+`target` and `unlisted_target` from every step, and the matched address from
+each target-side citation, as it drops the host.
 
 A Finding that stores its own end, as a number of epoch milliseconds in
 `entity_context.event_end_time` (a LogLM Parquet import does), joins by its span
@@ -215,6 +225,7 @@ window naming an in-scope entity or a declared attacker address: counts by
 This shape changes only by addition: a field is never removed or given a new
 meaning, so a tool that answers in it today keeps working.
 
+- An emulator step may carry `target`, read on a crown jewel's path (#6437).
 - An engagement step may carry `subject`, one Entity Key it targets (#5592):
   an AI agent's identity or its MCP server, so an ATLAS step against an agent
   with no host is scored rather than set aside. An emulator's answer is not
