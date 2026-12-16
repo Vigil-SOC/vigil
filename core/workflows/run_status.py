@@ -20,16 +20,19 @@ from sqlalchemy.orm import Session
 
 from core.shared_facts import INVESTIGATION_STATUS_PROPS, RUN_STATUS_PROPS
 from core.storage.connection import get_db_manager
-from core.storage.models import Investigation, WorkflowRun
+from core.storage.models import (
+    FINISHED_INVESTIGATION_STATUSES,
+    Investigation,
+    WorkflowRun,
+)
 from core.time import utcnow
 
 logger = logging.getLogger(__name__)
 
 LIVE_RUN_STATUSES = tuple(s for s, p in RUN_STATUS_PROPS.items() if p["live"])
 FINISHED_RUN_STATUSES = tuple(s for s, p in RUN_STATUS_PROPS.items() if not p["live"])
-FINISHED_INVESTIGATION_STATUSES = tuple(
-    s for s, p in INVESTIGATION_STATUS_PROPS.items() if not p["live"]
-)
+# A run that ended without finishing its work, as the case page's stopped card reads it.
+STOPPED_RUN_STATUSES = tuple(s for s in FINISHED_RUN_STATUSES if s != "completed")
 # The word the case reads a live run as: a run with no ``Investigation`` row (``/hunt``).
 RUN_CASE_STATE = {
     s: p["case_state"] for s, p in RUN_STATUS_PROPS.items() if p["case_state"]

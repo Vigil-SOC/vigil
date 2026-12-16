@@ -24,7 +24,7 @@ import { ConfirmDialog, EmptyState, FilterButton, FilterGroup, Popup, Select, ac
 import { FilterChip } from '../../shared/FilterChip'
 import { PageHead } from '../../shared/PageHead'
 import { StatCard, StatCards } from '../../shared/StatCard'
-import { StatePill, statePill, type PillTone } from '../../shared/StatePill'
+import { StatePill, agentWorking, statePill, type PillTone } from '../../shared/StatePill'
 import { SeverityMark } from '../../shared/SeverityMark'
 import { LevelBadge, slaLevel } from '../../shared/LevelBadge'
 import { InfoTip } from '../../shared/InfoTip'
@@ -704,7 +704,7 @@ function CasesTable({
                       <StatePill
                         state={c.status}
                         needs={c.needsYou}
-                        label={!c.needsYou && (c.status === 'assigned' || c.status === 'executing') ? 'Agent working' : undefined}
+                        label={!c.needsYou && agentWorking(c.status) ? 'Agent working' : undefined}
                       />
                     </span>
                     <span role="cell" className="cg-team" title={c.teamName || undefined}>{c.teamName || '—'}</span>

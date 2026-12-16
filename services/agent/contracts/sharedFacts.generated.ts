@@ -113,17 +113,17 @@ export function isRunStatus(value: unknown): value is RunStatus {
   return typeof value === "string" && (RUN_STATUSES as readonly string[]).includes(value);
 }
 
-// The status of an investigations row, declared beside the run statuses so one owner can govern both. live: not finished. to: the statuses a write may move the row to.
+// The status of an investigations row, declared beside the run statuses so one owner can govern both. live: not finished. parked: waiting on a person, for an answer to its checkpoint or to be let go on. to: the statuses a write may move the row to.
 export const INVESTIGATION_STATUSES = ["assigned", "executing", "waiting_approval", "paused", "completed", "failed"] as const;
 export type InvestigationStatus = (typeof INVESTIGATION_STATUSES)[number];
 export const INVESTIGATION_STATUS = { assigned: "assigned", executing: "executing", waiting_approval: "waiting_approval", paused: "paused", completed: "completed", failed: "failed" } as const;
-export const INVESTIGATION_STATUS_PROPS: Readonly<Record<InvestigationStatus, { readonly live: boolean; readonly to: readonly string[] }>> = {
-  assigned: { live: true, to: ["executing", "failed"] },
-  executing: { live: true, to: ["waiting_approval", "paused", "completed", "failed"] },
-  waiting_approval: { live: true, to: ["executing", "paused", "completed", "failed"] },
-  paused: { live: true, to: ["executing", "waiting_approval", "completed", "failed"] },
-  completed: { live: false, to: [] },
-  failed: { live: false, to: [] },
+export const INVESTIGATION_STATUS_PROPS: Readonly<Record<InvestigationStatus, { readonly live: boolean; readonly parked: boolean; readonly to: readonly string[] }>> = {
+  assigned: { live: true, parked: false, to: ["executing", "failed"] },
+  executing: { live: true, parked: false, to: ["waiting_approval", "paused", "completed", "failed"] },
+  waiting_approval: { live: true, parked: true, to: ["executing", "paused", "completed", "failed"] },
+  paused: { live: true, parked: true, to: ["executing", "waiting_approval", "completed", "failed"] },
+  completed: { live: false, parked: false, to: [] },
+  failed: { live: false, parked: false, to: [] },
 };
 export function isInvestigationStatus(value: unknown): value is InvestigationStatus {
   return typeof value === "string" && (INVESTIGATION_STATUSES as readonly string[]).includes(value);

@@ -24,7 +24,7 @@ CURRENT: OwnerState = "current"
 NOT_CURRENT: OwnerState = "not_current"
 
 # A task is open unless done; its status is free text, so open fails safe.
-TASK_DONE = ("completed", "cancelled")
+TASK_DONE = ("completed", "cancelled")  # status-gate: a case task's status
 
 
 def task_is_open(status: Optional[str]) -> bool:

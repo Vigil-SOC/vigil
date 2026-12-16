@@ -44,11 +44,12 @@ from core.storage.models.workflow import (
     LIVE_CASE_STATES,
     LIVE_INVESTIGATION_STATUSES,
     PARKED_INVESTIGATION_STATUSES,
+    WORKING_INVESTIGATION_STATUSES,
 )
 from core.time import utcnow
 
 # A live run an agent is working, as opposed to one parked on a person.
-_AGENT_WORKING = ("assigned", "executing")
+_AGENT_WORKING = WORKING_INVESTIGATION_STATUSES
 
 # CaseSchema reads only ``finding_ids``: load the links, not each finding's
 # MITRE prediction rows.
