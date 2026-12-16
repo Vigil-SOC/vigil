@@ -83,8 +83,9 @@ async def handle_list_tools():
         types.Tool(
             name="elastic_search_logs",
             description=(
-                "Search Elasticsearch with a query clause, limited to the last "
-                "time_range by an @timestamp filter. Pass fields to return only "
+                "Search Elasticsearch with a query clause, limited by an @timestamp "
+                "filter to the last time_range, or to the absolute window "
+                "time_gte/time_lte. Pass fields to return only "
                 "those fields of each hit, and aggs to aggregate (with max_results "
                 "0 for aggregations alone). With names_only, it searches nothing "
                 "and returns no documents: only the field names its fields patterns "
@@ -120,6 +121,17 @@ async def handle_list_tools():
                         "type": "string",
                         "description": "Relative time range, e.g. '24h', '7d'",
                         "default": "24h",
+                    },
+                    "time_gte": {
+                        "type": "string",
+                        "description": "Absolute window start, ISO 8601 or epoch. "
+                        "Overrides time_range; without time_lte the window runs to now.",
+                    },
+                    "time_lte": {
+                        "type": "string",
+                        "description": "Absolute window end, ISO 8601 or epoch. "
+                        "Overrides time_range; without time_gte the window is "
+                        "time_range back from this.",
                     },
                     "max_results": {
                         "type": "integer",
@@ -191,10 +203,13 @@ async def handle_call_tool(name: str, arguments: dict | None):
             return result(
                 {
                     "error": "Elastic is configured but its connection settings "
-                    "could not be loaded; check the server log"
+                    "could not be loaded; check the server log",
+                    "kind": "unavailable",
                 }
             )
-        return result({"error": "Elastic service not configured"})
+        return result(
+            {"error": "Elastic service not configured", "kind": "unavailable"}
+        )
 
     if name == "elastic_search_logs":
         return await _search_logs(svc, arguments or {})

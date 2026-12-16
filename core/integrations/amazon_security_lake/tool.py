@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import mcp.types as types
 
 from core.integrations._base.config import resolve
+from core.integrations._base.failure_kind import failure_kind
 from core.integrations._base.stdio import serve_stdio, tool_server
 from core.integrations.amazon_security_lake import lake
 from core.integrations.amazon_security_lake.descriptor import AMAZON_SECURITY_LAKE
@@ -317,10 +318,13 @@ async def _query(args: Dict[str, Any]) -> Dict[str, Any]:
     if state.state == lake.REFUSED:
         raise lake.LakeError(
             f"Region {region} is refused: Glue or Lake Formation denied read access "
-            f"({state.detail}). It is a visibility gap until access is granted."
+            f"({state.detail}). It is a visibility gap until access is granted.",
+            "unavailable",
         )
     if state.state == lake.UNREACHABLE:
-        raise lake.LakeError(f"Region {region} did not answer ({state.detail}).")
+        raise lake.LakeError(
+            f"Region {region} did not answer ({state.detail}).", "unavailable"
+        )
     if state.state == lake.ABSENT:
         raise lake.LakeError(_no_lake(region, found))
     return await asyncio.to_thread(
@@ -332,17 +336,21 @@ async def handle_call_tool(name: str, arguments: Optional[dict]):
     if name != TOOL:
         return result({"error": f"Unknown tool: {name}"})
     args = arguments or {}
+    kind: Optional[str] = None
     try:
         return result(await _query(args))
     except lake.LakeError as exc:
-        message = str(exc)
+        message, kind = str(exc), exc.kind
     except asyncio.TimeoutError:
         message = f"Region {args.get('region')} did not answer discovery in time."
+        kind = "timeout"
     except Exception as exc:  # noqa: BLE001 - never pass AWS text through raw
         message = f"Security Lake query in {args.get('region')} failed ({lake.describe_exc(exc)})."
+        kind = failure_kind(exc)
     return result(
         {
             "error": lake.scrub(message),
+            **({"kind": kind} if kind else {}),
             "region": args.get("region"),
             **({"query_id": args["query_id"]} if args.get("query_id") else {}),
         }
