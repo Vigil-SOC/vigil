@@ -7,7 +7,7 @@ import { utcDayClock } from '../../shared/utc'
 import { FixTypes } from './FixTypes'
 import type { PackFacts, PackState } from './medicTypes'
 import { safeText } from './safeText'
-import { importPack, packProblem, revertPack, switchToBundled, usePack } from './useMedic'
+import { importPack, packProblem, removeAddon, revertPack, switchToBundled, usePack } from './useMedic'
 import './medic.css'
 
 const MAX_PACK = 4 * 1024 * 1024 // MAX_PACK_BYTES: larger files are refused before upload
@@ -18,8 +18,8 @@ const POLL_MS = 3_000
 const REASON: Record<string, string> = {
   'S-DIGEST': "The file's sha256 is not the one you typed.",
   'P-WITHDRAWN': 'This version was withdrawn on this site.',
-  'P-LINEAGE': "This pack has another id or channel than the active pack.",
-  'P-DOWNGRADE': 'This version is not newer than the active one.',
+  'P-LINEAGE': "This pack has another id or channel than the pack it replaces.",
+  'P-DOWNGRADE': 'This version is not newer than the one it replaces.',
   'P-NO-TARGET': 'There is no pack to switch to.',
   'P-NO-ACTIVE': 'There is no active pack.',
   'P-BUNDLED-ACTIVE': 'The bundled pack is already active.',
@@ -39,6 +39,9 @@ const REASON: Record<string, string> = {
   'P-CATALOG': 'The template catalog fails its checks.',
   'P-RUNBOOK': 'A runbook fails its checks.',
   'P-COUNTS': "The manifest's counts don't match the files.",
+  'P-SLOT': 'An add-on holds rules only; this file carries a suppression list, catalog or runbook.',
+  'P-RULE-CLASH': "A rule id, or the pack id, is the base pack's.",
+  'P-NO-ADDON': 'No add-on is stored; a broken add-on file is replaced by importing a good add-on.',
 }
 const PROBLEM: Record<string, string> = {
   medic_off: 'Medic is off.',
@@ -63,11 +66,11 @@ function Expiry({ p }: { p: PackFacts }) {
   return <span className={`mdc-expiry${d <= 30 ? ' fair' : ''}`}>expires in {d} d</span>
 }
 
-function Facts({ title, p, state, note }: { title: string; p: PackFacts | null; state: PackState; note?: ReactNode }) {
+function Facts({ title, p, state, note, empty }: { title: string; p: PackFacts | null; state: PackState; note?: ReactNode; empty?: ReactNode }) {
   return (
     <section className="mdc-card" aria-label={title}>
       <h3>{title}</h3>
-      {!p ? <p className="mdc-quiet">None.</p> : (
+      {!p ? (empty ?? <p className="mdc-quiet">None.</p>) : (
         <dl className="mdc-facts">
           <dt>Pack</dt><dd>{safeText(p.pack.id)} {safeText(p.pack.version)} · {safeText(p.pack.channel)}{isWithdrawn(state, p) && <span className="mdc-expiry poor"> · Withdrawn on this site</span>}</dd>
           <dt>Source</dt><dd>{p.source === 'bundled' ? 'bundled' : `imported by ${safeText(p.imported_by)} on ${when(p.activated_at)}`}</dd>
@@ -82,15 +85,24 @@ function Facts({ title, p, state, note }: { title: string; p: PackFacts | null; 
   )
 }
 
-/** The file's own identity, read for the confirm step only; Medic checks the file itself. */
-async function peek(file: File): Promise<{ id: string; version: string; channel: string } | null> {
+type Peeked = { id: string; version: string; channel: string; addon: boolean }
+
+/** The file's own identity and declared slot, read for the confirm step only; Medic checks the file itself. */
+async function peek(file: File): Promise<Peeked | null> {
   try {
     const p = JSON.parse(await file.text())?.manifest?.pack
-    return p && typeof p.id === 'string' ? { id: p.id, version: String(p.version), channel: String(p.channel) } : null
+    return p && typeof p.id === 'string' ? { id: p.id, version: String(p.version), channel: String(p.channel), addon: p.slot === 'addon' } : null
   } catch { return null }
 }
 
-type Action = 'import' | 'override' | 'revert' | 'switch' | null
+/** What runs after a write: the base pack and, when it runs, the add-on beside it. */
+function runs(s: PackState) {
+  const base = s.active ? label(s.active.pack) : 'no pack'
+  if (!s.addon) return `${base} with no add-on`
+  return (s.addon_refused ?? []).length ? `${base} alone (add-on ${label(s.addon.pack)} is stored but not loaded)` : `${base} with add-on ${label(s.addon.pack)}`
+}
+
+type Action = 'import' | 'override' | 'revert' | 'switch' | 'remove' | null
 
 /** UX-25…27: the active and previous packs, what the suppression list held back, and the admin's pack actions. */
 export function PackTab({ running, reloadStatus }: { running: boolean; reloadStatus: () => void }) {
@@ -100,7 +112,7 @@ export function PackTab({ running, reloadStatus }: { running: boolean; reloadSta
   const fileRef = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<File | null>(null)
   const [sha, setSha] = useState('')
-  const [incoming, setIncoming] = useState<{ id: string; version: string; channel: string } | null>(null)
+  const [incoming, setIncoming] = useState<Peeked | null>(null)
   const [formError, setFormError] = useState('')
   const [action, setAction] = useState<Action>(null)
   const [busy, setBusy] = useState(false)
@@ -119,7 +131,8 @@ export function PackTab({ running, reloadStatus }: { running: boolean; reloadSta
       : <EmptyState loading icon="clock" title="Loading the content pack…" />}</div>
   }
 
-  const { active, previous, bundled } = pack
+  const { active, previous, bundled, addon } = pack
+  const addonRefused = pack.addon_refused ?? []
   const canSwitch = !!active && active.in_vigil_range === false && !!bundled
 
   const choose = async (f: File | null) => {
@@ -145,7 +158,8 @@ export function PackTab({ running, reloadStatus }: { running: boolean; reloadSta
     for (let n = 0; n < POLL_TRIES; n++) {
       const got = await reload()
       reloadStatus()
-      if (got && got.active?.sha256 === next.active?.sha256) return
+      // an add-on write leaves `active` as it was, so the add-on's sha (null once removed) is compared too
+      if (got && got.active?.sha256 === next.active?.sha256 && (got.addon?.sha256 ?? null) === (next.addon?.sha256 ?? null)) return
       await new Promise((r) => window.setTimeout(r, POLL_MS))
     }
   }
@@ -155,10 +169,10 @@ export function PackTab({ running, reloadStatus }: { running: boolean; reloadSta
     try {
       let next: PackState
       if (kind === 'import' || kind === 'override') next = await importPack(file!, sha.trim().toLowerCase(), kind === 'override')
-      else next = kind === 'revert' ? await revertPack() : await switchToBundled()
+      else next = await (kind === 'revert' ? revertPack() : kind === 'remove' ? removeAddon() : switchToBundled())
       setAction(null)
       if (kind === 'import' || kind === 'override') { setFile(null); setSha(''); setIncoming(null); if (fileRef.current) fileRef.current.value = '' }
-      await landed(next, `Medic now runs ${next.active ? label(next.active.pack) : 'no pack'}.`)
+      await landed(next, `Medic now runs ${runs(next)}.`)
     } catch (e) {
       const { status, code, packCode } = packProblem(e)
       setAction(null)
@@ -191,6 +205,16 @@ export function PackTab({ running, reloadStatus }: { running: boolean; reloadSta
       <div className="mdc-packs">
         <Facts title="Active pack" p={active} state={pack} />
         <Facts title="Previous pack (last known good)" p={previous} state={pack} />
+        <Facts
+          title="Add-on pack" p={addon} state={pack}
+          empty={addonRefused.length ? <></> : <p className="mdc-quiet">None. The base pack runs alone.</p>}
+          note={addonRefused.length > 0 && (
+            <p className="mdc-addon-refused">
+              Not loaded: <span className="mdc-mono">{addonRefused.map(safeText).join(', ')}</span>; the base pack runs alone.
+              {!addon && ' The stored file cannot be read; importing a good add-on replaces it.'}
+            </p>
+          )}
+        />
       </div>
 
       {admin && (
@@ -206,6 +230,8 @@ export function PackTab({ running, reloadStatus }: { running: boolean; reloadSta
               <button type="button" className="btn primary" disabled={!file || busy} onClick={review}>Import pack…</button>
               {previous && <button type="button" className="btn" disabled={busy} onClick={() => { setDone(''); setRefusal(null); setAction('revert') }}>Revert to previous pack…</button>}
               {canSwitch && <button type="button" className="btn" disabled={busy} onClick={() => { setDone(''); setRefusal(null); setAction('switch') }}>Switch to bundled pack…</button>}
+              {/* removing an unreadable file is refused P-NO-ADDON, so the button needs a stored add-on Medic can read */}
+              {addon && <button type="button" className="btn" disabled={busy} onClick={() => { setDone(''); setRefusal(null); setAction('remove') }}>Remove add-on…</button>}
             </div>
           </div>
         </section>
@@ -230,8 +256,11 @@ export function PackTab({ running, reloadStatus }: { running: boolean; reloadSta
         title="Import this pack?"
         body={<>
           <span className="mdc-confirm">
-            <span>New: {incoming ? label(incoming) : `${safeText(file?.name)} (its id and version are not shown; Medic checks the file)`}</span>
-            <span>Active: {active ? label(active.pack) : 'none'}</span>
+            <span>New: {incoming ? label(incoming) : `${safeText(file?.name)} (its id, version and slot are not shown; Medic checks the file)`}</span>
+            {incoming && <span>Slot: {incoming.addon ? 'add-on (rules beside the base pack)' : 'base'}, as the file declares</span>}
+            {incoming?.addon
+              ? <span>Add-on now: {addon ? label(addon.pack) : addonRefused.length ? 'an unreadable file, which this replaces' : 'none'}</span>
+              : <span>Active: {active ? label(active.pack) : 'none'}</span>}
             <span>Expected sha256: <span className="mdc-mono">{safeText(sha.trim().toLowerCase())}</span></span>
             <span>Medic takes it at its next cycle, which can take up to 20 s.</span>
           </span>
@@ -242,6 +271,16 @@ export function PackTab({ running, reloadStatus }: { running: boolean; reloadSta
         open={action === 'revert'} busy={busy} confirmLabel="Revert"
         title="Revert to the previous pack?" body={both(active, previous, true)}
         onConfirm={() => run('revert')} onClose={() => !busy && setAction(null)}
+      />
+      <ConfirmDialog
+        open={action === 'remove'} busy={busy} confirmLabel="Remove add-on"
+        title="Remove the add-on pack?"
+        body={<span className="mdc-confirm">
+          <span>Removes: {addon ? label(addon.pack) : 'none'}</span>
+          <span>Then runs: {active ? label(active.pack) : 'no pack'} alone</span>
+          <span>Open incidents of its rules resolve. There is no add-on revert; to go back, import the file again.</span>
+        </span>}
+        onConfirm={() => run('remove')} onClose={() => !busy && setAction(null)}
       />
       <ConfirmDialog
         open={action === 'switch'} busy={busy} confirmLabel="Switch to bundled"
