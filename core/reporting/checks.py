@@ -1053,6 +1053,18 @@ CHECKS: tuple[ReportCheck, ...] = (
         "Where a system of record states a role for a host with a declared role, the two agree: the role's name or one of its also names, ignoring case. A fail gives counts per source and against the run before, never a host.",
     ),
     ReportCheck(
+        "site.decoy_coverage",
+        SITE.id,
+        SITE.permission,
+        "Every crown jewel has a confirmed decoy on at least one path: its zone, what it depends on, or who administers it. A crown jewel with no declared path counts as uncovered. Not checked when no decoys are declared. A fail gives counts only, never a name.",
+    ),
+    ReportCheck(
+        "site.decoy_confirmed",
+        SITE.id,
+        SITE.permission,
+        "Every declared decoy is confirmed: a read tied to it within 90 days, and its reporter on the decoy lead list. Not checked when no decoys are declared. A fail gives counts only, never a name.",
+    ),
+    ReportCheck(
         "deployment.environment",
         DEPLOYMENT.id,
         DEPLOYMENT.permission,

@@ -2447,14 +2447,24 @@ export type DecoyCoverage =
   | {
       site_declared: true
       decoys_declared: boolean
-      counts: { decoys: number; confirmed: number; uncovered_paths: number }
+      counts: {
+        decoys: number
+        confirmed: number
+        uncovered_paths: number
+        uncovered_crown_jewels: number
+      }
       confirm_days: number
       reader: false
     }
   | {
       site_declared: true
       decoys_declared: boolean
-      counts: { decoys: number; confirmed: number; uncovered_paths: number }
+      counts: {
+        decoys: number
+        confirmed: number
+        uncovered_paths: number
+        uncovered_crown_jewels: number
+      }
       confirm_days: number
       reader: true
       revision: string | null
