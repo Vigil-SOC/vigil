@@ -148,6 +148,7 @@ INBOUND = [
     ),
     Route("POST", "/v1/pack/revert", timeout=PACK_WRITE_TIMEOUT),
     Route("POST", "/v1/pack/switch-to-bundled", timeout=PACK_WRITE_TIMEOUT),
+    Route("POST", "/v1/pack/remove-addon", timeout=PACK_WRITE_TIMEOUT),
 ]
 
 
