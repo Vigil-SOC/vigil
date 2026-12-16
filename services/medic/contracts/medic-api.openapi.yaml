@@ -320,7 +320,7 @@ components:
         one on the same id and channel; `override` does not lift it), `P-NO-TARGET` (no last-known-good, or no bundled
         pack), `P-NO-ACTIVE` or `P-BUNDLED-ACTIVE`; for an add-on, `P-RULE-CLASH` (an add-on rule id the
         active base pack also has, or an add-on whose `pack.id` is the active base pack's id) and
-        `P-NO-ADDON` (removal with no add-on stored). Nothing was changed.
+        `P-NO-ADDON` (removal with no readable add-on stored). Nothing was changed.
         Or (`pack_unavailable`) Medic has no pack lifecycle to operate on: dev mode, which runs
         the source pack, or a start whose pack lifecycle failed (an unusable data dir).
       content:
@@ -446,7 +446,8 @@ components:
             depend on the active pack, so they answer 409 `pack_conflict`. `P-SLOT` is a pack check
             (422): an add-on (`slot: addon`) carrying a suppression file, a catalog or a runbook.
             `P-RULE-CLASH` (409): an add-on with a rule id the active base pack also has, or whose
-            `pack.id` is the active base pack's id. `P-NO-ADDON` (409): removal with no add-on stored.
+            `pack.id` is the active base pack's id. `P-NO-ADDON` (409): removal with no readable add-on
+            stored.
             A closed set the console maps to its own words.
           type: string
           enum:
@@ -1794,8 +1795,9 @@ paths:
       description: |
         Deletes the stored add-on, so the base pack runs alone; open incidents of its rules
         resolve as `rule_retired`. There is no add-on revert: to go back, import the older
-        file. Refused (409) with `P-NO-ADDON` when none is stored. Writes `removed`
-        (`slot: addon`). No request body.
+        file. Refused (409) with `P-NO-ADDON` when none is stored. A stored file with no readable
+        manifest counts as none, as an unreadable active pack does: importing an add-on replaces
+        it. Writes `removed` (`slot: addon`). No request body.
         Runs in Medic's main loop at its next cycle boundary (up to ~20 s), so the response
         is slow by design; the rules change before the next tick. Not idempotent: H3 must not
         retry it. Needs `X-Medic-Admin`. Writes the `pack_event` below to the decision log. A
