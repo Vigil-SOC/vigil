@@ -581,7 +581,7 @@ EXAMPLES = {
     "credential": ("Canarytokens", "docs/http-push.md#canarytokens-self-hosted"),
     "record": ("Canarytokens", "docs/http-push.md#canarytokens-self-hosted"),
     "agent_tool": ("HoneyMCP", "docs/http-push.md#honeymcp"),
-    "network_service": ("OpenCanary", None),
+    "network_service": ("OpenCanary", "docs/examples/opencanary.md"),
     "ot_device": ("Conpot", None),
 }
 

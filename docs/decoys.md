@@ -75,8 +75,9 @@ was read as, else the **source** address it came from (`src_ips`/`src_ip`, as
 `ip:` keys). A destination address is never the subject, nor is a key the tied
 decoy's own `identified_by` matches: that key is the decoy, not its reader. So
 a network or OT decoy that reports only an address starts a restricted hunt on
-the host at that address, and a second read from it while that hunt's coverage
-lasts joins its Case, as for an agent or an account.
+the host at that address (worked example:
+[OpenCanary](examples/opencanary.md)), and a second read from it while that
+hunt's coverage lasts joins its Case, as for an agent or an account.
 
 ## Test reads
 
