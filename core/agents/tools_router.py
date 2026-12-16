@@ -34,7 +34,7 @@ from core.agents.tool_registry import (
 from core.auth import sign_ins, tool_principal
 from core.auth.permissions import permission_refusal
 from core.auth.principals import SYSTEM_PRINCIPAL_ID
-from core.auth.tool_principal import Claims
+from core.auth.tool_principal import SYSTEM_UNDO, Claims
 from core.cases.case_access import lost_reader
 from core.deps import provide_mcp_registry
 from core.integrations import bindings
@@ -423,6 +423,9 @@ def _denial(claims: Claims, tool: str, args: Dict[str, Any]) -> Optional[str]:
     A person is held to their live role, a run no person started to the
     autonomy ceiling. An integration call is checked as the tool it names.
     """
+    if claims is SYSTEM_UNDO:
+        # Only an approved row's exact call: _direct_action_refusal holds it to that.
+        return None
     permission = required_permission(tool)
     if claims.username:
         # An outside tool names no permission of its own; reaching an

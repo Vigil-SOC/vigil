@@ -11,6 +11,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import string
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional, Tuple
 
 # One sentence per code, so the case trail and the MCP error word a code alike.
@@ -45,6 +46,7 @@ ACTION_PHRASES = {
     "disable_user": "disable an account",
     "revoke_session": "end an account's sessions",
     "block_agent": "block an agent",
+    "slow_agent": "slow an agent",
     "block_tool": "block a tool",
     "custom": "take an action",
 }
@@ -186,6 +188,7 @@ TARGET_RULES: Dict[str, Tuple[int, Callable[[str], Optional[str]]]] = {
     "disable_user": (256, _user),
     "revoke_session": (256, _user),
     "block_agent": (256, _agent),
+    "slow_agent": (256, _agent),
     "block_tool": (520, _tool),
     "custom": (1000, _custom),
 }
@@ -293,6 +296,7 @@ DONE_STATE = {
     "revoke_session": "revoked",
     "quarantine_file": "quarantined",
     "block_agent": "blocked",
+    "slow_agent": "slowed",
     "block_tool": "blocked",
 }
 # The way back (#5060): what a row carrying ``undoes`` records once the vendor
@@ -305,6 +309,7 @@ UNDONE_STATE = {
     "block_domain": "unblocked",
     "quarantine_file": "restored",
     "block_agent": "unblocked",
+    "slow_agent": "restored",
     "block_tool": "unblocked",
 }
 UNDONE_LOOKUP = {"isolate_host": "not_contained", "disable_user": "enabled"}
@@ -316,6 +321,7 @@ UNDO_VERBS = {
     "block_domain": "Unblock",
     "quarantine_file": "Restore",
     "block_agent": "Unblock",
+    "slow_agent": "Unblock",
     "block_tool": "Unblock",
 }
 
@@ -328,3 +334,19 @@ def undone(action_type: str, execution_result: Optional[Dict[str, Any]]) -> bool
     return bool(result.get("undone_by")) or (
         state is not None and result.get("state") == state
     )
+
+
+def check_until(action_type: str, value: Any) -> Tuple[Optional[str], Optional[str]]:
+    """(``value`` as a UTC ``...Z`` time, None), or (None, why it is refused): an
+    act's end time (#6359) needs a kind with an undo and a time still ahead."""
+    if action_type not in UNDO_VERBS:
+        return None, f"{action_type} has no undo, so it takes no end time"
+    try:
+        at = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None, f"until {value!r} is not an ISO 8601 time"
+    # A time with no offset is read as UTC.
+    at = at.astimezone(timezone.utc) if at.tzinfo else at.replace(tzinfo=timezone.utc)
+    if at <= datetime.now(timezone.utc):
+        return None, f"until {value!r} has already passed"
+    return at.strftime("%Y-%m-%dT%H:%M:%SZ"), None

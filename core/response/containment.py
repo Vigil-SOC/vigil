@@ -307,7 +307,7 @@ def agent_identities(
     target: str, exits: str = _AGENT_EXITS
 ) -> Tuple[List[Tuple[str, str]], Optional[str]]:
     """The declared agent's literal identities as (identity, name) for
-    ``block_agent`` (#5815) and a scoped ``block_tool`` (#6229), or ([], the
+    ``block_agent`` (#5815), ``slow_agent`` (#6359) and a scoped ``block_tool`` (#6229), or ([], the
     sentence saying why there are none, ending in ``exits``). The identity
     drops ``user:``; the name says which agents share it."""
     from core import site
@@ -366,7 +366,7 @@ async def resolve(action: PendingAction, registry) -> PendingAction:
             refusal = bindings.refusal(entry, action.target)
             if refusal:
                 refusals.append(refusal)
-            elif action.action_type == "block_agent":
+            elif action.action_type in ("block_agent", "slow_agent"):
                 # The key is not the vendor's: each declared identity is one.
                 found, why = await asyncio.to_thread(agent_identities, action.target)
                 refusals += [why] if why else []
@@ -543,7 +543,12 @@ async def in_force(action_type: str, target: str, registry) -> Optional[Dict[str
 
 def choose(action: PendingAction, candidate: Optional[str]) -> Tuple[str, str]:
     """The tool and JSON arguments approving ``action`` runs, or ``Unapprovable``."""
-    stored = (action.parameters or {}).get("containment") or {}
+    params = action.parameters or {}
+    # An act whose end time (#6359) passed while it waited would be undone at once.
+    until = params.get("until")
+    if until and str(until).replace("Z", "") <= utcnow().isoformat():
+        raise Unapprovable(f"Its end time, {until}, has passed: propose it again")
+    stored = params.get("containment") or {}
     candidates = stored.get("candidates") or []
     if not candidates:
         raise Unapprovable(
@@ -911,6 +916,46 @@ async def undo(
     if row.held:
         return row
     return await carry_out(row, claims, registry)
+
+
+async def end_due(registry=None) -> int:
+    """Undo, as ``system``, each act whose end time has passed or whose cases
+    closed (#6359), through ``undo``'s path. A ``system`` undo places no
+    reversal hold. One refused, or failed on the vendor, stays due and is tried
+    again on the next call. Returns how many undo rows were made."""
+    from core.auth.permissions import builtin_reader
+    from core.auth.principals import SYSTEM_PRINCIPAL_ID
+    from core.auth.tool_principal import SYSTEM_UNDO, bound_claims
+    from core.response.approval_service import ActionNotFound, NotUndoable, ended_acts
+
+    due = await asyncio.to_thread(ended_acts)
+    if not due:
+        return 0
+    registry = await live_registry(registry)
+    offered = set(registry.get_tool_names())
+    made = 0
+    # Vigil's own work: it reads every case, as a run no person started does.
+    with builtin_reader(), bound_claims(SYSTEM_UNDO):
+        for action_id, why in due:
+            try:
+                row = await asyncio.to_thread(
+                    ApprovalService().create_undo,
+                    action_id,
+                    lambda original: _lift(original, offered),
+                    SYSTEM_UNDO.username,
+                    SYSTEM_PRINCIPAL_ID,
+                    why,
+                )
+            except (NotUndoable, ActionNotFound) as exc:
+                logger.info("%s not ended yet: %s", action_id, exc)
+                continue
+            except Exception:  # noqa: BLE001 — one act never stops the rest
+                logger.exception("%s not ended", action_id)
+                continue
+            made += 1
+            if not row.held:
+                await carry_out(row, SYSTEM_UNDO, registry)
+    return made
 
 
 # ---- Under the autonomy ceiling (#5235) ------------------------------------
