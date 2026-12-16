@@ -53,12 +53,56 @@ Workflows → Threat Hunt → Decoy leads shows the coverage, and the
   it is `administered_by`. A path shows its confirmed decoys, "None" with a
   suggestion, or "Not declared" when the crown jewel does not declare it.
 - Each zone and declared agent shows the same.
-- A decoy is **confirmed** by a read tied to it in the last 90 days. A decoy
+- A decoy is **confirmed** by a read tied to it, or a passed test read, in the
+  last 90 days. A failed test confirms nothing. A decoy
   whose `reported_by` is not on the decoy lead list is shown as such and is not
   confirmed: its reads start no hunt. A decoy not confirmed covers nothing.
 
 Only readers of the decoy lead list see names, places and suggestions; anyone
 else sees counts.
+
+## Who a decoy read hunts
+
+A decoy read hunts the `agent:` key that read the decoy, else the `user` key it
+was read as, else the **source** address it came from (`src_ips`/`src_ip`, as
+`ip:` keys). A destination address is never the subject, nor is a key the tied
+decoy's own `identified_by` matches: that key is the decoy, not its reader. So
+a network or OT decoy that reports only an address starts a restricted hunt on
+the host at that address, and a second read from it while that hunt's coverage
+lasts joins its Case, as for an agent or an account.
+
+## Test reads
+
+A test read confirms a decoy end to end without starting a hunt. In the
+Declared decoys list, a reader of the decoy lead list picks a decoy, names the
+key that will read it (one `agent:`, `user:` or `ip:` key) and a window: one
+hour by default, at most 24 hours. The `schedule_decoy_test` tool on `/mcp` does
+the same with a person's own token.
+
+- A read of that decoy, tied to it, that reached Vigil inside the window and
+  would hunt the named key, starts no hunt and opens no Case. Name the key the
+  read would hunt: its agent, else its account, else its source address. Its intake row is
+  decided with the reason "test read", the test is recorded as passed, and the
+  decoy is confirmed for 90 days.
+- A read by any other key inside the window is an ordinary decoy lead.
+- A window that ends with no read is recorded as failed the next time the tests
+  are read.
+- Only a person may schedule a test: a token with no person behind it (an
+  agent's run, a service account) is refused, because a test hides its named
+  reader's reads for the window. The tests are kept in one row, `decoys.tests`,
+  the newest five per decoy; the coverage shows each decoy's latest result to
+  decoy readers only.
+
+## Yield for each decoy
+
+Under "What each entry yielded", each decoy lead entry lists the declared
+decoys it reports, with the reads tied to each: leads opened and joined, how
+their hunts ended, outcomes a person later changed, and reads that started no
+hunt with the reason (test reads among them). A decoy is **noisy** when three
+or more of its leads came from the same subject key and every one was
+disproven. Reads that could not be tied to a decoy count only under the entry,
+as before. A caller who may not read every Case a decoy's leads opened sees
+`not_shown_to_you` for it, as for the entry.
 
 ## Who can see where the decoys are
 

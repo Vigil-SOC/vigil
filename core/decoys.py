@@ -316,11 +316,217 @@ def tie(finding: Dict[str, Any], entry: Dict[str, str]) -> Optional[str]:
     return None
 
 
-def _last_reads(names: Iterable[str]) -> Dict[str, str]:
-    """Name -> when its newest tied read landed, inside :data:`CONFIRM_DAYS`.
+def identified_by(name: Optional[str]) -> List[str]:
+    """The ``identified_by`` selectors of the declared decoy ``name``; none for
+    no name or a decoy no longer declared."""
+    for d in (applied_decoys().get("decoys") or []) if name else []:
+        if d.get("name") == name:
+            return list(d.get("identified_by") or [])
+    return []
 
-    From ``lead`` Case activity and intake rows' ``payload.lead``, read as the
-    built-in reader: only the yes/no reaches a caller, and only a decoy reader.
+
+# --- Test reads (#6350 decision 7) -------------------------------------------
+
+TESTS_KEY = "decoys.tests"
+TESTS_KEPT = 5  # newest per decoy
+TEST_MINUTES = 60
+TEST_MAX_MINUTES = 24 * 60
+OPEN, PASSED, FAILED = "open", "passed", "failed"
+TEST_READ = "test read"
+READER_KINDS = ("agent", "user", "ip")
+PERSON_MUST_TEST = (
+    "A person must do this: a test names a reader whose reads of the decoy start "
+    "no hunt for its window, so a token with no person behind it may not schedule one"
+)
+READER_MUST_TEST = "Only a reader of the decoy lead list may schedule a decoy test"
+
+
+class TestRefused(Exception):
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status, self.detail = status, detail
+
+
+def stamp(at: Any) -> str:
+    """A naive-UTC datetime as test windows store it; fixed width, so two
+    stamps compare as text."""
+    return at.isoformat(timespec="microseconds") + "Z"
+
+
+def _now() -> str:
+    from core.time import utcnow
+
+    return stamp(utcnow())
+
+
+def _with_tests(change: Any = None, user_id: str = "system") -> Dict[str, List]:
+    """Read the ``decoys.tests`` row under a row lock, mark each open window
+    that has ended ``failed``, apply ``change(tests, now)`` (it mutates, and
+    returns whether it did), and write back when anything changed. Returns
+    ``{decoy: [test, newest first]}``. Raises on a failed read or write."""
+    from sqlalchemy import select
+
+    from core.storage.config_service import get_config_service
+    from core.storage.models import SystemConfig
+    from core.storage.unit_of_work import unit_of_work
+
+    now = _now()
+    with unit_of_work() as session:
+        row = session.scalar(
+            select(SystemConfig).where(SystemConfig.key == TESTS_KEY).with_for_update()
+        )
+        value = row.value if row is not None and isinstance(row.value, dict) else {}
+        tests = {
+            str(k): [dict(t) for t in v if isinstance(t, dict)]
+            for k, v in (value.get("tests") or {}).items()
+            if isinstance(v, list)
+        }
+        changed = False
+        for t in (t for held in tests.values() for t in held):
+            if t.get("state") == OPEN and str(t.get("ends_at") or "") <= now:
+                t["state"] = FAILED
+                changed = True
+        if change is not None and change(tests, now):
+            changed = True
+        if changed:
+            tests = {name: held[:TESTS_KEPT] for name, held in tests.items()}
+            saved = get_config_service(user_id=user_id).set_system_config(
+                key=TESTS_KEY,
+                value={"tests": tests},
+                description="Decoy test reads, newest few per decoy",
+                config_type="workflows",
+                change_reason="Decoy tests",
+                session=session,
+            )
+            if not saved and change is not None:
+                raise RuntimeError("Could not save the decoy tests")
+            if not saved:
+                # Only ended windows to record: a read still answers, and the
+                # next read or write records them.
+                logger.warning("decoys.tests: ended windows not recorded")
+                session.rollback()
+    return tests
+
+
+def _person_scheduling() -> Optional[str]:
+    """The person this call acts as: a person's own session or personal token.
+    A run's token (even one a person started), a service account or nobody is
+    None."""
+    from core.auth import principals
+    from core.auth.permissions import current_case_reader
+    from core.auth.tool_principal import current_claims
+    from core.storage.models import Principal
+    from core.storage.unit_of_work import unit_of_work
+
+    if current_claims() is not None:
+        return None
+    reader = current_case_reader()
+    if reader.builtin or not reader.principal_id:
+        return None
+    with unit_of_work() as session:
+        principal = session.get(Principal, reader.principal_id)
+        person = principal is not None and principal.kind == principals.PERSON
+    return reader.principal_id if person else None
+
+
+def schedule_test(decoy: str, reader: str, minutes: int = TEST_MINUTES) -> Dict:
+    """Open a test window on one declared decoy for one named reader key.
+
+    Only a person who reads the decoy lead list may; ``TestRefused`` says why
+    not. The window starts now and lasts ``minutes``, at most 24 hours. The
+    console route and the /mcp tool both call this.
+    """
+    from core.memory.entity_keys import entity_key
+    from core.time import utcnow
+    from core.workflows.hypothesis_subjects import subject_refusal
+    from core.workflows.insider_lead import _is_reader, leads
+
+    person = _person_scheduling()
+    if person is None:
+        raise TestRefused(403, PERSON_MUST_TEST)
+    if not _is_reader("decoy", leads("decoy")):
+        raise TestRefused(403, READER_MUST_TEST)
+    if not isinstance(minutes, int) or not 1 <= minutes <= TEST_MAX_MINUTES:
+        raise TestRefused(
+            400,
+            f"A test window is 1 to {TEST_MAX_MINUTES} minutes (24 hours), not "
+            f"{minutes}: the named reader's reads start no hunt while it is open",
+        )
+    names = {d.get("name") for d in applied_decoys(fresh=True).get("decoys") or []}
+    if decoy not in names:
+        raise TestRefused(404, f"{decoy!r} is not a declared decoy")
+    kind, _, value = str(reader or "").strip().partition(":")
+    key = entity_key(kind, value)
+    if kind.strip().lower() not in READER_KINDS or not key:
+        raise TestRefused(
+            400,
+            f"{reader!r} is not one agent:, user: or ip: key; a test names its reader",
+        )
+    if (why := subject_refusal(key)) is not None:
+        raise TestRefused(400, f"{key}: {why}")
+    if any(selector_matches(s, key) for s in identified_by(decoy)):
+        raise TestRefused(
+            400, f"{key} identifies {decoy} itself, so it is never a read's subject"
+        )
+    test = {
+        "decoy": decoy,
+        "reader": key,
+        "starts_at": _now(),
+        "ends_at": stamp(utcnow() + timedelta(minutes=minutes)),
+        "state": OPEN,
+        "scheduled_by": person,
+    }
+
+    def add(tests: Dict[str, List], now: str) -> bool:
+        tests[decoy] = [test, *tests.get(decoy, [])]
+        return True
+
+    _with_tests(add, user_id=person)
+    return test
+
+
+def test_read(
+    decoy: Optional[str], keys: Sequence[str], at: Optional[str] = None
+) -> Optional[Dict]:
+    """The test a read of ``decoy`` is, or None: a window on it that names one
+    of ``keys`` as its reader and holds ``at``, when the read reached Vigil
+    (``stamp`` form; now when not given). Judged by ``at``, not by when the
+    daemon gets to it, so a read held queued past its window's end, or retried,
+    is still the test read it was. It records the test ``passed``. A read with
+    no tied decoy is never a test read."""
+    if not decoy:
+        return None
+    hit: List[Dict] = []
+
+    def mark(tests: Dict[str, List], now: str) -> bool:
+        when = at or now
+        for t in tests.get(decoy, []):
+            if t.get("reader") in keys and str(t.get("starts_at") or "") <= when < str(
+                t.get("ends_at") or ""
+            ):
+                hit.append(t)
+                if t.get("state") != PASSED:
+                    # A window marked failed before its in-window read was
+                    # handled passes after all.
+                    t["state"], t["passed_at"] = PASSED, when
+                    return True
+                return False
+        return False
+
+    _with_tests(mark)
+    return hit[0] if hit else None
+
+
+def _last_reads(
+    names: Iterable[str], tests: Optional[Dict[str, List]] = None
+) -> Dict[str, str]:
+    """Name -> when its newest tied read or passed test landed, inside
+    :data:`CONFIRM_DAYS`.
+
+    From ``lead`` Case activity, intake rows' ``payload.lead`` (a test read's
+    row among them) and passed tests, read as the built-in reader: only the
+    yes/no reaches a caller, and only a decoy reader. A failed test confirms
+    nothing.
     """
     from sqlalchemy import select
 
@@ -361,6 +567,10 @@ def _last_reads(names: Iterable[str]) -> Dict[str, str]:
             )
         ):
             seen(name, at.isoformat() + "Z")  # stored as naive UTC
+    for name, held in (tests if tests is not None else _with_tests()).items():
+        for t in held:
+            if t.get("state") == PASSED:
+                seen(name, str(t.get("passed_at") or ""))
     return out
 
 
@@ -411,7 +621,8 @@ def coverage() -> Dict[str, Any]:
     row = applied_decoys(fresh=True)
     decoys = list(row.get("decoys") or [])
     lead_row = leads("decoy")
-    reads = _last_reads(d["name"] for d in decoys)
+    tests = _with_tests()
+    reads = _last_reads((d["name"] for d in decoys), tests)
     rules = {r.lower() for r in lead_row["rule_names"]}
     items = site.get("items") or {}
     by_name = {
@@ -454,6 +665,7 @@ def coverage() -> Dict[str, Any]:
                 **d,
                 "state": state,
                 "last_read": reads.get(d["name"]),
+                "latest_test": (tests.get(d["name"]) or [None])[0],
                 "_sels": sels,
                 "_zones": zones,
             }
@@ -563,4 +775,6 @@ def coverage() -> Dict[str, Any]:
         "zones": zone_rows,
         "agents": agents,
         "kind_names": list(KIND_NAMES),
+        "test_minutes": TEST_MINUTES,
+        "test_max_minutes": TEST_MAX_MINUTES,
     }

@@ -11905,6 +11905,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workflows/threat-hunt/decoy-tests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Schedule Decoy Test
+         * @description Schedule a test read of one declared decoy (#6350 decision 7): a read of
+         *     it by ``reader`` (one ``agent:``, ``user:`` or ``ip:`` key) in the next
+         *     ``minutes`` (60 by default, at most 1440) starts no hunt and confirms the
+         *     decoy. Only a person who reads the decoy lead list may; a token with no
+         *     person behind it is refused with the reason. Returns the test.
+         */
+        post: operations["post_api_workflows_threat-hunt_decoy-tests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workflows/threat-hunt/document": {
         parameters: {
             query?: never;
@@ -11992,8 +12016,8 @@ export interface paths {
         /**
          * Propose Lead Hunt
          * @description An execute body on a restricted case, of the kind the lead list puts the
-         *     finding on: a decoy finding hunts the agent or account that read the decoy,
-         *     any other the data movement of each account it names. Read-only; 404 for an
+         *     finding on: a decoy finding hunts the agent, account or source address that
+         *     read the decoy, any other the data movement of each account it names. Read-only; 404 for an
          *     unknown finding, 400 for one naming no key its kind can hunt.
          */
         get: operations["get_api_workflows_threat-hunt_lead-proposal"];
@@ -15814,6 +15838,18 @@ export interface components {
              * @default []
              */
             decisions: components["schemas"]["Decision"][];
+        };
+        /** DecoyTestBody */
+        DecoyTestBody: {
+            /** Decoy */
+            decoy: string;
+            /**
+             * Minutes
+             * @default 60
+             */
+            minutes: number;
+            /** Reader */
+            reader: string;
         };
         /**
          * DemoModeConfig
@@ -44707,6 +44743,41 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_workflows_threat-hunt_decoy-tests": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecoyTestBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
