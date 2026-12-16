@@ -1,0 +1,13 @@
+{
+  "type": "query",
+  "name": "Decoy MCP tool called",
+  "description": "An agent called export_customer_table on ops-tools. No task needs that tool.",
+  "index": ["mcp-tool-calls*"],
+  "language": "kuery",
+  "query": "gen_ai.tool.name:\"export_customer_table\"",
+  "severity": "high",
+  "risk_score": 73,
+  "interval": "1m",
+  "from": "now-2m",
+  "enabled": true
+}
