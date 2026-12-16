@@ -60,8 +60,12 @@ def _note_read(ok: bool, message: str, *args: Any) -> None:
 
 
 async def _read_fold(
-    run_id: str, view: str, params: Optional[Dict[str, Any]] = None
+    run_id: str,
+    view: str,
+    params: Optional[Dict[str, Any]] = None,
+    strict: bool = False,
 ) -> Optional[Dict[str, Any]]:
+    """The fold, or None; ``strict`` raises when the read failed (a 404 is None)."""
     import httpx
 
     url = agent_route(f"/runs/{run_id}/{view}")
@@ -70,6 +74,8 @@ async def _read_fold(
             response = await client.get(url, headers=_headers(), params=params)
     except Exception as exc:  # noqa: BLE001 — unreachable is not terminal
         _note_read(False, "could not read the %s for %s: %s", view, run_id, exc)
+        if strict:
+            raise RuntimeError(f"could not reach the agent layer: {exc!r}") from None
         return None
 
     # A 404 is an answer: the service is up, the run just has nothing yet.
@@ -78,6 +84,8 @@ async def _read_fold(
         return None
     if response.status_code != 200:
         _note_read(False, "%s for %s answered %s", view, run_id, response.status_code)
+        if strict:
+            raise RuntimeError(f"the agent layer answered {response.status_code}")
         return None
     _note_read(True, "")
     return response.json()
@@ -86,11 +94,12 @@ async def _read_fold(
 # None means "nothing to report yet" and is not an error: a run enqueued a moment
 # ago has no ledger, and a supervisor must read that as still starting.
 async def read_projection(
-    run_id: str, evidence_limit: Optional[int] = None
+    run_id: str, evidence_limit: Optional[int] = None, strict: bool = False
 ) -> Optional[Dict[str, Any]]:
-    """``evidence_limit`` asks a hunt for more than its usual newest rows."""
+    """``evidence_limit`` asks a hunt for more than its usual newest rows;
+    ``strict`` raises when the read failed, so a caller can tell it from none."""
     params = {"evidence_limit": evidence_limit} if evidence_limit else None
-    return await _read_fold(run_id, "projection", params)
+    return await _read_fold(run_id, "projection", params, strict)
 
 
 async def read_spend(run_id: str) -> Optional[Dict[str, Any]]:

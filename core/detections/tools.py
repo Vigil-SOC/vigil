@@ -124,6 +124,7 @@ class SecurityDetectionsTools:
         record_id: Optional[str] = None,
         history: bool = False,
         engagement_id: Optional[str] = None,
+        crown_jewel: Optional[str] = None,
         **_kwargs: object,
     ) -> Dict:
         """Catalog counts for techniques, a run report when run_id / steps is set,
@@ -138,6 +139,8 @@ class SecurityDetectionsTools:
         are ignored. A run id or action trace is the report path, not catalog
         counts mixed into the same rows. ``engagement_id`` reads that engagement's
         result (``engagements.result``); compare_to then names another engagement.
+        ``crown_jewel`` (a declared name) implies the by-layer map and adds its
+        administrator paths, names included: the agents already read crown jewels.
         """
         if engagement_id:
             from core.detections import engagements
@@ -146,9 +149,10 @@ class SecurityDetectionsTools:
                 return await engagements.result(engagement_id, compare_to=compare_to)
             except (LookupError, ValueError) as exc:
                 return {"error": str(exc)}
-        if by_layer or scope or compare_to or record_id or history:
+        crown_jewel = (crown_jewel or "").strip() or None
+        if by_layer or scope or compare_to or record_id or history or crown_jewel:
             return await self._by_layer(
-                scope or "all", techniques, compare_to, record_id, history
+                scope or "all", techniques, compare_to, record_id, history, crown_jewel
             )
         trace_given = isinstance(steps, list)
         if (trace_given and steps) or run_id or (trace_given and not techniques):
@@ -173,6 +177,7 @@ class SecurityDetectionsTools:
         compare_to: Optional[str] = None,
         record_id: Optional[str] = None,
         history: bool = False,
+        crown_jewel: Optional[str] = None,
     ) -> Dict:
         from core.auth.tool_principal import current_claims
         from core.detections.inventory import coverage
@@ -189,6 +194,7 @@ class SecurityDetectionsTools:
                 compare_to,
                 record_id,
                 history,
+                crown_jewel,
             )
         except (KeptRecordError, ValueError) as exc:
             return {"error": str(exc)}
@@ -608,15 +614,22 @@ class SecurityDetectionsTools:
         Extra kwargs (including ``limit`` injected by ``/internal/tools/invoke``)
         are ignored so this does not freeze a later execute-tool JSON shape.
         """
-        from core.response.emulation import read_emulation
+        from core.response.emulation import DEFAULTS, read_stored
 
         span = span_for_steps(steps)
-        emulation = await asyncio.to_thread(read_emulation)
+        unread = None
+        try:
+            emulation = await asyncio.to_thread(read_stored)
+        except Exception as exc:  # noqa: BLE001 -- joins by host only, said so
+            emulation = DEFAULTS
+            unread = f"the addresses listed for emulation could not be read: {exc}"
         findings, cut_off = await asyncio.to_thread(
             read_window_findings, *(span or (None, None))
         )
         # A step on a listed host joins Findings naming its listed addresses too.
         out = reconstruct(steps, findings, emulation.addresses_of)
+        if unread:
+            out["unread"] = [unread]
         if cut_off:
             # coverage_report reads a step no rule cited as unknown, not missed.
             out["cut_off"] = (

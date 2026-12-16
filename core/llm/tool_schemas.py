@@ -104,6 +104,10 @@ SECURITY_DETECTION_TOOLS = [
                     "type": "boolean",
                     "description": "By-layer path: add each technique's state per layer in the 10 newest kept Day 1 records.",
                 },
+                "crown_jewel": {
+                    "type": "string",
+                    "description": "By-layer path: a declared crown jewel's name. Adds crown_jewel: for each entry of its administered_by, T1021.002, T1047 and T1021.001 as caught, partly_caught, alert_seen_technique_not_matched, seen_at_tactic_level, missed or not_checked (with the reason), each step's source, target, time, run and alerts; summary; test_next (not checked, then missed, then partly caught, each naming a listed source and target, needs_person when the crown-jewel hold refuses it); cannot_test (what must change first); could_not_read. An unknown name lists the declared crown jewels. Implies by_layer; nothing starts.",
+                },
                 "engagement_id": {
                     "type": "string",
                     "description": "A red team engagement's id: its result (by-layer map over its own techniques, paths per campaign, what was set aside or not scored). With compare_to, compare_to names another engagement to read it against.",
