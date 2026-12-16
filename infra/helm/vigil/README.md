@@ -6,6 +6,43 @@ Postgres/Redis.
 Full install, values, and troubleshooting:
 <https://vigilsoc.org/docs/helm-chart/>
 
+## AWS Bedrock with a workload IAM role
+
+Only Bifrost needs AWS permissions. For IRSA, give the gateway its own account:
+
+```yaml
+bifrost:
+  serviceAccount:
+    create: true
+    name: vigil-bedrock
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/vigil-bedrock
+```
+
+Configure the role's trust policy for that service account and namespace. For
+EKS Pod Identity, omit the annotation and create a Pod Identity association
+for the same namespace and account. To use a pre-existing account, set
+`create: false` and `name` to that account. With neither option set, Bifrost keeps
+using the shared Vigil account; don't attach the Bedrock role to that account.
+
+Grant the gateway role the Bedrock invoke actions it needs for the selected
+models/profiles (including streaming) and `bedrock:ListFoundationModels` for
+Bifrost's key check. In **Settings → AI models → Keys**, add a Bedrock key,
+choose **Workload IAM role**, and set the AWS region. No static AWS key is
+needed.
+
+If a model requires an inference profile, find the active profile in the AWS
+console or run `aws bedrock list-inference-profiles --region <region>` from an
+authorized operator session. In the Bedrock key dialog, enter one
+`foundation-model-id = profile-id-or-arn` mapping per line. Select the mapped
+model in Vigil's assignment picker. If you restrict the key's allow-list,
+include the left-hand ID. For providers with several Bedrock keys, make sure
+every key eligible for a mapped model has the corresponding mapping.
+
+Bifrost v2.2.1 lists foundation models, not inference profiles, so Vigil does
+not look up or choose profiles automatically. Choose only profiles whose
+destinations your deployment permits.
+
 ## Postgres passwords
 
 Two passwords, and they must differ.

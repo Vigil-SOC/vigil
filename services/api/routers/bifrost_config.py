@@ -135,6 +135,7 @@ _SECRET_BODY_FIELDS = frozenset(
         "access_key",
         "secret_key",
         "session_token",
+        "external_id",
         "password",
         "token",
     }
@@ -360,8 +361,47 @@ def _resolve_vertex_service_account(
     body.pop("value", None)
 
 
-# Key blocks that carry the key's own endpoint (Azure) or account (Bedrock).
 _KEY_DESTINATION_BLOCKS = ("azure_key_config", "bedrock_key_config")
+_BEDROCK_ACCESS_FIELDS = ("access_key", "secret_key", "session_token")
+
+
+def _resolve_bedrock_key(body: Dict[str, Any]) -> None:
+    """Workload IAM has no static credential to re-enter or carry forward.
+
+    Bedrock's region and endpoint settings are part of the same key document.
+    Never preserve a masked credential on this path, even if Bifrost can.
+    """
+    config = body.get("bedrock_key_config")
+    if not isinstance(config, dict) or not config.get("region"):
+        raise HTTPException(
+            status_code=400, detail="Enter the AWS region for this Bedrock key."
+        )
+    fields = {
+        f: config.get(f) for f in (*_BEDROCK_ACCESS_FIELDS, "external_id", "region")
+    }
+    fields["value"] = body.get("value")
+    for field, value in fields.items():
+        if value is not None and (not isinstance(value, str) or _is_masked(value)):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Re-enter Bedrock {field}; masked values cannot be reused.",
+            )
+        if isinstance(value, str) and value and not value.strip():
+            raise HTTPException(
+                status_code=400, detail=f"Bedrock {field} cannot be whitespace."
+            )
+
+    access, secret, token = (config.get(field) for field in _BEDROCK_ACCESS_FIELDS)
+    if bool(access) != bool(secret) or (token and not access):
+        raise HTTPException(
+            status_code=400,
+            detail="Enter both AWS access keys, or leave both empty for workload IAM.",
+        )
+    if body.get("value") and any((access, secret, token)):
+        raise HTTPException(
+            status_code=400,
+            detail="Use either AWS access keys or a Bedrock API key, not both.",
+        )
 
 
 def _resolve_key_value(
@@ -373,7 +413,7 @@ def _resolve_key_value(
     editing a key's weight or allow-list without retyping the secret. Bifrost
     has no models-only update, so the stored plaintext is substituted.
 
-    Two providers break the plain ``value`` shape:
+    Some providers break the plain ``value`` shape:
 
     * **Vertex** authenticates one of two ways, and both are scoped by
       ``project_id``/``region`` under ``vertex_key_config`` — Bifrost skips a
@@ -381,6 +421,8 @@ def _resolve_key_value(
       ``vertex_key_config.auth_credentials``; an *API key* (express mode)
       carries a bare ``value``. The credential, not the block, marks the mode;
       an edit that retypes neither falls back to what the stored copy is.
+    * **Bedrock** uses a region and either newly supplied AWS credentials or
+      Bifrost's workload identity. It never borrows a stored credential.
     * **Ollama** carries its endpoint under ``ollama_key_config`` and a bearer
       token, when the endpoint wants one, under ``value``. Both read back
       masked, so both are substituted from our own copies.
@@ -390,6 +432,10 @@ def _resolve_key_value(
     -- down the API-key path, where it was refused for want of a credential
     Ollama does not have.
     """
+    if provider == "bedrock":
+        _resolve_bedrock_key(body)
+        return
+
     ollama = body.get("ollama_key_config")
     if provider == "ollama" or (provider is None and isinstance(ollama, dict)):
         # Bifrost takes an absent block literally and blanks the endpoint.
@@ -543,13 +589,25 @@ def _carries_secret(key: Any) -> bool:
     """True when a read-back key holds a credential (a masked value or an env ref)."""
     if not isinstance(key, dict):
         return False
-    value = key.get("value")
-    if isinstance(value, dict):
-        value = value.get("value") or value.get("ref") or value.get("env_var")
-    return bool(value) or any(
-        isinstance(key.get(block), dict)
-        for block in ("azure_key_config", "vertex_key_config", "bedrock_key_config")
+    bedrock = key.get("bedrock_key_config")
+    return (
+        _secret_is_set(key.get("value"))
+        or isinstance(key.get("azure_key_config"), dict)
+        or isinstance(key.get("vertex_key_config"), dict)
+        or (
+            isinstance(bedrock, dict)
+            and any(
+                _secret_is_set(bedrock.get(f))
+                for f in (*_BEDROCK_ACCESS_FIELDS, "external_id")
+            )
+        )
     )
+
+
+def _secret_is_set(value: Any) -> bool:
+    if isinstance(value, dict):
+        return bool(value.get("value") or value.get("ref") or value.get("env_var"))
+    return bool(value)
 
 
 async def _with_base_url(
@@ -751,6 +809,12 @@ async def proxy(
         if written:
             mirror.invalidate_express_probe(written)
         await mirror.sync_provider(provider)
+        if provider == "bedrock":
+            # Read the updated aliases on the next assignment-picker request.
+            from core.llm.providers.registry import _LIVE_CATALOGUES, _MODEL_LIST_CACHE
+
+            _MODEL_LIST_CACHE.pop("bifrost-bedrock", None)
+            _LIVE_CATALOGUES.discard("bifrost-bedrock")
         routability_changed = True
     elif upstream.status_code < 400 and (creates_provider or deletes_provider):
         # A key-less provider has no key write to trigger its row, and a
@@ -823,6 +887,15 @@ def _persist_key_secret(
             elif ref_id and "value" in (body or {}) and not token:
                 delete_secret(_secret_ref(ref_id))
             return
+        if provider == "bedrock":
+            # Bifrost owns this key's auth. Remove any historical bearer copy;
+            # neither workload IAM nor SigV4 needs a second credential store.
+            ref_id = _written_key_id(key_id, upstream)
+            if ref_id:
+                delete_secret(_secret_ref(ref_id))
+            if typed_secret:
+                statements.bump_type_now(provider)
+            return
         # A vertex service-account key sends no `value` at all (see
         # _resolve_key_value), so its credential is read off the vertex block;
         # an express-mode vertex key carries a plain `value`.
@@ -851,13 +924,13 @@ def _types_secret(body: Optional[Dict[str, Any]]) -> bool:
     if not isinstance(body, dict):
         return False
     vertex = body.get("vertex_key_config")
-    for value in (
-        body.get("value"),
-        vertex.get("auth_credentials") if isinstance(vertex, dict) else None,
-    ):
-        if value and not _is_masked(value):
-            return True
-    return False
+    bedrock = body.get("bedrock_key_config")
+    values = [body.get("value")]
+    if isinstance(vertex, dict):
+        values.append(vertex.get("auth_credentials"))
+    if isinstance(bedrock, dict):
+        values.extend(bedrock.get(f) for f in (*_BEDROCK_ACCESS_FIELDS, "external_id"))
+    return any(value and not _is_masked(value) for value in values)
 
 
 def _written_key_id(key_id: Optional[str], upstream: httpx.Response) -> Optional[str]:

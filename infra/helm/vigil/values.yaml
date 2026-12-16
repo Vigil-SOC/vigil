@@ -576,6 +576,13 @@ bifrost:
     pullPolicy: IfNotPresent
   service:
     port: 8080
+  # Keep the shared Vigil account unless a dedicated account is requested.
+  # On EKS, annotate the dedicated account for IRSA, or associate its name
+  # with a role using EKS Pod Identity.
+  serviceAccount:
+    create: false
+    name: ""
+    annotations: {}
   # With no route out the gateway exits at boot fetching its pricing and model
   # parameter sheets from getbifrost.ai. true points it at the empty sheets in
   # files/bifrost/ instead: cloud models then go unpriced, and a provider stated
