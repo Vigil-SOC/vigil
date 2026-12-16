@@ -371,6 +371,228 @@
 * **desktop:** Bifrost's runtime settings (provider keys, virtual keys, budgets, rate limits) now persist in a `bifrost_data` named volume, so they survive quitting the app ([#1452](https://github.com/Vigil-SOC/vigil/issues/1452)). Earlier versions kept them in an anonymous volume that every quit orphaned; those are not migrated, so re-enter any Bifrost settings made in its UI once. Providers seeded from environment variables come back on their own. Reclaim the orphaned volumes with `docker volume prune`.
 * **compose:** Bifrost's request log (`logs.db`) now lives in the `bifrost_data` volume, so gateway log history, cost time series and `recalculate-cost` survive a container recreate ([#1454](https://github.com/Vigil-SOC/vigil/issues/1454)). It was written to `/app/logs.db` in the container's writable layer. Applies to the server and desktop standalone stacks. The config store is untouched, so no volume reset is needed. History already in `/app/logs.db` is not migrated: the first recreate drops it, as every recreate did before. Snapshots still leave `logs.db` out, and a restore moves the live one aside into `.pre-restore-<stamp>` in the Bifrost data directory rather than restoring it.
 
+## 1.4.0 (2026-12-16)
+
+## What's Changed
+* fix(helm): always render Bifrost's NetworkPolicy and admit only its callers by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5989
+* fix(agent): honour POSTGRES_SSL_MODE for the agent layer's database connection by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5990
+* Day 1 Report: say where Vigil's dormancy and phishing-resistant MFA defaults fall short of stricter cited values by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5984
+* Compliance agent and two workflows stop promising framework mapping and audit-ready output by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5987
+* SECURITY.md: replace the pre-1.0 support table with one support rule by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5993
+* fix(audit): a retention period set while another waits withdraws the earlier one by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/5996
+* fix(backend,infra): redact Parquet and token logs, fix binary LogLM scores, add request tracing and Compose hardening (review fixes for #6006) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6009
+* feat(medic): detect container OOM kills and add core-container health rules for backend, postgres, redis, and bifrost by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6008
+* Each release publishes a signed SPDX SBOM for every Vigil image, found from its digest by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/5994
+* Coverage: a live Vigil overlay copy counts, and a check for an active rule that names a CVE by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6003
+* Day 1 Report KEV section: a ranked list of the hosts where the next incident is likeliest by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6004
+* feat(auth): persist console tour seen flag on user account by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6018
+* fix(ingestion): invert LogLM binary benign confidence into anomaly score by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6015
+* fix(findings): exclude non-evidence sources from arrival counts, overview, and triage (review fixes for #6017) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6020
+* perf(web): pause console polling while browser tab is hidden (review fixes for #6016) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6021
+* feat(metrics): add Findings analytics tab on /metrics wired to GET /api/analytics (review fixes for #6022) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6025
+* fix(agents): bound PostgreSQL read tools with transaction-local statement_timeout (review fixes for #6019) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6024
+* fix(web): page findings API during CSV export past 1,000 rows by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6026
+* fix(mcp): clarify Security Lake query guidance (review fixes for #6027) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6028
+* fix(integrations): accept Lucene query strings in elastic/opensearch search_logs by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6031
+* fix(elastic): explain a 403 search on an unreadable index name in Vigil's words by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6032
+* refactor(agents): short tool descriptions, full reference read on request by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6041
+* feat(claude-code): ai-agents and leads skills by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6042
+* fix(security-lake): refuse SQL reading any table but the region's sources or its own CTEs by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6045
+* feat(memory): offer peer history (same declared role and zone) beside an entity's own by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6046
+* fix(llm): refuse a run with no model instead of falling back to Claude by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6055
+* feat(claude-code): posture skill, Production Start and Proof Report reads on /mcp by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6043
+* fix(agents): require integrations.read for a person's outside tool call by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6063
+* feat(agent): run a use case scenario in memory on a named model by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6064
+* feat(claude-code): detections and validate skills, import-held rule filter by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6044
+* feat(agent): use case check scenarios for containment, AI agent defense and a custom agent by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6065
+* feat(agent): threat hunting and insider threat use case check scenarios by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6066
+* feat(reports): use case check on an install, kept as a Report Record, read on /report and /mcp by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6067
+* fix(mcp): apply saved integration settings to live server sessions (Security Lake region revocation) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6068
+* Model comparison: Investigation Replay compares one or more candidates and keeps every result by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6069
+* feat(agent): red team validation, detection coverage and posture analysis use case check scenarios by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6072
+* feat(ci): use case check nightly on a local model, with rolling history by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6073
+* Model record per function, and a rules-only model check replacing the run judge's card by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6070
+* Model cards: apply and undo on the suggestions page, follow up a model change, and read the page over /mcp by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6075
+* Automatic model changes: Vigil applies a model card itself, inside fixed limits, and undoes it when the follow-up is worse (off by default) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6076
+* Model comparison: compare kept results side by side on AI models and over /mcp by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6074
+* Model comparison: each candidate also runs the shipped use case scenarios, at its own effort by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6079
+* Model check: mark old comparison evidence, keep automatic changes off it, and suggest effort from kept comparisons by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6080
+* Scheduled model comparisons: in a window the site sets (off by default), Vigil compares models whose evidence is missing or old by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6081
+* Model check: judge candidates on use case scenario must expectations from kept comparisons by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6083
+* Security Lake: drop a replaced AWS identity when the mounted profile changes by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6085
+* Console agent builder: a full page with a horizontal stepper, in place of the side drawer by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6086
+* Ask Vigil bar: its own search form, and PasswordInput secrets opt out of password managers by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6090
+* LogLM gets one visible on/off: Connected row, pushed source in Alert collection, one switch over finding intake by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6091
+* fix(opensearch): restore collection from the default findings index (review fixes for #6092) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6093
+* fix(security): keep deleted cases' runs hidden, and refuse calls to a disabled MCP server by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6094
+* fix(agents): hold a re-decision's Security Lake end to the close as the lake reads it by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6095
+* fix(cases): hold case evidence files to the case that owns them by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6097
+* fix(response): only a malicious investigate verdict releases containment under the ceiling by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6098
+* fix(security): own uid per MCP instance, withdraw stale AWS copies, gate chat parent recall by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6099
+* Service accounts: deactivate, reactivate and delete from the Service accounts card by @johnvanlowe in https://github.com/Vigil-SOC/vigil/pull/6101
+* feat(settings): deactivate, reactivate and delete from the Service accounts card by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6102
+* fix(cases): count Still working as cases with a live run, as the Status column does by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6116
+* fix(triage): count the strip from the table's rows; never round a share to 100% or 0% by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6117
+* A parked hunt shows its repeats and blind spots, and takes Stop here by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6118
+* A hunt whose calls are not billed stops on turns and is offered no dollar grant by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6119
+* Clock times say UTC, show their date and local time; long durations read in days by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6121
+* Home shows Needs your attention first; the waiting-runs banner opens Needs you by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6122
+* An enabled MCP source binds its capabilities before first use under lazy connect by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6124
+* A hunt names its turn limit with one word: turn by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6120
+* Settings › Integrations shows its tabs first; Add integration shows its result; the audit feed form moves to Audit by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6123
+* An Ollama key whose URL the gateway returns unmasked is classified from that URL by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6125
+* A person can say a Triage verdict was wrong: the alert is marked real, sent to investigation, and the row shows it by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6126
+* Integrations tiles add up, a refused needed fact needs attention, Alert collection says Switched off by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6127
+* A person's "this alert is real" counts in precedent for that kind, next to closed-case determinations by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6130
+* Offer KEV hunts to the orchestrator's intake: the KEV-hunts-per-day setting and the offer pass by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6011
+* The gaps run drafts rules for known-exploited entries on served hosts by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6012
+* Overview counts cases that hold no alerts: origin line, case-node counts, Cases filter by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6014
+* LLM_JOB_TIMEOUT sets the per-call limit, and a triage timeout names the limit that tripped by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6131
+* A tool-call reply to a schema-mode emission no longer pins the schema to tool mode; downgrades expire by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6132
+* A second unreadable tool call ends the search and the run answers, instead of failing as model_unavailable by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6133
+* Day 1 Report KEV section: the KEV hunts per day panel (item 2 of #6002) by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6134
+* Day 1 Report KEV section: per-entry follow-through (item 1 of #6002) by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6135
+* Tell a dismissal at conclude what the dismissal guard still needs, while it has turns to act by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6139
+* Triage a Finding only if it still needs triage when its slot comes free by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6140
+* Daemon triage: show Source IPs, Hostnames and Users as plain values, not Python lists by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6141
+* hunt: omit proposed_workflow from forward hunt conclusions by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6155
+* Case Report card: render a hunt's account as Markdown by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6159
+* hunt: name filed Case IDs in projected and stored hunt text by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6162
+* Day 1 Report KEV section: the kev.follow_through module id, frozen totals and switch (item 3 of #6002) by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6154
+* AWS Security Hub alerts carry resource ARNs as Entity Keys; triage and run start show each resource's failing controls by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6156
+* Entra setup texts and failed Test name AuditLog.Read.All and the Entra ID P1/P2 licence by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6160
+* Day 1 Report: which AWS accounts and Regions the Security Hub integration can reach by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6157
+* Entra Test: check with a user lookup, not the sign-in log by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6170
+* Reports stay readable after a rollback when a newer release stored a module this release doesn't have by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6171
+* investigate: let a blocked attempt propose precautionary session revoke or account disable by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6164
+* bridge: close a held blocked attempt once its identity response is confirmed done by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6165
+* Dependabot: land 11 bumps with a regenerated requirements.lock by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6190
+* Upgrade sentry-sdk to 3.1.0 without widening what Sentry receives by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6193
+* Jira export: require cases.export and publish only to the configured project by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6194
+* Cases: hold findings and run content to their grants on the shell, chat brief and Record by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6195
+* Entity facts add an account's last successful sign-in for Entra and Okta users by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6174
+* mcp-runner: admit only Security Lake's uids to the AWS credential endpoint by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6199
+* Backend image carries Postgres clients 16 and 19; core.backup uses the one that fits the server by @G-r-ay in https://github.com/Vigil-SOC/vigil/pull/6204
+* Day 1 Report KEV list: each host's hunt result, with its Case link only for a reader of that Case (closes #6002) by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6175
+* Day 1 Report identity module: Entra admins without MFA and stale accounts (refresh state) by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6176
+* aws security hub: failing-control rows no longer need the aws-security server switched on by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6177
+* Home: name the Production Start control, drop the status buttons, match the sources step to its tick by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6205
+* Case drawer: put the open case in the address as ?drawer=<id> by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6206
+* Main navigation items are links, so a screen can open in a new tab by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6208
+* KEV follow-through says when the background service is off or the gaps run is switched off by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6209
+* Stop here on a parked hunt: the backstop names who stopped it by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6232
+* Compute finding totals and breakdowns from one database snapshot by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6231
+* Keep Findings refreshes in order and flag stale results (review fixes for #6230) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6233
+* Day 1 Report identity module: Okta counts for admins without MFA and stale accounts by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6221
+* Ship a hunt's declared gaps outside the 50-row evidence window by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6234
+* Blind spot names an enabled SIEM whose search tool was not available, instead of "No SIEM is connected" by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6235
+* Say "turn" for a hunt in the report, case citations, grant refusal and Watch it run by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6240
+* Home's wait, the Day 1 Report sentence and Record years read right by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6242
+* KEV hunts: a host stored as "-" or "null" is no usable host name by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6246
+* A saved iteration limit applies to the next run without a daemon restart by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6251
+* Triage was wrong: say the alert is queued for investigation, and warn when AutoOps is off by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6241
+* Prevent duplicate column names in Findings CSV exports by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6249
+* Report unavailable finding summaries instead of zero matches by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6247
+* Show when Findings covers only part of the queue or dashboard totals are stale by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6245
+* Cancel obsolete case queue and picker requests by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6248
+* The Overview's idle count opens just the idle cases by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6252
+* Unbilled hunts drop the dollar meter; the case page waits before offering +$5 by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6253
+* Share bounded HTTP reads and connection error classification across Medic sensors by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6262
+* Populate the Timeline CSV technique column from ranked findings by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6257
+* Remove the duplicate duration picker styles from the console kit by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6261
+* Keep late case refresh callbacks from replacing the current case by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6259
+* Fail a Vigil MCP tool call that returns an error object by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6256
+* Dry run, the idle cut-off and the loop interval apply without a daemon restart by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6266
+* Killed runs stay killed: the daemon's investigation status writes check what they replace by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6267
+* Jira read-back: keep the issue key of an exported case, poll the issue, and turn a mapped resolution into a person's determination by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6269
+* Remove the retired schema_version writer and its process cache by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6263
+* Keep distinct CSV findings when the ID cells contain only spaces by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6268
+* Keep one set of report outcome labels, tones and percentage rules by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6264
+* The eval's read_case_shell fails like production, and a check holds them together by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6282
+* Share MCP stdio registration and startup across 24 integration servers by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6265
+* Define failure kinds, call classes and stop causes once; show unrecognised values as such by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6283
+* Tool record: each workflow's tools, calls, failures, citations and time by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6270
+* agentgateway: agw_block_tool denies one MCP tool, or one MCP server, for every caller or for one identity by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6284
+* Record a call's exit code and count as structure; read them from it by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6285
+* Define run kinds, hypothesis statuses, gap provenances and entity types once in facts.json by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6287
+* Apply one subject rule where every hunt start passes by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6288
+* Rootcause's neverRan reads the recorded kind; a gate stops text readers of failure kind, exit code and count by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6295
+* Producers of hunt subjects drop what the rule refuses, say how many, and log why by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6297
+* block_tool: deny one MCP tool or server, for every caller or one declared agent, undone with Unblock by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6296
+* Supervision suggests answering a recurring early lookup at run start, as a fact read on the tool's binding by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6300
+* A hunt skips the subjects it can't read, records them as refused, and ends with nothing_left_to_hunt only when nothing is left by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6298
+* One terminal per run in the record: a database trigger and one first-terminal reader by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6312
+* Declare run statuses, outcomes and transitions once; route every workflow_runs status write through one owner by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6313
+* Deliver a run's ending once and whole from its record, and notice a lost report by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6315
+* Route every investigations status write through the one owner and widen the status-write gate by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6316
+* Supervision suggests taking an unused need out of an operator agent by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6311
+* Say how a run ended from its record in the API and the failures report by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6326
+* perf(storage): skip both IP breakdown queries when a finding search is empty by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6238
+* fix(web): show when Timeline and its CSV omit earlier events by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6239
+* fix(web): escape Timeline CSV cells with the Findings exporter by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6236
+* fix(agents): count excluded findings directly during imports by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6237
+* Stop means stop: one stop procedure, an escalation that survives restarts, rows that follow the run's terminal by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6329
+* One renderer for the facts a run is shown each turn: every budget limit stated truly, the record from one reader by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6331
+* Every model tool call is checked once in the agent, and a failed call says whose it is by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6314
+* Write only identifier-shaped Splunk names into the tool catalogue and root-cause survey by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6327
+* Make the case page and the Workflows screen read the same ending from the run's record by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6330
+* A hunt and a shadow adjudication see their own record every turn by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6337
+* State a run's fixed facts in its opening message by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6336
+* Worker presence, the unheld-run rule and an unreadable record shown as unreadable by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6339
+* Helm: in-chart Postgres migrates its data to a new major on upgrade by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6347
+* Replace the daemon's kills with the runtime backstop; an orchestrator restart ends nothing by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6352
+* Nightly use case check goes red when a route refused a shape and the call went through lower by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6349
+* Bound the case search endpoints' limit and offset by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6344
+* One route profile lookup: Python resolves request shapes per gateway route and hands them to the agent by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6361
+* A run's summary shows the sources it couldn't read, by source and whose failure, with operator stops apart by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6362
+* Compose, desktop and start.sh migrate bundled Postgres to 19 by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6367
+* Honor the requested offset when paging through demo findings by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6363
+* Share the time-bounded multi-match query across Elastic and OpenSearch (review fixes for #6364) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6372
+* Preserve every source technique score in the Findings CSV by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6377
+* Add last 24 hours and last 7 days to Dashboard Timeline by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6378
+* Filter Findings and CSV downloads by IPv4 or IPv6 subnet by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6379
+* The agent learns a refused request shape per gateway route, keeps it across restarts with its evidence, and re-tries it every 10 minutes by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6373
+* The brief states the sources a run couldn't read this run, split by whose failure it was by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6375
+* Show the remaining ATT&CK mappings in Overview and Triage (review fixes for #6376) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6380
+* Normalise seeded hunt hypothesis statements where the spec is read by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6343
+* Rootcause's failed calls are classed from their kind, a code-made failure is Vigil's, and a model-made call is checked once by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6381
+* Manual orchestrator starts that name or scan findings need findings.read by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6382
+* Medic reads metrics-endpoint samples; medic-core opens an incident when an endpoint keeps failing (#5656) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6383
+* Vigil's own tools answer not_found for an ID Vigil issued, unavailable for a store they can't reach, and undetermined for a failure nobody typed by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6384
+* ci(medic): one rolling bundled-file PR per medic-core release by @nestor-deeptempo in https://github.com/Vigil-SOC/vigil/pull/6394
+* Hide a try's run history when its source case or finding is no longer readable by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6389
+* Declared decoys in decoys/*.md, reads tied to the decoy they hit, and a coverage read for decoy readers by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6393
+* Apply Timeline date controls to Findings and CSV downloads by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6390
+* Integrations screen keeps every integer digit of a metrics endpoint's sample values by @nestor-deeptempo in https://github.com/Vigil-SOC/vigil/pull/6398
+* Show underlying flow counts and partial digest coverage in Findings (review fixes for #6391) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6401
+* The brief states what still blocks conclude and the ids minted so far; the nudges that stood in for them go by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6345
+* Medic pack contract: a pack declares its slot, an add-on holds rules only, and the chain records add-on events by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6402
+* Fix AI spend cache-hit share counting cached tokens twice by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6366
+* Proof Report spend and cost per alert count the model calls made outside agent runs by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6370
+* A nightly check of how a run ends, built from state rather than timing by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6374
+* Day 1 Report site module: two decoy checks, counts only by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6403
+* Linking a finding to a case takes findings.read as well as cases.write by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6405
+* Step confidence rule 5: rule-made steps skip run-only factors; decoy lead yield shows each entry's precedent (#6371) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6408
+* agentgateway: agw_slow_identity slows one identity with a spread delay and the gateway's own timeout answer by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6412
+* Medic runs one add-on pack beside the base pack: import by slot, merge, start re-check, removal by @nestor-deeptempo in https://github.com/Vigil-SOC/vigil/pull/6415
+* Decoy test reads, address-only decoy reads hunt the source address, and yield for each declared decoy by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6407
+* Medic pack: grouped medic-core releases from one rolling release PR by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6417
+* slow_agent: slow one declared agent at the gateway; an act with an Undo may carry an end time by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6420
+* Medic: one add-on pack runs beside the base pack (import by slot, merge, start re-check, removal, API 2.3) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6418
+* One sender to Slack and Teams: case notices through the MCP tools, one Slack thread per case, replies back as comments by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6423
+* Console: the Content pack tab shows the add-on pack and can remove it by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6424
+* Decoy worked examples: Conpot as an OT decoy and a decoy MCP tool, both through a SIEM rule name by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6426
+* Elastic/OpenSearch ingestion: map gen_ai.agent.name to a finding's agents by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6428
+* Step confidence rule 6: proven detection on a decoy lead reads the tied decoy's test read by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6429
+* Worked example: OpenCanary as a network decoy, verified against a live stack by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6427
+* Decoy leads propose the first quiet step on a read, step up on a repeat read, stay at watch for a noisy or reversed reader, and count the steps by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6430
+* Decoy worked example: an agent-tool read carries the agent's key on the Elastic path by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6432
+* Alert collection: link a never-added source to Integrations, and call the screen by its name by @G-r-ay in https://github.com/Vigil-SOC/vigil/pull/6222
+* Crown-jewel path read: keep a step's target, join alerts on it, judge each administrator path exactly by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6440
+
+
+**Full Changelog**: https://github.com/Vigil-SOC/vigil/compare/v1.3.0...v1.4.0
+
 ## 1.3.0 (2026-12-08)
 
 ## What's Changed
