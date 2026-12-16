@@ -585,7 +585,7 @@ EXAMPLES = {
         "a decoy MCP tool via the SIEM",
         "docs/decoys.md#a-decoy-tool-in-an-agents-tool-list",
     ),
-    "network_service": ("OpenCanary", None),
+    "network_service": ("OpenCanary", "docs/examples/opencanary.md"),
     "ot_device": ("Conpot", "docs/decoys.md#conpot-an-ot-decoy"),
 }
 
