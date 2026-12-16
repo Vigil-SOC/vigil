@@ -127,6 +127,7 @@ LABELS = {
     "containment": "Ended by containment (a key emergency or a restore)",
     "no_worker": "No worker took it",
     "runtime_backstop": "Ran past its runtime limit and was ended",
+    "parent_ended": "Ended with its parent run",
     "model_error": "A model call failed",
     "unrecognised_cause": "Stopped on a cause this version does not recognise",
     "unrecognised_outcome": "Ended, outcome not recognised",
@@ -339,6 +340,7 @@ def _run_reason(record):
             ),
             "stalled",
         ),
+        (and_(outcome == "abandoned", cause == "parent_ended"), "parent_ended"),
         (outcome == "abandoned", "unanswered"),
         # A hunt parked past its TTL ends aborted, though no person stopped it.
         (

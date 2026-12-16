@@ -41,6 +41,7 @@ import { childRunId, Framer } from "./frames.js";
 import { bridgeHeaders } from "./principal.js";
 import { citedBy, claimCount, classify, measuredBy, LINK_TOOL, classOf, servedBy, declaredGaps, grounded, guideItems, kernelRecord, RECORD_GUIDANCE, recordTools, optionalTools, SKILL_TOOL, starved, type RecordBackend } from "./record.js";
 import { CONFIDENCES, type RunEventKind, type StopCause } from "../contracts/events.js";
+import { RunEnded } from "../ledger/repository.js";
 import { firstTerminal } from "../ledger/terminal.js";
 
 // The kernel: streamTurn's loop driven by a plugin, adding what every plugin needs: calls
@@ -1327,7 +1328,15 @@ export async function runChild<T>(ctx: ParentRun, key: string, turn: TurnConfig)
     reason: outcome.reason,
   };
   tail.push(at("terminal", terminal));
-  await harness.state.append(child, tail);
+  try {
+    await harness.state.append(child, tail);
+  } catch (error) {
+    if (!(error instanceof RunEnded)) throw error;
+    // The parent ended while this child streamed, and the record ended the child with it
+    // (parent_ended). That ending stands, and the parent has nothing to link it to.
+    log.info("not ending a child that has ended", { run_id: child, wanted: terminal.outcome });
+    return { ...outcome, child_run_id: child };
+  }
   await linkChild(ctx, child, turn.role, key, terminal.outcome, terminal.reason, await harness.state.read(child), outcome.cost_usd);
   return { ...outcome, child_run_id: child };
 }
