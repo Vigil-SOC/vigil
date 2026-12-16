@@ -1,0 +1,89 @@
+# A release PR takes two approvals to merge. GitHub's own approval rule counts per
+# target branch, and release PRs for main share that branch with every other PR,
+# so this check does the counting instead: it passes at once on an ordinary PR
+# and fails on a release PR until two people with write access have approved.
+#
+# A release PR is told by its head branch, which only the release-please App
+# creates: release-please--* (major, minor and fix releases) and medic-pack/*
+# (bundled medic packs).
+#
+# Approvals survive new commits on purpose: release-please rewrites its PR every
+# time main moves.
+#
+# Required by the "release approvals" ruleset (docs/releasing.md, "Repository
+# settings"). It must report on every PR into main and release/**, so: no paths
+# filter, and no job-level if beyond the canonical-repo guard.
+
+name: Release approvals
+
+on:
+  pull_request:
+    branches: [main, 'release/**']
+  # A review changes the count, so the check runs again on the same commit.
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+# No concurrency cancel-in-progress: a cancelled run would leave a `cancelled`
+# release-approvals check, and this job is cheap and changes nothing.
+
+jobs:
+  release-approvals:
+    if: github.repository == 'Vigil-SOC/vigil'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Count approvals on a release PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          NEEDED: 2
+        run: |
+          set -euo pipefail
+          case "$HEAD_REF" in
+            release-please--*|medic-pack/*) ;;
+            *) echo "Not a release PR ($HEAD_REF); no approvals needed."; exit 0 ;;
+          esac
+
+          # Each reviewer's latest verdict (comments do not replace an approval),
+          # as "login<TAB>user.type<TAB>state".
+          verdicts=$(gh api --paginate "repos/$REPO/pulls/$PR/reviews" |
+            jq -rs 'add // []
+              | map(select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED"))
+              | group_by(.user.login) | map(max_by(.submitted_at))
+              | .[] | [.user.login, .user.type, .state] | @tsv')
+
+          count=0
+          err=$(mktemp)
+          while IFS=$'\t' read -r login type state; do
+            [ -n "$login" ] || continue
+            if [ "$state" != APPROVED ]; then
+              echo "Not counted: $login (latest review is $state)"; continue
+            fi
+            if [ "$type" != User ]; then
+              echo "Not counted: $login (a $type, not a person)"; continue
+            fi
+            # 404 means not a collaborator; any other error fails the step loudly.
+            if ! role=$(gh api "repos/$REPO/collaborators/$login/permission" --jq .permission 2>"$err"); then
+              if grep -q 'HTTP 404' "$err"; then
+                role=none
+              else
+                echo "::error::Could not read $login's permission: $(cat "$err")"; exit 1
+              fi
+            fi
+            case "$role" in
+              admin|write) count=$((count + 1)); echo "Counted: $login ($role)" ;;
+              *) echo "Not counted: $login (permission is $role, needs write or admin)" ;;
+            esac
+          done <<< "$verdicts"
+
+          if [ "$count" -lt "$NEEDED" ]; then
+            echo "::error::A release PR takes $NEEDED approvals from people with write access; this one has $count."
+            exit 1
+          fi
+          echo "Release PR has $count approvals from people with write access."
