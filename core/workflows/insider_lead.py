@@ -21,6 +21,7 @@ declares about it (#5863 decisions 1 and 6).
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -639,11 +640,20 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
     Case they cannot read; ``no_leads`` when no Case carries the entry; else
     ``counted`` with ``leads`` (opened, joined), ``outcomes`` per lead (one of
     ``OUTCOMES``), ``changed`` (leads a person later changed) and ``not_starts``
-    (matching findings that started no hunt: count and the newest few). Counts
+    (matching findings that started no hunt: count and the newest few), and
+    ``precedent``: one row per kind among its lead Cases' earliest findings, with
+    people's ``analyst`` and ``false_person`` counts and ``bound``, the Wilson
+    lower bound of "real" that step confidence would score (#6371). Counts
     start with the release that writes ``lead`` Case activity entries."""
     from sqlalchemy import select
 
     from core.auth.permissions import case_read_clause
+    from core.response.step_confidence import (
+        _bound,
+        _finding_kind,
+        _first,
+        finding_precedent,
+    )
     from core.storage.models import Case
     from core.storage.unit_of_work import unit_of_work
 
@@ -689,6 +699,27 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
         )
         outcomes = _case_outcomes(session, cases)
         not_starts = _not_starts(session, readable_kinds)
+        # Each lead Case's earliest finding's kind, keyed to one finding of it.
+        case_kind: Dict[str, str] = {}
+        by_kind: Dict[str, str] = {}
+        for case_id in cases:
+            first = _first(session, case_id)
+            kind_of = first and _finding_kind(session, first.finding_id, first.title)
+            if kind_of:
+                k = json.dumps(kind_of, sort_keys=True)
+                case_kind[case_id] = k
+                by_kind.setdefault(k, first.finding_id)
+    # finding_precedent opens its own unit of work: read once per kind, after.
+    precedents = {}
+    for k, finding_id in by_kind.items():
+        read = finding_precedent(finding_id)
+        analyst, false_person = read["analyst"], read["false_person"]
+        precedents[k] = {
+            "kind": read["kind"],
+            "analyst": analyst,
+            "false_person": false_person,
+            "bound": _bound(analyst - false_person, analyst),
+        }
     for kind in readable_kinds:
         shown = []
         for by, value in entries[kind]:
@@ -704,6 +735,8 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
                 tally[outcome] += 1
                 changed += person
             joined = sum(j for _, _, j in held)
+            ks = sorted({case_kind[c] for c, _, _ in held if c in case_kind})
+            precedent = [precedents[k] for k in ks]
             shown.append(
                 {
                     "by": by,
@@ -713,6 +746,7 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
                     "outcomes": tally,
                     "changed": changed,
                     "not_starts": not_starts.get(key, {"count": 0, "recent": []}),
+                    **({"precedent": precedent} if held else {}),
                 }
             )
         out[kind] = shown
