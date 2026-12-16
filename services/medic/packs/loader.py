@@ -197,7 +197,8 @@ def vet_pack(
 ):
     """Every check short of writing: (errors, check_pack result).
     `tolerate` names check_pack codes to let through (the bundled pack's exception).
-    `base_catalog`: the active base's catalog entries, which an add-on's log signals reach."""
+    `base_catalog`: the active base's catalog entries, which an add-on's log signals reach.
+    """
     res = check_pack(
         data,
         vigil_version=vigil_version,
