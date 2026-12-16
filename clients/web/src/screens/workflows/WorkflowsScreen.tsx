@@ -10,7 +10,7 @@ import { Markdown } from '../../shared/Markdown'
 import { type Workflow, type AgentTemplate, type Skill, prettyHandle, skillUsageText } from '../../data/appData'
 import { useWorkflows, useAgents, useAgentMeta, AgentRowsProvider, useSkills, workflowsOffered, modelSource, type Phase } from './useWorkflowsData'
 import { TITLES } from '../../data/data'
-import { approvalsApi, configApi, workflowApi, type DecoyCoverage, type DecoyPath, type DeclaredDecoy, type InsiderLeads, type InsiderLeadsRead, type LeadList, type LeadOutcome, type LeadYieldRow, agentsApi, findingsApi, casesApi, detectionEngineeringApi, type GeneratedDraft, type HuntDetections as HuntDetectionsRead, type ReplayReport } from '../../services/api'
+import { approvalsApi, configApi, workflowApi, type DecoyCoverage, type DecoyPath, type DeclaredDecoy, type InsiderLeads, type InsiderLeadsRead, type LeadList, type LeadOutcome, type LeadYieldRow, type LeadCounts, type DecoyYieldRow, type DecoyTest, agentsApi, findingsApi, casesApi, detectionEngineeringApi, type GeneratedDraft, type HuntDetections as HuntDetectionsRead, type ReplayReport } from '../../services/api'
 import { HuntDetections } from './HuntDetections'
 import DescribeDialog from './DescribeDialog'
 import WorkflowReaderPane from './WorkflowReaderPane'
@@ -396,9 +396,63 @@ const OUTCOME_WORDS: [LeadOutcome, string][] = [
 ]
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
+/** A yield's lead counts on one line: leads, how their hunts ended, how many a person changed. */
+function CountsLine({ c }: { c: LeadCounts }) {
+  return (
+    <>
+      {plural(c.leads.opened + c.leads.joined, 'lead')} ({c.leads.opened} opened, {c.leads.joined} joined)
+      {' · '}{OUTCOME_WORDS.filter(([k]) => c.outcomes[k] > 0).map(([k, w]) => `${c.outcomes[k]} ${w}`).join(', ')}
+      {c.changed > 0 && ` · ${c.changed} changed by a person`}
+    </>
+  )
+}
+
+/** Matching findings that started no hunt, the newest few with the reason. */
+function NotStarts({ n }: { n: LeadCounts['not_starts'] }) {
+  if (n.count === 0) return null
+  return (
+    <div className="flex flex-col gap-0.5 text-[12px] text-tx-3">
+      <span>{plural(n.count, 'matching finding')} started no hunt{n.count > n.recent.length ? `; the newest ${n.recent.length}` : ''}:</span>
+      <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4">
+        {n.recent.map((r, i) => (
+          <li key={i} className="min-w-0 break-words">
+            <span className="font-mono">{r.finding_id ?? 'unknown finding'}</span>, {ago(r.at)}: {r.reason}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/** Each declared decoy a decoy entry reports, from the reads tied to it (#6354). */
+function DecoyYield({ rows }: { rows: DecoyYieldRow[] }) {
+  return (
+    <ul className="m-0 mt-1 flex list-none flex-col gap-1.5 border-l border-line-soft p-0 pl-3" aria-label="Each decoy">
+      {rows.map((d) => (
+        <li key={d.name} className="flex min-w-0 flex-col gap-0.5">
+          <span className="min-w-0 break-words">
+            <span className="text-tx-3">Decoy </span><span className="font-mono break-all text-tx">{d.name}</span>
+            {d.shown !== 'not_shown_to_you' && <span className="text-tx-3"> · {plural(d.reads, 'read')}</span>}
+          </span>
+          {d.shown === 'not_shown_to_you' && <span className="text-tx-3">Not shown to you</span>}
+          {d.shown === 'no_leads' && d.not_starts.count === 0 && <span className="text-tx-3">No reads yet</span>}
+          {d.shown === 'counted' && <span className="text-tx-2"><CountsLine c={d} /></span>}
+          {d.shown !== 'not_shown_to_you' && d.noisy.length > 0 && (
+            <span className="min-w-0 break-words text-[12px]" style={{ color: 'var(--poor)' }}>
+              Noisy: every lead from <span className="font-mono break-all">{d.noisy.join(', ')}</span> was disproven
+            </span>
+          )}
+          {d.shown !== 'not_shown_to_you' && <NotStarts n={d.not_starts} />}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 /** What each source and rule name of one kind yielded (#5874): leads, how their hunts ended, how
- *  many a person changed, and matching findings that started nothing. The server decides what the
- *  caller may see; "Not shown to you" is never a zero. */
+ *  many a person changed, and matching findings that started nothing; a decoy entry also each
+ *  declared decoy it reports. The server decides what the caller may see; "Not shown to you" is
+ *  never a zero. */
 function LeadYield({ rows }: { rows: LeadYieldRow[] }) {
   if (rows.length === 0) return null
   return (
@@ -413,13 +467,7 @@ function LeadYield({ rows }: { rows: LeadYieldRow[] }) {
             </span>
             {r.shown === 'not_shown_to_you' && <span className="text-tx-3">Not shown to you</span>}
             {r.shown === 'no_leads' && <span className="text-tx-3">No leads yet</span>}
-            {r.shown === 'counted' && (
-              <span className="text-tx-2">
-                {plural(r.leads.opened + r.leads.joined, 'lead')} ({r.leads.opened} opened, {r.leads.joined} joined)
-                {' · '}{OUTCOME_WORDS.filter(([k]) => r.outcomes[k] > 0).map(([k, w]) => `${r.outcomes[k]} ${w}`).join(', ')}
-                {r.changed > 0 && ` · ${r.changed} changed by a person`}
-              </span>
-            )}
+            {r.shown === 'counted' && <span className="text-tx-2"><CountsLine c={r} /></span>}
             {r.shown === 'counted' && (r.precedent?.length ?? 0) > 0 && (
               <div className="flex flex-col gap-0.5 text-[12px] text-tx-3">
                 <span>Precedent, by the kind of each lead's earliest finding:</span>
@@ -435,18 +483,8 @@ function LeadYield({ rows }: { rows: LeadYieldRow[] }) {
                 </ul>
               </div>
             )}
-            {r.shown !== 'not_shown_to_you' && r.not_starts.count > 0 && (
-              <div className="flex flex-col gap-0.5 text-[12px] text-tx-3">
-                <span>{plural(r.not_starts.count, 'matching finding')} started no hunt{r.not_starts.count > r.not_starts.recent.length ? `; the newest ${r.not_starts.recent.length}` : ''}:</span>
-                <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4">
-                  {r.not_starts.recent.map((n, i) => (
-                    <li key={i} className="min-w-0 break-words">
-                      <span className="font-mono">{n.finding_id ?? 'unknown finding'}</span>, {ago(n.at)}: {n.reason}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+            {r.shown !== 'not_shown_to_you' && <NotStarts n={r.not_starts} />}
+            {r.shown !== 'not_shown_to_you' && r.decoys && r.decoys.length > 0 && <DecoyYield rows={r.decoys} />}
           </li>
         ))}
       </ul>
@@ -486,6 +524,73 @@ function DecoyPathLine({ label, p }: { label: string; p: DecoyPath }) {
   )
 }
 
+const TEST_STATE: Record<DecoyTest['state'], [string, string]> = {
+  open: ['open', 'var(--fair)'],
+  passed: ['passed', 'var(--good)'],
+  failed: ['failed', 'var(--poor)'],
+}
+
+/** A decoy's latest test read: who it named, its window and how it ended. */
+function DecoyTestLine({ t }: { t: DecoyTest | null }) {
+  if (!t) return <span className="text-[12px] text-tx-3">No test read yet</span>
+  const [word, color] = TEST_STATE[t.state]
+  return (
+    <span className="min-w-0 break-words text-[12px] text-tx-3">
+      Latest test by <span className="font-mono break-all">{t.reader}</span>:{' '}
+      <span style={{ color, fontWeight: 650 }}>{word}</span>
+      {t.state === 'open' && <> · window ends {new Date(t.ends_at).toLocaleString()}</>}
+      {t.state === 'passed' && t.passed_at && <> · {ago(t.passed_at)}</>}
+      {t.state === 'failed' && <> · no read before its window ended {ago(t.ends_at)}</>}
+    </span>
+  )
+}
+
+const WINDOWS = [60, 240, 720, 1440]
+
+/** Schedule a test read (#6354): a read of the decoy by the named key inside the window starts no
+ *  hunt and confirms it. The server refuses anyone but a person who reads decoy cases, with why. */
+function DecoyTestForm({ decoys, minutes, onDone }: { decoys: string[]; minutes: number; onDone: () => void }) {
+  const [decoy, setDecoy] = useState(decoys[0] ?? '')
+  const [reader, setReader] = useState('')
+  const [span, setSpan] = useState(minutes)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const submit = () => {
+    setBusy(true)
+    setErr(null)
+    workflowApi.scheduleDecoyTest({ decoy, reader: reader.trim(), minutes: span }).then(
+      () => { setReader(''); onDone() },
+      (e) => setErr(errMsg(e)),
+    ).finally(() => setBusy(false))
+  }
+  return (
+    <div className="flex flex-col gap-1.5" role="group" aria-label="Schedule a test read">
+      <span className={LABEL_CLS}>Schedule a test read</span>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="flex min-w-[160px] flex-1 flex-col gap-1">
+          <span className="text-[11px] text-tx-3">Decoy</span>
+          <select className={INPUT_CLS} value={decoy} onChange={(e) => setDecoy(e.target.value)}>
+            {decoys.map((d) => <option key={d} value={d}>{d}</option>)}
+          </select>
+        </label>
+        <label className="flex min-w-[200px] flex-[2] flex-col gap-1">
+          <span className="text-[11px] text-tx-3">Read by</span>
+          <input className={`${INPUT_CLS} font-mono`} value={reader} placeholder="agent:…, user:… or ip:…" onChange={(e) => setReader(e.target.value)} />
+        </label>
+        <label className="flex min-w-[110px] flex-col gap-1">
+          <span className="text-[11px] text-tx-3">Window</span>
+          <select className={INPUT_CLS} value={span} onChange={(e) => setSpan(Number(e.target.value))}>
+            {WINDOWS.map((m) => <option key={m} value={m}>{plural(m / 60, 'hour')}</option>)}
+          </select>
+        </label>
+        <button className="btn ghost" disabled={busy || !decoy || !reader.trim()} onClick={submit}>{busy ? 'Scheduling…' : 'Schedule'}</button>
+      </div>
+      <span className="text-[11px] leading-[1.5] text-tx-3">A read of this decoy by that key inside the window starts no hunt and confirms the decoy. A read by any other key is an ordinary lead.</span>
+      {err && <p role="alert" className="m-0 min-w-0 break-words text-[12px] text-[var(--poor)]">{err}</p>}
+    </div>
+  )
+}
+
 /** Declared decoys (decoys/ in the declared directory) against the site's crown jewel paths, zones
  *  and agents (#6353). Read-only. The server decides what the caller sees: a decoy reader gets
  *  names, places and suggestions; anyone else counts. With no declared site it draws nothing. */
@@ -509,7 +614,7 @@ function DecoyCoveragePanel() {
       ) : (
         <>
           <p className="m-0 text-[12.5px] leading-[1.45] text-tx-2">
-            {counts.decoys === 0 ? 'No decoys are declared in decoys/.' : summary} A decoy is confirmed by a read tied to it in the last {cov.confirm_days} days; one not confirmed covers nothing.
+            {counts.decoys === 0 ? 'No decoys are declared in decoys/.' : summary} A decoy is confirmed by a read tied to it, or a passed test read, in the last {cov.confirm_days} days; one not confirmed covers nothing.
           </p>
           {cov.rejected && <p role="alert" className="m-0 min-w-0 break-words text-[12px] text-[var(--poor)]">{cov.rejected.reason}</p>}
           {cov.crown_jewels.length === 0 && <p className="m-0 text-[12px] text-tx-3">No crown jewels are declared: zones and agents only.</p>}
@@ -551,12 +656,14 @@ function DecoyCoveragePanel() {
                       <span className="text-[12px]" style={{ color, fontWeight: 650 }}>
                         {word}{d.state === 'confirmed' && d.last_read ? <span className="text-tx-3" style={{ fontWeight: 400 }}> · last read {ago(d.last_read)}</span> : null}
                       </span>
+                      <DecoyTestLine t={d.latest_test} />
                     </li>
                   )
                 })}
               </ul>
             </div>
           )}
+          {cov.decoys.length > 0 && <DecoyTestForm decoys={cov.decoys.map((d) => d.name)} minutes={cov.test_minutes} onDone={load} />}
         </>
       )}
     </div>
@@ -639,7 +746,7 @@ function InsiderLeadsPanel() {
           <div className="flex flex-col gap-1 border-t border-line pt-3" role="group" aria-labelledby="decoy-leads-title">
             <h3 id="decoy-leads-title" className="m-0 text-[13px] leading-[1.35] text-tx" style={{ fontWeight: 650 }}>Decoy leads</h3>
             <p className="m-0 text-[12px] leading-[1.45] text-tx-3">
-              Findings that report a decoy read start a hunt on the agent or account that read it. A source or rule name is on one kind only.
+              Findings that report a decoy read start a hunt on the agent or account that read it, else the source address it came from. A source or rule name is on one kind only.
             </p>
             <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4 text-[12px] leading-[1.45] text-tx-2">
               <li>Decoy cases are read only by these readers.</li>
@@ -1453,7 +1560,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
               {leading ? 'Reading…' : "From finding's account"}
             </button>
             <span className="text-[12px] leading-[1.5]" style={{ color: leadNote ? 'var(--high)' : 'var(--tx-3)' }} data-testid="lead-note">
-              {leadNote ?? 'Fills Hypothesis from the lead list and restricts the case: each account’s data movement, or for a decoy finding, the agent or account that read it.'}
+              {leadNote ?? 'Fills Hypothesis from the lead list and restricts the case: each account’s data movement, or for a decoy finding, the agent, account or source address that read it.'}
             </span>
           </div>
         )}

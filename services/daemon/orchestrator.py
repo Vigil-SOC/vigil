@@ -673,6 +673,9 @@ ON_OPEN_CASE = "already on an open Case"
 NO_READER = "no reader left"
 CHECK_FAILED = "check failed"
 NO_KEY = "no usable key"
+NO_DECOY_KEY = "no usable agent, account or source address"
+# The intake state a decoy test read is decided with (#6354): it starts nothing.
+TEST_READ_STATE = "test_read"
 
 
 @dataclass(frozen=True)
@@ -782,6 +785,18 @@ def _note_lead(
             row.payload = {**payload, "lead": new}
     except Exception as e:
         logger.error("Failed to note the lead on intake row %s: %s", trigger_id, e)
+
+
+def _arrived(trigger_id: Optional[int]) -> Optional[str]:
+    """When an intake row reached Vigil, as a decoy test window is stamped;
+    None for no row. Raises on a failed read."""
+    if trigger_id is None:
+        return None
+    from core.decoys import stamp
+
+    with get_db_manager().session_scope() as session:
+        row = session.get(IntakeTrigger, trigger_id)
+        return stamp(row.created_at) if row is not None else None
 
 
 def _new_case_id() -> str:
@@ -1766,15 +1781,29 @@ class Orchestrator:
                 _note_lead(trigger_id, entry, why)
                 return False, None
 
-            if not is_enabled(THREAT_HUNT_WORKFLOW_ID):
-                return not_started(NOT_ON)
             keys = (
-                insider_lead.decoy_subjects(finding)
+                insider_lead.decoy_subjects(finding, None, entry.get("decoy"))
                 if kind == "decoy"
                 else insider_lead.account_keys(finding)
             )
+            if kind == "decoy" and keys and entry.get("decoy"):
+                from core.decoys import TEST_READ, test_read
+
+                # A read by a test's named reader in its window: no hunt, no case.
+                if test := test_read(entry["decoy"], keys, _arrived(trigger_id)):
+                    logger.info(
+                        "Finding %s is a test read of decoy %s by %s",
+                        finding_id,
+                        test["decoy"],
+                        test["reader"],
+                    )
+                    _note_lead(trigger_id, entry, TEST_READ)
+                    self._decide_trigger(trigger_id, state=TEST_READ_STATE)
+                    return True, None
+            if not is_enabled(THREAT_HUNT_WORKFLOW_ID):
+                return not_started(NOT_ON)
             if not keys:
-                return not_started(NO_KEY)
+                return not_started(NO_DECOY_KEY if kind == "decoy" else NO_KEY)
             if open_case_holding(finding_id):
                 return not_started(ON_OPEN_CASE)  # the merge path decides it
             lead = insider_lead.lead_for(finding_id, finding, kind, entry)

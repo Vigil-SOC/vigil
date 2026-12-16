@@ -2964,8 +2964,8 @@ def _queue_caseless(hypothesis: Optional[str], context: Optional[str]) -> dict:
 def propose_lead_hunt(finding_id: str) -> str:
     """A ``start_run`` body (with ``workflow_id`` threat-hunt) on a new restricted
     case, of the kind the lead list puts the finding on: a decoy finding hunts
-    the agent or account that read the decoy, any other each account's data
-    movement. Starts nothing."""
+    the agent, account or source address that read the decoy, any other each
+    account's data movement. Starts nothing."""
     from core.workflows.insider_lead import LeadRefused, lead_proposal
 
     try:
@@ -3000,6 +3000,23 @@ def decoy_coverage() -> str:
     from core.decoys import coverage
 
     return jdump(coverage())
+
+
+@tool("Schedule a decoy test")
+@requires("automation.read")
+def schedule_decoy_test(decoy: str, reader: str, minutes: int = 60) -> str:
+    """Schedule a test read of one declared decoy: a read of it by ``reader``
+    (one ``agent:``, ``user:`` or ``ip:`` key) in the next ``minutes`` (60 by
+    default, at most 1440) starts no hunt and confirms the decoy; a read by any
+    other key is an ordinary lead. Only a person who reads the decoy lead list
+    may, with their own token; an agent's or service account's is refused.
+    ``decoy_coverage`` shows each decoy's latest test."""
+    from core.decoys import TestRefused, schedule_test
+
+    try:
+        return jdump(schedule_test(decoy, reader, minutes))
+    except TestRefused as refused:
+        return jdump({"error": refused.detail})
 
 
 @tool("List runs", reads=True)
