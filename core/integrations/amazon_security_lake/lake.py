@@ -36,6 +36,8 @@ from botocore.exceptions import (
     ReadTimeoutError,
 )
 
+from core.integrations._base.failure_kind import failure_kind
+
 # A little under the 120 s telemetry_search bound, as splunk/client.SEARCH_DEADLINE_S.
 SEARCH_DEADLINE_S = 110.0
 # Kept back from polling for the results read, so the answer lands inside the bound.
@@ -76,7 +78,16 @@ _ACCOUNT_ID = re.compile(r"(?<![\w-])\d{12}(?![\w-])")
 
 
 class LakeError(Exception):
-    """A handled failure. Its message is built here, never from AWS text."""
+    """A handled failure. Its message is built here, never from AWS text.
+
+    ``kind`` is its MCP failure kind. Most are the model's own bad arguments
+    (``invalid_args``); a raise site that is the lake's or AWS's say otherwise,
+    and ``None`` leaves it untyped (``undetermined``).
+    """
+
+    def __init__(self, message: str, kind: Optional[str] = "invalid_args") -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
 def scrub(text: str) -> str:
@@ -615,7 +626,8 @@ def check_workgroup(athena, region: str, workgroup: str) -> None:
         if code == "InvalidRequestException":
             raise LakeError(
                 f"Athena workgroup {workgroup!r} does not exist in {region}. Create it "
-                "there with an output location, or set another workgroup."
+                "there with an output location, or set another workgroup.",
+                "unavailable",
             ) from None
         raise
     output = (config.get("ResultConfiguration") or {}).get("OutputLocation")
@@ -623,7 +635,8 @@ def check_workgroup(athena, region: str, workgroup: str) -> None:
     if not output and not managed:
         raise LakeError(
             f"Athena workgroup {workgroup!r} in {region} has no query result output "
-            "location. Set one on the workgroup in that region."
+            "location. Set one on the workgroup in that region.",
+            "unavailable",
         )
     with _lock:
         _output_checked[(region, workgroup)] = True
@@ -641,7 +654,8 @@ def _failure(ctx: QueryContext, query_id: str, status: Mapping[str, Any]) -> Lak
         return LakeError(
             f"Region {ctx.region} refused query {query_id}: Lake Formation or IAM did "
             "not grant read access to the source. This region is a visibility gap "
-            "until the access is granted."
+            "until the access is granted.",
+            "unavailable",
         )
     column = re.search(r"Column '([^']+)' cannot be resolved", reason)
     if column:
@@ -651,9 +665,12 @@ def _failure(ctx: QueryContext, query_id: str, status: Mapping[str, Any]) -> Lak
             f"({versions or 'version unknown'}). Ask again without it (query {query_id})."
         )
     kind = error.get("ErrorType") or error.get("ErrorCategory") or "unknown"
+    # Athena's own category: 1 system, 2 user (the query), 3 other.
+    typed = {1: "backend_error", 2: "invalid_args"}.get(error.get("ErrorCategory"))
     return LakeError(
         f"Athena failed query {query_id} in {ctx.region} (error {kind}): "
-        f"{reason[:400] or 'no reason given'}"
+        f"{reason[:400] or 'no reason given'}",
+        typed,
     )
 
 
@@ -672,14 +689,17 @@ def _wait(
             return execution
         if state in ("FAILED", "CANCELLED"):
             if state == "CANCELLED":
-                raise LakeError(f"Query {query_id} in {ctx.region} was cancelled.")
+                raise LakeError(
+                    f"Query {query_id} in {ctx.region} was cancelled.", None
+                )
             raise _failure(ctx, query_id, execution.get("Status") or {})
         if time.monotonic() + pause >= deadline:
             raise LakeError(
                 f"Query {query_id} in {ctx.region} is still running; this call "
                 f"stopped waiting after {time.monotonic() - started:.0f} s. It keeps "
                 "running in Athena: "
-                f"collect it later with region={ctx.region} and query_id={query_id}."
+                f"collect it later with region={ctx.region} and query_id={query_id}.",
+                "timeout",
             )
         time.sleep(pause)
         pause = min(pause * 1.5, 3.0)
@@ -807,7 +827,8 @@ def run_query(
         raise LakeError(
             f"Query {query_id} in {ctx.region} could not be followed "
             f"({describe_exc(exc)}). Collect it with region={ctx.region} and "
-            f"query_id={query_id}."
+            f"query_id={query_id}.",
+            failure_kind(exc),
         ) from None
 
 

@@ -95,6 +95,17 @@ async def handle_list_tools():
                         "description": "Relative time range, e.g. '24h', '7d'",
                         "default": "24h",
                     },
+                    "time_gte": {
+                        "type": "string",
+                        "description": "Absolute window start, ISO 8601 or epoch. "
+                        "Overrides time_range; without time_lte the window runs to now.",
+                    },
+                    "time_lte": {
+                        "type": "string",
+                        "description": "Absolute window end, ISO 8601 or epoch. "
+                        "Overrides time_range; without time_gte the window is "
+                        "time_range back from this.",
+                    },
                     "max_results": {
                         "type": "integer",
                         "default": 100,
@@ -150,7 +161,9 @@ async def handle_list_tools():
 async def handle_call_tool(name: str, arguments: dict | None):
     svc = get_opensearch_service()
     if svc is None:
-        return result({"error": "OpenSearch service not configured"})
+        return result(
+            {"error": "OpenSearch service not configured", "kind": "unavailable"}
+        )
 
     if name == "opensearch_search_logs":
         return await _search_logs(svc, arguments or {})

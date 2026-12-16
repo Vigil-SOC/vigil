@@ -179,7 +179,13 @@ class SplunkSearchError(Exception):
     """A search failed; the message is Splunk's reason where it gave one.
 
     A poll-deadline expiry is SplunkSearchTimeout, which the tool types as a timeout.
+    ``status_code`` is the HTTP status Splunk answered with, where there was one; a
+    transport failure is chained as ``__cause__``. Both type the failure.
     """
+
+    def __init__(self, message: str, status_code: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class SplunkSearchTimeout(SplunkSearchError):
@@ -403,7 +409,8 @@ class SplunkService:
             query, self._macro_entries() if "`" in query else None
         )
         if refusal:
-            raise SplunkSearchError(refusal)
+            # The model's own query: Vigil's rule, not a Splunk answer.
+            raise SplunkSearchError(refusal, status_code=400)
         session = self.session
         try:
             return self._run_search(
@@ -430,7 +437,10 @@ class SplunkService:
         all_fields: bool = False,
     ) -> SearchResult:
         if not self.session_key and not self.authenticate():
-            raise SplunkSearchError("Splunk login failed; check the credentials")
+            raise SplunkSearchError(
+                "Splunk login failed; check the credentials",
+                status_code=self.last_status,
+            ) from self._auth_exc
 
         search_url = f"{self.server_url}/services/search/jobs"
         job = {
@@ -445,7 +455,10 @@ class SplunkService:
             job["adhoc_search_level"] = "verbose"
         response = self._request("POST", search_url, data=job)
         if response.status_code not in [200, 201]:
-            raise SplunkSearchError(f"Splunk refused the search: {_refusal(response)}")
+            raise SplunkSearchError(
+                f"Splunk refused the search: {_refusal(response)}",
+                status_code=response.status_code,
+            )
 
         sid = response.json().get("sid")
         if not sid:
@@ -460,7 +473,8 @@ class SplunkService:
             )
             if status_response.status_code != 200:
                 raise SplunkSearchError(
-                    f"Splunk job status check failed: {_refusal(status_response)}"
+                    f"Splunk job status check failed: {_refusal(status_response)}",
+                    status_code=status_response.status_code,
                 )
             content = (status_response.json().get("entry") or [{}])[0].get(
                 "content", {}
@@ -480,7 +494,8 @@ class SplunkService:
                 )
                 if results_response.status_code != 200:
                     raise SplunkSearchError(
-                        f"Splunk results fetch failed: {_refusal(results_response)}"
+                        f"Splunk results fetch failed: {_refusal(results_response)}",
+                        status_code=results_response.status_code,
                     )
                 results = results_response.json().get("results", [])
                 logger.info(f"Search completed with {len(results)} results")
