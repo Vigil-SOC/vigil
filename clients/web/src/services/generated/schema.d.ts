@@ -18345,6 +18345,8 @@ export interface components {
         };
         /** LayerCounts */
         LayerCounts: {
+            /** Changed */
+            changed: number;
             /** Improved */
             improved: number;
             /** Newly Scored */
@@ -18368,7 +18370,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "improved" | "regressed" | "newly_scored" | "no_longer_scored";
+            kind: "improved" | "regressed" | "newly_scored" | "no_longer_scored" | "changed";
             /** Layer */
             layer: string;
             /** Name */

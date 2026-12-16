@@ -410,7 +410,27 @@ LAYER_SOURCE = (
     "(those the connected threat intelligence's newest intrusion sets and reports "
     "name), or an explicit techniques list (any ids, including ones the map has "
     "no row for). With crown_jewel, crown_jewel holds that declared crown "
-    "jewel's paths, read from the same runs and reads (its own source says how)."
+    "jewel's paths, read from the same runs and reads (its own source says how). "
+    "Blocks (#6451): an alert a step cites, on its host or its target, may list "
+    "what its tool recorded as blocked (Microsoft Defender: each process or file "
+    "it marks blocked or prevented, with Defender's own word, the program, the "
+    "device and, for a process, its start). A block is tied to the step when its "
+    "device is the step's host or target, its time is inside the step's window "
+    "(with no time, the alert's whole activity is), and the alert names the "
+    "step's technique exactly (record_techniques lists them when it names "
+    "several); one with no device ties to nothing. An untied block is shown "
+    "beside the step (blocks_beside) and changes nothing. On the combined row "
+    "only, a step no checked layer credits is prevented when a block is tied to "
+    "it and its runner reported a failure (a non-zero or null exit), a checked "
+    "step; with a tied block and no reported failure (exit 0, or no exit given) "
+    "it is unchecked, its reason that a block was recorded but the step is not "
+    "reported as failed. A combined cell whose checked steps are all caught or "
+    "prevented, at least one prevented, reads prevented; some caught or "
+    "prevented and the rest not reads partial; either gives counts (caught, "
+    "prevented, checked). A layer's own cell is unchanged. Prevented never "
+    "counts as validated, in any measure, or as missed. Every block line names "
+    "its program, device, time and the tool's word; the Defender reading has "
+    "not yet been run against a real Microsoft Defender tenant."
 )
 
 
@@ -434,6 +454,13 @@ class _Step:
     target_cites: List[Tuple[str, str]] = field(default_factory=list)
     exit: Any = None
     exit_reported: bool = False
+    ended_at: Optional[datetime] = None
+    # Blocks a cited alert recorded (#6451): tied to this step, and shown beside it.
+    tied: List[Dict[str, Any]] = field(default_factory=list)
+    beside: List[Dict[str, Any]] = field(default_factory=list)
+    # A scored step no checked layer credits, with a tied block and no reported
+    # failure: unchecked on the combined cell, as its layers still count it.
+    block_unknown: bool = False
 
 
 @dataclass
@@ -525,6 +552,7 @@ def _runs(episodes: List[Dict[str, Any]], live: Optional[str] = None) -> List[_R
                 },
                 target_cites=target_cites,
                 exit_reported="exit" in step,
+                ended_at=catalog._when(step.get("ended_at")),
             )
             if step.get("verdict") == "unknown":
                 made.reason = str(step.get("reason") or "")
@@ -547,6 +575,132 @@ def _runs(episodes: List[Dict[str, Any]], live: Optional[str] = None) -> List[_R
                 add("", step)
         runs.append(run)
     return sorted(runs, key=lambda r: r.at, reverse=True)
+
+
+# --- Blocks a security tool recorded (#6451) ---------------------------------
+
+PREVENTED = "prevented"
+PREVENTED_MEANS = (
+    "the tool blocked at least part of the step, and the runner did not report "
+    "success"
+)
+BLOCK_REASON = "a block was recorded, but the step is not reported as failed"
+BLOCK_BESIDE = "a block was recorded on this host, not tied to this test"
+UNTRIED = {
+    "microsoft_defender": "not yet been run against a real Microsoft Defender tenant"
+}
+
+
+def _failed(step: _Step) -> bool:
+    """The runner reported a failure: a non-zero or null exit. A step that
+    leaves its exit out has not."""
+    return step.exit_reported and step.exit != 0
+
+
+def tie_blocks(
+    step: _Step, blocks: List[Dict[str, Any]], addresses_of: Any = None
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """The ``blocks`` tied to ``step``, and the rest, to show beside it. Each
+    block is a plain dict (source, word, kind, program, device, at, and its
+    record's techniques, first_activity_at and last_activity_at), whatever
+    read it. Tied: its device is the step's host or target (by name or a
+    listed address), its ``at`` is inside the step's window (with no ``at``,
+    the record's whole activity is), and its techniques hold the step's
+    technique exactly."""
+    addresses_of = addresses_of or (lambda host: ())
+    subject = str(step.subject or "")
+    keys = {
+        k.casefold()
+        for k in [
+            *_host_keys(step.hostname, addresses_of),
+            *_host_keys(step.target, addresses_of),
+            *([f"ip:{step.address}"] if step.address else []),
+            *([subject] if subject.startswith(("host:", "ip:")) else []),
+        ]
+    }
+    start = step.started_at
+    end = step.ended_at or start
+    want = step.technique.strip().upper()
+    tied, beside = [], []
+    for block in blocks:
+        device = block.get("device")
+        at = catalog._when(block.get("at"))
+        first = catalog._when(block.get("first_activity_at"))
+        last = catalog._when(block.get("last_activity_at"))
+        first, last = first or last, last or first
+        techniques = sorted(
+            {str(t).strip().upper() for t in block.get("techniques") or () if t}
+        )
+        why = None
+        if not device:
+            why = "it names no device"
+        elif not keys & {k.casefold() for k in _host_keys(device, addresses_of)}:
+            why = "it is on another device"
+        elif start is None or end is None:
+            why = "the step names no time"
+        elif at is not None and not start <= at <= end:
+            why = "it is outside the step's window"
+        elif at is None and not (first and last and start <= first <= last <= end):
+            why = (
+                "it has no time of its own, and its alert's activity is not "
+                "wholly inside the step's window"
+            )
+        elif want not in techniques:
+            why = f"its record does not name {want or 'a technique'}"
+        line = {
+            k: block.get(k)
+            for k in ("program", "device", "at", "word", "source", "kind")
+        }
+        if block.get("finding_id"):
+            line["finding_id"] = block["finding_id"]
+        if UNTRIED.get(str(block.get("source"))):
+            line["unverified"] = UNTRIED[str(block.get("source"))]
+        if why:
+            beside.append({**line, "note": BLOCK_BESIDE, "why": why})
+            continue
+        if len(techniques) > 1:  # the record's techniques are for all of it
+            line["record_techniques"] = techniques
+        tied.append(line)
+    return tied, beside
+
+
+def _tie(
+    runs: List[_Run],
+    reads: Dict[str, Any],
+    addresses_of: Any,
+    siem_set: Set[str],
+    checked: Set[str],
+) -> None:
+    """Each step's tied and untied blocks, from the alerts it cites on either
+    side. A tied block with no reported failure makes a step unknown with the
+    block reason, unless a ``checked`` layer credits it: decided once, so
+    leaving a layer out (lift) never moves a step in or out."""
+    for run in runs:
+        for scored, step in [(True, s) for s in run.steps] + [
+            (False, s) for s in run.unknown
+        ]:
+            fids = dict.fromkeys(f for f, _ in [*step.cites, *step.target_cites])
+            blocks = [b for f in fids for b in reads["blocks"].get(f, ())]
+            step.tied, step.beside = tie_blocks(step, blocks, addresses_of)
+            if not step.tied or _failed(step):
+                continue
+            if not scored:
+                step.reason = BLOCK_REASON
+            elif not _credited(step, reads, siem_set)[0] & checked:
+                step.block_unknown = True
+
+
+def _blocks_of(step: _Step) -> Dict[str, Any]:
+    """A step's block lines: tied, then beside; the target's alerts when a
+    block rests there, so the map does not claim none fired."""
+    out: Dict[str, Any] = {}
+    if step.tied:
+        out["blocked"] = step.tied
+        if step.target_cites:
+            out["target_alerts"] = [f for f, _ in step.target_cites]
+    if step.beside:
+        out["blocks_beside"] = step.beside
+    return out
 
 
 def _layer_siem(source: str, language: Optional[str]) -> Optional[str]:
@@ -797,6 +951,64 @@ def _reads(runs: List[_Run], since: datetime, paths: bool = False) -> Dict[str, 
     except Exception as exc:  # noqa: BLE001 -- only judged_real reads not checked
         out["errors"]["judged"] = f"the determinations could not be read: {exc}"
         out["judged"] = None
+    # Blocks the alerts recorded (#6451), on both sides, on the map as on a
+    # path; read apart, so judged_real and credit are untouched.
+    cited_any = {
+        fid
+        for run in runs
+        for s in [*run.steps, *run.unknown]
+        for fid, _ in [*s.cites, *s.target_cites]
+    }
+    out["blocks"] = {}
+    try:
+        with get_db_manager().session_scope() as session:
+            alerts: Dict[str, Dict[str, Any]] = {}
+            for fid, blocked, first, last, t in session.execute(
+                select(
+                    Finding.finding_id,
+                    Finding.entity_context["blocked"],
+                    Finding.entity_context["first_activity_at"].astext,
+                    Finding.entity_context["last_activity_at"].astext,
+                    FindingMitrePrediction.technique_id,
+                )
+                .outerjoin(
+                    FindingMitrePrediction,
+                    FindingMitrePrediction.finding_id == Finding.finding_id,
+                )
+                .where(
+                    Finding.finding_id.in_(cited_any),
+                    Finding.entity_context.has_key("blocked"),
+                )
+            ):
+                alert = alerts.setdefault(
+                    fid,
+                    {
+                        "blocked": blocked if isinstance(blocked, list) else [],
+                        "techniques": set(),
+                        "first_activity_at": first,
+                        "last_activity_at": last,
+                    },
+                )
+                if t:
+                    alert["techniques"].add(str(t).strip().upper())
+        out["blocks"] = {
+            fid: [
+                {
+                    **b,
+                    "finding_id": fid,
+                    "techniques": sorted(a["techniques"]),
+                    "first_activity_at": a["first_activity_at"],
+                    "last_activity_at": a["last_activity_at"],
+                }
+                for b in a["blocked"]
+                if isinstance(b, dict)
+            ]
+            for fid, a in alerts.items()
+        }
+    except Exception as exc:  # noqa: BLE001 -- said; no step reads prevented
+        out["errors"][
+            "blocks"
+        ] = f"the blocks the alerts recorded could not be read: {exc}"
     try:  # when Vigil held each cited finding: a path's time to first credit
         with get_db_manager().session_scope() as session:
             out["created"] = {
@@ -928,9 +1140,31 @@ def _unknown(runs: List[_Run], technique: str, hidden: Set[str]) -> Dict[str, An
     if run is None:
         return {"steps": 0}
     reasons = [
-        {"technique": s.technique, "host": s.host, "reason": s.reason}
+        {
+            "technique": s.technique,
+            "host": s.host,
+            "reason": s.reason,
+            # Checked on the combined cell, never on a layer's own (#6451).
+            **(
+                {"combined": PREVENTED, "means": PREVENTED_MEANS}
+                if s.tied and _failed(s)
+                else {}
+            ),
+            **_blocks_of(s),
+        }
         for s in run.unknown
         if _toward(s.technique, technique)
+    ] + [
+        # Still scored on its layers; unknown on the combined cell only.
+        {
+            "technique": s.technique,
+            "host": s.host,
+            "reason": BLOCK_REASON,
+            "combined_only": True,
+            **_blocks_of(s),
+        }
+        for s in run.steps
+        if s.block_unknown and _toward(s.technique, technique)
     ]
     return {
         "steps": len(reasons),
@@ -975,9 +1209,25 @@ def _path(
             "started_at": when(step),
         }
         if step.reason is not None:
-            steps.append({**entry, "unknown": step.reason})
+            steps.append(
+                {
+                    **entry,
+                    "unknown": step.reason,
+                    **({"prevented": True} if step.tied and _failed(step) else {}),
+                    **_blocks_of(step),
+                }
+            )
             continue
-        entry["layers"] = sorted(layers_of(step))
+        credited = sorted(layers_of(step))
+        if step.block_unknown:
+            # A tied block with no reported failure: unchecked, as the combined
+            # cell reads it (#6451).
+            steps.append({**entry, "unknown": BLOCK_REASON, **_blocks_of(step)})
+            continue
+        entry["layers"] = credited
+        if step.tied and not credited:
+            entry["prevented"] = True
+        entry.update(_blocks_of(step))
         if not step.technique:  # it ran: depth counts it, no layer can be credited
             entry["cited"] = [fid for fid, _ in step.cites]
             entry["credit"] = NO_TECHNIQUE
@@ -987,7 +1237,7 @@ def _path(
             else:
                 depth += 1
         steps.append(entry)
-    scored = [s for s in path if s.reason is None]
+    scored = [s for s in path if s.reason is None and not s.block_unknown]
     out: Dict[str, Any] = {
         **_ident(run, reads["hidden"]),
         **({"campaign": run.campaign} if run.engagement_id else {}),
@@ -1091,6 +1341,11 @@ def _by_layer(
         if reason:
             failed[layer] = reason
     _settle(runs, reads, siem_set, failed)
+    from core.response.emulation import read_emulation
+
+    _tie(
+        runs, reads, read_emulation().addresses_of, siem_set, set(layers) - set(failed)
+    )
 
     copies: Dict[str, List[Any]] = {}
     for copy in reads["copies"]:
@@ -1137,6 +1392,25 @@ def _by_layer(
             if steps:
                 both = [_credited(s, reads, siem_set) for s in steps]
                 scored.append((run, steps, [c for c, _ in both], [t for _, t in both]))
+        # The combined cell also checks the steps a tied block prevented (#6451).
+        combo = []
+        for run in runs:
+            steps = [s for s in run.steps if _toward(s.technique, technique)]
+            both = [_credited(s, reads, siem_set) for s in steps]
+            prevented = [
+                s
+                for s in run.unknown
+                if _toward(s.technique, technique) and s.tied and _failed(s)
+            ]
+            if steps or prevented:
+                combo.append(
+                    (
+                        run,
+                        steps + prevented,
+                        [c for c, _ in both] + [set()] * len(prevented),
+                        [t for _, t in both] + [set()] * len(prevented),
+                    )
+                )
         cells: Dict[str, Dict[str, Any]] = {}
         for layer in layers:
             if layer in failed:
@@ -1197,10 +1471,10 @@ def _by_layer(
                 marks.append("not_observable")
             cells[layer] = {"state": state, **({"marks": marks} if marks else {})}
             cells[layer]["evidence"] = evidence
-        cells[COMBINED] = _combined(cells, scored, reads["hidden"])
+        cells[COMBINED] = _combined(cells, combo, reads["hidden"])
         if cells[COMBINED]["state"] == "validated":
             for layer in layers:
-                without = _combined(cells, scored, reads["hidden"], without=layer)
+                without = _combined(cells, combo, reads["hidden"], without=layer)
                 if without["state"] != "validated":
                     only[layer].append(technique)
         rows.append(
@@ -1232,7 +1506,7 @@ def _by_layer(
             for r in rows
         ),
         "present_never_validated": sum(
-            r["layers"][COMBINED]["state"] != "validated"
+            r["layers"][COMBINED]["state"] not in ("validated", PREVENTED)
             and any(r["layers"][x]["state"] == "present" for x in layers)
             for r in rows
         ),
@@ -1298,6 +1572,7 @@ def _by_layer(
             "runs": len(runs) - engaged,
             **({"engagements": engaged} if engaged else {}),
             **({"error": emulation_error} if emulation_error else {}),
+            **({"blocks_not_read": errors["blocks"]} if "blocks" in errors else {}),
             # What each run's emulators reported that was never scored, and why.
             "set_aside": [
                 {
@@ -1357,7 +1632,10 @@ def _combined(
     hidden: Set[str],
     without: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """The layers together: a step caught when any checked layer credited it."""
+    """The layers together: a step caught when any checked layer credited it;
+    else prevented when a block is tied to it and its runner reported a
+    failure; a tied block with no reported failure leaves it unchecked
+    (#6451). The newest run with a checked step decides."""
     shown = {
         layer: cell
         for layer, cell in cells.items()
@@ -1367,10 +1645,29 @@ def _combined(
         return {"state": NOT_CHECKED, "reason": "no layer could be read"}
     states = {cell["state"] for cell in shown.values()}
     evidence: Dict[str, Any] = {}
-    if scored:
-        run, steps, credits, on_tactic = scored[0]
+    checked = None
+    for run, steps, credits, on_tactic in scored:
+        kept = [
+            (s, c, t)
+            for s, c, t in zip(steps, credits, on_tactic)
+            if not s.block_unknown
+        ]
+        if kept:
+            checked = (run, *map(list, zip(*kept)))
+            break
+    counts: Dict[str, int] = {}
+    if checked:
+        run, steps, credits, on_tactic = checked
         caught = sum(bool(c & set(shown)) for c in credits)
+        prevented = sum(
+            not c & set(shown) and bool(s.tied) and _failed(s)
+            for s, c in zip(steps, credits)
+        )
         state, marks = _state(caught, len(steps))
+        if prevented:
+            state = PREVENTED if caught + prevented == len(steps) else "partial"
+            marks = []
+            counts = {"caught": caught, "prevented": prevented, "checked": len(steps)}
         evidence["newest_run"] = _run_evidence(run, steps, caught, hidden)
         if state == "no_detection" and "partial" in states:
             state, marks = "partial", ["shadow"]  # a SIEM's shadow catch
@@ -1382,7 +1679,12 @@ def _combined(
         state, marks = ("present" if "present" in states else "no_detection"), []
     if all("not_observable" in c.get("marks", ()) for c in shown.values()):
         marks.append("not_observable")
-    return {"state": state, **({"marks": marks} if marks else {}), "evidence": evidence}
+    return {
+        "state": state,
+        **({"marks": marks} if marks else {}),
+        **({"counts": counts} if counts else {}),
+        "evidence": evidence,
+    }
 
 
 def _layer_row(
@@ -1473,7 +1775,19 @@ PATH_SOURCE = (
     "technique on those hosts in those minutes can match too. A miss rests on "
     "the runner's report that the step ran and on no matching alert; it does not "
     "show the connection was made, and a control that blocked a step without "
-    "raising an alert reads as missed. Not covered yet: the crown jewel's zone, "
+    "raising an alert reads as missed. A block an alert the step cites recorded "
+    "(Microsoft Defender's blocked or prevented process or file; not yet been "
+    "run against a real Microsoft Defender tenant) is tied to the step as the "
+    "map ties it, and its lines (blocked) come straight after caught: a caught "
+    "step with a tied block says so; else a tied block with a reported failure "
+    "(a non-zero or null exit) reads prevented (the tool blocked at least part "
+    "of the step, and the runner did not report success); else a tied block "
+    "reads not_checked, a block was recorded but the step is not reported as "
+    "failed. An untied block is shown beside the step (blocks_beside). A "
+    "technique whose checked steps are all caught or prevented, at least one "
+    "prevented, reads prevented; some caught or prevented and the rest not, "
+    "partly_caught; both with counts. Prevented is never listed under "
+    "test_next and never counts as caught in the summary. Not covered yet: the crown jewel's zone, "
     "what it depends on, and Linux, hypervisor and OT hosts. test_next lists per "
     "path what to test next (not checked, then missed, then partly caught), "
     "each with a listed source and target; needs_person when the crown-jewel "
@@ -1616,10 +1930,18 @@ def _judge_on_path(
     }
     if step.exit_reported and step.exit != 0:
         out["exit"] = step.exit
+    # A tied block (#6451): its lines come straight after caught.
+    blocks = _blocks_of(step)
+    blocks.pop("target_alerts", None)  # a path lists every alert with its side
     if caught:
         out.update(result=CAUGHT, layers=sorted(caught))
+        out.update(blocks)
         if tactic - caught:  # another layer saw it at tactic level only
             out["tactic_level_layers"] = sorted(tactic - caught)
+    elif step.tied and _failed(step):
+        out.update(result=PREVENTED, means=PREVENTED_MEANS, **blocks)
+    elif step.tied:
+        out.update(result=UNCHECKED, reason=BLOCK_REASON, **blocks)
     elif reason or unjudged:
         out.update(result=UNCHECKED, reason=reason or "; ".join(unjudged))
     elif near:
@@ -1628,6 +1950,8 @@ def _judge_on_path(
         out.update(result=TACTIC, layers=sorted(tactic))
     else:
         out["result"] = MISSED
+    if step.beside and "blocks_beside" not in out:
+        out["blocks_beside"] = step.beside
     out["alerts"] = alerts
     return out
 
@@ -1698,13 +2022,21 @@ def _path_technique(
         return out
     steps = by_run[decided]
     results = [s["result"] for s in steps if s["result"] != UNCHECKED]
-    caught = results.count(CAUGHT)
+    caught, prevented = results.count(CAUGHT), results.count(PREVENTED)
     if caught == len(results):
         state = CAUGHT
-    elif caught:
+    elif caught + prevented == len(results):
+        state = PREVENTED
+    elif caught or prevented:
         state = PARTLY
     else:
         state = next((r for r in (NEAR, TACTIC) if r in results), MISSED)
+    if state in (PREVENTED, PARTLY):
+        out["counts"] = {
+            "caught": caught,
+            "prevented": prevented,
+            "checked": len(results),
+        }
     if state == MISSED and incomplete:
         out.update(state=UNCHECKED, reason=COULD_NOT_READ)
     else:
@@ -1820,7 +2152,7 @@ def _crown_jewel(
     except Exception as exc:  # noqa: BLE001 -- no listed host is known, said so
         emulation = DEFAULTS
         could_not.append(f"the hosts listed for emulation could not be read: {exc}")
-    for key in ("labels", "siem"):
+    for key in ("labels", "siem", "blocks"):
         if key in reads["errors"]:
             could_not.append(reads["errors"][key])
     for run in runs:

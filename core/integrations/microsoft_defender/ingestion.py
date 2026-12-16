@@ -69,6 +69,51 @@ def _push(bucket: List[str], value: Any) -> None:
         bucket.append(text)
 
 
+# Defender's words for a process or file it stopped (#6451); detected and
+# unknown values, and remediationStatus, are never read.
+BLOCKED_WORDS = ("blocked", "prevented")
+
+
+def _blocked(evidence: List[Any]) -> List[Dict[str, Any]]:
+    """Each process or file Defender marks blocked or prevented, with its own
+    device (the deviceEvidence of its mdeDeviceId) and, for a process, its start."""
+    items = [e for e in evidence if isinstance(e, dict)]
+
+    def kind(item: Dict[str, Any]) -> str:
+        return str(item.get("@odata.type") or "").rsplit(".", 1)[-1]
+
+    devices = {
+        str(e["mdeDeviceId"]): e.get("deviceDnsName") or None
+        for e in items
+        if kind(e) == "deviceEvidence" and e.get("mdeDeviceId")
+    }
+    out = []
+    for item in items:
+        word = str(item.get("detectionStatus") or "")
+        if kind(item) not in ("processEvidence", "fileEvidence"):
+            continue
+        if word not in BLOCKED_WORDS:
+            continue
+        process = kind(item) == "processEvidence"
+        details = item.get("imageFile" if process else "fileDetails") or {}
+        device = item.get("mdeDeviceId")
+        out.append(
+            {
+                "source": "microsoft_defender",
+                "word": word,
+                "kind": "process" if process else "file",
+                "program": (
+                    details.get("fileName") if isinstance(details, dict) else None
+                ),
+                "device": devices.get(str(device)) if device else None,
+                "at": (
+                    _utc_iso(item.get("processCreationDateTime")) if process else None
+                ),
+            }
+        )
+    return out
+
+
 def _utc_iso(value: Any) -> Optional[str]:
     """A Graph DateTimeOffset as UTC ISO-8601, or None when it does not parse."""
     if not isinstance(value, str) or not value.strip():
@@ -539,6 +584,8 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
                         _push(file_hashes, details.get("sha1"))
                         _push(file_hashes, details.get("md5"))
 
+            blocked = _blocked(alert.get("evidence") or [])
+
             title = alert.get("title") or "Microsoft Defender Alert"
             description = (alert.get("description") or "").strip() or title
 
@@ -553,6 +600,8 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
                 "domains": domains,
                 "file_hashes": file_hashes,
             }
+            if blocked:
+                entity_context["blocked"] = blocked
             if alert.get("category"):
                 entity_context["category"] = alert["category"]
             if alert.get("threatFamilyName"):

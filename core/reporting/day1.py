@@ -820,13 +820,24 @@ def _coverage_layers() -> dict[str, Any]:
 _LAYER_RANK = {"no_detection": 0, "present": 1, "partial": 2, "validated": 3}
 
 
+def _on_prevented(layer: str, cell: dict) -> bool:
+    """A combined cell that rests on a prevented step (#6451): prevented, or a
+    partial counting one. A body kept before then counts none."""
+    if layer != "combined":
+        return False
+    counts = cell.get("counts") if isinstance(cell.get("counts"), dict) else {}
+    return cell.get("state") == "prevented" or bool(counts.get("prevented"))
+
+
 def layers_comparison(current: Any, prior: Any) -> Any:
     """Each (technique, layer) cell either side has against the other's. Read,
     never stored; the one comparison of two by-layer bodies.
 
     A cell is improved or regressed when both sides scored it; newly scored when
     only the newer did (the older lacks the cell or read it not checked), no
-    longer scored for the reverse, and not compared when neither did.
+    longer scored for the reverse, and not compared when neither did. On the
+    combined row, a move to or from prevented, or to or from a partial resting
+    on a prevented step, is changed: neither better nor worse.
     ``not_in_compared_run`` when the older side has no by-layer body.
     """
     if not isinstance(current, dict) or not isinstance(current.get("techniques"), list):
@@ -849,6 +860,7 @@ def layers_comparison(current: Any, prior: Any) -> Any:
             "regressed",
             "newly_scored",
             "no_longer_scored",
+            "changed",
             "unchanged",
             "not_compared",
         ),
@@ -862,15 +874,21 @@ def layers_comparison(current: Any, prior: Any) -> Any:
         now = now if key in after_cells else {}
         now_rank = _LAYER_RANK.get(now.get("state"))
         was_rank = _LAYER_RANK.get(was.get("state"))
-        if now_rank is None and was_rank is None:
+        now_p, was_p = _on_prevented(key[1], now), _on_prevented(key[1], was)
+        # Prevented is scored but off the scale.
+        now_on = now_rank is not None or now.get("state") == "prevented"
+        was_on = was_rank is not None or was.get("state") == "prevented"
+        if not now_on and not was_on:
             counts["not_compared"] += 1
             continue
-        if now_rank == was_rank:
+        if (now.get("state"), now_p) == (was.get("state"), was_p):
             counts["unchanged"] += 1
             continue
-        if was_rank is None:
+        if now_on and was_on and (now_p or was_p):
+            kind = "changed"
+        elif not was_on:
             kind = "newly_scored"
-        elif now_rank is None:
+        elif not now_on:
             kind = "no_longer_scored"
         else:
             kind = "improved" if now_rank > was_rank else "regressed"
