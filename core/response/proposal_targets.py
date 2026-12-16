@@ -31,6 +31,7 @@ REASON_SENTENCES = {
     "target_not_a_user": "the target is not an account",
     "target_not_an_agent": "the target is not an agent's Entity Key (agent:<name>)",
     "target_is_a_pattern": "the target holds *, so it names no one agent",
+    "until_refused": "its end time is not a time ahead, or the act has no undo",
     "target_not_a_tool": (
         "the target is not a tool's key (tool:<server>/<tool> or tool:<server>/*,"
         " optionally followed by @agent:<name>)"

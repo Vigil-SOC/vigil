@@ -2999,14 +2999,57 @@ def propose_lead_hunt(finding_id: str) -> str:
 def insider_leads() -> str:
     """Which sources and rule names are leads, and the readers and teams of the
     cases they open: the insider list's ``{sources, rule_names, readers, teams}``
-    and the same for the decoy list under ``decoy``. With no source or rule name,
-    that kind is off. A person sets it in the console. ``lead_yield`` is, per
+    and the same for the decoy list under ``decoy``, with its ``steps`` map
+    (``set_decoy_steps`` changes it). With no source or rule name, that kind
+    is off. A person sets the rest in the console. ``lead_yield`` is, per
     kind and entry, how many leads it produced, how their hunts ended and which
     matching findings started nothing, read as the caller: an entry they may not
     see all of is ``not_shown_to_you``."""
     from core.workflows.insider_lead import lead_yield, leads
 
     return jdump({**leads(), "decoy": leads("decoy"), "lead_yield": lead_yield()})
+
+
+@tool("Set the decoy step map")
+@requires("automation.write")
+def set_decoy_steps(steps: dict[str, dict[str, str]]) -> str:
+    """Change the decoy lead list's step map: ``{place: {reader: step}}`` with
+    place ``off_path``, ``path`` or ``jewel``, reader ``agent``, ``account`` or
+    ``host`` and step ``watch``, ``slow`` or ``stop``. A cell left out keeps
+    its saved step. ``slow`` is for an agent only, and is refused for an
+    account or host. The decoy step rule reads it on the next decoy read; the
+    rest of the list is left as saved. Not from inside a Vigil run."""
+    from core.agents.tool_registry import _restricter
+    from core.auth import tool_principal
+    from core.cases.case_readers import ReadersRefused
+    from core.storage.unit_of_work import unit_of_work
+    from core.workflows.insider_lead import LeadRefused, leads, save_lists
+
+    if tool_principal.current_claims() is not None:
+        return jdump(_OUTSIDE_ONLY)
+    row = leads("decoy")
+    if not isinstance(steps, dict) or not all(
+        isinstance(cells, dict) for cells in steps.values()
+    ):
+        return jdump({"error": "steps is {place: {reader: step}}"})
+    merged = {
+        place: {**row["steps"].get(place, {}), **cells}
+        for place, cells in {**row["steps"], **steps}.items()
+    }
+    principal, username = _person()
+    try:
+        with unit_of_work() as session:
+            saved = save_lists(
+                session,
+                _restricter(session),
+                principal or username,
+                {"decoy": {**row, "steps": merged}},
+            )
+    except ReadersRefused as exc:
+        return jdump({"error": exc.message})
+    except LeadRefused as refused:
+        return jdump({"error": refused.detail})
+    return jdump({"steps": saved["decoy"]["steps"]})
 
 
 @tool("Decoy coverage", reads=True)

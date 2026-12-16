@@ -601,6 +601,48 @@ def _suggest(relation: str, where: str, ot: bool = False) -> Dict[str, Any]:
     return {"kind": kind, "place": place, "example": example, "doc": doc}
 
 
+def decoy_on(
+    d: Dict[str, Any],
+    items: Dict[str, Any],
+    zone: Optional[str] = None,
+    selectors: Sequence[str] = (),
+) -> bool:
+    """Whether decoy ``d``'s declared place is in ``zone`` or overlaps any of
+    ``selectors``, against the site's ``items``. A place is a selector, or a
+    zone, crown jewel, role or agent by name: its selectors, and the zone it
+    names (a crown jewel's own zone included). :func:`coverage` and the decoy
+    step rule both place decoys here."""
+    if "place_selector" in d:
+        sels, zones = [d["place_selector"]], set()
+    else:
+        sels, zones = [], set()
+        for kind in PLACE_LISTS:
+            # The last declared item of a name, as a name lookup would keep it.
+            item = next(
+                (
+                    i
+                    for i in reversed(items.get(kind) or [])
+                    if i.get("name") == d["place"]
+                ),
+                None,
+            )
+            if item:
+                sels += item.get("selectors") or []
+                zones |= {d["place"]} if kind == "zones" else set()
+                # A decoy at a crown jewel sits in the jewel's zone.
+                if kind == "crown_jewels" and item.get("zone"):
+                    zones.add(item["zone"])
+    if zone and zone in zones:
+        return True
+    zone_sels = [
+        s
+        for z in items.get("zones") or []
+        if zone and z.get("name") == zone
+        for s in z.get("selectors") or []
+    ]
+    return any(selectors_overlap(a, b) for a in sels for b in [*selectors, *zone_sels])
+
+
 def coverage() -> Dict[str, Any]:
     """Where the declared decoys are, against the declared site, read as the caller.
 
@@ -625,30 +667,7 @@ def coverage() -> Dict[str, Any]:
     reads = _last_reads((d["name"] for d in decoys), tests)
     rules = {r.lower() for r in lead_row["rule_names"]}
     items = site.get("items") or {}
-    by_name = {
-        (kind, i.get("name")): i for kind in PLACE_LISTS for i in items.get(kind) or []
-    }
     roles = items.get("roles") or []
-
-    def place_of(d: Dict[str, Any]) -> Tuple[List[str], set]:
-        """The selectors a decoy's place covers, and the zones it names."""
-        if "place_selector" in d:
-            return [d["place_selector"]], set()
-        name = d["place"]
-        sels: List[str] = []
-        zones: set = set()
-        for kind in PLACE_LISTS:
-            item = by_name.get((kind, name))
-            if item:
-                sels += item.get("selectors") or []
-                zones |= {name} if kind == "zones" else set()
-                # A decoy at a crown jewel sits in the jewel's zone.
-                zones |= (
-                    {item["zone"]}
-                    if kind == "crown_jewels" and item.get("zone")
-                    else set()
-                )
-        return sels, zones
 
     shown: List[Dict[str, Any]] = []
     for d in decoys:
@@ -659,15 +678,12 @@ def coverage() -> Dict[str, Any]:
             if not on_list
             else CONFIRMED if d["name"] in reads else NOT_CONFIRMED
         )
-        sels, zones = place_of(d)
         shown.append(
             {
                 **d,
                 "state": state,
                 "last_read": reads.get(d["name"]),
                 "latest_test": (tests.get(d["name"]) or [None])[0],
-                "_sels": sels,
-                "_zones": zones,
             }
         )
 
@@ -678,13 +694,13 @@ def coverage() -> Dict[str, Any]:
             "unconfirmed": [d["name"] for d in found if d["state"] != CONFIRMED],
         }
 
-    def overlaps(d: Dict[str, Any], selectors: Sequence[str]) -> bool:
-        return any(selectors_overlap(a, b) for a in d["_sels"] for b in selectors)
-
     zone_sels = {z["name"]: z.get("selectors") or [] for z in items.get("zones") or []}
 
+    def overlaps(d: Dict[str, Any], selectors: Sequence[str]) -> bool:
+        return decoy_on(d, items, selectors=selectors)
+
     def in_zone(zone: str) -> Any:
-        return lambda d: zone in d["_zones"] or overlaps(d, zone_sels.get(zone, []))
+        return lambda d: decoy_on(d, items, zone=zone)
 
     def path(relation: str, where: str, hit: Any, ot: bool = False) -> Dict[str, Any]:
         held = on(hit)

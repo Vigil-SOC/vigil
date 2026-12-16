@@ -10,7 +10,7 @@ import { Markdown } from '../../shared/Markdown'
 import { type Workflow, type AgentTemplate, type Skill, prettyHandle, skillUsageText } from '../../data/appData'
 import { useWorkflows, useAgents, useAgentMeta, AgentRowsProvider, useSkills, workflowsOffered, modelSource, type Phase } from './useWorkflowsData'
 import { TITLES } from '../../data/data'
-import { approvalsApi, configApi, workflowApi, type DecoyCoverage, type DecoyPath, type DeclaredDecoy, type InsiderLeads, type InsiderLeadsRead, type LeadList, type LeadOutcome, type LeadYieldRow, type LeadCounts, type DecoyYieldRow, type DecoyTest, agentsApi, findingsApi, casesApi, detectionEngineeringApi, type GeneratedDraft, type HuntDetections as HuntDetectionsRead, type ReplayReport } from '../../services/api'
+import { approvalsApi, configApi, workflowApi, type DecoyCoverage, type DecoyPath, type DeclaredDecoy, type InsiderLeads, type InsiderLeadsRead, type LeadList, type LeadOutcome, type LeadYieldRow, type LeadCounts, type DecoyYieldRow, type DecoyTest, type DecoySteps, type DecoyPlace, type DecoyReader, type DecoyStep, agentsApi, findingsApi, casesApi, detectionEngineeringApi, type GeneratedDraft, type HuntDetections as HuntDetectionsRead, type ReplayReport } from '../../services/api'
 import { HuntDetections } from './HuntDetections'
 import DescribeDialog from './DescribeDialog'
 import WorkflowReaderPane from './WorkflowReaderPane'
@@ -403,6 +403,7 @@ function CountsLine({ c }: { c: LeadCounts }) {
       {plural(c.leads.opened + c.leads.joined, 'lead')} ({c.leads.opened} opened, {c.leads.joined} joined)
       {' · '}{OUTCOME_WORDS.filter(([k]) => c.outcomes[k] > 0).map(([k, w]) => `${c.outcomes[k]} ${w}`).join(', ')}
       {c.changed > 0 && ` · ${c.changed} changed by a person`}
+      {c.steps.proposed > 0 && ` · ${plural(c.steps.proposed, 'step')} proposed, ${c.steps.carried_out} carried out, ${c.steps.undone} undone by a person`}
     </>
   )
 }
@@ -488,6 +489,47 @@ function LeadYield({ rows }: { rows: LeadYieldRow[] }) {
           </li>
         ))}
       </ul>
+    </div>
+  )
+}
+
+const STEP_PLACES: [DecoyPlace, string][] = [['off_path', 'Off path'], ['path', 'On a path'], ['jewel', 'At a crown jewel']]
+const STEP_READERS: [DecoyReader, string][] = [['agent', 'Agent'], ['account', 'Account'], ['host', 'Host']]
+const STEP_WORDS: Record<DecoyStep, string> = { watch: 'Watch', slow: 'Slow (24 hours)', stop: 'Stop' }
+// The server refuses the same cells on save, with this reason.
+const SLOW_ONLY_AGENT = 'Slow is for an agent only: no act slows an account or a host.'
+const slowRefused = (m: DecoySteps) => STEP_PLACES.flatMap(([p, w]) => STEP_READERS.filter(([r]) => r !== 'agent' && m[p][r] === 'slow').map(([, rw]) => `${w}, ${rw.toLowerCase()}`))
+
+/** The decoy step map (#6421): the step proposed on a decoy read's reader, by where the read
+ *  landed and what read it. A repeat read on the same case steps up; read-only without automation.write. */
+function DecoyStepMap({ steps, onChange }: { steps: DecoySteps; onChange?: (m: DecoySteps) => void }) {
+  const refused = slowRefused(steps)
+  return (
+    <div className="flex flex-col gap-1.5" role="group" aria-labelledby="decoy-steps-title">
+      <span id="decoy-steps-title" className={LABEL_CLS}>First step on a decoy read</span>
+      {/* One row per place; its three cells wrap under the place on a narrow screen. */}
+      {STEP_PLACES.map(([p, w]) => (
+        <div key={p} className="grid min-w-0 items-end gap-x-3 gap-y-1 text-[12.5px] [grid-template-columns:repeat(auto-fit,minmax(140px,1fr))]">
+          <span className="min-w-0 self-center break-words text-tx-2">{w}</span>
+          {STEP_READERS.map(([r, rw]) => (
+            <label key={r} className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-[11px] text-tx-3">{rw}</span>
+              {onChange
+                ? (
+                  <select aria-label={`${w}, ${rw.toLowerCase()}`} className={`${INPUT_CLS} min-w-0`} value={steps[p][r]}
+                    onChange={(e) => onChange({ ...steps, [p]: { ...steps[p], [r]: e.target.value as DecoyStep } })}>
+                    {(Object.keys(STEP_WORDS) as DecoyStep[]).map((st) => <option key={st} value={st}>{STEP_WORDS[st]}</option>)}
+                  </select>
+                )
+                : <span className="min-w-0 break-words text-tx">{STEP_WORDS[steps[p][r]]}</span>}
+            </label>
+          ))}
+        </div>
+      ))}
+      {refused.length > 0 && <p role="alert" className="m-0 text-[12px] text-[var(--poor)]">{SLOW_ONLY_AGENT} Change {refused.join('; ')}.</p>}
+      <span className="text-[11px] leading-[1.5] text-tx-3">
+        Stop blocks the agent, disables the account or isolates the host. A later read on the same case proposes the next step up. A noisy reader, or one a person reversed in the last 7 days, stays at watch, and the case says why.
+      </span>
     </div>
   )
 }
@@ -679,12 +721,14 @@ function InsiderLeadsPanel() {
   const [saved, setSaved] = useState<InsiderLeads | null>(null)
   const [yields, setYields] = useState<InsiderLeadsRead['lead_yield'] | null>(null)
   const [draft, setDraft] = useState<Record<LeadKind, LeadDraft>>({ insider: toDraft(EMPTY_LIST), decoy: toDraft(EMPTY_LIST) })
+  const [steps, setSteps] = useState<DecoySteps | null>(null)
   const [loadErr, setLoadErr] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const take = (l: InsiderLeads) => {
     setSaved(l)
     setDraft({ insider: toDraft(l), decoy: toDraft(l.decoy ?? EMPTY_LIST) })
+    setSteps(l.decoy?.steps ?? null)
   }
   const load = () => {
     setLoadErr(null)
@@ -694,7 +738,7 @@ function InsiderLeadsPanel() {
   const save = () => {
     setBusy(true)
     setErr(null)
-    workflowApi.setInsiderLeads({ ...fromDraft(draft.insider), decoy: fromDraft(draft.decoy) })
+    workflowApi.setInsiderLeads({ ...fromDraft(draft.insider), decoy: { ...fromDraft(draft.decoy), ...(steps ? { steps } : {}) } as InsiderLeads['decoy'] })
       .then(load, (e) => setErr(errMsg(e))).finally(() => setBusy(false))
   }
   const text = (list: string[]) => (list.length ? list.join(', ') : 'None')
@@ -755,6 +799,7 @@ function InsiderLeadsPanel() {
             </ul>
           </div>
           {list('decoy')}
+          {steps && <DecoyStepMap steps={steps} onChange={canWrite ? setSteps : undefined} />}
           {yields && <LeadYield rows={yields.decoy} />}
           <DecoyCoveragePanel />
           {!canWrite && <p className="m-0 text-[12.5px] text-tx-3">Changing this needs automation.write.</p>}
@@ -762,7 +807,7 @@ function InsiderLeadsPanel() {
             <>
               {err && <p role="alert" className="m-0 text-[12px] text-[var(--poor)]">{err}</p>}
               <div className="flex justify-end">
-                <button className="btn primary" disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save lead list'}</button>
+                <button className="btn primary" disabled={busy || (steps !== null && slowRefused(steps).length > 0)} onClick={save}>{busy ? 'Saving…' : 'Save lead list'}</button>
               </div>
             </>
           )}

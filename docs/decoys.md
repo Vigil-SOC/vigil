@@ -100,12 +100,48 @@ the same with a person's own token.
   the newest five per decoy; the coverage shows each decoy's latest result to
   decoy readers only.
 
+## The first step on a read
+
+When a decoy read opens its restricted hunt, or a later read joins it, a rule
+with no model call proposes one step per reader on the Case. It is filed under
+the decoy hunt's own run, as that run's proposals are, so the autonomy
+ceiling, a person's holds, the caps and the step score (`proposed_by: rule`)
+decide it.
+
+- **Where the read landed**: the higher of where the finding's Entity Keys
+  land and where the tied decoy is declared. `jewel` is a crown jewel's own
+  selectors, its zone or its `administered_by`; `path` is its `depends_on`;
+  anything else, or no declared site, is `off_path`.
+- **The step**, from the step map on the decoy lead list (Workflows → Threat
+  Hunt → Decoy leads, or `set_decoy_steps` on `/mcp`). Shipped:
+
+  | Place | agent | account | host |
+  |---|---|---|---|
+  | `off_path` | watch | watch | watch |
+  | `path` | slow | watch | watch |
+  | `jewel` | stop | stop | stop |
+
+  Watch proposes nothing. Slow is `slow_agent` with an end time 24 hours out;
+  no act slows an account or host, so `slow` there is refused on save. Stop is
+  `block_agent`, `disable_user` (the account) or `isolate_host` (the source
+  address), with no end time.
+- **A repeat read** that joins the Case proposes the next step above the
+  highest already filed on that reader there (watch, slow, stop; an account or
+  host goes from watch to stop), and never above stop.
+- **Watch instead**, with a line on the Case saying why: the reader is noisy
+  for this decoy; a person undid or rejected an act on it in the last 7 days
+  (a system end-time undo does not count); its act has no connected carrier;
+  the agent has no literal identity; or it is already at stop.
+
+A test read starts no step.
+
 ## Yield for each decoy
 
 Under "What each entry yielded", each decoy lead entry lists the declared
 decoys it reports, with the reads tied to each: leads opened and joined, how
-their hunts ended, outcomes a person later changed, and reads that started no
-hunt with the reason (test reads among them). A decoy is **noisy** when three
+their hunts ended, outcomes a person later changed, the containment steps
+filed on their Cases (proposed, carried out, undone by a person), and reads
+that started no hunt with the reason (test reads among them). A decoy is **noisy** when three
 or more of its leads came from the same subject key and every one was
 disproven. Reads that could not be tied to a decoy count only under the entry,
 as before. A caller who may not read every Case a decoy's leads opened sees
