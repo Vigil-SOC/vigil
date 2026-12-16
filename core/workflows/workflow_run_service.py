@@ -73,13 +73,20 @@ def _clamp_reason(text: str, limit: int = 5_000) -> str:
 
 
 def _unreadable():
-    """A run on a restricted case the caller can't read (#4359). A run's case is
-    ``trigger_context.case_id``; the read rule is the case's own."""
-    from core.auth.permissions import case_read_clause
+    """A run on a case the caller can't read (#4359). A run's case is
+    ``trigger_context.case_id``; the read rule is the case's own. A run whose
+    case was deleted is hidden too, since its readers went with it; only a
+    reader of every case still sees it."""
+    from sqlalchemy import false
 
-    return exists().where(
-        Case.case_id == WorkflowRun.trigger_context["case_id"].astext,
-        ~case_read_clause(),
+    from core.auth.permissions import case_read_clause, current_case_reader
+
+    reader = current_case_reader()
+    if reader.builtin:
+        return false()
+    case_id = WorkflowRun.trigger_context["case_id"].astext
+    return (func.coalesce(case_id, "") != "") & ~exists().where(
+        Case.case_id == case_id, case_read_clause(reader)
     )
 
 
