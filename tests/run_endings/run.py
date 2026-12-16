@@ -3,7 +3,7 @@
     python -m tests.run_endings.run --out run-endings-out
 
 Brings up the stack (stack.py) with the daemon's loop and stale_threshold at their
-floors, then runs five scenarios. Each writes the state it is about, in the stores a
+floors, then runs seven scenarios. Each writes the state it is about, in the stores a
 run leaves rows in (workflow_runs, investigations, the record in agent_events, the
 lease), asks the code under test to act, and polls for what it must have done. No
 model is called and no run is raced: a run's terminal is written, never produced.
@@ -16,6 +16,10 @@ model is called and no run is raced: a run's terminal is written, never produced
 4. unreadable record: no run changes while the agent service cannot be read, however
    far past stale_threshold; its status says so.
 5. no worker: with the workers stopped, an untaken run past stale_threshold waits.
+6. runs with no investigation (a hunt, a shadow adjudicate run) that no worker holds
+   are ended as untaken, and so are they in 4 and 5 once readable or taken again;
+   an investigation's own run is ended once, and a chat is left alone.
+7. wall: a held run past its record's wall budget plus stale_threshold is ended.
 
 After every scenario, and again once all have run, the stores must agree, each run
 holds one terminal, the delivered ending is whole, nothing is marked twice and no run
@@ -120,6 +124,35 @@ def waiting(c: Check, stack: RunEndingStack, inv: str, why: str) -> None:
              f"{inv}: investigations says {row.get('status')} ({why})")
 
 
+# A run with no investigation, ended as ``ended`` asks of an investigation's.
+def run_ended(
+    c: Check, stack: RunEndingStack, rid: str, outcome: str, cause: str | None,
+) -> dict:
+    until(f"{rid} to end", lambda: (stack.look_run(rid)["run"] or {}).get("status") != "running", 240)
+    look = stack.look_run(rid)
+    run, terminal = look["run"] or {}, look["terminal"] or {}
+    c.expect(look["terminals"] == 1, f"{rid}: {look['terminals']} terminals in the record, not 1")
+    c.expect(terminal.get("outcome") == outcome and terminal.get("stop_cause") == cause,
+             f"{rid}: the record ended {terminal.get('outcome')}/{terminal.get('stop_cause')}, "
+             f"not {outcome}/{cause}")
+    c.expect(run.get("status") == STATUS[outcome], f"{rid}: workflow_runs says {run.get('status')}")
+    until(f"{rid} to be delivered", lambda: stack.look_run(rid)["run"]["delivery"] == "done", 150)
+    look = stack.look_run(rid)
+    run = look["run"] or {}
+    c.expect(run.get("delivery") == "done", f"{rid}: delivery is {run.get('delivery')}")
+    c.expect(run.get("reason") == terminal.get("reason"), f"{rid}: row reason {run.get('reason')!r}")
+    c.expect(run.get("finished_at"), f"{rid}: no finished_at")
+    return look
+
+
+def run_waiting(c: Check, stack: RunEndingStack, rid: str, why: str) -> None:
+    look = stack.look_run(rid)
+    run = look["run"] or {}
+    c.expect(look["terminals"] == 0, f"{rid}: ended in the record ({why})")
+    c.expect(run.get("status") == "running" and not run.get("finished_at"),
+             f"{rid}: workflow_runs says {run.get('status')} ({why})")
+
+
 def sealed(stack: RunEndingStack, c: Check, settled: dict) -> None:
     """A terminal in the record with both rows live; a stop and a supervision pass."""
     inv = "RE-SEALED"
@@ -186,6 +219,7 @@ def unreadable(stack: RunEndingStack, c: Check, settled: dict) -> None:
     # An untaken run, older than stale_threshold, with workers running: the unheld
     # rule would end it the moment the record could be read.
     stack.seed(inv, opened=True)
+    rid = stack.seed_run("RE-UNREADABLE-RUN", "compose")
     until("the status to say the record is unreadable",
           lambda: status(stack).get("record_unreadable") is True, 90)
     found = status(stack)
@@ -195,11 +229,13 @@ def unreadable(stack: RunEndingStack, c: Check, settled: dict) -> None:
              f"workers_running={found.get('workers_running')}: the worker should be running")
     time.sleep(STALE // 2)  # many passes
     waiting(c, stack, inv, "the record is unreadable")
+    run_waiting(c, stack, rid, "the record is unreadable")
     stack.compose("up", "-d", "--no-deps", "agent-serve")
     until("the record to read again",
           lambda: status(stack).get("record_unreadable") is False, 120)
     # Readable again and still nobody took it: now it is ended, as untaken.
     settled[inv] = ended(c, stack, inv, "failed", "no_worker")
+    settled[f"run:{rid}"] = run_ended(c, stack, rid, "failed", "no_worker")
 
 
 def no_worker(stack: RunEndingStack, c: Check, settled: dict) -> None:
@@ -211,9 +247,11 @@ def no_worker(stack: RunEndingStack, c: Check, settled: dict) -> None:
     c.expect(status(stack).get("workers_running") == 0,
              f"workers_running={status(stack).get('workers_running')} with the worker stopped")
     stack.seed(inv, opened=True)
+    rid = stack.seed_run("RE-NOWORKER-RUN", "hunt", opened=False, age_s=200)
     end = time.monotonic() + STALE + 30
     while time.monotonic() < end:  # past stale_threshold, checked all the way
         waiting(c, stack, inv, "no worker is running")
+        run_waiting(c, stack, rid, "no worker is running")
         if c.failed:
             return
         time.sleep(15)
@@ -221,9 +259,39 @@ def no_worker(stack: RunEndingStack, c: Check, settled: dict) -> None:
     until("the worker back", lambda: (status(stack).get("workers_running") or 0) >= 1, 120)
     # Workers running for a full bound and still nobody took it: ended, as untaken.
     settled[inv] = ended(c, stack, inv, "failed", "no_worker")
+    settled[f"run:{rid}"] = run_ended(c, stack, rid, "failed", "no_worker")
 
 
-SCENARIOS = (sealed, dropped, restarted, unreadable, no_worker)
+def run_unheld(stack: RunEndingStack, c: Check, settled: dict) -> None:
+    """Runs with only a workflow_runs row, which no worker holds, are ended; an
+    investigation's own run is ended once, and a shadow adjudicate run is reached."""
+    until("a worker running", lambda: (status(stack).get("workers_running") or 0) >= 1, 120)
+    opened = stack.seed_run("RE-RUN-OPENED", "compose")  # a record, no lease
+    unopened = stack.seed_run("RE-RUN-UNOPENED", "root_cause", opened=False, age_s=200)
+    inv = "RE-OWN"
+    stack.seed(inv, opened=False, age_s=200)
+    shadow = stack.seed_run("RE-OWN-shadow", "adjudicate", opened=False, age_s=200, investigation=inv)
+    chat = stack.seed_run("RE-RUN-CHAT", "chat", opened=False, age_s=200)
+    for rid in (opened, unopened, shadow):
+        settled[f"run:{rid}"] = run_ended(c, stack, rid, "failed", "no_worker")
+    settled[inv] = ended(c, stack, inv, "failed", "no_worker")
+    # A conversation has no ending to force.
+    run_waiting(c, stack, chat, "chat is left alone")
+
+
+def run_wall(stack: RunEndingStack, c: Check, settled: dict) -> None:
+    """A held run past its record's wall budget plus stale_threshold is ended; one
+    inside it, and one whose record grants no limit, are not."""
+    over = stack.seed_run("RE-WALL-OVER", "investigate", held=True, age_s=900, max_wall_ms=60_000)
+    inside = stack.seed_run("RE-WALL-INSIDE", "investigate", held=True, age_s=900, max_wall_ms=3_600_000)
+    ungranted = stack.seed_run("RE-WALL-UNGRANTED", "compose", held=True, age_s=900)
+    settled[f"run:{over}"] = run_ended(c, stack, over, "failed", "runtime_backstop")
+    time.sleep(2 * PASS_S)
+    run_waiting(c, stack, inside, "inside its wall budget")
+    run_waiting(c, stack, ungranted, "its record grants no limit")
+
+
+SCENARIOS = (sealed, dropped, restarted, unreadable, no_worker, run_unheld, run_wall)
 
 
 def run_all(stack: RunEndingStack, only: list[str]) -> list[Check]:
@@ -246,7 +314,7 @@ def run_all(stack: RunEndingStack, only: list[str]) -> list[Check]:
     checks.append(c)
     time.sleep(LOST_EVERY_S + 15)
     for inv, then in settled.items():
-        now = stack.look(inv)
+        now = stack.look_run(inv[4:]) if inv.startswith("run:") else stack.look(inv)
         c.expect(now == then, f"{inv}: changed after it ended: {then} -> {now}")
     two = stack.sql(
         "SELECT count(*) FROM (SELECT run_id FROM agent_events WHERE kind = 'terminal' "
