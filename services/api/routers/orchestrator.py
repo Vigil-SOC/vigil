@@ -19,7 +19,7 @@ from sqlalchemy import exists, func, select
 
 from core.auth import tool_principal
 from core.auth.current_user import get_current_user
-from core.auth.permissions import RUN_CONTENT_GATES, permission_gate
+from core.auth.permissions import RUN_CONTENT_GATES, deny_unless, permission_gate
 from core.response.ceiling import stop_ceiling
 from core.routing import Auth, RouterMeta
 from core.storage.call_bodies import BODY_RETENTION_DAYS
@@ -56,6 +56,8 @@ _PLATFORM_WRITE = [permission_gate("platform.write"), *_AREA_READ]
 _RUN_AGENTS = [permission_gate("ai_chat.use"), *_AREA_READ]
 # Stopping one investigation is a decision, like resuming or cancelling a run.
 _KILL = [permission_gate("ai_decisions.approve"), *_AREA_READ]
+# A run started on findings reads them, so naming or scanning findings takes their read.
+_FINDINGS_READ = "findings.read"
 _STOP = [permission_gate("ai_autonomy.stop")]
 
 
@@ -466,11 +468,14 @@ def wake_investigation(
     from core.storage.intake_queue import insert_intake_trigger
     from services.daemon.orchestrator import caseless_run_of
 
+    finding_ids = inv.get("trigger_ids") or []
+    if finding_ids:
+        deny_unless(user.user_id, _FINDINGS_READ)
     case_id = inv.get("case_id")
     payload = {
         "workflow_id": inv["workflow_id"],
         "case_id": case_id,
-        "finding_ids": inv.get("trigger_ids") or [],
+        "finding_ids": finding_ids,
         "hypothesis": orch.workdir.read_file(investigation_id, "hypotheses.txt")
         or None,
         **_person(user, tool_principal.sid_of(http_request)),
@@ -567,6 +572,8 @@ def create_investigation(
     from core.storage.intake_queue import insert_intake_trigger
     from core.workflows.start_case import StartRefused, check_named
 
+    if request.finding_ids:
+        deny_unless(user.user_id, _FINDINGS_READ)
     if request.case_id:
         # A case the caller can't read is not found, as for any other start.
         try:
@@ -620,7 +627,9 @@ class ScanFindingsRequest(BaseModel):
     severities: list = ["critical", "high"]
 
 
-@router.post("/scan-findings", dependencies=_RUN_AGENTS)
+@router.post(
+    "/scan-findings", dependencies=[*_RUN_AGENTS, permission_gate(_FINDINGS_READ)]
+)
 def scan_existing_findings(request: ScanFindingsRequest):
     """Insert detection trigger rows for matching findings not already investigated.
 
