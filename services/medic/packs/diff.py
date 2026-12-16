@@ -2,10 +2,12 @@
 version bump it needs.
 
     python -m services.medic.packs.diff <old_dir> <new_dir>
+    python -m services.medic.packs.diff --next <base_version> <MAJOR|MINOR|PATCH|none>
 
 Prints a markdown report grouped by level; its last line is `minimum bump: LEVEL`
 (MAJOR | MINOR | PATCH | none). Exits 1 when the new pack.yaml version is below that
-bump, 2 when a source can't be read. CI runs it against the last medic-core-v* tag
+bump, 2 when a source can't be read. `--next` prints the version a release of that
+level makes from <base_version> (the 0.x rule below applies). CI runs it against the last medic-core-v* tag
 (or the merge base) and writes the report to the job summary.
 
 Levels: MAJOR when the engine_api MAJOR changes; MINOR for a rule added or removed,
@@ -183,7 +185,23 @@ def report(old: Path, new: Path) -> tuple[str, bool]:
     return "\n".join(lines), ok
 
 
+def next_version(base_version: str, level: str) -> str:
+    """The release version for a bump of `level` from `base_version`."""
+    lv = None if level == "none" else level
+    if lv not in (*LEVELS, None):
+        raise ValueError(f"unknown level {level!r}")
+    lv, _ = required([(lv, "")] if lv else [], base_version)
+    return ".".join(map(str, floor(base_version, lv)))
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) == 3 and argv[0] == "--next":
+        try:
+            print(next_version(argv[1], argv[2]))
+        except ValueError as exc:
+            print(f"pack diff failed: {exc}", file=sys.stderr)
+            return 2
+        return 0
     if len(argv) != 2:
         print(__doc__.split("\n\n")[0], file=sys.stderr)
         return 2

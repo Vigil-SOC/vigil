@@ -3,12 +3,14 @@
 #
 #   scripts/medic/pack_release.sh <out_dir> <base_ref>
 #
-# Run from the repo root; medic-pack-release.yml calls exactly this. <base_ref> is
-# the last medic-core-v* tag, or before the first tag the commit to diff against.
+# Run from the repo root; medic-pack-release.yml calls exactly this, both to build the
+# rolling release PR (after pack_refresh.sh stamps the new version) and to rebuild on
+# its merge before tagging. <base_ref> is the last medic-core-v* tag, or before the
+# first tag the commit to diff against.
 # 1. Builds services/medic/packs/medic-core twice and fails if the bytes differ.
 # 2. Runs pack_check on the built file (the Vigil version is ./VERSION).
 # 3. Runs pack_diff against <base_ref>; it fails when pack.yaml's version is below
-#    the bump the change needs.
+#    the bump the change needs, so run it only once the version is written.
 # Writes to <out_dir>: medic-core.json, medic-core.json.sha256, pack-diff.md and
 # release-notes.md (the Release body: the hash first, then the diff and the commits).
 set -euo pipefail
