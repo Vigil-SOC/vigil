@@ -69,6 +69,7 @@ STOP_CAUSES = (
     "containment",
     "no_worker",
     "runtime_backstop",
+    "parent_ended",
     "unknown",
 )
 STOP_CAUSE_PROPS = {
@@ -82,6 +83,7 @@ STOP_CAUSE_PROPS = {
     "containment": {"own_reason": True},
     "no_worker": {"own_reason": True},
     "runtime_backstop": {"own_reason": True},
+    "parent_ended": {"own_reason": True},
     "unknown": {"own_reason": False},
 }
 

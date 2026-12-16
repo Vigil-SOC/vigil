@@ -36,9 +36,9 @@ export function isCallClass(value: unknown): value is CallClass {
 }
 
 // Why a run stopped, a model call, the hunt's own subjects or a person's or the system's stop, beside the outcome and never instead of it. own_reason: core/supervisory/failures.py reports the cause under its own name rather than as a model error.
-export const STOP_CAUSES = ["rate_limited", "provider_auth_refused", "model_unavailable", "gateway_budget_refused", "output_truncated", "nothing_left_to_hunt", "operator_stop", "containment", "no_worker", "runtime_backstop", "unknown"] as const;
+export const STOP_CAUSES = ["rate_limited", "provider_auth_refused", "model_unavailable", "gateway_budget_refused", "output_truncated", "nothing_left_to_hunt", "operator_stop", "containment", "no_worker", "runtime_backstop", "parent_ended", "unknown"] as const;
 export type StopCause = (typeof STOP_CAUSES)[number];
-export const STOP_CAUSE = { rate_limited: "rate_limited", provider_auth_refused: "provider_auth_refused", model_unavailable: "model_unavailable", gateway_budget_refused: "gateway_budget_refused", output_truncated: "output_truncated", nothing_left_to_hunt: "nothing_left_to_hunt", operator_stop: "operator_stop", containment: "containment", no_worker: "no_worker", runtime_backstop: "runtime_backstop", unknown: "unknown" } as const;
+export const STOP_CAUSE = { rate_limited: "rate_limited", provider_auth_refused: "provider_auth_refused", model_unavailable: "model_unavailable", gateway_budget_refused: "gateway_budget_refused", output_truncated: "output_truncated", nothing_left_to_hunt: "nothing_left_to_hunt", operator_stop: "operator_stop", containment: "containment", no_worker: "no_worker", runtime_backstop: "runtime_backstop", parent_ended: "parent_ended", unknown: "unknown" } as const;
 export const STOP_CAUSE_PROPS: Readonly<Record<StopCause, { readonly own_reason: boolean }>> = {
   rate_limited: { own_reason: true },
   provider_auth_refused: { own_reason: true },
@@ -50,6 +50,7 @@ export const STOP_CAUSE_PROPS: Readonly<Record<StopCause, { readonly own_reason:
   containment: { own_reason: true },
   no_worker: { own_reason: true },
   runtime_backstop: { own_reason: true },
+  parent_ended: { own_reason: true },
   unknown: { own_reason: false },
 };
 export function isStopCause(value: unknown): value is StopCause {

@@ -46,6 +46,7 @@
       "containment": { "own_reason": true },
       "no_worker": { "own_reason": true },
       "runtime_backstop": { "own_reason": true },
+      "parent_ended": { "own_reason": true },
       "unknown": { "own_reason": false }
     }
   },
