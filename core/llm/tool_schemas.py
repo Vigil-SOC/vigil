@@ -62,9 +62,7 @@ SECURITY_DETECTION_TOOLS = [
             " steps gives a run report (per-step verdict rule | loglm | both | "
             "missed | unknown); by_layer with scope or techniques gives the map"
             " by detection layer (compare_to, record_id, history imply it); "
-            "engagement_id gives one red team engagement's result; "
-            "crown_jewel adds a declared crown jewel's administrator paths to "
-            "the by-layer map. Full "
+            "engagement_id gives one red team engagement's result. Full "
             'reference: read_skill("detection-evaluation", '
             'file="references/analyze_coverage.md").'
         ),
