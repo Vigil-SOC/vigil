@@ -39,6 +39,7 @@ def agent_run_stats() -> Dict[str, dict]:
                 func.count(),
             )
             .filter(
+                # status-gate: a phase's status, not a run's
                 WorkflowRunPhase.status.in_(("completed", "failed")),
                 # a rejected step never ran, so it has no start, only its finish
                 func.coalesce(WorkflowRunPhase.started_at, WorkflowRunPhase.finished_at)

@@ -22,24 +22,36 @@ from core.shared_facts import INVESTIGATION_STATUS_PROPS
 from core.storage.models.base import Base
 from core.time import utcnow
 
-# The two senses of "not finished", kept together because they differ by one
-# status and drift apart when they do not share a home. LIVE is the record the
-# Case owns; IN_FLIGHT drops ``paused``, a run that goes nowhere until a person
-# lets it. Neither is the slot rule: only an ``executing`` run holds an agent slot
-# (RUNNING_INVESTIGATION_STATUSES in the orchestrator). A completed run no longer
-# waits in review (#2324).
+# The senses of "live", kept together because they differ by one status and drift
+# apart when they do not share a home; each is read from the declared properties in
+# services/agent/contracts/facts.json. LIVE is the record the Case owns; IN_FLIGHT
+# drops ``paused``, a run that goes nowhere until a person lets it; PARKED is the
+# live statuses that wait on a person (``waiting_approval``, ``paused``); WORKING is
+# the live statuses an agent is on, so neither parked nor waiting; STARTED drops
+# ``assigned``, which has no run yet. Neither is the slot rule: only an ``executing``
+# run holds an agent slot (RUNNING_INVESTIGATION_STATUSES in the orchestrator). A
+# completed run no longer waits in review (#2324).
 LIVE_INVESTIGATION_STATUSES = tuple(
     s for s, p in INVESTIGATION_STATUS_PROPS.items() if p["live"]
 )
-IN_FLIGHT_INVESTIGATION_STATUSES = (
-    "assigned",
-    "executing",
-    "waiting_approval",
+IN_FLIGHT_INVESTIGATION_STATUSES = tuple(
+    s for s in LIVE_INVESTIGATION_STATUSES if s != "paused"
 )
-# A run waiting on a person: for an answer to its checkpoint, or to be let go on.
-PARKED_INVESTIGATION_STATUSES = ("waiting_approval", "paused")
+PARKED_INVESTIGATION_STATUSES = tuple(
+    s for s, p in INVESTIGATION_STATUS_PROPS.items() if p["parked"]
+)
+WORKING_INVESTIGATION_STATUSES = tuple(
+    s for s in LIVE_INVESTIGATION_STATUSES if s not in PARKED_INVESTIGATION_STATUSES
+)
+STARTED_INVESTIGATION_STATUSES = tuple(
+    s for s in LIVE_INVESTIGATION_STATUSES if s != "assigned"
+)
 FINISHED_INVESTIGATION_STATUSES = tuple(
     s for s, p in INVESTIGATION_STATUS_PROPS.items() if not p["live"]
+)
+# An investigation that ended without a conclusion (a finished status that is not completed).
+STOPPED_INVESTIGATION_STATUSES = tuple(
+    s for s in FINISHED_INVESTIGATION_STATUSES if s != "completed"
 )
 # What a case's combined state may take from a run or an investigation.
 LIVE_CASE_STATES = LIVE_INVESTIGATION_STATUSES

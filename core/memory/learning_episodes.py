@@ -60,6 +60,7 @@ from core.storage.models.episodic import (
     EpisodicVerdict,
 )
 from core.storage.unit_of_work import unit_of_work
+from core.workflows.run_status import FINISHED_RUN_STATUSES
 from core.workflows.workflow_run_service import LIST_RUNS_MAX, WorkflowRunService
 
 logger = logging.getLogger(__name__)
@@ -76,7 +77,9 @@ EXPORT_TOOL = "export_learning_episodes"
 EPISODE_KINDS: Tuple[str, ...] = ("hunt", "case")
 _EXPORT_KINDS: Tuple[str, ...] = EPISODE_KINDS + ("emulation",)
 # Cancelled compose runs are not episodes. Failed ones are: the trace still ran.
-_COMPOSE_STATUSES: Tuple[str, ...] = ("completed", "failed")
+_COMPOSE_STATUSES: Tuple[str, ...] = tuple(
+    s for s in FINISHED_RUN_STATUSES if s != "cancelled"
+)
 DEFAULT_LIMIT = 200
 
 # A restricted case's conclusions are offered only to runs on that case (#4358);

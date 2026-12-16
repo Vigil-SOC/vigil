@@ -41,7 +41,7 @@ from core.workflows.handoff_cases import (
     handoff_keys,
     resolve_cases,
 )
-from core.workflows.run_status import LIVE_RUN_STATUSES
+from core.workflows.run_status import LIVE_RUN_STATUSES, STOPPED_RUN_STATUSES
 from core.workflows.workflow_run_service import WorkflowRunService
 
 # The agent layer writes a run's outputs onto its case, restricted or not: the
@@ -241,6 +241,7 @@ def record_phase(
         approval_state=update.approval_state
         or ("pending" if update.status == WAITING else None),
         started_at=now if update.status == "running" else None,
+        # status-gate: a step's status (WorkflowRunPhase), not the run's
         finished_at=now if update.status in ("completed", "failed") else None,
     )
     # A step that is waiting is the only one that says anything about the run as a whole.
@@ -1887,7 +1888,7 @@ def _triggered_by(source_run_id: str, handoff: TerminalHandoff) -> str:
 # enqueues, and finalises it as failed when the queue refuses -- so a row alone does
 # not mean a root-cause run happened, and counting one would retire the terminal's
 # retry for the one outage the retry is there for.
-DEAD_RUN_STATUSES = frozenset({"failed", "cancelled"})
+DEAD_RUN_STATUSES = STOPPED_RUN_STATUSES
 
 
 # Whether the backward run for this handoff was already teed up, keyed by the

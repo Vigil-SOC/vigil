@@ -25,7 +25,7 @@ from core.storage.models import (
     Principal,
     WorkflowRun,
 )
-from core.workflows.run_status import RUN_CASE_STATE
+from core.workflows.run_status import RUN_CASE_STATE, STOPPED_RUN_STATUSES
 
 
 def combined_state(
@@ -204,7 +204,7 @@ def _tier(ref: Mapping) -> int:
     count = ref.get("citation_count")
     if (
         ref.get("outcome") in _SHORT_OUTCOMES
-        or ref.get("status") in ("failed", "cancelled")
+        or ref.get("status") in STOPPED_RUN_STATUSES
         or ref.get("capped") is True
         or count == 0
         or ref.get("grounded") is False

@@ -106,6 +106,9 @@ from core.storage.models import (
     FINISHED_INVESTIGATION_STATUSES,
     IN_FLIGHT_INVESTIGATION_STATUSES,
     LIVE_INVESTIGATION_STATUSES,
+    PARKED_INVESTIGATION_STATUSES,
+    STARTED_INVESTIGATION_STATUSES,
+    WORKING_INVESTIGATION_STATUSES,
     IntakeTrigger,
     Investigation,
 )
@@ -137,7 +140,11 @@ from core.workflows.run_cancel import (
     escalate_overdue,
     force_terminal,
 )
-from core.workflows.run_status import StatusWrite, write_investigation_status
+from core.workflows.run_status import (
+    FINISHED_RUN_STATUSES,
+    StatusWrite,
+    write_investigation_status,
+)
 from core.workflows.workflow_run_service import WorkflowRunService
 from core.workflows.workflows_service import AGENT_RUN_PREFIX, WorkflowsService
 from services.daemon.plan_generator import (
@@ -2689,7 +2696,7 @@ class Orchestrator:
                 # Paused rows too: a resume or the park TTL's terminal reaches
                 # them only here. They are never stale- or cost-checked below.
                 projections: Dict[str, Dict[str, Any]] = {}
-                for status in ("executing", "waiting_approval", "paused"):
+                for status in STARTED_INVESTIGATION_STATUSES:
                     for inv in self._get_investigations_by_status(status):
                         reconciling = inv.get("investigation_id")
                         if reconciling:
@@ -2786,7 +2793,7 @@ class Orchestrator:
 
                 # A parked run nobody will take is unheld too.
                 if reading:
-                    for status in ("waiting_approval", "paused"):
+                    for status in PARKED_INVESTIGATION_STATUSES:
                         for inv_dict in self._get_investigations_by_status(status):
                             inv_id = inv_dict.get("investigation_id")
                             if inv_id:
@@ -3464,7 +3471,7 @@ class Orchestrator:
             return
         run = await asyncio.to_thread(WorkflowRunService().get_run, run_id_for(inv_id))
         status = (run or {}).get("status")
-        if status not in ("completed", "failed", "cancelled"):
+        if status not in FINISHED_RUN_STATUSES:
             return
         reason = run.get("reason") or run.get("error") or ""
         if status == "completed":
@@ -4241,7 +4248,7 @@ class Orchestrator:
         active_cost = sum(
             i.get("cost_usd", 0)
             for i in all_inv
-            if i.get("status") in ("assigned", "executing")
+            if i.get("status") in WORKING_INVESTIGATION_STATUSES
         )
         spent = self._hourly_cost()
         limit = self._hourly_cost_limit()

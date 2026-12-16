@@ -217,7 +217,7 @@ def is_run_status(value: object) -> bool:
     return isinstance(value, str) and value in RUN_STATUSES
 
 
-# The status of an investigations row, declared beside the run statuses so one owner can govern both. live: not finished. to: the statuses a write may move the row to.
+# The status of an investigations row, declared beside the run statuses so one owner can govern both. live: not finished. parked: waiting on a person, for an answer to its checkpoint or to be let go on. to: the statuses a write may move the row to.
 INVESTIGATION_STATUSES = (
     "assigned",
     "executing",
@@ -229,6 +229,7 @@ INVESTIGATION_STATUSES = (
 INVESTIGATION_STATUS_PROPS = {
     "assigned": {
         "live": True,
+        "parked": False,
         "to": (
             "executing",
             "failed",
@@ -236,6 +237,7 @@ INVESTIGATION_STATUS_PROPS = {
     },
     "executing": {
         "live": True,
+        "parked": False,
         "to": (
             "waiting_approval",
             "paused",
@@ -245,6 +247,7 @@ INVESTIGATION_STATUS_PROPS = {
     },
     "waiting_approval": {
         "live": True,
+        "parked": True,
         "to": (
             "executing",
             "paused",
@@ -254,6 +257,7 @@ INVESTIGATION_STATUS_PROPS = {
     },
     "paused": {
         "live": True,
+        "parked": True,
         "to": (
             "executing",
             "waiting_approval",
@@ -263,10 +267,12 @@ INVESTIGATION_STATUS_PROPS = {
     },
     "completed": {
         "live": False,
+        "parked": False,
         "to": (),
     },
     "failed": {
         "live": False,
+        "parked": False,
         "to": (),
     },
 }

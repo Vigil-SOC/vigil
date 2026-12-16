@@ -23,6 +23,7 @@ from core.cases.case_state import (
 from core.storage.database_data_service import get_database_data_service
 from core.storage.unit_of_work import unit_of_work
 from core.workflows import catalog
+from core.workflows.run_status import RUN_CASE_STATE, STOPPED_RUN_STATUSES
 from core.workflows.workflow_run_service import WorkflowRunService
 
 logger = logging.getLogger(__name__)
@@ -63,10 +64,6 @@ RULES = (
 # (core/workflows/run_bridge_router.py): read back so "what next" can be answered.
 NEXT_ACTIVITIES = ("agent_run_handoff", "agent_run_root_cause_not_started")
 MAX_NEXT = 4
-
-# What the case page's stopped card reads: a run row that failed or was cancelled.
-ENDED = ("failed", "cancelled", "canceled")
-LIVE = ("running", "pending")
 
 
 def _line(value: Any, limit: int = LINE_CHARS) -> str:
@@ -150,12 +147,14 @@ def _words(token: Any) -> str:
 def _status(row: dict, view: dict, ref: dict) -> str:
     """running, paused, stopped or ended, as the case page's cards decide it."""
     status = str(row.get("status") or ref.get("status") or "")
-    if status in ENDED:
+    # The case page's stopped card: a run row that ended and did not complete.
+    if status in STOPPED_RUN_STATUSES:
         return "stopped"
+    state = RUN_CASE_STATE.get(status)
     # A hunt that ran out of turns or budget is parked, not finished.
-    if status == "paused" or view.get("status") == "parked":
+    if state == "paused" or view.get("status") == "parked":
         return "paused"
-    if status in LIVE or (not row and ref.get("live")):
+    if state or (not row and ref.get("live")):
         return "running"
     return "ended"
 

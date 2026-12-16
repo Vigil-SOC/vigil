@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { workflowApi } from '../../services/api'
 import { exitCodeIn, failedKindIn } from './runReadFrozen'
-import { isFailureOwner, type FailureOwner } from '../../shared/sharedFacts.generated'
+import { isFailureOwner, RUN_STATUSES, RUN_STATUS_PROPS, type FailureOwner } from '../../shared/sharedFacts.generated'
 
 export function errMsg(e: unknown): string {
   const r = e as { response?: { data?: { detail?: string | { msg?: string }[] | { message?: string } } }; message?: string }
@@ -396,7 +396,7 @@ export interface WfRunDetail extends WfRun {
 }
 
 const RUN_POLL_MS = 5_000
-export const IN_FLIGHT = ['running', 'paused', 'pending']
+export const IN_FLIGHT: readonly string[] = RUN_STATUSES.filter((status) => RUN_STATUS_PROPS[status].live)
 
 /** One run's detail, refreshed while it is in flight. Shared by the start modal and
  *  the history row so one run has one poller. */

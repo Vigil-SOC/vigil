@@ -29,6 +29,7 @@ from core.workflows.enablement import disabled_workflow_ids
 from core.workflows.playbook_resolver import disabled_phase_agents
 from core.workflows.routing import always_on_reason, can_disable, triggers_for
 from core.workflows.run_rating import RATED_STATUS
+from core.workflows.run_status import STOPPED_RUN_STATUSES
 from core.workflows.workflows_service import (
     ROOT_CAUSE_RUN_KIND,
     WorkflowsService,
@@ -95,7 +96,7 @@ def _week_run_stats(now: datetime) -> Dict[str, Dict[str, Any]]:
     stats = {}
     for workflow_id, statuses in by_status.items():
         completed = statuses.get("completed", 0)
-        ended = completed + sum(statuses.get(s, 0) for s in ("failed", "cancelled"))
+        ended = completed + sum(statuses.get(s, 0) for s in STOPPED_RUN_STATUSES)
         stats[workflow_id] = {
             "runs_7d": sum(statuses.values()),
             "rejected_7d": statuses.get("rejected", 0),

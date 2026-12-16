@@ -29,6 +29,7 @@ from core.storage.models import (
     FINISHED_INVESTIGATION_STATUSES,
     LIVE_INVESTIGATION_STATUSES,
     PARKED_INVESTIGATION_STATUSES,
+    WORKING_INVESTIGATION_STATUSES,
     User,
 )
 from core.time import utcnow
@@ -248,7 +249,9 @@ def get_orchestrator_status():
         if orch:
             max_agents = orch.config.max_concurrent_agents
 
-    active = [i for i in investigations if i.get("status") in ("assigned", "executing")]
+    active = [
+        i for i in investigations if i.get("status") in WORKING_INVESTIGATION_STATUSES
+    ]
     completed = [i for i in investigations if i.get("status") == "completed"]
     failed = [i for i in investigations if i.get("status") == "failed"]
 

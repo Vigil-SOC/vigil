@@ -19,8 +19,9 @@ from core.memory.entity_keys import entity_key
 from core.memory.hunt_coverage import RETRY, due_at
 from core.storage.config_service import get_config_service
 from core.storage.models import (
-    IN_FLIGHT_INVESTIGATION_STATUSES,
+    LIVE_INVESTIGATION_STATUSES,
     PARKED_INVESTIGATION_STATUSES,
+    STOPPED_INVESTIGATION_STATUSES,
     Case,
     IntakeTrigger,
     Investigation,
@@ -112,9 +113,9 @@ def record_pass(at: str, offered: int, block: Optional[str]) -> None:
 # and the list cannot disagree.
 
 # A run waiting on a person (paused) is not in flight but is not finished either.
-_LIVE = (*IN_FLIGHT_INVESTIGATION_STATUSES, "paused")
+_LIVE = LIVE_INVESTIGATION_STATUSES
 # Ended without a conclusion: not offered again.
-_ENDED = ("failed", "cancelled")
+_ENDED = STOPPED_INVESTIGATION_STATUSES
 
 
 def daemon_wait(state: Optional[str]) -> Optional[str]:
