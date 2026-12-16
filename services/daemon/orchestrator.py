@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from sqlalchemy import func, select
 
+from core.agents import live_runs
 from core.agents.builtins import ORCHESTRATOR_ACTOR
 from core.agents.lost_reports import deliver_lost_reports
 from core.agents.lost_runs import Cursor, end_lost_start_jobs
@@ -1431,6 +1432,8 @@ class Orchestrator:
         # Where the last look for lost start jobs stopped, and when it ran.
         self._lost_cursor: Optional[Cursor] = None
         self._lost_checked_at = 0.0
+        # Where the pass over runs with no investigation stopped.
+        self._runs_cursor: Optional[live_runs.Cursor] = None
         self._reports_checked_at = 0.0
         # When workers were last seen running, continuously (monotonic): a run is
         # unheld only after workers have run, and not taken it, for a full bound.
@@ -2767,10 +2770,16 @@ class Orchestrator:
                         continue
                     # The run's own record decides, never the row's clocks: a run
                     # nobody holds, then one past its wall limit with the lease renewing.
-                    await self._end_if_unheld(inv_dict, stale_threshold, dry_run)
+                    inv_id = inv_dict["investigation_id"]
+                    await self._end_if_unheld(
+                        run_id_for(inv_id), inv_id, None, stale_threshold, dry_run
+                    )
                     await self._end_past_wall(
-                        inv_dict,
-                        projections.get(inv_dict["investigation_id"]),
+                        run_id_for(inv_id),
+                        inv_id,
+                        None,
+                        projections.get(inv_id),
+                        inv_dict.get("max_runtime_seconds") or self._max_runtime(),
                         stale_threshold,
                         dry_run,
                     )
@@ -2779,10 +2788,18 @@ class Orchestrator:
                 if reading:
                     for status in ("waiting_approval", "paused"):
                         for inv_dict in self._get_investigations_by_status(status):
-                            if inv_dict.get("investigation_id"):
+                            inv_id = inv_dict.get("investigation_id")
+                            if inv_id:
                                 await self._end_if_unheld(
-                                    inv_dict, stale_threshold, dry_run
+                                    run_id_for(inv_id),
+                                    inv_id,
+                                    None,
+                                    stale_threshold,
+                                    dry_run,
                                 )
+
+                    # Runs with only a workflow_runs row, under the same rules.
+                    await self._supervise_runs(stale_threshold, dry_run)
 
             except asyncio.CancelledError:
                 break
@@ -2805,20 +2822,26 @@ class Orchestrator:
     # neither held nor reserved by any of them, its terminal is written as failed
     # (cause no_worker) and its rows follow it. With no worker running nothing is
     # unheld: the run waits. The terminal is refused unless the database clock agrees.
+    # ``inv_id`` is the run's investigation, or None; ``case_id`` is for a run with no
+    # investigation, whose notice cannot find its case through one.
     async def _end_if_unheld(
-        self, inv_dict: Dict, stale_threshold: int, dry_run: bool
-    ) -> None:
+        self,
+        run_id: str,
+        inv_id: Optional[str],
+        case_id: Optional[str],
+        stale_threshold: int,
+        dry_run: bool,
+    ) -> bool:
         since = self._workers_live_since
         if dry_run or since is None or time.monotonic() - since <= stale_threshold:
-            return
-        inv_id = inv_dict["investigation_id"]
+            return False
         reason = (
             f"No worker took this run within {stale_threshold}s, "
             "though workers were running"
         )
         written = await asyncio.to_thread(
             force_terminal,
-            run_id_for(inv_id),
+            run_id,
             reason,
             None,
             NO_WORKER,
@@ -2826,81 +2849,150 @@ class Orchestrator:
             float(stale_threshold),
         )
         if not written:
-            return
+            return False
         logger.warning(
-            "supervisor.unheld inv_id=%s stale_threshold=%s", inv_id, stale_threshold
+            "supervisor.unheld run_id=%s stale_threshold=%s", run_id, stale_threshold
         )
+        label = inv_id or run_id
         await self._note_stuck(
             inv_id,
-            f"No worker took: {inv_id}",
-            f"Investigation {inv_id} was not taken by any worker and has been ended.",
+            case_id,
+            f"No worker took: {label}",
+            f"{self._named(run_id, inv_id)} was not taken by any worker and has been ended.",
         )
+        return True
 
     # A run past the wall limit its worker holds, plus stale_threshold, with its
     # lease still renewing: the worker's own refusal never came. The figure is the
     # record's (wall_used_ms: from its run event, waits on a person excused), and
-    # the limit is the larger of the row's and a grant's. A run awaiting a person, an
-    # unledgered run and an unreadable record have no figure to act on. Ended through
+    # the limit is the larger of ``base_limit_s`` (the row's) and a grant's; a run
+    # with no investigation has no row, so its grant is the limit, and with none it is
+    # skipped. A run awaiting a person, an unledgered run and an unreadable record
+    # have no figure to act on. Ended through
     # the record (failed, cause runtime_backstop), never by marking the row first:
     # the row follows the terminal, and a run that settled itself first keeps its ending.
     async def _end_past_wall(
         self,
-        inv_dict: Dict,
+        run_id: str,
+        inv_id: Optional[str],
+        case_id: Optional[str],
         projection: Optional[Dict[str, Any]],
+        base_limit_s: Optional[float],
         stale_threshold: int,
         dry_run: bool,
-    ) -> None:
+    ) -> bool:
         if dry_run or not projection or projection.get("status") == "terminal":
-            return
+            return False
         used_ms = projection.get("wall_used_ms")
         if used_ms is None or projection.get("open_checkpoint"):
-            return
+            return False
         if _parked_on_a_person(projection):
-            return
-        inv_id = inv_dict["investigation_id"]
-        limit_s = inv_dict.get("max_runtime_seconds") or self._max_runtime()
+            return False
         granted_ms = (projection.get("budgets") or {}).get("max_wall_ms") or 0
-        limit_s = max(limit_s, granted_ms / 1000)
+        limit_s = max(base_limit_s or 0, granted_ms / 1000)
+        if not limit_s:
+            return False
         used_s = used_ms / 1000
         if used_s <= limit_s + stale_threshold:
-            return
+            return False
         reason = (
             f"Runtime backstop: ran {used_s:.0f}s against a {limit_s:.0f}s limit "
             f"and the worker did not stop it"
         )
         written = await asyncio.to_thread(
             force_terminal,
-            run_id_for(inv_id),
+            run_id,
             reason,
             None,
             RUNTIME_BACKSTOP,
             "failed",
         )
         if not written:
-            return
+            return False
         logger.warning(
-            "supervisor.runtime_backstop inv_id=%s used_s=%.0f limit_s=%.0f "
+            "supervisor.runtime_backstop run_id=%s used_s=%.0f limit_s=%.0f "
             "stale_threshold=%s",
-            inv_id,
+            run_id,
             used_s,
             limit_s,
             stale_threshold,
         )
+        label = inv_id or run_id
         await self._note_stuck(
             inv_id,
-            f"Agent stuck: {inv_id}",
-            f"Investigation {inv_id} ran {used_s:.0f}s, past its {limit_s:.0f}s "
+            case_id,
+            f"Agent stuck: {label}",
+            f"{self._named(run_id, inv_id)} ran {used_s:.0f}s, past its {limit_s:.0f}s "
             "runtime limit, and has been ended.",
+        )
+        return True
+
+    # The run named in a notice: an investigation by its id, any other run by its own.
+    @staticmethod
+    def _named(run_id: str, inv_id: Optional[str]) -> str:
+        return f"Investigation {inv_id}" if inv_id else f"Run {run_id}"
+
+    # Live runs with no investigation of their own (a hunt, root-cause, compose or
+    # adjudicate run, a shadow one too), ended under the investigations' rules. A
+    # keyset cursor walks them across passes. Never with the record unreadable.
+    async def _supervise_runs(self, stale_threshold: int, dry_run: bool) -> None:
+        if dry_run or _projections._read_failing is not False:
+            return
+        try:
+            for _ in range(live_runs.MAX_PAGES):
+                page, end, full = await asyncio.to_thread(
+                    live_runs.candidates, self._runs_cursor
+                )
+                self._runs_cursor = end
+                for run in page:
+                    # A read that failed mid-pass makes the rest evidence of nothing.
+                    if _projections._read_failing is not False:
+                        return
+                    try:
+                        await self._supervise_run(run, stale_threshold, dry_run)
+                    except Exception:  # noqa: BLE001 - one run must not stop the rest
+                        logger.exception("supervising run %s failed", run.run_id)
+                if not full:
+                    self._runs_cursor = None  # the end: the next pass starts over
+                    return
+        except Exception:  # noqa: BLE001 - must not skip the checks after it
+            logger.exception("supervising runs failed")
+
+    async def _supervise_run(
+        self, run: "live_runs.LiveRun", stale_threshold: int, dry_run: bool
+    ) -> None:
+        if await self._end_if_unheld(
+            run.run_id, None, run.case_id, stale_threshold, dry_run
+        ):
+            return
+        # Only a grant in the record limits a run with no investigation.
+        projection = await read_projection(run.run_id)
+        await self._end_past_wall(
+            run.run_id,
+            None,
+            run.case_id,
+            projection,
+            None,
+            stale_threshold,
+            dry_run,
         )
 
     # What an ending the supervisor itself wrote counts and tells: only for a
     # terminal that landed, never for a refused write or a run already ended.
-    async def _note_stuck(self, inv_id: str, title: str, body: str) -> None:
+    async def _note_stuck(
+        self, inv_id: Optional[str], case_id: Optional[str], title: str, body: str
+    ) -> None:
         self.stats["stuck_agents_killed"] += 1
         if _stuck_agents is not None:
             _stuck_agents.add(1)
         await self._send_notification(
-            inv_id, "agent_stuck", title, body, "ai_decisions.approve", priority="high"
+            inv_id,
+            "agent_stuck",
+            title,
+            body,
+            "ai_decisions.approve",
+            priority="high",
+            case_id=case_id,
         )
         await self._send_chat_for_notification(inv_id, title, body)
 
@@ -3852,26 +3944,31 @@ class Orchestrator:
 
     async def _send_notification(
         self,
-        inv_id: str,
+        inv_id: Optional[str],
         notification_type: str,
         title: str,
         message: str,
         permission: str,
         priority: str = "normal",
+        case_id: Optional[str] = None,
     ):
-        """Notify the holders of ``permission`` about the investigation."""
+        """Notify the holders of ``permission`` about the investigation, or, with no
+        ``inv_id``, about a run of ``case_id``."""
 
         def write() -> None:
             from core.storage.models import Investigation
 
-            with get_db_manager().session_scope() as session:
-                inv = (
-                    session.query(Investigation)
-                    .filter_by(investigation_id=inv_id)
-                    .first()
-                )
-                case_id = inv.case_id if inv else None
-            metadata = {"investigation_id": inv_id}
+            nonlocal case_id
+            metadata: Dict[str, Any] = {}
+            if inv_id:
+                metadata["investigation_id"] = inv_id
+                with get_db_manager().session_scope() as session:
+                    inv = (
+                        session.query(Investigation)
+                        .filter_by(investigation_id=inv_id)
+                        .first()
+                    )
+                    case_id = inv.case_id if inv else None
             if case_id:
                 metadata["case_id"] = case_id
             _notify_holders(

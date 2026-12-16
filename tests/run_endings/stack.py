@@ -68,7 +68,7 @@ class RunEndingStack(Stack):
             "INSERT INTO workflow_runs (run_id, workflow_id, workflow_source, "
             "workflow_name, status, triggered_by, trigger_context, started_at) "
             f"VALUES ('{rid}', 'agent-run-{KIND}', 'agent', 'run-endings', 'running', "
-            f"'run-endings', '{{\"run_kind\": \"{KIND}\"}}', {ago})",
+            f"'run-endings', '{{\"run_kind\": \"{KIND}\", \"investigation_id\": \"{inv}\"}}', {ago})",
             "INSERT INTO investigations (investigation_id, workflow_id, trigger_type, "
             "trigger_ids, status, workdir, current_step, total_steps, iteration_count, "
             "max_iterations, input_tokens, output_tokens, cost_usd, max_cost_usd, "
@@ -87,6 +87,43 @@ class RunEndingStack(Stack):
             statements.append(
                 "INSERT INTO agent_run_leases (run_id, run_kind, owner, claim_until) "
                 f"VALUES ('{rid}', '{KIND}', 'run-endings-seed', now() + interval '1 hour')"
+            )
+        self.sql("; ".join(statements))
+        return rid
+
+    def seed_run(
+        self, name: str, kind: str = KIND, held: bool = False, opened: bool = True,
+        age_s: int = 900, investigation: str | None = None,
+        max_wall_ms: int | None = None,
+    ) -> str:
+        """One live run with a ``workflow_runs`` row and no investigation of its own:
+        a hunt, say. ``investigation`` is the one it carries in its context, as a
+        shadow run carries its investigation's; ``max_wall_ms`` is the wall budget its
+        record grants. Returns its run id (``run_id_for(name)``)."""
+        rid = run_id_for(name)
+        ago = f"timezone('utc', now()) - interval '{age_s} seconds'"
+        context = {"run_kind": kind}
+        if investigation:
+            context["investigation_id"] = investigation
+        payload = {"run_kind": kind}
+        if max_wall_ms:
+            payload["budgets"] = {"max_wall_ms": max_wall_ms}
+        statements = [
+            "INSERT INTO workflow_runs (run_id, workflow_id, workflow_source, "
+            "workflow_name, status, triggered_by, trigger_context, started_at) "
+            f"VALUES ('{rid}', 'agent-run-{kind}', 'agent', 'run-endings', 'running', "
+            f"'run-endings', '{json.dumps(context)}', {ago})",
+        ]
+        if opened:
+            statements.append(
+                "INSERT INTO agent_events (run_id, seq, ts, run_kind, kind, payload, "
+                f"schema_version) VALUES ('{rid}', 0, now() - interval '{age_s} seconds', "
+                f"'{kind}', 'run', '{json.dumps(payload)}', 1)"
+            )
+        if held:
+            statements.append(
+                "INSERT INTO agent_run_leases (run_id, run_kind, owner, claim_until) "
+                f"VALUES ('{rid}', '{kind}', 'run-endings-seed', now() + interval '1 hour')"
             )
         self.sql("; ".join(statements))
         return rid
@@ -111,7 +148,10 @@ class RunEndingStack(Stack):
 
     def look(self, inv: str) -> dict:
         """The run as each store holds it, in one read."""
-        rid = run_id_for(inv)
+        return self.look_run(run_id_for(inv), inv)
+
+    def look_run(self, rid: str, inv: str | None = None) -> dict:
+        """The same for a run by its id; ``inv`` is the investigation it belongs to."""
         out = self.sql(
             "SELECT row_to_json(t) FROM ("
             f"SELECT (SELECT count(*) FROM agent_events WHERE run_id = '{rid}' "
