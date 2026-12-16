@@ -250,6 +250,93 @@ def _data():
     return get_database_data_service()
 
 
+# An ID Vigil issued (#6340) is not_found only once the store answered it has none;
+# a store not reached is unavailable, never an empty answer. Demo mode answers.
+STORE_DOWN = "Vigil's database could not be reached"
+
+
+# The data service, or unavailable when it is not reading its database.
+def _reached() -> Any:
+    data = _data()
+    if not data.is_demo_mode() and not data.is_using_database():
+        raise MCPFailure("unavailable", STORE_DOWN)
+    return data
+
+
+# A lost database connection as the unavailable it is; None for anything else,
+# a statement cancelled at its deadline included.
+def unreached(exc: BaseException) -> Optional[MCPFailure]:
+    from psycopg2.errors import QueryCanceled
+
+    from core.storage.service import _is_connection_error
+
+    if not isinstance(exc, Exception) or not _is_connection_error(exc):
+        return None
+    if isinstance(getattr(exc, "orig", None), QueryCanceled):
+        return None
+    return MCPFailure("unavailable", f"{STORE_DOWN} ({type(exc).__name__})")
+
+
+# "no such case: X", naming this run's own where it has one; never a list of others.
+def no_such(thing: str, ident: Any, own: Optional[str] = None) -> MCPFailure:
+    hint = f"; this run's {thing} is {own}" if own and own != ident else ""
+    return MCPFailure("not_found", f"no such {thing}: {ident}{hint}")
+
+
+# The case the calling run was started on, for a not_found's hint.
+def _own_case() -> Optional[str]:
+    from core.memory.recall import _run_case
+
+    return _run_case(current_claims())
+
+
+def no_such_case(case_id: Any) -> MCPFailure:
+    return no_such("case", case_id, _own_case())
+
+
+def _own_run() -> Optional[str]:
+    claims = current_claims()
+    return claims.run_id if claims else None
+
+
+# The not_found (or unavailable) for a run the store does not hold; None when it does.
+def _absent_run(run_id: str) -> Optional[MCPFailure]:
+    from core.workflows.workflow_run_service import WorkflowRunService
+
+    if WorkflowRunService().get_run(run_id) is not None:
+        return None
+    return missing("run", run_id, _own_run())
+
+
+# Whether the store answers the caller has no such case (absent or withheld), for a
+# read or write that answers None for a failure too. Raises when it can't say.
+def _no_case(case_id: str) -> bool:
+    from core.cases.case_access import READ, case_access
+
+    data = _reached()
+    if not data.is_using_database():
+        return data.get_case(case_id) is None
+    return case_access(case_id) != READ
+
+
+# Why a case read answered None: not_found when the store says the caller has no
+# such case, else unavailable (the read itself failed).
+def case_gone(case_id: str) -> MCPFailure:
+    if _no_case(case_id):
+        return no_such_case(case_id)
+    return MCPFailure("unavailable", f"case {case_id} could not be read")
+
+
+# no_such for a read that answers None for a failed read too (approvals, runs):
+# not_found only if the database answers now, else unavailable.
+def missing(thing: str, ident: Any, own: Optional[str] = None) -> MCPFailure:
+    from core.storage.connection import get_db_manager
+
+    if not get_db_manager().health_check():
+        return MCPFailure("unavailable", STORE_DOWN)
+    return no_such(thing, ident, own)
+
+
 def _approvals():
     from core.response.approval_service import ApprovalService
 
@@ -408,9 +495,9 @@ def _attach_noise(shaped: Args, finding_id: str) -> None:
 
 
 def get_finding(*, finding_id: str, records_offset: Any = 0) -> Any:
-    finding = _data().get_finding(finding_id)
+    finding = _reached().get_finding(finding_id)
     if not isinstance(finding, dict):
-        return finding
+        raise no_such("finding", finding_id)
     try:
         records_offset = max(int(records_offset or 0), 0)
     except (TypeError, ValueError):
@@ -545,7 +632,7 @@ def dismiss_finding(
     with service_session() as session:
         finding = session.get(Finding, finding_id)
         if finding is None:
-            return {"error": f"Finding {finding_id} not found"}
+            raise no_such("finding", finding_id)
         finding.noise_marked_at = utcnow()
         finding.noise_marked_by = actor()
         finding.noise_marked_by_kind = ClosedByKind.AGENT.value
@@ -624,8 +711,11 @@ def list_cases(
 
 
 def get_case(*, case_id: str) -> Any:
-    case = _data().get_case(case_id)
-    return _with_owner_state([dict(case)])[0] if case else case
+    case = _reached().get_case(case_id)
+    if case:
+        return _with_owner_state([dict(case)])[0]
+    # get_case answers None for a read that failed too. Absent and withheld are one answer.
+    raise case_gone(case_id)
 
 
 def _with_owner_state(cases: list) -> list:
@@ -863,10 +953,10 @@ def update_case(
         _check_status(status)
     from core.time import utcnow
 
-    data = _data()
+    data = _reached()
     case = data.get_case(case_id)
     if not case:
-        return {"error": f"Case {case_id} not found"}
+        raise case_gone(case_id)
     change = status_change(case.get("status"), status)
     # Before anything is written, so a held close leaves the case as it was.
     if change is StatusChange.CLOSE and (
@@ -1006,7 +1096,7 @@ def _change_readers(case_id: str, change: Callable[[Any, Any, Any], Any]) -> Arg
         with service_session() as session:
             case = session.get(Case, case_id, with_for_update=True)
             if case is None or not may_read_case(case):
-                return {"error": f"Case {case_id} not found"}
+                raise no_such_case(case_id)
             readers = change(session, case, _restricter(session))
             teams = list(case.reader_team_ids or [])
     except ReadersRefused as exc:
@@ -1102,7 +1192,7 @@ async def _read_case_shell(args: Args) -> Args:
     if view is None:
         # An id that exists is always honoured; a wrong one names the run's case.
         hint = f"; this run's case is {own_case}" if own_case else ""
-        raise MCPFailure("invalid_args", f"case {case_id} not found{hint}")
+        raise MCPFailure("not_found", f"no such case: {case_id}{hint}")
     transport = httpx.AsyncHTTPTransport(uds=socket) if socket else None
     token = shell_token()
     try:
@@ -1182,6 +1272,8 @@ def add_finding_to_case(*, case_id: str, finding_id: str) -> Args:
     data = _data()
     linked = case_journal_service.link_finding(data, case_id, finding_id)
     if linked is None:
+        if _no_case(case_id):
+            raise no_such_case(case_id)
         return {"error": f"Failed to add {finding_id} to {case_id}"}
     if _run_capped():
         _raise_to_finding(data, case_id, finding_id)
@@ -1214,6 +1306,8 @@ def add_resolution_step(
         result=result,
     )
     if step is None:
+        if _no_case(case_id):
+            raise no_such_case(case_id)
         return {"error": f"Failed to add resolution step to {case_id}"}
     return {
         "success": True,
@@ -1339,10 +1433,11 @@ async def replay_hunt(
     # agent-serve answers any run id, so a run on a case the caller can't read
     # (#4359) is refused here, worded as one with nothing to replay.
     if await asyncio.to_thread(run_unreadable, str(run_id)):
-        report = None
-    else:
-        report = await read_replay(str(run_id), decision_id or None)
+        raise no_such("run", run_id, _own_run())
+    report = await read_replay(str(run_id), decision_id or None)
     if report is None:
+        if (absent := await asyncio.to_thread(_absent_run, str(run_id))) is not None:
+            raise absent
         return {"error": f"Nothing to replay for run {run_id}"}
     return _replay_summary(report, first, last)
 
@@ -1509,7 +1604,10 @@ async def get_approval_action(*, action_id: str) -> Args:
 
     action = await asyncio.to_thread(_approvals().get_action, action_id)
     action = await containment.on_read(action, await containment.live_registry())
-    return _decided(screen_action(action), "read")
+    # One on a case the caller can't read screens to None: not found, as a missing one.
+    if (screened := screen_action(action)) is None:
+        raise await asyncio.to_thread(missing, "approval action", action_id)
+    return asdict(screened)
 
 
 # Chat and MCP do not approve. The row stays as it is; a person confirms it
@@ -1523,7 +1621,7 @@ def approve_action(*, action_id: str) -> Args:
     action = _approvals().get_action(action_id)
     # One on a case the caller can't read is not found, as on the route (#4359).
     if action is None or not may_decide(action):
-        return {"error": f"Action {action_id} was not found"}
+        raise missing("approval action", action_id)
     return {
         "action_id": action.action_id,
         "status": action.status,
@@ -1544,7 +1642,7 @@ async def reject_action(*, action_id: str, reason: str) -> Args:
     if claims is not None and not claims.username:
         action = _approvals().get_action(action_id)
         if action is None:
-            return {"error": f"Action {action_id} was not found"}
+            raise missing("approval action", action_id)
         origin = action.workflow_run_id or (action.parameters or {}).get("run_id")
         if not origin or origin != claims.run_id:
             return {"error": f"Action {action_id} was not raised by this run"}
@@ -1553,7 +1651,7 @@ async def reject_action(*, action_id: str, reason: str) -> Args:
             _approvals(), action_id, reason, actor(), acting_principal()
         )
     except ActionNotFound:
-        decided = None
+        raise missing("approval action", action_id) from None
     except AlreadyDecided as e:
         return {"error": str(e)}
     return _decided(decided and decided[0], "rejected")
@@ -1637,6 +1735,24 @@ async def execute_backend_tool(
     *,
     deadline: Optional[float] = None,
 ) -> Tuple[Any, bool]:
+    try:
+        return await _execute_backend_tool(
+            tool_name, tool_input, registry, deadline=deadline
+        )
+    # A tool that lost Vigil's database is unavailable, not a broken handler.
+    except Exception as exc:
+        if (failure := unreached(exc)) is not None:
+            raise failure from exc
+        raise
+
+
+async def _execute_backend_tool(
+    tool_name: str,
+    tool_input: Optional[Args],
+    registry: Optional["MCPRegistry"],
+    *,
+    deadline: Optional[float],
+) -> Tuple[Any, bool]:
     args = dict(tool_input or {})
     # permission_refusal reads the permissions-module binding. A caller bound to
     # nothing is refused.
@@ -1691,6 +1807,13 @@ async def execute_backend_tool(
     # database, hence off the event loop.
     if tool_name == READ_SKILL_TOOL:
         visible = await asyncio.to_thread(agent_skills)
-        return read_skill(args.get("name"), args.get("file"), skills=visible), True
+        name = args.get("name")
+        # A held skill reads as absent, so it answers exactly as a missing one. The
+        # holds are read from the database, so a database that is down holds them all.
+        if isinstance(name, str) and name and all(s.name != name for s in visible):
+            if _data().is_demo_mode():
+                raise no_such("skill", name)
+            raise await asyncio.to_thread(missing, "skill", name)
+        return read_skill(name, args.get("file"), skills=visible), True
 
     return None, False

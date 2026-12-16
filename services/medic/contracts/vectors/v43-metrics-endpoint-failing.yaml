@@ -1,0 +1,170 @@
+id: v43-metrics-endpoint-failing
+title: An endpoint with three failed reads in a row opens metrics-endpoint-failing for that endpoint only; a successful read
+  clears it
+covers:
+- §2 latest
+- §3 groups
+- §4 keep_firing_for
+start: '2026-10-07T10:00:00Z'
+end: +40m
+rules:
+- ref: ingest-metrics-endpoint-failing.yaml
+sensors:
+- id: http.integration-health
+  covers:
+  - integration_health
+  interval: 60s
+  service: backend
+  states:
+  - - +0s
+    - ok
+types:
+  integration_health:
+    metrics_endpoint.consecutive_failures: gauge
+series:
+- signal: integration_health
+  key: metrics_endpoint.consecutive_failures
+  labels: &id001
+    endpoint: metrics-endpoint-a
+  steps:
+  - - +0m
+    - 0
+  - - +1m
+    - 0
+  - - +2m
+    - 0
+  - - +3m
+    - 0
+  - - +4m
+    - 0
+  - - +5m
+    - 0
+  - - +6m
+    - 0
+  - - +7m
+    - 0
+  - - +8m
+    - 0
+  - - +9m
+    - 0
+  - - +10m
+    - 1
+  - - +11m
+    - 2
+  - - +12m
+    - 3
+  - - +13m
+    - 4
+  - - +14m
+    - 5
+  - - +15m
+    - 6
+  - - +16m
+    - 7
+  - - +17m
+    - 8
+  - - +18m
+    - 9
+  - - +19m
+    - 10
+  - - +20m
+    - 11
+  - - +21m
+    - 12
+  - - +22m
+    - 13
+  - - +23m
+    - 14
+  - - +24m
+    - 15
+  - - +25m
+    - 16
+  - - +26m
+    - 17
+  - - +27m
+    - 18
+  - - +28m
+    - 19
+  - - +29m
+    - 20
+  - - +30m
+    - 0
+  - - +31m
+    - 0
+  - - +32m
+    - 0
+  - - +33m
+    - 0
+  - - +34m
+    - 0
+  - - +35m
+    - 0
+  - - +36m
+    - 0
+  - - +37m
+    - 0
+  - - +38m
+    - 0
+  - - +39m
+    - 0
+  - - +40m
+    - 0
+- signal: integration_health
+  key: metrics_endpoint.consecutive_failures
+  labels: &id002
+    endpoint: metrics-endpoint-b
+  steps:
+  - - +0s
+    - 0
+  - - +20m
+    - null
+expect:
+- at: +11m
+  rule: ingest.metrics-endpoint-failing
+  eval: false
+  state: inactive
+  group: *id001
+  note: 2 failures
+- at: +12m
+  rule: ingest.metrics-endpoint-failing
+  eval: true
+  state: pending
+  group: *id001
+- at: +14m
+  rule: ingest.metrics-endpoint-failing
+  eval: true
+  state: firing
+  group: *id001
+  incident: A
+- at: +14m
+  rule: ingest.metrics-endpoint-failing
+  eval: false
+  state: inactive
+  group: *id002
+- at: +25m
+  rule: ingest.metrics-endpoint-failing
+  eval: false
+  state: inactive
+  group: *id002
+  note: 'switched off: absent'
+- at: +30m
+  rule: ingest.metrics-endpoint-failing
+  eval: false
+  state: resolving
+  group: *id001
+  incident: A
+- at: +35m
+  rule: ingest.metrics-endpoint-failing
+  eval: false
+  state: inactive
+  group: *id001
+incidents:
+  A:
+    rule: ingest.metrics-endpoint-failing
+    active_since: +12m
+    opened_at: +14m
+    resolving_since: +30m
+    resolved_at: +35m
+    reason: cleared
+    group: *id001
+    routed_at: +14m

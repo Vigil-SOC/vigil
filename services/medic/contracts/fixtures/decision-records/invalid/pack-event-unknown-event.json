@@ -1,5 +1,5 @@
 {
-  "$comment": "Refused: an event outside the four lifecycle events.",
+  "$comment": "Refused: an event outside the five lifecycle events.",
   "v": 1,
   "at": "2026-12-10T16:05:00Z",
   "type": "pack_event",

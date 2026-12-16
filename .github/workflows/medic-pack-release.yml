@@ -3,9 +3,11 @@ name: Medic pack release
 # Bumping services/medic/packs/medic-core's pack.yaml version on main is the
 # release (medic-core is not a release-please component). When that version has no
 # medic-core-v<version> tag yet, this builds the pack, tags it, publishes a Release
-# carrying the file and its SHA-256, and opens a PR committing the file to
-# services/medic/packs/bundled/. Nothing is signed: Medic checks an imported pack by
-# its SHA-256. It never pushes to main; the PR goes through medic-bundled-check.yml.
+# carrying the file and its SHA-256, and commits the file to services/medic/packs/bundled/
+# through one rolling PR on medic-pack/bundle: each release force-pushes that branch and
+# retitles the open PR, or opens one when none is open. Nothing is signed: Medic checks an
+# imported pack by its SHA-256. It never pushes to main; the PR goes through
+# medic-bundled-check.yml.
 # Only the canonical repo: forks lack the release-please App vars/secrets.
 #
 # The tag is medic-core-vX.Y.Z; release.yml's image build listens for
@@ -109,9 +111,11 @@ jobs:
           app-id: ${{ vars.RELEASE_PLEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_PLEASE_PRIVATE_KEY }}
 
-      # A branch and a PR, never a push to main. The file is the Release asset,
-      # byte for byte; medic-bundled-check.yml compares it to the Release's hash.
-      - name: Open the bundled-file PR
+      # A branch and a PR, never a push to main. One rolling bot branch: each release
+      # force-pushes it from main and retitles the open PR, so a skipped release leaves
+      # no stale PR behind. The file is the Release asset, byte for byte;
+      # medic-bundled-check.yml compares it to the Release's hash.
+      - name: Open or update the bundled-file PR
         if: steps.version.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -120,16 +124,21 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          branch=medic-pack/$TAG
+          branch=medic-pack/bundle
           dest=services/medic/packs/bundled/medic-core.json
           sum=$(cut -d' ' -f1 "$RUNNER_TEMP/pack/medic-core.json.sha256")
-          git switch -c "$branch"
+          title="chore(medic): bundle medic-core $VERSION"
+          body="Commits the \`$TAG\` Release's \`medic-core.json\` (SHA-256 \`$sum\`) as the pack Medic ships in its image. Only that file changes; \`medic-bundled-check\` compares its hash to the Release's."
+          git switch -C "$branch"
           mkdir -p "$(dirname "$dest")"
           cp "$RUNNER_TEMP/pack/medic-core.json" "$dest"
           git add -- "$dest"
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -m "chore(medic): bundle medic-core $VERSION"
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "$branch"
-          gh pr create --repo "$REPO" --base main --head "$branch" \
-            --title "chore(medic): bundle medic-core $VERSION" \
-            --body "Commits the \`$TAG\` Release's \`medic-core.json\` (SHA-256 \`$sum\`) as the pack Medic ships in its image. Only that file changes; \`medic-bundled-check\` compares its hash to the Release's."
+            commit -m "$title"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "$branch"
+          n=$(gh pr list --repo "$REPO" --head "$branch" --state open --json number --jq '.[0].number')
+          if [ -n "$n" ]; then
+            gh pr edit "$n" --repo "$REPO" --title "$title" --body "$body"
+          else
+            gh pr create --repo "$REPO" --base main --head "$branch" --title "$title" --body "$body"
+          fi

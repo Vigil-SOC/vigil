@@ -14,6 +14,7 @@ from pydantic import Field
 from core.agents import tool_registry
 from core.agents.custom_agent_service import CustomAgentService, StaleEdit
 from core.agents.custom_agent_service import start_try as start_try_run
+from core.agents.mcp_tools import MCPFailure
 from core.audit import reads, trail
 from core.auth.permissions import RUN_CONTENT_READ, permission_refusal
 from core.cases.agent_closure import acting_principal, actor, service_session
@@ -152,20 +153,31 @@ def requires(permission: str, *also: str):
     return deco
 
 
-def _call(fn, **kwargs) -> str:
+def _failed(exc: Exception) -> Any:
+    """A failure as the tool answers it. An MCPFailure, or a lost database
+    connection (unavailable), is an MCP error result whose structured content is
+    {kind, owner?, detail}, which execute_mcp_tool reads (#6340). Anything else
+    is the untyped {"error"} it was, which reads as undetermined."""
+    from core.integrations._base.tool_result import failure_result
+
+    failure = exc if isinstance(exc, MCPFailure) else tool_registry.unreached(exc)
+    return jdump({"error": str(exc)}) if failure is None else failure_result(failure)
+
+
+def _call(fn, **kwargs) -> Any:
     try:
         return jdump(fn(**kwargs))
     except Exception as e:
         logger.error("%s failed: %s", getattr(fn, "__name__", fn), e)
-        return jdump({"error": str(e)})
+        return _failed(e)
 
 
-async def _acall(fn, **kwargs) -> str:
+async def _acall(fn, **kwargs) -> Any:
     try:
         return jdump(await fn(**kwargs))
     except Exception as e:
         logger.error("%s failed: %s", getattr(fn, "__name__", fn), e)
-        return jdump({"error": str(e)})
+        return _failed(e)
 
 
 def get_data_service():
@@ -408,11 +420,16 @@ def change_case_readers(
     )
 
 
-def _not_found(case_id: str) -> Optional[str]:
+def _not_found(case_id: str) -> Any:
     """A case the caller can't read is not found, as one it can't find (#4358)."""
     from core.cases.case_access import readable
 
-    return None if readable(case_id) else jdump({"error": f"Case {case_id} not found"})
+    try:
+        return (
+            None if readable(case_id) else _failed(tool_registry.no_such_case(case_id))
+        )
+    except Exception as e:
+        return _failed(e)
 
 
 @tool("Add finding to case")
@@ -620,7 +637,7 @@ def bulk_add_findings_to_case(
             get_data_service(), case_id, finding_ids
         )
         if result is None:
-            return jdump({"error": f"Case {case_id} not found"})
+            raise tool_registry.case_gone(case_id)
 
         added = result["added"]
         failed = result["failed"]
@@ -644,7 +661,7 @@ def bulk_add_findings_to_case(
             }
         )
     except Exception as e:
-        return jdump({"error": str(e)})
+        return _failed(e)
 
 
 @tool("Create case from kill chain")
@@ -1193,12 +1210,12 @@ def update_case_task(
             # A task on a case the caller can't read is not found (#4358).
             held = session.get(CaseTask, task_id)
             if held is None or not readable(held.case_id):
-                return jdump({"error": f"Task {task_id} not found"})
+                raise tool_registry.no_such("task", task_id)
             task = case_records_service.update_task(
                 session, task_id, updates, signed_in=actor()
             )
             if task is None:
-                return jdump({"error": f"Task {task_id} not found"})
+                raise tool_registry.no_such("task", task_id)
             # Judged with status and assignee both applied; raising rolls back.
             require_current_owner(
                 session, task.assignee, is_open=task_is_open(task.status)
@@ -1235,7 +1252,7 @@ def update_case_task(
     except OwnerNotCurrent as e:
         return jdump({"error": e.message, "code": e.code})
     except Exception as e:
-        return jdump({"error": str(e)})
+        return _failed(e)
 
 
 @tool("Case tasks", reads=True)
@@ -1481,7 +1498,7 @@ def close_case(
                 **cause_arg,
             )
             if closure is None:
-                return jdump({"error": f"Case {case_id} not found"})
+                raise tool_registry.no_such_case(case_id)
 
             payload = CaseClosureInfoSchema.dump(closure)
 
@@ -1502,7 +1519,7 @@ def close_case(
             }
         )
     except Exception as e:
-        return jdump({"error": str(e)})
+        return _failed(e)
 
 
 # --- Approval queue -------------------------------------------------------
@@ -1696,9 +1713,9 @@ def get_workflow(workflow_id: str) -> str:
         workflow = catalog.detail(WorkflowsService(), workflow_id)
     except Exception as e:
         logger.error("get_workflow failed: %s", e)
-        return jdump({"error": str(e)})
+        return _failed(e)
     if workflow is None:
-        return jdump({"error": f"Workflow not found: {workflow_id}"})
+        return _failed(tool_registry.no_such("workflow", workflow_id))
     return jdump(workflow)
 
 
@@ -1735,9 +1752,9 @@ def get_operator_agent(agent_id: str) -> str:
         row = CustomAgentService().get_manifest(agent_id)
     except Exception as e:
         logger.error("get_operator_agent failed: %s", e)
-        return jdump({"error": str(e)})
+        return _failed(e)
     if row is None:
-        return jdump({"error": f"Agent not found: {agent_id}"})
+        return _failed(tool_registry.no_such("agent", agent_id))
     return jdump(_agent(row))
 
 
@@ -2972,6 +2989,19 @@ def insider_leads() -> str:
     return jdump({**leads(), "decoy": leads("decoy"), "lead_yield": lead_yield()})
 
 
+@tool("Decoy coverage", reads=True)
+@requires("automation.read")
+def decoy_coverage() -> str:
+    """Where the site's declared decoys are: per crown jewel its zone,
+    depends_on and administered_by paths, then each zone and declared agent,
+    each covered by a confirmed decoy, uncovered with a suggested kind and
+    place, or not declared. A decoy lead list reader sees names, places and
+    states; anyone else only ``counts``. The console's answer, as the caller."""
+    from core.decoys import coverage
+
+    return jdump(coverage())
+
+
 @tool("List runs", reads=True)
 @requires("ai_chat.use", *RUN_CONTENT_READ)
 def list_runs(
@@ -3045,6 +3075,7 @@ async def get_run(run_id: str) -> str:
     conclusion accounted for, as the run wrote them; the open ones are also in
     declared_gaps, prefixed "Rule guide:". [] when none."""
     from core.agents.projections import read_projection
+    from core.auth.tool_principal import current_claims
     from core.workflows.handoff_cases import filed_cases, handoff_keys, resolve_cases
     from core.workflows.run_status import LIVE_RUN_STATUSES
     from core.workflows.workflow_run_service import WorkflowRunService
@@ -3052,7 +3083,11 @@ async def get_run(run_id: str) -> str:
     async def read() -> dict:
         row = WorkflowRunService().get_run(run_id, readable=True)
         if row is None:
-            return {"error": f"Run not found: {run_id}"}
+            # A run on a case the caller can't read is not found, as a missing one.
+            claims = current_claims()
+            raise tool_registry.missing(
+                "run", run_id, claims.run_id if claims else None
+            )
         out = {
             "run_id": row.get("run_id"),
             "workflow_id": row.get("workflow_id"),

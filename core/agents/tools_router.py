@@ -162,11 +162,9 @@ async def _note_skill_read(body: InvokeRequest) -> None:
 _ENVELOPE_ROWS = ("results", "rows", "events", "items", "data")
 
 
-# Whatever the ladder returned, as rows. A bare mapping is one row rather than no
-# rows, so a tool answering with a single object is not read as an empty result.
+# Whatever the ladder returned, as rows (None is refused before this, #6340). A
+# bare mapping is one row, so a single object is not read as an empty result.
 def _rows(result: Any) -> List[Any]:
-    if result is None:
-        return []
     if isinstance(result, list):
         return result
     if isinstance(result, dict):
@@ -766,9 +764,15 @@ async def invoke(
     # answer is a backend_error: the contract keeps the two apart deliberately.
     if not handled:
         return _failure("refused", detail=f"no such tool: {body.tool}")
+    # Neither of these says whose failure it is: no handler typed it, so it is
+    # undetermined, counted as a possible gap, until its handler states a kind.
     errored = _errored(result)
     if errored is not None:
-        return _failure("backend_error", source=source, detail=errored)
+        return _failure("undetermined", source=source, detail=errored)
+    if result is None:
+        return _failure(
+            "undetermined", source=source, detail="the tool answered nothing"
+        )
 
     await _note_skill_read(body)
 

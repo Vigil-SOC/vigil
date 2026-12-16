@@ -146,9 +146,9 @@ export function rootCauseSteps(entries: RootCauseEntry[]): Step[] {
     thoughtMs: null,
     models: entry.models ?? [],
     rationale: '',
-    // a failed search with no kind recorded is the store answering with an error row
+    // a failed search with no kind recorded: nothing typed it, so it is undetermined (a possible gap)
     calls: entry.kind === 'search'
-      ? [{ tool: entry.tool, length: null, rows: entry.rows, durationMs: null, failure: entry.failed ? (entry.failure ?? 'backend_error') : null, owner: null, exitCode: null }]
+      ? [{ tool: entry.tool, length: null, rows: entry.rows, durationMs: null, failure: entry.failed ? (entry.failure ?? 'undetermined') : null, owner: null, exitCode: null }]
       : [],
     entry,
   }))

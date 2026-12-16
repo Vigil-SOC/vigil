@@ -1,4 +1,5 @@
 import type { AgentEvent, CallPayload, DirectivePayload, NewEvent, RunOutcome, RunPayload, StopCause, TerminalPayload } from "../../../contracts/events.js";
+import { FAILURE_KIND_PROPS } from "../../../contracts/sharedFacts.generated.js";
 import type { RegisteredTool } from "../../../contracts/tool.js";
 import { SKILL_TOOL, type AgentKinds, type StopSource } from "../../../core/agent.js";
 import { GatewayExhausted } from "../../../core/limiter.js";
@@ -154,7 +155,9 @@ async function drive(
   if (folded.exit !== null && folded.report !== null) return end(folded.exit === "budget-exhausted" ? "budget_exhausted" : "completed", `the trace ended: ${folded.exit}`, conclusionOf(folded.report));
   let turnNow = Math.max(0, folded.lastTurn + 1);
   // A search the code makes itself, journaled as the kernel journals a model's: its ref follows the ledger's calls.
+  // A failed one is classed from its kind, as the kernel classes a model's, and is Vigil's: no model made it.
   const journal: Journal = async (call) => {
+    const failure = call.result.ok ? null : call.result.kind ?? "backend_error";
     const shown = call.result.ok ? call.result.data ?? "" : call.result.error ?? "";
     const payload: CallPayload = {
       ref: call.toolCallId,
@@ -164,8 +167,9 @@ async function drive(
       arguments: JSON.stringify(call.input),
       result: shown.length > CALL_RESULT_CHARS ? `${shown.slice(0, CALL_RESULT_CHARS)}…` : shown,
       ok: call.result.ok,
-      failure: call.result.ok ? null : call.result.kind ?? "backend_error",
-      class: call.result.ok ? "served" : /^timed out/.test(shown) ? "visibility_gap" : "defect",
+      failure,
+      class: failure === null ? "served" : FAILURE_KIND_PROPS[failure].visibility_gap ? "visibility_gap" : "defect",
+      ...(failure === null ? {} : { owner: "vigil" as const }),
       role: "code",
       duration_ms: call.ms,
       ...(options.started_by === "system" || options.started_by?.startsWith("agent:") === true

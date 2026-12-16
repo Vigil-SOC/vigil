@@ -168,6 +168,7 @@ async def call_tool(
                     ),
                 }
             ],
+            "observed": "timeout",
         }
     except Exception as e:  # noqa: BLE001 - the pipe turned these into results
         logger.error("Error calling %s.%s: %s", VIGIL_SERVER, name, e)
@@ -184,13 +185,19 @@ async def call_tool(
             content.append({"type": "text", "text": str(block)})
 
     is_error = bool(getattr(result, "is_error", False))
+    # A typed failure (tools/mcp/vigil.py _call) carries {kind, owner?, detail}.
+    structured = getattr(result, "structured_content", None)
     if is_error:
         detail = next((c["text"] for c in content if c.get("text")), "")[:200]
         logger.warning("%s.%s returned an error: %s", VIGIL_SERVER, name, detail)
         span = trace.get_current_span()
         if span.is_recording():
             span.set_status(trace.StatusCode.ERROR, detail)
-    return {"error": is_error, "content": content}
+    return {
+        "error": is_error,
+        "content": content,
+        **({"structuredContent": structured} if is_error and structured else {}),
+    }
 
 
 def register(registry) -> int:

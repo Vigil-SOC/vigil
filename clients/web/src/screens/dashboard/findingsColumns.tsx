@@ -55,7 +55,10 @@ export function baseFindingColumns(
     { key: 'tactic', label: 'Tactic', render: (f) => f.tactic },
     {
       key: 'src', label: 'Source',
-      render: (f) => <SourceChip source={f.src} />,
+      render: (f) => <>
+        <SourceChip source={f.src} />
+        {f.volume && <span className="muted"> · {f.volume}</span>}
+      </>,
       searchVal: (f) => f.src,
     },
     {

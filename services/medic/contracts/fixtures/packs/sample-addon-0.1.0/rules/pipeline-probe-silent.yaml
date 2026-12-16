@@ -1,0 +1,18 @@
+# A site's add-on rule (rules only, no catalog of its own) · P-4 (D1 probe_findings). Expected trust: trusted.
+apiVersion: medic.rules/v1
+kind: Rule
+id: pipeline.probe-silent
+title: Daily known-answer probe went silent
+revision: 1
+fault: {class: pipeline, mode: P-4, causes: [P-4.b]}
+lane: 3
+signals:
+  outcome: {sample: {signal: probe_findings, key: latest_outcome, by: [probe]}}
+group_by: [probe]
+when: {fn: latest, signal: outcome, op: "==", value: silent}
+keep_firing_for: 24h
+advice:
+  summary: The known-answer probe produced no outcome, so the path from ingestion to triage went unchecked.
+  fix: >-
+    Check that the probe schedule is running, then report it as a Vigil
+    defect with this incident if the next probe is silent too.

@@ -873,12 +873,20 @@ class WorkflowsService:
         prompt = self._build_target_context(parameters)
         # A try's case or finding reaches it through the prompt alone: with no
         # case_id the bridge files no report, proposal, retitle, close or link.
+        # The source_* keys are read, never written: the run's read rule follows
+        # them, so a source later restricted or deleted hides the try too.
         context = (
             {
                 "run_kind": workflow.run_kind,
                 "try": True,
                 "manifest": trial_manifest,
                 "prompt": prompt,
+                **_omit_unset(
+                    {
+                        "source_case_id": (parameters or {}).get("case_id"),
+                        "source_finding_id": (parameters or {}).get("finding_id"),
+                    }
+                ),
             }
             if trial
             else {**dict(parameters or {}), "run_kind": workflow.run_kind}

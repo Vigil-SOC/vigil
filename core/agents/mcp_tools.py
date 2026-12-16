@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 UNAVAILABLE = "unavailable"
 TIMEOUT = "timeout"
 BACKEND_ERROR = "backend_error"
+UNDETERMINED = "undetermined"
 
 
 class MCPFailure(Exception):
@@ -137,13 +138,39 @@ def row_error(rows: Optional[List[Any]]) -> Optional[str]:
     return None
 
 
-def _failure_kind(text: str) -> str:
-    lowered = text.lower()
-    if "timed out" in lowered or "timeout" in lowered:
-        return TIMEOUT
-    if "unknown server" in lowered or "failed to connect" in lowered:
-        return UNAVAILABLE
-    return BACKEND_ERROR
+def failure_content(
+    kind: str, detail: str, owner: Optional[str] = None
+) -> Dict[str, Any]:
+    """The structured content of a typed failure: {kind, owner?, detail} (#6340)."""
+    return {"kind": kind, **({"owner": owner} if owner else {}), "detail": detail}
+
+
+def _typed(server: str, result: Dict[str, Any]) -> MCPFailure:
+    """The failure an error result carries, by who can say what it was.
+
+    The transport's own observation (``observed``: a timeout, or a server that was
+    unknown, disabled or could not be connected) holds for any server. A kind in
+    the structured content is read only from Vigil's own server and the in-repo
+    integration servers, and only when it is one of the shared kinds. Anything
+    else is undetermined: a third-party server's words are its data, not a kind.
+    """
+    from core.integrations.mcp.surface import VIGIL_SERVER
+    from core.shared_facts import is_failure_kind, is_failure_owner
+
+    detail = _text_of(result)
+    observed = result.get("observed")
+    if observed in (TIMEOUT, UNAVAILABLE):
+        return MCPFailure(observed, detail)
+    typed = result.get("structuredContent")
+    trusted = server == VIGIL_SERVER or _integration_for(server) is not None
+    if trusted and isinstance(typed, dict) and is_failure_kind(typed.get("kind")):
+        owner = typed.get("owner")
+        return MCPFailure(
+            typed["kind"],
+            str(typed.get("detail") or detail),
+            owner if is_failure_owner(owner) else None,
+        )
+    return MCPFailure(UNDETERMINED, detail)
 
 
 # A vendor's "no record" reply, per server: a complete negative answer, not a
@@ -268,13 +295,14 @@ async def execute_mcp_tool(
         from core.integrations.mcp import in_process
 
         result = await in_process.call_tool(tool, args, timeout=timeout_s)
-        # Vigil's tools report a failure as a returned {"error": "..."} object,
+        # A handler not yet typed still returns a lone {"error": "..."} object,
         # which the error flag misses. Only a lone object counts: a list of
-        # records, or a run's own error field inside one, is data.
+        # records, or a run's own error field inside one, is data. No kind says
+        # whose it is, so it is undetermined.
         if not result.get("error"):
             detail = _returned_error(result)
             if detail:
-                raise MCPFailure(BACKEND_ERROR, detail)
+                raise MCPFailure(UNDETERMINED, detail)
     else:
         from core.integrations.mcp.client import process_mcp_client
 
@@ -288,13 +316,15 @@ async def execute_mcp_tool(
     if not isinstance(result, dict):
         rows: Any = [result]
     elif result.get("error"):
+        failure = _typed(server, result)
         detail = _text_of(result)
-        if not _no_record(server, detail):
-            raise MCPFailure(_failure_kind(detail), detail)
-        # No "error" key, so the lookup is still noted as a healthy read.
+        if failure.kind != UNDETERMINED or not _no_record(server, detail):
+            raise failure
+        # No "error" key, so the lookup is still noted as a healthy read. Its
+        # status is no_record, never the not_found kind (an ID Vigil issued).
         rows = [
             {
-                "status": "not_found",
+                "status": "no_record",
                 "found": False,
                 "source": server,
                 "tool": tool,

@@ -26,15 +26,13 @@ PERMANENT = {
     "EMIT_ASK": "the emission's ask: a task, not a fact about the run",
     "corrected": "an emission's correction, quoting what was rejected",
     "LOOKUPS_SPENT": "a prose role's last round: the one thing it may not do",
+    "stopped": "the re-prompt of a model that stopped with turns left: its own words, quoted, beside the brief that states what is open",
 }
-TO_MOVE = {
-    "persistAsk": "the re-ask of a model that stopped early with turns left; moves with its sibling",
-    "unsettled": "the plugin's own word on what is still open; moves with its sibling",
-}
+TO_MOVE: dict[str, str] = {}
 # Calls that carry text without writing any.
 PLUMBING = {"tailed", "mask", "join", "filter", "slice", "trim", "Boolean", "String"}
 # Called with text of their own: what is inside their arguments is theirs, not read as the tail's.
-OPAQUE = {"corrected", "persistAsk"}
+OPAQUE = {"corrected", "stopped"}
 
 CALL = re.compile(r"\b([A-Za-z_]\w*)\s*\??\.?\(")
 CONSTANT = re.compile(r"\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b")
