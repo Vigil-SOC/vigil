@@ -559,6 +559,10 @@ This release adds `act.auto_model_changes` (#6062). With it on, the supervisory 
 
 This release adds `confidence.rule_guide` (#5782). On a dismissal or blocked attempt whose case has a finding carrying a rule investigation guide, it scores the share of the guide's questions the run answered with a result it holds. It ships off, and a stored ceiling without the key reads it off, so a step score is unchanged until someone turns it on; turning it on follows the same rule as the three above. Every score now records `rule_version` 4 and stores the factor's counts (`guide_present`, `questions`, `answered`) whether it is on or not.
 
+## Steps a rule proposes are scored without the run factors
+
+A step a rule proposes before any run reports, such as a decoy lead's first step, is scored with `proposed_by: "rule"` (#6371). On such a step `blind_spots` and `run_quality` read as not applicable, with the reason "a rule proposed this step before any run reported", instead of unknown; their inputs are still stored. So its score is the lowest of the other factors in force, and under a workflow bar it can be released once people's precedent for its kind is high enough. A hunt's own proposals score as before. Every score now records `rule_version` 5. The lead list's yield shows, for each counted entry, people's precedent for each kind among its leads' earliest findings and the bound of "real" a step on it would score.
+
 ## Defender alerts come from Microsoft Graph
 
 From this release the Microsoft Defender integration reads alerts from Microsoft Graph `/security/alerts_v2` instead of the Defender for Endpoint `/api/alerts` (#5446). That covers polling and federation, the closed-alert history import, a re-decision's re-read of one alert, the `mde_get_alerts` tool and Settings › Integrations › Test.
