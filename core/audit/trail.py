@@ -18,12 +18,14 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from alembic.util import CommandError
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
@@ -139,8 +141,19 @@ def _beside(beside: dict[str, Any]) -> dict[str, Any]:
     return values
 
 
+# The session and transaction that last took the trail lock in this context;
+# ``core.auth.trail_events`` holds its own-session writes until it ends.
+holding: ContextVar[Optional[tuple]] = ContextVar("audit_trail_holding", default=None)
+
+
+def _hold(session) -> None:
+    if isinstance(session, Session):
+        holding.set((session, session.get_transaction()))
+
+
 def _insert(session, payload, occurred_at, late, beside) -> Entry:
     _check(payload, beside)
+    _hold(session)
     row = session.execute(
         _INSERT,
         {
@@ -407,6 +420,7 @@ def _lock(session) -> None:
     """The trail lock, before any window row: append takes it after, and the
     opposite order deadlocks with a transaction that appended first."""
     session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _LOCK})
+    _hold(session)
 
 
 def _now(session) -> datetime:
