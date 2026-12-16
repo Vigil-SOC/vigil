@@ -803,6 +803,9 @@ def create_case(
     Returns:
         Created case
     """
+    # Linking a finding puts its summary on the case page: it takes findings.read too.
+    if case_data.finding_ids:
+        deny_unless(current_user.user_id, "findings.read")
     readers = reader_teams = None
     # ``restricted`` decides when sent; a reader or team list alone also restricts.
     restricted = case_data.restricted
@@ -1135,7 +1138,7 @@ def claim_case_route(
 
 @router.post(
     "/{case_id}/findings/{finding_id}",
-    dependencies=_CASES_WRITE,
+    dependencies=[*_CASES_WRITE, permission_gate("findings.read")],
     response_model=CaseSchema,
 )
 def add_finding_to_case(case_id: str, finding_id: str):

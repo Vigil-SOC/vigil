@@ -132,6 +132,11 @@ TOOL_PERMISSIONS: Dict[str, str] = {
 }
 
 
+# Linking a finding to a case puts its summary on the case page, so it takes
+# findings.read as well as cases.write. A run no person started is unaffected.
+LINK_FINDINGS = "findings.read"
+
+
 # Tools answering with what runs read or concluded (hunts, verdicts, replays):
 # they also take findings.read and cases.read, as run reads over HTTP do.
 RUN_CONTENT_TOOLS = frozenset(
@@ -863,6 +868,8 @@ def create_case(
         return refusal
     if assignee is not None and (refusal := permission_refusal("cases.assign")):
         return refusal
+    if finding_ids and (refusal := permission_refusal(LINK_FINDINGS)):
+        return refusal
     _check_status(status)
     # Under a cap the case opens at no lower than its findings, and unrated stays
     # unrated, so a later close is judged on what the run could not pick (#5793).
@@ -1265,7 +1272,9 @@ def _raise_to_finding(data: Any, case_id: str, finding_id: str) -> None:
 
 
 def add_finding_to_case(*, case_id: str, finding_id: str) -> Args:
-    if refusal := permission_refusal("cases.write"):
+    if refusal := permission_refusal("cases.write") or permission_refusal(
+        LINK_FINDINGS
+    ):
         return refusal
     from core.cases import case_journal_service
 
