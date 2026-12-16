@@ -493,6 +493,17 @@
 /* Engagements (#5400) */
 .de-lay-step.cited { border-style: dashed; }
 .de-lay-step.cited .de-lay-step-w { color: var(--tx2); }
+/* A crown jewel's administrator paths (#6438): one block per entry, the map's state glyphs. */
+.de-cj { gap: 10px; min-width: 0; }
+.de-cj-summary { margin: 0; font-size: 13px; color: var(--tx0); max-width: var(--text-max); }
+.de-cj-path { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--ln0); border-radius: 8px; background: var(--bg1); min-width: 0; }
+.de-cj-path-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; font-weight: 600; color: var(--tx0); }
+.de-cj-techs, .de-cj-steps { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; min-width: 0; }
+.de-cj-tech, .de-cj-step { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.de-cj-tech-head { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.de-cj-steps { margin-top: 4px; padding-left: 12px; border-left: 1px solid var(--ln1); }
+.de-cj-h { font-size: 13px; font-weight: 650; color: var(--tx0); }
+.de-cj-source { max-width: var(--text-max); }
 .de-eng-view { display: grid; gap: 10px; min-width: 0; }
 .de-eng, .de-eng-view { grid-template-columns: minmax(0, 1fr); }
 .de-eng-h { margin: 0; font-size: 13px; font-weight: 650; color: var(--tx0); }

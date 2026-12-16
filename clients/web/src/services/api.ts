@@ -1740,7 +1740,63 @@ export interface CoverageByLayer {
   }
   comparison?: LayerComparison | null
   history?: LayerHistory
+  /** Only when a crown_jewel is asked for (#6437). */
+  crown_jewel?: CrownJewelPaths
   source: string
+}
+
+/** One step's result on a crown jewel's path, with its evidence; a restricted run is counted, not named. */
+export type PathResult = 'caught' | 'partly_caught' | 'alert_seen_technique_not_matched' | 'seen_at_tactic_level' | 'missed' | 'not_checked'
+export interface PathStep {
+  technique: string
+  source: string | null
+  target: string | null
+  started_at: string | null
+  run_id?: string | null
+  restricted?: boolean
+  engagement_id?: string
+  finished_at?: string
+  ended_at?: string
+  in_progress?: boolean
+  test: string
+  exit?: number | null
+  result: Exclude<PathResult, 'partly_caught'>
+  layers?: string[]
+  tactic_level_layers?: string[]
+  reason?: string
+  fix?: string[]
+  alerts: { finding_id: string; data_source: string; seen_on: 'source' | 'target'; credit?: string }[]
+}
+export interface PathTechnique {
+  technique: string
+  state: PathResult
+  unchecked: number
+  reason?: string
+  steps?: PathStep[]
+  in_progress?: boolean
+  tactic_level_layers?: string[]
+  stale?: { caught_at: string; caught_max_days: number }
+  newer_unchecked?: { steps: PathStep[]; reasons: string[] }
+}
+/** by_layer.crown_jewel: one declared crown jewel's administered_by paths, as _crown_jewel reads them. */
+export interface CrownJewelPaths {
+  name: string
+  relation: string
+  techniques: string[]
+  source: string
+  found?: boolean
+  /** The declared names, when the one asked for is not declared. */
+  declared?: string[]
+  selectors?: string[]
+  revision?: string | null
+  /** 'not declared' when the jewel lists no administered_by. */
+  administrators?: string
+  note?: string
+  could_not_read?: string[]
+  summary?: string
+  paths?: { entry: string; kind: string; declared: boolean; sources: string[]; targets: string[]; techniques: PathTechnique[] }[]
+  test_next?: { entry: string; technique: string; state: PathResult; reason?: string; source: string; target: string; needs_person?: string }[]
+  cannot_test?: { entry: string; technique: string; reason: string; must_change: string | string[] }[]
 }
 
 /** An engagement (#5396): an attack Vigil did not start, its window, scope and attacker. */
@@ -2237,11 +2293,13 @@ export const detectionRulesApi = {
   coverage: () => api.get<DetectionCoverage>('/detection-rules/coverage'),
   /** The same, with by_layer for a scope or these technique ids; a bad id is a 422. With the kept
    * records' history, and compared with an older kept record when compareTo is given (404 / 400 on a bad one). */
-  coverageByLayer: (scope: CoverageScope, techniques?: string[], compareTo?: string) =>
+  coverageByLayer: (scope: CoverageScope, techniques?: string[], compareTo?: string, crownJewel?: string) =>
     api.get<DetectionCoverage>('/detection-rules/coverage', {
       params: {
         by_layer: true, history: true, ...(techniques?.length ? { techniques } : { scope }),
         ...(compareTo ? { compare_to: compareTo } : {}),
+        // A declared crown jewel's paths (#6437); needs platform.read, a 403 without it.
+        ...(crownJewel ? { crown_jewel: crownJewel } : {}),
       },
       paramsSerializer: { indexes: null },
     }),

@@ -1,11 +1,13 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
+import { useAuth } from '../../contexts/AuthContext'
 import {
-  detectionRulesApi, type CoverageByLayer as ByLayer, type CoverageLayer, type CoverageScope, type LayerJudged,
+  configApi, detectionRulesApi, type CoverageByLayer as ByLayer, type CoverageLayer, type CoverageScope, type LayerJudged,
   type LayerCell, type LayerComparison, type LayerHistory, type LayerMark, type LayerMoveKind, type LayerPath, type LayerRecord,
   type LayerRun, type LayerRunId, type LayerSetAside, type LayerState, type LayerTechnique,
 } from '../../services/api'
 import { errorText } from '../../shared/errorText'
+import CrownJewelPaths from './CrownJewelPaths'
 import Emulate from './Emulate'
 import RunCampaign from './RunCampaign'
 import { ruleHref } from './proposalLinks'
@@ -66,6 +68,25 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
   const [compareTo, setCompareTo] = useState('')
   const [records, setRecords] = useState<LayerRecord[]>([])
   const [onlyBy, setOnlyBy] = useState<string | null>(null)
+  // The crown jewel whose administrator paths to read (#6438): names need platform.read, so the picker is
+  // offered only to such a reader. jewels is null until the site is read, a string when it was not.
+  const canSite = useAuth().hasPermission('platform.read')
+  const [jewel, setJewel] = useState('')
+  const [jewels, setJewels] = useState<string[] | string | null>(null)
+  const [denied, setDenied] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!canSite) return
+    let live = true
+    configApi.getSite()
+      .then((res) => { if (live) setJewels((res.data.crown_jewels ?? []).map((j) => j.name)) })
+      .catch((e) => {
+        if (!live) return
+        if (e?.response?.status === 403) setDenied(errorText(e, 'Reading a crown jewel needs platform.read.'))
+        else setJewels(errorText(e, 'The declared site did not load.'))
+      })
+    return () => { live = false }
+  }, [canSite])
 
   // Asked again on each scope or pasted list; an answer to an earlier ask is dropped.
   useEffect(() => {
@@ -73,8 +94,8 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
     setBusy(true)
     setError(null)
     const call = scope === 'techniques'
-      ? detectionRulesApi.coverageByLayer('all', asked, compareTo || undefined)
-      : detectionRulesApi.coverageByLayer(scope, undefined, compareTo || undefined)
+      ? detectionRulesApi.coverageByLayer('all', asked, compareTo || undefined, jewel || undefined)
+      : detectionRulesApi.coverageByLayer(scope, undefined, compareTo || undefined, jewel || undefined)
     call
       .then((res) => {
         if (!live) return
@@ -83,10 +104,20 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
         if (by?.history) setRecords(by.history.records)
         if (by?.scope === 'intel') setIntelOff(by.intel?.connected === false)
       })
-      .catch((e) => { if (live) { setData(null); setError(errorText(e, 'The map by layer did not load.')) } })
+      .catch((e) => {
+        if (!live) return
+        if (jewel && e?.response?.status === 403) {
+          // Refused the paths, not the map: drop the picker and read the map alone.
+          setDenied(errorText(e, 'Reading a crown jewel’s paths needs platform.read.'))
+          setJewel('')
+          return
+        }
+        setData(null)
+        setError(errorText(e, 'The map by layer did not load.'))
+      })
       .finally(() => { if (live) setBusy(false) })
     return () => { live = false }
-  }, [scope, asked, compareTo, tries])
+  }, [scope, asked, compareTo, jewel, tries])
   // A new scope closes what was open; a new compare record keeps it.
   useEffect(() => { setSel(null); setOnlyBy(null) }, [scope, asked])
 
@@ -128,6 +159,18 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
             </select>
           </label>
         )}
+        {canSite && !denied && (
+          <label className="de-lay-compare">
+            <span className="x1-muted">Crown jewel</span>
+            <select
+              className="de-x-in" value={jewel} disabled={!Array.isArray(jewels) || !jewels.length}
+              onChange={(e) => setJewel(e.target.value)}
+            >
+              <option value="">{jewels === null ? 'Reading the site…' : typeof jewels === 'string' ? 'Site not read' : jewels.length ? 'No crown jewel' : 'None declared'}</option>
+              {Array.isArray(jewels) && jewels.map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </label>
+        )}
         <Emulate
           key={goal} className="btn ghost" goal={goal} skill="detection-evaluation" label="Evaluate this scope" queued="Evaluation queued"
           title="Run the MITRE analyst to evaluate this scope's detections layer by layer; any execute call waits for an approval"
@@ -138,7 +181,13 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
 
       {error && <p className="de-lay-err" role="alert">{error} <button type="button" className="x1-link" onClick={() => setTries(tries + 1)}>Retry</button></p>}
 
+      {denied && <p className="de-lay-msg">{denied}</p>}
+      {typeof jewels === 'string' && <p className="de-lay-msg">The crown jewels could not be listed: {jewels}</p>}
+
       {data && data.intel?.connected === false && <p className="de-lay-msg">{data.note}</p>}
+
+      {/* Only the picked jewel's body: the last one stays in data while the next loads. */}
+      {jewel && data?.crown_jewel?.name.toLowerCase() === jewel.toLowerCase() && <CrownJewelPaths body={data.crown_jewel} />}
 
       {data && data.techniques && (
         <LayerMap
