@@ -1,8 +1,9 @@
 """Spend since Production Start, beside the latest Day 1 forecast.
 
 Investigations, hunts and chat are read one run at a time from the spend
-route. Dollars come only from wholly priced runs. Triage and insight are
-not recorded. Day 1's build does not call this.
+route, and the calls recorded outside agent runs from the Settings spend
+panel's own reading, one line per caller. Dollars come only from wholly priced
+runs and priced calls. Day 1's build does not call this.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from core.agents.projections import run_id_for as investigation_run_id
 from core.chat.conversation_service import ledger_key
 from core.detections.inventory.accurate import MIN_JUDGED
 from core.llm.chat_layers import run_id_for as chat_run_id
-from core.reporting.analytics_service import _wilson
+from core.reporting.analytics_service import _wilson, get_cost_breakdown
 from core.reporting.checks import NOT_IN_PRODUCTION
 from core.reporting.day1 import _iso, _parse
 from core.reporting.model_price import is_local, model_price
@@ -37,13 +38,25 @@ _PROBE = "00000000-0000-0000-0000-000000000000"
 _NO_WINDOW = "not checked: the production window has no start."
 _READ_FAILED = "not checked: could not read runs in the window."
 _NO_DAY1 = "not checked: no Day 1 Report"
-_TRIAGE = "Triage and insight are not recorded."
-_SCOPE = "the whole install"
+_CALLS_FAILED = "not checked: could not read the calls recorded outside runs."
+_SCOPE = (
+    "investigations, hunts and chat created in the window, and the calls recorded"
+    " outside agent runs"
+)
+# The run kinds the section reads; the panel's other run kinds are named as not read.
+_READ_KINDS = ("investigate", "hunt", "chat")
 _BOUND = "none in this window"
 _WHOLLY = "a run with at least one call and no unpriced call"
-_DOLLARS = "sum of wholly priced runs; an unpriced run has no dollar figure"
-_CALLS = "calls on wholly priced runs"
-_TOKENS = "input, output, cache read and cache write on wholly priced runs"
+_DOLLARS = (
+    "sum of wholly priced runs and priced calls outside runs; an unpriced run or call,"
+    " a call with no reported usage, and a failed or stopped call with no cost have"
+    " no dollar figure"
+)
+_CALLS = "calls on wholly priced runs, and priced calls outside runs"
+_TOKENS = (
+    "input, output, cache read and cache write on wholly priced runs and priced"
+    " calls outside runs"
+)
 _WALL = (
     "completed_at minus started_at for an investigation, duration_ms for a hunt;"
     " chat is not recorded"
@@ -72,6 +85,7 @@ class _Run(NamedTuple):
     name: Optional[str]
     run_id: Optional[str]
     wall_ms: Optional[int]
+    triggers: tuple = ()  # the alerts an investigation names
 
 
 def spend(started_at: Optional[str], window_end: datetime) -> dict[str, Any]:
@@ -79,14 +93,14 @@ def spend(started_at: Optional[str], window_end: datetime) -> dict[str, Any]:
     start = _parse(started_at)
     end = _parse(window_end)
     if start is None:
-        return {"not_checked": NOT_IN_PRODUCTION, "triage_insight": _TRIAGE}
+        return {"not_checked": NOT_IN_PRODUCTION}
     if end is None:
-        return {"not_checked": _NO_WINDOW, "triage_insight": _TRIAGE}
+        return {"not_checked": _NO_WINDOW}
     try:
         runs, chat_ids, before, forecast = _load(start, end)
     except Exception as exc:  # noqa: BLE001 - this module only; the report continues
         logger.error("production spend could not read runs: %s", type(exc).__name__)
-        return {"not_checked": _READ_FAILED, "triage_insight": _TRIAGE}
+        return {"not_checked": _READ_FAILED}
     runs.extend(_chat_runs(chat_ids))
     try:
         results = asyncio.run(_gather([run.run_id for run in runs if run.run_id]))
@@ -94,21 +108,24 @@ def spend(started_at: Optional[str], window_end: datetime) -> dict[str, Any]:
         logger.error("production spend could not read spend: %s", type(exc).__name__)
         return {
             "not_checked": _reason(exc),
-            "triage_insight": _TRIAGE,
             "forecast": forecast,
         }
     failed = _failed(results)
     if failed is not None:
-        return {"not_checked": failed, "triage_insight": _TRIAGE, "forecast": forecast}
+        return {"not_checked": failed, "forecast": forecast}
     try:
-        return _body(runs, results, before, forecast, start, end)
+        outside = _outside_runs(start, end)
+    except Exception as exc:  # noqa: BLE001 - this figure only; the report continues
+        logger.error("production spend could not read calls: %s", type(exc).__name__)
+        return {"not_checked": _CALLS_FAILED, "forecast": forecast}
+    try:
+        return _body(runs, results, before, forecast, start, end, outside)
     except (
         Exception
     ) as exc:  # noqa: BLE001 - a bad row is not checked; the report continues
         logger.error("production spend could not state figures: %s", type(exc).__name__)
         return {
             "not_checked": _READ_FAILED,
-            "triage_insight": _TRIAGE,
             "forecast": forecast,
         }
 
@@ -173,6 +190,7 @@ def _investigations(session: Session, start: datetime, end: datetime) -> list[_R
             Investigation.investigation_id,
             Investigation.started_at,
             Investigation.completed_at,
+            Investigation.trigger_ids,
         )
         .filter(Investigation.created_at >= start, Investigation.created_at <= end)
         .all()
@@ -183,6 +201,7 @@ def _investigations(session: Session, start: datetime, end: datetime) -> list[_R
             row.investigation_id,
             investigation_run_id(row.investigation_id),
             _wall(row.started_at, row.completed_at),
+            tuple(i for i in row.trigger_ids or [] if isinstance(i, str)),
         )
         for row in rows
     ]
@@ -289,6 +308,7 @@ def _body(
     forecast: dict[str, Any],
     start: datetime,
     end: datetime,
+    outside: dict[str, Any],
 ) -> dict[str, Any]:
     priced, unpriced, partial, no_calls, unread = classify(runs, results)
     span = _span(start, end)
@@ -303,7 +323,6 @@ def _body(
         share["bound"] = "no recorded calls"
     return {
         "scope": _SCOPE,
-        "triage_insight": _TRIAGE,
         **span,
         "share": {
             "label": "Wholly priced",
@@ -319,7 +338,8 @@ def _body(
         "no_calls": no_calls,
         "unread": unread,
         "left_out": {**before, "definition": _LEFT_OUT},
-        "totals": _totals(priced),
+        "totals": _totals(priced, outside["priced"]),
+        "outside_runs": outside["body"],
         "definitions": {
             "dollars": _DOLLARS,
             "calls": _CALLS,
@@ -327,6 +347,59 @@ def _body(
             "wall": _WALL,
         },
         "forecast": forecast,
+    }
+
+
+def _outside_runs(start: datetime, end: datetime) -> dict[str, Any]:
+    """The calls recorded outside runs, as the Settings spend panel reads them.
+
+    One line per caller is that caller's panel row among the calls outside runs
+    (source ``call``). ``priced`` is what the totals take from them.
+    """
+    with unit_of_work() as session:
+        panel = get_cost_breakdown(session, "24h", start, end)
+    lines = [row for row in panel["by_caller"] if row["source"] == "call"]
+    priced = {
+        "calls": sum(row["priced_calls"] for row in lines),
+        "cost_usd": sum(row["cost_usd"] for row in lines),
+        "input": sum(row["priced_input_tokens"] for row in lines),
+        "output": sum(row["priced_output_tokens"] for row in lines),
+        "cache_read": sum(row["priced_cache_read_tokens"] for row in lines),
+        "cache_write": sum(row["priced_cache_creation_tokens"] for row in lines),
+    }
+    left = {
+        name: sum(row[name] for row in lines)
+        for name in ("unpriced_calls", "unreported_calls", "uncosted_failed_calls")
+    }
+    return {
+        "priced": priced,
+        "body": {
+            "callers": [
+                {
+                    "caller": row["caller"],
+                    "calls": row["calls"],
+                    "input": row["input_tokens"],
+                    "output": row["output_tokens"],
+                    "cache_read": row["cache_read_tokens"],
+                    "cache_write": row["cache_creation_tokens"],
+                    "cost_usd": _money(row["cost_usd"]),
+                    "priced_calls": row["priced_calls"],
+                    "unpriced_calls": row["unpriced_calls"],
+                    "unreported_calls": row["unreported_calls"],
+                    "failed_calls": row["failed_calls"],
+                    "stopped_calls": row["stopped_calls"],
+                }
+                for row in lines
+            ],
+            "left_out": left,
+            # The panel's own rows for the agent run kinds this section does not read.
+            "kinds_not_read": [
+                {"kind": row["caller"], "calls": row["calls"]}
+                for row in panel["by_caller"]
+                if row["source"] == "run" and row["caller"] not in _READ_KINDS
+            ],
+            "not_counted": panel["not_counted"],
+        },
     }
 
 
@@ -380,9 +453,9 @@ def _row(run: _Run, item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _totals(priced: list[dict[str, Any]]) -> dict[str, Any]:
+def _totals(priced: list[dict[str, Any]], calls: dict[str, Any]) -> dict[str, Any]:
     walls = [row["wall_ms"] for row in priced if isinstance(row.get("wall_ms"), int)]
-    if not priced:
+    if not priced and not calls["calls"]:
         return {
             "calls": 0,
             "cost_usd": None,
@@ -395,12 +468,16 @@ def _totals(priced: list[dict[str, Any]]) -> dict[str, Any]:
             "wall_unrecorded": 0,
         }
     return {
-        "calls": sum(int(row["calls"]) for row in priced),
-        "cost_usd": _money(sum(float(row["cost_usd"]) for row in priced)),
-        "input": sum(int(row["input"]) for row in priced),
-        "output": sum(int(row["output"]) for row in priced),
-        "cache_read": sum(int(row["cache_read"]) for row in priced),
-        "cache_write": sum(int(row["cache_write"]) for row in priced),
+        "calls": sum(int(row["calls"]) for row in priced) + calls["calls"],
+        "cost_usd": _money(
+            sum(float(row["cost_usd"]) for row in priced) + float(calls["cost_usd"])
+        ),
+        "input": sum(int(row["input"]) for row in priced) + calls["input"],
+        "output": sum(int(row["output"]) for row in priced) + calls["output"],
+        "cache_read": sum(int(row["cache_read"]) for row in priced)
+        + calls["cache_read"],
+        "cache_write": sum(int(row["cache_write"]) for row in priced)
+        + calls["cache_write"],
         "wall_ms": sum(walls) if walls else None,
         "wall_recorded": len(walls),
         "wall_unrecorded": len(priced) - len(walls),
