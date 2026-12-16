@@ -312,6 +312,22 @@
 * **desktop:** Bifrost's runtime settings (provider keys, virtual keys, budgets, rate limits) now persist in a `bifrost_data` named volume, so they survive quitting the app ([#1452](https://github.com/Vigil-SOC/vigil/issues/1452)). Earlier versions kept them in an anonymous volume that every quit orphaned; those are not migrated, so re-enter any Bifrost settings made in its UI once. Providers seeded from environment variables come back on their own. Reclaim the orphaned volumes with `docker volume prune`.
 * **compose:** Bifrost's request log (`logs.db`) now lives in the `bifrost_data` volume, so gateway log history, cost time series and `recalculate-cost` survive a container recreate ([#1454](https://github.com/Vigil-SOC/vigil/issues/1454)). It was written to `/app/logs.db` in the container's writable layer. Applies to the server and desktop standalone stacks. The config store is untouched, so no volume reset is needed. History already in `/app/logs.db` is not migrated: the first recreate drops it, as every recreate did before. Snapshots still leave `logs.db` out, and a restore moves the live one aside into `.pre-restore-<stamp>` in the Bifrost data directory rather than restoring it.
 
+## 1.3.1 (2026-12-16)
+
+## What's Changed
+* Backport #6140: Triage a Finding only if it still needs triage when its slot comes free by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6148
+* Backport #6141: Daemon triage: show Source IPs, Hostnames and Users as plain values, not Python lists by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6149
+* Backport #6171: Reports stay readable after a rollback when a newer release stored a module this release doesn't have by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6172
+* Backport #6256: Fail a Vigil MCP tool call that returns an error object by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6272
+* Backport #6267: Killed runs stay killed: the daemon's investigation status writes check what they replace by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6273
+* Backport #6382: Manual orchestrator starts that name or scan findings need findings.read by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6387
+* Backport #6094: fix(security): keep deleted cases' runs hidden, and refuse calls to a disabled MCP server by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6400
+* Backport #6389: Hide a try's run history when its source case or finding is no longer readable by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6406
+* Backport #6405: Linking a finding to a case takes findings.read as well as cases.write by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6414
+
+
+**Full Changelog**: https://github.com/Vigil-SOC/vigil/compare/v1.3.0...v1.3.1
+
 ## 1.3.0 (2026-12-08)
 
 ## What's Changed
