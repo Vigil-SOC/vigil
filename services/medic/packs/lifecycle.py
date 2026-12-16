@@ -7,6 +7,8 @@ Each operation returns an Outcome: refusal codes, or the `pack_event` dicts
 
     start()               bundled seed/upgrade
     import_pack()         admin import; a withdrawn version needs `override`
+    import_pack()         (slot addon) the one add-on: no override of the base, no revert
+    remove_addon()        the add-on is deleted: its undo
     revert()              last-known-good becomes active
     switch_to_bundled()   the release's bundled pack becomes active
     pack_state()          the API's PackState (minus suppression_7d), the one place it is computed
@@ -14,6 +16,7 @@ Each operation returns an Outcome: refusal codes, or the `pack_event` dicts
 Every pack is held to pack_check, on start, revert and switch as on import; a stored
 pack is not re-hashed against anything. On disk, next to loader.py's active.json /
 last-known-good.json, under <data_dir>/packs/ (0600):
+    addon.json            (loader.py) the add-on, replaced by the next add-on import
     state.json            withdrawn, and per-pack provenance (source, imported_by,
                           activated_at) keyed by the sha256 of the pack file
 A pre-2.0 install may leave a trust-root.dsse.json there, a revoked_notice in
@@ -45,12 +48,15 @@ from services.medic.contracts.pack_check import Lineage, _ts, check_pack
 from services.medic.packs import loader
 from services.medic.packs.loader import (
     ACTIVE,
+    ADDON,
     LAST_KNOWN_GOOD,
     _fsync_dir,
     _write_temp,
     load_pack,
     packs_dir,
+    persist_addon,
     read_active,
+    read_addon,
     read_last_known_good,
     vet_pack,
 )
@@ -65,6 +71,8 @@ WITHDRAWN = "P-WITHDRAWN"
 NO_TARGET = "P-NO-TARGET"
 NO_ACTIVE = "P-NO-ACTIVE"
 BUNDLED_ACTIVE = "P-BUNDLED-ACTIVE"
+RULE_CLASH = "P-RULE-CLASH"  # an add-on rule id (or pack id) the base also has
+NO_ADDON = "P-NO-ADDON"
 SIGNED_PACK = "medic.signed-pack/v1"  # pre-2.0 active file: read as no active pack
 
 
@@ -173,7 +181,11 @@ def _save_state(data_dir: Path, st: dict, *also_keep: bytes) -> None:
     """Persist; provenance is kept only for the files on disk now and `also_keep`."""
     keep = {
         _sha(s.data)
-        for s in (read_active(data_dir), read_last_known_good(data_dir))
+        for s in (
+            read_active(data_dir),
+            read_last_known_good(data_dir),
+            read_addon(data_dir),
+        )
         if s
     }
     keep |= {_sha(b) for b in also_keep}
@@ -289,6 +301,11 @@ def import_pack(
     """Admin import. A version on `withdrawn` is refused unless `override`; so is a
     pack of another (id, channel) than the active one (P-LINEAGE, from the check).
     `override` does nothing else: an older version on the same line is P-DOWNGRADE."""
+    if _slot(data) == "addon":
+        return _import_addon(
+            data, data_dir=data_dir, vigil_version=vigil_version, now=now, by=by,
+            override=override,
+        )  # fmt: skip
     st = _load_state(data_dir)
     lin = loader._lineage(data)
     withdrawn = lin is not None and _ref(lin) in st["withdrawn"]
@@ -330,6 +347,86 @@ def import_pack(
             "by": by,
         }
     return Outcome(events=events)
+
+
+def _slot(data: bytes) -> str:
+    """The slot a file's manifest declares; a file that doesn't parse is base's to refuse."""
+    try:
+        return json.loads(data)["manifest"]["pack"].get("slot", "base")
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return "base"
+
+
+def _import_addon(data, *, data_dir, vigil_version, now, by, override) -> Outcome:
+    """The add-on slot: lineage is the stored add-on only, log signals reach the active
+    base's catalog, and no rule id (nor the pack id) may be the base's. No withdrawn
+    list, no last-known-good: the stored add-on is simply replaced."""
+    base, stored = read_active(data_dir), read_addon(data_dir)
+    if base is None:
+        return _refuse(NO_ACTIVE, "no active pack to run an add-on beside")
+    lin = loader._lineage(data)
+    if lin is not None and lin.id == base.lineage.id:
+        # asked before lineage: no override helps
+        return _refuse(
+            RULE_CLASH, f"the add-on's pack id is the active pack's: {lin.id}"
+        )
+    line_change = (
+        lin is not None
+        and stored is not None
+        and (lin.id, lin.channel) != (stored.lineage.id, stored.lineage.channel)
+    )
+    errors, res = vet_pack(
+        data, vigil_version=vigil_version, now=now,
+        lineage=stored.lineage if stored else None,
+        override_lineage=line_change and override,
+        base_catalog=loader.base_catalog(base),
+    )  # fmt: skip
+    if errors:
+        return _refuse_all(errors)
+    pack = _ref(res.manifest["pack"])
+    base_rules = check_pack(base.data, vigil_version=vigil_version, now=now).rules
+    if clash := sorted(set(res.rules) & set(base_rules)):
+        return _refuse(RULE_CLASH, f"the active pack has rule {', '.join(clash)}")
+    sha = _sha(data)
+    st = _load_state(data_dir)
+    st["packs"][sha] = {
+        "source": "admin_import",
+        "imported_by": by,
+        "activated_at": _iso(now),
+    }
+    _save_state(data_dir, st, data)  # state first, as for a swap
+    persist_addon(data_dir, data)
+    ev = {
+        "event": "override" if line_change else "imported",
+        "pack": pack,
+        "slot": "addon",
+        "previous": stored and _ref(stored.lineage),
+        "sha256": sha,
+        "publisher": res.manifest["pack"]["publisher"],
+        "by": by,
+    }
+    if not line_change:
+        ev["source"] = "admin_import"
+    log.info("add-on imported: %s", pack)
+    skipped = [{**e, "slot": "addon"} for e in _skipped(pack, res.skipped_rules)]
+    return Outcome(events=[ev, *skipped])
+
+
+def remove_addon(*, data_dir: Path, by: str) -> Outcome:
+    """Delete the stored add-on; the base pack runs alone from the next load."""
+    stored = read_addon(data_dir)
+    if stored is None:
+        return _refuse(NO_ADDON, "no add-on is stored")
+    d = packs_dir(data_dir)
+    (d / ADDON).unlink()
+    _fsync_dir(d)
+    _save_state(data_dir, _load_state(data_dir))  # prunes its provenance
+    pack = _ref(stored.lineage)
+    publisher = json.loads(stored.data)["manifest"]["pack"]["publisher"]
+    log.info("add-on removed: %s", pack)
+    ev = {"event": "removed", "pack": pack, "slot": "addon",
+          "sha256": _sha(stored.data), "publisher": publisher, "by": by}  # fmt: skip
+    return Outcome(events=[ev])
 
 
 def revert(
@@ -425,7 +522,7 @@ def _switched(res, data: bytes, outgoing: loader.StoredPack, by: str) -> Outcome
 
 # Reached the identity checks; anything stopping earlier never decides P-EXPIRED.
 _PRE_IDENTITY = frozenset({"P-SIZE", "P-JSON", "P-SCHEMA", "P-FILES", "P-HASH"})
-_CHECKED_CAP = 3  # active, previous, bundled
+_CHECKED_CAP = 4  # active, previous, bundled, add-on
 # (sha256, vigil_version) -> the facts check_pack decides without the clock.
 _checked: dict[tuple[str, str], tuple[dict, datetime | None]] = {}
 
@@ -506,5 +603,6 @@ def pack_state(
         "active": stored(active, ACTIVE),
         "previous": stored(read_last_known_good(data_dir), LAST_KNOWN_GOOD),
         "bundled": bundled_facts,
+        "addon": stored(read_addon(data_dir), ADDON),
         "withdrawn": st["withdrawn"][-WITHDRAWN_CAP:],
     }

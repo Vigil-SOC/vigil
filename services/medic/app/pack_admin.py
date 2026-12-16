@@ -34,6 +34,7 @@ class PackAdmin:
         self.context: PackContext = loaded.context
         self.shape, self.data_dir, self.clock = shape, data_dir, clock
         self.facts = loaded.facts  # the active pack's PackFacts (`/v1/status.pack`)
+        self.addon, self.addon_refused = loaded.addon, loaded.addon_refused
         self.bridge = PackBridge(self.context.vigil)
         self._monotonic = monotonic or time.monotonic
         self._suppression: tuple[float, list[dict[str, Any]]] | None = None
@@ -56,6 +57,7 @@ class PackAdmin:
                 vigil_version=ctx.vigil,
                 now=now,
             ),
+            "addon_refused": list(self.addon_refused),
             "suppression_7d": self._suppression[1],
         }
 
@@ -91,6 +93,8 @@ class PackAdmin:
         }
         if req.op == "import":
             out = lifecycle.import_pack(req.data, override=req.override, **kw)
+        elif req.op == "remove-addon":
+            out = lifecycle.remove_addon(data_dir=self.data_dir, by=req.by)
         elif req.op == "revert":
             out = lifecycle.revert(bundled=ctx.bundled, **kw)
         else:
@@ -109,4 +113,5 @@ class PackAdmin:
         loaded = reload_active(self.shape, self.data_dir, now, ctx)
         medic.swap(loaded)
         self.facts = loaded.facts
+        self.addon, self.addon_refused = loaded.addon, loaded.addon_refused
         return self.state(now, fresh=True)

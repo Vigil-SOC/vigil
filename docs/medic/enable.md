@@ -54,6 +54,12 @@ The hang clear has no level on either shape: it is always one click, never runs 
 
 **No observe-only switch.** While Medic is on, no switch keeps it fully observe-only. On Compose an admin can set the dead-daemon fix type to L0, but the hang clear stays one click. On Helm there is no level to lower. What limits who can restart soc-daemon is who holds `medic.admin`.
 
+## Adding your own rules
+
+An add-on is a pack that holds rules only (`slot: addon` in its manifest; a suppression file, catalog or runbook is refused). It runs beside medic-core and changes none of its rules. An admin imports it like any pack (`POST /v1/pack/import`), and Medic sends it to the add-on slot. Only one add-on is stored: importing a newer version replaces it, and an older version is refused. A rule id that medic-core also has is refused (`P-RULE-CLASH`); if a later medic-core adds a rule with an id your add-on uses, medic-core's rule runs and the add-on's is skipped (`shadowed_by_base` in the decision log).
+
+A Vigil upgrade upgrades medic-core and leaves the add-on alone. To undo an add-on, remove it (`POST /v1/pack/remove-addon`): its rules stop and its open incidents end. To go back to an older add-on, remove the current one and import the older file.
+
 ## Docker Compose
 
 Medic's overlay needs **Docker Engine 28.0 or later** (tested on 28.0.4 and 29.9.3) with Compose v2. Its two networks are internal bridges that the host takes no address on (`com.docker.network.bridge.inhibit_ipv4`), so nothing on the host listening on every interface, such as sshd or a published port, can be reached from Medic or the agents. A network created by an older overlay gets the option when Compose recreates it on the next `up`.

@@ -39,6 +39,7 @@ suppression and the log catalogue come from one rule pack, chosen at start:
 
 - **Dev mode** (`DEV_MODE` on): the `medic-core` source tree in `packs/medic-core/`. The pack lifecycle is not used and `/v1/status` shows `pack: null`.
 - **Otherwise**: the active pack in `<data dir>/packs/`, re-checked with `pack_check`. At start the lifecycle seeds or upgrades from the image's bundled pack (`packs/bundled/medic-core.json`) when it passes `pack_check` (stale or out of Vigil's range is let through); any other refusal is logged once per code and the bundled pack is not seeded. An admin imports a pack by its expected sha256 (`POST /v1/pack/import?sha256=…`). Each pack event (`imported`, `rule_skipped`) goes into the decision log. `/v1/status.pack` describes the active pack.
+- **An add-on** runs beside the active pack: one rules-only pack (`pack.slot: addon` in its manifest; no suppression, catalog or runbooks, else `P-SLOT`) stored as `<data dir>/packs/addon.json`. `POST /v1/pack/import` sends a file to the slot its manifest declares. An add-on is checked against the active pack's catalog, and its lineage is the stored add-on only (a newer version replaces it, an older one is `P-DOWNGRADE`). A rule id the active pack also has, or an add-on `pack.id` equal to the active pack's, is 409 `P-RULE-CLASH`. At start it is checked as the active pack is (stale and out of range run); one that fails is left out, the active pack runs alone, and `/v1/pack` `addon_refused` says why. A Vigil upgrade upgrades the base only. If a new base has a rule id the add-on has, the base rule runs and the add-on's gets a `rule_skipped` (`shadowed_by_base`). It has no last-known-good, revert or withdrawn list: `POST /v1/pack/remove-addon` deletes it (`removed`; open incidents of its rules end as `rule_retired`), and importing an older file after that is the rollback. `/v1/status.addon` describes it, with `loaded`.
 - **No usable pack** (and dev mode off): Medic logs one WARNING and starts with no rules. The built-in `watcher.*` rules still run, `check` stays healthy, and `pack` is null.
 
 `check` fails on any heartbeat state but `running` or `degraded` (C5 K-d), each
@@ -108,7 +109,7 @@ medic-core ships one generic rule, `ingest.metrics-endpoint-failing`: three
 failed reads in a row of one endpoint open an incident for it, which clears
 5 minutes after a read succeeds. Rules on a particular system's metrics belong in that
 system's pack, which carries medic-core's rules plus its own (Medic runs one
-pack).
+base pack, and one add-on pack beside it).
 
 The samples are the last ones stored, and keep arriving while the endpoint is
 down. So each rule guards on `metrics_endpoint.collected_at`: without it, it

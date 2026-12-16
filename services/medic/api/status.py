@@ -24,7 +24,7 @@ from services.medic.contracts.pack_check import _ts
 from services.medic.store import StoreError, open_reader
 from services.medic.store.writer import StoreUsage
 
-API_VERSION = "2.2"
+API_VERSION = "2.3"
 
 # The writer's usage().states are StoreHealth.states (medic-api.openapi.yaml).
 _NOT_RECORDING = {"recording_stopped", "migration_blocked"}
@@ -114,26 +114,35 @@ def build_status(
     trace: dict[str, Any],
     dev_mode: bool,
     pack: dict[str, Any] | None,
+    addon: dict[str, Any] | None = None,
+    addon_loaded: bool = False,
     upgrade_hold_until: float | None = None,
 ) -> dict[str, Any]:
     """`scheduler` is `Scheduler.status()`; `usage` is the writer's `usage()`;
     `trace` is `TraceCapture.status()`; `pack` is the active pack's PackFacts,
-    emitted as a PackBrief (None: no usable pack, always so in dev mode)."""
+    emitted as a PackBrief (None: no usable pack, always so in dev mode); `addon` is the
+    stored add-on's PackFacts, emitted as an AddonBrief."""
     uptime_s = max(0, int(now - started_at))
     sensors = _sensors(scheduler)
     store = _store(usage, decisions_lost, chain)
-    brief = None
-    if pack is not None:
-        p = pack["pack"]  # the manifest's pack_identity
-        brief = {
+
+    def pack_brief(facts: dict[str, Any] | None) -> dict[str, Any] | None:
+        if facts is None:
+            return None
+        p = facts["pack"]  # the manifest's pack_identity
+        return {
             "id": p["id"],
             "version": p["version"],
             "channel": p["channel"],
             "expires_at": p["expires_at"],
             # Derived each cycle, expired as the verifier sees it (pack_check P-EXPIRED).
             "stale": _ts(p["expires_at"]).timestamp() <= now,
-            "in_vigil_range": pack["in_vigil_range"],
+            "in_vigil_range": facts["in_vigil_range"],
         }
+
+    addon_brief = pack_brief(addon)
+    if addon_brief is not None:
+        addon_brief["loaded"] = addon_loaded
     return {
         "api_version": API_VERSION,
         "instance_id": instance_id,
@@ -157,7 +166,8 @@ def build_status(
         "dev_mode": dev_mode,
         "store": store,
         "sensors": sensors,
-        "pack": brief,
+        "pack": pack_brief(pack),
+        "addon": addon_brief,
         "chain_head": chain["head"],
         "trace": {"id": trace["id"], "state": trace["state"]},
     }
