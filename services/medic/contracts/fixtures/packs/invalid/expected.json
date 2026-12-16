@@ -5,6 +5,24 @@
     ],
     "why": "Absolute path"
   },
+  "addon-with-catalog": {
+    "codes": [
+      "P-SLOT"
+    ],
+    "why": "An add-on holds rules only: no catalog of its own"
+  },
+  "addon-with-runbook": {
+    "codes": [
+      "P-SLOT"
+    ],
+    "why": "An add-on holds rules only: no runbooks"
+  },
+  "addon-with-suppression": {
+    "codes": [
+      "P-SLOT"
+    ],
+    "why": "An add-on holds rules only: no suppression file"
+  },
   "catalog-frontend-logger": {
     "codes": [
       "P-CATALOG"

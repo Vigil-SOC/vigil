@@ -185,6 +185,8 @@ CORE_010 = {"id": "medic-core", "channel": "stable", "version": "0.1.0"}
 CORE_011 = {"id": "medic-core", "channel": "stable", "version": "0.1.1"}
 SHA_010 = "5c1e9a7d3b2f4a60918e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a3921"
 SHA_011 = "a3f0c91d84e7b6521c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b"
+SITE_010 = {"id": "site-checks", "channel": "dev", "version": "0.1.0"}
+SHA_SITE = "6604e2117838c7e6b9fea27e55589b3a9793d8a1e1a5ca73f9d4b1c9e8bc454b"
 
 
 def rec(at: str, type_: str, body: dict) -> dict:
@@ -308,6 +310,65 @@ def lane_2_incident_day() -> list[dict]:
                     "previous": CORE_010,
                     "sha256": SHA_011,
                     "publisher": "deeptempo",
+                    "by": "user:7f3c",
+                },
+            ),
+        ]
+    )
+
+
+def addon() -> list[dict]:
+    """An add-on beside the base pack: imported, shadowed by a base upgrade that
+    brings the same rule id (written with that upgrade's own event), then removed."""
+    return chain(
+        [
+            rec(
+                "2026-12-12T09:00:00Z",
+                "pack_event",
+                {
+                    "event": "imported",
+                    "pack": SITE_010,
+                    "slot": "addon",
+                    "previous": None,
+                    "source": "admin_import",
+                    "sha256": SHA_SITE,
+                    "publisher": "example-site",
+                    "by": "user:7f3c",
+                },
+            ),
+            rec(
+                "2026-12-13T06:00:00Z",
+                "pack_event",
+                {
+                    "event": "imported",
+                    "pack": CORE_011,
+                    "slot": "base",
+                    "previous": CORE_010,
+                    "source": "bundled",
+                    "sha256": SHA_011,
+                    "publisher": "deeptempo",
+                },
+            ),
+            rec(
+                "2026-12-13T06:00:00Z",
+                "pack_event",
+                {
+                    "event": "rule_skipped",
+                    "pack": SITE_010,
+                    "slot": "addon",
+                    "rule": "pipeline.probe-silent",
+                    "reason": "shadowed_by_base",
+                },
+            ),
+            rec(
+                "2026-12-14T10:00:00Z",
+                "pack_event",
+                {
+                    "event": "removed",
+                    "pack": SITE_010,
+                    "slot": "addon",
+                    "sha256": SHA_SITE,
+                    "publisher": "example-site",
                     "by": "user:7f3c",
                 },
             ),
@@ -501,8 +562,52 @@ INVALID_PACK_EVENT = {
         ),
     ),
     "pack-event-unknown-event": (
-        "an event outside the four lifecycle events",
+        "an event outside the five lifecycle events",
         lambda r: r["body"].__setitem__("event", "deleted"),
+    ),
+    "pack-event-unknown-skip-reason": (
+        "a rule_skipped reason outside needs_engine_minor | shadowed_by_base",
+        lambda r: r["body"].__setitem__("reason", "disabled_by_site"),
+    ),
+    "pack-event-unknown-slot": (
+        "a slot outside base | addon",
+        lambda r: r["body"].__setitem__("slot", "overlay"),
+    ),
+}
+
+# Built from the add-on chain's `removed` event.
+INVALID_REMOVED = {
+    "pack-event-removed-without-by": (
+        "a removal that doesn't record who removed the add-on",
+        lambda r: r["body"].pop("by"),
+    ),
+    "pack-event-removed-with-previous": (
+        "a removal naming a previous pack (removal restores nothing)",
+        lambda r: r["body"].__setitem__("previous", CORE_010),
+    ),
+    "pack-event-removed-without-slot": (
+        "a removal that doesn't say it was the add-on (absent slot means base)",
+        lambda r: r["body"].pop("slot"),
+    ),
+    "pack-event-removed-base": (
+        "a removal of the base pack (only the add-on can be removed)",
+        lambda r: r["body"].__setitem__("slot", "base"),
+    ),
+}
+
+# Built from the add-on chain's `shadowed_by_base` skip.
+INVALID_SHADOWED = {
+    "pack-event-shadowed-without-slot": (
+        "a shadowed_by_base skip that doesn't say it was an add-on rule",
+        lambda r: r["body"].pop("slot"),
+    ),
+}
+
+# Built from the incident day's `reverted` event.
+INVALID_REVERTED = {
+    "pack-event-reverted-addon": (
+        "a revert of the add-on (there is no add-on revert)",
+        lambda r: r["body"].__setitem__("slot", "addon"),
     ),
 }
 
@@ -539,6 +644,7 @@ def main() -> None:
         "chain-02-after-purge": after_purge(day),
         "chain-03-store-reset": store_reset(day),
         "chain-04-gap": gaps(),
+        "chain-05-addon": addon(),
     }.items():
         path = OUT / "valid" / f"{name}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -551,6 +657,12 @@ def main() -> None:
         (INVALID_PACK_EVENT, first["pack_event"]),
         (INVALID_IDENTITY, first["incident_opened"]),
         (INVALID_GAP, first["gap"]),
+        (INVALID_REMOVED, addon()[-1]),
+        (INVALID_SHADOWED, addon()[2]),
+        (
+            INVALID_REVERTED,
+            next(r for r in day if r["body"].get("event") == "reverted"),
+        ),
     ):
         for name, (why, mutate) in table.items():
             doc = deepcopy(base)

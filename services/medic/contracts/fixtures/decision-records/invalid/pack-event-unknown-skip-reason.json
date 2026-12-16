@@ -1,0 +1,19 @@
+{
+  "$comment": "Refused: a rule_skipped reason outside needs_engine_minor | shadowed_by_base.",
+  "v": 1,
+  "at": "2026-12-10T16:05:00Z",
+  "type": "pack_event",
+  "body": {
+    "event": "rule_skipped",
+    "pack": {
+      "id": "medic-core",
+      "channel": "stable",
+      "version": "0.1.0"
+    },
+    "rule": "llm.budget-exhausted",
+    "reason": "disabled_by_site"
+  },
+  "seq": 10,
+  "prev": "6423809862bb8b6777301f07f38d06b4413270accb34aaff45f77f5fb70d636d",
+  "hash": "0117a70e004527235316bb1db1db9efd2586a8cf45894df1ecb4c94dc2fb9ad1"
+}
