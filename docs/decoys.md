@@ -60,6 +60,13 @@ Workflows → Threat Hunt → Decoy leads shows the coverage, and the
 Only readers of the decoy lead list see names, places and suggestions; anyone
 else sees counts.
 
+The Day 1 Report's site module reads the same coverage in two checks, counts
+only, since report readers are a wider group than decoy readers:
+`site.decoy_coverage` (crown jewels with no confirmed decoy on any path; one
+with no declared path counts) and `site.decoy_confirmed` (declared decoys not
+confirmed). Each fails above zero and is not checked when no decoys are
+declared.
+
 ## Who can see where the decoys are
 
 Anyone who can read `decoys/` in the declared directory can see where the

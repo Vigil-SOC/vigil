@@ -151,6 +151,11 @@ class Day1Evidence(BaseModel):
     period_days: Optional[int] = None
     read: Optional[int] = None
     total: Optional[int] = None
+    # Decoy checks (#6355): crown jewels with no confirmed decoy on any path,
+    # and declared decoys with how many are not confirmed. Counts only.
+    no_decoy: Optional[int] = None
+    decoys: Optional[int] = None
+    unconfirmed: Optional[int] = None
 
 
 class Day1Comparison(BaseModel):
