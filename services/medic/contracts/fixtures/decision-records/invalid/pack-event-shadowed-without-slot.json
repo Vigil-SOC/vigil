@@ -1,0 +1,19 @@
+{
+  "$comment": "Refused: a shadowed_by_base skip that doesn't say it was an add-on rule.",
+  "v": 1,
+  "at": "2026-12-13T06:00:00Z",
+  "type": "pack_event",
+  "body": {
+    "event": "rule_skipped",
+    "pack": {
+      "id": "site-checks",
+      "channel": "dev",
+      "version": "0.1.0"
+    },
+    "rule": "pipeline.probe-silent",
+    "reason": "shadowed_by_base"
+  },
+  "seq": 2,
+  "prev": "914483a22a1abb2a15f4f04ab48f749b4c93bdd405605bf2d0524b95bb5a4ded",
+  "hash": "669f108bb93438cec6228c7d7de1a4ac8555ef7f25fe1af3d643ab3a9cd9212e"
+}

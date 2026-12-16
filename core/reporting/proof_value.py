@@ -6,8 +6,9 @@ projected. Four figures:
 - (a) work taken off the team: alerts Vigil resolved with no person touching
   them, as a count and a share of the alerts it received, triage and Cases
   apart. The classifier and the shares are ``production_alerts``'s.
-- (d) cost per alert, a floor: investigation spend over alerts given a
-  verdict. Spend is ``production_spend``'s, investigations only.
+- (d) cost per alert: investigation runs and triage calls in the window over
+  alerts given a first verdict in it. Runs are ``production_spend``'s; calls are
+  the Settings spend panel's own classes (``analytics_service``).
 
 The window is the declared Production Start to the run's end. With no start it
 is the latest frozen Parallel Run's, named; with neither, "not in production
@@ -24,6 +25,7 @@ from typing import Any, Optional
 from core.auth.permissions import missing_permission
 from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE
 from core.reporting import parallel_run
+from core.reporting.analytics_service import get_calls_served
 from core.reporting.checks import NOT_IN_PRODUCTION
 from core.reporting.day1 import _parse
 from core.reporting.model_price import is_local, model_price
@@ -32,6 +34,7 @@ from core.reporting.production_spend import (
     _gather,
     _investigations,
     _reason,
+    _Run,
     classify,
 )
 from core.storage.models import Finding
@@ -55,15 +58,20 @@ _LEFT_OUT = (
     ("sample", "Sample alerts", "Vigil's sample alerts."),
     ("probe", "Probe alerts", "Vigil's known-answer probes."),
 )
+_LABEL = "Spend per alert"
 _COST_DEF = (
-    "Investigation spend in the window over the alerts given a first verdict in the"
-    " window, without sample and probe alerts. Dollars come only from runs where"
-    " every call is priced."
+    "Alert work in the window over the alerts given a first verdict in the window,"
+    " without sample and probe alerts: investigation runs by when they were created"
+    " and triage calls by when they were made. It is not paired alert by alert, so a"
+    " triage call that gave no verdict, or on an alert first given a verdict outside"
+    " the window, counts. Dollars come only from runs where every call is priced and"
+    " from priced calls."
 )
 _FLOOR = (
-    "A floor on what Vigil spent investigating, not its cost per alert: triage is"
-    " not recorded. Hunts and chat are not alert work, so they stay in the Spend"
-    " section's own totals."
+    "Left out: runs and calls with no dollar figure; hunts, chat, insights and other"
+    " callers, which are not alert work and stay in the Spend section; calls with no"
+    " recorded caller, which are not counted as triage; triage calls and"
+    " investigations whose alert can't be found."
 )
 _NO_RUN = "No Parallel Run has been paired, so this is not measured."
 _SPEED_DEF = (
@@ -76,6 +84,7 @@ _UNREACHED_DEF = (
     " still open at the cut-off, or closed after it, and which Vigil had already given a verdict."
 )
 _READ_FAILED = "not checked: could not read this figure."
+_CALLS_FAILED = "not checked: could not read the calls recorded outside runs."
 
 
 def value(
@@ -279,6 +288,72 @@ def _mark_kinds(finding_ids: list[str]) -> dict[str, Optional[str]]:
     return kinds
 
 
+def _synthetic(ids: list[str]) -> dict[str, bool]:
+    """Each alert found, True when it is a sample or probe alert. A deleted one is absent."""
+    found: dict[str, bool] = {}
+    with unit_of_work() as session:
+        for at in range(0, len(ids), _CHUNK):
+            rows = session.query(Finding.finding_id, Finding.data_source).filter(
+                Finding.finding_id.in_(ids[at : at + _CHUNK])
+            )
+            found.update(
+                (fid, source in (SAMPLE_DATA_SOURCE, PROBE)) for fid, source in rows
+            )
+    return found
+
+
+def _alert_id(served: Optional[str]) -> Optional[str]:
+    """The alert a triage call served: ``finding:<id>``."""
+    return (
+        served[len("finding:") :] if served and served.startswith("finding:") else None
+    )
+
+
+def _alert_work(
+    runs: list[_Run], start: datetime, end: datetime
+) -> tuple[list[_Run], int, dict[str, int]]:
+    """The runs and triage calls that count, by one rule: work done for sample or
+    probe alerts is out; work whose alerts can't be found is out and counted."""
+    with unit_of_work() as session:
+        served = get_calls_served(session, "triage", start, end)
+    named = {i for run in runs for i in run.triggers}
+    ids = {row["served"]: _alert_id(row["served"]) for row in served}
+    found = _synthetic(list(named | {i for i in ids.values() if i}))
+    kept: list[_Run] = []
+    unfound_runs = 0
+    for run in runs:
+        states = [found.get(i) for i in run.triggers]
+        if not states or False in states:
+            kept.append(run)
+        elif None in states:
+            unfound_runs += 1
+    triage = dict.fromkeys(
+        (
+            "calls",
+            "priced_calls",
+            "unpriced_calls",
+            "uncosted_failed_calls",
+            "unfound_calls",
+        ),
+        0,
+    )
+    triage["cost_usd"] = 0.0
+    for row in served:
+        fid = ids[row["served"]]
+        if fid not in found:
+            triage["unfound_calls"] += row["calls"]
+        elif not found[fid]:
+            for key in (
+                "calls",
+                "priced_calls",
+                "unpriced_calls",
+                "uncosted_failed_calls",
+            ):
+                triage[key] += row[key]
+            triage["cost_usd"] += row["cost_usd"]
+    return kept, unfound_runs, triage
+
+
 def _cost(start: datetime, end: datetime, span: dict[str, str]) -> dict[str, Any]:
     with unit_of_work() as session:
         runs = _investigations(session, start, end)
@@ -293,13 +368,19 @@ def _cost(start: datetime, end: datetime, span: dict[str, str]) -> dict[str, Any
         )
         source, provider_type = model_price(session)
     base = {
-        "label": "Investigation spend per alert, a floor",
+        "label": _LABEL,
         "definition": _COST_DEF,
         "floor": _FLOOR,
-        "triage": "Triage is not recorded.",
         "alerts": alerts,
         **span,
     }
+    try:
+        runs, unfound_runs, triage = _alert_work(runs, start, end)
+    except (
+        Exception
+    ) as exc:  # noqa: BLE001 - this figure only; the other figure completes
+        logger.error("Proof Report value could not read calls: %s", type(exc).__name__)
+        return {**base, "not_checked": _CALLS_FAILED}
     try:
         results = asyncio.run(_gather([run.run_id for run in runs if run.run_id]))
     except Exception as exc:  # noqa: BLE001 - the agent layer, not the other figure
@@ -315,7 +396,8 @@ def _cost(start: datetime, end: datetime, span: dict[str, str]) -> dict[str, Any
     body: dict[str, Any] = {
         **base,
         "runs": len(rows),
-        "calls": sum(int(row["calls"]) for row in rows),
+        # every counted call: the runs' and the triage calls', failed and stopped too
+        "calls": sum(int(row["calls"]) for row in rows) + triage["calls"],
         "wall_ms": sum(walls) if walls else None,
         "wall_recorded": len(walls),
         "wall_unrecorded": len(rows) - len(walls),
@@ -323,8 +405,16 @@ def _cost(start: datetime, end: datetime, span: dict[str, str]) -> dict[str, Any
         "unpriced_runs": len(unpriced) + len(partial),
         "no_calls": no_calls,
         "unread": unread,
+        "triage_calls": triage["calls"],
+        "priced_triage_calls": triage["priced_calls"],
+        "unpriced_triage_calls": triage["unpriced_calls"],
+        "uncosted_failed_triage_calls": triage["uncosted_failed_calls"],
+        "unfound_triage_calls": triage["unfound_calls"],
+        "unfound_runs": unfound_runs,
         "dollars": (
-            round(sum(float(row["cost_usd"]) for row in priced), 4) if priced else None
+            round(sum(float(row["cost_usd"]) for row in priced) + triage["cost_usd"], 4)
+            if priced or triage["priced_calls"]
+            else None
         ),
         "priced_at_zero": zero,
         "local_model": zero and is_local(provider_type),

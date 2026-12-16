@@ -43,6 +43,13 @@ def totp(secret: str) -> str:
 
 
 class Stack:
+    # What a subclass changes to bring up a different set of services.
+    PROJECT = PROJECT
+    OVERRIDES = (OVERRIDE,)
+    IMAGES = IMAGES
+    BUILD = ("backend", "soc-daemon")
+    UP = ("backend", "soc-daemon")
+
     def __init__(self) -> None:
         self.webhook_token = "scalehook" + secrets.token_hex(12)
         self.csrf = secrets.token_urlsafe(24)  # the double-submit pair
@@ -54,7 +61,7 @@ class Stack:
             "PATH": os.environ.get("PATH", ""),
             "HOME": os.environ.get("HOME", ""),
             "DOCKER_CONFIG": os.environ.get("DOCKER_CONFIG", str(Path.home() / ".docker")),
-            "COMPOSE_PROJECT_NAME": PROJECT,
+            "COMPOSE_PROJECT_NAME": self.PROJECT,
             "REDIS_PASSWORD": "scaleredis" + secrets.token_hex(12),
             "POSTGRES_PASSWORD": "scalepg" + secrets.token_hex(12),
             "POSTGRES_APP_PASSWORD": "scaleapp" + secrets.token_hex(12),
@@ -79,7 +86,8 @@ class Stack:
     def compose(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
         done = subprocess.run(
             ["docker", "compose", "--env-file", os.devnull, "-f", str(BASE),
-             "-f", str(OVERRIDE), "--profile", "daemon", "-p", PROJECT, *args],
+             *(a for o in self.OVERRIDES for a in ("-f", str(o))),
+             "--profile", "daemon", "-p", self.PROJECT, *args],
             env=self.env, capture_output=True, text=True,
         )
         if check and done.returncode:
@@ -93,14 +101,14 @@ class Stack:
 
     def start(self) -> None:
         self.stop()  # a killed run leaves volumes holding its random passwords
-        self.compose("build", "backend", "soc-daemon")
+        self.compose("build", *self.BUILD)
         self.compose("up", "-d", "--no-deps", "postgres", "redis")
         self.wait("Postgres and Redis", lambda: all(
             '"healthy"' in self.compose("ps", "--format", "json", svc).stdout
             for svc in ("postgres", "redis")
         ))
         self.compose("run", "--rm", "--no-deps", "upgrade")
-        self.compose("up", "-d", "--no-deps", "backend", "soc-daemon")
+        self.compose("up", "-d", "--no-deps", *self.UP)
         self.api_port = self.port("backend", 6987)
         self.intake_port = self.port("soc-daemon", 8081)
         self.wait("the API", lambda: self.call("GET", "/api/health", auth=False)[0] == 200)
@@ -112,9 +120,9 @@ class Stack:
     def stop(self, images: bool = False) -> None:
         self.compose("down", "-v", "--remove-orphans", check=False)
         if images:
-            for name in IMAGES:
+            for name in self.IMAGES:
                 subprocess.run(
-                    ["docker", "image", "rm", "-f", f"{PROJECT}-{name}:local"],
+                    ["docker", "image", "rm", "-f", f"{self.PROJECT}-{name}:local"],
                     capture_output=True, check=False,
                 )
 

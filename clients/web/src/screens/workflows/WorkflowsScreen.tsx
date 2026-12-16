@@ -468,6 +468,21 @@ function LeadYield({ rows }: { rows: LeadYieldRow[] }) {
             {r.shown === 'not_shown_to_you' && <span className="text-tx-3">Not shown to you</span>}
             {r.shown === 'no_leads' && <span className="text-tx-3">No leads yet</span>}
             {r.shown === 'counted' && <span className="text-tx-2"><CountsLine c={r} /></span>}
+            {r.shown === 'counted' && (r.precedent?.length ?? 0) > 0 && (
+              <div className="flex flex-col gap-0.5 text-[12px] text-tx-3">
+                <span>Precedent, by the kind of each lead's earliest finding:</span>
+                <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4">
+                  {r.precedent!.map((p, i) => (
+                    <li key={i} className="min-w-0 break-words">
+                      {p.kind.kind === 'rule'
+                        ? <span className="text-tx-2">Rule {p.kind.name}</span>
+                        : <span className="text-tx-2"><span className="font-mono break-all">{p.kind.source}</span> · {p.kind.title ?? 'untitled'}</span>}
+                      {': '}{plural(p.analyst, "person's determination", "people's determinations")}, {p.false_person} not real · bound of real {p.bound.toFixed(2)}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {r.shown !== 'not_shown_to_you' && <NotStarts n={r.not_starts} />}
             {r.shown !== 'not_shown_to_you' && r.decoys && r.decoys.length > 0 && <DecoyYield rows={r.decoys} />}
           </li>

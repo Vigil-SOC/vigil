@@ -15467,6 +15467,8 @@ export interface components {
             covered?: number | null;
             /** Days 7 To 30 */
             days_7_to_30?: number | null;
+            /** Decoys */
+            decoys?: number | null;
             /** Degraded */
             degraded?: number | null;
             /** Dependencies */
@@ -15509,6 +15511,8 @@ export interface components {
             members_reaching?: number | null;
             /** Never Connected */
             never_connected?: number | null;
+            /** No Decoy */
+            no_decoy?: number | null;
             /** No Record */
             no_record?: number | null;
             /** Not Stated */
@@ -15549,6 +15553,8 @@ export interface components {
             state?: string | null;
             /** Total */
             total?: number | null;
+            /** Unconfirmed */
+            unconfirmed?: number | null;
             /** Uncovered */
             uncovered?: number | null;
             /** Undeclared */

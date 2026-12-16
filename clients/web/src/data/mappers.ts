@@ -262,6 +262,24 @@ function extraEntities(ec: ApiFinding['entity_context']): Record<string, string>
   return Object.keys(out).length ? out : undefined
 }
 
+function count(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+/** Flows (or rows) the finding's sequence held: a NetFlow digest's total counts every
+ *  supplied flow, even when the evidence preview is shorter. Undefined when no count is given. */
+function findingVolume(source: string | undefined, ec: ApiFinding['entity_context']): string | undefined {
+  const digest = ec?.netflow_digest as { total_flows?: unknown } | undefined
+  const evidence = ec?.source_evidence as { telemetry_kind?: unknown; total_records?: unknown } | undefined
+  const sequence = typeof ec?.sequence_id === 'string' && ec.sequence_id.trim() !== ''
+  const netflow = count(digest?.total_flows) !== undefined || evidence?.telemetry_kind === 'netflow' ||
+    (!evidence?.telemetry_kind && source === 'flow' && sequence)
+  const rows = sequence ? count(ec?.row_count) : undefined
+  const total = netflow ? count(digest?.total_flows) ?? count(evidence?.total_records) ?? rows : rows
+  if (total === undefined) return undefined
+  return total.toLocaleString() + ' ' + (netflow ? 'flow' : 'row') + (total === 1 ? '' : 's')
+}
+
 export function mapApiFinding(f: ApiFinding): Finding {
   const { tech, conf } = topTechnique(f.mitre_predictions)
   const ec = f.entity_context
@@ -284,6 +302,7 @@ export function mapApiFinding(f: ApiFinding): Finding {
     extra: extraEntities(ec),
     excludedIps: f.excluded_ips ?? [],
     ips: findingIps(ec),
+    volume: findingVolume(f.data_source, ec),
   }
 }
 

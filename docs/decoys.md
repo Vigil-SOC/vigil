@@ -61,6 +61,13 @@ Workflows → Threat Hunt → Decoy leads shows the coverage, and the
 Only readers of the decoy lead list see names, places and suggestions; anyone
 else sees counts.
 
+The Day 1 Report's site module reads the same coverage in two checks, counts
+only, since report readers are a wider group than decoy readers:
+`site.decoy_coverage` (crown jewels with no confirmed decoy on any path; one
+with no declared path counts) and `site.decoy_confirmed` (declared decoys not
+confirmed). Each fails above zero and is not checked when no decoys are
+declared.
+
 ## Who a decoy read hunts
 
 A decoy read hunts the `agent:` key that read the decoy, else the `user` key it

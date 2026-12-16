@@ -5,7 +5,7 @@ closed, or held for a person), a blocked attempt (closed as resolved, or held),
 or a containment the run proposed. The score is
 worked out from stored records only: no model call and nothing per vendor.
 
-The rule, version 4 (#5782). Seven factors, each a number from 0 to 1, unknown, or
+The rule, version 5 (#6371). Seven factors, each a number from 0 to 1, unknown, or
 not applicable (``value: None, applies: False``: the factor does not bear on
 this step). The case's earliest finding is the one by timestamp, then stored time.
 
@@ -28,6 +28,10 @@ this step). The case's earliest finding is the one by timestamp, then stored tim
 - **Run quality.** From the terminal's ``capped``, ``citation_count`` and
   ``grounded``: 0 when the run was capped, cited nothing it holds, or its review
   was not grounded; 1 when all three were said and none flags; else unknown.
+- **Rule-made steps.** When ``facts`` carries ``proposed_by: "rule"`` (a step a
+  rule proposed before any run reported, such as a decoy lead's first step),
+  blind spots and run quality do not apply: their inputs are still stored, with
+  the reason "a rule proposed this step before any run reported".
 - **Proven detection.** Not applicable to a dismissal. When the earliest finding
   resolves to a rule, its latest version's Caught result (``checks['caught']``):
   a pass gives 1, a fail or none 0, and a rule whose source Caught does not judge
@@ -85,7 +89,7 @@ from typing import Any, Dict, Optional
 
 from sqlalchemy import Text, cast, func, or_, select
 
-RULE_VERSION = 4
+RULE_VERSION = 5
 DISMISSAL = "dismissal"
 CONTAINMENT = "containment"
 # A real attack that failed (#5364): agrees with "real", as a containment does.
@@ -108,6 +112,8 @@ SEEN_LIMIT = 200
 # This case's entities seen_before searches on at most.
 SEEN_ENTITIES = 50
 NOT_APPLICABLE = {"value": None, "applies": False}
+# A step a rule proposed (#6371): no run reported, so the run factors do not apply.
+RULE_MADE = "a rule proposed this step before any run reported"
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +134,9 @@ def score(step: str, case_id: str, facts: Dict[str, Any]) -> Dict[str, Any]:
         "seen_before": _read("seen_before", seen_before, step, case_id),
         "rule_guide": _read("rule_guide", rule_guide, step, case_id, facts),
     }
+    if facts.get("proposed_by") == "rule":
+        for name in ("blind_spots", "run_quality"):
+            factors[name] = {**factors[name], **NOT_APPLICABLE, "reason": RULE_MADE}
     in_force = factors_in_force(read_ceiling())
     value, lowest = combine({name: factors[name] for name in in_force})
     return {

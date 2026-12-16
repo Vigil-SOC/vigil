@@ -2425,8 +2425,19 @@ export type LeadCounts = {
 export type DecoyYieldRow = { name: string } & ({ shown: 'not_shown_to_you' } | (LeadCounts & { reads: number; noisy: string[] }))
 export type LeadYieldRow = { by: 'source' | 'rule_name'; value: string } & (
   | { shown: 'not_shown_to_you' }
-  | (LeadCounts & { decoys?: DecoyYieldRow[] })
+  | (LeadCounts & {
+      decoys?: DecoyYieldRow[]
+      /** One row per kind among the leads' earliest findings: people's judgements and the 95% Wilson
+       *  lower bound of "real" that step confidence scores (#6371). Absent when there are no leads. */
+      precedent?: LeadPrecedent[]
+    })
 )
+export type LeadPrecedent = {
+  kind: { kind: 'rule'; rule_id: string; name: string } | { kind: 'title'; source: string; title: string | null }
+  analyst: number
+  false_person: number
+  bound: number
+}
 export type InsiderLeadsRead = InsiderLeads & { lead_yield: Record<'insider' | 'decoy', LeadYieldRow[]> }
 /** One suggested kind and place for a path no confirmed decoy is on, and the worked example that fits (#6353). */
 export type DecoySuggestion = { kind: string; place: string; example: string; doc: string | null }
@@ -2462,14 +2473,24 @@ export type DecoyCoverage =
   | {
       site_declared: true
       decoys_declared: boolean
-      counts: { decoys: number; confirmed: number; uncovered_paths: number }
+      counts: {
+        decoys: number
+        confirmed: number
+        uncovered_paths: number
+        uncovered_crown_jewels: number
+      }
       confirm_days: number
       reader: false
     }
   | {
       site_declared: true
       decoys_declared: boolean
-      counts: { decoys: number; confirmed: number; uncovered_paths: number }
+      counts: {
+        decoys: number
+        confirmed: number
+        uncovered_paths: number
+        uncovered_crown_jewels: number
+      }
       confirm_days: number
       reader: true
       revision: string | null

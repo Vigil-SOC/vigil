@@ -22,6 +22,7 @@ key it was read as, else the source address it was read from (#6350 decision
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -771,7 +772,10 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
     Case they cannot read; ``no_leads`` when no Case carries the entry; else
     ``counted`` with ``leads`` (opened, joined), ``outcomes`` per lead (one of
     ``OUTCOMES``), ``changed`` (leads a person later changed) and ``not_starts``
-    (matching findings that started no hunt: count and the newest few). Counts
+    (matching findings that started no hunt: count and the newest few), and
+    ``precedent``: one row per kind among its lead Cases' earliest findings, with
+    people's ``analyst`` and ``false_person`` counts and ``bound``, the Wilson
+    lower bound of "real" that step confidence would score (#6371). Counts
     start with the release that writes ``lead`` Case activity entries.
 
     A decoy entry shown to the caller also has ``decoys``: the same counts for
@@ -783,6 +787,12 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
 
     from core.auth.permissions import case_read_clause
     from core.decoys import _reports, applied_decoys
+    from core.response.step_confidence import (
+        _bound,
+        _finding_kind,
+        _first,
+        finding_precedent,
+    )
     from core.storage.models import Case
     from core.storage.unit_of_work import unit_of_work
 
@@ -836,6 +846,27 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
             _not_starts(session, ["decoy"], by_decoy=True) if decoy_reads else {}
         )
         subjects = _case_subjects(session, cases) if decoy_reads else {}
+        # Each lead Case's earliest finding's kind, keyed to one finding of it.
+        case_kind: Dict[str, str] = {}
+        by_kind: Dict[str, str] = {}
+        for case_id in cases:
+            first = _first(session, case_id)
+            kind_of = first and _finding_kind(session, first.finding_id, first.title)
+            if kind_of:
+                k = json.dumps(kind_of, sort_keys=True)
+                case_kind[case_id] = k
+                by_kind.setdefault(k, first.finding_id)
+    # finding_precedent opens its own unit of work: read once per kind, after.
+    precedents = {}
+    for k, finding_id in by_kind.items():
+        read = finding_precedent(finding_id)
+        analyst, false_person = read["analyst"], read["false_person"]
+        precedents[k] = {
+            "kind": read["kind"],
+            "analyst": analyst,
+            "false_person": false_person,
+            "bound": _bound(analyst - false_person, analyst),
+        }
     declared = applied_decoys().get("decoys") or [] if decoy_reads else []
     none: Dict[str, Any] = {"count": 0, "recent": []}
     for kind in readable_kinds:
@@ -851,6 +882,9 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
                 "value": value,
                 **_counted(held, outcomes, not_starts.get(key, none)),
             }
+            if held:
+                ks = sorted({case_kind[c] for c, _, _ in held if c in case_kind})
+                row["precedent"] = [precedents[k] for k in ks]
             if kind == "decoy":
                 row["decoys"] = []
                 for d in (d for d in declared if _reports(d, by, value)):

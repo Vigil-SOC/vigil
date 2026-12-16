@@ -747,6 +747,11 @@ def coverage() -> Dict[str, Any]:
         "uncovered_paths": sum(
             p["state"] == "uncovered" for j in jewels for p in j["paths"]
         ),
+        # No path covered, a jewel with no declared path included. The Day 1
+        # Report reads this, so it is the same for every caller.
+        "uncovered_crown_jewels": sum(
+            not any(p["state"] == "covered" for p in j["paths"]) for j in jewels
+        ),
     }
     base = {
         "site_declared": True,
