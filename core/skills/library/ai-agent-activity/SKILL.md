@@ -206,6 +206,12 @@ agent took it: several agents may share it. A decoy read can be staged to draw
 a hunt, so it never settles a verdict on its own. Read only the read's metadata
 -- never fetch, open or quote the decoy's content.
 
+What the reader sees of a response matters. A stop (`block_agent`,
+`disable_user`, `isolate_host`) tells the reader what was seen. `slow_agent`
+looks like a sluggish system. `block_tool` answers `403 authorization failed`,
+and the tool stays listed. When your evidence warrants a step, you may propose
+any of them; propose the least visible one that is enough first.
+
 ## Recording it
 
 Name the telemetry each record came from as the hunt's `source_system`:

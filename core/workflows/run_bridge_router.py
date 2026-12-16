@@ -788,6 +788,7 @@ PROPOSAL_TITLES = {
     "disable_user": "Disable user",
     "revoke_session": "Revoke sessions of",
     "block_agent": "Block agent",
+    "slow_agent": "Slow agent",
     "block_tool": "Block tool",
     "custom": "Act on",
 }
@@ -797,7 +798,7 @@ PROPOSAL_TITLES = {
 # its action (core/response/proposal_targets.py). The proposer states no
 # confidence: the step score (#5265) is what the person deciding sees.
 def _proposal(raw: Any) -> Union[Dict[str, Any], Tuple[str, str]]:
-    from core.response.proposal_targets import check_target, target_kind
+    from core.response.proposal_targets import check_target, check_until, target_kind
 
     if not isinstance(raw, dict):
         return "action_type_unknown", "missing"
@@ -806,12 +807,18 @@ def _proposal(raw: Any) -> Union[Dict[str, Any], Tuple[str, str]]:
     target, code = check_target(action_type, raw.get("target"))
     if code is None and (not isinstance(reason, str) or not reason.strip()):
         code = "reason_missing"
+    # An end time (#6359), when the proposer states one: the decoy step's slow.
+    until = None
+    if code is None and raw.get("until"):
+        until, why = check_until(action_type, raw["until"])
+        code = "until_refused" if why else None
     if code:
         return code, kind
     return {
         "action_type": action_type,
         "target": target,
         "reason": reason.strip(),
+        **({"until": until} if until else {}),
     }
 
 
@@ -906,6 +913,7 @@ def _propose_actions(
                     "case_ids": [case_id],
                     "run_id": run_id,
                     "step_score": step_score,
+                    **({"until": proposal["until"]} if "until" in proposal else {}),
                 },
                 idempotency_key=key,
                 # A run's proposal never releases itself: a person decides each one.

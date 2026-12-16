@@ -3,6 +3,7 @@ import { approvalsApi, type ApprovalAction } from '../../services/api'
 import { HoldButton } from '../../shared/HoldButton'
 import { ContainmentState } from '../../shared/containment'
 import { containmentOf, undoable, useOwnAccount, vendorName } from '../../shared/containmentRead'
+import { utcWhen } from '../../shared/utc'
 import { errorDetail } from './caseFormat'
 
 /** A row the backend carried out through a vendor: it was resolved to candidates (#5234). */
@@ -14,6 +15,7 @@ const UNDO: Record<string, { verb: string; done: string }> = {
   block_ip: { verb: 'Unblock', done: 'blocked' },
   block_domain: { verb: 'Unblock', done: 'blocked' },
   block_agent: { verb: 'Unblock', done: 'blocked' },
+  slow_agent: { verb: 'Unblock', done: 'slowed' },
   block_tool: { verb: 'Unblock', done: 'blocked' },
 }
 const pastOf = (verb: string) => (verb.endsWith('e') ? `${verb}d` : `${verb}ed`)
@@ -23,6 +25,8 @@ const POLL_MS = 20_000
 type Result = { state?: string; error?: string; vendor?: string; vendor_id?: string | number; run_by?: string; undone_by?: string }
 const resultOf = (a: ApprovalAction) => (a.execution_result ?? {}) as Result
 const undoesOf = (a: ApprovalAction) => ((a.parameters ?? {}) as { undoes?: string }).undoes
+/** An act's end time and, once its case closed, why it is ending (#6359). */
+const endOf = (a: ApprovalAction) => (a.parameters ?? {}) as { until?: string; ended?: string }
 
 /** An approved containment's state: held by a stop, running, or what the vendor answered. */
 function stateOf(a: ApprovalAction): string {
@@ -129,6 +133,12 @@ export function CaseContainments({ caseId, canDecide, refreshKey }: { caseId: st
                     {a.approved_by && ` · approved by ${a.approved_by}`}
                   </p>
                 )}
+                {endOf(a).until && (
+                  <p className="needs-row-reason">
+                    Ends {utcWhen(endOf(a).until) ?? endOf(a).until} UTC
+                    {endOf(a).ended && !lift && ` · ending now: ${endOf(a).ended}`}
+                  </p>
+                )}
                 {candidate && own(candidate) && <p className="contain-own">This is your own account.</p>}
                 {liftable && (
                   <div className="contain-why">
@@ -147,7 +157,7 @@ export function CaseContainments({ caseId, canDecide, refreshKey }: { caseId: st
                 )}
                 {state === 'failed' && result.error && <p className="needs-error">{result.vendor ? vendorName(result.vendor) : 'The vendor'} answered: {result.error}</p>}
                 {state === 'held' && <p className="needs-row-reason">Held by the stop. Releasing it from the stop runs it.</p>}
-                {lift && <LiftLine lift={lift} state={liftState!} verb={verb} />}
+                {lift && <LiftLine lift={lift} state={liftState!} verb={verb} of={id} />}
               </li>
             )
           })}
@@ -158,8 +168,10 @@ export function CaseContainments({ caseId, canDecide, refreshKey }: { caseId: st
 }
 
 /** The newest Release or Enable on an act: who did it and where it stands. */
-function LiftLine({ lift, state, verb }: { lift: ApprovalAction; state: string; verb: string }) {
-  const by = lift.approved_by ? ` by ${lift.approved_by}` : ''
+function LiftLine({ lift, state, verb, of }: { lift: ApprovalAction; state: string; verb: string; of: string }) {
+  // The system's undo says why: its end time, or its case closed (#6359).
+  const said = lift.approved_by === 'system' ? lift.reason?.split(`undid ${of}: `)[1] : undefined
+  const by = lift.approved_by ? ` by ${lift.approved_by}${said ? ` (${said})` : ''}` : ''
   if (state === 'failed') return <p className="needs-error">{verb}{by} failed: {resultOf(lift).error ?? 'the vendor refused it'}</p>
   if (state === 'held') return <p className="needs-row-reason">{verb}{by} is held by the stop. Releasing it from the stop runs it.</p>
   if (OPEN.has(state)) return <p className="needs-row-reason">{verb}{by} requested; waiting for the vendor.</p>

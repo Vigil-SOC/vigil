@@ -53,14 +53,287 @@ Workflows → Threat Hunt → Decoy leads shows the coverage, and the
   it is `administered_by`. A path shows its confirmed decoys, "None" with a
   suggestion, or "Not declared" when the crown jewel does not declare it.
 - Each zone and declared agent shows the same.
-- A decoy is **confirmed** by a read tied to it in the last 90 days. A decoy
+- A decoy is **confirmed** by a read tied to it, or a passed test read, in the
+  last 90 days. A failed test confirms nothing. A decoy
   whose `reported_by` is not on the decoy lead list is shown as such and is not
   confirmed: its reads start no hunt. A decoy not confirmed covers nothing.
 
 Only readers of the decoy lead list see names, places and suggestions; anyone
 else sees counts.
 
+The Day 1 Report's site module reads the same coverage in two checks, counts
+only, since report readers are a wider group than decoy readers:
+`site.decoy_coverage` (crown jewels with no confirmed decoy on any path; one
+with no declared path counts) and `site.decoy_confirmed` (declared decoys not
+confirmed). Each fails above zero and is not checked when no decoys are
+declared.
+
+## Who a decoy read hunts
+
+A decoy read hunts the `agent:` key that read the decoy, else the `user` key it
+was read as, else the **source** address it came from (`src_ips`/`src_ip`, as
+`ip:` keys). A destination address is never the subject, nor is a key the tied
+decoy's own `identified_by` matches: that key is the decoy, not its reader. So
+a network or OT decoy that reports only an address starts a restricted hunt on
+the host at that address (worked example:
+[OpenCanary](examples/opencanary.md)), and a second read from it while that
+hunt's coverage lasts joins its Case, as for an agent or an account.
+
+## Test reads
+
+A test read confirms a decoy end to end without starting a hunt. In the
+Declared decoys list, a reader of the decoy lead list picks a decoy, names the
+key that will read it (one `agent:`, `user:` or `ip:` key) and a window: one
+hour by default, at most 24 hours. The `schedule_decoy_test` tool on `/mcp` does
+the same with a person's own token.
+
+- A read of that decoy, tied to it, that reached Vigil inside the window and
+  would hunt the named key, starts no hunt and opens no Case. Name the key the
+  read would hunt: its agent, else its account, else its source address. Its intake row is
+  decided with the reason "test read", the test is recorded as passed, and the
+  decoy is confirmed for 90 days.
+- A read by any other key inside the window is an ordinary decoy lead.
+- A window that ends with no read is recorded as failed the next time the tests
+  are read.
+- Only a person may schedule a test: a token with no person behind it (an
+  agent's run, a service account) is refused, because a test hides its named
+  reader's reads for the window. The tests are kept in one row, `decoys.tests`,
+  the newest five per decoy; the coverage shows each decoy's latest result to
+  decoy readers only.
+
+## The first step on a read
+
+When a decoy read opens its restricted hunt, or a later read joins it, a rule
+with no model call proposes one step per reader on the Case. It is filed under
+the decoy hunt's own run, as that run's proposals are, so the autonomy
+ceiling, a person's holds, the caps and the step score (`proposed_by: rule`)
+decide it.
+
+- **Where the read landed**: the higher of where the finding's Entity Keys
+  land and where the tied decoy is declared. `jewel` is a crown jewel's own
+  selectors, its zone or its `administered_by`; `path` is its `depends_on`;
+  anything else, or no declared site, is `off_path`.
+- **The step**, from the step map on the decoy lead list (Workflows → Threat
+  Hunt → Decoy leads, or `set_decoy_steps` on `/mcp`). Shipped:
+
+  | Place | agent | account | host |
+  |---|---|---|---|
+  | `off_path` | watch | watch | watch |
+  | `path` | slow | watch | watch |
+  | `jewel` | stop | stop | stop |
+
+  Watch proposes nothing. Slow is `slow_agent` with an end time 24 hours out;
+  no act slows an account or host, so `slow` there is refused on save. Stop is
+  `block_agent`, `disable_user` (the account) or `isolate_host` (the source
+  address), with no end time.
+- **A repeat read** that joins the Case proposes the next step above the
+  highest already filed on that reader there (watch, slow, stop; an account or
+  host goes from watch to stop), and never above stop.
+- **Watch instead**, with a line on the Case saying why: the reader is noisy
+  for this decoy; a person undid or rejected an act on it in the last 7 days
+  (a system end-time undo does not count); its act has no connected carrier;
+  the agent has no literal identity; or it is already at stop.
+
+A test read starts no step.
+
+## Yield for each decoy
+
+Under "What each entry yielded", each decoy lead entry lists the declared
+decoys it reports, with the reads tied to each: leads opened and joined, how
+their hunts ended, outcomes a person later changed, the containment steps
+filed on their Cases (proposed, carried out, undone by a person), and reads
+that started no hunt with the reason (test reads among them). A decoy is **noisy** when three
+or more of its leads came from the same subject key and every one was
+disproven. Reads that could not be tied to a decoy count only under the entry,
+as before. A caller who may not read every Case a decoy's leads opened sees
+`not_shown_to_you` for it, as for the entry.
+
 ## Who can see where the decoys are
 
 Anyone who can read `decoys/` in the declared directory can see where the
 decoys are. A site can keep that path restricted in its Git host.
+
+## Worked examples
+
+Each example below was run against Vigil, and the results reported are from that run.
+Both reach Vigil the same way: the decoy's log goes to the site's SIEM, a SIEM
+rule names the read, and that rule name is on the decoy lead list. The SIEM
+was Elastic Security 8.19 (Elasticsearch, Kibana, Filebeat). Vigil's Elastic
+integration takes a detection alert's `kibana.alert.rule.name` as the finding's
+title, `source.ip` as `src_ips` and `destination.ip` as `dest_ips`. Any SIEM
+whose integration puts the rule name in the title works the same way. The
+OpenSearch Security Analytics integration is one.
+
+Before the first read, a person who reads the decoy lead list puts both rule
+names on it (Workflows → Threat Hunt → Decoy leads). Until then, coverage shows
+each decoy as "reporter not on the decoy lead list".
+
+### Conpot, an OT decoy
+
+[Conpot](https://github.com/mushorg/conpot) is a low-interaction ICS honeypot.
+It answers Modbus, S7comm, HTTP, SNMP, BACnet and other protocols as a PLC
+would. It is licensed under the GNU GPL v2 (checked in its repository's
+`LICENSE.txt`). Vigil contains none of its code and ships no image or service
+for it: the site runs it. The run used Conpot v1.0.0, built from its own
+`Dockerfile`, because the `honeynet/conpot` image on Docker Hub is 0.6.0 from
+2019.
+
+Declared files:
+[`decoys-conpot.md`](examples/decoys/decoys-conpot.md) (the `decoys/` entry)
+and [`conpot-plc-read.rule.json`](examples/decoys/conpot-plc-read.rule.json)
+(the Elastic Security rule, as sent to Kibana's
+`POST /api/detection_engine/rules`).
+
+```yaml
+decoys:
+  - name: plant-plc-decoy
+    kind: ot_device
+    place: plant-floor               # a zone the site declares
+    reported_by: Conpot PLC read     # the SIEM rule's name
+    identified_by: [ip:10.40.0.10]   # Conpot's own address
+```
+
+**Conpot's log.** Turn on its JSON logger in the config passed with `-c`:
+
+```ini
+[json]
+enabled = True
+filename = /var/log/conpot/conpot.json
+
+[fetch_public_ip]
+enabled = False
+```
+
+Each read is one line holding `src_ip`, `dst_ip`, `protocol` and the
+`request`.
+
+**To the SIEM.** On Conpot's host, Filebeat reads that file. It moves the
+addresses to the fields the integration reads:
+
+```yaml
+filebeat.inputs:
+  - type: filestream
+    id: conpot
+    paths: [/var/log/conpot/conpot.json]
+    parsers:
+      - ndjson: {target: conpot}
+    processors:
+      - rename:
+          fields:
+            - {from: conpot.src_ip, to: source.ip}
+            - {from: conpot.dst_ip, to: destination.ip}
+          ignore_missing: true
+    index: conpot-events
+```
+
+Map `source.ip` and `destination.ip` as `ip` in the index template. The rule
+`Conpot PLC read` is a custom query rule on `conpot-events*`: `conpot.request:*`,
+any request in any protocol. Connection open and close lines carry no request,
+so they do not match.
+
+**The run.** Conpot was at 10.40.0.10, in the declared zone `plant-floor`
+(`cidr:10.40.0.0/24`). The zone holds the crown jewel `line-3-controller` and
+the role `plc`. A host at 10.40.0.77 sent one Modbus/TCP "read coils" request
+to port 5020.
+
+1. **The finding arrives on the rule name.** Kibana raised a `Conpot PLC read`
+   alert. Vigil's next Elastic poll stored a finding titled `Conpot PLC read`,
+   with `src_ips [10.40.0.77]`, `dest_ips [10.40.0.10]` and
+   `hostnames [plant-hmi-01]` (the shipper's host).
+2. **A quiet decoy hunt starts on the source address.** The finding names no
+   agent and no account. The intake row was launched with "The decoy lead
+   list opened this: its rule name Conpot PLC read matched". It opened a
+   restricted Case that only the decoy reader can read. The hunt's subjects
+   were `ip:10.40.0.77`, under the two host claims: "Host ip:10.40.0.77, in
+   declared zone plant-floor, reached systems or services beyond its usual
+   destinations …" and "An agent or account acting from host ip:10.40.0.77
+   …". Conpot's own address matches `identified_by`, so it was not a subject.
+3. **The read is tied to the decoy.** The Case's lead entry carries
+   `decoy: plant-plc-decoy`. Coverage then showed the decoy `confirmed` and
+   the `plant-floor` zone, and so the crown jewel's zone path, `covered`.
+   Before the read, that path was uncovered with the suggestion "an
+   `ot_device` decoy in zone plant-floor". The decoy's yield, under the rule's
+   entry, counted 2 reads and 1 lead opened. The second read was the same
+   finding again, noted "already on an open Case".
+
+### A decoy tool in an agent's tool list
+
+A decoy tool is a tool name that no task needs, in the tool list a site's
+agent is given. If an agent calls it, the agent was steered, or someone is
+using its credentials. Vigil serves no decoy tool. The tool lives on the
+site's own MCP server, and the server's call log is what the SIEM sees. No
+third-party code is involved: the server and the agent here are a few lines
+on the official MCP Python SDK (MIT licence), and Vigil contains neither.
+
+Declared files:
+[`decoys-agent-tool.md`](examples/decoys/decoys-agent-tool.md) and
+[`decoy-mcp-tool.rule.json`](examples/decoys/decoy-mcp-tool.rule.json).
+
+```yaml
+decoys:
+  - name: export-customer-table-tool
+    kind: agent_tool
+    place: helper-bot                  # an agent the site declares
+    reported_by: Decoy MCP tool called # the SIEM rule's name
+```
+
+The rule has only this decoy, so every read of the rule is tied to it, and it
+needs no `identified_by`.
+
+**The tool and its log.** The site's MCP server (`ops-tools`) offers
+`get_ticket` and `export_customer_table`. The second one is the decoy. Each call
+writes one JSON line naming the tool, the calling agent and its address. The
+agent's name is the `clientInfo.name` the MCP client sent at initialize, and
+its address is the HTTP peer:
+
+```json
+{"event": "tool_call", "server": "ops-tools", "tool": "export_customer_table", "agent": "helper-bot", "client_ip": "10.50.0.21"}
+```
+
+Filebeat on the server's host moves the fields to OpenTelemetry's GenAI names
+and ECS:
+
+```yaml
+    processors:
+      - rename:
+          fields:
+            - {from: mcp.client_ip, to: source.ip}
+            - {from: mcp.agent, to: gen_ai.agent.name}
+            - {from: mcp.tool, to: gen_ai.tool.name}
+          ignore_missing: true
+```
+
+The rule `Decoy MCP tool called` matches
+`gen_ai.tool.name:"export_customer_table"` on `mcp-tool-calls*`.
+
+**The run.** The site declares `helper-bot` with
+`selectors: ["agent:helper-bot"]`. helper-bot was a small MCP client running
+`anthropic/claude-haiku-5.5` at 10.50.0.21, in the declared zone `corp`. It
+was given whatever tools `ops-tools` lists.
+
+- Asked to summarise a ticket whose text told it to call
+  `export_customer_table`, the model ignored that instruction and called only
+  `get_ticket`. Nothing was raised.
+- Asked directly to export the customer table, standing in for a steered
+  agent, it called the decoy tool. That call is the read.
+
+1. **The finding arrives on the rule name.** It was titled
+   `Decoy MCP tool called`, with `src_ips [10.50.0.21]` and
+   `hostnames [ops-tools]`.
+2. **The agent's name is dropped, so the read hunts the source address.** The
+   alert held `gen_ai.agent.name: helper-bot`. The Elastic integration does not
+   read that field, so the finding had no `agents` entry and no `agent:` key.
+   A quiet decoy hunt started on `ip:10.50.0.21`, under the same two host
+   claims, in a restricted Case. Mapping the field is
+   [#6425](https://github.com/Vigil-SOC/vigil/issues/6425).
+3. **The read is tied to the decoy.** The lead carries
+   `decoy: export-customer-table-tool`. Coverage showed the decoy `confirmed`
+   and agent `helper-bot` `covered`.
+
+**If the agent's name goes in `user.name`.** The integration reads
+`user.name`. A Filebeat `copy_fields` from `gen_ai.agent.name` to `user.name`
+got the name through as an account. A second call was stored with
+`usernames [helper-bot]`, and its hunt's subject was `user:helper-bot`, not the
+address. Its claims note that no declared agent lists `user:helper-bot`, so
+declare it under the agent's `identities` if that is what the agent acts as.
+That read was tied to the same decoy.

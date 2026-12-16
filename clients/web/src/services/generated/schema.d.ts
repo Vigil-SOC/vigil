@@ -7446,6 +7446,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/medic/pack/remove-addon": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove Addon Pack
+         * @description Remove the stored add-on pack, so the base pack runs alone.
+         */
+        post: operations["post_api_medic_pack_remove-addon"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/medic/pack/revert": {
         parameters: {
             query?: never;
@@ -12016,6 +12036,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workflows/threat-hunt/decoy-tests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Schedule Decoy Test
+         * @description Schedule a test read of one declared decoy (#6350 decision 7): a read of
+         *     it by ``reader`` (one ``agent:``, ``user:`` or ``ip:`` key) in the next
+         *     ``minutes`` (60 by default, at most 1440) starts no hunt and confirms the
+         *     decoy. Only a person who reads the decoy lead list may; a token with no
+         *     person behind it is refused with the reason. Returns the test.
+         */
+        post: operations["post_api_workflows_threat-hunt_decoy-tests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workflows/threat-hunt/document": {
         parameters: {
             query?: never;
@@ -12073,8 +12117,8 @@ export interface paths {
          * Get Insider Leads
          * @description Which findings are leads and who reads the cases they open: the insider
          *     list's ``{sources, rule_names, readers, teams}`` and the same for the decoy
-         *     list under ``decoy``. With no source or rule name, that kind is off.
-         *     ``lead_yield`` is, per kind and entry, what its leads came to, read as the
+         *     list under ``decoy``, with its ``steps`` map. With no source or rule name,
+         *     that kind is off. ``lead_yield`` is, per kind and entry, what its leads came to, read as the
          *     caller: an entry they may not see all of is ``not_shown_to_you``.
          */
         get: operations["get_api_workflows_threat-hunt_insider-leads"];
@@ -12083,7 +12127,8 @@ export interface paths {
          * @description Replace the insider list, and the decoy list when ``decoy`` is given.
          *     Adding anything is a person's own act, not a token's; a list left on needs a
          *     reader or team, each checked as for a restricted case; one matcher is on one
-         *     kind only. Both rows are checked before either is written.
+         *     kind only. The decoy ``steps`` map is kept when not given; ``slow`` for an
+         *     account or host is refused. Both rows are checked before either is written.
          */
         put: operations["put_api_workflows_threat-hunt_insider-leads"];
         post?: never;
@@ -12103,8 +12148,8 @@ export interface paths {
         /**
          * Propose Lead Hunt
          * @description An execute body on a restricted case, of the kind the lead list puts the
-         *     finding on: a decoy finding hunts the agent or account that read the decoy,
-         *     any other the data movement of each account it names. Read-only; 404 for an
+         *     finding on: a decoy finding hunts the agent, account or source address that
+         *     read the decoy, any other the data movement of each account it names. Read-only; 404 for an
          *     unknown finding, 400 for one naming no key its kind can hunt.
          */
         get: operations["get_api_workflows_threat-hunt_lead-proposal"];
@@ -15554,6 +15599,8 @@ export interface components {
             covered?: number | null;
             /** Days 7 To 30 */
             days_7_to_30?: number | null;
+            /** Decoys */
+            decoys?: number | null;
             /** Degraded */
             degraded?: number | null;
             /** Dependencies */
@@ -15596,6 +15643,8 @@ export interface components {
             members_reaching?: number | null;
             /** Never Connected */
             never_connected?: number | null;
+            /** No Decoy */
+            no_decoy?: number | null;
             /** No Record */
             no_record?: number | null;
             /** Not Stated */
@@ -15636,6 +15685,8 @@ export interface components {
             state?: string | null;
             /** Total */
             total?: number | null;
+            /** Unconfirmed */
+            unconfirmed?: number | null;
             /** Uncovered */
             uncovered?: number | null;
             /** Undeclared */
@@ -15925,6 +15976,35 @@ export interface components {
              * @default []
              */
             decisions: components["schemas"]["Decision"][];
+        };
+        /** DecoyListBody */
+        DecoyListBody: {
+            /** Readers */
+            readers?: string[];
+            /** Rule Names */
+            rule_names?: string[];
+            /** Sources */
+            sources?: string[];
+            /** Steps */
+            steps?: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            } | null;
+            /** Teams */
+            teams?: string[];
+        };
+        /** DecoyTestBody */
+        DecoyTestBody: {
+            /** Decoy */
+            decoy: string;
+            /**
+             * Minutes
+             * @default 60
+             */
+            minutes: number;
+            /** Reader */
+            reader: string;
         };
         /**
          * DemoModeConfig
@@ -17319,7 +17399,7 @@ export interface components {
         };
         /** InsiderLeadsBody */
         InsiderLeadsBody: {
-            decoy?: components["schemas"]["LeadListBody"] | null;
+            decoy?: components["schemas"]["DecoyListBody"] | null;
             /** Readers */
             readers?: string[];
             /** Rule Names */
@@ -18303,17 +18383,6 @@ export interface components {
             counts: components["schemas"]["LayerCounts"];
             /** Moves */
             moves?: components["schemas"]["LayerMove"][];
-        };
-        /** LeadListBody */
-        LeadListBody: {
-            /** Readers */
-            readers?: string[];
-            /** Rule Names */
-            rule_names?: string[];
-            /** Sources */
-            sources?: string[];
-            /** Teams */
-            teams?: string[];
         };
         /** LearnedRef */
         LearnedRef: {
@@ -37110,6 +37179,37 @@ export interface operations {
             };
         };
     };
+    "post_api_medic_pack_remove-addon": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     post_api_medic_pack_revert: {
         parameters: {
             query?: never;
@@ -45181,6 +45281,41 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_workflows_threat-hunt_decoy-tests": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecoyTestBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };

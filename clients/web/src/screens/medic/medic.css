@@ -165,8 +165,10 @@
 
 /* content pack: facts, actions, lists (UX-25…27) */
 .mdc-strip.good { color: var(--good); background: var(--good-bg); border-color: var(--good-ln); }
-.mdc-packs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.mdc-packs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: start; }
+@container main (max-width: 1399px) { .mdc-packs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @container main (max-width: 1100px) { .mdc-packs { grid-template-columns: minmax(0, 1fr); } }
+.mdc-card > p.mdc-addon-refused { margin: 8px 0 0; font-size: 13px; line-height: 1.5; color: var(--poor); overflow-wrap: anywhere; }
 .mdc-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 0; font-size: 13px; color: var(--tx1); }
 .mdc-facts dt { color: var(--tx2); }
 .mdc-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
