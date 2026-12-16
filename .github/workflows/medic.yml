@@ -87,8 +87,10 @@ jobs:
 
       # What a medic-core change does and the version bump it needs (F5), against
       # the last medic-core-v* tag or, before the first tag, the merge base. The
-      # report goes to the job summary (a fork PR's token can't comment); the step
-      # fails when pack.yaml's version is below the bump.
+      # report goes to the job summary (a fork PR's token can't comment). Rule PRs
+      # leave pack.yaml's version alone: the rolling release PR (medic-pack-release.yml)
+      # sets it, so "version below the bump" (exit 1) passes; an unreadable source
+      # (exit 2) still fails.
       - name: Pack diff
         if: github.event_name == 'pull_request'
         env:
@@ -109,6 +111,7 @@ jobs:
             echo
             cat "$RUNNER_TEMP/pack-diff.md"
           } | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$code" = 1 ] && exit 0
           exit "$code"
 
   medic-image:

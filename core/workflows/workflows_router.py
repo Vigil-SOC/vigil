@@ -247,17 +247,22 @@ class LeadListBody(BaseModel):
     teams: List[str] = Field(default_factory=list, max_length=200)
 
 
+class DecoyListBody(LeadListBody):
+    # {place: {agent|account|host: watch|slow|stop}} (#6421); absent keeps the saved map.
+    steps: Optional[Dict[str, Dict[str, str]]] = None
+
+
 class InsiderLeadsBody(LeadListBody):
     # Absent: the decoy list is left as saved, so an older client never wipes it.
-    decoy: Optional[LeadListBody] = None
+    decoy: Optional[DecoyListBody] = None
 
 
 @router.get("/workflows/threat-hunt/insider-leads")
 async def get_insider_leads():
     """Which findings are leads and who reads the cases they open: the insider
     list's ``{sources, rule_names, readers, teams}`` and the same for the decoy
-    list under ``decoy``. With no source or rule name, that kind is off.
-    ``lead_yield`` is, per kind and entry, what its leads came to, read as the
+    list under ``decoy``, with its ``steps`` map. With no source or rule name,
+    that kind is off. ``lead_yield`` is, per kind and entry, what its leads came to, read as the
     caller: an entry they may not see all of is ``not_shown_to_you``."""
     from core.workflows.insider_lead import lead_yield, leads
 
@@ -275,6 +280,27 @@ async def get_decoy_coverage():
     return coverage()
 
 
+class DecoyTestBody(BaseModel):
+    decoy: str = Field(max_length=200)
+    reader: str = Field(max_length=500)
+    minutes: int = 60
+
+
+@router.post("/workflows/threat-hunt/decoy-tests", status_code=201)
+async def schedule_decoy_test(body: DecoyTestBody):
+    """Schedule a test read of one declared decoy (#6350 decision 7): a read of
+    it by ``reader`` (one ``agent:``, ``user:`` or ``ip:`` key) in the next
+    ``minutes`` (60 by default, at most 1440) starts no hunt and confirms the
+    decoy. Only a person who reads the decoy lead list may; a token with no
+    person behind it is refused with the reason. Returns the test."""
+    from core.decoys import TestRefused, schedule_test
+
+    try:
+        return schedule_test(body.decoy, body.reader, body.minutes)
+    except TestRefused as refused:
+        raise HTTPException(status_code=refused.status, detail=refused.detail) from None
+
+
 @router.put("/workflows/threat-hunt/insider-leads", dependencies=_SETTINGS_WRITE)
 async def set_insider_leads(
     body: InsiderLeadsBody, current_user: User = Depends(get_current_user)
@@ -282,7 +308,8 @@ async def set_insider_leads(
     """Replace the insider list, and the decoy list when ``decoy`` is given.
     Adding anything is a person's own act, not a token's; a list left on needs a
     reader or team, each checked as for a restricted case; one matcher is on one
-    kind only. Both rows are checked before either is written."""
+    kind only. The decoy ``steps`` map is kept when not given; ``slow`` for an
+    account or host is refused. Both rows are checked before either is written."""
     from core.cases.case_readers import ReadersRefused, http_restricter
     from core.storage.unit_of_work import unit_of_work
     from core.workflows.insider_lead import LeadRefused, save_lists
@@ -467,8 +494,8 @@ async def propose_feed_hunts(limit: int = 200):
 )
 async def propose_lead_hunt(finding_id: str):
     """An execute body on a restricted case, of the kind the lead list puts the
-    finding on: a decoy finding hunts the agent or account that read the decoy,
-    any other the data movement of each account it names. Read-only; 404 for an
+    finding on: a decoy finding hunts the agent, account or source address that
+    read the decoy, any other the data movement of each account it names. Read-only; 404 for an
     unknown finding, 400 for one naming no key its kind can hunt."""
     from core.workflows.insider_lead import LeadRefused, lead_proposal
 

@@ -19,7 +19,6 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
-import httpx
 from sqlalchemy import func, select
 
 from core.agents.builtins import ORCHESTRATOR_ACTOR
@@ -27,11 +26,10 @@ from core.agents.lost_reports import deliver_lost_reports
 from core.agents.lost_runs import Cursor, end_lost_start_jobs
 from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
 from core.auth import sign_ins
+from core.cases import slack_thread
 from core.cases.case_sla_service import case_title, open_case_holding
 from core.config import get_settings, is_integration_enabled
 from core.daemon_config import OrchestratorConfig
-from core.integrations._base.config import resolve
-from core.integrations.slack.descriptor import SLACK
 from core.storage.case_insert import insert_case
 from core.storage.intake_queue import SEVERITY_BANDS, intake_severity_band
 from core.time import utcnow
@@ -673,6 +671,9 @@ ON_OPEN_CASE = "already on an open Case"
 NO_READER = "no reader left"
 CHECK_FAILED = "check failed"
 NO_KEY = "no usable key"
+NO_DECOY_KEY = "no usable agent, account or source address"
+# The intake state a decoy test read is decided with (#6354): it starts nothing.
+TEST_READ_STATE = "test_read"
 
 
 @dataclass(frozen=True)
@@ -782,6 +783,18 @@ def _note_lead(
             row.payload = {**payload, "lead": new}
     except Exception as e:
         logger.error("Failed to note the lead on intake row %s: %s", trigger_id, e)
+
+
+def _arrived(trigger_id: Optional[int]) -> Optional[str]:
+    """When an intake row reached Vigil, as a decoy test window is stamped;
+    None for no row. Raises on a failed read."""
+    if trigger_id is None:
+        return None
+    from core.decoys import stamp
+
+    with get_db_manager().session_scope() as session:
+        row = session.get(IntakeTrigger, trigger_id)
+        return stamp(row.created_at) if row is not None else None
 
 
 def _new_case_id() -> str:
@@ -1412,6 +1425,9 @@ class Orchestrator:
         }
         self._intake_surge_active = False
         self._storm_rows: Dict[Detection, List[Dict]] = {}
+        # Decoy reads that opened or joined a hunt, each proposed a step once its
+        # row is decided (#6421): (case, run or None, finding, entry, keys, joined).
+        self._steps_due: List[tuple] = []
         # Where the last look for lost start jobs stopped, and when it ran.
         self._lost_cursor: Optional[Cursor] = None
         self._lost_checked_at = 0.0
@@ -1545,6 +1561,7 @@ class Orchestrator:
             kept = self._resolve_intake_row(row, now)
             if kept is not None:
                 launchable.append(kept)
+        await self._propose_steps()
 
         launchable.sort(
             key=lambda r: rank_intake_row(
@@ -1766,15 +1783,29 @@ class Orchestrator:
                 _note_lead(trigger_id, entry, why)
                 return False, None
 
-            if not is_enabled(THREAT_HUNT_WORKFLOW_ID):
-                return not_started(NOT_ON)
             keys = (
-                insider_lead.decoy_subjects(finding)
+                insider_lead.decoy_subjects(finding, None, entry.get("decoy"))
                 if kind == "decoy"
                 else insider_lead.account_keys(finding)
             )
+            if kind == "decoy" and keys and entry.get("decoy"):
+                from core.decoys import TEST_READ, test_read
+
+                # A read by a test's named reader in its window: no hunt, no case.
+                if test := test_read(entry["decoy"], keys, _arrived(trigger_id)):
+                    logger.info(
+                        "Finding %s is a test read of decoy %s by %s",
+                        finding_id,
+                        test["decoy"],
+                        test["reader"],
+                    )
+                    _note_lead(trigger_id, entry, TEST_READ)
+                    self._decide_trigger(trigger_id, state=TEST_READ_STATE)
+                    return True, None
+            if not is_enabled(THREAT_HUNT_WORKFLOW_ID):
+                return not_started(NOT_ON)
             if not keys:
-                return not_started(NO_KEY)
+                return not_started(NO_DECOY_KEY if kind == "decoy" else NO_KEY)
             if open_case_holding(finding_id):
                 return not_started(ON_OPEN_CASE)  # the merge path decides it
             lead = insider_lead.lead_for(finding_id, finding, kind, entry)
@@ -1817,9 +1848,11 @@ class Orchestrator:
         trigger_id: Optional[int],
         entry: Dict[str, str],
         reason: str,
+        keys: List[str],
     ) -> bool:
         """Attach a lead's finding to ``case_id``, write its ``lead`` entry and
-        decide the row merged. False when the attach failed (the row stays queued)."""
+        decide the row merged; a decoy read's step is then due on the case.
+        False when the attach failed (the row stays queued)."""
         finding_id = finding.get("finding_id", "unknown")
         if not _attach_finding(case_id, finding_id):
             logger.warning(
@@ -1837,6 +1870,9 @@ class Orchestrator:
             logger.exception(
                 "Finding %s joined case %s but could not note it", finding_id, case_id
             )
+        if entry["kind"] == "decoy":
+            # Filed under the case's own decoy hunt run.
+            self._steps_due.append((case_id, None, finding, entry, keys, True))
         self._count_dedup_prevented()
         self._decide_trigger(
             trigger_id, state="merged", reason=reason, merged_into=case_id
@@ -1896,7 +1932,7 @@ class Orchestrator:
             f"Alert `{finding.get('title') or finding_id}` added: a hunt on "
             f"{', '.join(keys)} is already running"
         )
-        self._join_lead_case(case_id, finding, trigger_id, entry, reason)
+        self._join_lead_case(case_id, finding, trigger_id, entry, reason, keys)
         return True
 
     def _attach_if_covered(
@@ -1964,7 +2000,7 @@ class Orchestrator:
             return False
         until = min(due)
         reason = f"covered until {until.date().isoformat()}"
-        self._join_lead_case(newest.case_id, finding, trigger_id, entry, reason)
+        self._join_lead_case(newest.case_id, finding, trigger_id, entry, reason, keys)
         return True
 
     def _open_case_matched(self, row: Dict) -> Optional[str]:
@@ -2144,7 +2180,30 @@ class Orchestrator:
         if _dedup_prevented is not None:
             _dedup_prevented.add(1)
 
+    async def _propose_steps(self) -> None:
+        """The decoy step rule for each read that opened or joined a hunt
+        (``core.workflows.decoy_steps``). Never raises: a read may lose its
+        step, never its hunt."""
+        import anyio
+
+        from core.workflows.decoy_steps import propose
+
+        due, self._steps_due = self._steps_due, []
+        for case_id, run_id, finding, entry, keys, joined in due:
+            try:
+                await anyio.to_thread.run_sync(
+                    propose, case_id, run_id, finding, entry, keys, joined
+                )
+            except Exception:  # noqa: BLE001 — the hunt goes on either way
+                logger.exception("no decoy step proposed on %s", case_id)
+
     async def _process_intake_row(self, row: Dict, shutdown_event: asyncio.Event):
+        try:
+            await self._process_intake(row, shutdown_event)
+        finally:
+            await self._propose_steps()
+
+    async def _process_intake(self, row: Dict, shutdown_event: asyncio.Event):
         kind = row.get("kind")
         trigger_id = row.get("id")
         if kind == "detection":
@@ -2223,7 +2282,7 @@ class Orchestrator:
 
         if lead is not None:
             finding_id = finding.get("finding_id")
-            await self._create_investigation(
+            inv = await self._create_investigation(
                 workflow_id=THREAT_HUNT_WORKFLOW_ID,
                 findings=[finding],
                 trigger_type=LEAD_TRIGGERS[lead.kind],
@@ -2243,6 +2302,17 @@ class Orchestrator:
                 trigger_id=trigger_id,
                 trigger_reason=lead.why,
             )
+            if inv is not None and lead.kind == "decoy":
+                self._steps_due.append(
+                    (
+                        inv["case_id"],
+                        inv["run_id"],
+                        finding,
+                        lead.entry,
+                        lead.keys,
+                        False,
+                    )
+                )
             return
 
         open_links: List[CaseMatch] = []
@@ -2642,7 +2712,7 @@ class Orchestrator:
                             "ai_decisions.approve",
                             priority="high",
                         )
-                        await self._send_slack_for_notification(
+                        await self._send_chat_for_notification(
                             w_inv_id,
                             f"Approval required: {w_inv_id}",
                             f"Investigation {w_inv_id} is paused pending human approval.",
@@ -2832,6 +2902,7 @@ class Orchestrator:
         await self._send_notification(
             inv_id, "agent_stuck", title, body, "ai_decisions.approve", priority="high"
         )
+        await self._send_chat_for_notification(inv_id, title, body)
 
     # -------------------------------------------------------------------------
     # The run: enqueued here, driven by the agent worker, read back as a projection
@@ -3317,7 +3388,7 @@ class Orchestrator:
         await self._send_notification(
             inv_id, "run_paused", title, body, "ai_decisions.approve", priority="high"
         )
-        await self._send_slack_for_notification(inv_id, title, body)
+        await self._send_chat_for_notification(inv_id, title, body)
 
     # The heartbeat. A failure here is logged loudly on purpose (#147): swallowed
     # quietly, last_activity_at stops moving and the supervisor stale-kills a run
@@ -3819,52 +3890,24 @@ class Orchestrator:
         except Exception as e:
             logger.error(f"Failed to create notification for {inv_id}: {e}")
 
-    async def _send_slack_for_notification(
-        self, inv_id: str, title: str, message: str, severity: str = "high"
-    ):
-        """Optionally forward urgent notifications to Slack."""
+    async def _send_chat_for_notification(self, inv_id: str, title: str, message: str):
+        """Forward an urgent notice to Slack and Teams through their MCP tools (#6224)."""
         try:
-            if get_settings().daemon_slack_enabled is not True:
+            slack = get_settings().daemon_slack_enabled is True
+            teams = is_integration_enabled("microsoft-teams")
+            if not (slack or teams):
                 return
             # No reader check is possible on a channel: a restricted case's
             # notices stay on its readers' bell (#4357).
             if await asyncio.to_thread(_on_restricted_case, inv_id):
                 return
-            # resolve returns secrets even when the integration is disabled.
-            if not is_integration_enabled("slack"):
-                return
-
-            config = resolve(SLACK)
-            token = config.get("bot_token")
-            channel = config.get("default_channel") or "#soc-alerts"
-            if not token:
-                return
-
-            color_map = {"critical": "#ff0000", "high": "#ff9900", "medium": "#ffcc00"}
-            payload = {
-                "channel": channel,
-                "attachments": [
-                    {
-                        "color": color_map.get(severity, "#36a64f"),
-                        "title": title,
-                        "text": message,
-                        "footer": "AI SOC Orchestrator",
-                    }
-                ],
-            }
-            await asyncio.to_thread(
-                httpx.post,
-                "https://slack.com/api/chat.postMessage",
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-                timeout=10,
-                follow_redirects=True,
-            )
+            slack = slack and is_integration_enabled("slack")
+            if slack or teams:
+                await slack_thread.send(
+                    inv_id, title, message, slack=slack, teams=teams
+                )
         except Exception as e:
-            logger.debug(f"Slack notification failed: {e}")
+            logger.warning(f"Chat notification for {inv_id} failed: {e}")
 
     # -------------------------------------------------------------------------
     # Database Helpers

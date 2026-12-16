@@ -9,7 +9,8 @@ tool.
 
 Worked examples: [Canarytokens](#canarytokens-self-hosted) and
 [HoneyMCP](#honeymcp). Their declared files are in
-[`examples/http-push/`](examples/http-push/).
+[`examples/http-push/`](examples/http-push/). OpenCanary, a network decoy, has
+its own page: [`examples/opencanary.md`](examples/opencanary.md).
 
 ## Declaring a source
 

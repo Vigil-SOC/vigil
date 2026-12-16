@@ -5,7 +5,7 @@ closed, or held for a person), a blocked attempt (closed as resolved, or held),
 or a containment the run proposed. The score is
 worked out from stored records only: no model call and nothing per vendor.
 
-The rule, version 5 (#6371). Seven factors, each a number from 0 to 1, unknown, or
+The rule, version 6 (#6422). Seven factors, each a number from 0 to 1, unknown, or
 not applicable (``value: None, applies: False``: the factor does not bear on
 this step). The case's earliest finding is the one by timestamp, then stored time.
 
@@ -42,7 +42,14 @@ this step). The case's earliest finding is the one by timestamp, then stored tim
   ``at``, or a newest record whose ``recorded_at``, is more than the proof age
   (``caught_max_days`` on the rollout limits, Settings › Limits & autonomy) before
   now is stale and gives 0, by ``caught.stale``; an older record is not looked for.
-  Both carry ``stale`` and ``max_days`` in the inputs.
+  Both carry ``stale`` and ``max_days`` in the inputs. When the earliest finding
+  is tied to a decoy (the ``decoy`` on this case's ``lead`` activity for that
+  finding, else ``payload.lead.decoy`` on its intake row, read as the built-in
+  reader), neither is read, whatever reported the decoy: the decoy's newest
+  concluded test read (``decoys.tests``, open tests skipped) gives 1 when it
+  passed and its ``passed_at`` is inside the proof age, else 0. The inputs are
+  ``via: "decoy_test"``, the decoy's name, the test's state and ``at``,
+  ``stale`` and ``max_days``.
 - **Detector score.** The earliest finding's ``anomaly_score``: as-is for a
   containment or blocked attempt, 1 minus it for a dismissal. Not applicable
   when null; unknown, with the reason "outside 0..1", when outside 0..1.
@@ -89,7 +96,7 @@ from typing import Any, Dict, Optional
 
 from sqlalchemy import Text, cast, func, or_, select
 
-RULE_VERSION = 5
+RULE_VERSION = 6
 DISMISSAL = "dismissal"
 CONTAINMENT = "containment"
 # A real attack that failed (#5364): agrees with "real", as a containment does.
@@ -363,10 +370,68 @@ def proven_detection(step: str, case_id: str) -> Dict[str, Any]:
         first = _first(session, case_id)
         if first is None:
             return {"value": 0.0, "applies": True, "via": None}
+        decoy = _tied_decoy(case_id, first.finding_id)
+        if decoy is not None:
+            return _decoy_test(decoy, max_days)
         kind = _kind(session, case_id)
         if kind and kind["kind"] == "rule":
             return _caught(session, kind["rule_id"], max_days)
         return _by_layer(session, first.finding_id, first.data_source, max_days)
+
+
+def _tied_decoy(case_id: str, finding_id: str) -> Optional[str]:
+    """The decoy the finding is tied to on this case: its ``lead`` activity, else
+    its intake row's ``payload.lead``. Read as the built-in reader, as
+    ``decoys._last_reads`` does: decoy lead cases are restricted."""
+    from core.auth.permissions import builtin_reader
+    from core.storage.models import Case
+    from core.storage.models import IntakeTrigger as T
+    from core.storage.unit_of_work import unit_of_work
+
+    with builtin_reader(), unit_of_work() as session:
+        activities = session.scalar(
+            select(Case.activities).where(Case.case_id == case_id)
+        )
+        for a in activities or []:
+            d = a.get("details") if isinstance(a, dict) else None
+            if (
+                isinstance(d, dict)
+                and a.get("activity_type") == "lead"
+                and d.get("finding_id") == finding_id
+                and d.get("decoy")
+            ):
+                return str(d["decoy"])
+        decoy = T.payload["lead"]["decoy"].astext
+        return session.scalar(
+            select(decoy)
+            .where(T.finding_id == finding_id, decoy.isnot(None), decoy != "")
+            .order_by(T.created_at.desc())
+            .limit(1)
+        )
+
+
+def _decoy_test(decoy: str, max_days: int) -> Dict[str, Any]:
+    """The tied decoy's newest concluded test read: a pass inside the proof age
+    gives 1. An open test is skipped, so scheduling one never drops a proof."""
+    from core.decoys import OPEN, PASSED, _with_tests
+    from core.detections.inventory.caught import stale
+
+    test = next(
+        (t for t in _with_tests().get(decoy, []) if t.get("state") != OPEN), None
+    )
+    state = (test or {}).get("state")
+    at = (test or {}).get("passed_at") if state == PASSED else None
+    is_stale = stale({"result": "pass", "at": at}, max_days) if at else False
+    return {
+        "value": 1.0 if state == PASSED and not is_stale else 0.0,
+        "applies": True,
+        "via": "decoy_test",
+        "decoy": decoy,
+        "state": state,
+        "at": at,
+        "stale": is_stale,
+        "max_days": max_days,
+    }
 
 
 def _caught(session: Any, rule_id: Any, max_days: int) -> Dict[str, Any]:
@@ -756,6 +821,23 @@ def _proven_line(factor: Dict[str, Any]) -> str:
     via = factor.get("via")
     if via is None:
         return "The case has no finding, so no detection to prove."
+    if via == "decoy_test":
+        decoy, state = factor.get("decoy"), factor.get("state")
+        schedule = (
+            f"a decoy reader can schedule a test read of {decoy} "
+            "(Declared decoys in the console, or schedule_decoy_test over /mcp)"
+        )
+        if state is None:
+            return f"No test read of decoy {decoy} has concluded; {schedule}."
+        if state != "passed":
+            return f"The newest test read of decoy {decoy} failed; {schedule}."
+        if factor.get("stale"):
+            return (
+                f"The newest test read of decoy {decoy} passed on "
+                f"{_date(factor.get('at'))}, older than {factor.get('max_days')} days; "
+                f"{schedule} to renew it."
+            )
+        return f"A test read of decoy {decoy} passed on {_date(factor.get('at'))}."
     if via == "caught":
         caught = factor.get("caught") or {}
         if not factor.get("judged"):

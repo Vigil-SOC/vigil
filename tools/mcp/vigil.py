@@ -1546,6 +1546,7 @@ async def create_approval_action(
     target: str,
     reason: str,
     evidence: Optional[list] = None,
+    until: Optional[str] = None,
 ) -> str:
     """Submit action to approval queue.
 
@@ -1553,9 +1554,15 @@ async def create_approval_action(
     quarantine_file, disable_user, revoke_session (end an account's sessions;
     the account stays usable), block_agent (deny a declared AI agent at
     agentgateway; the target is its key, ``agent:<name>``, with no ``*``),
+    slow_agent (slow a declared AI agent at agentgateway: some of its calls
+    are delayed and some time out; the target as for block_agent),
     block_tool (deny one MCP tool, ``tool:<server>/<tool>``, or every tool on
     a server, ``tool:<server>/*``, for every caller, or only for one declared
     agent with ``@agent:<name>`` after it), custom.
+
+    ``until`` is an optional ISO 8601 end time (UTC when it has no offset),
+    for a kind with an undo: once carried out, Vigil undoes the act then, or
+    when every case it is on closes. Refused when already past.
 
     The row waits in the queue for a person, unless a run no person
     started proposed a kind Vigil carries and the autonomy ceiling lets that
@@ -1563,13 +1570,22 @@ async def create_approval_action(
     """
     from core.auth.tool_principal import current_claims
     from core.response import containment
-    from core.response.proposal_targets import REASON_SENTENCES, check_target
+    from core.response.proposal_targets import (
+        REASON_SENTENCES,
+        check_target,
+        check_until,
+    )
 
     # Only the kinds a run may propose, and the target must fit the kind.
     checked, code = check_target(action_type, target)
     if code:
         return jdump({"error": REASON_SENTENCES[code], "reason_code": code})
     target = checked
+    ends = None
+    if until not in (None, ""):
+        ends, why = check_until(action_type, until)
+        if why:
+            return jdump({"error": why, "reason_code": "until_refused"})
     run_claims = containment.unattended(current_claims())
     try:
         # On the run's case, as its conclusion's are, so the case shows the ask.
@@ -1578,6 +1594,8 @@ async def create_approval_action(
             if run_claims
             else None
         )
+        if ends:
+            params = {**(params or {}), "until": ends}
         action, inserted = await asyncio.to_thread(
             ApprovalService()._put_action,
             action_type=ActionType(action_type),
@@ -1613,6 +1631,8 @@ async def create_approval_action(
             "success": True,
             "action_id": action.action_id,
             "status": action.status,
+            # What the row holds: a retried run's ask keeps its first end time.
+            "until": (action.parameters or {}).get("until"),
             "message": f"Action created. Status: {action.status}",
         }
     )
@@ -2964,8 +2984,8 @@ def _queue_caseless(hypothesis: Optional[str], context: Optional[str]) -> dict:
 def propose_lead_hunt(finding_id: str) -> str:
     """A ``start_run`` body (with ``workflow_id`` threat-hunt) on a new restricted
     case, of the kind the lead list puts the finding on: a decoy finding hunts
-    the agent or account that read the decoy, any other each account's data
-    movement. Starts nothing."""
+    the agent, account or source address that read the decoy, any other each
+    account's data movement. Starts nothing."""
     from core.workflows.insider_lead import LeadRefused, lead_proposal
 
     try:
@@ -2979,14 +2999,57 @@ def propose_lead_hunt(finding_id: str) -> str:
 def insider_leads() -> str:
     """Which sources and rule names are leads, and the readers and teams of the
     cases they open: the insider list's ``{sources, rule_names, readers, teams}``
-    and the same for the decoy list under ``decoy``. With no source or rule name,
-    that kind is off. A person sets it in the console. ``lead_yield`` is, per
+    and the same for the decoy list under ``decoy``, with its ``steps`` map
+    (``set_decoy_steps`` changes it). With no source or rule name, that kind
+    is off. A person sets the rest in the console. ``lead_yield`` is, per
     kind and entry, how many leads it produced, how their hunts ended and which
     matching findings started nothing, read as the caller: an entry they may not
     see all of is ``not_shown_to_you``."""
     from core.workflows.insider_lead import lead_yield, leads
 
     return jdump({**leads(), "decoy": leads("decoy"), "lead_yield": lead_yield()})
+
+
+@tool("Set the decoy step map")
+@requires("automation.write")
+def set_decoy_steps(steps: dict[str, dict[str, str]]) -> str:
+    """Change the decoy lead list's step map: ``{place: {reader: step}}`` with
+    place ``off_path``, ``path`` or ``jewel``, reader ``agent``, ``account`` or
+    ``host`` and step ``watch``, ``slow`` or ``stop``. A cell left out keeps
+    its saved step. ``slow`` is for an agent only, and is refused for an
+    account or host. The decoy step rule reads it on the next decoy read; the
+    rest of the list is left as saved. Not from inside a Vigil run."""
+    from core.agents.tool_registry import _restricter
+    from core.auth import tool_principal
+    from core.cases.case_readers import ReadersRefused
+    from core.storage.unit_of_work import unit_of_work
+    from core.workflows.insider_lead import LeadRefused, leads, save_lists
+
+    if tool_principal.current_claims() is not None:
+        return jdump(_OUTSIDE_ONLY)
+    row = leads("decoy")
+    if not isinstance(steps, dict) or not all(
+        isinstance(cells, dict) for cells in steps.values()
+    ):
+        return jdump({"error": "steps is {place: {reader: step}}"})
+    merged = {
+        place: {**row["steps"].get(place, {}), **cells}
+        for place, cells in {**row["steps"], **steps}.items()
+    }
+    principal, username = _person()
+    try:
+        with unit_of_work() as session:
+            saved = save_lists(
+                session,
+                _restricter(session),
+                principal or username,
+                {"decoy": {**row, "steps": merged}},
+            )
+    except ReadersRefused as exc:
+        return jdump({"error": exc.message})
+    except LeadRefused as refused:
+        return jdump({"error": refused.detail})
+    return jdump({"steps": saved["decoy"]["steps"]})
 
 
 @tool("Decoy coverage", reads=True)
@@ -3000,6 +3063,23 @@ def decoy_coverage() -> str:
     from core.decoys import coverage
 
     return jdump(coverage())
+
+
+@tool("Schedule a decoy test")
+@requires("automation.read")
+def schedule_decoy_test(decoy: str, reader: str, minutes: int = 60) -> str:
+    """Schedule a test read of one declared decoy: a read of it by ``reader``
+    (one ``agent:``, ``user:`` or ``ip:`` key) in the next ``minutes`` (60 by
+    default, at most 1440) starts no hunt and confirms the decoy; a read by any
+    other key is an ordinary lead. Only a person who reads the decoy lead list
+    may, with their own token; an agent's or service account's is refused.
+    ``decoy_coverage`` shows each decoy's latest test."""
+    from core.decoys import TestRefused, schedule_test
+
+    try:
+        return jdump(schedule_test(decoy, reader, minutes))
+    except TestRefused as refused:
+        return jdump({"error": refused.detail})
 
 
 @tool("List runs", reads=True)

@@ -1,4 +1,4 @@
-"""`GET /v1/pack` and the three pack writes under `/v1/pack/` (F6, #2026).
+"""`GET /v1/pack` and the four pack writes under `/v1/pack/` (F6, #2026).
 
 The listener's threads only check and queue. The main loop is the one writer: it
 takes each request at a cycle boundary, runs the lifecycle operation, records the
@@ -38,7 +38,7 @@ log = logging.getLogger("services.medic")
 
 MAX_BODY = 4096  # the body-less operations
 _ADMIN = re.compile(_SCHEMA["$defs"]["id"]["pattern"])
-OPS = ("import", "revert", "switch-to-bundled")
+OPS = ("import", "revert", "switch-to-bundled", "remove-addon")
 _SHA256 = re.compile(r"[0-9A-Fa-f]{64}")
 # Refusals about this install's state, not about the pack file (409 pack_conflict).
 CONFLICTS = frozenset(
@@ -49,6 +49,8 @@ CONFLICTS = frozenset(
         lifecycle.NO_TARGET,
         lifecycle.NO_ACTIVE,
         lifecycle.BUNDLED_ACTIVE,
+        lifecycle.RULE_CLASH,  # an add-on rule id (or its pack id) the base also has
+        lifecycle.NO_ADDON,
     }
 )
 SUPPRESSION_DAYS = 7
@@ -176,9 +178,13 @@ def post_pack(
             return refusal([digest])
         now = datetime.fromtimestamp(wall(), UTC)
         try:
-            errors, _ = vet_pack(
+            errors, res = vet_pack(
                 data, vigil_version=bridge.vigil, now=now, lineage=None
             )
+            if res.manifest and res.manifest["pack"].get("slot") == "addon":
+                # Reach is checked against the active base's catalog, which only
+                # the loop has: its answer is the one that counts.
+                errors = [e for e in errors if e[0] != "P-CATALOG"]
         except Exception as exc:  # noqa: BLE001 (a hostile file never ends the thread)
             log.error("pack import vetting failed: %s", type(exc).__name__)
             return Problem(500, "internal")
