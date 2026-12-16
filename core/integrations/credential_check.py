@@ -727,7 +727,8 @@ async def _palo_alto(iid: Optional[str] = None) -> Outcome:
 async def _agentgateway(iid: Optional[str] = None) -> Outcome:
     """Reads Vigil's one AgentgatewayPolicy: a block can be written once it
     targets a Gateway, carries jwtAuthentication, denies, and holds only
-    Vigil's own expressions or the placeholder."""
+    Vigil's own expressions (or the placeholder) and its own delay and
+    directResponse."""
     from core.integrations.agentgateway import tool as agw
 
     config = resolve(AGENTGATEWAY, iid)
@@ -756,7 +757,7 @@ async def _agentgateway(iid: Optional[str] = None) -> Outcome:
         agw.no_gateway(policy) or agw.setup_problem(policy) or agw.holds_of(policy)[1]
     )
     if problem:
-        return False, f"agentgateway cannot enforce a block: {problem}"
+        return False, f"agentgateway cannot enforce a block or slow: {problem}"
     if agw.enforcement(policy) == "failed":
         return False, (
             f"agentgateway: the controller rejects policy {where}: "
