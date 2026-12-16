@@ -2407,9 +2407,14 @@ interface HuntDocument {
   condensed: boolean
 }
 
-export type LeadList = Required<Schema<'LeadListBody'>>
-/** The insider list at the top level; the decoy list, of the same shape, under ``decoy`` (#5872). */
-export type InsiderLeads = LeadList & { decoy: LeadList }
+export type LeadList = Required<Omit<Schema<'InsiderLeadsBody'>, 'decoy'>>
+export type DecoyPlace = 'off_path' | 'path' | 'jewel'
+export type DecoyReader = 'agent' | 'account' | 'host'
+export type DecoyStep = 'watch' | 'slow' | 'stop'
+/** The step a decoy read's reader gets proposed, by where the read landed and what read it (#6421). */
+export type DecoySteps = Record<DecoyPlace, Record<DecoyReader, DecoyStep>>
+/** The insider list at the top level; the decoy list, of the same shape plus its step map, under ``decoy`` (#5872). */
+export type InsiderLeads = LeadList & { decoy: LeadList & { steps: DecoySteps } }
 export type LeadOutcome = 'proven' | 'disproven' | 'inconclusive' | 'handed_off' | 'running' | 'none'
 /** What one source or rule name yielded, read as the caller (#5874). Only ``counted`` and
  *  ``no_leads`` carry numbers; ``not_shown_to_you`` is never a zero. */
@@ -2418,6 +2423,8 @@ export type LeadCounts = {
   leads: { opened: number; joined: number }
   outcomes: Record<LeadOutcome, number>
   changed: number
+  /** Containment steps filed on the leads' cases: proposed, carried out, undone by a person (#6421). */
+  steps: { proposed: number; carried_out: number; undone: number }
   not_starts: { count: number; recent: { finding_id: string | null; reason: string; at: string | null }[] }
 }
 /** One declared decoy's share of a decoy entry's yield (#6354): reads tied to it. ``noisy`` lists

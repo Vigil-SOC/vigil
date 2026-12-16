@@ -12006,8 +12006,8 @@ export interface paths {
          * Get Insider Leads
          * @description Which findings are leads and who reads the cases they open: the insider
          *     list's ``{sources, rule_names, readers, teams}`` and the same for the decoy
-         *     list under ``decoy``. With no source or rule name, that kind is off.
-         *     ``lead_yield`` is, per kind and entry, what its leads came to, read as the
+         *     list under ``decoy``, with its ``steps`` map. With no source or rule name,
+         *     that kind is off. ``lead_yield`` is, per kind and entry, what its leads came to, read as the
          *     caller: an entry they may not see all of is ``not_shown_to_you``.
          */
         get: operations["get_api_workflows_threat-hunt_insider-leads"];
@@ -12016,7 +12016,8 @@ export interface paths {
          * @description Replace the insider list, and the decoy list when ``decoy`` is given.
          *     Adding anything is a person's own act, not a token's; a list left on needs a
          *     reader or team, each checked as for a restricted case; one matcher is on one
-         *     kind only. Both rows are checked before either is written.
+         *     kind only. The decoy ``steps`` map is kept when not given; ``slow`` for an
+         *     account or host is refused. Both rows are checked before either is written.
          */
         put: operations["put_api_workflows_threat-hunt_insider-leads"];
         post?: never;
@@ -15865,6 +15866,23 @@ export interface components {
              */
             decisions: components["schemas"]["Decision"][];
         };
+        /** DecoyListBody */
+        DecoyListBody: {
+            /** Readers */
+            readers?: string[];
+            /** Rule Names */
+            rule_names?: string[];
+            /** Sources */
+            sources?: string[];
+            /** Steps */
+            steps?: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            } | null;
+            /** Teams */
+            teams?: string[];
+        };
         /** DecoyTestBody */
         DecoyTestBody: {
             /** Decoy */
@@ -17270,7 +17288,7 @@ export interface components {
         };
         /** InsiderLeadsBody */
         InsiderLeadsBody: {
-            decoy?: components["schemas"]["LeadListBody"] | null;
+            decoy?: components["schemas"]["DecoyListBody"] | null;
             /** Readers */
             readers?: string[];
             /** Rule Names */
@@ -18254,17 +18272,6 @@ export interface components {
             counts: components["schemas"]["LayerCounts"];
             /** Moves */
             moves?: components["schemas"]["LayerMove"][];
-        };
-        /** LeadListBody */
-        LeadListBody: {
-            /** Readers */
-            readers?: string[];
-            /** Rule Names */
-            rule_names?: string[];
-            /** Sources */
-            sources?: string[];
-            /** Teams */
-            teams?: string[];
         };
         /** LedgerCountOut */
         LedgerCountOut: {

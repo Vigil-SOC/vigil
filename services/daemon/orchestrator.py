@@ -1425,6 +1425,9 @@ class Orchestrator:
         }
         self._intake_surge_active = False
         self._storm_rows: Dict[Detection, List[Dict]] = {}
+        # Decoy reads that opened or joined a hunt, each proposed a step once its
+        # row is decided (#6421): (case, run or None, finding, entry, keys, joined).
+        self._steps_due: List[tuple] = []
         # Where the last look for lost start jobs stopped, and when it ran.
         self._lost_cursor: Optional[Cursor] = None
         self._lost_checked_at = 0.0
@@ -1558,6 +1561,7 @@ class Orchestrator:
             kept = self._resolve_intake_row(row, now)
             if kept is not None:
                 launchable.append(kept)
+        await self._propose_steps()
 
         launchable.sort(
             key=lambda r: rank_intake_row(
@@ -1844,9 +1848,11 @@ class Orchestrator:
         trigger_id: Optional[int],
         entry: Dict[str, str],
         reason: str,
+        keys: List[str],
     ) -> bool:
         """Attach a lead's finding to ``case_id``, write its ``lead`` entry and
-        decide the row merged. False when the attach failed (the row stays queued)."""
+        decide the row merged; a decoy read's step is then due on the case.
+        False when the attach failed (the row stays queued)."""
         finding_id = finding.get("finding_id", "unknown")
         if not _attach_finding(case_id, finding_id):
             logger.warning(
@@ -1864,6 +1870,9 @@ class Orchestrator:
             logger.exception(
                 "Finding %s joined case %s but could not note it", finding_id, case_id
             )
+        if entry["kind"] == "decoy":
+            # Filed under the case's own decoy hunt run.
+            self._steps_due.append((case_id, None, finding, entry, keys, True))
         self._count_dedup_prevented()
         self._decide_trigger(
             trigger_id, state="merged", reason=reason, merged_into=case_id
@@ -1923,7 +1932,7 @@ class Orchestrator:
             f"Alert `{finding.get('title') or finding_id}` added: a hunt on "
             f"{', '.join(keys)} is already running"
         )
-        self._join_lead_case(case_id, finding, trigger_id, entry, reason)
+        self._join_lead_case(case_id, finding, trigger_id, entry, reason, keys)
         return True
 
     def _attach_if_covered(
@@ -1991,7 +2000,7 @@ class Orchestrator:
             return False
         until = min(due)
         reason = f"covered until {until.date().isoformat()}"
-        self._join_lead_case(newest.case_id, finding, trigger_id, entry, reason)
+        self._join_lead_case(newest.case_id, finding, trigger_id, entry, reason, keys)
         return True
 
     def _open_case_matched(self, row: Dict) -> Optional[str]:
@@ -2171,7 +2180,30 @@ class Orchestrator:
         if _dedup_prevented is not None:
             _dedup_prevented.add(1)
 
+    async def _propose_steps(self) -> None:
+        """The decoy step rule for each read that opened or joined a hunt
+        (``core.workflows.decoy_steps``). Never raises: a read may lose its
+        step, never its hunt."""
+        import anyio
+
+        from core.workflows.decoy_steps import propose
+
+        due, self._steps_due = self._steps_due, []
+        for case_id, run_id, finding, entry, keys, joined in due:
+            try:
+                await anyio.to_thread.run_sync(
+                    propose, case_id, run_id, finding, entry, keys, joined
+                )
+            except Exception:  # noqa: BLE001 — the hunt goes on either way
+                logger.exception("no decoy step proposed on %s", case_id)
+
     async def _process_intake_row(self, row: Dict, shutdown_event: asyncio.Event):
+        try:
+            await self._process_intake(row, shutdown_event)
+        finally:
+            await self._propose_steps()
+
+    async def _process_intake(self, row: Dict, shutdown_event: asyncio.Event):
         kind = row.get("kind")
         trigger_id = row.get("id")
         if kind == "detection":
@@ -2250,7 +2282,7 @@ class Orchestrator:
 
         if lead is not None:
             finding_id = finding.get("finding_id")
-            await self._create_investigation(
+            inv = await self._create_investigation(
                 workflow_id=THREAT_HUNT_WORKFLOW_ID,
                 findings=[finding],
                 trigger_type=LEAD_TRIGGERS[lead.kind],
@@ -2270,6 +2302,17 @@ class Orchestrator:
                 trigger_id=trigger_id,
                 trigger_reason=lead.why,
             )
+            if inv is not None and lead.kind == "decoy":
+                self._steps_due.append(
+                    (
+                        inv["case_id"],
+                        inv["run_id"],
+                        finding,
+                        lead.entry,
+                        lead.keys,
+                        False,
+                    )
+                )
             return
 
         open_links: List[CaseMatch] = []

@@ -247,17 +247,22 @@ class LeadListBody(BaseModel):
     teams: List[str] = Field(default_factory=list, max_length=200)
 
 
+class DecoyListBody(LeadListBody):
+    # {place: {agent|account|host: watch|slow|stop}} (#6421); absent keeps the saved map.
+    steps: Optional[Dict[str, Dict[str, str]]] = None
+
+
 class InsiderLeadsBody(LeadListBody):
     # Absent: the decoy list is left as saved, so an older client never wipes it.
-    decoy: Optional[LeadListBody] = None
+    decoy: Optional[DecoyListBody] = None
 
 
 @router.get("/workflows/threat-hunt/insider-leads")
 async def get_insider_leads():
     """Which findings are leads and who reads the cases they open: the insider
     list's ``{sources, rule_names, readers, teams}`` and the same for the decoy
-    list under ``decoy``. With no source or rule name, that kind is off.
-    ``lead_yield`` is, per kind and entry, what its leads came to, read as the
+    list under ``decoy``, with its ``steps`` map. With no source or rule name,
+    that kind is off. ``lead_yield`` is, per kind and entry, what its leads came to, read as the
     caller: an entry they may not see all of is ``not_shown_to_you``."""
     from core.workflows.insider_lead import lead_yield, leads
 
@@ -303,7 +308,8 @@ async def set_insider_leads(
     """Replace the insider list, and the decoy list when ``decoy`` is given.
     Adding anything is a person's own act, not a token's; a list left on needs a
     reader or team, each checked as for a restricted case; one matcher is on one
-    kind only. Both rows are checked before either is written."""
+    kind only. The decoy ``steps`` map is kept when not given; ``slow`` for an
+    account or host is refused. Both rows are checked before either is written."""
     from core.cases.case_readers import ReadersRefused, http_restricter
     from core.storage.unit_of_work import unit_of_work
     from core.workflows.insider_lead import LeadRefused, save_lists
