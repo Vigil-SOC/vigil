@@ -21,6 +21,9 @@ def scope_ref(key_id: str) -> str:
     ``?unmasked``/``?reveal`` all come back ``prod****oglm`` — so the real
     values cannot be recovered from the gateway. Keeping our own copy is what
     lets an edit that only changes the weight leave the scope intact.
+
+    A Bedrock API key keeps here the region it was typed for: the stored key is
+    reused only for that region. The name predates that use and is kept.
     """
     return f"llm_key_{key_id}_vertex_scope"
 

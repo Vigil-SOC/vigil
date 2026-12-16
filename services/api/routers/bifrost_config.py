@@ -360,8 +360,25 @@ def _resolve_vertex_service_account(
     body.pop("value", None)
 
 
-# Key blocks that carry the key's own endpoint (Azure) or account (Bedrock).
-_KEY_DESTINATION_BLOCKS = ("azure_key_config", "bedrock_key_config")
+# Static AWS key material inside ``bedrock_key_config``. Vigil never sends
+# these; a write that does is not a workload key.
+_BEDROCK_STATIC_FIELDS = frozenset({"access_key", "secret_key", "session_token"})
+
+
+def _is_bedrock_workload(body: Dict[str, Any]) -> bool:
+    """A Bedrock key signed by the gateway's own AWS identity (IRSA, Pod Identity).
+
+    Marked by a ``bedrock_key_config`` block beside an explicit empty ``value``
+    and no static key material: Bifrost then falls to the AWS default
+    credential chain. An *omitted* value is an API-key edit, not this.
+    """
+    bedrock = body.get("bedrock_key_config")
+    return (
+        isinstance(bedrock, dict)
+        and "value" in body
+        and body["value"] == ""
+        and not any(bedrock.get(f) for f in _BEDROCK_STATIC_FIELDS)
+    )
 
 
 def _resolve_key_value(
@@ -384,6 +401,9 @@ def _resolve_key_value(
     * **Ollama** carries its endpoint under ``ollama_key_config`` and a bearer
       token, when the endpoint wants one, under ``value``. Both read back
       masked, so both are substituted from our own copies.
+    * **Bedrock** has a workload mode (``_is_bedrock_workload``) that holds no
+      credential at all, and an API-key mode whose stored key is reused only
+      for the region it was entered for.
 
     ``provider`` comes from the request path. Keying Ollama on its block
     instead sent an edit that did not retype the URL -- which omits the block
@@ -409,9 +429,30 @@ def _resolve_key_value(
         # API-key (express) mode falls through to the plain-value path below,
         # keeping its scope.
 
+    if provider == "bedrock" and _is_bedrock_workload(body):
+        # The gateway's own AWS identity signs these calls: there is no secret
+        # to substitute, and none may be carried in.
+        if not (body["bedrock_key_config"].get("region") or "").strip():
+            raise HTTPException(
+                status_code=400, detail="A workload IAM role key needs its region."
+            )
+        return
+
     if not _is_masked(body.get("value")) and body.get("value"):
         return
-    if any(isinstance(body.get(b), dict) for b in _KEY_DESTINATION_BLOCKS):
+    moved = isinstance(body.get("azure_key_config"), dict)
+    if provider == "bedrock":
+        # The stored key goes only to the region it was typed for. A block
+        # dropped from the write counts too: Bifrost would use its default.
+        bedrock = body.get("bedrock_key_config")
+        bedrock = bedrock if isinstance(bedrock, dict) else {}
+        moved = moved or bool(
+            _BEDROCK_STATIC_FIELDS & bedrock.keys()
+            or (bedrock.get("region") or None) != _stored_scope(key_id).get("region")
+        )
+    elif isinstance(body.get("bedrock_key_config"), dict):
+        moved = True
+    if moved:
         # These blocks say where the key is sent; a stored key is not carried
         # to a destination it was not entered for.
         raise HTTPException(
@@ -823,6 +864,20 @@ def _persist_key_secret(
             elif ref_id and "value" in (body or {}) and not token:
                 delete_secret(_secret_ref(ref_id))
             return
+        if provider == "bedrock" and _is_bedrock_workload(body or {}):
+            # No credential is held for a workload key. Drop any left from an
+            # API-key past so a later edit cannot bring it back.
+            ref_id = _written_key_id(key_id, upstream)
+            if ref_id:
+                held = get_secret(_secret_ref(ref_id))
+                # Region first: with it gone, a secret left by a failed delete
+                # can never pass the same-region check.
+                delete_secret(_scope_ref(ref_id))
+                delete_secret(_secret_ref(ref_id))
+                # A new AWS identity, or a credential cleared: re-confirm.
+                if method == "POST" or held:
+                    statements.bump_type_now(provider)
+            return
         # A vertex service-account key sends no `value` at all (see
         # _resolve_key_value), so its credential is read off the vertex block;
         # an express-mode vertex key carries a plain `value`.
@@ -838,8 +893,14 @@ def _persist_key_secret(
                 "Bifrost proxy: key write returned no key_id; secret not mirrored"
             )
             return
+        if provider == "bedrock":
+            # Drop the old region before the new key lands, so a failure
+            # between the two refuses reuse instead of sending it elsewhere.
+            delete_secret(_scope_ref(ref_id))
         set_secret(_secret_ref(ref_id), value)
         _persist_vertex_scope(ref_id, body)
+        if provider == "bedrock":
+            _persist_bedrock_region(ref_id, body)
         if typed_secret and provider:
             statements.bump_type_now(provider)
     except Exception as exc:  # noqa: BLE001 - never fail an accepted write
@@ -890,3 +951,17 @@ def _persist_vertex_scope(key_id: str, body: Optional[Dict[str, Any]]) -> None:
     }
     if scope:
         set_secret(_scope_ref(key_id), json.dumps(scope))
+
+
+def _persist_bedrock_region(key_id: str, body: Optional[Dict[str, Any]]) -> None:
+    """Keep the region a Bedrock API key was entered for.
+
+    An edit that does not retype the key may reuse it only for this region;
+    see ``_resolve_key_value``. Written only after the key was stored.
+    """
+    bedrock = (body or {}).get("bedrock_key_config")
+    region = bedrock.get("region") if isinstance(bedrock, dict) else None
+    if region and isinstance(region, str):
+        set_secret(_scope_ref(key_id), json.dumps({"region": region}))
+    else:
+        delete_secret(_scope_ref(key_id))

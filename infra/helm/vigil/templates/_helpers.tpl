@@ -230,6 +230,18 @@ Service account name.
 {{- end -}}
 
 {{/*
+The gateway's own service account: the only identity its Bedrock workload IAM
+role (IRSA or EKS Pod Identity) is attached to.
+*/}}
+{{- define "vigil.bifrost.serviceAccountName" -}}
+{{- if .Values.bifrost.serviceAccount.create -}}
+{{- default (include "vigil.bifrost.fullname" .) .Values.bifrost.serviceAccount.name -}}
+{{- else -}}
+{{- default "default" .Values.bifrost.serviceAccount.name -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Resolve an image reference. Every image the chart renders goes through here, so
 global.imageRegistry moves all of them.
 Usage:

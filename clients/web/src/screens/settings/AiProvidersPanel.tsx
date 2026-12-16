@@ -421,9 +421,16 @@ export default function AiProvidersPanel({ notify, addProviderRequested, onAddPr
                     </td>
                     {/* text in a span: a utility font-size on the cell would hold a hidden column open */}
                     <td className="col-low">
-                      <span className="font-mono text-xs">
-                        {secretText(k.value) || (k.ollama_key_config ? secretText(k.ollama_key_config.url) : '—')}
-                      </span>
+                      {!secretText(k.value) &&
+                      k.bedrock_key_config &&
+                      !secretText(k.bedrock_key_config.access_key) ? (
+                        // A workload key holds no credential: the gateway's AWS role signs.
+                        <span className="text-xs">Workload IAM role</span>
+                      ) : (
+                        <span className="font-mono text-xs">
+                          {secretText(k.value) || (k.ollama_key_config ? secretText(k.ollama_key_config.url) : '—')}
+                        </span>
+                      )}
                     </td>
                     <td className="col-low">
                       {k.enabled !== false && totalWeight > 0
@@ -782,6 +789,7 @@ export function KeyDialog({
   // by project/region — so it gets a mode switch and its own fields.
   const isVertex = provider === 'vertex'
   const isOllama = provider === 'ollama'
+  const isBedrock = provider === 'bedrock'
   const storedUrl = secretText(existing?.ollama_key_config?.url)
   const storedToken = secretText(existing?.value)
   const storedUrlEnv = secretEnvRef(existing?.ollama_key_config?.url)
@@ -796,6 +804,25 @@ export function KeyDialog({
   // the unauthenticated case — the common one, so it leads.
   const [ollamaAuth, setOllamaAuth] = useState<'none' | 'api_key'>(
     storedToken ? 'api_key' : 'none',
+  )
+  // Bedrock: a stored block beside an empty value is a workload key, signed
+  // by the gateway's own AWS role (IRSA or EKS Pod Identity).
+  const storedBedrockRegion = secretText(existing?.bedrock_key_config?.region)
+  // Static AWS keys set outside Vigil also read back with an empty value; they
+  // are not workload keys, and the console cannot round-trip them.
+  const storedStatic =
+    !!secretText(existing?.bedrock_key_config?.access_key) ||
+    !!secretText(existing?.bedrock_key_config?.secret_key)
+  const storedWorkload = !!existing?.bedrock_key_config && !storedToken && !storedStatic
+  // An ARN set outside Vigil is sent back, or the whole-key PUT drops it.
+  const storedArn = secretText(existing?.bedrock_key_config?.arn)
+  const keepArn = storedArn && !isMasked(storedArn) ? { arn: storedArn } : {}
+  const [bedrockAuth, setBedrockAuth] = useState<'api_key' | 'workload'>(
+    storedWorkload ? 'workload' : 'api_key',
+  )
+  const [bedrockRegion, setBedrockRegion] = useState(storedBedrockRegion)
+  const [aliases, setAliases] = useState<[string, string][]>(
+    Object.entries(existing?.aliases || {}),
   )
 
   const [name, setName] = useState(existing?.name || `${provider}-key`)
@@ -847,10 +874,28 @@ export function KeyDialog({
           ...(sa && secret.trim() ? { auth_credentials: secret.trim() } : {}),
         }
         if (!sa && secret.trim()) base.value = secret.trim()
+      } else if (isBedrock) {
+        const region = bedrockRegion.trim()
+        if (bedrockAuth === 'workload') {
+          // Empty value + region: Bifrost uses the AWS default credential chain.
+          base.value = ''
+          base.bedrock_key_config = { region, ...keepArn }
+        } else {
+          if (region) base.bedrock_key_config = { region, ...keepArn }
+          if (secret.trim()) base.value = secret.trim()
+        }
       } else if (secret.trim()) {
         // Omitted when left blank: the backend substitutes the stored
         // credential, since Bifrost has no models-only update.
         base.value = secret.trim()
+      }
+      // The key PUT replaces the whole key: aliases not sent are dropped.
+      if (isBedrock) {
+        base.aliases = Object.fromEntries(
+          aliases.map(([k, v]) => [k.trim(), v.trim()] as const).filter(([k, v]) => k && v),
+        )
+      } else if (existing?.aliases) {
+        base.aliases = existing.aliases
       }
       await onSave(base)
     } catch (e) {
@@ -861,7 +906,18 @@ export function KeyDialog({
   }
 
   // A create needs a credential; a vertex create also needs project + region.
-  const missingCredential = !existing && !(isOllama ? url.trim() : secret.trim())
+  const bedrockWorkload = isBedrock && bedrockAuth === 'workload'
+  // A Bedrock API key is reused only for the region it was entered for, and a
+  // workload key holds none, so either change needs the key typed again.
+  const bedrockKeyNeeded =
+    isBedrock &&
+    !bedrockWorkload &&
+    !!existing &&
+    (storedWorkload || storedStatic || bedrockRegion.trim() !== storedBedrockRegion)
+  const missingCredential =
+    (!existing && !bedrockWorkload && !(isOllama ? url.trim() : secret.trim())) ||
+    (bedrockKeyNeeded && !secret.trim())
+  const missingBedrockRegion = bedrockWorkload && !bedrockRegion.trim()
   const missingOllamaToken =
     isOllama && ollamaAuth === 'api_key' && !existing && !secret.trim()
   const missingVertexScope =
@@ -1041,6 +1097,75 @@ export function KeyDialog({
               </Field>
             )}
           </>
+        ) : isBedrock ? (
+          <>
+            <Field
+              label="Authentication"
+              hint="A workload IAM role signs calls with the gateway's own AWS identity (IRSA or EKS Pod Identity on its service account), so no key is stored. An API key is a Bedrock API key."
+            >
+              <div className="inline-flex gap-1.5">
+                {(
+                  [
+                    ['api_key', 'API key'],
+                    ['workload', 'Workload IAM role'],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={`btn ${bedrockAuth === mode ? 'primary' : 'ghost'}`}
+                    onClick={() => {
+                      setBedrockAuth(mode)
+                      setSecret('')
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </Field>
+            <Field
+              label="Region"
+              hint={
+                bedrockWorkload
+                  ? 'The AWS region the gateway calls Bedrock in.'
+                  : existing && !storedWorkload && !storedStatic
+                    ? 'Changing it means typing the key again: a stored key is not sent to another region.'
+                    : 'Optional. The AWS region the gateway calls Bedrock in.'
+              }
+            >
+              <TextInput
+                value={bedrockRegion}
+                onChange={(e) => setBedrockRegion(e.target.value)}
+                placeholder="us-east-1"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </Field>
+            {!bedrockWorkload && (
+              <Field
+                label="API key"
+                hint={
+                  bedrockKeyNeeded
+                    ? storedStatic
+                      ? 'This key signs with AWS access keys set outside Vigil. Saving here replaces them: enter a Bedrock API key, or pick Workload IAM role.'
+                      : storedWorkload
+                      ? 'This key holds no API key yet; enter one.'
+                      : 'Enter the key again for this region.'
+                    : existing
+                      ? 'Leave blank to keep the stored credential.'
+                      : 'Stored encrypted in Vigil’s secret store and pushed to the gateway.'
+                }
+              >
+                <PasswordInput
+                  value={secret}
+                  onChange={(e) => setSecret(e.target.value)}
+                  placeholder={existing && !bedrockKeyNeeded ? '•••••••• (unchanged)' : ''}
+                  autoComplete="new-password"
+                />
+              </Field>
+            )}
+          </>
         ) : (
           <Field
             label="API key"
@@ -1072,14 +1197,27 @@ export function KeyDialog({
         >
           <Toggle checked={allowAll} onChange={setAllowAll} label="Allow all models" />
         </Field>
-        {!allowAll && <ModelAllowList provider={provider} chosen={chosen} onChange={setChosen} />}
+        {!allowAll && (
+          <ModelAllowList
+            provider={provider}
+            chosen={chosen}
+            onChange={setChosen}
+            aliasNames={aliases.map(([k]) => k.trim()).filter(Boolean)}
+          />
+        )}
+        {isBedrock && <AliasList aliases={aliases} onChange={setAliases} />}
       </div>
       <div className="flex justify-end gap-2.5 mt-5">
         <button className="btn ghost" onClick={onClose} disabled={saving}>Cancel</button>
         <button
           className="btn primary"
           disabled={
-            saving || !name.trim() || missingCredential || missingVertexScope || missingOllamaToken
+            saving ||
+            !name.trim() ||
+            missingCredential ||
+            missingVertexScope ||
+            missingOllamaToken ||
+            missingBedrockRegion
           }
           onClick={submit}
         >
@@ -1087,6 +1225,67 @@ export function KeyDialog({
         </button>
       </div>
     </Popup>
+  )
+}
+
+/* ---------------- Inference-profile aliases (Bedrock) ---------------- */
+/* Bifrost's key-level `aliases`: the model name callers use -> the id the gateway
+   sends to Bedrock. Models that need an inference profile are refused on-demand
+   under their bare foundation id, so the alias maps a pickable name to the profile. */
+function AliasList({
+  aliases,
+  onChange,
+}: {
+  aliases: [string, string][]
+  onChange: (next: [string, string][]) => void
+}) {
+  const set = (i: number, at: 0 | 1, v: string) =>
+    onChange(aliases.map((row, j) => (j === i ? (at === 0 ? [v, row[1]] : [row[0], v]) : row)))
+  return (
+    // A div, not Field: a <label> around several controls clicks the first one.
+    <div className="field">
+      <span className="field-label">Inference profiles</span>
+      <div className="flex flex-col gap-3">
+        {aliases.map(([name, target], i) => (
+          // Wraps on a narrow dialog: the name on its own line, the profile below.
+          <div key={i} className="flex flex-wrap gap-2 items-center">
+            <TextInput
+              style={{ flex: '1 1 0', minWidth: 120 }}
+              value={name}
+              onChange={(e) => set(i, 0, e.target.value)}
+              placeholder="claude-sonnet-4"
+              aria-label="Model name"
+              spellCheck={false}
+            />
+            <TextInput
+              style={{ flex: '2 1 0', minWidth: 200 }}
+              value={target}
+              onChange={(e) => set(i, 1, e.target.value)}
+              placeholder="us.anthropic.claude-sonnet-4-20250514-v1:0"
+              aria-label="Inference profile ID or ARN"
+              spellCheck={false}
+            />
+            <button
+              type="button"
+              className="btn ghost"
+              aria-label="Remove profile"
+              onClick={() => onChange(aliases.filter((_, j) => j !== i))}
+            >
+              <Icon name="trash" size={14} />
+            </button>
+          </div>
+        ))}
+        <div>
+          <button type="button" className="btn ghost" onClick={() => onChange([...aliases, ['', '']])}>
+            <Icon name="plus" size={14} /> Add profile
+          </button>
+        </div>
+      </div>
+      <span className="field-hint">
+        Map a model name to an inference profile ID or ARN. The name is what the model picker
+        offers; the gateway calls Bedrock with the profile.
+      </span>
+    </div>
   )
 }
 
@@ -1100,10 +1299,13 @@ function ModelAllowList({
   provider,
   chosen,
   onChange,
+  aliasNames = [],
 }: {
   provider: string
   chosen: string[]
   onChange: (next: string[]) => void
+  /** This key's own aliases, pickable before the gateway has saved them. */
+  aliasNames?: string[]
 }) {
   const { models, phase, error } = useProviderModels(provider)
   const [filter, setFilter] = useState('')
@@ -1112,9 +1314,9 @@ function ModelAllowList({
   const [addFailed, setAddFailed] = useState<string | null>(null)
 
   const known = useMemo(() => {
-    const union = new Set([...models, ...chosen])
+    const union = new Set([...models, ...chosen, ...aliasNames])
     return [...union].sort()
-  }, [models, chosen])
+  }, [models, chosen, aliasNames])
   const shown = useMemo(() => {
     const needle = filter.trim().toLowerCase()
     return needle === '' ? known : known.filter((m) => m.toLowerCase().includes(needle))
