@@ -10,6 +10,14 @@ un-pauses KEDA and leaves the scaling to the upgraded manifests Helm applies
 next. On failure with ``alembic_version`` unchanged it restores what it
 recorded; once a revision has run it leaves everything at 0.
 
+Under Argo CD the hook runs on every sync, so ``apply`` first asks
+``python -m core.upgrade --check``. On a ``restart`` verdict (no revision
+pending, the image version already applied) with vigil_app and vigil_agent
+already accepting the configured passwords, it stops nothing, takes no restore
+point and runs only ``python -m core.upgrade``: the sync is an ordinary rolling
+update. Any other verdict, a failed check, a changed password or a record left
+by an unfinished run takes the full stop path.
+
 ``install`` is the post-install hook: the acknowledgement check (or the restore
 point, with backups on) and the upgrade command only. Nothing old is running,
 so nothing is scaled.
@@ -225,13 +233,14 @@ def restore(kube: Kube, record: dict) -> None:
 # --- Postgres ------------------------------------------------------------------
 
 
-def connect():
+def connect(user: Optional[str] = None, password: Optional[str] = None):
+    """The owner's connection, or another role's on the same server."""
     return psycopg2.connect(
         host=os.environ["POSTGRES_HOST"],
         port=os.environ.get("POSTGRES_PORT", "5432"),
         dbname=os.environ["POSTGRES_DB"],
-        user=os.environ["POSTGRES_USER"],
-        password=os.environ["POSTGRES_PASSWORD"],
+        user=user or os.environ["POSTGRES_USER"],
+        password=password or os.environ["POSTGRES_PASSWORD"],
         sslmode=os.environ.get("POSTGRES_SSL_MODE", "prefer"),
         connect_timeout=5,
     )
@@ -376,6 +385,47 @@ def restore_point(upgrade_dir: Path) -> Optional[str]:
         )
 
 
+def check_verdict() -> Optional[str]:
+    """The ``verdict`` of ``python -m core.upgrade --check``; None when unknown."""
+    proc = subprocess.run(
+        [sys.executable, "-m", "core.upgrade", "--check"],
+        capture_output=True,
+        text=True,
+    )
+    # The report is the last JSON line; anything before it is logging.
+    for line in reversed(proc.stdout.strip().splitlines()):
+        try:
+            return json.loads(line).get("verdict")
+        except (ValueError, AttributeError):
+            continue
+    say(
+        f"the check exited {proc.returncode} with no verdict: {proc.stderr.strip()[-300:]}"
+    )
+    return None
+
+
+def passwords_current() -> bool:
+    """True when vigil_app (and vigil_agent, if set) log in with the configured passwords.
+
+    A refused login, whether a rotated password or a pg_hba rule, counts as not
+    current: the full stop path then sets them with no old pod left running.
+    """
+    roles = [("vigil_app", os.environ.get("POSTGRES_APP_PASSWORD", ""))]
+    if os.environ.get("POSTGRES_AGENT_PASSWORD"):
+        roles.append(("vigil_agent", os.environ["POSTGRES_AGENT_PASSWORD"]))
+    for user, password in roles:
+        if not password:
+            return False
+        try:
+            connect(user, password).close()
+        except psycopg2.Error as e:
+            say(
+                f"{user} does not log in with the configured password ({str(e).strip()[:200]})"
+            )
+            return False
+    return True
+
+
 def upgrade(point: Optional[str] = None) -> int:
     """``python -m core.upgrade`` with the acknowledgement, then the app password."""
     cmd = [sys.executable, "-m", "core.upgrade"]
@@ -420,6 +470,16 @@ def apply() -> int:
     timeout = float(os.environ.get("VIGIL_UPGRADE_STOP_TIMEOUT", "600"))
     wait_for_db(60)
     before = revision()
+    # A record means an earlier run stopped the release: finish that path.
+    if not (upgrade_dir / RECORD).exists():
+        verdict = check_verdict()
+        if verdict == "restart" and passwords_current():
+            say(
+                "verdict restart, passwords unchanged: nothing stopped, "
+                "no restore point; the rollout replaces the pods"
+            )
+            return subprocess.run([sys.executable, "-m", "core.upgrade"]).returncode
+        say(f"verdict {verdict or 'unknown'}: stopping the release")
     kube = Kube()
     record = load_or_take_record(kube, upgrade_dir)
     try:
