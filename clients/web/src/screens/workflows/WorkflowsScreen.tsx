@@ -10,7 +10,7 @@ import { Markdown } from '../../shared/Markdown'
 import { type Workflow, type AgentTemplate, type Skill, prettyHandle, skillUsageText } from '../../data/appData'
 import { useWorkflows, useAgents, useAgentMeta, AgentRowsProvider, useSkills, workflowsOffered, modelSource, type Phase } from './useWorkflowsData'
 import { TITLES } from '../../data/data'
-import { approvalsApi, configApi, workflowApi, type InsiderLeads, type InsiderLeadsRead, type LeadList, type LeadOutcome, type LeadYieldRow, agentsApi, findingsApi, casesApi, detectionEngineeringApi, type GeneratedDraft, type HuntDetections as HuntDetectionsRead, type ReplayReport } from '../../services/api'
+import { approvalsApi, configApi, workflowApi, type DecoyCoverage, type DecoyPath, type DeclaredDecoy, type InsiderLeads, type InsiderLeadsRead, type LeadList, type LeadOutcome, type LeadYieldRow, agentsApi, findingsApi, casesApi, detectionEngineeringApi, type GeneratedDraft, type HuntDetections as HuntDetectionsRead, type ReplayReport } from '../../services/api'
 import { HuntDetections } from './HuntDetections'
 import DescribeDialog from './DescribeDialog'
 import WorkflowReaderPane from './WorkflowReaderPane'
@@ -439,6 +439,115 @@ function LeadYield({ rows }: { rows: LeadYieldRow[] }) {
   )
 }
 
+const PATH_WORDS: Record<DecoyPath['relation'], string> = { zone: 'Zone', depends_on: 'Depends on', administered_by: 'Administered by', agent: 'Tool list' }
+const DECOY_STATE: Record<DeclaredDecoy['state'], [string, string]> = {
+  confirmed: ['Confirmed', 'var(--good)'],
+  not_confirmed: ['Not confirmed', 'var(--fair)'],
+  reporter_not_on_lead_list: ['Reporter not on the decoy lead list', 'var(--poor)'],
+}
+const ROW_CLS = 'flex min-w-0 flex-col gap-0.5 rounded-[9px] border border-line-soft bg-bg px-3 py-2 text-[12.5px] leading-[1.45]'
+const LABEL_CLS = 'text-[11px] uppercase tracking-[0.06em] text-tx-3'
+
+/** One path's line: the confirmed decoys on it, none (with a suggestion), or not declared. */
+function DecoyPathLine({ label, p }: { label: string; p: DecoyPath }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <span className="min-w-0 break-words">
+        <span className="text-tx-3">{label}: </span>
+        {p.state === 'not_declared' && <span className="text-tx-3">Not declared</span>}
+        {p.state === 'covered' && <span className="font-mono break-all text-tx">{p.decoys.join(', ')}</span>}
+        {p.state === 'uncovered' && <span className="text-tx">None</span>}
+        {p.state !== 'not_declared' && p.unconfirmed.length > 0 && (
+          <span className="text-tx-3"> · not confirmed: <span className="font-mono break-all">{p.unconfirmed.join(', ')}</span></span>
+        )}
+      </span>
+      {p.state !== 'not_declared' && p.suggestion && (
+        <span className="min-w-0 break-words text-[12px] text-tx-2">
+          Suggested: a <span className="font-mono">{p.suggestion.kind}</span> decoy {p.suggestion.place}. Worked example: {p.suggestion.example}
+          {p.suggestion.doc ? <> (<span className="font-mono break-all">{p.suggestion.doc}</span>)</> : ' (not yet shipped)'}.
+        </span>
+      )}
+    </div>
+  )
+}
+
+/** Declared decoys (decoys/ in the declared directory) against the site's crown jewel paths, zones
+ *  and agents (#6353). Read-only. The server decides what the caller sees: a decoy reader gets
+ *  names, places and suggestions; anyone else counts. With no declared site it draws nothing. */
+function DecoyCoveragePanel() {
+  const [cov, setCov] = useState<DecoyCoverage | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const load = () => {
+    setErr(null)
+    workflowApi.decoyCoverage().then((r) => setCov(r.data), (e) => setErr(errMsg(e)))
+  }
+  useEffect(load, [])
+  if (err) return <p role="alert" className="m-0 text-[12px] text-[var(--poor)]">Couldn’t load decoy coverage: {err} <button className="btn ghost" onClick={load}>Retry</button></p>
+  if (!cov || !cov.site_declared) return null
+  const { counts } = cov
+  const summary = `${plural(counts.decoys, 'decoy')} declared, ${counts.confirmed} confirmed in the last ${cov.confirm_days} days, ${plural(counts.uncovered_paths, 'crown jewel path')} with no confirmed decoy.`
+  return (
+    <div className="flex flex-col gap-2" role="group" aria-label="Decoy coverage">
+      <span className={LABEL_CLS}>Decoy coverage</span>
+      {!cov.reader ? (
+        <p className="m-0 text-[12.5px] leading-[1.45] text-tx-2">{summary} Names and places are shown to readers of decoy cases.</p>
+      ) : (
+        <>
+          <p className="m-0 text-[12.5px] leading-[1.45] text-tx-2">
+            {counts.decoys === 0 ? 'No decoys are declared in decoys/.' : summary} A decoy is confirmed by a read tied to it in the last {cov.confirm_days} days; one not confirmed covers nothing.
+          </p>
+          {cov.rejected && <p role="alert" className="m-0 min-w-0 break-words text-[12px] text-[var(--poor)]">{cov.rejected.reason}</p>}
+          {cov.crown_jewels.length === 0 && <p className="m-0 text-[12px] text-tx-3">No crown jewels are declared: zones and agents only.</p>}
+          {cov.crown_jewels.length > 0 && (
+            <ul className="m-0 flex list-none flex-col gap-2 p-0" aria-label="Crown jewels">
+              {cov.crown_jewels.map((j) => (
+                <li key={j.name} className={ROW_CLS}>
+                  <span className="min-w-0 break-words text-tx" style={{ fontWeight: 650 }}>{j.name}</span>
+                  {j.paths.map((p) => <DecoyPathLine key={p.relation} label={PATH_WORDS[p.relation]} p={p} />)}
+                </li>
+              ))}
+            </ul>
+          )}
+          {([['Zones', cov.zones], ['Agents', cov.agents]] as const).map(([title, rows]) => rows.length > 0 && (
+            <div key={title} className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>{title}</span>
+              <ul className="m-0 flex list-none flex-col gap-2 p-0">
+                {rows.map((r) => <li key={r.name} className={ROW_CLS}><DecoyPathLine label={r.name} p={r} /></li>)}
+              </ul>
+            </div>
+          ))}
+          {cov.decoys.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>Declared decoys</span>
+              <ul className="m-0 flex list-none flex-col gap-2 p-0">
+                {cov.decoys.map((d) => {
+                  const [word, color] = DECOY_STATE[d.state]
+                  return (
+                    <li key={d.name} className={ROW_CLS}>
+                      <span className="min-w-0 break-words">
+                        <span className="font-mono break-all text-tx">{d.name}</span>
+                        <span className="text-tx-3"> · {d.kind} · at </span><span className="break-all text-tx-2">{d.place}</span>
+                      </span>
+                      <span className="min-w-0 break-words text-[12px] text-tx-3">
+                        Reported by <span className={d.reported_by.startsWith('http-push-') ? 'font-mono break-all' : 'break-words'}>{d.reported_by}</span>
+                        {d.identified_by?.length ? <> · identified by <span className="font-mono break-all">{d.identified_by.join(', ')}</span></> : null}
+                        {' · '}<span className="font-mono">{d.file}:{d.line}</span>
+                      </span>
+                      <span className="text-[12px]" style={{ color, fontWeight: 650 }}>
+                        {word}{d.state === 'confirmed' && d.last_read ? <span className="text-tx-3" style={{ fontWeight: 400 }}> · last read {ago(d.last_read)}</span> : null}
+                      </span>
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
 /** The threat-hunt workflow's lead list (#4778, #5872): which findings are insider or decoy leads
  *  and who reads the cases each kind opens. Anyone who can read workflows sees it; automation.write
  *  edits it, both kinds in one save. */
@@ -525,6 +634,7 @@ function InsiderLeadsPanel() {
           </div>
           {list('decoy')}
           {yields && <LeadYield rows={yields.decoy} />}
+          <DecoyCoveragePanel />
           {!canWrite && <p className="m-0 text-[12.5px] text-tx-3">Changing this needs automation.write.</p>}
           {canWrite && (
             <>

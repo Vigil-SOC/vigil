@@ -760,9 +760,10 @@ def _lead_note(payload: Optional[Dict], reason: Optional[str]) -> Optional[str]:
 def _note_lead(
     trigger_id: Optional[int], entry: Dict[str, str], not_started: Optional[str]
 ) -> None:
-    """Merge ``{lead: {kind, by, value, not_started}}`` into a queued row's payload.
-    Written only when it changes, so a row held queued is noted once. A start
-    clears a note left by an earlier tick. Never raises."""
+    """Merge ``{lead: {kind, by, value, decoy, not_started}}`` into a queued row's
+    payload; ``decoy`` only when the read is tied to one (#6353). Written only
+    when it changes, so a row held queued is noted once. A start clears a note
+    left by an earlier tick. Never raises."""
     if trigger_id is None:
         return
     try:
@@ -772,7 +773,8 @@ def _note_lead(
                 return
             payload = dict(row.payload or {})
             old = payload.get("lead")
-            new = {k: entry[k] for k in ("kind", "by", "value")}
+            keep = ("kind", "by", "value", "decoy")
+            new: Dict[str, str] = {k: entry[k] for k in keep if k in entry}
             if not_started:
                 new["not_started"] = not_started
             if old == new or (old is None and not not_started):
@@ -1747,6 +1749,12 @@ class Orchestrator:
             if entry is None:
                 return False, None
             kind = entry["kind"]
+            if kind == "decoy":
+                # Tied before any return, so every path carries the decoy it hit.
+                from core.decoys import tie
+
+                if decoy := tie(finding, entry):
+                    entry = {**entry, "decoy": decoy}
 
             def not_started(why: str) -> tuple[bool, None]:
                 logger.info(

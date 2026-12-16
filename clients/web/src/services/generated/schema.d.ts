@@ -11882,6 +11882,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workflows/threat-hunt/decoy-coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Decoy Coverage
+         * @description Where the declared decoys (``decoys/``) are against the declared site's
+         *     crown jewel paths, zones and agents, with a suggestion per uncovered path.
+         *     Read as the caller: a decoy lead list reader sees names and places, anyone
+         *     else ``counts`` only. ``{site_declared: false}`` with no declared site.
+         */
+        get: operations["get_api_workflows_threat-hunt_decoy-coverage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workflows/threat-hunt/document": {
         parameters: {
             query?: never;
@@ -44650,6 +44673,37 @@ export interface operations {
                 "application/json": components["schemas"]["HuntCoverageRequest"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_workflows_threat-hunt_decoy-coverage": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

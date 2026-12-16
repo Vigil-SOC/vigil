@@ -201,6 +201,7 @@ class SOCDaemon:
 
         # A declared directory (VIGIL_INTENT_DIR): this daemon is its only applier.
         from services.daemon.intent_apply import (
+            clear_decoys,
             clear_integrations,
             clear_site,
             clear_sources,
@@ -222,6 +223,10 @@ class SOCDaemon:
                 await asyncio.to_thread(clear_integrations)
             except Exception:  # noqa: BLE001 - never stops the daemon
                 logger.exception("integrations: clearing declared integrations failed")
+            try:  # and declared decoys
+                await asyncio.to_thread(clear_decoys)
+            except Exception:  # noqa: BLE001 - never stops the daemon
+                logger.exception("decoys: clearing declared decoys failed")
         else:
             task = asyncio.create_task(
                 run_applier(directory, self._shutdown_event), name="intent"

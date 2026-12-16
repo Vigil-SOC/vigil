@@ -2989,6 +2989,19 @@ def insider_leads() -> str:
     return jdump({**leads(), "decoy": leads("decoy"), "lead_yield": lead_yield()})
 
 
+@tool("Decoy coverage", reads=True)
+@requires("automation.read")
+def decoy_coverage() -> str:
+    """Where the site's declared decoys are: per crown jewel its zone,
+    depends_on and administered_by paths, then each zone and declared agent,
+    each covered by a confirmed decoy, uncovered with a suggested kind and
+    place, or not declared. A decoy lead list reader sees names, places and
+    states; anyone else only ``counts``. The console's answer, as the caller."""
+    from core.decoys import coverage
+
+    return jdump(coverage())
+
+
 @tool("List runs", reads=True)
 @requires("ai_chat.use", *RUN_CONTENT_READ)
 def list_runs(
