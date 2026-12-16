@@ -1120,7 +1120,7 @@
       "additionalProperties": false,
       "properties": {
         "event": {
-          "description": "imported: a pack became active (F3 bundled seed or admin import). reverted: admin swap to last-known-good or the bundled baseline (F4 §4). override: admin re-import of a version withdrawn on this site (F4 §4, T-23), or of a pack on another (id, channel) than the active one: a line change. removed: admin removal of the stored add-on. imported, reverted, override and removed carry the pack file's sha256 and its publisher claim. rule_skipped: a rule in the active pack is not evaluated (E2 §1: needs a newer engine minor), or an add-on rule is left out because the base pack has the same id.",
+          "description": "imported: a pack became active (F3 bundled seed or admin import). reverted: admin swap of the base pack to last-known-good or the bundled baseline (F4 §4); there is no add-on revert. override: admin re-import of a version withdrawn on this site (F4 §4, T-23), or of a pack on another (id, channel) than the active one: a line change. removed: admin removal of the stored add-on. imported, reverted, override and removed carry the pack file's sha256 and its publisher claim. rule_skipped: a rule in the active pack is not evaluated (E2 §1: needs a newer engine minor), or an add-on rule is left out because the base pack has the same id.",
           "enum": [
             "imported",
             "reverted",
@@ -1134,7 +1134,7 @@
           "$ref": "#/$defs/pack_ref"
         },
         "slot": {
-          "description": "The slot the pack's manifest declares: base or addon. Absent means base.",
+          "description": "The slot the pack's manifest declares: base or addon. Absent means base. Always addon on removed and on a shadowed_by_base skip; never addon on reverted.",
           "enum": [
             "base",
             "addon"
@@ -1270,10 +1270,16 @@
           "then": {
             "required": [
               "pack",
+              "slot",
               "sha256",
               "publisher",
               "by"
             ],
+            "properties": {
+              "slot": {
+                "const": "addon"
+              }
+            },
             "not": {
               "anyOf": [
                 {
@@ -1341,6 +1347,44 @@
                   ]
                 }
               ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "reason"
+            ],
+            "properties": {
+              "reason": {
+                "const": "shadowed_by_base"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "slot"
+            ],
+            "properties": {
+              "slot": {
+                "const": "addon"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "reverted"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "slot": {
+                "const": "base"
+              }
             }
           }
         },

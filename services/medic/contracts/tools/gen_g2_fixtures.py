@@ -585,6 +585,30 @@ INVALID_REMOVED = {
         "a removal naming a previous pack (removal restores nothing)",
         lambda r: r["body"].__setitem__("previous", CORE_010),
     ),
+    "pack-event-removed-without-slot": (
+        "a removal that doesn't say it was the add-on (absent slot means base)",
+        lambda r: r["body"].pop("slot"),
+    ),
+    "pack-event-removed-base": (
+        "a removal of the base pack (only the add-on can be removed)",
+        lambda r: r["body"].__setitem__("slot", "base"),
+    ),
+}
+
+# Built from the add-on chain's `shadowed_by_base` skip.
+INVALID_SHADOWED = {
+    "pack-event-shadowed-without-slot": (
+        "a shadowed_by_base skip that doesn't say it was an add-on rule",
+        lambda r: r["body"].pop("slot"),
+    ),
+}
+
+# Built from the incident day's `reverted` event.
+INVALID_REVERTED = {
+    "pack-event-reverted-addon": (
+        "a revert of the add-on (there is no add-on revert)",
+        lambda r: r["body"].__setitem__("slot", "addon"),
+    ),
 }
 
 INVALID_IDENTITY = {
@@ -634,6 +658,11 @@ def main() -> None:
         (INVALID_IDENTITY, first["incident_opened"]),
         (INVALID_GAP, first["gap"]),
         (INVALID_REMOVED, addon()[-1]),
+        (INVALID_SHADOWED, addon()[2]),
+        (
+            INVALID_REVERTED,
+            next(r for r in day if r["body"].get("event") == "reverted"),
+        ),
     ):
         for name, (why, mutate) in table.items():
             doc = deepcopy(base)

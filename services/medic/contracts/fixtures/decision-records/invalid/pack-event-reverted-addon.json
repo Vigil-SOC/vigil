@@ -1,0 +1,26 @@
+{
+  "$comment": "Refused: a revert of the add-on (there is no add-on revert).",
+  "v": 1,
+  "at": "2026-12-10T17:00:00Z",
+  "type": "pack_event",
+  "body": {
+    "event": "reverted",
+    "pack": {
+      "id": "medic-core",
+      "channel": "stable",
+      "version": "0.1.0"
+    },
+    "previous": {
+      "id": "medic-core",
+      "channel": "stable",
+      "version": "0.1.1"
+    },
+    "sha256": "5c1e9a7d3b2f4a60918e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a3921",
+    "publisher": "deeptempo",
+    "by": "user:7f3c",
+    "slot": "addon"
+  },
+  "seq": 12,
+  "prev": "21dbae62a6db93e7eb15d95cddccd608c8c439473ac97979d783b0c81c561760",
+  "hash": "670d84df2db798ea5dce2e0e092a85037c0c835dae2f23b6323799b661e02646"
+}

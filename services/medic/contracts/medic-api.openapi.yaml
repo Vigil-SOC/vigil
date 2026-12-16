@@ -556,7 +556,9 @@ components:
               x-medic-type: enum
             - $ref: "#/components/schemas/PackBrief"
         addon:
-          description: The stored add-on pack (2.3.0); null when none is stored.
+          description: |
+            The stored add-on pack (2.3.0); null when none is stored, or when the stored file has no
+            readable manifest (`PackState.addon_refused` then says why).
           oneOf:
             - type: "null"
               x-medic-type: enum
@@ -1052,14 +1054,19 @@ components:
         addon:
           description: |
             The stored add-on pack (`slot: addon`, rules only), what is on disk whether or not it
-            runs; null when none is stored (2.3.0). Its rules run beside the active pack's. It
-            has no last-known-good and never goes on `withdrawn`: the undo is removal.
+            runs (2.3.0). Null when none is stored, or when the stored file has no readable
+            manifest; in the second case `addon_refused` is non-empty (the code that stopped it,
+            e.g. `P-JSON`, `P-SCHEMA`). Its rules run beside the active pack's. It has no
+            last-known-good and never goes on `withdrawn`: the undo is removal.
           oneOf:
             - type: "null"
               x-medic-type: enum
             - $ref: "#/components/schemas/PackFacts"
         addon_refused:
-          description: The pack codes that kept the stored add-on from running at start; empty when it is loaded or none is stored (2.3.0).
+          description: |
+            The pack codes that kept the stored add-on from running at start; empty when it is
+            loaded or none is stored (2.3.0). Non-empty with `addon: null`: a stored file that
+            cannot be read.
           type: array
           maxItems: 32
           uniqueItems: true
