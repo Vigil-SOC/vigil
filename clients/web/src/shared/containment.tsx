@@ -60,6 +60,8 @@ const STATE: Record<string, { tone: string; word: string }> = {
   enabled: { tone: 'idle', word: 'Enabled' },
   blocked: { tone: 'good', word: 'Blocked' },
   unblocked: { tone: 'idle', word: 'Unblocked' },
+  slowed: { tone: 'good', word: 'Slowed' },
+  restored: { tone: 'idle', word: 'Restored' },
   revoked: { tone: 'good', word: 'Revoked' },
   failed: { tone: 'needs', word: 'Failed' },
 }

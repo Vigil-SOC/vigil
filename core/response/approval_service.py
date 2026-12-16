@@ -189,6 +189,7 @@ class ActionType(Enum):
     DISABLE_USER = "disable_user"
     REVOKE_SESSION = "revoke_session"  # end an account's sessions (#5234)
     BLOCK_AGENT = "block_agent"  # deny an agent at agentgateway (#5815)
+    SLOW_AGENT = "slow_agent"  # slow an agent at agentgateway (#6359)
     BLOCK_TOOL = "block_tool"  # deny one MCP tool or server (#6229)
     EXECUTE_SPL_QUERY = "execute_spl_query"
     WORKFLOW_PHASE = "workflow_phase"  # #128 — phase with approval_required=True
@@ -1898,9 +1899,124 @@ def _locked(session, action_ids: Iterable[str]) -> List[ApprovalActionRow]:
     return [row for row in rows if row is not None]
 
 
+# Why the system undoes an act with an end time (#6359): its case closed.
+CASE_CLOSED = "case closed"
+
+
+def _end_for_close(session, case_id: str) -> int:
+    """Mark ended each carried-out act with an end time naming ``case_id`` whose
+    every named case is now closed: the daemon's ``containment.end_due`` undoes
+    it, as an undo is async and needs the tools. In the caller's transaction."""
+    candidates = [
+        _row_to_pending(row)
+        for row in session.execute(
+            select(ApprovalActionRow)
+            .where(ApprovalActionRow.status == ActionStatus.EXECUTED.value)
+            .where(ApprovalActionRow.parameters["until"].astext.isnot(None))
+            .where(ApprovalActionRow.parameters["ended"].astext.is_(None))
+        ).scalars()
+    ]
+    if not candidates:
+        return 0
+    lookups = _case_lookups(candidates, session)[:3]
+    named = {
+        a.action_id: cases
+        for a in candidates
+        if case_id in (cases := _case_ids_for_action(a, *lookups))
+    }
+    statuses = dict(
+        session.query(Case.case_id, Case.status).filter(
+            Case.case_id.in_({one for cases in named.values() for one in cases})
+        )
+    )
+    ended = 0
+    for row in _locked(session, named):
+        if row.status != ActionStatus.EXECUTED.value:
+            continue
+        if all(statuses.get(one) == CLOSED for one in named[row.action_id]):
+            # A new dict: an in-place change to a JSON column is not flushed.
+            row.parameters = {
+                **(row.parameters or {}),
+                "ended": CASE_CLOSED,
+                "ended_at": utcnow().isoformat(),
+            }
+            ended += 1
+    session.flush()
+    if ended:
+        logger.info("Closing %s ended %d acts with an end time", case_id, ended)
+    return ended
+
+
+# A failed end is tried again on the next tick, then after twice as long each
+# time, up to this: a gateway that keeps refusing gets ~24 tries a day, not 1440.
+_END_RETRY_MAX = timedelta(hours=1)
+
+
+def _retry_due(failed: List[datetime], now: datetime) -> bool:
+    """Whether an act whose system undos failed at ``failed`` is tried again now."""
+    if not failed:
+        return True
+    wait = min(timedelta(minutes=2 ** (len(failed) - 1)), _END_RETRY_MAX)
+    # Half a tick of slack, so the first retry lands on the next minute's tick.
+    return now - max(failed) >= wait - timedelta(seconds=30)
+
+
+def ended_acts() -> List[tuple[str, str]]:
+    """(action_id, the undo's reason) for each act carried out with an end time,
+    still in its done state, whose end time has passed or whose cases closed
+    (#6359). A failed undo leaves it here, tried again under ``_retry_due``."""
+    from core.auth.tool_principal import SYSTEM_UNDO
+    from core.response.proposal_targets import undone
+
+    now = utcnow()
+    with get_db_manager().session_scope() as session:
+        rows = session.execute(
+            select(ApprovalActionRow)
+            .where(ApprovalActionRow.status == ActionStatus.EXECUTED.value)
+            .where(ApprovalActionRow.parameters["until"].astext.isnot(None))
+            .order_by(ApprovalActionRow.created_at.asc())
+        ).scalars()
+        due = []
+        for row in rows:
+            params, result = row.parameters or {}, row.execution_result or {}
+            if (
+                params.get("undoes")
+                or result.get("state") != DONE_STATE.get(row.action_type)
+                or undone(row.action_type, result)
+            ):
+                continue
+            if params.get("ended"):
+                due.append((row.action_id, str(params["ended"])))
+                continue
+            try:
+                until = datetime.fromisoformat(str(params["until"]).replace("Z", ""))
+            except ValueError:
+                continue
+            if until <= now:
+                due.append((row.action_id, f"ended at {params['until']}"))
+        if not due:
+            return []
+        failed: Dict[str, List[datetime]] = {}
+        for undoes, at in session.execute(
+            select(
+                ApprovalActionRow.parameters["undoes"].astext,
+                ApprovalActionRow.created_at,
+            )
+            .where(
+                ApprovalActionRow.parameters["undoes"].astext.in_([a for a, _ in due])
+            )
+            .where(ApprovalActionRow.status == ActionStatus.FAILED.value)
+            .where(ApprovalActionRow.approved_by == SYSTEM_UNDO.username)
+        ):
+            failed.setdefault(undoes, []).append(at)
+        return [(a, why) for a, why in due if _retry_due(failed.get(a, []), now)]
+
+
 def settle_for_close(session, case_id: str) -> int:
     """Reject, as the system, each pending ask naming ``case_id`` whose every
-    named case is now closed. In the caller's transaction; returns how many."""
+    named case is now closed, and end its acts with an end time
+    (``_end_for_close``). In the caller's transaction; returns how many asks."""
+    _end_for_close(session, case_id)
     candidates = [
         _row_to_pending(row)
         for row in session.execute(

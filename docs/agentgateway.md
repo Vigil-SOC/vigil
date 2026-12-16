@@ -17,7 +17,8 @@ released by the ceiling, Vigil denies one of that agent's declared
 identities here; the case reads *blocked*, and Unblock removes the hold. It
 carries `block_tool` the same way, on `tool:<server>/<tool>` or
 `tool:<server>/*`, optionally scoped to one declared agent with
-`@agent:<name>`, through `agw_block_tool`. Its
+`@agent:<name>`, through `agw_block_tool`, and `slow_agent` on the same key
+through `agw_slow_identity`: the case reads *slowed*. Its
 tools are also callable from chat like any other MCP tool, gated by their
 classes.
 

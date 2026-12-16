@@ -77,6 +77,12 @@ class Claims:
     trial: bool = False
 
 
+# Vigil's own undo of an act at its end time (#6359). In-process only: tools_router
+# knows it by identity, so no token, whatever it names, reads as it.
+SYSTEM_UNDO = Claims(
+    username="system", person_id=None, agent_id=None, run_id=None, origin=None
+)
+
 _current: ContextVar[Optional[Claims]] = ContextVar("vigil_tool_claims", default=None)
 
 

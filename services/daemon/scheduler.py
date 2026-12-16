@@ -26,6 +26,8 @@ SITE_REFRESH_INTERVAL = 86400
 SCHEDULED_COMPARISON_INTERVAL = 60
 # Jira read-back (#6223): fixed, never faster than once a minute.
 JIRA_READBACK_INTERVAL = 120
+# An act with an end time is undone within this long of it (#6359).
+END_ACTS_INTERVAL = 60
 
 
 def _sandbox_poll_enabled() -> bool:
@@ -139,6 +141,16 @@ class TaskScheduler:
                 name="cleanup",
                 func=self._run_cleanup,
                 interval=self.config.cleanup_interval,
+            )
+        )
+
+        # Beside cleanup's expiry of unanswered asks: acts past their end time,
+        # or whose case closed, are undone as the system (#6359).
+        self._tasks.append(
+            ScheduledTask(
+                name="end_acts",
+                func=self._run_end_acts,
+                interval=END_ACTS_INTERVAL,
             )
         )
 
@@ -490,6 +502,14 @@ class TaskScheduler:
             "entity_facts_removed": facts,
             "call_bodies_cleared": bodies,
         }
+
+    async def _run_end_acts(self):
+        """Undo the acts whose end time passed or whose case closed (#6359)."""
+        from core.response.containment import end_due
+
+        ended = await end_due()
+        if ended:
+            logger.info("Ended %d acts at their end time or case close", ended)
 
     async def _run_supervisory_check(self):
         """The supervisory model's check: hold and release, then run each check."""
