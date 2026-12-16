@@ -23,8 +23,9 @@ Export redacts by default. ``identified=False`` keeps every entity's *type* and
 drops its value (``ip:10.0.0.7`` becomes ``ip:*``), on Verdicts and Gaps alike,
 so the file says what kinds of things were concluded about without naming the
 customer's hosts. Statements, rationale, outcomes and stances are never touched.
-On an emulation episode the same flag drops host, ip, user, and command off
-its steps and leaves technique ids, verdicts, and citation text.
+On an emulation episode the same flag drops host, ip, user, command and target
+off its steps (and the address a target-side citation matched) and leaves
+technique ids, verdicts, and citation text.
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ from core.agents.projections import parse_window_instant, read_projection
 from core.config import vigil_path
 from core.detections.reconstruction import (
     _EVIDENCE_KEYS,
+    UNLISTED_TARGET,
     EmulatedSteps,
     coverage_report,
     steps_from_dispatch_results,
@@ -229,18 +231,26 @@ def _distil_page(
         return _episodes(db, markers), int(total)
 
 
-def _compose_runs(start: datetime, end: datetime) -> List[Dict[str, Any]]:
+def _compose_runs(
+    start: datetime, end: datetime, unread: Optional[List[str]] = None
+) -> List[Dict[str, Any]]:
     service = WorkflowRunService()
     runs: List[Dict[str, Any]] = []
     seen = set()
     for status in _COMPOSE_STATUSES:
-        for run in service.list_runs(
+        page = service.list_runs(
             run_kind="compose",
             status=status,
             finished_after=start,
             finished_at=end,
             limit=LIST_RUNS_MAX,
-        ):
+        )
+        if unread is not None and len(page) >= LIST_RUNS_MAX:
+            unread.append(
+                f"{status} compose runs in the window reach the {LIST_RUNS_MAX}-run "
+                "read cap; older ones were not read"
+            )
+        for run in page:
             run_id = run.get("run_id")
             if not run_id or run_id in seen:
                 continue
@@ -264,12 +274,17 @@ async def _scored(
 ) -> Dict[str, Any]:
     run_id = str(run["run_id"])
     reconstructed = await get_security_detection_tools().reconstruct_run(steps=trace)
+    payload = {**coverage_report(trace, reconstructed), **(notes or {})}
+    # What could not be read for this run (the listed hosts or addresses).
+    unread = [*(notes or {}).get("unread", []), *reconstructed.get("unread", [])]
+    if unread:
+        payload["unread"] = unread
     return {
         "kind": "emulation",
         "investigation_id": run_id,
         "origin_run_id": run_id,
         "concluded_at": _stamp(run.get("finished_at")),
-        "payload": {**coverage_report(trace, reconstructed), **(notes or {})},
+        "payload": payload,
     }
 
 
@@ -281,32 +296,52 @@ async def emulation_traces(
 
 
 async def _emulated_runs(
-    start: datetime, end: datetime
+    start: datetime, end: datetime, unread: Optional[List[str]] = None
 ) -> List[Tuple[Dict[str, Any], EmulatedSteps]]:
-    runs = _compose_runs(start, end)
-    projections = await asyncio.gather(*(read_projection(r["run_id"]) for r in runs))
+    """``unread``, when given, collects what could not be read: a capped list
+    of runs, or a projection that failed (rather than one that is absent)."""
+    runs = _compose_runs(start, end, unread)
+    projections = await asyncio.gather(
+        *(read_projection(r["run_id"], strict=unread is not None) for r in runs),
+        return_exceptions=unread is not None,
+    )
     out = []
     for run, projection in zip(runs, projections):
+        if isinstance(projection, BaseException):
+            # Not named: the run may be on a Case the reader cannot read.
+            if unread is not None:
+                unread.append(
+                    "a compose run's emulator answers could not be read: "
+                    f"{projection}"
+                )
+            continue
         read = steps_from_dispatch_results(projection)
+        if read.unread and unread is not None:
+            unread.append(read.unread)  # its steps may all have been set aside
         if read.steps:
             out.append((run, read))
     return out
 
 
-async def emulation_episodes(start: datetime, end: datetime) -> List[Dict[str, Any]]:
+async def emulation_episodes(
+    start: datetime, end: datetime, unread: Optional[List[str]] = None
+) -> List[Dict[str, Any]]:
     """Compose runs finished in [start, end] with emulated steps, each scored on
     the filtered steps only: nothing set aside reaches caught or the gaps report.
-    Then each engagement ending in the window, from its stored verdicts (#5398)."""
+    Then each engagement ending in the window, from its stored verdicts (#5398).
+    ``unread``, when given, collects each read that failed or was capped."""
     from core.detections import engagements
 
     runs = [
         await _scored(run, read.steps, read.notes())
-        for run, read in await _emulated_runs(start, end)
+        for run, read in await _emulated_runs(start, end, unread)
     ]
     try:
         engaged = await asyncio.to_thread(engagements.emulation_episodes, start, end)
     except Exception as exc:  # noqa: BLE001 -- compose runs still read
         logger.warning("Engagements not read as emulation episodes: %s", exc)
+        if unread is not None:
+            unread.append(f"the engagements could not be read: {exc}")
         engaged = []
     return runs + engaged
 
@@ -446,12 +481,20 @@ async def emulation_as_it_stands(run_id: str) -> Optional[Dict[str, Any]]:
 
 
 # An engagement step also names its address, the identity it targets (subject)
-# and the attacker's agent and action.
-_STRIPPED = (*_EVIDENCE_KEYS, "address", "subject", "agent", "action")
+# and the attacker's agent and action; an emulated step the host it acted toward.
+_STRIPPED = (
+    *_EVIDENCE_KEYS,
+    "address",
+    "subject",
+    "agent",
+    "action",
+    "target",
+    UNLISTED_TARGET,
+)
 
 
 def _strip_emulation(episode: Dict[str, Any]) -> Dict[str, Any]:
-    """Drop host, ip, user, and command (and an engagement step's address,
+    """Drop host, ip, user, command and target (and an engagement step's address,
     subject, agent and action) from steps, missed and set-aside steps, and the hosts and handles
     the run's notes name. Citations stay."""
 
@@ -470,6 +513,18 @@ def _strip_emulation(episode: Dict[str, Any]) -> Dict[str, Any]:
             for step in steps or []
         ]
 
+    def stripped(steps: Any) -> List[Any]:
+        # Target-side citations: the address matched on the target goes too.
+        out = strip(steps)
+        for step in out:
+            if isinstance(step, dict) and "target_citations" in step:
+                step["target_citations"] = [
+                    {k: v for k, v in c.items() if k != "matched_address"}
+                    for c in step["target_citations"]
+                    if isinstance(c, dict)
+                ]
+        return out
+
     techniques = []
     for technique in episode["payload"].get("techniques") or []:
         if not isinstance(technique, dict):
@@ -478,7 +533,7 @@ def _strip_emulation(episode: Dict[str, Any]) -> Dict[str, Any]:
         techniques.append(
             {
                 **technique,
-                "steps": strip(technique.get("steps")),
+                "steps": stripped(technique.get("steps")),
                 "missed": strip(technique.get("missed")),
             }
         )

@@ -62,7 +62,9 @@ SECURITY_DETECTION_TOOLS = [
             " steps gives a run report (per-step verdict rule | loglm | both | "
             "missed | unknown); by_layer with scope or techniques gives the map"
             " by detection layer (compare_to, record_id, history imply it); "
-            "engagement_id gives one red team engagement's result. Full "
+            "engagement_id gives one red team engagement's result; "
+            "crown_jewel adds a declared crown jewel's administrator paths to "
+            "the by-layer map. Full "
             'reference: read_skill("detection-evaluation", '
             'file="references/analyze_coverage.md").'
         ),
@@ -103,6 +105,10 @@ SECURITY_DETECTION_TOOLS = [
                 "history": {
                     "type": "boolean",
                     "description": "By-layer path: add each technique's state per layer in the 10 newest kept Day 1 records.",
+                },
+                "crown_jewel": {
+                    "type": "string",
+                    "description": "By-layer path: a declared crown jewel's name. Adds crown_jewel: for each entry of its administered_by, T1021.002, T1047 and T1021.001 as caught, partly_caught, alert_seen_technique_not_matched, seen_at_tactic_level, missed or not_checked (with the reason), each step's source, target, time, run and alerts; summary; test_next (not checked, then missed, then partly caught, each naming a listed source and target, needs_person when the crown-jewel hold refuses it); cannot_test (what must change first); could_not_read. An unknown name lists the declared crown jewels. Implies by_layer; nothing starts.",
                 },
                 "engagement_id": {
                     "type": "string",

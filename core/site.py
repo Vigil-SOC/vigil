@@ -583,13 +583,19 @@ def role_class(name: Optional[str]) -> Optional[str]:
 
 
 def jewel_relations(
-    keys: Iterable[str], row: Optional[Dict[str, Any]] = None
+    keys: Iterable[str],
+    row: Optional[Dict[str, Any]] = None,
+    *,
+    every: bool = False,
 ) -> List[Dict[str, Any]]:
     """Each crown jewel whose ``depends_on`` or ``administered_by`` matches one
     of ``keys``, shaped as :func:`match` shapes a match plus ``relation``.
+    ``every`` gives one match per matching entry, not only the first.
 
-    The only reader of those fields: ranking and Declared rows. The hold and
-    :func:`crown_jewel` stay on a crown jewel's own selectors.
+    The only reader of those fields: ranking, Declared rows and the coverage
+    map's crown-jewel path read (#6437), which counts a host once for each
+    administrator entry it matches. The hold and :func:`crown_jewel` stay on a
+    crown jewel's own selectors.
     """
     row = applied_site() if row is None else row
     if not declared(row):
@@ -601,11 +607,10 @@ def jewel_relations(
             continue
         for jewel in jewels:
             for relation in JEWEL_RELATIONS:
-                selector = next(
-                    (s for s in jewel.get(relation) or [] if selector_matches(s, key)),
-                    None,
-                )
-                if selector:
+                matching = [
+                    s for s in jewel.get(relation) or [] if selector_matches(s, key)
+                ]
+                for selector in matching if every else matching[:1]:
                     found.append(
                         {
                             "key": key,

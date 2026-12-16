@@ -592,6 +592,8 @@ async def get_coverage(
     compare_to: Optional[str] = None,
     record_id: Optional[str] = None,
     history: bool = False,
+    crown_jewel: Optional[str] = None,
+    current_user: User = Depends(get_current_active_user),
 ):
     """ATT&CK coverage by technique and SIEM: each technique an active rule
     declares or an alert shows, proven (an active SIEM copy passes Runs and
@@ -607,9 +609,26 @@ async def get_coverage(
     read; ``compare_to`` (an older Day 1 record id) adds ``comparison``, each
     cell improved, regressed, newly or no longer scored, counted; ``history``
     adds each technique's state per layer in the 10 newest kept records. A run
-    id on a Case the reader can't read is withheld. Read-only."""
+    id on a Case the reader can't read is withheld. ``crown_jewel`` (a declared
+    name) adds ``by_layer.crown_jewel``: each declared administrator path's
+    techniques tested, caught, missed or not checked, what to test next. It
+    needs platform.read too, checked before the site is read. Read-only."""
+    from core.auth.permissions import missing_permission
     from core.detections.inventory import coverage
     from core.reporting.day1 import KeptRecordError
+
+    if crown_jewel is not None:
+        # Names need the site's permission; the same refusal whatever the name.
+        missing = await asyncio.to_thread(
+            missing_permission, current_user.user_id, "platform.read"
+        )
+        if missing:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Reading a crown jewel's paths needs {missing}.",
+            )
+        if not crown_jewel.strip():
+            raise HTTPException(status_code=422, detail="crown_jewel is empty.")
 
     try:
         wanted = coverage.technique_ids(techniques or ())
@@ -617,7 +636,14 @@ async def get_coverage(
         raise HTTPException(status_code=422, detail=str(exc))
     try:
         return await coverage.read(
-            by_layer, scope, wanted, None, compare_to, record_id, history
+            by_layer,
+            scope,
+            wanted,
+            None,
+            compare_to,
+            record_id,
+            history,
+            crown_jewel.strip() if crown_jewel else None,
         )
     except KeptRecordError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc))

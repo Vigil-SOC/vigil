@@ -9,8 +9,8 @@ targets, beside or instead of a hostname or address (#5592). A step outside the
 window or scope, or with a technique that is neither an ATT&CK nor an ATLAS id,
 is set aside with its reason and never scored. Every other step is scored once
 on import by ``reconstruct`` and ``judge_step``, its verdict stored; a read
-scores again only steps still unknown for a reason time can change (``LAG``, a
-cut-off read).
+scores again only steps whose stored reason time can change (``LAG``, a
+cut-off read), unknown or caught.
 
 An engagement authorizes nothing: it starts no tool, marks no Finding and
 leaves the emulator host list as it is.
@@ -750,8 +750,8 @@ def _score(
                 "verdict": judged["verdict"],
                 "citations": judged.get("citations") or [],
                 "reason": reason,
-                "rescore": judged["verdict"] == "unknown"
-                and reason in (lagging, cut_off),
+                # Whatever the verdict: a caught step inside the wait is read again.
+                "rescore": reason is not None and reason in (lagging, cut_off),
             }
 
     for key, step in ordered:
@@ -972,7 +972,8 @@ def import_steps(who: Who, engagement_id: str, steps: Any) -> Dict[str, Any]:
 
 
 def _rescore(engagement_id: str) -> Tuple[Dict[str, Any], int]:
-    """Score again the steps whose stored unknown was the LAG or a cut-off read,
+    """Score again the steps whose stored reason was the LAG or a cut-off read
+    (unknown, or caught with that reason kept),
     under the lock an import takes, so a newer report is never written over."""
     with get_db_manager().session_scope() as session:
         row = _row(session, engagement_id, lock=True)
@@ -1208,8 +1209,19 @@ def _record(index: int, r: Any) -> Dict[str, Any]:
     out["started_at"], out["ended_at"] = (
         _utc(r[k]).isoformat() for k in ("started_at", "ended_at")
     )
+    if r["exit_reported"]:
+        out["exit"] = r["exit_code"]
     if r["reason"]:
         out["reason"] = r["reason"]
+    elif r["verdict"] in ("rule", "both"):
+        # Stored before a caught step kept its reason: read it from its exit.
+        from core.detections.reconstruction import step_reason
+
+        keys = ("hostname", "address", "subject", "started_at", "ended_at", "exit")
+        trace = {k: out[k] for k in keys if k in out}
+        reason = step_reason(trace, _now(), LAG, exit_required=True)
+        if reason:
+            out["reason"] = reason
     if not r["technique_id"]:
         out["credit"] = NO_TECHNIQUE
     return out

@@ -2444,6 +2444,7 @@ async def get_detection_coverage(
     compare_to: Optional[str] = None,
     record_id: Optional[str] = None,
     history: bool = False,
+    crown_jewel: Optional[str] = None,
 ) -> str:
     """ATT&CK and ATLAS coverage by technique and SIEM (one map; an ATLAS row sits
     in its tactic's column): each technique an active rule declares or an alert shows, proven (an active SIEM copy passes Runs and
@@ -2504,14 +2505,37 @@ async def get_detection_coverage(
     newest records with a by-layer body, lists in ``records`` order (newest
     first, each with record_id and recorded_at; null where a record has no
     such cell). A run id in a kept body on a Case you can't read reads null,
-    restricted. Nothing about a comparison is stored."""
+    restricted. Nothing about a comparison is stored.
+
+    ``crown_jewel`` (a declared crown jewel's name; needs platform.read as well,
+    refused the same way whether or not the name exists) adds
+    ``by_layer.crown_jewel``: for each entry of its declared administered_by,
+    T1021.002, T1047 and T1021.001 read from the same runs: caught,
+    partly_caught, alert_seen_technique_not_matched, seen_at_tactic_level,
+    missed or not_checked with the reason, each step's source and target host,
+    time, run and the alerts seen on either; a summary in counts; test_next
+    (not checked, missed, partly caught, each with a listed source and target,
+    needs_person when the crown-jewel hold would refuse it); cannot_test (what
+    must change first); could_not_read. An unknown name lists the declared ones.
+    Nothing is stored and nothing starts a run."""
     from core.detections.inventory import coverage
     from core.reporting.day1 import KeptRecordError
 
+    if crown_jewel is not None:
+        # Checked before the site is read: the same answer for any name.
+        if (refusal := permission_refusal("platform.read")) is not None:
+            return jdump(refusal)
     try:
         return jdump(
             await coverage.read(
-                by_layer, scope, techniques, None, compare_to, record_id, history
+                by_layer,
+                scope,
+                techniques,
+                None,
+                compare_to,
+                record_id,
+                history,
+                (crown_jewel or "").strip() or None,
             )
         )
     except (KeptRecordError, ValueError) as exc:
