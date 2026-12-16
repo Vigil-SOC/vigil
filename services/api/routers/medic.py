@@ -432,9 +432,8 @@ async def _pack_write(
     admin = f"user:{user.user_id}"
     if not _ADMIN_LABEL.fullmatch(admin):
         return _problem(422, "missing_admin_identity")
-    headers = {"X-Medic-Admin": admin}
-    if content is not None:
-        headers["Content-Type"] = "application/json"
+    # The gateway wants application/json on every POST, a body-less one included.
+    headers = {"X-Medic-Admin": admin, "Content-Type": "application/json"}
     r, err = await _call(
         "POST",
         f"/v1/pack/{op}",
@@ -499,3 +498,13 @@ async def switch_to_bundled_pack(
     """Make the release's bundled pack active."""
     _, err = _query(request, frozenset())
     return err or await _pack_write(user, "switch-to-bundled")
+
+
+@router.post("/pack/remove-addon")
+async def remove_addon_pack(
+    request: Request,
+    user: User = Depends(require_person_permission(MEDIC_ADMIN_PERMISSION)),
+) -> Response:
+    """Delete the stored add-on pack, so the base pack runs alone."""
+    _, err = _query(request, frozenset())
+    return err or await _pack_write(user, "remove-addon")
