@@ -8,8 +8,9 @@ and integration configurations with automatic audit logging.
 import logging
 from contextlib import contextmanager
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set
 
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from core.audit import trail
@@ -585,3 +586,36 @@ def get_config_service(user_id: str = "system") -> ConfigService:
     instance would record a later caller under an earlier caller's id.
     """
     return ConfigService(user_id=user_id)
+
+
+def read_or_import_system_config(
+    key: str, legacy: Callable[[], Optional[Dict[str, Any]]], description: str
+) -> Optional[Dict[str, Any]]:
+    """The ``system_config`` row for ``key``; raises when it cannot be read.
+
+    With no row yet, ``legacy`` (the value a State Directory file held before
+    the setting moved to the DB, or None) is inserted once. ON CONFLICT DO
+    NOTHING: a row another process wrote first is never overwritten, and once
+    the row exists the file is never read again.
+    """
+    service = ConfigService()
+    value = service.read_system_config(key)
+    if value is not None:
+        return value
+    imported = legacy()
+    if imported is None:
+        return None
+    with get_session() as session:
+        session.execute(
+            pg_insert(SystemConfig)
+            .values(
+                key=key,
+                value=imported,
+                description=description,
+                config_type="general",
+                updated_by="legacy-import",
+            )
+            .on_conflict_do_nothing(index_elements=["key"])
+        )
+    logger.info("Imported '%s' from its legacy State Directory file", key)
+    return service.read_system_config(key)

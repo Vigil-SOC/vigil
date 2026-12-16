@@ -639,7 +639,7 @@ setting, is `platform`; knowing what the setting *means* is the domain's.
 **State Directory**:
 The one per-install directory outside the repo holding everything a Vigil
 install accumulates that the metadata DB does not — credentials, integration
-config, MCP enable flags, detection sources, theme, exports. Defaults to
+config, detection sources, theme, exports. Defaults to
 `~/.vigil`; `VIGIL_DIR` names it explicitly and is the **only** override.
 Resolved by `vigil_path()` — a mechanism, so it is `platform` by the cut above.
 _Avoid_: config dir, state dir, `.vigil`, "where secrets live", VIGIL_HOME.
@@ -649,9 +649,10 @@ A **Mirror** is a State Directory file the DB is authoritative for — the route
 reads "database first" and writes the file only "for backward compatibility"
 (`s3_config.json`, `integrations_config.json`). Losing one costs nothing. An
 **Original** has no DB home, so losing the file loses the data: the secrets
-store, `mcp_server_enabled.json`, `detection_sources.json`,
-`custom_integrations/`, `general_config.json` (its `demo_mode` key has no DB
-row). Only Originals constrain where the State Directory can live.
+store, `detection_sources.json`, `custom_integrations/`. The MCP server switches
+(`mcp_server_enabled.json`) and `demo_mode` (once in `general_config.json`) are
+`system_config` rows now; a legacy file is imported once when its row is absent,
+and not read after. Only Originals constrain where the State Directory can live.
 
 ### Versioned API surface
 

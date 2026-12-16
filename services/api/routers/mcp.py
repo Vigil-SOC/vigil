@@ -209,7 +209,11 @@ async def set_server_enabled(
             new_value={"enabled": request.enabled},
         )
 
-    success = mcp_service.set_server_enabled(server_name, request.enabled)
+    try:
+        success = mcp_service.set_server_enabled(server_name, request.enabled)
+    except OSError as exc:
+        logger.error("MCP server %s switch not saved: %s", server_name, exc)
+        raise HTTPException(status_code=500, detail="The switch was not saved")
     if not success:
         raise HTTPException(status_code=404, detail="Server not found")
 

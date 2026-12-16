@@ -518,11 +518,36 @@ def validate_settings_or_exit() -> Settings:
         sys.exit(os.EX_CONFIG)
 
 
+# The system_config row holding the demo toggle: {"enabled": bool}.
+DEMO_MODE_KEY = "general.demo_mode"
+
+
+def _legacy_demo_mode() -> Optional[dict]:
+    """demo_mode from general_config.json, where it lived before the DB row."""
+    value = get_general_config("demo_mode")
+    return None if value is None else {"enabled": bool(value)}
+
+
+def stored_demo_mode() -> bool:
+    """The saved toggle, ignoring DEMO_MODE; raises when the DB cannot be read."""
+    from core.storage.config_service import read_or_import_system_config
+
+    row = read_or_import_system_config(
+        DEMO_MODE_KEY, _legacy_demo_mode, "Serve generated sample data"
+    )
+    return bool((row or {}).get("enabled", False))
+
+
 def is_demo_mode() -> bool:
+    """DEMO_MODE in the environment wins, then the DB row, then off."""
     enabled = get_settings().demo_mode
     if enabled is not None:
         return enabled
-    return get_general_config("demo_mode", False)
+    try:
+        return stored_demo_mode()
+    except Exception as exc:  # noqa: BLE001 - an unreadable DB means no demo toggle
+        logger.warning("Demo mode unreadable from the database, off: %s", exc)
+        return False
 
 
 def _load_json_config(path: Path) -> dict:

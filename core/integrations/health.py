@@ -248,7 +248,7 @@ def _push_inputs(
 
 
 def _server_switches() -> Optional[Dict[str, bool]]:
-    """The saved MCP server switches, read once per collect; None when the file
+    """The saved MCP server switches, read once per collect; None when they
     can't be read, and then no integration is taken as switched off."""
     from core.integrations.mcp.service import MCPService
 
