@@ -1120,17 +1120,26 @@
       "additionalProperties": false,
       "properties": {
         "event": {
-          "description": "imported: a pack became active (F3 bundled seed or admin import). reverted: admin swap to last-known-good or the bundled baseline (F4 §4). override: admin re-import of a version withdrawn on this site (F4 §4, T-23), or of a pack on another (id, channel) than the active one: a line change. imported, reverted and override carry the pack file's sha256 and its publisher claim. rule_skipped: a rule in the active pack is not evaluated (E2 §1: needs a newer engine minor).",
+          "description": "imported: a pack became active (F3 bundled seed or admin import). reverted: admin swap to last-known-good or the bundled baseline (F4 §4). override: admin re-import of a version withdrawn on this site (F4 §4, T-23), or of a pack on another (id, channel) than the active one: a line change. removed: admin removal of the stored add-on. imported, reverted, override and removed carry the pack file's sha256 and its publisher claim. rule_skipped: a rule in the active pack is not evaluated (E2 §1: needs a newer engine minor), or an add-on rule is left out because the base pack has the same id.",
           "enum": [
             "imported",
             "reverted",
             "override",
+            "removed",
             "rule_skipped"
           ],
           "x-medic-type": "enum"
         },
         "pack": {
           "$ref": "#/$defs/pack_ref"
+        },
+        "slot": {
+          "description": "The slot the pack's manifest declares: base or addon. Absent means base.",
+          "enum": [
+            "base",
+            "addon"
+          ],
+          "x-medic-type": "enum"
         },
         "previous": {
           "oneOf": [
@@ -1151,7 +1160,7 @@
           "x-medic-type": "enum"
         },
         "sha256": {
-          "description": "sha256 of the pack file (imported, reverted, override).",
+          "description": "sha256 of the pack file (imported, reverted, override, removed).",
           "$ref": "#/$defs/hash"
         },
         "publisher": {
@@ -1166,8 +1175,10 @@
           "$ref": "#/$defs/rule_id"
         },
         "reason": {
+          "description": "needs_engine_minor: the rule needs a newer engine minor (E2 §1). shadowed_by_base: an add-on rule whose id the base pack also has; the base rule runs.",
           "enum": [
-            "needs_engine_minor"
+            "needs_engine_minor",
+            "shadowed_by_base"
           ],
           "x-medic-type": "enum"
         }
@@ -1232,6 +1243,47 @@
                 {
                   "required": [
                     "source"
+                  ]
+                },
+                {
+                  "required": [
+                    "rule"
+                  ]
+                },
+                {
+                  "required": [
+                    "reason"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "removed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "pack",
+              "sha256",
+              "publisher",
+              "by"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "source"
+                  ]
+                },
+                {
+                  "required": [
+                    "previous"
                   ]
                 },
                 {

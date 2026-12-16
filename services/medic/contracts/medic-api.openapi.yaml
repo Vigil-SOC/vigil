@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Medic API
-  version: "2.2.0"
+  version: "2.3.0"
   summary: "Medic's API: reads, plus admin writes (decision feedback, a Compose restart and its level, and the content pack)."
   description: |
     Contract X2 (2026-10-07). G3 builds this API inside the Medic process; H3 (the backend
@@ -318,7 +318,9 @@ components:
         withdrawn version without `override`), `P-LINEAGE` (a pack of another id or channel than
         the active one, without `override`), `P-DOWNGRADE` (a version not newer than the active
         one on the same id and channel; `override` does not lift it), `P-NO-TARGET` (no last-known-good, or no bundled
-        pack), `P-NO-ACTIVE` or `P-BUNDLED-ACTIVE`. Nothing was changed.
+        pack), `P-NO-ACTIVE` or `P-BUNDLED-ACTIVE`; for an add-on, `P-RULE-CLASH` (an add-on rule id the
+        active base pack also has, or an add-on whose `pack.id` is the active base pack's id) and
+        `P-NO-ADDON` (removal with no add-on stored). Nothing was changed.
         Or (`pack_unavailable`) Medic has no pack lifecycle to operate on: dev mode, which runs
         the source pack, or a start whose pack lifecycle failed (an unusable data dir).
       content:
@@ -440,8 +442,12 @@ components:
             For pack_refused and pack_conflict only: the check that refused. `S-DIGEST` is the
             import's expected-hash check (the file's sha256 is not the `sha256` the admin gave),
             `P-*` the pack checks and the lifecycle's own refusals (`P-WITHDRAWN`, `P-NO-TARGET`,
-            `P-NO-ACTIVE`, `P-BUNDLED-ACTIVE`). `P-LINEAGE` and `P-DOWNGRADE`
-            depend on the active pack, so they answer 409 `pack_conflict`. A closed set the console maps to its own words.
+            `P-NO-ACTIVE`, `P-BUNDLED-ACTIVE`, `P-RULE-CLASH`, `P-NO-ADDON`). `P-LINEAGE` and `P-DOWNGRADE`
+            depend on the active pack, so they answer 409 `pack_conflict`. `P-SLOT` is a pack check
+            (422): an add-on (`slot: addon`) carrying a suppression file, a catalog or a runbook.
+            `P-RULE-CLASH` (409): an add-on with a rule id the active base pack also has, or whose
+            `pack.id` is the active base pack's id. `P-NO-ADDON` (409): removal with no add-on stored.
+            A closed set the console maps to its own words.
           type: string
           enum:
             - S-DIGEST
@@ -457,13 +463,16 @@ components:
             - P-JSON
             - P-LINEAGE
             - P-NO-ACTIVE
+            - P-NO-ADDON
             - P-NO-TARGET
             - P-PATH
             - P-RULE
+            - P-RULE-CLASH
             - P-RULE-DUP
             - P-RUNBOOK
             - P-SCHEMA
             - P-SIZE
+            - P-SLOT
             - P-SUPPRESSION
             - P-VIGIL
             - P-WITHDRAWN
@@ -488,7 +497,7 @@ components:
     Status:
       type: object
       required: [api_version, instance_id, state, now, heartbeat_at, cycle, started_at, uptime_s,
-                 restarts_24h, last_exit, dev_mode, store, sensors, pack, chain_head, trace]
+                 restarts_24h, last_exit, dev_mode, store, sensors, pack, addon, chain_head, trace]
       additionalProperties: false
       properties:
         api_version:
@@ -546,6 +555,12 @@ components:
             - type: "null"
               x-medic-type: enum
             - $ref: "#/components/schemas/PackBrief"
+        addon:
+          description: The stored add-on pack (2.3.0); null when none is stored.
+          oneOf:
+            - type: "null"
+              x-medic-type: enum
+            - $ref: "#/components/schemas/AddonBrief"
         chain_head:
           description: null only for an empty store.
           oneOf:
@@ -629,6 +644,29 @@ components:
           type: boolean
           x-medic-type: enum
         in_vigil_range: { type: boolean, x-medic-type: enum }
+
+    AddonBrief:
+      description: The `PackBrief` fields of the stored add-on, plus whether its rules run.
+      type: object
+      required: [id, version, channel, expires_at, stale, in_vigil_range, loaded]
+      additionalProperties: false
+      properties:
+        id: { $ref: "./decision-record.schema.json#/$defs/id" }
+        version: { $ref: "./decision-record.schema.json#/$defs/id" }
+        channel:
+          type: string
+          enum: [stable, beta, dev]
+          x-medic-type: enum
+        expires_at: { $ref: "./decision-record.schema.json#/$defs/ts" }
+        stale:
+          description: Past `expires_at` and still running (F3 #2).
+          type: boolean
+          x-medic-type: enum
+        in_vigil_range: { type: boolean, x-medic-type: enum }
+        loaded:
+          description: False when a check kept it out at start, so the base pack runs alone (`PackState.addon_refused` says why).
+          type: boolean
+          x-medic-type: enum
 
     IncidentSummary:
       description: |
@@ -909,7 +947,7 @@ components:
         stale: { type: boolean, x-medic-type: enum }
         in_vigil_range: { type: boolean, x-medic-type: enum }
         rules_skipped:
-          description: Rules not evaluated because they need a newer engine minor (E2 §1).
+          description: Rules not evaluated because they need a newer engine minor (E2 §1), or, for the add-on, because the base pack has a rule of the same id (`shadowed_by_base`).
           type: integer
           minimum: 0
           x-medic-type: number
@@ -985,7 +1023,7 @@ components:
 
     PackState:
       type: object
-      required: [active, previous, bundled, withdrawn, suppression_7d]
+      required: [active, previous, bundled, addon, addon_refused, withdrawn, suppression_7d]
       additionalProperties: false
       properties:
         fix_types:
@@ -1011,6 +1049,21 @@ components:
             - type: "null"
               x-medic-type: enum
             - $ref: "#/components/schemas/PackFacts"
+        addon:
+          description: |
+            The stored add-on pack (`slot: addon`, rules only), what is on disk whether or not it
+            runs; null when none is stored (2.3.0). Its rules run beside the active pack's. It
+            has no last-known-good and never goes on `withdrawn`: the undo is removal.
+          oneOf:
+            - type: "null"
+              x-medic-type: enum
+            - $ref: "#/components/schemas/PackFacts"
+        addon_refused:
+          description: The pack codes that kept the stored add-on from running at start; empty when it is loaded or none is stored (2.3.0).
+          type: array
+          maxItems: 32
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/Error/properties/pack_code" }
         withdrawn:
           description: Versions (by id, channel and version) withdrawn on this site by a revert or switch (re-import needs an override, UX-27).
           type: array
@@ -1080,6 +1133,7 @@ paths:
                       expires_at: "2027-01-17T00:00:00Z"
                       stale: false
                       in_vigil_range: true
+                    addon: null
                     chain_head:
                       seq: 4211
                       hash: 76792190d1855c71c2b6b076ba494b9b4f8f795f24a8e2a767823e571fea4f7d
@@ -1502,11 +1556,11 @@ paths:
       tags: [pack]
       summary: Content pack facts for the Content pack tab (UX-25, UX-26)
       description: |
-        Read-only; the writes are the three operations under `/v1/pack/` (F6, 1.2.0; 2.0.0). Served from
+        Read-only; the writes are the four operations under `/v1/pack/` (F6, 1.2.0; 2.0.0; 2.3.0). Served from
         the main loop's snapshot, with the same staleness rule as `/v1/status` (older than the
         snapshot age: 503 `busy`). `suppression_7d` is refreshed about once a minute and after
         every pack write. `fix_types` (2.2.0) is not from the snapshot: it is read per request,
-        and the three pack writes answer with it too.
+        and the four pack writes answer with it too.
       x-medic-permission: read
       responses:
         "200":
@@ -1552,6 +1606,24 @@ paths:
                       in_vigil_range: true
                       rules_skipped: 0
                     bundled: null
+                    addon:
+                      pack:
+                        id: site-checks
+                        version: 0.1.0
+                        channel: stable
+                        created_at: "2026-11-25T09:00:00Z"
+                        expires_at: "2027-05-24T00:00:00Z"
+                        publisher: example-site
+                        slot: addon
+                      sha256: 6604e2117838c7e6b9fea27e55589b3a9793d8a1e1a5ca73f9d4b1c9e8bc454b
+                      vigil: { min: 1.9.0, max_exclusive: 1.11.0 }
+                      source: admin_import
+                      imported_by: "user:7f3c"
+                      activated_at: "2026-11-26T10:12:40Z"
+                      stale: false
+                      in_vigil_range: true
+                      rules_skipped: 0
+                    addon_refused: []
                     withdrawn: []
                     suppression_7d:
                       - { rule: llm.key-rejected, suppressed: 2 }
@@ -1577,6 +1649,16 @@ paths:
         id and channel is 409 `P-DOWNGRADE`, with `override` or without.
         Writes `imported` (or `override`, for a withdrawn version or a line change), then one `rule_skipped` per
         rule the engine is too old for. The outgoing pack becomes `previous`.
+        The file goes to the slot its manifest declares (`pack.slot`, absent meaning `base`; 2.3.0).
+        An add-on holds rules only (422 `P-SLOT`), and its trusted-only log signals are checked
+        against the active base pack's catalog. It replaces the stored add-on, which is its
+        lineage (`P-LINEAGE`, `P-DOWNGRADE` and `override` as above, never against the base); it
+        is 409 `P-RULE-CLASH` when a rule id is also the active base pack's, or its `pack.id` is
+        the base's. Its events carry `slot: addon`. It has no last-known-good, the base pack's
+        `previous` is untouched, and it never goes on `withdrawn`.
+        When a base pack brought in by an import, a revert or a switch-to-bundled has a rule id
+        the add-on also has, the base rule runs, and each such add-on rule gets a `rule_skipped`
+        (`shadowed_by_base`) written with the base pack's own event.
         Runs in Medic's main loop at its next cycle boundary (up to ~20 s), so the response
         is slow by design; the rules, suppression list and log catalogue change before the
         next tick. Not idempotent: H3 must not retry it. Needs `X-Medic-Admin`. Writes the
@@ -1675,6 +1757,42 @@ paths:
         next tick. Not idempotent: H3 must not retry it. Needs `X-Medic-Admin`. Writes the
         `pack_event` below to the decision log. A refusal writes nothing there (it is logged
         and returned).
+      x-medic-permission: admin
+      parameters:
+        - name: X-Medic-Admin
+          in: header
+          required: true
+          description: Set by H3 from the session (`user:<Vigil user id>`); never from the client.
+          schema: { $ref: "./decision-record.schema.json#/$defs/id" }
+      responses:
+        "200":
+          description: The `PackState` after the operation (what `GET /v1/pack` serves next)
+          headers:
+            X-Request-Id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PackState" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/PackConflict" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "422": { $ref: "#/components/responses/PackRefused" }
+        "503": { $ref: "#/components/responses/NotRecording" }
+
+  /v1/pack/remove-addon:
+    post:
+      operationId: removeAddonPack
+      tags: [pack]
+      summary: Remove the stored add-on pack (2.3.0)
+      description: |
+        Deletes the stored add-on, so the base pack runs alone; open incidents of its rules
+        resolve as `rule_retired`. There is no add-on revert: to go back, import the older
+        file. Refused (409) with `P-NO-ADDON` when none is stored. Writes `removed`
+        (`slot: addon`). No request body.
+        Runs in Medic's main loop at its next cycle boundary (up to ~20 s), so the response
+        is slow by design; the rules change before the next tick. Not idempotent: H3 must not
+        retry it. Needs `X-Medic-Admin`. Writes the `pack_event` below to the decision log. A
+        refusal writes nothing there (it is logged and returned).
       x-medic-permission: admin
       parameters:
         - name: X-Medic-Admin

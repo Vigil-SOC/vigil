@@ -1,0 +1,20 @@
+{
+  "$comment": "Refused: a removal that doesn't record who removed the add-on.",
+  "v": 1,
+  "at": "2026-12-14T10:00:00Z",
+  "type": "pack_event",
+  "body": {
+    "event": "removed",
+    "pack": {
+      "id": "site-checks",
+      "channel": "dev",
+      "version": "0.1.0"
+    },
+    "slot": "addon",
+    "sha256": "6604e2117838c7e6b9fea27e55589b3a9793d8a1e1a5ca73f9d4b1c9e8bc454b",
+    "publisher": "example-site"
+  },
+  "seq": 3,
+  "prev": "669f108bb93438cec6228c7d7de1a4ac8555ef7f25fe1af3d643ab3a9cd9212e",
+  "hash": "372fa7e7291fa7cf428d3a06358a3d82ed71f64db0bfbebccd7c131a32f3ea4e"
+}

@@ -12,7 +12,7 @@
     "files": {
       "description": "path -> exact UTF-8 text of the file. Must match manifest.contents one-to-one.",
       "type": "object",
-      "minProperties": 2,
+      "minProperties": 1,
       "maxProperties": 500,
       "propertyNames": {"$ref": "#/$defs/path"},
       "additionalProperties": {"type": "string", "maxLength": 65536}
@@ -51,7 +51,8 @@
         "channel": {"enum": ["stable", "beta", "dev"]},
         "created_at": {"$ref": "#/$defs/ts"},
         "expires_at": {"$ref": "#/$defs/ts"},
-        "publisher": {"description": "A claim, not proof: who says they built it (a site names itself). The importer vouches for the pack by its sha256.", "$ref": "#/$defs/id"}
+        "publisher": {"description": "A claim, not proof: who says they built it (a site names itself). The importer vouches for the pack by its sha256.", "$ref": "#/$defs/id"},
+        "slot": {"description": "Which slot the pack fills; absent means base. An addon holds rules only (no suppression, catalog or runbooks: P-SLOT) and runs beside the base pack, its trusted-only log signals checked against the base pack's catalog.", "enum": ["base", "addon"]}
       }
     },
     "vigil_range": {
@@ -72,7 +73,7 @@
         "vigil": {"$ref": "#/$defs/vigil_range"},
         "contents": {
           "type": "array",
-          "minItems": 2,
+          "minItems": 1,
           "maxItems": 500,
           "items": {
             "type": "object",
