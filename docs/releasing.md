@@ -63,3 +63,4 @@ Not code, so an admin sets them:
 - A `backport` label: `gh label create backport -d "Copy this merged fix onto the current release branch"`.
 - Label nothing `backport` until the factory's default-branch-only review setting ([vigil-factory#24](https://github.com/Vigil-SOC/vigil-factory/issues/24)) is on. Without it the factory treats the copy PRs as outside PRs, and can close them as already on `main` or merge `main` into them.
 - Require the `Release guard` check on the `release/**` ruleset, next to CI.
+- The `release-approvals` check (`release-approvals.yml`) is required by a ruleset of its own, "release approvals", on `main` and `release/**`, whose only bypass actor is the release-please App. It fails on a release PR (head branch `release-please--*` or `medic-pack/*`) until two people with write access have approved, and passes at once on every other PR.
