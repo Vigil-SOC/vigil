@@ -3912,14 +3912,9 @@ export interface paths {
          * Set Demo Mode
          * @description Set demo mode configuration.
          *
-         *     Updates the config file and takes effect at once. DEMO_MODE in the environment
-         *     takes precedence; the response reports the effective mode.
-         *
-         *     Args:
-         *         config: Demo mode configuration
-         *
-         *     Returns:
-         *         Success status
+         *     Saved to the database, so every replica and a replacement pod see it, and
+         *     takes effect at once. DEMO_MODE in the environment takes precedence; the
+         *     response reports the effective mode.
          */
         post: operations["post_api_config_demo-mode"];
         delete?: never;
