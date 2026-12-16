@@ -73,6 +73,7 @@ def _clamp_reason(text: str, limit: int = 5_000) -> str:
 
 
 def _unreadable():
+<<<<<<< HEAD
     """A run on a restricted case the caller can't read (#4359). A run's case is
     ``trigger_context.case_id``; the read rule is the case's own."""
     from core.auth.permissions import case_read_clause
@@ -80,6 +81,49 @@ def _unreadable():
     return exists().where(
         Case.case_id == WorkflowRun.trigger_context["case_id"].astext,
         ~case_read_clause(),
+=======
+    """A run on a case the caller can't read (#4359). A run's case is
+    ``trigger_context.case_id``; the read rule is the case's own. A run whose
+    case was deleted is hidden too, since its readers went with it; only a
+    reader of every case still sees it.
+
+    A try files to no case but carries its source's text: it is hidden when its
+    ``source_case_id`` is unreadable or gone, or its ``source_finding_id`` sits
+    on a case the caller can't read. A try recorded before its source was kept
+    has nothing to check against, so it is hidden from all but that reader."""
+    from sqlalchemy import false
+
+    from core.auth.permissions import case_read_clause, current_case_reader
+    from core.storage.models import case_findings
+
+    reader = current_case_reader()
+    if reader.builtin:
+        return false()
+    ctx = WorkflowRun.trigger_context
+
+    def unreadable_case(key: str):
+        case_id = ctx[key].astext
+        return (func.coalesce(case_id, "") != "") & ~exists().where(
+            Case.case_id == case_id, case_read_clause(reader)
+        )
+
+    finding_id = ctx["source_finding_id"].astext
+    finding_hidden = (func.coalesce(finding_id, "") != "") & exists().where(
+        case_findings.c.finding_id == finding_id,
+        Case.case_id == case_findings.c.case_id,
+        ~case_read_clause(reader),
+    )
+    unsourced_try = (
+        ctx["try"].astext.is_not_distinct_from("true")
+        & (func.coalesce(ctx["source_case_id"].astext, "") == "")
+        & (func.coalesce(finding_id, "") == "")
+    )
+    return (
+        unreadable_case("case_id")
+        | unreadable_case("source_case_id")
+        | finding_hidden
+        | unsourced_try
+>>>>>>> 6a6683ee2 (Hide a try's run history when its source case or finding is no longer readable (#6389))
     )
 
 
