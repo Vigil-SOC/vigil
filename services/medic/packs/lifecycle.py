@@ -371,7 +371,7 @@ def _import_addon(
     override: bool,
 ) -> Outcome:
     """The add-on replaces the stored add-on, its only lineage; its log signals reach
-    the active base pack's catalog, and no rule id (nor its pack id) may be the base's."""
+    the active base pack's catalog; no rule id (nor its pack id) may be the base's."""
     stored, base = read_addon(data_dir), read_active(data_dir)
     lin = loader._lineage(data)
     line_change = (
