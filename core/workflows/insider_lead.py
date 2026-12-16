@@ -15,8 +15,9 @@ those leads open. One matcher is on one kind only; when a finding matches both,
 the rule name beats the source.
 
 A decoy lead hunts whichever ``agent:`` key read the decoy, else the ``user``
-key it was read as, with two claims per subject naming what the applied site
-declares about it (#5863 decisions 1 and 6).
+key it was read as, else the source address it was read from (#6350 decision
+5), with two claims per subject naming what the applied site declares about it
+(#5863 decisions 1 and 6).
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ PERSON_MUST_LEADS = (
     "which findings start an insider hunt and who reads its cases"
 )
 NO_ACCOUNT = "names no account, so it is not an insider lead"
-NO_READER_KEY = "names no agent or account, so it is not a decoy lead"
+NO_READER_KEY = "names no agent, account or source address, so it is not a decoy lead"
 # Names past this many are counted, so a claim stays one readable line.
 NAMED = 5
 
@@ -68,10 +69,21 @@ def _keys(
     One the start would refuse (``user:-``) would fail the whole run (#5668), so
     it is left out, logged with its reason, and appended to ``refused`` if given.
     """
+    if kind == "src_ip":
+        # The source role only: a destination address never read the decoy.
+        from core.memory.entity_keys import entity_key
+        from core.storage.entity_context import context_candidates
+
+        minted = [
+            entity_key(c, v)
+            for c, v, typed in context_candidates(finding)
+            if typed == "src_ip"
+        ]
+        found = list(dict.fromkeys(k for k in minted if k))
+    else:
+        found = [k for k in finding_entity_keys([finding]) if k.startswith(f"{kind}:")]
     keys = []
-    for key in finding_entity_keys([finding]):
-        if not key.startswith(f"{kind}:"):
-            continue
+    for key in found:
         if (why := subject_refusal(key)) is None:
             keys.append(key)
         else:
@@ -96,13 +108,27 @@ def account_keys(
 
 
 def decoy_subjects(
-    finding: Dict[str, Any], refused: Optional[List[str]] = None
+    finding: Dict[str, Any],
+    refused: Optional[List[str]] = None,
+    decoy: Optional[str] = None,
 ) -> List[str]:
     """Who read the decoy: the finding's ``agent:`` keys, else its ``user`` keys
-    (#5863 decision 1), those the subject rule takes."""
-    return _keys(finding, "agent", "decoy", refused) or _keys(
-        finding, "user", "decoy", refused
-    )
+    (#5863 decision 1), else its source ``ip:`` keys (#6350 decision 5), those
+    the subject rule takes. A key the tied ``decoy``'s ``identified_by`` matches
+    is the decoy itself, never its reader."""
+    from core.decoys import identified_by
+    from core.site import selector_matches
+
+    selectors = identified_by(decoy)
+    for kind in ("agent", "user", "src_ip"):
+        keys = [
+            k
+            for k in _keys(finding, kind, "decoy", refused)
+            if not any(selector_matches(s, k) for s in selectors)
+        ]
+        if keys:
+            return keys
+    return []
 
 
 def _one_line(text: str) -> str:
@@ -125,6 +151,13 @@ def _declared_agents() -> List[Dict[str, Any]]:
 
     agents = ((applied_site() or {}).get("items") or {}).get("agents") or []
     return [a for a in agents if isinstance(a, dict)]
+
+
+def _declared_zones() -> List[Dict[str, Any]]:
+    from core.site import applied_site
+
+    zones = ((applied_site() or {}).get("items") or {}).get("zones") or []
+    return [z for z in zones if isinstance(z, dict)]
 
 
 def _decoy_claims(key: str, finding_id: str) -> List[str]:
@@ -166,6 +199,26 @@ def _decoy_claims(key: str, finding_id: str) -> List[str]:
                 f"({_listed(ids) or 'none declared'}) or MCP servers "
                 f"({_listed(mcp) or 'none declared'}) {beyond}"
             ),
+        ]
+    if key.startswith("ip:"):
+        # A host: what the site declares about the address is its zones.
+        zones = [
+            str(z.get("name"))
+            for z in _declared_zones()
+            if any(selector_matches(s, key) for s in z.get("selectors") or [])
+        ]
+        where = (
+            f"in declared {'zone' if len(zones) == 1 else 'zones'} {_listed(zones)}"
+            if zones
+            else "in no zone the site declares"
+        )
+        reached = (
+            "reached systems or services beyond its usual destinations in the days "
+            f"around finding {finding_id}, at another party's direction"
+        )
+        return [
+            _one_line(f"Host {key}, {where}, {reached}"),
+            _one_line(f"An agent or account acting from host {key} {beyond}"),
         ]
     # An account: the candidates are the agents listing it literally, since an
     # identity says who an action was taken as, not which agent took it.
@@ -223,7 +276,7 @@ def lead_for(
     value}``, carried on a decoy body."""
     refused: List[str] = []  # `key: reason`, for what the rule left out
     if kind == "decoy":
-        keys = decoy_subjects(finding, refused)
+        keys = decoy_subjects(finding, refused, (entry or {}).get("decoy"))
         if not keys:
             raise LeadRefused(400, f"Finding {finding_id} {NO_READER_KEY}")
         return {
@@ -259,6 +312,10 @@ def lead_proposal(finding_id: str) -> Dict[str, Any]:
         raise LeadRefused(404, f"Finding {finding_id} not found")
     entry = lead_entry(finding)
     if entry and entry["kind"] == "decoy":
+        from core.decoys import tie
+
+        if decoy := tie(finding, entry):
+            entry = {**entry, "decoy": decoy}
         return lead_for(finding_id, finding, "decoy", entry)
     return lead_for(finding_id, finding)
 
@@ -483,6 +540,9 @@ def save_leads(
 # stopped, or never ran).
 OUTCOMES = ("proven", "disproven", "inconclusive", "handed_off", "running", "none")
 NOT_STARTS_SHOWN = 5
+# A decoy is noisy when this many of its leads came from one subject key and
+# every one was disproven (#6350 decision 12).
+NOISY_LEADS = 3
 
 
 def _is_reader(kind: str, row: Dict[str, List[str]]) -> bool:
@@ -581,36 +641,47 @@ def _case_outcomes(
     return out
 
 
-def _not_starts(session: Any, kinds: Sequence[str]) -> Dict[Tuple[str, str, str], Dict]:
+def _not_starts(
+    session: Any, kinds: Sequence[str], by_decoy: bool = False
+) -> Dict[Tuple[str, ...], Dict]:
     """``(kind, by, folded value) -> {count, recent}``: intake rows whose lead
-    started no hunt, newest ``NOT_STARTS_SHOWN`` per entry with the reason."""
+    started no hunt, newest ``NOT_STARTS_SHOWN`` per entry with the reason.
+    ``by_decoy`` keys them ``(kind, by, folded value, decoy)``, tied rows only."""
     from sqlalchemy import func, select
 
     from core.storage.models import IntakeTrigger as T
 
     lead = T.payload["lead"]
     entry = (lead["kind"].astext, lead["by"].astext, lead["value"].astext)
+    decoy = lead["decoy"].astext
+    part = (*entry, decoy) if by_decoy else entry
     ranked = (
         select(
             entry[0].label("kind"),
             entry[1].label("by"),
             entry[2].label("value"),
+            decoy.label("decoy"),
             T.finding_id,
             lead["not_started"].astext.label("reason"),
             T.created_at,
             func.row_number()
-            .over(partition_by=entry, order_by=(T.created_at.desc(), T.id.desc()))
+            .over(partition_by=part, order_by=(T.created_at.desc(), T.id.desc()))
             .label("n"),
-            func.count().over(partition_by=entry).label("total"),
+            func.count().over(partition_by=part).label("total"),
         )
-        .where(lead["not_started"].astext.isnot(None), entry[0].in_(kinds))
+        .where(
+            lead["not_started"].astext.isnot(None),
+            entry[0].in_(kinds),
+            *([decoy.isnot(None)] if by_decoy else []),
+        )
         .subquery()
     )
-    out: Dict[Tuple[str, str, str], Dict] = {}
+    out: Dict[Tuple[str, ...], Dict] = {}
     for row in session.execute(
         select(ranked).where(ranked.c.n <= NOT_STARTS_SHOWN).order_by(ranked.c.n)
     ).mappings():
         key = (row["kind"], *_fold(row["by"], row["value"]))
+        key = (*key, row["decoy"]) if by_decoy else key
         held = out.setdefault(key, {"count": 0, "recent": []})
         if row["n"] == 1:
             held["count"] += row["total"]
@@ -629,6 +700,67 @@ def _not_starts(session: Any, kinds: Sequence[str]) -> Dict[Tuple[str, str, str]
     return out
 
 
+def _case_subjects(session: Any, case_ids: Sequence[str]) -> Dict[str, set]:
+    """``case_id -> the Entity Keys its runs hunted``, from each run's
+    ``hypothesis_subjects``: who a lead's read was taken to be by."""
+    from sqlalchemy import select
+
+    from core.storage.models import WorkflowRun
+
+    run_case = WorkflowRun.trigger_context["case_id"].astext
+    out: Dict[str, set] = {c: set() for c in case_ids}
+    if not case_ids:
+        return out
+    for case_id, subjects in session.execute(
+        select(run_case, WorkflowRun.trigger_context["hypothesis_subjects"]).where(
+            run_case.in_(case_ids)
+        )
+    ):
+        for keys in (subjects or {}).values() if isinstance(subjects, dict) else []:
+            out[case_id].update(k for k in keys or [] if isinstance(k, str))
+    return out
+
+
+def _noisy(
+    held: Sequence[Tuple[str, bool, bool]],
+    outcomes: Dict[str, Tuple[str, bool]],
+    subjects: Dict[str, set],
+) -> List[str]:
+    """Subject keys with ``NOISY_LEADS`` or more leads, every one disproven."""
+    per_key: Dict[str, List[str]] = {}
+    for case_id, _, _ in held:
+        outcome = outcomes.get(case_id, ("none", False))[0]
+        for key in subjects.get(case_id, ()):
+            per_key.setdefault(key, []).append(outcome)
+    return sorted(
+        k
+        for k, seen in per_key.items()
+        if len(seen) >= NOISY_LEADS and all(o == "disproven" for o in seen)
+    )
+
+
+def _counted(
+    held: Sequence[Tuple[str, bool, bool]],
+    outcomes: Dict[str, Tuple[str, bool]],
+    not_starts: Dict,
+) -> Dict[str, Any]:
+    """The counts one entry or decoy shows: leads, outcomes, changed, not-starts."""
+    tally = {o: 0 for o in OUTCOMES}
+    changed = 0
+    for case_id, _, _ in held:
+        outcome, person = outcomes.get(case_id, ("none", False))
+        tally[outcome] += 1
+        changed += person
+    joined = sum(j for _, _, j in held)
+    return {
+        "shown": "counted" if held else "no_leads",
+        "leads": {"opened": len(held) - joined, "joined": joined},
+        "outcomes": tally,
+        "changed": changed,
+        "not_starts": not_starts,
+    }
+
+
 def _hidden(by: str, value: str) -> Dict[str, Any]:
     return {"by": by, "value": value, "shown": "not_shown_to_you"}
 
@@ -644,10 +776,17 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
     ``precedent``: one row per kind among its lead Cases' earliest findings, with
     people's ``analyst`` and ``false_person`` counts and ``bound``, the Wilson
     lower bound of "real" that step confidence would score (#6371). Counts
-    start with the release that writes ``lead`` Case activity entries."""
+    start with the release that writes ``lead`` Case activity entries.
+
+    A decoy entry shown to the caller also has ``decoys``: the same counts for
+    each declared decoy it reports, from the reads tied to that decoy, under the
+    same ``not_shown_to_you`` rule, with ``reads`` and ``noisy`` (subject keys
+    with ``NOISY_LEADS`` or more leads, all disproven). The entry's own counts
+    stay every read's, tied or not (#6350 decision 12)."""
     from sqlalchemy import select
 
     from core.auth.permissions import case_read_clause
+    from core.decoys import _reports, applied_decoys
     from core.response.step_confidence import (
         _bound,
         _finding_kind,
@@ -669,9 +808,11 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
     }
     if not readable_kinds:
         return out
+    Held = List[Tuple[str, bool, bool]]
     with unit_of_work() as session:
-        # Every lead entry on every Case, each flagged readable to the caller.
-        found: Dict[Tuple[str, str, str], List[Tuple[str, bool, bool]]] = {}
+        # Every lead entry on every Case, each flagged readable to the caller;
+        # those tied to a decoy also keyed with its name.
+        found: Dict[Tuple[str, ...], Held] = {}
         for case_id, activities, readable in session.execute(
             select(
                 Case.case_id, Case.activities, case_read_clause().label("readable")
@@ -683,9 +824,10 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
                 d = a.get("details")
                 d = d if isinstance(d, dict) else {}
                 key = (d.get("kind") or "insider", *_fold(d.get("by"), d.get("value")))
-                found.setdefault(key, []).append(
-                    (case_id, bool(readable), bool(d.get("joined")))
-                )
+                one = (case_id, bool(readable), bool(d.get("joined")))
+                found.setdefault(key, []).append(one)
+                if d.get("decoy"):
+                    found.setdefault((*key, d["decoy"]), []).append(one)
         wanted = {
             (kind, *_fold(by, v)) for kind in readable_kinds for by, v in entries[kind]
         }
@@ -693,12 +835,17 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
             {
                 c
                 for key, held in found.items()
-                if key in wanted and all(r for _, r, _ in held)
+                if key[:3] in wanted and all(r for _, r, _ in held)
                 for c, _, _ in held
             }
         )
         outcomes = _case_outcomes(session, cases)
         not_starts = _not_starts(session, readable_kinds)
+        decoy_reads = "decoy" in readable_kinds
+        tied_not_starts = (
+            _not_starts(session, ["decoy"], by_decoy=True) if decoy_reads else {}
+        )
+        subjects = _case_subjects(session, cases) if decoy_reads else {}
         # Each lead Case's earliest finding's kind, keyed to one finding of it.
         case_kind: Dict[str, str] = {}
         by_kind: Dict[str, str] = {}
@@ -720,6 +867,8 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
             "false_person": false_person,
             "bound": _bound(analyst - false_person, analyst),
         }
+    declared = applied_decoys().get("decoys") or [] if decoy_reads else []
+    none: Dict[str, Any] = {"count": 0, "recent": []}
     for kind in readable_kinds:
         shown = []
         for by, value in entries[kind]:
@@ -728,26 +877,34 @@ def lead_yield() -> Dict[str, List[Dict[str, Any]]]:
             if not all(r for _, r, _ in held):
                 shown.append(_hidden(by, value))
                 continue
-            tally = {o: 0 for o in OUTCOMES}
-            changed = 0
-            for case_id, _, _ in held:
-                outcome, person = outcomes.get(case_id, ("none", False))
-                tally[outcome] += 1
-                changed += person
-            joined = sum(j for _, _, j in held)
-            ks = sorted({case_kind[c] for c, _, _ in held if c in case_kind})
-            precedent = [precedents[k] for k in ks]
-            shown.append(
-                {
-                    "by": by,
-                    "value": value,
-                    "shown": "counted" if held else "no_leads",
-                    "leads": {"opened": len(held) - joined, "joined": joined},
-                    "outcomes": tally,
-                    "changed": changed,
-                    "not_starts": not_starts.get(key, {"count": 0, "recent": []}),
-                    **({"precedent": precedent} if held else {}),
-                }
-            )
+            row = {
+                "by": by,
+                "value": value,
+                **_counted(held, outcomes, not_starts.get(key, none)),
+            }
+            if held:
+                ks = sorted({case_kind[c] for c, _, _ in held if c in case_kind})
+                row["precedent"] = [precedents[k] for k in ks]
+            if kind == "decoy":
+                row["decoys"] = []
+                for d in (d for d in declared if _reports(d, by, value)):
+                    mine = found.get((*key, d["name"]), [])
+                    if not all(r for _, r, _ in mine):
+                        row["decoys"].append(
+                            {"name": d["name"], "shown": "not_shown_to_you"}
+                        )
+                        continue
+                    counts = _counted(
+                        mine, outcomes, tied_not_starts.get((*key, d["name"]), none)
+                    )
+                    row["decoys"].append(
+                        {
+                            "name": d["name"],
+                            **counts,
+                            "reads": len(mine) + counts["not_starts"]["count"],
+                            "noisy": _noisy(mine, outcomes, subjects),
+                        }
+                    )
+            shown.append(row)
         out[kind] = shown
     return out

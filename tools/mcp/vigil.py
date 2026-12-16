@@ -1546,6 +1546,7 @@ async def create_approval_action(
     target: str,
     reason: str,
     evidence: Optional[list] = None,
+    until: Optional[str] = None,
 ) -> str:
     """Submit action to approval queue.
 
@@ -1553,9 +1554,15 @@ async def create_approval_action(
     quarantine_file, disable_user, revoke_session (end an account's sessions;
     the account stays usable), block_agent (deny a declared AI agent at
     agentgateway; the target is its key, ``agent:<name>``, with no ``*``),
+    slow_agent (slow a declared AI agent at agentgateway: some of its calls
+    are delayed and some time out; the target as for block_agent),
     block_tool (deny one MCP tool, ``tool:<server>/<tool>``, or every tool on
     a server, ``tool:<server>/*``, for every caller, or only for one declared
     agent with ``@agent:<name>`` after it), custom.
+
+    ``until`` is an optional ISO 8601 end time (UTC when it has no offset),
+    for a kind with an undo: once carried out, Vigil undoes the act then, or
+    when every case it is on closes. Refused when already past.
 
     The row waits in the queue for a person, unless a run no person
     started proposed a kind Vigil carries and the autonomy ceiling lets that
@@ -1563,13 +1570,22 @@ async def create_approval_action(
     """
     from core.auth.tool_principal import current_claims
     from core.response import containment
-    from core.response.proposal_targets import REASON_SENTENCES, check_target
+    from core.response.proposal_targets import (
+        REASON_SENTENCES,
+        check_target,
+        check_until,
+    )
 
     # Only the kinds a run may propose, and the target must fit the kind.
     checked, code = check_target(action_type, target)
     if code:
         return jdump({"error": REASON_SENTENCES[code], "reason_code": code})
     target = checked
+    ends = None
+    if until not in (None, ""):
+        ends, why = check_until(action_type, until)
+        if why:
+            return jdump({"error": why, "reason_code": "until_refused"})
     run_claims = containment.unattended(current_claims())
     try:
         # On the run's case, as its conclusion's are, so the case shows the ask.
@@ -1578,6 +1594,8 @@ async def create_approval_action(
             if run_claims
             else None
         )
+        if ends:
+            params = {**(params or {}), "until": ends}
         action, inserted = await asyncio.to_thread(
             ApprovalService()._put_action,
             action_type=ActionType(action_type),
@@ -1613,6 +1631,8 @@ async def create_approval_action(
             "success": True,
             "action_id": action.action_id,
             "status": action.status,
+            # What the row holds: a retried run's ask keeps its first end time.
+            "until": (action.parameters or {}).get("until"),
             "message": f"Action created. Status: {action.status}",
         }
     )
@@ -2964,8 +2984,8 @@ def _queue_caseless(hypothesis: Optional[str], context: Optional[str]) -> dict:
 def propose_lead_hunt(finding_id: str) -> str:
     """A ``start_run`` body (with ``workflow_id`` threat-hunt) on a new restricted
     case, of the kind the lead list puts the finding on: a decoy finding hunts
-    the agent or account that read the decoy, any other each account's data
-    movement. Starts nothing."""
+    the agent, account or source address that read the decoy, any other each
+    account's data movement. Starts nothing."""
     from core.workflows.insider_lead import LeadRefused, lead_proposal
 
     try:
@@ -3000,6 +3020,23 @@ def decoy_coverage() -> str:
     from core.decoys import coverage
 
     return jdump(coverage())
+
+
+@tool("Schedule a decoy test")
+@requires("automation.read")
+def schedule_decoy_test(decoy: str, reader: str, minutes: int = 60) -> str:
+    """Schedule a test read of one declared decoy: a read of it by ``reader``
+    (one ``agent:``, ``user:`` or ``ip:`` key) in the next ``minutes`` (60 by
+    default, at most 1440) starts no hunt and confirms the decoy; a read by any
+    other key is an ordinary lead. Only a person who reads the decoy lead list
+    may, with their own token; an agent's or service account's is refused.
+    ``decoy_coverage`` shows each decoy's latest test."""
+    from core.decoys import TestRefused, schedule_test
+
+    try:
+        return jdump(schedule_test(decoy, reader, minutes))
+    except TestRefused as refused:
+        return jdump({"error": refused.detail})
 
 
 @tool("List runs", reads=True)

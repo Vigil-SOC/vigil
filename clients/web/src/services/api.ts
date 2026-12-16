@@ -2413,18 +2413,24 @@ export type InsiderLeads = LeadList & { decoy: LeadList }
 export type LeadOutcome = 'proven' | 'disproven' | 'inconclusive' | 'handed_off' | 'running' | 'none'
 /** What one source or rule name yielded, read as the caller (#5874). Only ``counted`` and
  *  ``no_leads`` carry numbers; ``not_shown_to_you`` is never a zero. */
+export type LeadCounts = {
+  shown: 'counted' | 'no_leads'
+  leads: { opened: number; joined: number }
+  outcomes: Record<LeadOutcome, number>
+  changed: number
+  not_starts: { count: number; recent: { finding_id: string | null; reason: string; at: string | null }[] }
+}
+/** One declared decoy's share of a decoy entry's yield (#6354): reads tied to it. ``noisy`` lists
+ *  subject keys with three or more leads, every one disproven. */
+export type DecoyYieldRow = { name: string } & ({ shown: 'not_shown_to_you' } | (LeadCounts & { reads: number; noisy: string[] }))
 export type LeadYieldRow = { by: 'source' | 'rule_name'; value: string } & (
   | { shown: 'not_shown_to_you' }
-  | {
-      shown: 'counted' | 'no_leads'
-      leads: { opened: number; joined: number }
-      outcomes: Record<LeadOutcome, number>
-      changed: number
-      not_starts: { count: number; recent: { finding_id: string | null; reason: string; at: string | null }[] }
+  | (LeadCounts & {
+      decoys?: DecoyYieldRow[]
       /** One row per kind among the leads' earliest findings: people's judgements and the 95% Wilson
        *  lower bound of "real" that step confidence scores (#6371). Absent when there are no leads. */
       precedent?: LeadPrecedent[]
-    }
+    })
 )
 export type LeadPrecedent = {
   kind: { kind: 'rule'; rule_id: string; name: string } | { kind: 'title'; source: string; title: string | null }
@@ -2439,6 +2445,16 @@ export type DecoyPath = { relation: 'zone' | 'depends_on' | 'administered_by' | 
   | { state: 'not_declared' }
   | { state: 'covered' | 'uncovered'; decoys: string[]; unconfirmed: string[]; suggestion: DecoySuggestion | null }
 )
+/** A test read window on one decoy (#6354); an ended window with no read is ``failed``. */
+export type DecoyTest = {
+  decoy: string
+  reader: string
+  starts_at: string
+  ends_at: string
+  state: 'open' | 'passed' | 'failed'
+  passed_at?: string
+  scheduled_by: string
+}
 export type DeclaredDecoy = {
   name: string
   kind: string
@@ -2449,6 +2465,7 @@ export type DeclaredDecoy = {
   line: number
   state: 'confirmed' | 'not_confirmed' | 'reporter_not_on_lead_list'
   last_read: string | null
+  latest_test: DecoyTest | null
 }
 /** Where the declared decoys are, read as the caller: a decoy reader gets names and places, anyone else counts. */
 export type DecoyCoverage =
@@ -2485,6 +2502,8 @@ export type DecoyCoverage =
       zones: ({ name: string } & DecoyPath)[]
       agents: ({ name: string } & DecoyPath)[]
       kind_names: string[]
+      test_minutes: number
+      test_max_minutes: number
     }
 
 export const workflowApi = {
@@ -2500,6 +2519,8 @@ export const workflowApi = {
   setInsiderLeads: (body: InsiderLeads) => api.put<InsiderLeads>('/workflows/threat-hunt/insider-leads', body),
   /** Declared decoys against the site's crown jewel paths, zones and agents (#6353). Counts only unless the caller reads decoy cases. */
   decoyCoverage: () => api.get<DecoyCoverage>('/workflows/threat-hunt/decoy-coverage'),
+  /** Opens a test read window on one decoy for one named reader key. Only a person who reads decoy cases; a refusal carries its reason. */
+  scheduleDecoyTest: (body: { decoy: string; reader: string; minutes: number }) => api.post<DecoyTest>('/workflows/threat-hunt/decoy-tests', body),
   /** Turns a workflow on or off. A 409 carries the reason it cannot be turned off. */
   setEnabled: (id: string, enabled: boolean) => api.put(`/workflows/${id}/enabled`, { enabled }),
   execute: (id: string, params: {
@@ -2531,7 +2552,7 @@ export const workflowApi = {
   checkCoverage: (body: { report?: string; entity_keys?: string[]; techniques?: string[] }) =>
     api.post('/workflows/threat-hunt/coverage', body, { timeout: LLM_TIMEOUT }),
   // Read-only: an execute body on a restricted case, of the kind the lead list puts the finding
-  // on: each account's data movement, or for a decoy finding the agent or account that read it.
+  // on: each account's data movement, or for a decoy finding the agent, account or source address that read it.
   // 400 with the reason when it names no key its kind can hunt.
   leadProposal: (findingId: string) =>
     api.get<{ accounts?: string[]; kind?: 'decoy'; by?: string; value?: string; subjects?: string[]; proposal: { hypothesis: string; hypothesis_subjects: Record<string, string[]>; approve_hypotheses?: boolean; restricted?: boolean; finding_id: string } }>(

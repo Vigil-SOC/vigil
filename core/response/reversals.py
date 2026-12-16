@@ -209,11 +209,11 @@ def reversal_held(
     """Why an act a person reversed on this target is left for a person, or None.
 
     ``tool`` must be a containment act; ``values`` are the call's exact string
-    arguments. Rows that can't be read hold the act. A ``block_agent`` row also
-    counts on the identity it denied (its vendor ID), so another agent key
-    that resolves to the same identity is held too (#5815). A ``block_tool``
-    row counts on its vendor ID when ``args`` name the same tool and identity,
-    so a direct call with no target is held too (#6229).
+    arguments. Rows that can't be read hold the act. A ``block_agent`` or
+    ``slow_agent`` row also counts on the identity it acted on (its vendor ID),
+    so another agent key that resolves to the same identity is held too
+    (#5815). A ``block_tool`` row counts on its vendor ID when ``args`` name the
+    same tool and identity, so a direct call with no target is held too (#6229).
     """
     kind = _kind_of_act(tool)
     if kind is None:
@@ -223,7 +223,7 @@ def reversal_held(
         return None
     from core.storage.unit_of_work import unit_of_work
 
-    if kind == "block_agent":
+    if kind in ("block_agent", "slow_agent"):
         by_vendor = set(targets)
     elif kind == "block_tool":
         by_vendor = {_tool_vendor_id(tool, args)} - {None}

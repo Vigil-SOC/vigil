@@ -373,7 +373,13 @@ def _import_addon(
     """The add-on replaces the stored add-on, its only lineage; its log signals reach
     the active base pack's catalog; no rule id (nor its pack id) may be the base's."""
     stored, base = read_addon(data_dir), read_active(data_dir)
+    if base is None:
+        return _refuse(NO_ACTIVE, "no active pack to run an add-on beside")
     lin = loader._lineage(data)
+    if lin is not None and lin.id == base.lineage.id:
+        # Asked before lineage, so a stored add-on never turns this into a
+        # P-LINEAGE that `override` would then walk into the clash.
+        return _refuse(RULE_CLASH, f"add-on id {lin.id} is the base pack's")
     line_change = (
         lin is not None
         and stored is not None
@@ -383,17 +389,14 @@ def _import_addon(
         data, vigil_version=vigil_version, now=now,
         lineage=stored.lineage if stored else None,
         override_lineage=line_change and override,
-        base_catalog=catalog_entries(base and base.data),
+        base_catalog=catalog_entries(base.data),
     )  # fmt: skip
     if errors:
         return _refuse_all(errors)
     pack = res.manifest["pack"]
-    if base is not None:
-        clash = sorted(set(res.rules) & rule_ids(base.data))
-        if clash:
-            return _refuse(RULE_CLASH, f"the base pack also has rule(s) {clash}")
-        if pack["id"] == base.lineage.id:
-            return _refuse(RULE_CLASH, f"add-on id {pack['id']} is the base pack's")
+    clash = sorted(set(res.rules) & rule_ids(base.data))
+    if clash:
+        return _refuse(RULE_CLASH, f"the base pack also has rule(s) {clash}")
     st = _load_state(data_dir)
     persist_addon(data_dir, data)
     st["packs"][_sha(data)] = {

@@ -275,6 +275,27 @@ async def get_decoy_coverage():
     return coverage()
 
 
+class DecoyTestBody(BaseModel):
+    decoy: str = Field(max_length=200)
+    reader: str = Field(max_length=500)
+    minutes: int = 60
+
+
+@router.post("/workflows/threat-hunt/decoy-tests", status_code=201)
+async def schedule_decoy_test(body: DecoyTestBody):
+    """Schedule a test read of one declared decoy (#6350 decision 7): a read of
+    it by ``reader`` (one ``agent:``, ``user:`` or ``ip:`` key) in the next
+    ``minutes`` (60 by default, at most 1440) starts no hunt and confirms the
+    decoy. Only a person who reads the decoy lead list may; a token with no
+    person behind it is refused with the reason. Returns the test."""
+    from core.decoys import TestRefused, schedule_test
+
+    try:
+        return schedule_test(body.decoy, body.reader, body.minutes)
+    except TestRefused as refused:
+        raise HTTPException(status_code=refused.status, detail=refused.detail) from None
+
+
 @router.put("/workflows/threat-hunt/insider-leads", dependencies=_SETTINGS_WRITE)
 async def set_insider_leads(
     body: InsiderLeadsBody, current_user: User = Depends(get_current_user)
@@ -467,8 +488,8 @@ async def propose_feed_hunts(limit: int = 200):
 )
 async def propose_lead_hunt(finding_id: str):
     """An execute body on a restricted case, of the kind the lead list puts the
-    finding on: a decoy finding hunts the agent or account that read the decoy,
-    any other the data movement of each account it names. Read-only; 404 for an
+    finding on: a decoy finding hunts the agent, account or source address that
+    read the decoy, any other the data movement of each account it names. Read-only; 404 for an
     unknown finding, 400 for one naming no key its kind can hunt."""
     from core.workflows.insider_lead import LeadRefused, lead_proposal
 
