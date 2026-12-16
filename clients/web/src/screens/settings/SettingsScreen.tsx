@@ -33,7 +33,7 @@ type NavKey =
   | 'ai-config'
   | 'operator-instructions'
   | 'integrations'
-  | 'federation'
+  | 'alert-collection'
   | 'sla'
   | 'autoinvestigate'
   | 'data'
@@ -113,7 +113,7 @@ const NAV: NavDef[] = [
   { key: 'ai-config', label: 'AI models', desc: AI_CONFIG_DESC, icon: 'sparkle', Component: AiConfigSection, ownsHead: true, perm: 'platform.read' },
   { key: 'operator-instructions', label: 'Operator instructions', desc: OPERATOR_INSTRUCTIONS_DESC, icon: 'note', Component: OperatorInstructionsSection, perm: 'platform.read' },
   { key: 'integrations', label: 'Integrations', desc: INTEGRATIONS_DESC, icon: 'link', Component: IntegrationsSection, ownsHead: true, perm: 'integrations.read' },
-  { key: 'federation', label: 'Alert collection', desc: 'Pull alerts from your SIEM and EDR tools on a schedule, so agents can start on them without anyone forwarding them.', icon: 'graph', Component: FederationSection, perm: 'platform.read' },
+  { key: 'alert-collection', label: 'Alert collection', desc: 'Pull alerts from your SIEM and EDR tools on a schedule, so agents can start on them without anyone forwarding them.', icon: 'graph', Component: FederationSection, perm: 'platform.read' },
   { key: 'sla', label: 'SLA policies', desc: SLA_DESC, icon: 'clock', Component: SlaPoliciesSection, ownsHead: true, perm: 'platform.read' },
   { key: 'autoinvestigate', label: 'Limits & autonomy', desc: 'How much Vigil may do without you: whether agents start on their own, how many run at once, what they may spend, and which tools may act alone.', icon: 'bolt', Component: AutoInvestigateSection, perm: 'ai_autonomy.read' },
   { key: 'data', label: 'Data & uploads', desc: 'Bring data in without a live connector, and manage the detection rules applied to it.', icon: 'upload', Component: DataUploadsSection, perm: 'platform.read' },
@@ -126,6 +126,8 @@ const NAV: NavDef[] = [
 function resolveNav(sectionParam: string | null, nav: NavDef[]): NavKey {
   // Old bookmarks for the panels that now live under System stay on that item.
   if (sectionParam && SYSTEM_KEYS.has(sectionParam)) return 'system'
+  // 'federation' is Alert collection's former address
+  if (sectionParam === 'federation') sectionParam = 'alert-collection'
   if (sectionParam && nav.some((item) => item.key === sectionParam)) return sectionParam as NavKey
   return nav[0].key
 }

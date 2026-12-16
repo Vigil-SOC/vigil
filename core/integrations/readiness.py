@@ -38,7 +38,7 @@ SETUP_AREAS = frozenset({"alert_source", "source"})
 _ALERT_KINDS = frozenset({"pulled", "kafka", "receiver"})
 _MODEL_HREF = "/settings?section=ai-config&tab=assignment"
 _INTEGRATIONS_HREF = "/settings?section=integrations"
-_FEDERATION_HREF = "/settings?section=federation"
+_FEDERATION_HREF = "/settings?section=alert-collection"
 
 _WITHHOLDS = frozenset(
     {health.NO_ATTEMPT, health.UNHEALTHY, health.REQUIRES_TEST, health.UNKNOWN}

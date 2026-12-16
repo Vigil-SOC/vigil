@@ -652,7 +652,7 @@ export function changesEvidence(value: unknown): Changes | null {
 
 function settingName(path: string): string {
   if (path.includes('section=autoinvestigate')) return 'Limits & autonomy'
-  if (path.includes('section=federation')) return 'Alert collection'
+  if (path.includes('section=alert-collection') || path.includes('section=federation')) return 'Alert collection'
   if (path.includes('section=integrations')) return 'Integrations'
   if (path.startsWith('/dashboard')) return 'Findings'
   return 'Settings'
