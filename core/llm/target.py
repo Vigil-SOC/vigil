@@ -9,8 +9,21 @@ from __future__ import annotations
 import fnmatch
 import functools
 import logging
+import re
+import threading
+import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 import yaml
 
@@ -218,10 +231,17 @@ def resolve_effort(component: str) -> Optional[str]:
 
 
 # ---- route profiles (#6328) --------------------------------------------------
-# The request shapes a gateway route takes, from route_profiles.yaml (the
-# shipped layer) over the default. Read once per process; no database here.
+# The request shapes a gateway route takes: the site layer (one system_config
+# document an admin writes, never an upgrade) over route_profiles.yaml (the
+# shipped layer) over the default.
 
 _PROFILE_FILE = Path(__file__).with_name("route_profiles.yaml")
+
+# The site layer's one system_config document: {"entries": [<entry>, ...]}, each
+# entry in the shipped file's format.
+SITE_KEY = "route_profiles.site"
+_SITE_TTL = 15.0  # seconds a read is reused; a write in this process drops it
+_SITE_RETRY = 5.0  # a failed read is tried again sooner
 
 # Each kind's allowed values, the default first.
 PROFILE_KINDS: Dict[str, Tuple[Any, ...]] = {
@@ -236,7 +256,7 @@ PROFILE_KINDS: Dict[str, Tuple[Any, ...]] = {
 
 
 class RouteProfileError(ValueError):
-    """route_profiles.yaml does not follow the profile format."""
+    """A route profile does not follow the profile format."""
 
 
 def _specificity(pattern: str) -> Tuple[int, int]:
@@ -247,8 +267,83 @@ def _specificity(pattern: str) -> Tuple[int, int]:
     return (1, sum(c not in "*?[]" for c in pattern))
 
 
-def _load_profiles(text: str, source: str) -> List[Dict[str, Any]]:
-    raw = yaml.safe_load(text) or []
+def _matches(entry: Dict[str, Any], provider: str, name: str) -> bool:
+    return entry["provider"] == provider and fnmatch.fnmatchcase(name, entry["model"])
+
+
+def _resolve(
+    provider: str, name: str, layers: Sequence[Tuple[Sequence[Dict[str, Any]], str]]
+) -> Dict[str, Any]:
+    """A route's profile from ``(entries, layer name)`` pairs, the first layer
+    that declares a kind winning it, then the default."""
+    profile: Dict[str, Any] = {
+        kind: {"value": values[0], "layer": "default"}
+        for kind, values in PROFILE_KINDS.items()
+    }
+    taken: Set[str] = set()
+    for entries, layer in layers:
+        for entry in entries:
+            if not _matches(entry, provider, name):
+                continue
+            for kind, shape in entry["shapes"].items():
+                if kind not in taken:
+                    taken.add(kind)
+                    profile[kind] = {**shape, "layer": layer}
+    return profile
+
+
+def literal_name(pattern: str) -> str:
+    """A model name ``pattern`` matches: its wildcards dropped."""
+    return (
+        re.sub(r"\[([^\]])[^\]]*\]", r"\1", pattern).replace("*", "").replace("?", "x")
+    )
+
+
+def _refuse_contradictions(
+    entries: Sequence[Dict[str, Any]],
+    beneath: Sequence[Dict[str, Any]],
+    source: str,
+) -> None:
+    """Refuse a route that would declare both the thinking flag and an effort
+    placement, since Python would send two contradicting reasoning fields.
+
+    Judged on each route's effective profile (``entries`` winning per kind over
+    ``beneath``), not the union of both layers, so an entry may loosen what the
+    layer beneath declared. Overlapping patterns can land on one route, so each
+    pattern, its wildcard-free name and each pair of them joined is tried."""
+    for provider in {e["provider"] for e in (*entries, *beneath)}:
+        models = [e["model"] for e in (*entries, *beneath) if e["provider"] == provider]
+        lits = [literal_name(m) for m in models]
+        names = dict.fromkeys(
+            [*models, *lits, *(a + b for a in lits for b in lits if a != b)]
+        )
+        for name in names:
+            p = _resolve(
+                provider, name.lower(), [(entries, "site"), (beneath, "shipped")]
+            )
+            if p["thinking_flag"]["value"] is True and p["effort"]["value"] != "none":
+                raise RouteProfileError(
+                    f"{source}: the route {provider}/{name} would declare both the "
+                    "thinking flag and an effort placement, which would send two "
+                    "contradicting reasoning fields"
+                )
+
+
+def _load_profiles(
+    text: str, source: str, beneath: Sequence[Dict[str, Any]] = ()
+) -> List[Dict[str, Any]]:
+    """Entries from profile text, checked against the format. ``beneath`` is the
+    layer these entries will sit over, for the rule that spans both."""
+    try:
+        raw = yaml.safe_load(text) or []
+    except yaml.YAMLError as exc:
+        raise RouteProfileError(f"{source}: not readable as YAML: {exc}") from None
+    return _parse_profiles(raw, source, beneath)
+
+
+def _parse_profiles(
+    raw: Any, source: str, beneath: Sequence[Dict[str, Any]] = ()
+) -> List[Dict[str, Any]]:
     if not isinstance(raw, list):
         raise RouteProfileError(f"{source}: the top level must be a list of entries")
     entries: List[Dict[str, Any]] = []
@@ -294,19 +389,9 @@ def _load_profiles(text: str, source: str) -> List[Dict[str, Any]]:
                 raise RouteProfileError(f"{where}.{kind}: the claim must say why")
             declared[kind] = {"value": value, "claim": claim.strip()}
         entries.append({"provider": key[0], "model": key[1], "shapes": declared})
-    # Patterns can overlap, so a provider whose entries declare both a thinking
-    # flag and an effort placement may land both on one route: refused whole.
-    for provider in {e["provider"] for e in entries}:
-        mine = [e["shapes"] for e in entries if e["provider"] == provider]
-        thinks = any(s.get("thinking_flag", {}).get("value") is True for s in mine)
-        places = any(s.get("effort", {}).get("value", "none") != "none" for s in mine)
-        if thinks and places:
-            raise RouteProfileError(
-                f"{source}: {provider} declares both the thinking flag and an effort "
-                "placement, which would send two contradicting reasoning fields"
-            )
     # Most specific first, so the first match per kind wins.
     entries.sort(key=lambda e: _specificity(e["model"]), reverse=True)
+    _refuse_contradictions(entries, beneath, source)
     return entries
 
 
@@ -316,23 +401,108 @@ def _shipped_profiles() -> Tuple[Dict[str, Any], ...]:
     return tuple(_load_profiles(path.read_text(encoding="utf-8"), path.name))
 
 
-def route_profile(provider_type: Optional[str], model: Optional[str]) -> Dict[str, Any]:
-    """The effective profile for the route ``<provider_type>/<model>``: every kind,
-    each saying its value and the layer it came from (shipped or default)."""
-    provider = (provider_type or "").strip()
-    name = (model or "").strip().lower()
-    profile: Dict[str, Any] = {
-        kind: {"value": values[0], "layer": "default"}
-        for kind, values in PROFILE_KINDS.items()
-    }
-    taken: Set[str] = set()
-    for entry in _shipped_profiles():
-        if entry["provider"] != provider or not fnmatch.fnmatchcase(
-            name, entry["model"]
+def shipped_profiles() -> Tuple[Dict[str, Any], ...]:
+    return _shipped_profiles()
+
+
+def parse_site_text(text: str) -> List[Dict[str, Any]]:
+    """The site layer's entries from profile text, or RouteProfileError saying why not.
+    The format check runs over the combination with the shipped layer."""
+    return _load_profiles(text, "site layer", _shipped_profiles())
+
+
+def check_site_entries(raw: Any) -> List[Dict[str, Any]]:
+    """The same check for entries already parsed (a set or promote merged into the document)."""
+    return _parse_profiles(raw, "site layer", _shipped_profiles())
+
+
+def site_text(entries: Sequence[Dict[str, Any]]) -> str:
+    """The site layer as profile text, as the editor shows it."""
+    return yaml.safe_dump(list(entries), sort_keys=False) if entries else ""
+
+
+class SiteLayer(NamedTuple):
+    entries: Tuple[Dict[str, Any], ...]
+    # Why the layer could not be used; entries are then empty and routes run on
+    # shipped and default.
+    error: Optional[str]
+    at: float
+
+
+_site: Optional[SiteLayer] = None
+_site_lock = threading.Lock()
+
+
+def drop_site_cache() -> None:
+    """The next read goes to the database (after a write in this process)."""
+    global _site
+    _site = None
+
+
+def site_layer(fresh: bool = False) -> SiteLayer:
+    """The site layer, read through a short cache. A failed read, or a stored
+    document the format now refuses, leaves ``error`` set and no entries."""
+    global _site
+    held = _site
+    if (
+        not fresh
+        and held
+        and time.monotonic() - held.at < (_SITE_RETRY if held.error else _SITE_TTL)
+    ):
+        return held
+    with _site_lock:
+        held = _site
+        if (
+            not fresh
+            and held
+            and time.monotonic() - held.at < (_SITE_RETRY if held.error else _SITE_TTL)
         ):
-            continue
-        for kind, shape in entry["shapes"].items():
-            if kind not in taken:
-                taken.add(kind)
-                profile[kind] = {**shape, "layer": "shipped"}
-    return profile
+            return held
+        try:
+            from core.storage.config_service import ConfigService
+
+            # read_system_config raises on a failed read; "not set" is None.
+            doc = ConfigService().read_system_config(SITE_KEY)
+            raw = (doc or {}).get("entries", [])
+            held = SiteLayer(
+                tuple(_parse_profiles(raw, "site layer", _shipped_profiles())),
+                None,
+                time.monotonic(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("site route profiles unreadable, using shipped: %s", exc)
+            why = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+            held = SiteLayer((), why, time.monotonic())
+        _site = held
+        return held
+
+
+def route_profile(
+    provider_type: Optional[str],
+    model: Optional[str],
+    site: Optional[SiteLayer] = None,
+) -> Dict[str, Any]:
+    """The effective profile for the route ``<provider_type>/<model>``: every kind,
+    each saying its value and the layer it came from (site, shipped or default).
+    ``site`` stands in for the cached site layer."""
+    site = site or site_layer()
+    return _resolve(
+        (provider_type or "").strip(),
+        (model or "").strip().lower(),
+        [(site.entries, "site"), (_shipped_profiles(), "shipped")],
+    )
+
+
+def shipped_profile(
+    provider_type: Optional[str], model: Optional[str]
+) -> Dict[str, Any]:
+    """The route's profile from the shipped layer alone, to show beside a site entry."""
+    return _resolve(
+        (provider_type or "").strip(),
+        (model or "").strip().lower(),
+        [(_shipped_profiles(), "shipped")],
+    )
+
+
+def entry_matches(entry: Dict[str, Any], provider_type: str, model: str) -> bool:
+    return _matches(entry, provider_type.strip(), model.strip().lower())

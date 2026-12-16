@@ -562,6 +562,117 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ai/route-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Route Profiles
+         * @description Each served route's effective profile and learned step-downs, the site layer
+         *     and the entries of it that match no served route.
+         */
+        get: operations["get_api_ai_route-profiles"];
+        /**
+         * Replace Route Profiles
+         * @description Replace the whole site layer from text.
+         */
+        put: operations["put_api_ai_route-profiles"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ai/route-profiles/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Route Profile Entry
+         * @description Declare one kind for one route (or pattern) in the site layer.
+         */
+        put: operations["put_api_ai_route-profiles_entries"];
+        post?: never;
+        /**
+         * Discard Route Profile Entry
+         * @description Discard a site entry, or one kind of it: the shipped entry returns.
+         */
+        delete: operations["delete_api_ai_route-profiles_entries"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ai/route-profiles/learned": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Clear Learned Step Down
+         * @description Delete a learned step-down; a worker re-reads the table within a minute.
+         */
+        delete: operations["delete_api_ai_route-profiles_learned"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ai/route-profiles/learned/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Promote Learned Step Down
+         * @description Write a learned shape into the site layer for that route's exact model,
+         *     then delete the learned row (the next success on the declared rung would).
+         */
+        post: operations["post_api_ai_route-profiles_learned_promote"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ai/route-profiles/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate Route Profiles
+         * @description The profile format's verdict on site-layer text, for the editor to show
+         *     before it saves. Writes nothing.
+         */
+        post: operations["post_api_ai_route-profiles_validate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/analytics": {
         parameters: {
             query?: never;
@@ -18276,6 +18387,32 @@ export interface components {
             /** Moves */
             moves?: components["schemas"]["LayerMove"][];
         };
+        /** LearnedRef */
+        LearnedRef: {
+            /** Kind */
+            kind: string;
+            /** Wire Model */
+            wire_model: string;
+        };
+        /** LearnedStepDown */
+        LearnedStepDown: {
+            /** Active */
+            active: boolean;
+            /** Count */
+            count: number;
+            /** First Seen */
+            first_seen: string;
+            /** Kind */
+            kind: string;
+            /** Last Seen */
+            last_seen: string;
+            /** Shape */
+            shape: string;
+            /** Status */
+            status: number;
+            /** Worker */
+            worker: string;
+        };
         /** LedgerCountOut */
         LedgerCountOut: {
             /** Count */
@@ -19689,6 +19826,18 @@ export interface components {
             /** Started At */
             started_at: string | null;
         };
+        /** ProfileShape */
+        ProfileShape: {
+            /** Claim */
+            claim?: string | null;
+            /** Kind */
+            kind: string;
+            /** Layer */
+            layer: string;
+            shipped?: components["schemas"]["ShippedBeside"] | null;
+            /** Value */
+            value: unknown;
+        };
         /**
          * ProfileUpdateRequest
          * @description Signed-in user's own profile.
@@ -20360,6 +20509,28 @@ export interface components {
             days: number;
             rules?: components["schemas"]["RouteRules"] | null;
         };
+        /** RouteProfilesView */
+        RouteProfilesView: {
+            /** Kinds */
+            kinds: {
+                [key: string]: unknown[];
+            };
+            /** Learned Error */
+            learned_error?: string | null;
+            /** Routes */
+            routes: components["schemas"]["RouteView"][];
+            /** Served Total */
+            served_total: number;
+            /** Site Entries */
+            site_entries: components["schemas"]["SiteEntryView"][];
+            /** Site Error */
+            site_error?: string | null;
+            /**
+             * Site Text
+             * @default
+             */
+            site_text: string;
+        };
         /** RouteRules */
         RouteRules: {
             /** Command */
@@ -20382,6 +20553,23 @@ export interface components {
         RouteSwitch: {
             /** On */
             on: boolean;
+        };
+        /** RouteView */
+        RouteView: {
+            /** Components */
+            components: string[];
+            /** Learned */
+            learned: components["schemas"]["LearnedStepDown"][];
+            /** Model */
+            model: string;
+            /** On Step Down */
+            on_step_down: boolean;
+            /** Profile */
+            profile: components["schemas"]["ProfileShape"][];
+            /** Provider */
+            provider: string;
+            /** Route */
+            route: string;
         };
         /** RunListItem */
         RunListItem: {
@@ -20962,6 +21150,13 @@ export interface components {
             /** Shared */
             shared: number;
         };
+        /** ShippedBeside */
+        ShippedBeside: {
+            /** Claim */
+            claim?: string | null;
+            /** Value */
+            value: unknown;
+        };
         /** SideBySideResponse */
         SideBySideResponse: {
             /** Pairs */
@@ -21173,6 +21368,30 @@ export interface components {
             why?: string | null;
             /** Zone */
             zone?: string | null;
+        };
+        /** SiteEntrySet */
+        SiteEntrySet: {
+            /** Claim */
+            claim?: string | null;
+            /** Kind */
+            kind: string;
+            /** Model */
+            model: string;
+            /** Provider */
+            provider: string;
+            /** Value */
+            value: unknown;
+        };
+        /** SiteEntryView */
+        SiteEntryView: {
+            /** Model */
+            model: string;
+            /** Provider */
+            provider: string;
+            /** Shapes */
+            shapes: components["schemas"]["ProfileShape"][];
+            /** Unmatched */
+            unmatched: boolean;
         };
         /** SiteFile */
         SiteFile: {
@@ -21387,6 +21606,18 @@ export interface components {
             line: number;
             /** Name */
             name: string;
+        };
+        /** SiteText */
+        SiteText: {
+            /** Text */
+            text: string;
+        };
+        /** SiteValidation */
+        SiteValidation: {
+            /** Error */
+            error?: string | null;
+            /** Ok */
+            ok: boolean;
         };
         /** SiteZone */
         SiteZone: {
@@ -24622,6 +24853,249 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModelInfoResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_ai_route-profiles": {
+        parameters: {
+            query?: {
+                /** @description Every served route, not only those in use or with an entry */
+                all?: boolean;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RouteProfilesView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_ai_route-profiles": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SiteText"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteValidation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_ai_route-profiles_entries": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SiteEntrySet"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteValidation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "delete_api_ai_route-profiles_entries": {
+        parameters: {
+            query: {
+                provider: string;
+                model: string;
+                kind?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteValidation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "delete_api_ai_route-profiles_learned": {
+        parameters: {
+            query: {
+                wire_model: string;
+                kind: string;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteValidation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_ai_route-profiles_learned_promote": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LearnedRef"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteValidation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_ai_route-profiles_validate": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SiteText"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteValidation"];
                 };
             };
             /** @description Validation Error */
