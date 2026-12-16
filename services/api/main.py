@@ -678,7 +678,9 @@ async def _startup(app: FastAPI):
         # The upgrade one-shot is what creates the schema. This only checks
         # that alembic_version is this image's head, so a process started
         # without that one-shot does not serve a database it cannot use.
-        if not is_demo_mode():
+        # Only an explicitly configured demo can run without the metadata DB.
+        # Check the schema before consulting the persisted toggle.
+        if get_settings().demo_mode is not True:
             try:
                 from core.storage.connection import init_database
 

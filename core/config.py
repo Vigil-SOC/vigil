@@ -522,7 +522,9 @@ def is_demo_mode() -> bool:
     enabled = get_settings().demo_mode
     if enabled is not None:
         return enabled
-    return get_general_config("demo_mode", False)
+    from core.storage.demo_mode import read_demo_mode
+
+    return read_demo_mode()
 
 
 def _load_json_config(path: Path) -> dict:
@@ -617,8 +619,3 @@ def get_integration_config(integration_id: str) -> dict[str, Any]:
 
 def is_integration_enabled(integration_id: str) -> bool:
     return integration_id in load_integrations_config()["enabled_integrations"]
-
-
-def get_general_config(key: str, default: Any = None) -> Any:
-    data = _load_json_config(vigil_path("general_config.json"))
-    return data.get(key, default)

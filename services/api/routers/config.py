@@ -124,6 +124,7 @@ from core.sources import (
     sources_view,
 )
 from core.storage.config_service import get_config_service, write_config_audit
+from core.storage.demo_mode import write_demo_mode
 from core.storage.models import (
     AIModelConfig,
     HistoryImport,
@@ -288,7 +289,9 @@ def get_demo_mode():
         }
     except Exception as e:
         logger.error(f"Error getting demo mode: {e}")
-        return {"enabled": False, "error": INTERNAL_ERROR_DETAIL}
+        raise HTTPException(
+            status_code=503, detail="Could not read the demo mode setting"
+        ) from e
 
 
 @router.post("/demo-mode", dependencies=_PLATFORM_WRITE)
@@ -299,35 +302,19 @@ def set_demo_mode(
     """
     Set demo mode configuration.
 
-    Updates the config file and takes effect at once. DEMO_MODE in the environment
+    Saves to Postgres and takes effect at once. DEMO_MODE in the environment
     takes precedence; the response reports the effective mode.
-
-    Args:
-        config: Demo mode configuration
-
-    Returns:
-        Success status
     """
-    source_file = vigil_path("general_config.json")
-    config_file = vigil_path("general_config.json", write=True)
+    try:
+        write_demo_mode(config.enabled, _for_user(current_user))
+    except Exception as e:
+        logger.error("Error saving demo mode: %s", e)
+        raise HTTPException(
+            status_code=503, detail="Could not save the demo mode setting"
+        ) from e
 
-    # Load existing config
-    existing = {}
-    if source_file.exists():
-        with open(source_file, "r") as f:
-            existing = json.load(f)
-
-    old = {"demo_mode": existing.get("demo_mode")}
-    existing["demo_mode"] = config.enabled
-    with _audited(
-        current_user, "general", "demo_mode", old, {"demo_mode": config.enabled}
-    ):
-        with open(config_file, "w") as f:
-            json.dump(existing, f, indent=2)
-
-    # Takes effect at once; DEMO_MODE in the environment still wins, so report the
-    # effective mode rather than the one asked for.
-    enabled = is_demo_mode()
+    override = get_settings().demo_mode
+    enabled = config.enabled if override is None else override
     return {
         "success": True,
         "enabled": enabled,
