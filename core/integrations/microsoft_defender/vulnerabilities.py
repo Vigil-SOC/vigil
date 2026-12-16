@@ -1,6 +1,7 @@
 """Defender Vulnerability Management's records, read for the KEV refresh (#5918).
 
-One plain function, ``read``: one advanced-hunting query over
+One plain function, ``read``: one advanced-hunting query (Microsoft Graph
+``runHuntingQuery``, ThreatHunting.Read.All) over
 ``DeviceTvmSoftwareVulnerabilities`` with ``CveId in (<copy>)``, summarised one
 row per device; above 100,000 onboarded devices, one per partition on a hash of
 ``DeviceId``. Never the full export. Hosts covered are the onboarded devices;
@@ -14,7 +15,7 @@ from __future__ import annotations
 import json
 import math
 import time
-from typing import Any, Optional
+from typing import Optional
 
 from core.integrations._base.config import missing, resolve
 from core.integrations.kev_rows import (
@@ -23,7 +24,6 @@ from core.integrations.kev_rows import (
     NotRead,
     Rows,
     fold,
-    refused,
 )
 from core.integrations.microsoft_defender.descriptor import MICROSOFT_DEFENDER
 from core.integrations.microsoft_defender.ingestion import (
@@ -58,7 +58,11 @@ class _Stop(Exception):
 
 def _failure(exc: MachineReadError) -> str:
     if exc.status_code in (401, 403):
-        return refused(VENDOR, exc.status_code)
+        # Defender's own text: kev_rows.refused stays CrowdStrike's wording.
+        return (
+            f"{VENDOR} refused the vulnerability read ({exc.status_code}): the "
+            "ThreatHunting.Read.All permission or the module licence may be missing"
+        )
     return {
         "no_credential": "Microsoft Defender's app credential isn't saved",
         "timeout": "Microsoft Defender didn't answer in time",
@@ -68,13 +72,14 @@ def _failure(exc: MachineReadError) -> str:
 
 
 def _query(defender: MicrosoftDefenderIngestion, kql: str, deadline: float) -> list:
-    """One query, waiting out a stated 429 while the budget allows. Its own loop."""
+    """One query's rows, keys case-folded (Graph writes column names both ways),
+    waiting out a stated 429 while the budget allows. Its own loop."""
     while True:
         left = deadline - time.monotonic()
         if left <= 0:
             raise _Stop("the read ran past its 10-minute budget")
         try:
-            return defender.advanced_query(kql, min(_CALL_S, left))
+            found = defender.hunting_query(kql, min(_CALL_S, left))
         except MachineReadError as exc:
             if exc.status_code != 429:
                 raise _Stop(_failure(exc)) from None
@@ -82,12 +87,16 @@ def _query(defender: MicrosoftDefenderIngestion, kql: str, deadline: float) -> l
             if wait is None or time.monotonic() + wait >= deadline:
                 raise _Stop("rate limited by Microsoft Defender") from None
             time.sleep(wait)
+            continue
+        if not all(isinstance(row, dict) for row in found):
+            raise _Stop("Microsoft Defender's answer wasn't readable")
+        return [{str(k).casefold(): v for k, v in row.items()} for row in found]
 
 
 def _token(defender: MicrosoftDefenderIngestion, timeout: float) -> None:
-    """The token first: a refused app credential is not a refused vulnerability read."""
+    """The Graph token first: a refused app credential is not a refused vulnerability read."""
     try:
-        defender._machines_token(timeout)
+        defender.graph_token(timeout)
     except MachineReadError as exc:
         if exc.kind == "http":
             raise _Stop(
@@ -110,8 +119,8 @@ def _vulns(cves: list[str], parts: int, part: int) -> str:
     )
 
 
-def _count(row: Any, key: str) -> int:
-    value = row.get(key) if isinstance(row, dict) else None
+def _count(row: dict, key: str) -> int:
+    value = row.get(key)
     if isinstance(value, bool) or not isinstance(value, int):
         raise _Stop("Microsoft Defender's device count wasn't readable")
     return value
@@ -129,23 +138,26 @@ def read(cves: list[str]) -> Rows | NotRead:
         counted = _query(defender, _COUNT, deadline)
         if len(counted) != 1:
             raise _Stop("Microsoft Defender's device count wasn't readable")
-        onboarded = _count(counted[0], "Onboarded")
-        other = _count(counted[0], "Other")
+        onboarded = _count(counted[0], "onboarded")
+        other = _count(counted[0], "other")
         parts = 1 if onboarded <= ROW_CAP else math.ceil(onboarded / PARTITION)
         for part in range(parts if cves else 0):
             found = _query(defender, _vulns(cves, parts, part), deadline)
             if len(found) >= ROW_CAP:
                 raise _Stop("read stopped partway: a result reached 100,000 rows")
             for row in found:
-                if not isinstance(row, dict):
-                    continue
-                name = str(row.get("DeviceName") or "")
-                listed = row.get("Cves")
+                # Columns not as asked: unreadable, never a read with no hosts.
+                if not {"devicename", "deviceid", "cves"} <= row.keys():
+                    raise _Stop("Microsoft Defender's answer wasn't readable")
+                listed = row["cves"]
                 if isinstance(listed, str):  # a dynamic column may arrive as JSON text
                     listed = json.loads(listed)
-                if not name.strip() or not isinstance(listed, list):
+                if not isinstance(listed, list):
+                    raise _Stop("Microsoft Defender's answer wasn't readable")
+                name = str(row["devicename"] or "")
+                if not name.strip():
                     continue
-                device = row.get("DeviceId")
+                device = row["deviceid"]
                 for cve in listed:
                     rows.add(
                         (

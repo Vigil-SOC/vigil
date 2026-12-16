@@ -39,6 +39,8 @@ _FOLLOW_REDIRECTS = True
 # Graph alerts_v2: v1.0, the Graph scope, and its maximum page size.
 _GRAPH = "https://graph.microsoft.com/"
 _ALERTS_URL = _GRAPH + "v1.0/security/alerts_v2"
+# Advanced hunting (#5918): Graph's runHuntingQuery. Public cloud only.
+_HUNTING_URL = _GRAPH + "v1.0/security/runHuntingQuery"
 _GRAPH_SCOPE = _GRAPH + ".default"
 _ALERTS_PAGE = 2000
 # Sentinel alerts in alerts_v2 belong to the azure_sentinel integration.
@@ -48,8 +50,6 @@ _SENTINEL_SOURCE = "microsoftsentinel"
 MACHINE_PAGE = 10000
 _MACHINES_URL = "https://api.securitycenter.microsoft.com/api/machines"
 _MACHINES_SCOPE = "https://api.securitycenter.microsoft.com/.default"
-# Advanced hunting, under the same audience (#5918). Public cloud only.
-_ADVANCED_URL = "https://api.securitycenter.microsoft.com/api/advancedqueries/run"
 
 
 class MachineReadError(Exception):
@@ -209,13 +209,9 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
             # A failed token exchange is an outage, not missing configuration.
             raise
 
-    def _machines_token(self, timeout: float) -> str:
-        """A Defender for Endpoint API token: alerts use Graph, machines do not.
-
-        Logs nothing from the body. Raises ``MachineReadError``.
-        """
-        if self.machines_token:
-            return self.machines_token
+    def _exchange(self, scope: str, timeout: float) -> str:
+        """One app-credential token for ``scope``. Logs nothing from the body.
+        Raises ``MachineReadError``."""
         tenant_id = self.config.get("tenant_id")
         client_id = self.config.get("client_id")
         client_secret = self.config.get("client_secret")
@@ -227,7 +223,7 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
                 data={
                     "client_id": client_id,
                     "client_secret": client_secret,
-                    "scope": _MACHINES_SCOPE,
+                    "scope": scope,
                     "grant_type": "client_credentials",
                 },
                 timeout=timeout,
@@ -241,21 +237,32 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
             raise MachineReadError("http", response.status_code)
         try:
             token = response.json().get("access_token")
-        except ValueError as exc:
+        except (ValueError, AttributeError) as exc:
             raise MachineReadError("parse") from exc
         if not token:
             raise MachineReadError("parse")
-        self.machines_token = token
         return token
 
-    def advanced_query(self, query: str, timeout: float) -> List[Any]:
-        """The ``Results`` rows of one advanced-hunting query (#5918). Needs
-        AdvancedQuery.Read.All. Logs nothing from the body. Raises
-        ``MachineReadError``."""
-        token = self._machines_token(timeout)
+    def _machines_token(self, timeout: float) -> str:
+        """A Defender for Endpoint API token: alerts use Graph, machines do not."""
+        if not self.machines_token:
+            self.machines_token = self._exchange(_MACHINES_SCOPE, timeout)
+        return self.machines_token
+
+    def graph_token(self, timeout: float) -> str:
+        """A Graph token, kept in ``access_token``. Raises ``MachineReadError``."""
+        if not self.access_token:
+            self.access_token = self._exchange(_GRAPH_SCOPE, timeout)
+        return self.access_token
+
+    def hunting_query(self, query: str, timeout: float) -> List[Any]:
+        """The ``results`` rows of one Graph advanced-hunting query (#5918),
+        column names as Graph sent them. Needs ThreatHunting.Read.All. Logs
+        nothing from the body. Raises ``MachineReadError``."""
+        token = self.graph_token(timeout)
         try:
             response = httpx.post(
-                _ADVANCED_URL,
+                _HUNTING_URL,
                 headers={"Authorization": f"Bearer {token}"},
                 json={"Query": query},
                 timeout=timeout,
@@ -273,7 +280,7 @@ class MicrosoftDefenderIngestion(SIEMIngestionService):
             body = response.json()
         except ValueError as exc:
             raise MachineReadError("parse") from exc
-        rows = body.get("Results") if isinstance(body, dict) else None
+        rows = body.get("results") if isinstance(body, dict) else None
         if not isinstance(rows, list):
             raise MachineReadError("parse")
         return rows

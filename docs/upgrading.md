@@ -576,6 +576,14 @@ From this release the Microsoft Defender integration reads alerts from Microsoft
 - **More alerts arrive.** `alerts_v2` carries the whole Defender XDR stream: Defender for Identity, for Office 365 and for Cloud Apps, Entra ID Protection and the rest, not only Defender for Endpoint. Sentinel alerts are left out; the Sentinel integration owns them.
 - **Nothing else changes.** Alert ids keep the same form, so stored findings, portal links and dedup are unaffected. Graph's classification values (`truePositive`, `falsePositive`, `informationalExpectedActivity`) fold to the same labels as before. No migration.
 
+## Defender's vulnerability read runs through Microsoft Graph
+
+Microsoft is retiring the Defender for Endpoint advanced-hunting API; it stops returning data on February 1, 2027. From this release the Known-exploited vulnerabilities module's Defender read, and its line under Settings › Integrations › Test, run the same queries through Microsoft Graph `POST /v1.0/security/runHuntingQuery` with the app credential already saved (#6439).
+
+- **Grant the new permission before upgrading.** On the app registration, add the Microsoft Graph application permission `ThreatHunting.Read.All` and grant admin consent. Without it the Defender part of the read says "not checked": "Microsoft Defender refused the vulnerability read (403): the ThreatHunting.Read.All permission or the module licence may be missing". The last complete read is kept and served while it is under 7 days old. Test reports the same line and still never fails on it.
+- **`AdvancedQuery.Read.All` is no longer used** and can be removed. Machine reads, isolate and release stay on the Defender for Endpoint API and keep their permissions.
+- **Nothing else changes.** Rows, host counts, the 100,000-row stop and rate-limit waits are as before. Public cloud only.
+
 ## Alert collection is on, and it is the only way Vigil polls a source
 
 From this release the federation runner is the only thing that polls a source (#5638). The daemon's own per-source loops for Splunk, CrowdStrike, Azure Sentinel, AWS Security Hub, Microsoft Defender, Elastic and OpenSearch are gone, and **Alert collection** is on by default. Revision `0147_federation_default_on` turns it on for an existing install and enables the row of every source whose integration is switched on, creating a missing row. A row that was already on keeps its settings; it keeps its cursor only when Alert collection was already on, and takes the catch-up cursor below when it was off, since the daemon's own loop was the one polling that source.
