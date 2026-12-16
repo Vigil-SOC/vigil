@@ -61,6 +61,8 @@ export interface BifrostKey {
   description?: string
   use_for_batch_api?: boolean
   ollama_key_config?: { url: BifrostSecret | string }
+  bedrock_key_config?: BedrockKeyConfig<BifrostSecret | string>
+  aliases?: Record<string, string | BedrockAlias<BifrostSecret | string>>
   /** Every field here reads back masked and wrapped, project_id and region
       included — they are not secrets, but Bifrost stores them in the same
       secret shape and masks them the same way. Unwrap with `secretText`. */
@@ -112,11 +114,25 @@ export interface CustomProviderWrite {
   custom_provider_config: { base_provider_type: 'openai'; is_key_less: boolean }
 }
 
+interface BedrockKeyConfig<T> {
+  region?: T
+  access_key?: T
+  secret_key?: T
+  session_token?: T
+}
+
+export interface BedrockAlias<T = string> {
+  model_id: string
+  model_name?: string
+  inference_profile_arn?: T
+}
+
 export interface BifrostKeyWrite {
   name: string
   weight: number
   enabled: boolean
   models: string[]
+  blacklisted_models?: string[]
   /** Omit to keep the stored credential — the passthrough fills it in. */
   value?: string
   use_for_batch_api?: boolean
@@ -125,6 +141,8 @@ export interface BifrostKeyWrite {
   /** Ollama only — its credential is an endpoint, not a secret. Omit to keep
       the stored URL. */
   ollama_key_config?: { url: string }
+  bedrock_key_config?: BedrockKeyConfig<string>
+  aliases?: BifrostKey['aliases']
 }
 
 interface BifrostModelRates {

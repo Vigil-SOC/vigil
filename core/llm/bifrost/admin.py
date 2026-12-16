@@ -734,7 +734,7 @@ async def _do_sync_all_provider_models() -> Dict[str, Any]:
         db_manager.initialize()
 
     # A key configured in Bifrost alone has no row for the loop below to find.
-    from core.llm.bifrost.mirror import reconcile_all
+    from core.llm.bifrost.mirror import bedrock_alias_ids, reconcile_all
 
     await reconcile_all()
 
@@ -814,6 +814,15 @@ async def _do_sync_all_provider_models() -> Dict[str, Any]:
         if provider_type == "openai" and len(owned) < len(provider_rows):
             gateway_host = await bifrost_custom_openai_host()
 
+        profile_aliases: List[str] = []
+        if provider_type == "bedrock" and len(owned) < len(provider_rows):
+            try:
+                profile_aliases = await bedrock_alias_ids()
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.warning(
+                    "Could not read Bedrock inference profile aliases: %s", exc
+                )
+
         for row_dict in provider_rows:
             row_ids: List[str] = []
             row_seen: set = set()
@@ -827,7 +836,16 @@ async def _do_sync_all_provider_models() -> Dict[str, Any]:
             )
 
             try:
-                if via_gateway:
+                if profile_aliases and _is_mirror_row(row_dict):
+                    # The aliases are configured AWS routes, not a stand-in
+                    # from the generic catalog. Keep any matching pricing.
+                    sheet = {m.id: m for m in datasheets.get(provider_type) or []}
+                    meta = [
+                        sheet.get(alias)
+                        or discovery.ModelMeta(id=alias, display_name=alias)
+                        for alias in profile_aliases
+                    ]
+                elif via_gateway:
                     meta = await list_gateway_models(provider_type)
                 else:
                     meta = await _fetch_meta_for_row(row_dict, discovery, row_key)

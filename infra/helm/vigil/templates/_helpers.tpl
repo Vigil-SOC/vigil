@@ -229,6 +229,18 @@ Service account name.
 {{- end -}}
 {{- end -}}
 
+{{- define "vigil.bifrost.serviceAccountName" -}}
+{{- if .Values.bifrost.serviceAccount.create -}}
+{{- $name := default (include "vigil.bifrost.fullname" .) .Values.bifrost.serviceAccount.name -}}
+{{- if eq $name (include "vigil.serviceAccountName" .) -}}
+{{- fail "bifrost.serviceAccount.create requires a name different from the shared Vigil service account" -}}
+{{- end -}}
+{{- $name -}}
+{{- else -}}
+{{- default (include "vigil.serviceAccountName" .) .Values.bifrost.serviceAccount.name -}}
+{{- end -}}
+{{- end -}}
+
 {{/*
 Resolve an image reference. Every image the chart renders goes through here, so
 global.imageRegistry moves all of them.

@@ -231,6 +231,36 @@ async def _routable_keys(provider: str) -> List[Dict[str, Any]]:
     return [k for k in keys if key_is_routable(k, provider)]
 
 
+def _bedrock_alias_ids(keys: List[Dict[str, Any]]) -> List[str]:
+    """Offer configured profile aliases instead of guessing from foundation IDs.
+
+    The console writes literal allow-list entries (or "*"). The assignment
+    picker uses the alias name, not the profile resource ID sent to AWS.
+    """
+    from core.llm.providers.registry import is_chat_model
+
+    ids: Dict[str, None] = {}
+    for key in keys:
+        if not key_is_routable(key, "bedrock"):
+            continue
+        allowed = {m.lower() for m in key.get("models") or []}
+        denied = {m.lower() for m in key.get("blacklisted_models") or []}
+        for alias in key.get("aliases") or {}:
+            name = alias.lower()
+            if (
+                ("*" in allowed or name in allowed)
+                and "*" not in denied
+                and name not in denied
+                and is_chat_model("bedrock", alias)
+            ):
+                ids[alias] = None
+    return list(ids)
+
+
+async def bedrock_alias_ids() -> List[str]:
+    return _bedrock_alias_ids(await _routable_keys("bedrock"))
+
+
 async def _provider_routable(provider_doc: Dict[str, Any]) -> bool:
     return is_key_less(provider_doc) or bool(await _routable_keys(provider_doc["name"]))
 
@@ -244,7 +274,10 @@ async def _apply(provider: str, *, routable: bool) -> None:
         self_hosted_chat_models,
     )
 
-    served = await self_hosted_chat_models(provider)
+    if provider == "bedrock":
+        served = await bedrock_alias_ids() or None
+    else:
+        served = await self_hosted_chat_models(provider)
     default_model = await default_model_for_provider_type(provider, served)
     if not default_model:
         logger.warning(
@@ -252,8 +285,8 @@ async def _apply(provider: str, *, routable: bool) -> None:
             provider,
         )
         return
-    # Only a self-hosted server's set changes under the operator's hands, so
-    # only its stored default can go stale and need re-healing.
+    # The operator can remove profiles or self-hosted models. Don't floor to
+    # a route that is no longer advertised.
     servable = set(served) if served else None
     await asyncio.to_thread(_upsert_row, provider, default_model, servable)
 

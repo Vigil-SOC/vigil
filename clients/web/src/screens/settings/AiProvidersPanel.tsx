@@ -39,6 +39,7 @@ import {
   type KeyVerdict,
   type BifrostKey,
   type BifrostKeyWrite,
+  type BedrockAlias,
 } from '../../services/bifrostApi'
 import { aiConfigApi } from '../../services/api'
 import type { SectionProps } from './types'
@@ -767,6 +768,23 @@ function ProviderDialog({
 }
 
 /* ---------------- Key editor ---------------- */
+// Bifrost wants an application profile's resource ID and ARN prefix separately.
+function bedrockAliases(text: string): Record<string, BedrockAlias> {
+  const entries = new Map<string, BedrockAlias>()
+  for (const line of text.split('\n').map((l) => l.trim()).filter(Boolean)) {
+    const [name, target, ...rest] = line.split('=').map((part) => part.trim())
+    const arn = target?.match(/^(arn:aws[^:]*:bedrock:[^:]+:\d+:(?:application-)?inference-profile)\/([\w.:-]+)$/)
+    if (!name || !target || rest.length || /\s|\//.test(name) || entries.has(name) ||
+        (!arn && !/^(us-gov|us|eu|apac|au|jp|in|global)\.[\w.:-]+$/.test(target))) {
+      throw new Error(`Invalid inference profile mapping: ${line}. Use one model ID = profile ID or ARN per line.`)
+    }
+    entries.set(name, arn
+      ? { model_id: arn[2], model_name: name, inference_profile_arn: arn[1] }
+      : { model_id: target, model_name: name })
+  }
+  return Object.fromEntries(entries)
+}
+
 export function KeyDialog({
   provider,
   existing,
@@ -781,6 +799,13 @@ export function KeyDialog({
   // Vertex takes either a bare API key or a service-account JSON, both scoped
   // by project/region — so it gets a mode switch and its own fields.
   const isVertex = provider === 'vertex'
+  const isBedrock = provider === 'bedrock'
+  const bedrock = existing?.bedrock_key_config
+  // Don't turn a key with a custom endpoint, STS or batch configuration into
+  // a default-chain key by dropping fields this dialog doesn't manage.
+  const advancedBedrock = isBedrock && Object.entries(bedrock || {}).some(
+    ([field, value]) => !['region', 'access_key', 'secret_key', 'session_token'].includes(field) && value != null,
+  )
   const isOllama = provider === 'ollama'
   const storedUrl = secretText(existing?.ollama_key_config?.url)
   const storedToken = secretText(existing?.value)
@@ -813,6 +838,21 @@ export function KeyDialog({
   const loopback = urlIsLoopback(url)
   const [projectId, setProjectId] = useState(isMasked(storedProject) ? '' : storedProject)
   const [region, setRegion] = useState(isMasked(storedRegion) ? '' : storedRegion)
+  const storedAwsRegion = secretEnvRef(bedrock?.region) || secretText(bedrock?.region)
+  const [awsRegion, setAwsRegion] = useState(isMasked(storedAwsRegion) ? '' : storedAwsRegion)
+  const [awsAuth, setAwsAuth] = useState<'workload' | 'access_keys' | 'api_key'>(
+    storedToken || secretEnvRef(existing?.value) ? 'api_key'
+      : secretText(bedrock?.access_key) || secretEnvRef(bedrock?.access_key) ||
+        secretText(bedrock?.secret_key) || secretEnvRef(bedrock?.secret_key) ? 'access_keys' : 'workload',
+  )
+  const [accessKey, setAccessKey] = useState('')
+  const [sessionToken, setSessionToken] = useState('')
+  const initialProfiles = Object.entries(existing?.aliases || {}).map(([name, alias]) => {
+    if (typeof alias === 'string') return `${name} = ${alias}`
+    const prefix = secretText(alias.inference_profile_arn)
+    return `${name} = ${prefix ? `${prefix}/` : ''}${alias.model_id}`
+  }).join('\n')
+  const [profiles, setProfiles] = useState(initialProfiles)
   const [weight, setWeight] = useState(existing?.weight ?? 1)
   const [enabled, setEnabled] = useState(existing?.enabled ?? true)
   const [allowAll, setAllowAll] = useState(existing ? existing.models?.includes('*') !== false : true)
@@ -828,9 +868,21 @@ export function KeyDialog({
         name: name.trim(),
         weight: Number(weight) || 1,
         enabled,
-        models: allowAll ? ['*'] : chosen,
+        models: allowAll ? ['*'] : chosen.map((id) => id.trim()).filter(Boolean),
       }
-      if (isOllama) {
+      if (isBedrock) {
+        base.bedrock_key_config = { region: awsRegion.trim() }
+        if (awsAuth === 'access_keys') {
+          base.bedrock_key_config.access_key = accessKey.trim()
+          base.bedrock_key_config.secret_key = secret.trim()
+          if (sessionToken.trim()) base.bedrock_key_config.session_token = sessionToken.trim()
+        } else if (awsAuth === 'api_key') {
+          base.value = secret.trim()
+        }
+        base.aliases = profiles === initialProfiles && existing?.aliases
+          ? existing.aliases : bedrockAliases(profiles)
+        base.blacklisted_models = existing?.blacklisted_models
+      } else if (isOllama) {
         // Always sent, even empty: Bifrost blanks an endpoint the write omits.
         base.ollama_key_config = { url: url.trim() || storedUrlEnv }
         // An empty `value` is no credential; an omitted one keeps the stored token.
@@ -861,7 +913,12 @@ export function KeyDialog({
   }
 
   // A create needs a credential; a vertex create also needs project + region.
-  const missingCredential = !existing && !(isOllama ? url.trim() : secret.trim())
+  const missingCredential = !isBedrock && !existing && !(isOllama ? url.trim() : secret.trim())
+  const missingBedrockConfig = isBedrock && (
+    advancedBedrock || !awsRegion.trim() ||
+    (awsAuth !== 'workload' && !secret.trim()) ||
+    (awsAuth === 'access_keys' && !accessKey.trim())
+  )
   const missingOllamaToken =
     isOllama && ollamaAuth === 'api_key' && !existing && !secret.trim()
   const missingVertexScope =
@@ -874,7 +931,58 @@ export function KeyDialog({
         <Field label="Key name" hint="Must be unique across the gateway.">
           <TextInput value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
-        {isOllama ? (
+        {isBedrock ? (
+          <>
+            {advancedBedrock && (
+              <div className="settings-banner err">
+                This key has advanced AWS settings. Edit it directly in Bifrost to preserve them.
+              </div>
+            )}
+            <Field label="Authentication" hint="Workload IAM uses the gateway’s AWS credential chain (for example, IRSA or EKS Pod Identity). No access keys are sent or stored in this mode.">
+              <div className="inline-flex flex-wrap gap-1.5">
+                {([
+                  ['workload', 'Workload IAM role'],
+                  ['access_keys', 'Access keys'],
+                  ['api_key', 'Bedrock API key'],
+                ] as const).map(([mode, label]) => (
+                  <button key={mode} type="button" className={`btn ${awsAuth === mode ? 'primary' : 'ghost'}`}
+                    onClick={() => {
+                      setAwsAuth(mode)
+                      setAccessKey('')
+                      setSecret('')
+                      setSessionToken('')
+                    }}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </Field>
+            <Field label="AWS region">
+              <TextInput value={awsRegion} onChange={(e) => setAwsRegion(e.target.value)} placeholder="us-east-1" />
+            </Field>
+            {awsAuth === 'access_keys' && (
+              <Field label="AWS access key ID">
+                <PasswordInput value={accessKey} onChange={(e) => setAccessKey(e.target.value)} autoComplete="new-password" />
+              </Field>
+            )}
+            {awsAuth !== 'workload' && (
+              <Field label={awsAuth === 'access_keys' ? 'AWS secret access key' : 'Bedrock API key'}
+                hint="Re-enter the credential when saving. Stored credentials are not reused for a new destination.">
+                <PasswordInput value={secret} onChange={(e) => setSecret(e.target.value)} autoComplete="new-password" />
+              </Field>
+            )}
+            {awsAuth === 'access_keys' && (
+              <Field label="AWS session token (optional)" hint="Required with temporary access keys.">
+                <PasswordInput value={sessionToken} onChange={(e) => setSessionToken(e.target.value)} autoComplete="new-password" />
+              </Field>
+            )}
+            <Field label="Inference profile mappings" hint="One foundation model ID = inference profile ID or ARN per line. Use a profile for models that do not support on-demand invocation by foundation model ID. The assignment picker shows these mapped model IDs.">
+              <textarea className="field-input font-mono text-xs" rows={3} value={profiles}
+                placeholder="anthropic.claude-sonnet-4-5-20250929-v1:0 = us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+                spellCheck={false} onChange={(e) => setProfiles(e.target.value)} />
+            </Field>
+          </>
+        ) : isOllama ? (
           <>
             <Field
               label="Authentication"
@@ -1072,14 +1180,18 @@ export function KeyDialog({
         >
           <Toggle checked={allowAll} onChange={setAllowAll} label="Allow all models" />
         </Field>
-        {!allowAll && <ModelAllowList provider={provider} chosen={chosen} onChange={setChosen} />}
+        {!allowAll && (isBedrock ? (
+          <Field label="Allowed model IDs" hint="Use the name on the left side of each mapping, or a model ID that Bedrock can invoke directly. Separate IDs with commas.">
+            <TextInput value={chosen.join(',')} onChange={(e) => setChosen(e.target.value.split(','))} />
+          </Field>
+        ) : <ModelAllowList provider={provider} chosen={chosen} onChange={setChosen} />)}
       </div>
       <div className="flex justify-end gap-2.5 mt-5">
         <button className="btn ghost" onClick={onClose} disabled={saving}>Cancel</button>
         <button
           className="btn primary"
           disabled={
-            saving || !name.trim() || missingCredential || missingVertexScope || missingOllamaToken
+            saving || !name.trim() || missingCredential || missingVertexScope || missingOllamaToken || missingBedrockConfig
           }
           onClick={submit}
         >
