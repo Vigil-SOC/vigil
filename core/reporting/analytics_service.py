@@ -560,15 +560,15 @@ def technique_rows(rows: Iterable[Tuple[str, int]]) -> List[Dict[str, Any]]:
 
 
 def _cache_hit_rate(input_tokens: int, cache_read_tokens: int) -> float:
-    """Fraction of prompt-side tokens served from Anthropic's cache.
+    """Fraction of the prompt served from the provider's cache.
 
-    Denominator is `input_tokens + cache_read_tokens` — Anthropic reports
-    uncached input and cached reads as disjoint counters.
+    Both writers store `input_tokens` as the whole prompt, cached share included
+    (services/agent/core/wire.ts `tokensOf`, core/llm/router/router.py), so the
+    denominator is `input_tokens` alone.
     """
-    denom = input_tokens + cache_read_tokens
-    if denom <= 0:
+    if input_tokens <= 0:
         return 0.0
-    return round(cache_read_tokens / denom, 4)
+    return round(cache_read_tokens / input_tokens, 4)
 
 
 # Every model call Vigil makes, one row each, from its two records (#5905): spend
