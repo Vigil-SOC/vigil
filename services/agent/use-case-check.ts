@@ -12,11 +12,11 @@ import type { CallPayload, ConclusionPayload, ContentPayload, FramePayload, Prop
 import { DISPOSITIONS, HYPOTHESIS_STATUSES } from "./contracts/events.js";
 import type { ToolResult } from "./contracts/tool.js";
 import type { RunJob } from "./contracts/job.js";
-import { AGENT_ROLE } from "./core/agent.js";
-import { BRIEF_BOUND, briefOf, ownerOf, sourceLabel, SOURCES_SHOWN } from "./core/brief.js";
+import { AGENT_ROLE, CONCLUDE_TOOL, callsIn, guardsOf } from "./core/agent.js";
+import { BLOCKERS_HEADING, BRIEF_BOUND, briefOf, ownerOf, sourceLabel, SOURCES_SHOWN } from "./core/brief.js";
 import { checkCase, containsAll, responseFor, resultOf, type EvalCase } from "./core/estate.js";
 import { isReference } from "./core/playbooks.js";
-import { BOARD_HYPOTHESES, SKILL_TOOL } from "./core/record.js";
+import { BOARD_HYPOTHESES, claimCount, classOf, RECORD_TOOLS, SKILL_TOOL } from "./core/record.js";
 import { DEFAULT_BUDGETS, EFFORTS, parseProfile, SpecError, type Effort, type Profile, type RunSpec, type ToolSpec } from "./core/spec.js";
 import type { PhasePayload } from "./plugins/compose/vocabulary.js";
 import { fold, type HuntEvent, type Projection } from "./plugins/hunt/ledger.js";
@@ -125,6 +125,10 @@ export function harnessChecks(events: readonly { kind: string; payload: unknown 
   const unstated: string[] = [];
   const unbounded: string[] = [];
   const unrecorded: string[] = [];
+  // Frames that state what blocks a conclude where none can be called, and tool turns that leave it out while a guard is unmet.
+  const mistold: string[] = [];
+  const untold: string[] = [];
+  let unmetSeen = 0;
   let seen = 0;
   const refused: string[] = [];
   // What the run could not bind, by capability: a kernel run's unbound events, a hunt's gap evidence.
@@ -163,9 +167,13 @@ export function harnessChecks(events: readonly { kind: string; payload: unknown 
     }
     if (event.kind !== "frame") continue;
     const frame = event.payload as FramePayload;
-    if (frame.role !== AGENT_ROLE || frame.emit !== null || frame.tools.length === 0 || frame.tail === null) continue;
+    if (frame.role !== AGENT_ROLE || frame.tail === null) continue;
     const tail = text.get(frame.tail) ?? "";
     const where = `call ${frame.call}`;
+    // The answer round and the emission after the cap: conclude cannot be called there, so nothing is said to block it.
+    const closing = frame.emit !== null || /^Searching is over/m.test(tail);
+    if (closing && tail.includes(BLOCKERS_HEADING)) mistold.push(`${where}: ${frame.emit !== null ? "an emission" : "the answer round"} states what blocks conclude`);
+    if (frame.emit !== null || frame.tools.length === 0) continue;
     seen += 1;
     opening ??= text.get(frame.task) ?? "";
     const brief = briefOf(tail);
@@ -183,6 +191,13 @@ export function harnessChecks(events: readonly { kind: string; payload: unknown 
       due.clear();
     }
     if (runKind === "compose") continue;
+    // What the guards lack at this frame, derived from the ledger before it, never from what the model did.
+    const lacking = closing || runKind !== "investigate" ? [] : lackAt(events.slice(0, at), runKind);
+    if (lacking.length > 0) {
+      unmetSeen += 1;
+      const missing = tail.includes(BLOCKERS_HEADING) ? lacking.filter((phrase) => !tail.includes(phrase)) : lacking;
+      if (missing.length > 0) untold.push(`${where}: brief does not state "${missing.join('"; "')}"`);
+    }
     if (HUNT_KINDS.includes(runKind)) {
       // The hunt's own ledger as it stood at this call: its newest hypotheses must be in the record block the model was shown.
       const block = /<vigil:board>([\s\S]*?)<\/vigil:board>/.exec(tail)?.[1];
@@ -209,11 +224,25 @@ export function harnessChecks(events: readonly { kind: string; payload: unknown 
     checks.push({ check: "unbound_named", held: unnamed.length === 0, detail: unnamed.length === 0 ? `the opening message names ${unbound.size} unbound capabilit${unbound.size === 1 ? "y" : "ies"}` : `the opening message does not name ${unnamed.join(", ")}` });
   }
   if (runKind !== "compose") checks.push({ check: "limits_stated", held: unstated.length === 0, detail: unstated.length === 0 ? `${seen} brief(s) state calls, wall time and dollars with used and left` : unstated.join("; ") });
+  if (runKind !== "compose") checks.push({ check: "blockers_on_tool_turns", held: mistold.length === 0 && untold.length === 0, detail: mistold.length + untold.length === 0 ? `${unmetSeen} tool turn(s) with a guard unmet state it; no closing or emission turn does` : [...untold, ...mistold].join("; ") });
   // Not applicable to a run no source failed in.
   if (sourced > 0 && runKind !== "compose") checks.push({ check: "failed_sources_named", held: unnamedSources.length === 0, detail: unnamedSources.length === 0 ? `the next tool turn's brief named each source of ${sourced} source-owned failed call(s)` : unnamedSources.join("; ") });
   if (HUNT_KINDS.includes(runKind)) checks.push({ check: "record_in_every_frame", held: unrecorded.length === 0, detail: unrecorded.length === 0 ? `${seen} frame(s) carry the hunt's record with every hypothesis on its ledger` : unrecorded.join("; ") });
   if (spends > 0 && zero === spends && runKind !== "compose") checks.push({ check: "zero_priced_leaves_dollars_out", held: free.length === 0, detail: free.length === 0 ? `no dollars stated over ${spends} zero-priced call(s)` : free.join("; ") });
   return [...checks, ...route];
+}
+
+// What an investigation's guards lack once `before` is on its ledger: the results read and the claims on the record,
+// each as the brief words it. The brief's own computation (core/agent.ts blockersOf) is not reused: this is the check on it.
+function lackAt(before: readonly { kind: string; payload: unknown }[], runKind: string): string[] {
+  const plugin = pluginFor(runKind);
+  const own = new Set<string>([CONCLUDE_TOOL, SKILL_TOOL, ...RECORD_TOOLS]);
+  const read = callsIn(before).filter((call) => call.role === undefined && !own.has(call.tool) && classOf(call) === "served").length;
+  const claims = claimCount(before);
+  return [
+    ...(plugin.min_results !== undefined && read < plugin.min_results ? [`Results read: ${read} of ${plugin.min_results}.`] : []),
+    ...guardsOf(plugin).flatMap((guard) => (guard.min_hypotheses !== undefined && claims < guard.min_hypotheses ? [`needs ${guard.min_hypotheses} claims on the record; you have ${claims}.`] : [])),
+  ];
 }
 
 export class ScenarioError extends Error {}

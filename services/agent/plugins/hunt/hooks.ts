@@ -4,6 +4,7 @@ import { recalledPayloadOf } from "../../contracts/memory.js";
 import { isStructured } from "../../contracts/plugin.js";
 import { defineTool, type RegisteredTool, type ToolResult } from "../../contracts/tool.js";
 import { agentCalls, callsIn, childOrdinal, requiredNeeds, runChild, SKILL_TOOL, type Early, type Ending, type Parked, type PluginContext, type PluginHooks } from "../../core/agent.js";
+import type { Blocker } from "../../core/brief.js";
 import { boardOf, classOf, notProposed, okWith, optionalTools, RECORD_TOOLS, recordRows, refusedWith, resolved, statementsOf, type ProposedLink, type RecordBackend } from "../../core/record.js";
 import type { Harness } from "../../core/loop.js";
 import { errorFields, logger } from "../../core/log.js";
@@ -107,6 +108,7 @@ function adapters(ctx: PluginContext): AdapterOptions {
 // The hunt's board in the kernel's format (core/record.ts), with what only the hunt knows: which claim
 // is the benign explanation, which were refused every subject, and the newest evidence ids.
 const EVIDENCE_IDS_SHOWN = 5;
+const IDS_SHOWN = 3;
 
 function huntBoard(projection: Projection): string {
   const counted = [...projection.evidence.values()].filter((one) => one.provenance !== NULL_CHECK_PROVENANCE).map((one) => one.evidence_id);
@@ -120,7 +122,12 @@ function huntBoard(projection: Projection): string {
     counted.length === 0
       ? "Evidence ids: none yet"
       : `Evidence ids (newest last): ${newest.join(", ")}${newest.length < counted.length ? `; ${counted.length - newest.length} older, hunt_status lists them` : ""}`;
-  return boardOf(noted, open_questions, [evidence]);
+  // The ids a fold would otherwise drop: the cases handed off and the alerts the evidence ruled on, from the ledger's own fields.
+  const handed = projection.handoffs.map((one) => `${one.case_id} (for ${one.hypothesis_id})`);
+  const findings = citedFindings(projection);
+  const few = (label: string, held: readonly string[]): string[] =>
+    held.length === 0 ? [] : [`${label}: ${held.slice(0, IDS_SHOWN).join(", ")}${held.length > IDS_SHOWN ? `; ${held.length - IDS_SHOWN} more, hunt_status lists them` : ""}`];
+  return boardOf(noted, open_questions, [evidence, ...few("Cases handed off", handed), ...few("Findings linked", findings)]);
 }
 
 // The kernel's record tools on the hunt's record: a proposal joins the board, a link is a
@@ -303,17 +310,14 @@ export function huntHooks(ports: HuntPorts): PluginHooks {
 
     halted: async (ctx): Promise<Ending | Parked> => withBook(ctx, ports, (book) => ending(ctx, book)),
 
-    // An agent that stops on a board conclude would refuse is told once what refuses
-    // it and what it can do, rather than ending the hunt inconclusive mid-way.
-    unsettled: async (ctx): Promise<string | null> =>
+    // What a conclude would be refused for, read from the book's own verdict: the brief states it each
+    // tool turn, and an agent that stops on it with turns left is shown it once more.
+    unsettled: async (ctx): Promise<Blocker | null> =>
       withBook(ctx, ports, (book) => {
         if (book.ended()) return null;
         const verdict = book.verdict();
         if (verdict.outcome !== null) return null;
-        const open = verdict.blocking ?? [];
-        if (open.length === 0) return `The hunt is not finished: ${verdict.blocked_by}. Pursue it, or say why it no longer matters, then conclude_hunt.`;
-        const list = open.map((one) => `${one.hypothesis_id} (${one.statement})`).join("; ");
-        return `The hunt is not finished: ${list} ${open.length === 1 ? "is" : "are"} still active. For each, do one of: put it up for a verdict with validate_hypothesis if new evidence bears on it; abandon it with abandon_hypothesis citing the evidence that rules it out; or run the queries that would settle it. Then conclude_hunt.`;
+        return { kind: "unsettled", open: (verdict.blocking ?? []).map((one) => ({ id: one.hypothesis_id, statement: one.statement })), why: verdict.blocked_by };
       }),
 
     // The agent stopped calling tools. A hunt ends on its own predicate, not on the
@@ -565,6 +569,8 @@ function statusOf(projection: Projection): Record<string, unknown> {
     })),
     evidence: [...projection.evidence.values()].slice(-40).map((one) => ({ evidence_id: one.evidence_id, source_system: one.source_system, summary: one.summary, salience: one.salience })),
     questions: [...projection.questions.values()].filter((one) => one.status === "open"),
+    handoffs: projection.handoffs.map((one) => ({ case_id: one.case_id, hypothesis_id: one.hypothesis_id })),
+    findings_linked: citedFindings(projection),
   };
 }
 

@@ -35,7 +35,8 @@ import { reasoned, scrub } from "./security.js";
 import { isEmptyResult } from "./call-view.js";
 import type { ToolDispatch } from "./seams.js";
 import { unboundCapabilities, type RunSpec, type ToolSpec } from "./spec.js";
-import { conform, hardStop, persistAsk, streamTurn, type StreamEvent } from "./stream.js";
+import { conform, hardStop, streamTurn, type StreamEvent } from "./stream.js";
+import type { Blocker } from "./brief.js";
 import { childRunId, Framer } from "./frames.js";
 import { bridgeHeaders } from "./principal.js";
 import { citedBy, claimCount, classify, measuredBy, LINK_TOOL, classOf, servedBy, declaredGaps, grounded, guideItems, kernelRecord, RECORD_GUIDANCE, recordTools, optionalTools, SKILL_TOOL, starved, type RecordBackend } from "./record.js";
@@ -128,9 +129,9 @@ export interface PluginHooks {
   // The gateway's own allowance refused a call: not this run failing, and nothing
   // a retry can change. Absent leaves it to the worker, which records the budget.
   exhausted?(ctx: PluginContext, reason: string): Promise<Ending>;
-  // When the agent stops calling tools with turns left: what is still open, asked
-  // of it once as its next turn's tail, or null to let it stop.
-  unsettled?(ctx: PluginContext): Promise<string | null>;
+  // What the plugin says is still open: a blocker the brief states on each tool turn, or null
+  // when nothing is. When the agent stops with turns left and this is not null, it is re-prompted once.
+  unsettled?(ctx: PluginContext): Promise<Blocker | null>;
   // How the run ends once the loop has answered or been refused. Null takes the
   // kernel's own ending: review, then a summary off the answer.
   finish?(ctx: PluginContext, outcome: Outcome<unknown>): Promise<Ending | Parked | null>;
@@ -420,14 +421,22 @@ function equipped(harness: Harness<Kinds>, options: AgentOptions, turn: () => nu
   return { ...harness, registry, dispatch };
 }
 
+// The tools that run in this process: what a run's results read and its sources are counted outside of.
+function localTools(ctx: PluginContext): Set<string> {
+  return new Set([CONCLUDE_TOOL, SKILL_TOOL, ...(ctx.options.hooks?.tools?.(ctx) ?? []).map((tool) => tool.id), ...recordToolsFor(ctx).map((tool) => tool.id)]);
+}
+
+// Whether the answer is a conclude call, held to the guards below.
+const concludesByTool = (options: AgentOptions): boolean => options.plugin.finish_with === "tool" && isStructured(options.plugin.conclusion) && options.conversation === undefined;
+
 // The answer as a tool call, one model call fewer than being asked. Held to the schema
 // and to the early-stop rule: a first conclude over too few results is refused once.
 function concludeToolFor(ctx: PluginContext): RegisteredTool[] {
   const { plugin } = ctx.options;
-  if (plugin.finish_with !== "tool" || !isStructured(plugin.conclusion) || ctx.options.conversation !== undefined) return [];
+  if (!concludesByTool(ctx.options) || !isStructured(plugin.conclusion)) return [];
   const structured = plugin.conclusion;
   const schema = structured.schema;
-  const local = new Set([CONCLUDE_TOOL, SKILL_TOOL, ...(ctx.options.hooks?.tools?.(ctx) ?? []).map((tool) => tool.id), ...recordToolsFor(ctx).map((tool) => tool.id)]);
+  const local = localTools(ctx);
   return [
     defineTool(
       {
@@ -436,27 +445,25 @@ function concludeToolFor(ctx: PluginContext): RegisteredTool[] {
         parameters: schema,
         // Held to the schema where every local tool is, so args here are already in its spelling.
         execute: async (args): Promise<ToolResult> => {
+          const refuse = (detail: string): ToolResult => ({ ok: false, failure: { kind: "refused", detail } });
           const min = plugin.min_results;
           if (min !== undefined) {
             const held = callsIn(await ctx.harness.state.read(ctx.options.run_id));
-            const looked = held.filter((call) => !local.has(call.tool) && call.ok).length;
+            const looked = resultsRead(held, local);
             const asked = held.some((call) => call.tool === CONCLUDE_TOOL && call.failure === "refused");
-            if (looked < min && !asked) {
-              const said = args[structured.summary_field];
-              return { ok: false, failure: { kind: "refused", detail: persistAsk(typeof said === "string" ? said : "", looked, null, CONCLUDE_TOOL) } };
-            }
+            if (looked < min && !asked) return refuse(`Not yet: ${looked} of ${min} results read.`);
           }
           const left = (await turnLimit(ctx)) - ctx.turn();
-          const alternatives = alternativesAsk(guardFor(plugin, args), await ctx.harness.state.read(ctx.options.run_id), left);
-          if (alternatives !== null) return { ok: false, failure: { kind: "refused", detail: alternatives } };
+          const guard = guardFor(plugin, args);
+          const alternatives = alternativesAsk(guard, await ctx.harness.state.read(ctx.options.run_id), left);
+          if (alternatives?.asks === true) return refuse(`Not yet: ${ALTERNATIVES_ASK}. The record holds ${alternatives.held} claim${alternatives.held === 1 ? "" : "s"}; an answer of ${alternatives.answers.join(" or ")} needs at least ${alternatives.needed}.`);
           const held = await ctx.harness.state.read(ctx.options.run_id);
           const cited = structured.citations_field === undefined ? [] : citedRefs(args[structured.citations_field]);
           const failed = failedAsk(cited, callsIn(held));
-          if (failed !== null) return { ok: false, failure: { kind: "refused", detail: failed } };
+          if (failed !== null) return refuse(failed);
           // Last, so what it lists never repeats the failed-citation ask.
-          const guard = guardFor(plugin, args);
           const dismissal = guard === undefined ? null : dismissalAsk(ctx, guard, cited, held, left);
-          if (dismissal?.kind === "ask") return { ok: false, failure: { kind: "refused", detail: dismissal.text } };
+          if (dismissal?.kind === "ask") return refuse(dismissalText(ctx, guard!, dismissal, callsIn(held), cited));
           return { ok: true, rows: [{ concluded: true }], rowCount: 1, capped: false, sourceSystem: "kernel" };
         },
       },
@@ -466,15 +473,17 @@ function concludeToolFor(ctx: PluginContext): RegisteredTool[] {
   ];
 }
 
+// The results a run has looked at: served by a tool outside this process.
+const resultsRead = (calls: readonly CallPayload[], local: ReadonlySet<string>): number => calls.filter((call) => !local.has(call.tool) && call.ok).length;
+
 // Said once at conclude to an answer whose guard wants more than one claim on the record
-// first: the run names the other readings and checks them before it answers, rather
-// than the reviewer finding them missing afterwards.
+// first, so the other readings are checked before the answer rather than missing from the review.
 const ALTERNATIVES_ASK = "put the other explanations on the record first";
 
-// Said once at conclude to an answer citing calls that failed: they support nothing, so the
-// agent is told which, and where a later served call of the same tool holds the same ground.
+// Said once at conclude to an answer citing calls that failed: they support nothing.
 const FAILED_ASK = "cite the results you used";
 
+// What a conclude is refused for in the failed-citation ask, null once it has been said or nothing cited failed.
 function failedAsk(cited: readonly string[], calls: readonly CallPayload[]): string | null {
   const { failed } = citedBy(calls, cited);
   if (failed.length === 0 || calls.some((call) => call.tool === CONCLUDE_TOOL && call.result.includes(FAILED_ASK))) return null;
@@ -486,8 +495,7 @@ function failedAsk(cited: readonly string[], calls: readonly CallPayload[]): str
     .filter((ref): ref is string => ref !== undefined);
   return (
     `Not yet: ${failed.join(", ")} ${failed.length === 1 ? "is a failed call" : "are failed calls"} and can't support an answer; ${FAILED_ASK}.` +
-    (hints.length === 0 ? "" : ` ${[...new Set(hints)].join(", ")} came from the same tool and succeeded.`) +
-    " Conclude again with the refs of calls that returned what the answer rests on."
+    (hints.length === 0 ? "" : ` ${[...new Set(hints)].join(", ")} came from the same tool and succeeded.`)
   );
 }
 
@@ -502,9 +510,10 @@ const DISMISSAL_ASK = "count sources by capability";
 const TURNS_FOR_SOURCES = 3;
 const TURNS_FOR_LINKS = 2;
 
+// What a dismissal lacks and whether its one ask is still to come: ask, asked (spent), or skipped.
 type DismissalAsk =
-  | { kind: "ask"; text: string }
-  | { kind: "asked" | "skipped_turns" | "skipped_sources_unavailable" };
+  | { kind: "ask"; short: boolean; linked: boolean; counted: string[]; required: number | undefined }
+  | { kind: "asked" | "skipped_turns" | "skipped_sources_unavailable"; short: boolean; linked: boolean; counted: string[]; required: number | undefined };
 
 // The capabilities with a tool bound in this run, outside the guard's uncounted: the ones that can count.
 function availableSources(ctx: PluginContext, guard: GuardSpec): string[] {
@@ -523,7 +532,8 @@ function availableSources(ctx: PluginContext, guard: GuardSpec): string[] {
 // What a dismissal still lacks for the review's mechanical checks, judged by the review's own
 // functions (sourcesOf, grounded), as of a conclude with `left` turns after it. Null when it
 // lacks nothing or the guard is not the dismissal guard. The review calls this again over the
-// calls before the conclude that stood, to say why a held answer was not asked.
+// calls before the conclude that stood, to say why a held answer was not asked; the brief reads
+// it over everything the run has served, as the answer it would be cannot be known.
 function dismissalAsk(ctx: PluginContext, guard: GuardSpec, cited: readonly string[], events: readonly { kind: string; payload: unknown }[], left: number): DismissalAsk | null {
   const { plugin, spec } = ctx.options;
   if (guard !== plugin.guard) return null;
@@ -535,48 +545,68 @@ function dismissalAsk(ctx: PluginContext, guard: GuardSpec, cited: readonly stri
   const linked = recordModeOf(plugin) !== "required" || grounded(events, calls, served);
   if (!short && linked) return null;
   const said = (phrase: string): boolean => calls.some((call) => call.tool === CONCLUDE_TOOL && call.result.includes(phrase));
-  if (said(DISMISSAL_ASK)) return { kind: "asked" };
+  const state = { short, linked, counted, required };
+  if (said(DISMISSAL_ASK)) return { kind: "asked", ...state };
   const available = availableSources(ctx, guard);
-  if (short && available.length < required) return { kind: "skipped_sources_unavailable" };
-  if (left < (short ? TURNS_FOR_SOURCES : TURNS_FOR_LINKS) + (said(FAILED_ASK) ? 0 : 1)) return { kind: "skipped_turns" };
-  const parts: string[] = [];
-  if (short) {
-    const idle = sourceReasons(guard, spec.tools, calls, cited).filter((one) => one.why !== null);
-    parts.push(
-      `Not yet: ${DISMISSAL_ASK}, so several results from one capability count once. Your answer cites ${counted.length} (${counted.join(", ") || "none"}); an answer of ${guard.guarded.join(" or ")} needs ${required}.`,
-      ...(idle.length === 0 ? [] : [`Cited, but adding no counted capability: ${idle.map((one) => `${one.ref} (${one.why})`).join("; ")}.`]),
-      `Capabilities that count as sources here: ${available.join(", ")}.`,
-    );
-  }
-  if (!linked) {
-    parts.push(
-      `${short ? "Also, no" : "Not yet: no"} result you cite is linked on the record. Link at least one cited result, with ${LINK_TOOL}, to an explanation it supports or weakens.`,
-    );
-  }
-  parts.push(`You have ${left} turn${left === 1 ? "" : "s"} left: gather and link what is missing, then conclude again. ${short ? "A search that found nothing counts for nothing." : ""}`.trim());
-  return { kind: "ask", text: parts.join(" ") };
+  if (short && available.length < required) return { kind: "skipped_sources_unavailable", ...state };
+  if (left < (short ? TURNS_FOR_SOURCES : TURNS_FOR_LINKS) + (said(FAILED_ASK) ? 0 : 1)) return { kind: "skipped_turns", ...state };
+  return { kind: "ask", ...state };
 }
 
+// The dismissal refusal: what the answer lacks, and the capabilities that could supply it.
+function dismissalText(ctx: PluginContext, guard: GuardSpec, ask: DismissalAsk, calls: readonly CallPayload[], cited: readonly string[]): string {
+  const parts: string[] = [];
+  if (ask.short) {
+    const idle = sourceReasons(guard, ctx.options.spec.tools, calls, cited).filter((one) => one.why !== null);
+    parts.push(
+      `Not yet: ${DISMISSAL_ASK}, so several results from one capability count once. Your answer cites ${ask.counted.length} (${ask.counted.join(", ") || "none"}); an answer of ${guard.guarded.join(" or ")} needs ${ask.required}.`,
+      ...(idle.length === 0 ? [] : [`Cited, but adding no counted capability: ${idle.map((one) => `${one.ref} (${one.why})`).join("; ")}.`]),
+      `Capabilities that count as sources here: ${availableSources(ctx, guard).join(", ")}.`,
+    );
+  }
+  if (!ask.linked) parts.push(`${ask.short ? "Also, no" : "Not yet: no"} result you cite is linked on the record to a claim it supports or weakens (${LINK_TOOL}).`);
+  return parts.join(" ");
+}
+
+// The claims a guard wants on the record before it answers, and whether its one ask is still to come.
 // `left` is the turns after this one. Meeting the ask takes two: the other readings proposed
 // (independent calls batch into one turn), then conclude again. With fewer, the conclude stands:
 // the guard and the reviewer hold a thin answer, and a refusal would spend the last turn.
-function alternativesAsk(guard: GuardSpec | undefined, events: readonly { kind: string; payload: unknown }[], left: number): string | null {
+function alternativesAsk(guard: GuardSpec | undefined, events: readonly { kind: string; payload: unknown }[], left: number): { held: number; needed: number; answers: string[]; asks: boolean } | null {
   const min = guard?.min_hypotheses;
   if (guard === undefined || min === undefined) return null;
   const held = claimCount(events);
   if (held >= min) return null;
-  if (left < 2 || callsIn(events).some((call) => call.tool === CONCLUDE_TOOL && call.result.includes(ALTERNATIVES_ASK))) return null;
-  const opening =
-    `Not yet: ${ALTERNATIVES_ASK}. The record holds ${held} claim${held === 1 ? "" : "s"}; ` +
-    `an answer of ${guard.guarded.join(" or ")} needs at least ${min}, one of them the most likely ` +
-    "harmless explanation that fits what you saw. ";
-  if (left === 2) {
-    return `${opening}You have 2 turns left, so shape this to fit: in your next turn, call the record tools together to propose the other explanations, and open a question for any you cannot check. Then conclude on the turn after.`;
+  const asks = left >= 2 && !callsIn(events).some((call) => call.tool === CONCLUDE_TOOL && call.result.includes(ALTERNATIVES_ASK));
+  return { held, needed: min, answers: guard.guarded, asks };
+}
+
+// What still blocks a conclude, read off the guards' own state over the run as it stands, `after`
+// turns before the cap once this one is spent. A conclude's refusals are the same state over what it cites.
+async function blockersOf(ctx: PluginContext, after: number): Promise<Blocker[]> {
+  const { plugin } = ctx.options;
+  const events = await ctx.harness.state.read(ctx.options.run_id);
+  const calls = agentCalls(callsIn(events));
+  const local = localTools(ctx);
+  const found: Blocker[] = [];
+  const read = resultsRead(calls, local);
+  if (plugin.min_results !== undefined && read < plugin.min_results) {
+    found.push({ kind: "results", read, needed: plugin.min_results, held: calls.some((call) => call.tool === CONCLUDE_TOOL && call.failure === "refused") });
   }
-  return (
-    `${opening}You have ${left} turns left. Put it on the record, look for what would confirm or ` +
-    "rule it out, link what you find, then conclude again. If nothing you can query settles it, open a question for it."
-  );
+  for (const guard of guardsOf(plugin)) {
+    const claims = alternativesAsk(guard, events, after);
+    if (claims !== null) found.push({ kind: "claims", answers: claims.answers, on_record: claims.held, needed: claims.needed, held: !claims.asks });
+  }
+  const failed = calls.filter((call) => !local.has(call.tool) && classOf(call) !== "served").map((call) => call.ref);
+  if (failed.length > 0) found.push({ kind: "failed", refs: failed, held: calls.some((call) => call.tool === CONCLUDE_TOOL && call.result.includes(FAILED_ASK)) });
+  const dismissal = plugin.guard === undefined ? null : dismissalAsk(ctx, plugin.guard, calls.map((call) => call.ref), events, after);
+  if (plugin.guard !== undefined && dismissal !== null) {
+    const answers = plugin.guard.guarded;
+    const held = dismissal.kind !== "ask";
+    if (dismissal.short && dismissal.required !== undefined) found.push({ kind: "sources", answers, counted: dismissal.counted.length, needed: dismissal.required, held });
+    if (!dismissal.linked) found.push({ kind: "ungrounded", answers, held });
+  }
+  return found;
 }
 
 // Where the run's record lives: the plugin's own backend, else the kernel's. One for the tools and the tail's reader.
@@ -645,8 +675,14 @@ async function* work(ctx: PluginContext, held: Ledger, clock: { turn: number }):
   // The run's fixed facts follow its brief in the opening message; a conversation and a compose phase get none.
   const fixed = options.conversation !== undefined || options.run_kind === "compose" ? "" : renderOpening({ ...(await (options.hooks?.opening?.(ctx) ?? openingOf(options))), approvals: options.origin !== undefined && options.origin !== "person" ? null : [...approvalsFor(options)] });
   const base = turnFor(options, calls, used, fixed === "" ? task : `${task}\n\n${fixed}`, linked.signal, allowance);
+  // What blocks the answer, stated on each tool turn: the guards' own state, and the plugin's word on what is open.
   const unsettled = options.hooks?.unsettled;
-  if (unsettled !== undefined) base.unsettled = () => unsettled(ctx);
+  if (unsettled !== undefined || concludesByTool(options)) {
+    base.blockers = async (after) => {
+      const open = await unsettled?.(ctx);
+      return [...(concludesByTool(options) ? await blockersOf(ctx, after) : []), ...(open == null ? [] : [open])];
+    };
+  }
   // The tail shows the record the run's tools write to, the kernel's or the plugin's own.
   if (recordModeOf(options.plugin) !== "off") {
     const backend = backendOf(ctx);
