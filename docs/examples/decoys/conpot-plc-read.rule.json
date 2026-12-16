@@ -1,0 +1,13 @@
+{
+  "type": "query",
+  "name": "Conpot PLC read",
+  "description": "A request reached the Conpot decoy PLC in the plant-floor zone. No task talks to it.",
+  "index": ["conpot-events*"],
+  "language": "kuery",
+  "query": "conpot.request:*",
+  "severity": "high",
+  "risk_score": 73,
+  "interval": "1m",
+  "from": "now-2m",
+  "enabled": true
+}
